@@ -1,0 +1,81 @@
+import type { FastifyReply } from 'fastify'
+import type { ApiFailure } from './types.js'
+
+export type ErrorCode =
+  | 'VALIDATION_ERROR'
+  | 'RESOURCE_NOT_FOUND'
+  | 'RESOURCE_IN_USE'
+  | 'WRITER_LOCK_CONFLICT'
+  | 'APPROVAL_ALREADY_RESOLVED'
+  | 'APPROVAL_ALREADY_PENDING'
+  | 'INVALID_STATE_TRANSITION'
+  | 'CAPABILITY_UNSUPPORTED'
+  | 'EVIDENCE_NOT_READY'
+  | 'HARNESS_UNAVAILABLE'
+  | 'PATH_NOT_ALLOWED'
+  | 'ARTIFACT_NOT_READABLE'
+  | 'IDEMPOTENCY_IN_PROGRESS'
+  | 'IDEMPOTENCY_KEY_REUSED'
+  | 'REQUEST_TOO_LARGE'
+  | 'INTERNAL_ERROR'
+
+export class ApiError extends Error {
+  readonly code: ErrorCode
+  readonly statusCode: number
+  readonly messageEn: string
+  readonly details?: unknown
+
+  constructor(
+    statusCode: number,
+    code: ErrorCode,
+    message: string,
+    messageEn: string,
+    details?: unknown,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    this.statusCode = statusCode
+    this.code = code
+    this.messageEn = messageEn
+    this.details = details
+  }
+}
+
+export function notFound(kind: string, id: string): ApiError {
+  return new ApiError(
+    404,
+    'RESOURCE_NOT_FOUND',
+    `${kind} ${id} 不存在。`,
+    `${kind} ${id} was not found.`,
+    { id },
+  )
+}
+
+export function invalidState(message: string, messageEn: string, details?: unknown): ApiError {
+  return new ApiError(422, 'INVALID_STATE_TRANSITION', message, messageEn, details)
+}
+
+export function capabilityUnsupported(
+  message: string,
+  messageEn: string,
+  details?: unknown,
+): ApiError {
+  return new ApiError(422, 'CAPABILITY_UNSUPPORTED', message, messageEn, details)
+}
+
+export function errorEnvelope(error: ApiError): ApiFailure {
+  return {
+    ok: false,
+    error: {
+      code: error.code,
+      message: error.message,
+      messageEn: error.messageEn,
+      ...(error.details === undefined ? {} : { details: error.details }),
+    },
+    serverTime: new Date().toISOString(),
+  }
+}
+
+export function sendError(reply: FastifyReply, error: ApiError): FastifyReply {
+  return reply.code(error.statusCode).type('application/json; charset=utf-8').send(errorEnvelope(error))
+}

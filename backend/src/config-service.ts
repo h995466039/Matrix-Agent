@@ -1,0 +1,299 @@
+import type { Harness, HarnessCapabilities, PlatformConfigRuntime, HarnessConfigRuntime } from './types.js'
+import type { RelayDatabase } from './db.js'
+import type { RuntimeEnvironment } from './env.js'
+import { ApiError } from './errors.js'
+import { validateAndCreateWorktreeRoot } from './safety.js'
+import { nowIso, parseJson } from './util.js'
+
+export const HARD_CAPABILITIES: Record<Harness, HarnessCapabilities> = {
+  PI: {
+    structuredEvents: true,
+    midRunInput: false,
+    pause: false,
+    resume: false,
+    approval: false,
+    usage: true,
+  },
+  DSH: {
+    structuredEvents: true,
+    midRunInput: false,
+    pause: false,
+    resume: false,
+    approval: false,
+    usage: false,
+  },
+  OPENCODE: {
+    structuredEvents: true,
+    midRunInput: false,
+    pause: false,
+    resume: false,
+    approval: false,
+    usage: false,
+  },
+}
+
+export const HARNESS_NAMES: Harness[] = ['DSH', 'OPENCODE', 'PI']
+
+function applyCapabilityCeiling(
+  harness: Harness,
+  capabilities: Partial<HarnessCapabilities> | undefined,
+): HarnessCapabilities {
+  const ceiling = HARD_CAPABILITIES[harness]
+  return {
+    structuredEvents: ceiling.structuredEvents && capabilities?.structuredEvents !== false,
+    midRunInput: ceiling.midRunInput && capabilities?.midRunInput === true,
+    pause: ceiling.pause && capabilities?.pause === true,
+    resume: ceiling.resume && capabilities?.resume === true,
+    approval: ceiling.approval && capabilities?.approval === true,
+    usage: ceiling.usage && capabilities?.usage !== false,
+  }
+}
+
+function defaultHarness(
+  harness: Harness,
+  env: RuntimeEnvironment,
+): HarnessConfigRuntime {
+  const command = env.commandOverrides[harness] ?? harness.toLowerCase()
+  const notes: Record<Harness, [string, string]> = {
+    PI: [
+      'CLI JSON 模式，持久 session；不支持运行中引导或暂停。',
+      'CLI JSON mode with persistent sessions; no in-run guidance or pause.',
+    ],
+    DSH: [
+      'Headless CLI JSON 模式，任务经 stdin 输入；不支持运行中引导或暂停，需 Node >= 24.9.0。',
+      'Headless CLI JSON mode; input via stdin. No in-run guidance/pause. Requires Node >= 24.9.0.',
+    ],
+    OPENCODE: [
+      'CLI JSON 模式（--auto）；无 API 级引导/暂停，长提示受命令行长度限制。',
+      'CLI JSON mode (--auto). No API-level guide/pause; long prompts are limited by argv size.',
+    ],
+  }
+  return {
+    harness,
+    enabled: true,
+    mode: 'cli-stream',
+    endpoint: command,
+    defaultModel: '',
+    maxConcurrency: 1,
+    stallTimeoutSec: 900,
+    heartbeatSec: 15,
+    capabilities: HARD_CAPABILITIES[harness],
+    status: 'offline',
+    latencyMs: 0,
+    queue: 0,
+    lastProbeAt: '',
+    notes: notes[harness][0],
+    notesEn: notes[harness][1],
+    resolvedCommand: command,
+  }
+}
+
+export function createDefaultConfig(env: RuntimeEnvironment): PlatformConfigRuntime {
+  return {
+    autonomyLevel: 'approve-critical',
+    oneWriterPerRepo: true,
+    requireCrossReview: true,
+    autoContextCapsule: true,
+    worktreeRoot: env.worktreesRoot,
+    branchTemplate: 'relay/{mission}/{project}/{task}/{runId}',
+    liveSimulation: false,
+    density: 'comfortable',
+    motionMode: 'full',
+    approvalTriggers: {
+      lockRelease: true,
+      contractChange: false,
+      stagePromote: false,
+      externalPush: false,
+    },
+    harnesses: HARNESS_NAMES.map((harness) => defaultHarness(harness, env)),
+    approvalInterceptionSupport: {
+      lockRelease: true,
+      contractChange: false,
+      stagePromote: false,
+      externalPush: false,
+    },
+  }
+}
+
+function sanitizeConfig(
+  incoming: PlatformConfigRuntime,
+  current: PlatformConfigRuntime,
+  env: RuntimeEnvironment,
+): PlatformConfigRuntime {
+  if (incoming.liveSimulation) {
+    throw new ApiError(
+      422,
+      'CAPABILITY_UNSUPPORTED',
+      '后端不使用模拟执行；liveSimulation 必须为 false。',
+      'The backend does not simulate execution; liveSimulation must be false.',
+    )
+  }
+  if (!Array.isArray(incoming.harnesses) || incoming.harnesses.length !== HARNESS_NAMES.length) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      '配置必须包含 DSH、OPENCODE、PI 三项 Harness。',
+      'Configuration must contain exactly DSH, OPENCODE, and PI harness entries.',
+    )
+  }
+  const configuredNames = new Set(incoming.harnesses.map((item) => item.harness))
+  if (configuredNames.size !== HARNESS_NAMES.length || !HARNESS_NAMES.every((name) => configuredNames.has(name))) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      'Harness 配置必须且只能包含 DSH、OPENCODE、PI。',
+      'Harness configuration must contain each of DSH, OPENCODE, and PI exactly once.',
+    )
+  }
+  const worktreeRoot = validateAndCreateWorktreeRoot(
+    incoming.worktreeRoot,
+    env.allowedWorktreeRoots,
+  )
+
+  const harnesses = HARNESS_NAMES.map((harness) => {
+    const next = incoming.harnesses.find((item) => item.harness === harness)!
+    const previous = current.harnesses.find((item) => item.harness === harness)
+    const command = env.commandOverrides[harness] ?? next.endpoint
+    const endpointChanged = !previous || previous.endpoint !== next.endpoint || previous.mode !== next.mode
+    return {
+      ...next,
+      harness,
+      endpoint: next.endpoint,
+      capabilities: applyCapabilityCeiling(harness, next.capabilities),
+      status: endpointChanged ? ('offline' as const) : (previous?.status ?? 'offline'),
+      latencyMs: endpointChanged ? 0 : (previous?.latencyMs ?? 0),
+      queue: previous?.queue ?? 0,
+      lastProbeAt: endpointChanged ? '' : (previous?.lastProbeAt ?? ''),
+      resolvedCommand: command,
+      ...(endpointChanged || !previous?.version ? {} : { version: previous.version }),
+      ...(endpointChanged || !previous?.probeError ? {} : { probeError: previous.probeError }),
+    }
+  })
+
+  return {
+    ...incoming,
+    liveSimulation: false,
+    worktreeRoot,
+    harnesses,
+    approvalInterceptionSupport: {
+      lockRelease: true,
+      contractChange: false,
+      stagePromote: false,
+      externalPush: false,
+    },
+  }
+}
+
+export class ConfigService {
+  constructor(
+    private readonly db: RelayDatabase,
+    private readonly env: RuntimeEnvironment,
+  ) {}
+
+  initialize(): void {
+    const existing = this.db
+      .prepare("SELECT value_json FROM platform_config WHERE key = 'platform'")
+      .get() as { value_json?: string } | undefined
+    if (!existing?.value_json) {
+      const defaults = createDefaultConfig(this.env)
+      this.db
+        .prepare(
+          "INSERT INTO platform_config(key, value_json, updated_at) VALUES ('platform', ?, ?)",
+        )
+        .run(JSON.stringify(defaults), nowIso())
+      return
+    }
+    const parsed = parseJson<PlatformConfigRuntime | null>(existing.value_json, null)
+    if (!parsed) {
+      const defaults = createDefaultConfig(this.env)
+      this.db
+        .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
+        .run(JSON.stringify(defaults), nowIso())
+      return
+    }
+    // Re-apply hard ceilings on startup so a hand-edited database cannot claim
+    // unsupported interactive capabilities.
+    const sanitized = sanitizeConfig(
+      {
+        ...createDefaultConfig(this.env),
+        ...parsed,
+        harnesses: parsed.harnesses?.length
+          ? parsed.harnesses.map((item) => ({ ...item, capabilities: item.capabilities }))
+          : createDefaultConfig(this.env).harnesses,
+      },
+      parsed,
+      this.env,
+    )
+    this.db
+      .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
+      .run(JSON.stringify(sanitized), nowIso())
+  }
+
+  get(): PlatformConfigRuntime {
+    const row = this.db
+      .prepare("SELECT value_json FROM platform_config WHERE key = 'platform'")
+      .get() as { value_json?: string } | undefined
+    if (!row?.value_json) throw new Error('Platform configuration is not initialized')
+    const config = parseJson<PlatformConfigRuntime | null>(row.value_json, null)
+    if (!config) throw new Error('Platform configuration is corrupted')
+    const resolved = config.harnesses.map((item) => ({
+      ...item,
+      capabilities: applyCapabilityCeiling(item.harness, item.capabilities),
+      resolvedCommand: this.env.commandOverrides[item.harness] ?? item.endpoint,
+    }))
+    return {
+      ...config,
+      harnesses: resolved,
+      approvalInterceptionSupport: {
+        lockRelease: true,
+        contractChange: false,
+        stagePromote: false,
+        externalPush: false,
+      },
+    }
+  }
+
+  replace(incoming: PlatformConfigRuntime): PlatformConfigRuntime {
+    const current = this.get()
+    const sanitized = sanitizeConfig(incoming, current, this.env)
+    this.db
+      .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
+      .run(JSON.stringify(sanitized), nowIso())
+    return this.get()
+  }
+
+  reset(): PlatformConfigRuntime {
+    const defaults = createDefaultConfig(this.env)
+    this.db
+      .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
+      .run(JSON.stringify(defaults), nowIso())
+    return this.get()
+  }
+
+  harness(harness: Harness): HarnessConfigRuntime {
+    const config = this.get().harnesses.find((item) => item.harness === harness)
+    if (!config) throw new Error(`Unknown harness ${harness}`)
+    return config
+  }
+
+  updateHarness(harness: Harness, patch: Partial<HarnessConfigRuntime>): HarnessConfigRuntime {
+    const config = this.get()
+    let updated: HarnessConfigRuntime | undefined
+    config.harnesses = config.harnesses.map((item) => {
+      if (item.harness !== harness) return item
+      updated = { ...item, ...patch, harness }
+      return updated
+    })
+    if (!updated) throw new Error(`Unknown harness ${harness}`)
+    this.db
+      .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
+      .run(JSON.stringify(config), nowIso())
+    return updated
+  }
+
+  setHarnessQueue(harness: Harness, queue: number): void {
+    const item = this.harness(harness)
+    if (item.queue === queue) return
+    this.updateHarness(harness, { queue })
+  }
+}

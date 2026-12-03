@@ -1,0 +1,2243 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type {
+  AcceptanceCheck,
+  AdapterCompletion,
+  ArtifactItem,
+  Capability,
+  CrossReview,
+  DiffFile,
+  Harness,
+  Mission,
+  MissionStatus,
+  NodeStep,
+  Run,
+  RunEvent,
+  RunEvidence,
+  RunResult,
+  RunState,
+  TestCaseResult,
+} from './types.js'
+import type { RelayDatabase } from './db.js'
+import type { RuntimeEnvironment } from './env.js'
+import type { ConfigService } from './config-service.js'
+import type { EventBus } from './events.js'
+import type { WorktreeManager } from './git.js'
+import type { ArtifactService, ArtifactView } from './artifact-service.js'
+import type { ProbeService } from './probe-service.js'
+import type { AdapterRunHandle, AdapterRegistry } from './adapters.js'
+import { assertPromptLengthSupported } from './adapters.js'
+import { ApiError } from './errors.js'
+import { RunLogWriter, readLogPage } from './logs.js'
+import { formatDuration, makeId, nowIso, parseJson, truncateText } from './util.js'
+import { renderBranch, parseTestSummary, sanitizeBranchToken } from './git.js'
+
+export interface RunRow {
+  id: string
+  mission_id: string
+  project_id: string
+  task_id: string
+  task: string
+  task_en: string
+  prompt: string
+  harness: Harness
+  state: RunState
+  phase: string
+  phase_en: string
+  branch: string
+  worktree: string
+  elapsed_seconds: number
+  started_at: string
+  started_at_en: string | null
+  ended_at: string | null
+  base_commit: string
+  session_id: string | null
+  capabilities_json: string
+  current_activity: string
+  current_activity_en: string
+  last_event: string
+  last_event_en: string
+  blocked_reason: string | null
+  blocked_reason_en: string | null
+  evidence_json: string
+  result_json: string
+  attempt: number
+  pid: number | null
+  log_path: string | null
+  accepted_note: string | null
+  created_at: string
+  updated_at: string
+  mission_name?: string
+  mission_name_en?: string
+  project_code?: string
+  project_name?: string
+  project_name_en?: string
+}
+
+export interface RunView extends Run {
+  attempt: number
+  createdAt: string
+  sessionId?: string
+  acceptedNote?: string
+}
+
+interface MissionRowLite {
+  id: string
+  code: string
+  name: string
+  name_en: string
+  status: MissionStatus
+  project_ids_json: string
+  gates_json: string
+}
+
+interface ProjectRowLite {
+  id: string
+  code: string
+  name: string
+  name_en: string
+  path: string
+  branch: string
+  writer_lock: string | null
+  allowed_harnesses_json: string
+  worktree_root: string
+  last_commit: string
+}
+
+interface RunEventRow {
+  id: string
+  run_id: string
+  time: string
+  kind: RunEvent['kind']
+  text: string
+  text_en: string
+  detail: string | null
+  detail_en: string | null
+  tool: string | null
+}
+
+interface StepRow {
+  run_id: string
+  step_index: number
+  id: string
+  label: string
+  label_en: string
+  state: NodeStep['state']
+  duration: string
+  tool_calls: number
+  summary: string
+  summary_en: string
+}
+
+export interface ManagerLogger {
+  info: (obj: unknown, message?: string) => void
+  warn: (obj: unknown, message?: string) => void
+  error: (obj: unknown, message?: string) => void
+}
+
+const STEP_DEFINITIONS: Array<[string, string]> = [
+  ['隔离工作区', 'Isolate workspace'],
+  ['解析契约', 'Parse contract'],
+  ['实施变更', 'Implement changes'],
+  ['运行验证', 'Run verification'],
+  ['交叉审查', 'Cross review'],
+]
+
+const TERMINAL_STATES: RunState[] = ['passed', 'failed', 'canceled']
+const CANCELABLE_STATES: RunState[] = ['queued', 'running', 'waiting', 'blocked', 'paused']
+
+interface ActiveRun {
+  handle: AdapterRunHandle
+  startedAt: number
+}
+
+interface StopRequest {
+  state: 'canceled' | 'blocked'
+  reason: string
+  holdLock: boolean
+}
+
+function emptyEvidence(): RunEvidence {
+  return {
+    filesTouched: 0,
+    insertions: 0,
+    deletions: 0,
+    testsPassed: 0,
+    testsFailed: 0,
+    testsSkipped: 0,
+    commit: { sha: '', message: 'No checkpoint commit', messageEn: 'No checkpoint commit', time: '' },
+    artifacts: [],
+    diffFiles: [],
+  }
+}
+
+function emptyResult(reviewer: Harness): RunResult {
+  return {
+    summary: '',
+    summaryEn: '',
+    contractImpact: '尚未评估。',
+    contractImpactEn: 'Not evaluated yet.',
+    crossReview: {
+      reviewer,
+      state: 'pending',
+      note: '等待审查调度。',
+      noteEn: 'Waiting for review scheduling.',
+      updatedAt: nowIso(),
+    },
+    acceptanceChecks: defaultAcceptanceChecks(),
+    testCases: [],
+    rawLogs: [],
+  }
+}
+
+function defaultAcceptanceChecks(): AcceptanceCheck[] {
+  return [
+    {
+      id: 'workspace',
+      label: '隔离工作区已建立',
+      labelEn: 'Isolated workspace created',
+      state: 'pending',
+      note: '等待 Worktree 证据。',
+      noteEn: 'Waiting for worktree evidence.',
+    },
+    {
+      id: 'implementation',
+      label: '存在可审阅变更',
+      labelEn: 'Reviewable changes exist',
+      state: 'pending',
+      note: '等待 Git Diff。',
+      noteEn: 'Waiting for a Git diff.',
+    },
+    {
+      id: 'tests',
+      label: '测试证据通过',
+      labelEn: 'Test evidence passed',
+      state: 'pending',
+      note: '等待可识别的测试摘要。',
+      noteEn: 'Waiting for a recognized test summary.',
+    },
+    {
+      id: 'human',
+      label: '人工验收',
+      labelEn: 'Human evidence acceptance',
+      state: 'pending',
+      note: '等待人工确认。',
+      noteEn: 'Waiting for human confirmation.',
+    },
+  ]
+}
+
+function reviewerFor(harness: Harness, allowed: Harness[]): Harness {
+  return allowed.find((candidate) => candidate !== harness) ?? allowed[0] ?? harness
+}
+
+function capabilitiesFor(
+  config: ConfigService,
+  harness: Harness,
+): Capability[] {
+  const capabilities = config.harness(harness).capabilities
+  const result: Capability[] = ['cancel']
+  if (capabilities.midRunInput) result.push('guide')
+  if (capabilities.pause) result.push('pause')
+  if (capabilities.structuredEvents) result.push('evidence')
+  return result
+}
+
+function isTerminal(state: RunState): boolean {
+  return TERMINAL_STATES.includes(state)
+}
+
+export class RunManager {
+  private readonly activeHandles = new Map<string, ActiveRun>()
+  private readonly logWriters = new Map<string, RunLogWriter>()
+  private readonly stopRequests = new Map<string, StopRequest>()
+  private readonly finalizers = new Map<string, Promise<RunView | null>>()
+  private readonly starting = new Set<string>()
+  private readonly activePipelines = new Set<Promise<unknown>>()
+  private readonly protocolLines = new Map<string, string[]>()
+  private queueSweepRunning = false
+  private queueSweepAgain = false
+  private shuttingDown = false
+
+  constructor(
+    private readonly db: RelayDatabase,
+    private readonly env: RuntimeEnvironment,
+    private readonly config: ConfigService,
+    private readonly events: EventBus,
+    private readonly workspace: WorktreeManager,
+    private readonly artifactService: ArtifactService,
+    private readonly adapters: AdapterRegistry,
+    private readonly probes: ProbeService,
+    private readonly logger: ManagerLogger,
+  ) {}
+
+  async createRun(input: {
+    missionId: string
+    projectId: string
+    task: string
+    taskEn?: string
+    harness: Harness
+    branch?: string
+    prompt: string
+  }): Promise<{ run: RunView; lockAcquired: boolean }> {
+    const mission = this.db
+      .prepare('SELECT * FROM missions WHERE id = ?')
+      .get(input.missionId) as unknown as MissionRowLite | undefined
+    if (!mission) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '任务不存在。', 'Mission was not found.', {
+        missionId: input.missionId,
+      })
+    }
+    const project = this.db
+      .prepare('SELECT * FROM projects WHERE id = ?')
+      .get(input.projectId) as unknown as ProjectRowLite | undefined
+    if (!project) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '仓库不存在。', 'Project was not found.', {
+        projectId: input.projectId,
+      })
+    }
+    const missionProjects = parseJson<string[]>(mission.project_ids_json, [])
+    if (!missionProjects.includes(project.id)) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        '目标仓库不在该任务的项目列表中。',
+        'The target project is not part of this mission.',
+        { missionId: mission.id, projectId: project.id },
+      )
+    }
+    const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
+    if (!allowed.includes(input.harness)) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        `仓库未允许使用 ${input.harness}。`,
+        `${input.harness} is not allowed for this repository.`,
+        { projectId: project.id, harness: input.harness, allowedHarnesses: allowed },
+      )
+    }
+    await this.probes.ensureAvailable(input.harness)
+    assertPromptLengthSupported(input.harness, input.prompt)
+
+    const config = this.config.get()
+    const runId = makeId('RUN')
+    const taskId = makeId('TSK')
+    const branch = renderBranch({
+      template: config.branchTemplate,
+      requested: input.branch,
+      type: input.harness.toLowerCase(),
+      mission: mission.code,
+      project: project.code,
+      task: taskId,
+      runId,
+    })
+    const startedAt = nowIso()
+    const capabilities = capabilitiesFor(this.config, input.harness)
+    const allowedHarnesses = parseJson<Harness[]>(project.allowed_harnesses_json, [])
+    const reviewer = reviewerFor(input.harness, allowedHarnesses)
+    const initialEvidence = emptyEvidence()
+    const initialResult = emptyResult(reviewer)
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO runs(
+            id, mission_id, project_id, task_id, task, task_en, prompt, harness, state,
+            phase, phase_en, branch, worktree, elapsed_seconds, started_at, started_at_en,
+            base_commit, capabilities_json, current_activity, current_activity_en,
+            last_event, last_event_en, evidence_json, result_json, attempt,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        )
+        .run(
+          runId,
+          mission.id,
+          project.id,
+          taskId,
+          input.task,
+          input.taskEn ?? input.task,
+          input.prompt,
+          input.harness,
+          '等待写入许可',
+          'Waiting for write permission',
+          branch,
+          startedAt,
+          startedAt,
+          project.last_commit,
+          JSON.stringify(capabilities),
+          '等待仓库写锁。',
+          'Waiting for the repository writer lock.',
+          'Run queued',
+          'Run queued',
+          JSON.stringify(initialEvidence),
+          JSON.stringify(initialResult),
+          startedAt,
+          startedAt,
+        )
+      this.createSteps(runId)
+      this.db
+        .prepare("UPDATE missions SET status = 'queued', updated_at = ? WHERE id = ?")
+        .run(startedAt, mission.id)
+    })
+
+    const queuedEvent = this.events.appendRunEvent(runId, {
+      kind: 'state',
+      text: '运行已排队，等待隔离工作区与仓库写锁。',
+      textEn: 'Run queued for an isolated worktree and repository writer lock.',
+    })
+    this.updateRun(runId, {
+      last_event: queuedEvent.text,
+      last_event_en: queuedEvent.textEn,
+    })
+    this.events.emitTicker({
+      code: runId,
+      text: `${project.code} 已排队执行 ${input.harness}。`,
+      textEn: `${project.code} queued a ${input.harness} run.`,
+      runId,
+      missionId: mission.id,
+      projectId: project.id,
+    })
+
+    const started = await this.tryStart(runId)
+    if (!started.started) {
+      await this.markQueued(runId, started.reason)
+    }
+    return {
+      run: this.getRunView(runId),
+      lockAcquired: started.lockAcquired,
+    }
+  }
+
+  async tryStart(runId: string): Promise<{
+    started: boolean
+    lockAcquired: boolean
+    reason: string
+  }> {
+    if (this.shuttingDown) return { started: false, lockAcquired: false, reason: 'Server shutting down.' }
+    const row = this.rawRun(runId)
+    if (!row || row.state !== 'queued' || this.starting.has(runId)) {
+      return { started: false, lockAcquired: false, reason: 'Run is not queued.' }
+    }
+    const config = this.config.get()
+    const harnessConfig = this.config.harness(row.harness)
+    if (!harnessConfig.enabled) {
+      return { started: false, lockAcquired: false, reason: `${row.harness} is disabled.` }
+    }
+    const running = this.db
+      .prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state = 'running'")
+      .get(row.harness) as { count: number }
+    if (Number(running.count) >= harnessConfig.maxConcurrency) {
+      return {
+        started: false,
+        lockAcquired: false,
+        reason: `${row.harness} concurrency limit reached.`,
+      }
+    }
+
+    this.starting.add(runId)
+    let lockAcquired = false
+    try {
+      lockAcquired = this.acquireWriterLock(row, config.oneWriterPerRepo)
+      if (!lockAcquired) {
+        return { started: false, lockAcquired: false, reason: 'Repository writer lock is held.' }
+      }
+      const startedAt = nowIso()
+      this.updateRun(runId, {
+        state: 'running',
+        phase: '准备隔离工作区',
+        phase_en: 'Preparing isolated worktree',
+        started_at: startedAt,
+        started_at_en: startedAt,
+        ended_at: null,
+        elapsed_seconds: 0,
+        pid: null,
+        current_activity: '创建 Git Worktree。',
+        current_activity_en: 'Creating a Git worktree.',
+        blocked_reason: null,
+        blocked_reason_en: null,
+        updated_at: startedAt,
+      })
+      this.recalculateMissionStatus(row.mission_id)
+      this.emitRunUpdated(runId)
+      this.events.emitTicker({
+        code: runId,
+        text: `${row.harness} 已取得仓库写锁。`,
+        textEn: `${row.harness} acquired the repository writer lock.`,
+        runId,
+        missionId: row.mission_id,
+        projectId: row.project_id,
+      })
+
+      const setUpStarted = Date.now()
+      this.startLogWriter(row)
+      let worktree = row.worktree
+      if (!worktree || !fs.existsSync(path.join(worktree, '.git'))) {
+        const project = this.projectRow(row.project_id)
+        const created = await this.workspace.createOrReuseWorktree({
+          runId,
+          projectId: row.project_id,
+          projectCode: project.code,
+          projectPath: project.path,
+          projectWriterRoot: project.worktree_root,
+          branch: row.branch,
+          baseCommit: row.base_commit,
+        })
+        worktree = created.worktree
+      }
+      const setupDuration = formatDuration((Date.now() - setUpStarted) / 1000)
+      this.updateRun(runId, {
+        worktree,
+        phase: '执行中',
+        phase_en: 'Executing',
+        current_activity: 'Worktree 已就绪，启动 CLI。',
+        current_activity_en: 'Worktree ready; starting the CLI.',
+      })
+      this.markStep(runId, 0, {
+        state: 'done',
+        duration: setupDuration,
+        summary: `隔离工作区：${worktree}`,
+        summary_en: `Isolated worktree: ${worktree}`,
+      })
+      this.recordSystemEvent(runId, {
+        kind: 'signal',
+        text: '隔离 Worktree 已创建并通过路径校验。',
+        textEn: 'The isolated worktree was created and path-validated.',
+        detail: worktree,
+      })
+
+      const current = this.rawRun(runId)!
+      const adapterConfig = this.config.harness(current.harness)
+      const command = this.env.commandOverrides[current.harness] ?? adapterConfig.endpoint
+      const adapter = this.adapters.get(current.harness)
+      const handle = await adapter.startRun({
+        runId,
+        attempt: current.attempt,
+        cwd: worktree,
+        prompt: current.prompt,
+        command,
+        config: adapterConfig,
+        ...(current.session_id ? { sessionId: current.session_id } : {}),
+        maxLineBytes: this.env.maxProtocolLineBytes,
+        tempDir: this.env.tempDir,
+        onEvent: (event) => this.handleNormalizedEvent(runId, event),
+        onSessionId: (sessionId) => {
+          this.updateRun(runId, { session_id: sessionId })
+        },
+        onLog: (stream, line) => this.handleLogLine(runId, stream, line),
+        onProcessSpawned: (pid) => {
+          this.updateRun(runId, { pid })
+        },
+      })
+      this.activeHandles.set(runId, { handle, startedAt: Date.now() })
+      if (handle.sessionId) this.updateRun(runId, { session_id: handle.sessionId })
+      this.recordSystemEvent(runId, {
+        kind: 'tool',
+        text: `${current.harness} CLI 已启动。`,
+        textEn: `${current.harness} CLI started.`,
+        tool: current.harness,
+        ...(handle.pid ? { detail: `PID ${handle.pid}` } : {}),
+      })
+      this.syncHarnessQueues()
+      const pipeline = handle.completion
+        .then((completion) => this.ensureFinalized(runId, completion))
+        .catch((error) => {
+          this.logger.error({ err: error, runId }, 'Harness pipeline failed')
+          return this.ensureFinalized(runId, {
+            exitCode: null,
+            signal: null,
+            outcome: 'failure',
+            reason: error instanceof Error ? error.message : String(error),
+            protocolFinal: false,
+          })
+        })
+      this.trackPipeline(pipeline)
+      return { started: true, lockAcquired: true, reason: 'Run started.' }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      this.logger.error({ err: error, runId }, 'Unable to start run')
+      await this.ensureFinalized(runId, {
+        exitCode: null,
+        signal: null,
+        outcome: 'failure',
+        reason: `启动失败：${reason}`,
+        protocolFinal: false,
+      })
+      return { started: false, lockAcquired, reason }
+    } finally {
+      this.starting.delete(runId)
+      this.syncHarnessQueues()
+    }
+  }
+
+  async cancelRun(
+    runId: string,
+    reason: string,
+  ): Promise<{ run: RunView; event: RunEvent; releasedProjectId?: string }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const hadLock = this.projectRow(row.project_id).writer_lock === runId
+    if (isTerminal(row.state)) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        `运行处于 ${row.state}，不能取消。`,
+        `A run in ${row.state} state cannot be canceled.`,
+        { runId, state: row.state },
+      )
+    }
+    if (!CANCELABLE_STATES.includes(row.state)) {
+      throw new ApiError(422, 'INVALID_STATE_TRANSITION', '当前状态不能取消。', 'The current state cannot be canceled.', {
+        runId,
+        state: row.state,
+      })
+    }
+
+    this.stopRequests.set(runId, { state: 'canceled', reason, holdLock: false })
+    const active = this.activeHandles.get(runId)
+    if (active) {
+      await active.handle.cancel()
+      const completion = await active.handle.completion
+      await this.ensureFinalized(runId, completion)
+    } else if (row.state === 'running') {
+      await this.ensureFinalized(runId, {
+        exitCode: null,
+        signal: null,
+        outcome: 'failure',
+        reason,
+        protocolFinal: false,
+      })
+    } else {
+      await this.transitionNonRunningToCanceled(runId, reason)
+    }
+    let view = this.getRunView(runId)
+    if (view.state === 'waiting') {
+      await this.transitionNonRunningToCanceled(runId, reason)
+      view = this.getRunView(runId)
+    }
+    const events = this.getRunEvents(runId)
+    const event = events.at(-1) ?? this.events.appendRunEvent(runId, {
+      kind: 'signal',
+      text: `运行已取消：${reason}`,
+      textEn: `Run canceled: ${reason}`,
+    })
+    const project = this.projectRow(row.project_id)
+    const released = hadLock && project.writer_lock !== runId ? project.id : undefined
+    return { run: view, event, ...(released ? { releasedProjectId: released } : {}) }
+  }
+
+  async suspendForApproval(runId: string, reason: string): Promise<RunView> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (isTerminal(row.state)) return this.getRunView(runId)
+    const project = this.projectRow(row.project_id)
+    if (project.writer_lock !== runId) {
+      this.updateRun(runId, {
+        state: 'blocked',
+        blocked_reason: reason,
+        blocked_reason_en: reason,
+        current_activity: reason,
+        current_activity_en: reason,
+        phase: '等待审批',
+        phase_en: 'Waiting for approval',
+      })
+      this.recordSystemEvent(runId, { kind: 'approval', text: reason, textEn: reason })
+      this.recalculateMissionStatus(row.mission_id)
+      return this.getRunView(runId)
+    }
+    this.stopRequests.set(runId, { state: 'blocked', reason, holdLock: true })
+    const active = this.activeHandles.get(runId)
+    if (active) {
+      await active.handle.cancel()
+      const completion = await active.handle.completion
+      await this.ensureFinalized(runId, completion)
+    } else {
+      this.updateRun(runId, {
+        state: 'blocked',
+        blocked_reason: reason,
+        blocked_reason_en: reason,
+        current_activity: reason,
+        current_activity_en: reason,
+        phase: '等待审批',
+        phase_en: 'Waiting for approval',
+        ended_at: nowIso(),
+      })
+      this.recordSystemEvent(runId, { kind: 'approval', text: reason, textEn: reason })
+      this.recalculateMissionStatus(row.mission_id)
+    }
+    return this.getRunView(runId)
+  }
+
+  async retryRun(
+    runId: string,
+    preserveHistory: boolean,
+  ): Promise<{ run: RunView; event: RunEvent }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (!['blocked', 'failed', 'canceled'].includes(row.state)) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '仅 blocked/failed/canceled 运行可以重试。',
+        'Only blocked, failed, or canceled runs can be retried.',
+        { runId, state: row.state },
+      )
+    }
+    const project = this.projectRow(row.project_id)
+    if (project.writer_lock && project.writer_lock !== runId) {
+      throw new ApiError(
+        409,
+        'WRITER_LOCK_CONFLICT',
+        '仓库写锁仍被其他运行占用。',
+        'The repository writer lock is held by another run.',
+        { projectId: project.id, writerLock: project.writer_lock },
+      )
+    }
+    if (project.writer_lock === runId) this.releaseWriterLock(runId, project.id, 'retry')
+    const startedAt = nowIso()
+    const worktreeReady = Boolean(row.worktree && fs.existsSync(path.join(row.worktree, '.git')))
+    const evidence = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
+    this.db.transaction(() => {
+      if (!preserveHistory) {
+        this.db.prepare('DELETE FROM run_events WHERE run_id = ?').run(runId)
+      }
+      this.db
+        .prepare('DELETE FROM run_steps WHERE run_id = ?')
+        .run(runId)
+      this.createSteps(runId, worktreeReady)
+      this.db
+        .prepare(
+          `UPDATE runs SET state = 'queued', phase = '等待重试调度', phase_en = 'Waiting to retry',
+           elapsed_seconds = 0, started_at = ?, started_at_en = ?, ended_at = NULL, pid = NULL,
+           blocked_reason = NULL, blocked_reason_en = NULL, current_activity = '重试运行已排队。',
+           current_activity_en = 'Retry queued.', attempt = attempt + 1, accepted_note = NULL,
+           result_json = ?, evidence_json = ?, log_path = NULL, updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          startedAt,
+          startedAt,
+          JSON.stringify(emptyResult(reviewerFor(row.harness, parseJson<Harness[]>(project.allowed_harnesses_json, [])))),
+          JSON.stringify(evidence),
+          startedAt,
+          runId,
+        )
+    })
+    this.stopRequests.delete(runId)
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'signal',
+      text: `运行进入第 ${row.attempt + 1} 次尝试。`,
+      textEn: `Run entered attempt ${row.attempt + 1}.`,
+    })
+    this.updateRun(runId, { last_event: event.text, last_event_en: event.textEn })
+    this.recalculateMissionStatus(row.mission_id)
+    this.events.emitTicker({
+      code: runId,
+      text: `${runId} 已重新排队。`,
+      textEn: `${runId} was queued for retry.`,
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+    })
+    const result = await this.tryStart(runId)
+    if (!result.started) await this.markQueued(runId, result.reason)
+    return { run: this.getRunView(runId), event }
+  }
+
+  async reassignRun(
+    runId: string,
+    harness: Harness,
+    generateCapsule: boolean,
+  ): Promise<{ run: RunView; event: RunEvent; capsuleArtifact?: ArtifactItem }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (!['queued', 'waiting', 'blocked', 'failed', 'canceled'].includes(row.state)) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '当前状态不允许切换执行引擎。',
+        'The current state does not allow harness reassignment.',
+        { runId, state: row.state },
+      )
+    }
+    if (row.harness === harness) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        '目标 Harness 与当前 Harness 相同。',
+        'The target harness is already assigned.',
+        { runId, harness },
+      )
+    }
+    const project = this.projectRow(row.project_id)
+    const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
+    if (!allowed.includes(harness)) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        `目标 Harness ${harness} 不在仓库允许列表内。`,
+        `Target harness ${harness} is not in the project allow-list.`,
+        { harness, allowedHarnesses: allowed },
+      )
+    }
+    if (row.state === 'blocked' && project.writer_lock === runId) {
+      throw new ApiError(
+        409,
+        'WRITER_LOCK_CONFLICT',
+        '该运行仍持有写锁，需先完成解锁审批。',
+        'The run still holds the writer lock; resolve the unlock approval first.',
+        { projectId: project.id, runId },
+      )
+    }
+    await this.probes.ensureAvailable(harness)
+    let capsule: ArtifactView | undefined
+    if (generateCapsule) {
+      capsule = this.createCapsuleWork(runId, `切换到 ${harness}`)
+    }
+    const caps = capabilitiesFor(this.config, harness)
+    this.updateRun(runId, {
+      harness,
+      capabilities_json: JSON.stringify(caps),
+      session_id: null,
+      state: 'queued',
+      phase: '等待切换后的调度',
+      phase_en: 'Waiting after harness reassignment',
+      current_activity: `执行引擎已切换为 ${harness}。`,
+      current_activity_en: `Harness reassigned to ${harness}.`,
+      blocked_reason: null,
+      blocked_reason_en: null,
+      ended_at: null,
+      pid: null,
+      elapsed_seconds: 0,
+      started_at: nowIso(),
+    })
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'state',
+      text: `执行引擎切换为 ${harness}，旧会话已清除。`,
+      textEn: `Harness reassigned to ${harness}; the previous session was cleared.`,
+    })
+    this.updateRun(runId, { last_event: event.text, last_event_en: event.textEn })
+    this.recalculateMissionStatus(row.mission_id)
+    this.events.emitTicker({
+      code: runId,
+      text: `${runId} 已切换到 ${harness}。`,
+      textEn: `${runId} reassigned to ${harness}.`,
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+    })
+    const result = await this.tryStart(runId)
+    if (!result.started) await this.markQueued(runId, result.reason)
+    return {
+      run: this.getRunView(runId),
+      event,
+      ...(capsule ? { capsuleArtifact: capsule } : {}),
+    }
+  }
+
+  async acceptEvidence(
+    runId: string,
+    note: string,
+  ): Promise<{ run: RunView; event: RunEvent }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (row.state !== 'waiting') {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '仅 waiting 状态运行可以人工验收。',
+        'Only a waiting run can be accepted.',
+        { runId, state: row.state },
+      )
+    }
+    const capabilities = parseJson<Capability[]>(row.capabilities_json, [])
+    if (!capabilities.includes('evidence')) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        '当前 Harness 未提供结构化证据能力。',
+        'The current harness does not expose structured evidence.',
+        { runId, harness: row.harness },
+      )
+    }
+    const evidence = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
+    if (
+      evidence.testsPassed <= 0 ||
+      evidence.testsFailed !== 0 ||
+      evidence.testsPassed + evidence.testsFailed + evidence.testsSkipped === 0
+    ) {
+      throw new ApiError(
+        422,
+        'EVIDENCE_NOT_READY',
+        '没有可解释的全通过测试证据，不能验收。',
+        'There is no explainable passing test evidence to accept.',
+        {
+          testsPassed: evidence.testsPassed,
+          testsFailed: evidence.testsFailed,
+          testsSkipped: evidence.testsSkipped,
+        },
+      )
+    }
+    const result = parseJson<RunResult>(row.result_json, emptyResult(row.harness))
+    result.acceptanceChecks = result.acceptanceChecks.map((check) =>
+      check.id === 'human'
+        ? {
+            ...check,
+            state: 'passed',
+            note: note || '人工已确认测试与 Diff 证据。',
+            noteEn: note || 'Human accepted the test and diff evidence.',
+          }
+        : check,
+    )
+    const endedAt = nowIso()
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE runs SET state = 'passed', phase = '验收通过', phase_en = 'Accepted',
+           accepted_note = ?, result_json = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?,
+           elapsed_seconds = CASE WHEN elapsed_seconds > 0 THEN elapsed_seconds ELSE CAST((julianday(?) - julianday(started_at)) * 86400 AS INTEGER) END
+           WHERE id = ?`,
+        )
+        .run(note || null, JSON.stringify(result), endedAt, endedAt, endedAt, runId)
+    })
+    this.releaseWriterLock(runId, row.project_id, 'evidence accepted')
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'state',
+      text: note ? `人工验收通过：${note}` : '人工验收通过，运行已关闭。',
+      textEn: note ? `Evidence accepted: ${note}` : 'Evidence accepted; run closed.',
+    })
+    this.updateRun(runId, {
+      last_event: event.text,
+      last_event_en: event.textEn,
+      current_activity: '人工验收通过。',
+      current_activity_en: 'Human evidence accepted.',
+    })
+    this.recalculateMissionStatus(row.mission_id)
+    this.emitRunUpdated(runId, { state: 'passed', acceptedNote: note || undefined })
+    this.events.emitTicker({
+      code: runId,
+      text: `${runId} 人工验收通过。`,
+      textEn: `${runId} passed human evidence acceptance.`,
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+    })
+    this.scheduleQueued()
+    return { run: this.getRunView(runId), event }
+  }
+
+  async requireCapability(
+    runId: string,
+    action: 'guide' | 'pause' | 'resume',
+  ): Promise<{ row: RunRow; event: RunEvent }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (isTerminal(row.state)) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '终态运行不接受控制操作。',
+        'Terminal runs do not accept control actions.',
+        { runId, state: row.state },
+      )
+    }
+    const caps = this.config.harness(row.harness).capabilities
+    const supported =
+      (action === 'guide' && caps.midRunInput) ||
+      (action === 'pause' && caps.pause) ||
+      (action === 'resume' && caps.resume)
+    if (!supported) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        `当前执行引擎 ${row.harness} 不支持 ${action}。`,
+        `The ${row.harness} harness does not support ${action}.`,
+        { runId, harness: row.harness, action },
+      )
+    }
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'signal',
+      text: `控制操作 ${action} 已被接受。`,
+      textEn: `Control action ${action} accepted.`,
+    })
+    return { row, event }
+  }
+
+  getRunView(runId: string): RunView {
+    const row = this.db
+      .prepare(
+        `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
+                projects.code AS project_code, projects.name AS project_name,
+                projects.name_en AS project_name_en
+         FROM runs JOIN missions ON missions.id = runs.mission_id
+         JOIN projects ON projects.id = runs.project_id WHERE runs.id = ?`,
+      )
+      .get(runId) as unknown as RunRow | undefined
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const events = this.getRunEvents(runId)
+    const steps = this.getSteps(runId).map(rowToStep)
+    const evidenceBase = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
+    const artifactViews = this.artifactService.listForRun(runId)
+    const evidence: RunEvidence = {
+      ...emptyEvidence(),
+      ...evidenceBase,
+      artifacts: artifactViews.map(artifactMetadata),
+    }
+    const result = {
+      ...emptyResult(row.harness),
+      ...parseJson<RunResult>(row.result_json, emptyResult(row.harness)),
+    }
+    const capabilities = parseJson<Capability[]>(
+      row.capabilities_json,
+      capabilitiesFor(this.config, row.harness),
+    )
+    const elapsed =
+      row.state === 'running'
+        ? Math.max(
+            Number(row.elapsed_seconds),
+            Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000)),
+          )
+        : Number(row.elapsed_seconds)
+    const run: RunView = {
+      id: row.id,
+      taskId: row.task_id,
+      task: row.task,
+      taskEn: row.task_en,
+      projectId: row.project_id,
+      projectCode: row.project_code ?? '',
+      projectName: row.project_name ?? '',
+      missionId: row.mission_id,
+      missionName: row.mission_name ?? '',
+      missionNameEn: row.mission_name_en ?? row.mission_name ?? '',
+      harness: row.harness,
+      phase: row.phase,
+      phaseEn: row.phase_en,
+      state: row.state,
+      elapsedSeconds: elapsed,
+      startedAt: row.started_at,
+      ...(row.started_at_en ? { startedAtEn: row.started_at_en } : {}),
+      branch: row.branch,
+      worktree: row.worktree,
+      capabilities,
+      currentActivity: row.current_activity,
+      currentActivityEn: row.current_activity_en,
+      lastEvent: row.last_event,
+      lastEventEn: row.last_event_en,
+      events,
+      evidence,
+      steps,
+      result,
+      ...(row.blocked_reason ? { blockedReason: row.blocked_reason } : {}),
+      ...(row.blocked_reason_en ? { blockedReasonEn: row.blocked_reason_en } : {}),
+      attempt: Number(row.attempt),
+      createdAt: row.created_at,
+      ...(row.session_id ? { sessionId: row.session_id } : {}),
+      ...(row.accepted_note ? { acceptedNote: row.accepted_note } : {}),
+    }
+    return run
+  }
+
+  listRuns(filters: {
+    missionId?: string
+    projectId?: string
+    harness?: Harness
+    state?: RunState
+    q?: string
+    sort?: string
+    dir?: 'asc' | 'desc'
+  }): { items: RunView[]; total: number } {
+    const clauses: string[] = []
+    const parameters: string[] = []
+    if (filters.missionId) {
+      clauses.push('runs.mission_id = ?')
+      parameters.push(filters.missionId)
+    }
+    if (filters.projectId) {
+      clauses.push('runs.project_id = ?')
+      parameters.push(filters.projectId)
+    }
+    if (filters.harness) {
+      clauses.push('runs.harness = ?')
+      parameters.push(filters.harness)
+    }
+    if (filters.state) {
+      clauses.push('runs.state = ?')
+      parameters.push(filters.state)
+    }
+    if (filters.q) {
+      clauses.push(
+        '(lower(runs.task) LIKE ? OR lower(runs.task_id) LIKE ? OR lower(runs.last_event) LIKE ? OR lower(runs.current_activity) LIKE ?)',
+      )
+      const query = `%${filters.q.toLowerCase()}%`
+      parameters.push(query, query, query, query)
+    }
+    const allowedSort: Record<string, string> = {
+      state: 'runs.state',
+      harness: 'runs.harness',
+      project: 'projects.code',
+      task: 'runs.task',
+      elapsed: 'runs.elapsed_seconds',
+      startedAt: 'runs.started_at',
+      updated: 'runs.updated_at',
+    }
+    const order = allowedSort[filters.sort ?? 'updated'] ?? allowedSort.updated
+    const direction = filters.dir === 'asc' ? 'ASC' : 'DESC'
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+    const rows = this.db
+      .prepare(`SELECT runs.id FROM runs JOIN projects ON projects.id = runs.project_id ${where} ORDER BY ${order} ${direction}`)
+      .all(...parameters) as Array<{ id: string }>
+    return { items: rows.map((row) => this.getRunView(row.id)), total: rows.length }
+  }
+
+  listRunsForMission(missionId: string): RunView[] {
+    return this.listRuns({ missionId, sort: 'startedAt', dir: 'asc' }).items
+  }
+
+  getRunEvents(runId: string): RunEvent[] {
+    if (!this.rawRun(runId)) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    }
+    const rows = this.db
+      .prepare('SELECT * FROM run_events WHERE run_id = ? ORDER BY seq ASC')
+      .all(runId) as unknown as RunEventRow[]
+    return rows.map(rowToRunEvent)
+  }
+
+  getEventPage(
+    runId: string,
+    afterEventId: string | undefined,
+    limit: number,
+  ): { items: RunEvent[]; hasMore: boolean } {
+    if (!this.rawRun(runId)) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    }
+    let afterSeq = 0
+    if (afterEventId) {
+      const existing = this.db
+        .prepare('SELECT seq FROM run_events WHERE run_id = ? AND id = ?')
+        .get(runId, afterEventId) as { seq: number } | undefined
+      if (!existing) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'afterEventId 不属于该运行。', 'afterEventId does not belong to this run.', {
+          afterEventId,
+        })
+      }
+      afterSeq = Number(existing.seq)
+    }
+    const rows = this.db
+      .prepare('SELECT * FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+      .all(runId, afterSeq, limit + 1) as unknown as RunEventRow[]
+    const hasMore = rows.length > limit
+    return {
+      items: rows.slice(0, limit).map(rowToRunEvent),
+      hasMore,
+    }
+  }
+
+  async getLogs(
+    runId: string,
+    offset: number,
+    limit: number,
+  ): Promise<{ lines: string[]; nextOffset: number }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const writer = this.logWriters.get(runId)
+    if (writer) return writer.readPage(offset, limit)
+    if (!row.log_path) return { lines: [], nextOffset: offset }
+    return readLogPage(row.log_path, offset, limit)
+  }
+
+  async getDiff(runId: string): Promise<{
+    filesTouched: number
+    insertions: number
+    deletions: number
+    diffFiles: DiffFile[]
+  }> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const diff = row.worktree ? await this.workspace.collectDiff(row.worktree) : {
+      filesTouched: 0,
+      insertions: 0,
+      deletions: 0,
+      diffFiles: [],
+      patch: '',
+    }
+    this.events.emit(
+      'run.diff.updated',
+      {
+        runId,
+        filesTouched: diff.filesTouched,
+        insertions: diff.insertions,
+        deletions: diff.deletions,
+        diffFiles: diff.diffFiles,
+      },
+      { runId, missionId: row.mission_id, projectId: row.project_id },
+    )
+    return {
+      filesTouched: diff.filesTouched,
+      insertions: diff.insertions,
+      deletions: diff.deletions,
+      diffFiles: diff.diffFiles,
+    }
+  }
+
+  createCapsule(runId: string): ArtifactView {
+    return this.createCapsuleWork(runId)
+  }
+
+  releaseWriterLock(runId: string, projectId: string, reason: string): boolean {
+    const project = this.projectRow(projectId)
+    if (project.writer_lock !== runId) return false
+    const time = nowIso()
+    this.db.transaction(() => {
+      this.db
+        .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ? AND writer_lock = ?')
+        .run(time, time, projectId, runId)
+    })
+    const updated = this.projectRow(projectId)
+    this.events.emit(
+      'project.lock.changed',
+      {
+        projectId,
+        code: updated.code,
+        writerLock: updated.writer_lock,
+        lastActivity: updated.last_activity ?? time,
+      },
+      { runId, projectId },
+    )
+    this.events.emitTicker({
+      code: updated.code,
+      text: `${updated.code} 写锁已释放（${reason}）。`,
+      textEn: `${updated.code} writer lock released (${reason}).`,
+      runId,
+      projectId,
+    })
+    this.syncHarnessQueues()
+    this.scheduleQueued()
+    return true
+  }
+
+  notifyCapacityReleased(): void {
+    this.scheduleQueued()
+  }
+
+  recordApprovalEvent(runId: string, text: string, textEn: string): RunEvent {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const event = this.events.appendRunEvent(runId, { kind: 'approval', text, textEn })
+    this.updateRun(runId, { last_event: text, last_event_en: textEn })
+    this.emitRunUpdated(runId)
+    return event
+  }
+
+  private handleNormalizedEvent(
+    runId: string,
+    event: import('./types.js').NormalizedAdapterEvent,
+  ): void {
+    const row = this.rawRun(runId)
+    if (!row || isTerminal(row.state)) return
+    const text = truncateText(event.text.trim() || `${row.harness} event`, 8000)
+    const textEn = truncateText(event.textEn?.trim() || text, 8000)
+    const detail = event.detail ? truncateText(event.detail, 8000) : undefined
+    let kind: RunEvent['kind'] = 'state'
+    if (event.kind === 'tool_call' || event.kind === 'tool_result') kind = 'tool'
+    if (event.kind === 'error') kind = 'signal'
+    const lower = `${text}\n${detail ?? ''}\n${event.tool ?? ''}`.toLowerCase()
+    if (/\bgit\s+commit\b/.test(lower)) kind = 'commit'
+    const runEvent = this.events.appendRunEvent(runId, {
+      kind,
+      text,
+      textEn,
+      ...(detail ? { detail, detailEn: detail } : {}),
+      ...(event.tool ? { tool: event.tool } : {}),
+    })
+    this.appendProtocolLines(runId, `${event.text}\n${event.detail ?? ''}`)
+    const updatedAt = nowIso()
+    this.updateRun(runId, {
+      last_event: text,
+      last_event_en: textEn,
+      current_activity: text.slice(0, 500),
+      current_activity_en: textEn.slice(0, 500),
+      updated_at: updatedAt,
+    })
+    this.emitRunUpdated(runId, {
+      lastEvent: text,
+      lastEventEn: textEn,
+      currentActivity: text.slice(0, 500),
+      currentActivityEn: textEn.slice(0, 500),
+    })
+
+    const firstStep = this.getSteps(runId).find((step) => step.step_index === 0)
+    if (firstStep && ['pending', 'active'].includes(firstStep.state) && row.worktree) {
+      this.markStep(runId, 0, { state: 'done' })
+    }
+    if (['session', 'status', 'text', 'thinking', 'tool_call', 'tool_result', 'final'].includes(event.kind)) {
+      const step = this.getStep(runId, 1)
+      if (step && step.state === 'pending') this.markStep(runId, 1, { state: 'active' })
+    }
+
+    const isFileChange = /\b(apply_patch|write|edit|create|replace|patch|mkdir|rm|mv)\b/.test(lower)
+    const isTestCommand = /\b(vitest|jest|pytest|node\s+--test|npm\s+(run\s+)?test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|dotnet\s+test)\b/.test(lower)
+    if (event.kind === 'tool_call') {
+      const index = isTestCommand ? 3 : isFileChange ? 2 : 1
+      const step = this.getStep(runId, index)
+      if (step) {
+        this.markStep(runId, index, {
+          tool_calls: Number(step.tool_calls) + 1,
+          ...(step.state === 'pending' ? { state: 'active' as const } : {}),
+        })
+      }
+    }
+    if (isFileChange) {
+      const step = this.getStep(runId, 2)
+      if (step && step.state === 'pending') this.markStep(runId, 2, { state: 'active' })
+    }
+    if (isTestCommand) {
+      const step = this.getStep(runId, 3)
+      if (step && step.state === 'pending') this.markStep(runId, 3, { state: 'active' })
+    }
+
+    const lines = `${event.text}\n${event.detail ?? ''}`.split(/\r?\n/)
+    const summary = parseTestSummary(lines)
+    if (summary.detected) {
+      const testEvent = this.events.appendRunEvent(runId, {
+        kind: 'test',
+        text: `测试摘要：${summary.testsPassed} 通过，${summary.testsFailed} 失败，${summary.testsSkipped} 跳过。`,
+        textEn: `Tests: ${summary.testsPassed} passed, ${summary.testsFailed} failed, ${summary.testsSkipped} skipped.`,
+        detail: summary.explanation,
+      })
+      this.updateRun(runId, {
+        last_event: testEvent.text,
+        last_event_en: testEvent.textEn,
+      })
+      this.markStep(runId, 3, {
+        state: summary.testsFailed > 0 ? 'failed' : 'done',
+        summary: `${summary.testsPassed} passed / ${summary.testsFailed} failed / ${summary.testsSkipped} skipped`,
+        summary_en: `${summary.testsPassed} passed / ${summary.testsFailed} failed / ${summary.testsSkipped} skipped`,
+      })
+    }
+    void runEvent
+  }
+
+  private handleLogLine(runId: string, stream: 'stdout' | 'stderr', line: string): void {
+    const writer = this.logWriters.get(runId)
+    if (!writer) return
+    const offset = writer.append(line)
+    const row = this.rawRun(runId)
+    if (!row) return
+    this.events.emit(
+      'run.log.chunk',
+      { runId, lines: [line], offset },
+      { runId, missionId: row.mission_id, projectId: row.project_id },
+    )
+    void stream
+  }
+
+  private appendProtocolLines(runId: string, value: string): void {
+    const existing = this.protocolLines.get(runId) ?? []
+    for (const line of value.split(/\r?\n/)) {
+      if (line) existing.push(line.slice(0, 4000))
+    }
+    while (existing.length > 8000) existing.shift()
+    this.protocolLines.set(runId, existing)
+  }
+
+  private async ensureFinalized(
+    runId: string,
+    completion?: AdapterCompletion,
+  ): Promise<RunView | null> {
+    const existing = this.finalizers.get(runId)
+    if (existing) return existing
+    const finalizer = this.finalizeRun(runId, completion)
+      .catch((error) => {
+        this.logger.error({ err: error, runId }, 'Run finalization failed')
+        return this.forceFailure(runId, error)
+      })
+      .finally(() => {
+        this.finalizers.delete(runId)
+      })
+    this.finalizers.set(runId, finalizer)
+    return finalizer
+  }
+
+  private async finalizeRun(
+    runId: string,
+    completion?: AdapterCompletion,
+  ): Promise<RunView | null> {
+    let row = this.rawRun(runId)
+    if (!row) return null
+    if (isTerminal(row.state) || row.state === 'blocked') {
+      this.cleanupRunRuntime(runId)
+      return this.getRunView(runId)
+    }
+    if (!['running', 'queued', 'waiting', 'paused'].includes(row.state)) {
+      return this.getRunView(runId)
+    }
+    const stop = this.stopRequests.get(runId)
+    const writer = this.logWriters.get(runId)
+    if (writer) await writer.flush()
+    const diff = row.worktree
+      ? await this.workspace.collectDiff(row.worktree)
+      : { filesTouched: 0, insertions: 0, deletions: 0, diffFiles: [], patch: '' }
+    const commit = row.worktree ? await this.workspace.latestCommit(row.worktree) : emptyEvidence().commit
+    const rawLines = this.protocolLines.get(runId) ?? []
+    const fallbackLines = writer?.recentLines() ?? []
+    const summary = parseTestSummary(rawLines.length ? rawLines : fallbackLines)
+    const completedAt = nowIso()
+    const elapsed = Math.max(
+      Number(row.elapsed_seconds),
+      Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000)),
+    )
+    const cancelRequested = stop?.state === 'canceled'
+    const blockedRequested = stop?.state === 'blocked'
+    let state: RunState
+    let reason: string
+    if (blockedRequested) {
+      state = 'blocked'
+      reason = stop.reason
+    } else if (cancelRequested) {
+      state = 'canceled'
+      reason = stop.reason
+    } else if (this.shuttingDown) {
+      state = 'failed'
+      reason = 'Server shut down while the run was active.'
+    } else if (completion?.outcome === 'success' && summary.testsFailed > 0) {
+      state = 'failed'
+      reason = `测试存在 ${summary.testsFailed} 个失败。`
+    } else if (completion?.outcome === 'success') {
+      state = 'waiting'
+      reason = summary.detected
+        ? 'CLI 已完成，等待人工验收测试与 Diff 证据。'
+        : 'CLI 已完成，但未解析到测试摘要，等待人工审阅。'
+    } else {
+      state = 'failed'
+      reason = completion?.reason ?? 'CLI 执行失败。'
+    }
+    if (state !== 'blocked' && !stop?.holdLock) {
+      // Release after evidence collection below; the flag only controls a
+      // writer-lock approval waiting state.
+    }
+    await this.finalizeSteps(runId, row, diff, summary, state, elapsed)
+    const evidence = emptyEvidence()
+    evidence.filesTouched = diff.filesTouched
+    evidence.insertions = diff.insertions
+    evidence.deletions = diff.deletions
+    evidence.testsPassed = summary.testsPassed
+    evidence.testsFailed = summary.testsFailed
+    evidence.testsSkipped = summary.testsSkipped
+    evidence.commit = commit
+    evidence.diffFiles = diff.diffFiles
+    const artifactsBefore: ArtifactItem[] = []
+    const patchArtifact = this.artifactService.createFromText({
+      runId,
+      name: `${runId}-attempt-${row.attempt}.patch`,
+      kind: 'patch',
+      content: diff.patch,
+      summary: `真实 git diff：${diff.filesTouched} 个文件，+${diff.insertions}/-${diff.deletions}。`,
+      summaryEn: `Real git diff: ${diff.filesTouched} files, +${diff.insertions}/-${diff.deletions}.`,
+    })
+    artifactsBefore.push(artifactMetadata(patchArtifact))
+    const logArtifact = await this.artifactService.createFromFile({
+      runId,
+      name: `${runId}-attempt-${row.attempt}.log`,
+      kind: 'log',
+      sourcePath: row.log_path ?? '',
+      summary: 'CLI stdout/stderr 原始日志。',
+      summaryEn: 'Raw CLI stdout/stderr log.',
+    })
+    artifactsBefore.push(artifactMetadata(logArtifact))
+    const testReport = {
+      runId,
+      attempt: row.attempt,
+      harness: row.harness,
+      generatedAt: completedAt,
+      detected: summary.detected,
+      explanation: summary.explanation,
+      testsPassed: summary.testsPassed,
+      testsFailed: summary.testsFailed,
+      testsSkipped: summary.testsSkipped,
+      source: 'CLI log regex parser',
+    }
+    const testArtifact = this.artifactService.createFromText({
+      runId,
+      name: `${runId}-attempt-${row.attempt}.test-report.json`,
+      kind: 'test-report',
+      content: `${JSON.stringify(testReport, null, 2)}\n`,
+      summary: summary.detected
+        ? `${summary.testsPassed} 通过 / ${summary.testsFailed} 失败 / ${summary.testsSkipped} 跳过。`
+        : '未识别到测试摘要；未推断成功。',
+      summaryEn: summary.detected
+        ? `${summary.testsPassed} passed / ${summary.testsFailed} failed / ${summary.testsSkipped} skipped.`
+        : 'No test summary was recognized; success was not inferred.',
+    })
+    artifactsBefore.push(artifactMetadata(testArtifact))
+    const manifest = {
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+      harness: row.harness,
+      state,
+      branch: row.branch,
+      worktree: row.worktree,
+      baseCommit: row.base_commit,
+      completedAt,
+      evidence: {
+        filesTouched: diff.filesTouched,
+        insertions: diff.insertions,
+        deletions: diff.deletions,
+        testsPassed: summary.testsPassed,
+        testsFailed: summary.testsFailed,
+        testsSkipped: summary.testsSkipped,
+      },
+      artifacts: artifactsBefore.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        checksum: item.checksum,
+        size: item.size,
+      })),
+    }
+    const manifestArtifact = this.artifactService.createFromText({
+      runId,
+      name: `${runId}-attempt-${row.attempt}.manifest.json`,
+      kind: 'manifest',
+      content: `${JSON.stringify(manifest, null, 2)}\n`,
+      summary: '运行证据与产物清单。',
+      summaryEn: 'Run evidence and artifact manifest.',
+    })
+    const allArtifacts = this.artifactService.listForRun(runId).map(artifactMetadata)
+    evidence.artifacts = allArtifacts
+    const acceptanceChecks = buildAcceptanceChecks(state, diff, summary)
+    const result: RunResult = {
+      summary: reason,
+      summaryEn: reason,
+      contractImpact: '当前后端未执行契约差异评估。',
+      contractImpactEn: 'The current backend did not evaluate contract impact.',
+      crossReview: {
+        reviewer: reviewerFor(row.harness, parseJson<Harness[]>(
+          (this.projectRow(row.project_id).allowed_harnesses_json),
+          [row.harness],
+        )),
+        state: 'pending',
+        note: '交叉审查未自动执行。',
+        noteEn: 'Cross-review was not executed automatically.',
+        updatedAt: completedAt,
+      },
+      acceptanceChecks,
+      testCases: [] as TestCaseResult[],
+      rawLogs: (writer?.recentLines(100) ?? []).slice(-100),
+    }
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE runs SET state = ?, phase = ?, phase_en = ?, elapsed_seconds = ?,
+           ended_at = ?, pid = NULL, blocked_reason = ?, blocked_reason_en = ?,
+           current_activity = ?, current_activity_en = ?, evidence_json = ?,
+           result_json = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          state,
+          state === 'waiting' ? '等待验收' : state === 'blocked' ? '等待审批' : state === 'canceled' ? '已取消' : '运行失败',
+          state === 'waiting' ? 'Waiting for acceptance' : state === 'blocked' ? 'Waiting for approval' : state === 'canceled' ? 'Canceled' : 'Failed',
+          elapsed,
+          completedAt,
+          state === 'waiting' ? null : reason,
+          state === 'waiting' ? null : reason,
+          state === 'waiting' ? '等待人工验收。' : reason,
+          state === 'waiting' ? 'Waiting for human acceptance.' : reason,
+          JSON.stringify(evidence),
+          JSON.stringify(result),
+          completedAt,
+          runId,
+        )
+    })
+    this.markFinalEvent(runId, state, reason)
+    if (!stop?.holdLock) {
+      this.releaseWriterLock(runId, row.project_id, state)
+    }
+    this.recalculateMissionStatus(row.mission_id)
+    this.events.emit(
+      'run.diff.updated',
+      {
+        runId,
+        filesTouched: diff.filesTouched,
+        insertions: diff.insertions,
+        deletions: diff.deletions,
+        diffFiles: diff.diffFiles,
+      },
+      { runId, missionId: row.mission_id, projectId: row.project_id },
+    )
+    this.emitRunUpdated(runId, {
+      state,
+      phase: state === 'waiting' ? '等待验收' : state === 'blocked' ? '等待审批' : state === 'canceled' ? '已取消' : '运行失败',
+      elapsedSeconds: elapsed,
+      blockedReason: state === 'waiting' ? undefined : reason,
+    })
+    this.events.emitTicker({
+      code: runId,
+      text: `${runId} 结束：${state}。`,
+      textEn: `${runId} finished: ${state}.`,
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+    })
+    this.cleanupRunRuntime(runId)
+    this.protocolLines.delete(runId)
+    this.stopRequests.delete(runId)
+    this.syncHarnessQueues()
+    this.scheduleQueued()
+    const config = this.config.get()
+    if (config.autoContextCapsule && ['waiting', 'failed', 'canceled'].includes(state)) {
+      try {
+        this.createCapsuleWork(runId)
+      } catch (error) {
+        this.logger.warn({ err: error, runId }, 'Automatic capsule creation failed')
+      }
+    }
+    return this.getRunView(runId)
+  }
+
+  private async finalizeSteps(
+    runId: string,
+    row: RunRow,
+    diff: { filesTouched: number; insertions: number; deletions: number },
+    tests: ReturnType<typeof parseTestSummary>,
+    state: RunState,
+    elapsed: number,
+  ): Promise<void> {
+    const worktreeReady = Boolean(row.worktree && fs.existsSync(path.join(row.worktree, '.git')))
+    const step0 = this.getStep(runId, 0)
+    if (step0) {
+      if (worktreeReady) {
+        this.markStep(runId, 0, {
+          state: 'done',
+          summary: '隔离工作区已建立。',
+          summary_en: 'Isolated worktree established.',
+        })
+      } else {
+        this.markStep(runId, 0, {
+          state: 'failed',
+          summary: '隔离工作区未建立。',
+          summary_en: 'The isolated worktree was not established.',
+        })
+      }
+    }
+    const step1 = this.getStep(runId, 1)
+    if (step1 && step1.state === 'pending') {
+      this.markStep(runId, 1, {
+        state: 'pending',
+        summary: '没有可识别的契约检查点事件。',
+        summary_en: 'No recognizable contract checkpoint event was emitted.',
+      })
+    }
+    const step2 = this.getStep(runId, 2)
+    if (step2) {
+      this.markStep(runId, 2, {
+        state: diff.filesTouched > 0 ? 'done' : state === 'failed' ? 'failed' : step2.state,
+        duration: formatDuration(elapsed),
+        summary:
+          diff.filesTouched > 0
+            ? `Git Diff 证据：${diff.filesTouched} 文件，+${diff.insertions}/-${diff.deletions}。`
+            : '没有检测到工作区变更。',
+        summary_en:
+          diff.filesTouched > 0
+            ? `Git diff evidence: ${diff.filesTouched} files, +${diff.insertions}/-${diff.deletions}.`
+            : 'No worktree changes were detected.',
+      })
+    }
+    const step3 = this.getStep(runId, 3)
+    if (step3) {
+      this.markStep(runId, 3, {
+        state: tests.detected ? (tests.testsFailed > 0 ? 'failed' : 'done') : step3.state,
+        duration: formatDuration(elapsed),
+        summary: tests.detected
+          ? `${tests.testsPassed} passed / ${tests.testsFailed} failed / ${tests.testsSkipped} skipped`
+          : step3.state === 'active'
+            ? '观察到测试命令，但未解析到摘要。'
+            : '没有可识别的测试证据。',
+        summary_en: tests.detected
+          ? `${tests.testsPassed} passed / ${tests.testsFailed} failed / ${tests.testsSkipped} skipped`
+          : step3.state === 'active'
+            ? 'A test command was observed, but no summary was parsed.'
+            : 'No recognizable test evidence was found.',
+      })
+    }
+    const step4 = this.getStep(runId, 4)
+    if (step4 && step4.state !== 'pending') {
+      this.markStep(runId, 4, {
+        state: 'pending',
+        summary: '未执行自动交叉审查。',
+        summary_en: 'No automated cross-review was executed.',
+      })
+    }
+  }
+
+  private markFinalEvent(runId: string, state: RunState, reason: string): RunEvent {
+    const text =
+      state === 'waiting'
+        ? '运行完成，等待人工验收。'
+        : state === 'canceled'
+          ? `运行已取消：${reason}`
+          : state === 'blocked'
+            ? `运行已阻断：${reason}`
+            : `运行失败：${reason}`
+    const textEn =
+      state === 'waiting'
+        ? 'Run completed and awaits human evidence acceptance.'
+        : state === 'canceled'
+          ? `Run canceled: ${reason}`
+          : state === 'blocked'
+            ? `Run blocked: ${reason}`
+            : `Run failed: ${reason}`
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'signal',
+      text,
+      textEn,
+    })
+    this.updateRun(runId, { last_event: text, last_event_en: textEn })
+    return event
+  }
+
+  private async transitionNonRunningToCanceled(runId: string, reason: string): Promise<void> {
+    const row = this.rawRun(runId)
+    if (!row || isTerminal(row.state)) return
+    const now = nowIso()
+    this.db
+      .prepare(
+        `UPDATE runs SET state = 'canceled', phase = '已取消', phase_en = 'Canceled',
+         ended_at = COALESCE(ended_at, ?), blocked_reason = ?, blocked_reason_en = ?,
+         current_activity = ?, current_activity_en = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(now, reason, reason, reason, reason, now, runId)
+    this.releaseWriterLock(runId, row.project_id, 'canceled')
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'signal',
+      text: `运行已取消：${reason}`,
+      textEn: `Run canceled: ${reason}`,
+    })
+    this.updateRun(runId, { last_event: event.text, last_event_en: event.textEn })
+    this.recalculateMissionStatus(row.mission_id)
+    this.emitRunUpdated(runId, { state: 'canceled', blockedReason: reason })
+    this.events.emitTicker({
+      code: runId,
+      text: `${runId} 已取消。`,
+      textEn: `${runId} was canceled.`,
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+    })
+    this.cleanupRunRuntime(runId)
+  }
+
+  private createCapsuleWork(runId: string, assignmentNote?: string): ArtifactView {
+    const run = this.getRunView(runId)
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const artifacts = run.evidence.artifacts
+      .map((item) => `- ${item.kind}: ${item.name} (${item.checksum.slice(0, 12)}…)`)
+      .join('\n')
+    const events = run.events
+      .slice(-30)
+      .map((event) => `- ${event.time} [${event.kind}] ${event.text}`)
+      .join('\n')
+    const content = `# RELAY Context Capsule\n\n` +
+      `- Run: ${run.id} (attempt ${run.attempt})\n` +
+      `- Harness: ${run.harness}${assignmentNote ? ` — ${assignmentNote}` : ''}\n` +
+      `- Mission: ${run.missionName} (${run.missionId})\n` +
+      `- Project: ${run.projectName} (${run.projectCode})\n` +
+      `- Branch: ${run.branch}\n` +
+      `- Worktree: ${run.worktree}\n` +
+      `- State: ${run.state}\n\n` +
+      `## Task\n\n${truncateText(row.prompt, 12000)}\n\n` +
+      `## Evidence\n\n` +
+      `- Files touched: ${run.evidence.filesTouched}\n` +
+      `- Insertions: ${run.evidence.insertions}\n` +
+      `- Deletions: ${run.evidence.deletions}\n` +
+      `- Tests: ${run.evidence.testsPassed} passed / ${run.evidence.testsFailed} failed / ${run.evidence.testsSkipped} skipped\n` +
+      `- Commit: ${run.evidence.commit.sha || 'none'} ${run.evidence.commit.message}\n\n` +
+      `## Artifacts\n\n${artifacts || 'No artifacts yet.'}\n\n` +
+      `## Recent Events\n\n${events || 'No events.'}\n`
+    const artifact = this.artifactService.createFromText({
+      runId,
+      name: `${runId}-attempt-${run.attempt}-capsule.md`,
+      kind: 'capsule',
+      content,
+      summary: assignmentNote ? `上下文胶囊：${assignmentNote}` : '可移植运行上下文胶囊。',
+      summaryEn: assignmentNote
+        ? `Context capsule: ${assignmentNote}`
+        : 'Portable run context capsule.',
+    })
+    const evidence = run.evidence
+    evidence.artifacts = this.artifactService.listForRun(runId).map(artifactMetadata)
+    this.updateRun(runId, { evidence_json: JSON.stringify(evidence) })
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'artifact',
+      text: `上下文胶囊已生成：${artifact.name}`,
+      textEn: `Context capsule created: ${artifact.name}`,
+    })
+    this.updateRun(runId, { last_event: event.text, last_event_en: event.textEn })
+    this.emitRunUpdated(runId)
+    return artifact
+  }
+
+  private acquireWriterLock(row: RunRow, oneWriterPerRepo: boolean): boolean {
+    const now = nowIso()
+    const acquired = this.db.transaction(() => {
+      const project = this.db
+        .prepare('SELECT writer_lock FROM projects WHERE id = ?')
+        .get(row.project_id) as { writer_lock: string | null } | undefined
+      if (!project) return false
+      if (oneWriterPerRepo && project.writer_lock && project.writer_lock !== row.id) return false
+      this.db
+        .prepare('UPDATE projects SET writer_lock = ?, last_activity = ?, updated_at = ? WHERE id = ?')
+        .run(row.id, now, now, row.project_id)
+      return true
+    })
+    if (acquired) {
+      const project = this.projectRow(row.project_id)
+      this.events.emit(
+        'project.lock.changed',
+        {
+          projectId: project.id,
+          code: project.code,
+          writerLock: row.id,
+          lastActivity: now,
+        },
+        { runId: row.id, projectId: project.id },
+      )
+    }
+    return acquired
+  }
+
+  private async markQueued(runId: string, reason: string): Promise<void> {
+    const row = this.rawRun(runId)
+    if (!row || row.state !== 'queued') return
+    if (row.current_activity === reason) return
+    this.updateRun(runId, {
+      current_activity: reason,
+      current_activity_en: reason,
+      phase: '排队中',
+      phase_en: 'Queued',
+      last_event: reason,
+      last_event_en: reason,
+    })
+    this.emitRunUpdated(runId, { currentActivity: reason, currentActivityEn: reason })
+  }
+
+  private scheduleQueued(): void {
+    if (this.shuttingDown) return
+    if (this.queueSweepRunning) {
+      this.queueSweepAgain = true
+      return
+    }
+    this.queueSweepRunning = true
+    const sweep = (async () => {
+      const rows = this.db
+        .prepare("SELECT id FROM runs WHERE state = 'queued' ORDER BY created_at ASC LIMIT 100")
+        .all() as Array<{ id: string }>
+      for (const row of rows) {
+        if (this.shuttingDown) break
+        await this.tryStart(row.id)
+      }
+    })()
+      .catch((error) => this.logger.error({ err: error }, 'Queue sweep failed'))
+      .finally(() => {
+        this.queueSweepRunning = false
+        if (this.queueSweepAgain) {
+          this.queueSweepAgain = false
+          this.scheduleQueued()
+        }
+      })
+    this.trackPipeline(sweep)
+  }
+
+  private trackPipeline(promise: Promise<unknown>): void {
+    this.activePipelines.add(promise)
+    void promise.finally(() => {
+      this.activePipelines.delete(promise)
+    })
+  }
+
+  private recalculateMissionStatus(missionId: string): MissionStatus {
+    const rows = this.db
+      .prepare('SELECT state FROM runs WHERE mission_id = ?')
+      .all(missionId) as Array<{ state: RunState }>
+    let status: MissionStatus = 'planned'
+    if (rows.some((row) => row.state === 'running')) status = 'live'
+    else if (rows.some((row) => row.state === 'waiting')) status = 'watching'
+    else if (rows.some((row) => row.state === 'blocked')) status = 'blocked'
+    else if (rows.some((row) => row.state === 'queued')) status = 'queued'
+    this.db.prepare('UPDATE missions SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), missionId)
+    return status
+  }
+
+  private syncHarnessQueues(): void {
+    for (const harness of ['DSH', 'OPENCODE', 'PI'] as Harness[]) {
+      try {
+        const row = this.db
+          .prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state IN ('queued','running')")
+          .get(harness) as { count: number }
+        this.config.setHarnessQueue(harness, Number(row.count))
+      } catch (error) {
+        this.logger.warn({ err: error, harness }, 'Unable to update harness queue size')
+      }
+    }
+  }
+
+  private createSteps(runId: string, workspaceDone = false): void {
+    const insert = this.db.prepare(
+      `INSERT INTO run_steps(run_id, step_index, id, label, label_en, state, duration, tool_calls, summary, summary_en)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '')`,
+    )
+    STEP_DEFINITIONS.forEach(([label, labelEn], index) => {
+      insert.run(
+        runId,
+        index,
+        `${runId}-STEP-${index + 1}`,
+        label,
+        labelEn,
+        index === 0 && workspaceDone ? 'done' : 'pending',
+        '—',
+      )
+    })
+  }
+
+  private getSteps(runId: string): StepRow[] {
+    return this.db
+      .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
+      .all(runId) as unknown as StepRow[]
+  }
+
+  private getStep(runId: string, index: number): StepRow | undefined {
+    return this.db
+      .prepare('SELECT * FROM run_steps WHERE run_id = ? AND step_index = ?')
+      .get(runId, index) as unknown as StepRow | undefined
+  }
+
+  private markStep(
+    runId: string,
+    index: number,
+    patch: Partial<Pick<StepRow, 'state' | 'duration' | 'tool_calls' | 'summary' | 'summary_en'>>,
+  ): void {
+    const current = this.getStep(runId, index)
+    if (!current) return
+    const next = { ...current, ...patch }
+    if (
+      current.state === next.state &&
+      current.duration === next.duration &&
+      Number(current.tool_calls) === Number(next.tool_calls) &&
+      current.summary === next.summary &&
+      current.summary_en === next.summary_en
+    ) {
+      return
+    }
+    this.db
+      .prepare(
+        `UPDATE run_steps SET state = ?, duration = ?, tool_calls = ?, summary = ?, summary_en = ?
+         WHERE run_id = ? AND step_index = ?`,
+      )
+      .run(next.state, next.duration, next.tool_calls, next.summary, next.summary_en, runId, index)
+    const step = rowToStep(next)
+    const row = this.rawRun(runId)
+    if (row) {
+      this.events.emit(
+        'run.step.updated',
+        { runId, step },
+        { runId, missionId: row.mission_id, projectId: row.project_id },
+      )
+    }
+  }
+
+  private rawRun(runId: string): RunRow | undefined {
+    return this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as unknown as RunRow | undefined
+  }
+
+  private projectRow(projectId: string): ProjectRowLite & { last_activity?: string } {
+    const row = this.db
+      .prepare('SELECT * FROM projects WHERE id = ?')
+      .get(projectId) as unknown as (ProjectRowLite & { last_activity?: string }) | undefined
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '仓库不存在。', 'Project was not found.', { projectId })
+    return row
+  }
+
+  private updateRun(runId: string, fields: Record<string, string | number | null>): void {
+    const entries = Object.entries(fields)
+    if (!entries.length) return
+    const sets = entries.map(([key]) => `${key} = ?`).join(', ')
+    this.db
+      .prepare(`UPDATE runs SET ${sets} WHERE id = ?`)
+      .run(...entries.map(([, value]) => value), runId)
+  }
+
+  private emitRunUpdated(runId: string, extra: Record<string, unknown> = {}): void {
+    const row = this.rawRun(runId)
+    if (!row) return
+    const patch = {
+      state: row.state,
+      phase: row.phase,
+      phaseEn: row.phase_en,
+      elapsedSeconds:
+        row.state === 'running'
+          ? Math.max(Number(row.elapsed_seconds), Math.floor((Date.now() - Date.parse(row.started_at)) / 1000))
+          : Number(row.elapsed_seconds),
+      currentActivity: row.current_activity,
+      currentActivityEn: row.current_activity_en,
+      lastEvent: row.last_event,
+      lastEventEn: row.last_event_en,
+      blockedReason: row.blocked_reason,
+      blockedReasonEn: row.blocked_reason_en,
+      ...extra,
+    }
+    this.events.emit(
+      'run.updated',
+      { runId, patch },
+      { runId, missionId: row.mission_id, projectId: row.project_id },
+    )
+  }
+
+  private recordSystemEvent(
+    runId: string,
+    event: Omit<RunEvent, 'id' | 'time'>,
+  ): RunEvent {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const stored = this.events.appendRunEvent(runId, event)
+    this.updateRun(runId, {
+      last_event: stored.text,
+      last_event_en: stored.textEn,
+      current_activity: stored.text,
+      current_activity_en: stored.textEn,
+    })
+    this.emitRunUpdated(runId)
+    return stored
+  }
+
+  private startLogWriter(row: RunRow): void {
+    if (this.logWriters.has(row.id)) return
+    const logPath =
+      row.log_path ??
+      path.join(this.env.logsDir, `${row.id}-attempt-${row.attempt}.log`)
+    const writer = new RunLogWriter(logPath)
+    this.logWriters.set(row.id, writer)
+    this.updateRun(row.id, { log_path: logPath })
+  }
+
+  private cleanupRunRuntime(runId: string): void {
+    this.activeHandles.delete(runId)
+    const writer = this.logWriters.get(runId)
+    if (writer) {
+      void writer.close()
+      this.logWriters.delete(runId)
+    }
+  }
+
+  private async forceFailure(runId: string, error: unknown): Promise<RunView | null> {
+    const row = this.rawRun(runId)
+    if (!row) return null
+    const reason = error instanceof Error ? error.message : String(error)
+    const now = nowIso()
+    this.updateRun(runId, {
+      state: 'failed',
+      phase: '运行失败',
+      phase_en: 'Failed',
+      ended_at: now,
+      pid: null,
+      blocked_reason: `Evidence finalization failed: ${reason}`,
+      blocked_reason_en: `Evidence finalization failed: ${reason}`,
+      current_activity: '产物归档失败。',
+      current_activity_en: 'Artifact archival failed.',
+      updated_at: now,
+    })
+    this.releaseWriterLock(runId, row.project_id, 'finalization error')
+    this.recalculateMissionStatus(row.mission_id)
+    this.cleanupRunRuntime(runId)
+    try {
+      this.events.appendRunEvent(runId, {
+        kind: 'signal',
+        text: `证据归档失败：${reason}`,
+        textEn: `Evidence finalization failed: ${reason}`,
+      })
+      this.emitRunUpdated(runId)
+    } catch {
+      // Best effort after a storage failure.
+    }
+    return this.getRunView(runId)
+  }
+
+  recoverStaleRuns(): void {
+    const stale = this.db
+      .prepare("SELECT * FROM runs WHERE state IN ('running','waiting')")
+      .all() as unknown as RunRow[]
+    for (const row of stale) {
+      const next = row.state === 'running' ? 'failed' : 'blocked'
+      const reason =
+        row.state === 'running'
+          ? '服务重启时运行仍在 running 状态，已标记失败；请人工检查后重试。'
+          : '服务重启时运行仍在 waiting 状态，已标记阻断；请人工复核证据后重试。'
+      const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000))
+      this.db
+        .prepare(
+          `UPDATE runs SET state = ?, ended_at = ?, elapsed_seconds = ?, pid = NULL,
+           blocked_reason = ?, blocked_reason_en = ?, current_activity = ?,
+           current_activity_en = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(next, nowIso(), elapsed, reason, reason, reason, reason, nowIso(), row.id)
+      this.events.appendRunEvent(row.id, {
+        kind: 'signal',
+        text: reason,
+        textEn: reason,
+      })
+      this.recalculateMissionStatus(row.mission_id)
+    }
+    const locked = this.db
+      .prepare('SELECT id, code, writer_lock FROM projects WHERE writer_lock IS NOT NULL')
+      .all() as Array<{ id: string; code: string; writer_lock: string }>
+    for (const project of locked) {
+      this.db
+        .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ?')
+        .run(nowIso(), nowIso(), project.id)
+      this.events.emit(
+        'project.lock.changed',
+        { projectId: project.id, code: project.code, writerLock: null, lastActivity: nowIso() },
+        { projectId: project.id },
+      )
+    }
+    this.syncHarnessQueues()
+  }
+
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true
+    const handles = [...this.activeHandles.entries()]
+    for (const [runId, active] of handles) {
+      this.stopRequests.set(runId, {
+        state: 'canceled',
+        reason: '服务关闭，子进程已终止。',
+        holdLock: false,
+      })
+      await active.handle.cancel().catch(() => undefined)
+    }
+    await Promise.allSettled(handles.map(([, active]) => active.handle.completion))
+    const timeout = new Promise((resolve) => setTimeout(resolve, 5000))
+    await Promise.race([Promise.allSettled([...this.activePipelines]), timeout])
+    const running = this.db
+      .prepare("SELECT id, project_id, mission_id FROM runs WHERE state = 'running'")
+      .all() as Array<{ id: string; project_id: string; mission_id: string }>
+    for (const row of running) {
+      this.updateRun(row.id, {
+        state: 'failed',
+        phase: '服务关闭',
+        phase_en: 'Server shutdown',
+        ended_at: nowIso(),
+        pid: null,
+        elapsed_seconds: 0,
+        blocked_reason: '服务关闭时终止了运行。',
+        blocked_reason_en: 'Run terminated during server shutdown.',
+        current_activity: '服务关闭。',
+        current_activity_en: 'Server shutdown.',
+      })
+      this.releaseWriterLock(row.id, row.project_id, 'shutdown')
+      this.recalculateMissionStatus(row.mission_id)
+    }
+    const projects = this.db
+      .prepare('SELECT id FROM projects WHERE writer_lock IS NOT NULL')
+      .all() as Array<{ id: string }>
+    this.db.exec('BEGIN IMMEDIATE;')
+    try {
+      this.db.prepare('UPDATE projects SET writer_lock = NULL').run()
+      this.db.exec('COMMIT;')
+    } catch {
+      try {
+        this.db.exec('ROLLBACK;')
+      } catch {
+        // Ignore.
+      }
+    }
+    for (const project of projects) {
+      const row = this.projectRow(project.id)
+      this.events.emit(
+        'project.lock.changed',
+        { projectId: row.id, code: row.code, writerLock: null, lastActivity: nowIso() },
+        { projectId: row.id },
+      )
+    }
+    for (const writer of this.logWriters.values()) await writer.close().catch(() => undefined)
+    this.logWriters.clear()
+  }
+}
+
+function rowToRunEvent(row: RunEventRow): RunEvent {
+  return {
+    id: row.id,
+    time: row.time,
+    kind: row.kind,
+    text: row.text,
+    textEn: row.text_en,
+    ...(row.detail ? { detail: row.detail } : {}),
+    ...(row.detail_en ? { detailEn: row.detail_en } : {}),
+    ...(row.tool ? { tool: row.tool } : {}),
+  }
+}
+
+function rowToStep(row: StepRow): NodeStep {
+  return {
+    id: row.id,
+    label: row.label,
+    labelEn: row.label_en,
+    state: row.state,
+    duration: row.duration,
+    toolCalls: Number(row.tool_calls),
+    summary: row.summary,
+    summaryEn: row.summary_en,
+  }
+}
+
+function artifactMetadata(item: ArtifactItem): ArtifactItem {
+  return { ...item, content: '' }
+}
+
+function buildAcceptanceChecks(
+  state: RunState,
+  diff: { filesTouched: number; insertions: number; deletions: number },
+  summary: ReturnType<typeof parseTestSummary>,
+): AcceptanceCheck[] {
+  return [
+    {
+      id: 'workspace',
+      label: '隔离工作区已建立',
+      labelEn: 'Isolated workspace created',
+      state: 'passed',
+      note: '通过真实 Git Worktree 检查。',
+      noteEn: 'Verified through the real Git worktree.',
+    },
+    {
+      id: 'implementation',
+      label: '存在可审阅变更',
+      labelEn: 'Reviewable changes exist',
+      state: diff.filesTouched > 0 ? 'passed' : 'blocked',
+      note:
+        diff.filesTouched > 0
+          ? `${diff.filesTouched} 个文件，+${diff.insertions}/-${diff.deletions}。`
+          : '没有检测到 Git Diff。',
+      noteEn:
+        diff.filesTouched > 0
+          ? `${diff.filesTouched} files, +${diff.insertions}/-${diff.deletions}.`
+          : 'No Git diff was detected.',
+    },
+    {
+      id: 'tests',
+      label: '测试证据通过',
+      labelEn: 'Test evidence passed',
+      state: summary.detected
+        ? summary.testsFailed === 0 && summary.testsPassed > 0
+          ? 'passed'
+          : 'blocked'
+        : 'pending',
+      note: summary.detected ? summary.explanation : '未识别到测试摘要。',
+      noteEn: summary.detected ? summary.explanation : 'No test summary was recognized.',
+    },
+    {
+      id: 'human',
+      label: '人工验收',
+      labelEn: 'Human evidence acceptance',
+      state: state === 'waiting' ? 'active' : 'pending',
+      note: state === 'waiting' ? '等待验收证据。' : '未进入人工验收。',
+      noteEn: state === 'waiting' ? 'Waiting for evidence acceptance.' : 'Human acceptance not started.',
+    },
+  ]
+}
