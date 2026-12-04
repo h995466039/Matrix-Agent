@@ -202,8 +202,15 @@ Thread 之间的依赖边。
 | `role` | TEXT | 显示角色，如「前端」「订单服务」 |
 | `harness` | TEXT | 该 Thread 默认使用的 Harness |
 | `session_id` | TEXT NULL | 复用 CLI 会话，用于多 Turn 连续上下文 |
-| `state` | TEXT | `idle / active / waiting_dependency / waiting_reply / escalated / completed / failed / canceled` |
+| `state` | TEXT | `idle / active / review / waiting_dependency / waiting_reply / escalated / completed / failed / canceled` |
 | `initial_task` | TEXT | 首轮任务说明，可为空；为空则不自动启动 |
+| `current_goal` | TEXT | 当前执行目标；答疑后继续实现时复用 |
+| `goal_completed` | INTEGER | 当前目标是否已完成 |
+| `worktree` | TEXT NULL | Thread 持久工作区路径，首次 Turn 创建 |
+| `branch` | TEXT NULL | Thread 持久分支，首次 Turn 创建 |
+| `last_seen_message_id` | TEXT NULL | 消息投递游标，避免重复注入 |
+| `turn_budget` | INTEGER | 本 Thread 的 Turn 上限，默认 20 |
+| `round_grants` | INTEGER | 人工额外批准的问答轮次，默认 0 |
 | `created_at` | TEXT | |
 | `updated_at` | TEXT | |
 
@@ -231,6 +238,7 @@ Thread 之间的依赖边。
 | 列 | 类型 | 说明 |
 |---|---|---|
 | `id` | TEXT PK | `MSG-*` |
+| `seq` | INTEGER AUTOINCREMENT | 全局递增序号，用于投递游标 |
 | `mission_id` | TEXT FK | |
 | `thread_id` | TEXT NULL | 作者 Thread；人类/系统消息为空 |
 | `author_type` | TEXT | `agent / human / system` |
@@ -241,6 +249,8 @@ Thread 之间的依赖边。
 | `body` | TEXT | 消息正文，限制 16 KB |
 | `artifact_id` | TEXT NULL | 关联 handoff/产物 |
 | `parent_id` | TEXT NULL | 回复/升级指向的原消息 |
+| `source_key` | TEXT NULL | 幂等键，例如 `<runId>:<outboxIndex>`，防止重试重复入库 |
+| `context_json` | TEXT NULL | 升级上下文：相关消息、相关 Thread、原因、建议选项 |
 | `state` | TEXT | `pending / resolved / escalated` |
 | `requires_human` | INTEGER | 0/1 |
 | `round` | INTEGER | 当前问答链深度 |
@@ -264,6 +274,8 @@ Thread 之间的依赖边。
 | `turn_state` | TEXT | 见 7.2 |
 | `trigger_message_id` | TEXT NULL | 由哪条消息触发（reply turn） |
 | `parent_run_id` | TEXT NULL | 同一 Thread 上一次 Turn |
+| `review_required` | INTEGER | 本轮是否必须人工验收 |
+| `checkpoint_commit` | TEXT NULL | Turn 结束时的检查点提交 |
 
 保持现有 `runs.state` 不变。`turn_state` 是协作层状态，避免破坏现有前端和执行语义。
 
@@ -302,11 +314,12 @@ handoff 产物内容为 Markdown，元数据包含：
 | 状态 | 含义 | 允许的下一步 |
 |---|---|---|
 | `idle` | 没有活跃 Turn | 收到消息 -> 启动 reply；有 ready work -> 启动 |
-| `active` | 有 Turn 正在执行 | 等待 Turn 结束 |
+| `active` | 有 Turn 正在执行（`queued`/`running`） | 等待 Turn 结束 |
+| `review` | 有 Turn 等待人工验收 | 验收 -> `completed`；或继续等待答疑 |
 | `waiting_dependency` | 有 work turn 等待上游 | 上游冻结 -> 启动 |
 | `waiting_reply` | 已发出问题，等待回答 | 收到回答/裁决 -> 启动 reply turn |
 | `escalated` | 等待人确认 | 人答复 -> 恢复 |
-| `completed` | 该 Thread 的工作已完成 | 只读；可人工重新开启 |
+| `completed` | 当前目标已完成，但 Thread 仍可被唤醒 | 收到新消息 -> `waiting_reply`；人工可重新开启 |
 | `failed` | 最近一次 Turn 失败 | 人工重试/换 Harness |
 | `canceled` | 人工取消 | 只读 |
 
@@ -324,6 +337,8 @@ handoff 产物内容为 Markdown，元数据包含：
 | `failed` | 执行失败 |
 | `canceled` | 取消 |
 
+`turn_state` 是派生展示状态；实际完成由 `review_required` 与未回答消息两个义务共同决定。具体规则见 23.2。
+
 ### 7.3 Run 与 Turn 映射
 
 | Turn 状态 | Run 状态 |
@@ -334,7 +349,7 @@ handoff 产物内容为 Markdown，元数据包含：
 | `review` | `waiting` |
 | `waiting_reply` | `waiting` |
 | `escalated` | `blocked` |
-| `completed` | `passed`（work）或 `waiting`（reply） |
+| `completed` | `passed`（work）或 `completed`（reply / 无验收义务） |
 | `failed` | `failed` |
 | `canceled` | `canceled` |
 
@@ -368,7 +383,7 @@ handoff 产物内容为 Markdown，元数据包含：
 1. `pending_dependency` 的 Turn 不占用仓库写锁，不启动 CLI。
 2. 下游 work turn 只有在所有入边都 `frozen` 后才能进入 `queued`。
 3. Reply turn 不受依赖边门禁；它由消息触发，但仍受写锁和并发限制。
-4. 一个 Thread 同时最多一个活跃 Turn。
+4. 一个 Thread 同时最多一个**未结束** Turn；`pending_dependency`、`queued`、`running`、`review`、`waiting_reply`、`escalated` 都算未结束，不能并发开新 Turn。
 5. 一个仓库同时最多一个 writer；一个 Harness 同时最多 `maxConcurrency` 个 Turn。
 6. 人工升级未解决时，相关 Thread 不自动启动新 Turn；独立 Thread 不受影响。
 7. 任何状态迁移必须幂等；重复事件不能重复启动 Turn。
@@ -392,7 +407,7 @@ handoff 产物内容为 Markdown，元数据包含：
    - 注入未读消息
    - 进入 `queued`，走现有 `tryStart`
 2. 如果目标 Thread 正在运行，消息留在 inbox，等当前 Turn 结束后处理。
-3. 如果 Thread 的未解决问题都收到了 `answer`/`decision`，可以启动 reply turn 继续实现。
+3. 如果 Thread 的未解决问题都收到了 `answer`/`decision`，先结束当前 Turn；若仍有未完成目标，再按 23.3 创建新的 `work` Turn 继续实现。
 
 ### 8.4 轮次上限
 
@@ -499,7 +514,8 @@ handoff 产物内容为 Markdown，元数据包含：
 人可以编辑 handoff 内容，然后：
 
 1. 点击「验收并冻结 handoff」
-2. RELAY 创建 `handoff` 产物，计算 SHA-256，写入所有出边
+2. 如果该 Turn 有出边但没有 handoff，验收被拒绝并提示 `HANDOFF_REQUIRED`
+3. RELAY 创建 `handoff` 产物，计算 SHA-256，写入所有出边
 3. 边状态 -> `frozen`
 4. 下游 pending turns -> `queued`
 5. 广播 `handoff.frozen` 事件
@@ -610,6 +626,10 @@ RELAY：
   - Thread 默认 role = project name，harness = 第一个 allowed harness
 - `PATCH /api/v1/missions/:missionId/threads/:threadId`
   - 更新 role、harness、initial_task
+- `POST /api/v1/missions/:missionId/threads/:threadId/complete`
+  - 人工标记当前目标完成；要求没有未结束 Turn
+- `POST /api/v1/missions/:missionId/threads/:threadId/reopen`
+  - 重新开启已完成的 Thread，允许继续派发 Turn
 - `POST /api/v1/missions/:missionId/edges`
   - body：`{ fromThreadId, toThreadId }`
 - `DELETE /api/v1/missions/:missionId/edges/:edgeId`
@@ -988,3 +1008,102 @@ frontend 收到问题 -> Reply Turn 回答
 
 全部 Turn completed -> Mission completed
 ```
+
+---
+
+## 23. Builder-check 决议
+
+> 以下决议回应独立 reviewer 在实施前检查中提出的问题。除「自动 checkpoint 提交」外，其余均按现有架构和产品目标直接定案。
+
+### 23.1 Thread 持有持久工作区
+
+- Thread 首次 work Turn 创建 `worktree` + `branch`，后续所有 Turn 复用。
+- 每轮开始时把当前 HEAD 记录为该 Turn 的 `base_commit`。
+- Turn 结束、进入 review 前，如有改动，RELAY 在 Thread 分支创建检查点提交 `relay: <mission>/<project> turn <n>`，写入 `checkpoint_commit`；不触碰主分支。
+- `RunEvidence.commit` 指向该检查点提交；每轮 Diff 相对 `base_commit` 计算。
+- `.relay/` 通过 `.git/info/exclude` 排除，不进入提交。
+- 重试默认在原工作区继续；v1 不自动 reset；后续可加「重置到检查点」。
+- Reply Turn 复用同一工作区；如产生代码改动，`review_required=1`。
+
+### 23.2 Turn 义务与 Thread 占用
+
+- 每个 Turn 有两个独立义务：`review_required`（人工验收）与 `open_questions`（未回答消息）。
+- Turn 只有在两个义务都满足后才 `completed`。
+- UI 派生状态优先级：`escalated` > `waiting_reply` > `review` > `running` > `queued` > `pending_dependency` > `completed`。
+- 一个 Thread 同时最多一个未结束 Turn；`review`/`waiting_reply`/`escalated` 都占用 Thread，防止同一工作区并发写。
+- 人可以在仍有 open questions 时先验收工作；验收只把 `review_required` 置 0，Turn 仍为 `waiting_reply`，等问题解决后才 `completed`。
+
+### 23.3 Reply 与继续实现
+
+- `reply` Turn 用于答疑；若它产生代码改动，自动升级为需要验收（`review_required=1`）。
+- `work` Turn 有代码改动或 handoff 时 `review_required=1`；既无代码也无 handoff 时自动完成。
+- Thread 保存 `current_goal`。一个 work Turn 因提问而暂停后，问题解决并完成该 Turn，调度器创建新的 `work` Turn，继续同一 goal，并注入回答上下文。
+- 不在旧的 `waiting_reply` Turn 上直接继续写代码，避免审计和验收语义混乱。
+- `goal_completed` 由 work Turn 的 outbox `status=completed` + 验收通过共同决定。
+
+### 23.4 Reply Turn 的完成与 Run 状态
+
+- `RunState` 新增 `completed`：表示 Turn 正常结束但不需要测试证据验收（reply、纯 handoff、无代码改动）。
+- Work Turn 验收通过仍是 `passed`。
+- `accept-evidence` 仅在 `review_required=1`、非 escalated 时允许；要求 `testsFailed=0` 且（`testsPassed>0` 或存在 handoff）。
+- `completed` 是终态，不进入 `activeRuns`、不参与 `watching` 计数，重启恢复不视为孤儿。
+- 纯 reply Turn 完成后 Run 直接 `completed`，不会长期停在 `waiting`。
+
+### 23.5 消息投递与幂等
+
+- `mission_messages` 增加 `seq` 自增与 `source_key` 唯一键。
+- Thread 用 `last_seen_message_id` 作为投递游标；prompt 只取 `seq > last_seen` 且 `to_thread` 为目标或广播的消息。
+- 游标在 Turn 进入终态（completed/failed/canceled）时更新；失败重试会重新投递，保证不丢消息。
+- outbox 入库使用 `source_key = <runId>:<index>` 去重；重试不会产生重复消息。
+- 广播消息按每个 Thread 的游标各投递一次。
+
+### 23.6 Thread / Mission 完成与重新开启
+
+- Thread `completed` 表示当前目标完成，不是永久只读；收到新消息可转入 `waiting_reply` 并产生 reply Turn，之后回到 `completed`。
+- 自动完成条件：`goal_completed=1`、无未结束 Turn、无 pending question/escalation。
+- 提供人工 `complete` / `reopen` API；`complete` 要求无未结束 Turn；`reopen` 将 `goal_completed` 置 0。
+- 没有 initial_task、也没有 Turn 的 Thread 保持 `idle`，Mission 不能自动完成，直到人工 complete/skip。
+- Mission 在全部 Thread 为 `completed` 或 `canceled`、且无 pending escalation 时标记 `completed`。
+
+### 23.7 升级决议、路由与预算
+
+- Escalation 的 `context_json` 保存 `relatedMessageIds`、`relatedThreadIds`、`reason`、`suggestedOptions`。
+- 人的决议会为每个相关 Thread 生成一条 `decision` 消息（共享 `parent_id` 指向 escalation），确保定向投递。
+- decision 消息创建即 `resolved`；原 escalation `resolved`；冲突场景下两条冲突 decision 同时标记为 superseded。
+- v1 的 UI 只用 `answer`；`approve`/`reject` 预留给后续风险类升级。
+- 因轮次上限触发的 escalation，解决后 `round_grants += 1`，该问答链上限变为 `4 + round_grants`；Turn 预算可通过人工决议 `turn_budget += 10`。
+
+### 23.8 旧 dependencies 写路径
+
+- `PATCH /missions/:id` 的 `dependencies` 继续可用，但内部转换为 `mission_edges` 的 upsert/delete，事务内完成。
+- `dependencies_json` 仅作为旧 UI/旧测试的投影，不再作为调度事实来源。
+- 若下游已有 `queued/running/review` Turn，删除对应边返回 `409`，避免运行中失去门禁。
+- 上游已 passed 后新增边：若该上游 Turn 有 handoff 产物，直接冻结；否则边保持 `waiting`，UI 提示「需要上游新增 handoff 或新的 Turn」。
+
+### 23.9 Handoff 与验收
+
+- 有出边的 work Turn 必须产出 handoff 才能验收；否则返回 `EVIDENCE_NOT_READY`，details 带 `HANDOFF_REQUIRED`。
+- Agent 只负责 outbox 里的 `handoff` 对象；RELAY 在冻结时为每条出边生成一条系统 `handoff` 消息，避免 Agent 重复发送。
+- 纯 handoff、无代码改动的 Turn 可在 `testsPassed=0` 时验收，但必须有 handoff 且 `testsFailed=0`。
+- 上游已 passed、但没有 handoff 的历史 Turn 新增边时，边保持 `waiting`，不自动放行。
+
+### 23.10 Turn / 轮次预算与重试
+
+- `turn_index` 对每个新 Turn 递增（含 reply）；重试只增加 `attempt`，不增加 `turn_index`。
+- Turn 预算按不同 Turn 计数；重试不消耗 Turn 预算。
+- 单 Turn 最大尝试次数 3；超过后进入 escalation，由人决定重试或放弃。
+- 问答轮次按跨 Thread 的 question/answer 链计数；人工决议可增加 `round_grants`。
+- 重试复用同一工作区，不自动 reset；`checkpoint_commit` 为后续「重置到检查点」保留信息。
+- 重试重新读取未投递消息与 outbox，但 `source_key` 保证消息幂等。
+
+### 23.11 需要你确认的调用
+
+以下不是未决问题，而是我在实现层做的、会影响使用体验的调用。你审文档时重点看这几条：
+
+1. **自动 checkpoint 提交**：每个 Turn 结束在 Thread 分支自动提交一次，不触碰主分支。这是实现「继续实现」和逐轮 Diff 的基础。
+2. **一个 Thread 同时只允许一个未结束 Turn**：包括 `review` 和 `waiting_reply`，避免同一工作区并发写。
+3. **Reply Turn 自动完成**：新增 `RunState.completed`，不需要测试证据，不进入待验收队列。
+4. **Thread `completed` 可被新消息唤醒**：目标完成不是永久关闭。
+5. **旧 dependencies 写路径自动转成 edges**：保持现有测试和旧 UI 兼容。
+
+如果这 5 条里有你不同意的，直接指出；否则我就按这份文档进入实施计划。
