@@ -1,0 +1,1612 @@
+import {
+  Activity,
+  AlertTriangle,
+  BadgeCheck,
+  CircleCheck,
+  CircleDashed,
+  CircleX,
+  Clock3,
+  FileDiff,
+  FlaskConical,
+  GitCommitHorizontal,
+  Layers3,
+  ListChecks,
+  Package,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  ScanLine,
+  Send,
+  ShieldCheck,
+  SlidersHorizontal,
+  Square,
+  UserCog,
+  Wrench,
+  X,
+} from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent } from 'react'
+import type {
+  AcceptanceCheckState,
+  DiffFile,
+  EventKind,
+  Harness,
+  NodeStep,
+  Project,
+  Run,
+} from '../types'
+import { useDialog } from '../hooks'
+import { useLocale } from '../LocaleContext'
+import {
+  formatElapsed,
+  getAcceptanceCheckStateLabel,
+  getArtifactKindLabel,
+  getCapabilityLabel,
+  getCrossReviewLabel,
+  getEventKindLabel,
+  getStepProgressCounts,
+  getStepStateLabel,
+  getTestCaseStatusLabel,
+} from '../utils'
+import { ArtifactKindGlyph, ArtifactPreview, UnifiedDiff } from './ArtifactPreview'
+import { HarnessTag } from './HarnessTag'
+import { StatusPill } from './StatusPill'
+
+type DrawerTab =
+  | 'overview'
+  | 'steps'
+  | 'results'
+  | 'diff'
+  | 'artifacts'
+  | 'activity'
+  | 'controls'
+
+type ActivityView = 'events' | 'logs'
+
+interface LocalizedFeedback {
+  zh: string
+  en: string
+}
+
+interface RunDrawerProps {
+  open: boolean
+  run: Run | null
+  project?: Project
+  onClose: () => void
+  onGuide: (runId: string, message: string) => void
+  onTogglePause: (runId: string) => void
+  onCancel: (runId: string) => void
+  onRetry: (runId: string) => void
+  onReassign: (runId: string, harness: Harness) => void
+  onAcceptEvidence: (runId: string) => void
+}
+
+function StepMeter({ steps }: { steps: NodeStep[] }) {
+  return (
+    <span className="drawer-step-meter" aria-hidden="true">
+      {steps.map((step) => (
+        <span
+          className={`drawer-step-meter__segment is-${step.state}`}
+          key={step.id}
+        />
+      ))}
+    </span>
+  )
+}
+
+function EventKindGlyph({ kind }: { kind: EventKind }) {
+  const Icon = {
+    tool: Wrench,
+    test: FlaskConical,
+    commit: GitCommitHorizontal,
+    signal: Radio,
+    state: Activity,
+    artifact: Package,
+    approval: ShieldCheck,
+    probe: ScanLine,
+  }[kind]
+
+  return (
+    <span className="drawer-event-glyph" data-kind={kind} aria-hidden="true">
+      <Icon size={14} strokeWidth={1.8} />
+    </span>
+  )
+}
+
+function AcceptanceGlyph({ state }: { state: AcceptanceCheckState }) {
+  if (state === 'passed') return <CircleCheck size={16} aria-hidden="true" />
+  if (state === 'blocked') return <CircleX size={16} aria-hidden="true" />
+  if (state === 'active') return <CircleDashed size={16} aria-hidden="true" />
+  return <CircleDashed size={16} aria-hidden="true" />
+}
+
+function diffStatusLabel(
+  status: DiffFile['status'],
+  translate: (zh: string, en: string) => string,
+) {
+  if (status === 'added') return translate('新增', 'Added')
+  if (status === 'deleted') return translate('删除', 'Deleted')
+  return translate('修改', 'Modified')
+}
+
+export function RunDrawer({
+  open,
+  run,
+  project,
+  onClose,
+  onGuide,
+  onTogglePause,
+  onCancel,
+  onRetry,
+  onReassign,
+  onAcceptEvidence,
+}: RunDrawerProps) {
+  const { locale, copy, t } = useLocale()
+  const dialogRef = useDialog(open && run !== null, onClose)
+  const titleId = useId()
+  const summaryId = useId()
+  const tabBaseId = useId()
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const keepRunRef = useRef<HTMLButtonElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [activeTab, setActiveTab] = useState<DrawerTab>('overview')
+  const [activityView, setActivityView] = useState<ActivityView>('events')
+  const [message, setMessage] = useState('')
+  const [feedback, setFeedback] = useState<LocalizedFeedback | null>(null)
+  const [confirmingCancel, setConfirmingCancel] = useState(false)
+  const [reassignHarness, setReassignHarness] = useState<Harness>('DSH')
+  const [selectedDiffPath, setSelectedDiffPath] = useState('')
+  const [selectedArtifactId, setSelectedArtifactId] = useState('')
+
+  const allowedHarnessKey = project?.allowedHarnesses.join('|') ?? ''
+  const alternateHarnesses = (project?.allowedHarnesses ?? []).filter(
+    (harness) => harness !== run?.harness,
+  )
+
+  useEffect(() => {
+    if (!open) return
+    const alternates = (project?.allowedHarnesses ?? []).filter(
+      (harness) => harness !== run?.harness,
+    )
+
+    setActiveTab('overview')
+    setActivityView('events')
+    setMessage('')
+    setFeedback(null)
+    setConfirmingCancel(false)
+    setReassignHarness(alternates[0] ?? run?.harness ?? 'DSH')
+    setSelectedDiffPath(run?.evidence.diffFiles[0]?.path ?? '')
+    setSelectedArtifactId(run?.evidence.artifacts[0]?.id ?? '')
+  }, [
+    allowedHarnessKey,
+    open,
+    project?.id,
+    run?.evidence.artifacts,
+    run?.evidence.diffFiles,
+    run?.harness,
+    run?.id,
+  ])
+
+  useEffect(() => {
+    if (!open) return
+    const frame = window.requestAnimationFrame(() => closeRef.current?.focus())
+    return () => window.cancelAnimationFrame(frame)
+  }, [open, run?.id])
+
+  useEffect(() => {
+    if (confirmingCancel) keepRunRef.current?.focus()
+  }, [confirmingCancel])
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
+  }, [activeTab])
+
+  if (!run) return null
+
+  const stepCounts = getStepProgressCounts(run.steps)
+  const task = locale === 'zh' ? run.task : run.taskEn || run.task
+  const mission =
+    locale === 'zh' ? run.missionName : run.missionNameEn || run.missionName
+  const phase = locale === 'zh' ? run.phase : run.phaseEn || run.phase
+  const currentActivity =
+    locale === 'zh'
+      ? run.currentActivity
+      : run.currentActivityEn || run.currentActivity
+  const activeStep =
+    locale === 'zh' ? stepCounts.activeLabel : stepCounts.activeLabelEn
+  const startedAt =
+    locale === 'zh' ? run.startedAt : run.startedAtEn || run.startedAt
+  const stateLabel = copy.states.run[run.state]
+  const selectedDiff =
+    run.evidence.diffFiles.find((file) => file.path === selectedDiffPath) ??
+    run.evidence.diffFiles[0] ??
+    null
+  const selectedArtifact =
+    run.evidence.artifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+    run.evidence.artifacts[0] ??
+    null
+
+  const guideReason = !run.capabilities.includes('guide')
+    ? t(
+        `执行引擎 ${run.harness} 未声明中途引导能力。`,
+        `The ${run.harness} harness did not advertise mid-run guidance.`,
+      )
+    : ['passed', 'failed', 'canceled'].includes(run.state)
+      ? t(
+          `当前节点为${stateLabel}，不可再注入引导。`,
+          `Guidance is unavailable because this run is ${stateLabel.toLowerCase()}.`,
+        )
+      : null
+  const pauseReason = !run.capabilities.includes('pause')
+    ? t(
+        `执行引擎 ${run.harness} 未声明暂停或恢复能力。`,
+        `The ${run.harness} harness did not advertise pause or resume support.`,
+      )
+    : !['running', 'paused'].includes(run.state)
+      ? t(
+          `当前节点为${stateLabel}，暂停与恢复不可用。`,
+          `Pause and resume are unavailable while this run is ${stateLabel.toLowerCase()}.`,
+        )
+      : null
+  const cancelReason = !run.capabilities.includes('cancel')
+    ? t(
+        `执行引擎 ${run.harness} 未声明终止能力。`,
+        `The ${run.harness} harness did not advertise cancellation support.`,
+      )
+    : ['passed', 'failed', 'canceled'].includes(run.state)
+      ? t(
+          `当前节点已处于${stateLabel}状态，无法再次终止。`,
+          `This run is already ${stateLabel.toLowerCase()} and cannot be canceled again.`,
+        )
+      : null
+  const retryReason = !['blocked', 'failed', 'canceled'].includes(run.state)
+    ? t(
+        `仅已阻断、已失败或已取消的节点支持重试；当前为${stateLabel}。`,
+        `Retry is available only for blocked, failed, or canceled runs; this run is ${stateLabel.toLowerCase()}.`,
+      )
+    : null
+  const reassignReason = !project
+    ? t('缺少该节点的仓库路由信息。', 'Project routing data is unavailable for this run.')
+    : !['waiting', 'blocked', 'paused', 'failed', 'canceled', 'queued'].includes(
+          run.state,
+        )
+      ? t(
+          `当前节点为${stateLabel}，需先暂停或停止后才能切换引擎。`,
+          `Reassignment is unavailable while this run is ${stateLabel.toLowerCase()}.`,
+        )
+      : alternateHarnesses.length === 0
+        ? t(
+            '仓库允许列表中没有其他可交接的执行引擎。',
+            'No other allowed execution harness is available for this repository.',
+          )
+        : null
+  const evidenceReason = !run.capabilities.includes('evidence')
+    ? t(
+        `执行引擎 ${run.harness} 未声明证据验收能力。`,
+        `The ${run.harness} harness did not advertise evidence acceptance.`,
+      )
+    : run.state === 'passed'
+      ? t('该节点的证据已经验收。', 'Evidence has already been accepted for this run.')
+      : run.evidence.testsFailed > 0
+        ? t(
+            `仍有 ${run.evidence.testsFailed} 项测试失败，需先修复后验收。`,
+            `Resolve ${run.evidence.testsFailed} failing tests before acceptance.`,
+          )
+        : run.evidence.testsPassed === 0
+          ? t(
+              '证据检查点中没有通过的测试记录。',
+              'No passing tests are recorded in the evidence checkpoint.',
+            )
+          : null
+
+  const canGuide = guideReason === null
+  const canPause = pauseReason === null
+  const canCancel = cancelReason === null
+  const canRetry = retryReason === null
+  const canReassign = reassignReason === null
+  const canAcceptEvidence = evidenceReason === null
+
+  const guideNoteId = `${tabBaseId}-guide-note`
+  const pauseNoteId = `${tabBaseId}-pause-note`
+  const cancelNoteId = `${tabBaseId}-cancel-note`
+  const retryNoteId = `${tabBaseId}-retry-note`
+  const reassignNoteId = `${tabBaseId}-reassign-note`
+  const evidenceNoteId = `${tabBaseId}-evidence-note`
+  const confirmTitleId = `${tabBaseId}-cancel-confirm-title`
+
+  const tabDefinitions = [
+    { id: 'overview' as const, label: copy.drawer.tabs.overview, Icon: Layers3 },
+    { id: 'steps' as const, label: copy.drawer.tabs.steps, Icon: ListChecks },
+    { id: 'results' as const, label: copy.drawer.tabs.results, Icon: FlaskConical },
+    { id: 'diff' as const, label: t('代码差异', 'Code diff'), Icon: FileDiff },
+    { id: 'artifacts' as const, label: copy.drawer.labels.artifacts, Icon: Package },
+    { id: 'activity' as const, label: copy.drawer.tabs.activity, Icon: Activity },
+    { id: 'controls' as const, label: copy.drawer.tabs.controls, Icon: SlidersHorizontal },
+  ]
+
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? tabDefinitions.length - 1
+          : (index +
+              (event.key === 'ArrowRight' ? 1 : -1) +
+              tabDefinitions.length) %
+            tabDefinitions.length
+    const nextTab = tabDefinitions[nextIndex].id
+    setActiveTab(nextTab)
+    window.requestAnimationFrame(() =>
+      document.getElementById(`${tabBaseId}-tab-${nextTab}`)?.focus(),
+    )
+  }
+
+  const handleGuide = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const cleanMessage = message.trim()
+    if (!canGuide || !cleanMessage) return
+
+    onGuide(run.id, cleanMessage)
+    setMessage('')
+    setFeedback({
+      zh: `引导已追加到 ${run.id} 的活动时间线。`,
+      en: `Guidance was appended to ${run.id}'s activity timeline.`,
+    })
+  }
+
+  const handlePause = () => {
+    if (!canPause) return
+    const isPaused = run.state === 'paused'
+    onTogglePause(run.id)
+    setFeedback({
+      zh: isPaused ? '已请求恢复 · 执行器将从检查点继续。' : '已请求暂停 · 不会启动新的工作。',
+      en: isPaused
+        ? 'Resume requested · execution continues from the latest checkpoint.'
+        : 'Pause requested · no new work will start.',
+    })
+  }
+
+  const handleCancel = () => {
+    if (!canCancel) return
+    onCancel(run.id)
+    setConfirmingCancel(false)
+    setFeedback({
+      zh: '运行已终止 · 已有活动记录与产物仍可审查。',
+      en: 'Run canceled · the activity record and artifacts remain available.',
+    })
+  }
+
+  const handleRetry = () => {
+    if (!canRetry) return
+    onRetry(run.id)
+    setFeedback({
+      zh: '重试已启动 · 历史失败记录保留并关联新的尝试。',
+      en: 'Retry started · failed history is retained and linked to a fresh attempt.',
+    })
+  }
+
+  const handleReassign = () => {
+    if (!canReassign || !alternateHarnesses.includes(reassignHarness)) return
+    onReassign(run.id, reassignHarness)
+    setFeedback({
+      zh: `已记录切换至 ${reassignHarness} 的执行引擎交接。`,
+      en: `Harness handoff to ${reassignHarness} was recorded.`,
+    })
+  }
+
+  const handleAcceptEvidence = () => {
+    if (!canAcceptEvidence) return
+    onAcceptEvidence(run.id)
+    setFeedback({
+      zh: '证据已验收 · 该运行节点将标记为已通过。',
+      en: 'Evidence accepted · this run will be marked as passed.',
+    })
+  }
+
+  const currentEvents = run.events.slice(-5).reverse()
+  const testTotal =
+    run.evidence.testsPassed +
+    run.evidence.testsFailed +
+    run.evidence.testsSkipped
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="drawer"
+      aria-labelledby={titleId}
+      aria-describedby={summaryId}
+      aria-modal="true"
+    >
+      <button
+        type="button"
+        className="drawer__backdrop"
+        onClick={onClose}
+        aria-label={copy.drawer.closeAria}
+        tabIndex={-1}
+      />
+
+      <section className="drawer__panel">
+        <header className="drawer__hero">
+          <div className="drawer__hero-top">
+            <div className="drawer__eyebrow">
+              <span className="mono-label">
+                {run.projectCode} / {run.id}
+              </span>
+              <span className="chip chip--amber">{copy.meta.demoTag}</span>
+              <StatusPill state={run.state} compact />
+              <HarnessTag harness={run.harness} />
+            </div>
+            <button
+              ref={closeRef}
+              type="button"
+              className="icon-button drawer__close"
+              onClick={onClose}
+              aria-label={copy.drawer.closeAria}
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="drawer__title-row">
+            <h2 id={titleId}>{task}</h2>
+            <p id={summaryId}>
+              {phase} · {currentActivity}
+            </p>
+          </div>
+
+          <div className="drawer__hero-meta">
+            <div>
+              <span>{copy.drawer.labels.project}</span>
+              <strong>
+                {run.projectCode} · {run.projectName}
+              </strong>
+            </div>
+            <div>
+              <span>{copy.drawer.labels.mission}</span>
+              <strong>{mission}</strong>
+            </div>
+            <div>
+              <span>{copy.drawer.labels.branch}</span>
+              <strong className="mono">{run.branch}</strong>
+            </div>
+            <div>
+              <span>{copy.drawer.labels.elapsed}</span>
+              <strong className="mono">{formatElapsed(run.elapsedSeconds)}</strong>
+            </div>
+          </div>
+
+          <div className="drawer__hero-progress">
+            <div className="drawer__hero-progress-copy">
+              <span>{copy.drawer.labels.stepsCompleted}</span>
+              <strong className="mono">
+                {stepCounts.done} / {stepCounts.total}
+              </strong>
+              {activeStep ? (
+                <span className="drawer__active-step">{activeStep}</span>
+              ) : stepCounts.done === stepCounts.total ? (
+                <span className="drawer__active-step">
+                  {t('全部步骤完成', 'All steps complete')}
+                </span>
+              ) : null}
+            </div>
+            <StepMeter steps={run.steps} />
+          </div>
+        </header>
+
+        <div
+          className="drawer__tabs"
+          role="tablist"
+          aria-label={copy.drawer.sectionsAria}
+        >
+          {tabDefinitions.map((tab, index) => (
+            <button
+              key={tab.id}
+              id={`${tabBaseId}-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              className={`drawer__tab ${activeTab === tab.id ? 'is-active' : ''}`}
+              aria-selected={activeTab === tab.id}
+              aria-controls={`${tabBaseId}-panel-${tab.id}`}
+              tabIndex={activeTab === tab.id ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+            >
+              <tab.Icon size={14} strokeWidth={1.8} aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="drawer__body" ref={bodyRef}>
+          {feedback ? (
+            <div className="drawer-feedback" role="status">
+              <CircleCheck size={15} aria-hidden="true" />
+              <span>{t(feedback.zh, feedback.en)}</span>
+            </div>
+          ) : null}
+
+          <div
+            id={`${tabBaseId}-panel-${activeTab}`}
+            className="drawer__panel-content"
+            role="tabpanel"
+            aria-labelledby={`${tabBaseId}-tab-${activeTab}`}
+          >
+            {activeTab === 'overview' ? (
+              <div className="drawer-overview">
+                <div className="drawer-overview__main">
+                  <section className="drawer-section" aria-labelledby={`${tabBaseId}-overview-summary`}>
+                    <div className="drawer-section__head">
+                      <div>
+                        <span className="mono-label">
+                          {t('执行态势', 'Execution posture')}
+                        </span>
+                        <h3 id={`${tabBaseId}-overview-summary`}>
+                          {copy.drawer.labels.summary}
+                        </h3>
+                      </div>
+                      <span className="drawer-status-phase">{phase}</span>
+                    </div>
+                    <p className="drawer-result-summary">
+                      {locale === 'zh'
+                        ? run.result.summary
+                        : run.result.summaryEn || run.result.summary}
+                    </p>
+
+                    <dl className="drawer-evidence-stats">
+                      <div>
+                        <dt>{copy.drawer.labels.filesTouched}</dt>
+                        <dd className="mono">{run.evidence.filesTouched}</dd>
+                      </div>
+                      <div>
+                        <dt>{t('新增行', 'Insertions')}</dt>
+                        <dd className="mono is-added">+{run.evidence.insertions}</dd>
+                      </div>
+                      <div>
+                        <dt>{t('删除行', 'Deletions')}</dt>
+                        <dd className="mono is-deleted">−{run.evidence.deletions}</dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.testsPassed}</dt>
+                        <dd className="mono is-passed">{run.evidence.testsPassed}</dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.testsFailed}</dt>
+                        <dd
+                          className={`mono ${
+                            run.evidence.testsFailed > 0 ? 'is-failed' : ''
+                          }`}
+                        >
+                          {run.evidence.testsFailed}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.testsSkipped}</dt>
+                        <dd className="mono">{run.evidence.testsSkipped}</dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  {run.blockedReason ? (
+                    <section className="drawer-blocked" role="note">
+                      <AlertTriangle size={18} aria-hidden="true" />
+                      <div>
+                        <span className="mono-label">
+                          {copy.drawer.labels.blockedReason}
+                        </span>
+                        <p>
+                          {locale === 'zh'
+                            ? run.blockedReason
+                            : run.blockedReasonEn || run.blockedReason}
+                        </p>
+                      </div>
+                    </section>
+                  ) : null}
+
+                  <section className="drawer-section" aria-labelledby={`${tabBaseId}-recent-events`}>
+                    <div className="drawer-section__head">
+                      <div>
+                        <span className="mono-label">
+                          {t('活动脉络', 'Activity trace')}
+                        </span>
+                        <h3 id={`${tabBaseId}-recent-events`}>
+                          {t('最近事件', 'Recent events')}
+                        </h3>
+                      </div>
+                      <span className="chip">{run.events.length}</span>
+                    </div>
+
+                    {currentEvents.length === 0 ? (
+                      <div className="empty-state drawer-empty">
+                        <strong>{copy.emptyStates.events.title}</strong>
+                        <p>{copy.emptyStates.events.description}</p>
+                      </div>
+                    ) : (
+                      <ol className="drawer-recent-events">
+                        {currentEvents.map((event) => (
+                          <li key={event.id}>
+                            <EventKindGlyph kind={event.kind} />
+                            <div>
+                              <div className="drawer-event-meta">
+                                <time className="mono">{event.time}</time>
+                                <span>{getEventKindLabel(event.kind, locale)}</span>
+                              </div>
+                              <strong>
+                                {locale === 'zh'
+                                  ? event.text
+                                  : event.textEn || event.text}
+                              </strong>
+                              {event.detail ? (
+                                <p>
+                                  {locale === 'zh'
+                                    ? event.detail
+                                    : event.detailEn || event.detail}
+                                </p>
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
+                </div>
+
+                <aside className="drawer-overview__side">
+                  <section className="drawer-section" aria-labelledby={`${tabBaseId}-context`}>
+                    <div className="drawer-section__head">
+                      <div>
+                        <span className="mono-label">{t('隔离与路由', 'Isolation & routing')}</span>
+                        <h3 id={`${tabBaseId}-context`}>{t('运行上下文', 'Run context')}</h3>
+                      </div>
+                    </div>
+                    <dl className="drawer-facts">
+                      <div>
+                        <dt>{copy.drawer.labels.mission}</dt>
+                        <dd>{mission}</dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.project}</dt>
+                        <dd>
+                          {run.projectCode} · {run.projectName}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.harness}</dt>
+                        <dd>
+                          <HarnessTag harness={run.harness} />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.branch}</dt>
+                        <dd className="mono">{run.branch}</dd>
+                      </div>
+                      <div className="drawer-facts__wide">
+                        <dt>{copy.drawer.labels.worktree}</dt>
+                        <dd className="mono">{run.worktree}</dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.startedAt}</dt>
+                        <dd className="mono">{startedAt}</dd>
+                      </div>
+                      <div>
+                        <dt>{copy.drawer.labels.stepProgress}</dt>
+                        <dd className="mono">
+                          {stepCounts.done} / {stepCounts.total}
+                        </dd>
+                      </div>
+                      <div className="drawer-facts__wide">
+                        <dt>{copy.drawer.labels.activeStep}</dt>
+                        <dd>
+                          {activeStep ??
+                            (stepCounts.done === stepCounts.total
+                              ? t('全部步骤完成', 'All steps complete')
+                              : t('等待下一步', 'Waiting for the next step'))}
+                        </dd>
+                      </div>
+                    </dl>
+                  </section>
+
+                  <section className="drawer-section" aria-labelledby={`${tabBaseId}-capabilities`}>
+                    <div className="drawer-section__head">
+                      <div>
+                        <span className="mono-label">
+                          {t('引擎协议', 'Harness protocol')}
+                        </span>
+                        <h3 id={`${tabBaseId}-capabilities`}>
+                          {copy.drawer.labels.capabilities}
+                        </h3>
+                      </div>
+                    </div>
+                    <div className="drawer-capability-list">
+                      {run.capabilities.map((capability) => (
+                        <span className="chip chip--mint" key={capability}>
+                          {getCapabilityLabel(capability, locale)}
+                        </span>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="drawer-section drawer-commit-card" aria-labelledby={`${tabBaseId}-commit`}>
+                    <div className="drawer-section__head">
+                      <div>
+                        <span className="mono-label">
+                          {t('检查点', 'Checkpoint')}
+                        </span>
+                        <h3 id={`${tabBaseId}-commit`}>{copy.drawer.labels.commit}</h3>
+                      </div>
+                      <GitCommitHorizontal size={17} aria-hidden="true" />
+                    </div>
+                    <span className="drawer-commit-card__sha mono">
+                      {run.evidence.commit.sha}
+                    </span>
+                    <strong>
+                      {locale === 'zh'
+                        ? run.evidence.commit.message
+                        : run.evidence.commit.messageEn ||
+                          run.evidence.commit.message}
+                    </strong>
+                    <span className="mono">{run.evidence.commit.time}</span>
+                  </section>
+                </aside>
+              </div>
+            ) : null}
+
+            {activeTab === 'steps' ? (
+              <section className="drawer-steps" aria-labelledby={`${tabBaseId}-steps-title`}>
+                <div className="drawer-pane-heading">
+                  <div>
+                    <span className="mono-label">
+                      {t('证据驱动进度', 'Evidence-backed progress')}
+                    </span>
+                    <h3 id={`${tabBaseId}-steps-title`}>
+                      {copy.drawer.labels.stepProgress}
+                    </h3>
+                    <p>
+                      {t(
+                        '每一步仅在工具结果与检查点证据落盘后变更状态。',
+                        'Each state changes only after tool results and checkpoint evidence are recorded.',
+                      )}
+                    </p>
+                  </div>
+                  <div className="drawer-step-total">
+                    <span>{copy.drawer.labels.stepsCompleted}</span>
+                    <strong className="mono">
+                      {stepCounts.done} / {stepCounts.total}
+                    </strong>
+                    <StepMeter steps={run.steps} />
+                  </div>
+                </div>
+
+                <ol className="drawer-timeline">
+                  {run.steps.map((step, index) => {
+                    const stepLabel =
+                      locale === 'zh' ? step.label : step.labelEn || step.label
+                    const stepSummary =
+                      locale === 'zh'
+                        ? step.summary
+                        : step.summaryEn || step.summary
+
+                    return (
+                      <li
+                        className={`drawer-timeline__step is-${step.state}`}
+                        key={step.id}
+                      >
+                        <div className="drawer-timeline__marker" aria-hidden="true">
+                          <span>{index + 1}</span>
+                        </div>
+                        <div className="drawer-timeline__card">
+                          {step.state === 'active' ? (
+                            <span className="drawer-timeline__scan" aria-hidden="true" />
+                          ) : null}
+                          <header className="drawer-timeline__head">
+                            <div>
+                              <span className="drawer-step-state">
+                                {getStepStateLabel(step.state, locale)}
+                              </span>
+                              <h4>{stepLabel}</h4>
+                            </div>
+                            <span className="drawer-step-duration mono">
+                              <Clock3 size={12} aria-hidden="true" />
+                              {step.duration}
+                            </span>
+                          </header>
+                          <p>{stepSummary}</p>
+                          <footer className="drawer-timeline__meta">
+                            <span>
+                              {copy.drawer.labels.toolCalls}
+                              <strong className="mono">{step.toolCalls}</strong>
+                            </span>
+                            <span>
+                              {copy.drawer.labels.duration}
+                              <strong className="mono">{step.duration}</strong>
+                            </span>
+                          </footer>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </section>
+            ) : null}
+
+            {activeTab === 'results' ? (
+              <div className="drawer-results">
+                <div className="drawer-results__lead">
+                  <section className="drawer-section result-summary-card" aria-labelledby={`${tabBaseId}-result-summary`}>
+                    <span className="mono-label">{t('结论', 'Verdict')}</span>
+                    <h3 id={`${tabBaseId}-result-summary`}>
+                      {copy.drawer.labels.summary}
+                    </h3>
+                    <p>
+                      {locale === 'zh'
+                        ? run.result.summary
+                        : run.result.summaryEn || run.result.summary}
+                    </p>
+                  </section>
+                  <section className="drawer-section result-summary-card" aria-labelledby={`${tabBaseId}-contract-impact`}>
+                    <span className="mono-label">{t('契约边界', 'Contract boundary')}</span>
+                    <h3 id={`${tabBaseId}-contract-impact`}>
+                      {copy.drawer.labels.contractImpact}
+                    </h3>
+                    <p>
+                      {locale === 'zh'
+                        ? run.result.contractImpact
+                        : run.result.contractImpactEn ||
+                          run.result.contractImpact}
+                    </p>
+                  </section>
+                </div>
+
+                <section className="drawer-section drawer-cross-review" aria-labelledby={`${tabBaseId}-cross-review`}>
+                  <div className="drawer-section__head">
+                    <div>
+                      <span className="mono-label">
+                        {t('异构审查', 'Heterogeneous review')}
+                      </span>
+                      <h3 id={`${tabBaseId}-cross-review`}>
+                        {copy.drawer.labels.crossReview}
+                      </h3>
+                    </div>
+                    <span
+                      className={`result-review-state is-${run.result.crossReview.state}`}
+                    >
+                      {getCrossReviewLabel(run.result.crossReview.state, locale)}
+                    </span>
+                  </div>
+                  <div className="drawer-cross-review__meta">
+                    <div>
+                      <span>{copy.drawer.labels.reviewer}</span>
+                      <HarnessTag harness={run.result.crossReview.reviewer} />
+                    </div>
+                    <div>
+                      <span>{copy.drawer.labels.harness}</span>
+                      <HarnessTag harness={run.harness} />
+                    </div>
+                    <div>
+                      <span>{copy.drawer.labels.updatedAt}</span>
+                      <strong className="mono">
+                        {run.result.crossReview.updatedAt}
+                      </strong>
+                    </div>
+                  </div>
+                  <p className="drawer-cross-review__note">
+                    {locale === 'zh'
+                      ? run.result.crossReview.note
+                      : run.result.crossReview.noteEn ||
+                        run.result.crossReview.note}
+                  </p>
+                </section>
+
+                <section className="drawer-section" aria-labelledby={`${tabBaseId}-acceptance`}>
+                  <div className="drawer-section__head">
+                    <div>
+                      <span className="mono-label">
+                        {t('放行条件', 'Release conditions')}
+                      </span>
+                      <h3 id={`${tabBaseId}-acceptance`}>
+                        {copy.drawer.labels.acceptanceChecks}
+                      </h3>
+                    </div>
+                    <span className="mono-label">
+                      {run.result.acceptanceChecks.length}
+                    </span>
+                  </div>
+                  <ul className="result-checklist">
+                    {run.result.acceptanceChecks.map((check) => (
+                      <li className={`is-${check.state}`} key={check.id}>
+                        <span className="result-checklist__icon">
+                          <AcceptanceGlyph state={check.state} />
+                        </span>
+                        <div>
+                          <div className="result-checklist__title">
+                            <strong>
+                              {locale === 'zh'
+                                ? check.label
+                                : check.labelEn || check.label}
+                            </strong>
+                            <span>
+                              {getAcceptanceCheckStateLabel(check.state, locale)}
+                            </span>
+                          </div>
+                          <p>
+                            {locale === 'zh'
+                              ? check.note
+                              : check.noteEn || check.note}
+                          </p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                <section className="drawer-section" aria-labelledby={`${tabBaseId}-tests`}>
+                  <div className="drawer-section__head result-test-heading">
+                    <div>
+                      <span className="mono-label">
+                        {t('验证矩阵', 'Verification matrix')}
+                      </span>
+                      <h3 id={`${tabBaseId}-tests`}>
+                        {copy.drawer.labels.testSuite}
+                      </h3>
+                    </div>
+                    <div className="result-test-summary">
+                      <span className="is-passed">
+                        {copy.drawer.labels.testsPassed}{' '}
+                        <strong className="mono">{run.evidence.testsPassed}</strong>
+                      </span>
+                      <span className={run.evidence.testsFailed > 0 ? 'is-failed' : ''}>
+                        {copy.drawer.labels.testsFailed}{' '}
+                        <strong className="mono">{run.evidence.testsFailed}</strong>
+                      </span>
+                      <span>
+                        {copy.drawer.labels.testsSkipped}{' '}
+                        <strong className="mono">{run.evidence.testsSkipped}</strong>
+                      </span>
+                      <span>
+                        {t('总计', 'Total')}{' '}
+                        <strong className="mono">{testTotal}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {run.result.testCases.length === 0 ? (
+                    <div className="empty-state drawer-empty">
+                      <strong>{copy.emptyStates.testCases.title}</strong>
+                      <p>{copy.emptyStates.testCases.description}</p>
+                    </div>
+                  ) : (
+                    <div className="result-test-table-scroll">
+                      <table className="result-test-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">{t('用例', 'Test case')}</th>
+                            <th scope="col">{t('套件', 'Suite')}</th>
+                            <th scope="col">{copy.drawer.labels.duration}</th>
+                            <th scope="col">{copy.runs.columns.state}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {run.result.testCases.map((testCase) => (
+                            <tr key={testCase.id}>
+                              <td>
+                                <span className="result-test-name">
+                                  {testCase.name}
+                                </span>
+                                {testCase.errorTrace ? (
+                                  <details className="result-error-trace">
+                                    <summary>
+                                      {t('查看失败堆栈', 'Show failure trace')}
+                                    </summary>
+                                    <pre>{testCase.errorTrace}</pre>
+                                  </details>
+                                ) : null}
+                              </td>
+                              <td className="mono">{testCase.suite}</td>
+                              <td className="mono">
+                                {testCase.durationMs > 0
+                                  ? `${testCase.durationMs} ms`
+                                  : '—'}
+                              </td>
+                              <td>
+                                <span
+                                  className={`result-test-status is-${testCase.status}`}
+                                >
+                                  {getTestCaseStatusLabel(
+                                    testCase.status,
+                                    locale,
+                                  )}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            ) : null}
+
+            {activeTab === 'diff' ? (
+              <section className="drawer-diff" aria-labelledby={`${tabBaseId}-diff-title`}>
+                <div className="drawer-pane-heading">
+                  <div>
+                    <span className="mono-label">
+                      {t('文件级证据', 'File-level evidence')}
+                    </span>
+                    <h3 id={`${tabBaseId}-diff-title`}>
+                      {copy.drawer.labels.unifiedDiff}
+                    </h3>
+                    <p>
+                      {t(
+                        '左侧选择文件，右侧按行查看新增、删除与上下文。',
+                        'Select a file on the left and inspect additions, deletions, and context by line on the right.',
+                      )}
+                    </p>
+                  </div>
+                  <span className="chip">
+                    {run.evidence.diffFiles.length} {t('个文件', 'files')}
+                  </span>
+                </div>
+
+                {run.evidence.diffFiles.length === 0 ? (
+                  <div className="empty-state drawer-empty drawer-diff-empty">
+                    <strong>{copy.emptyStates.diffFiles.title}</strong>
+                    <p>{copy.emptyStates.diffFiles.description}</p>
+                  </div>
+                ) : (
+                  <div className="drawer-diff__layout">
+                    <aside
+                      className="drawer-diff__files"
+                      aria-label={copy.drawer.labels.diffFiles}
+                    >
+                      <div className="drawer-diff__files-head">
+                        <span className="mono-label">
+                          {copy.drawer.labels.diffFiles}
+                        </span>
+                        <span className="mono">
+                          {run.evidence.diffFiles.length}
+                        </span>
+                      </div>
+                      <ul>
+                        {run.evidence.diffFiles.map((file) => (
+                          <li key={file.path}>
+                            <button
+                              type="button"
+                              className={`drawer-diff-file ${
+                                selectedDiff?.path === file.path ? 'is-selected' : ''
+                              }`}
+                              onClick={() => setSelectedDiffPath(file.path)}
+                              aria-pressed={selectedDiff?.path === file.path}
+                            >
+                              <span
+                                className={`drawer-diff-status is-${file.status}`}
+                              >
+                                {diffStatusLabel(file.status, t)}
+                              </span>
+                              <span className="drawer-diff-file__path mono">
+                                {file.path}
+                              </span>
+                              <span className="drawer-diff-file__counts mono">
+                                <span className="is-added">+{file.additions}</span>
+                                <span className="is-deleted">−{file.deletions}</span>
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </aside>
+
+                    <div className="drawer-diff__view">
+                      {selectedDiff ? (
+                        <>
+                          <header className="drawer-diff__view-head">
+                            <span className="mono">{selectedDiff.path}</span>
+                            <span className="drawer-diff__view-counts mono">
+                              <span className="is-added">
+                                +{selectedDiff.additions}
+                              </span>
+                              <span className="is-deleted">
+                                −{selectedDiff.deletions}
+                              </span>
+                            </span>
+                          </header>
+                          <div className="drawer-diff__scroller">
+                            <UnifiedDiff
+                              content={selectedDiff.hunks}
+                              ariaLabel={`${copy.drawer.labels.unifiedDiff}: ${selectedDiff.path}`}
+                            />
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+              </section>
+            ) : null}
+
+            {activeTab === 'artifacts' ? (
+              <section className="drawer-artifacts" aria-labelledby={`${tabBaseId}-artifacts-title`}>
+                <div className="drawer-pane-heading">
+                  <div>
+                    <span className="mono-label">
+                      {t('可审计交付', 'Auditable outputs')}
+                    </span>
+                    <h3 id={`${tabBaseId}-artifacts-title`}>
+                      {copy.drawer.labels.artifacts}
+                    </h3>
+                    <p>
+                      {t(
+                        '补丁、报告、契约、胶囊与清单均绑定当前运行节点。',
+                        'Patches, reports, contracts, capsules, and manifests are bound to this run.',
+                      )}
+                    </p>
+                  </div>
+                  <span className="chip">
+                    {run.evidence.artifacts.length} {t('件', 'items')}
+                  </span>
+                </div>
+
+                {run.evidence.artifacts.length === 0 ? (
+                  <div className="empty-state drawer-empty">
+                    <strong>{copy.emptyStates.artifacts.title}</strong>
+                    <p>{copy.emptyStates.artifacts.description}</p>
+                  </div>
+                ) : (
+                  <div className="drawer-artifacts__layout">
+                    <div
+                      className="drawer-artifact-list"
+                      aria-label={copy.drawer.labels.artifacts}
+                    >
+                      {run.evidence.artifacts.map((artifact) => (
+                        <button
+                          type="button"
+                          className={`drawer-artifact-item ${
+                            selectedArtifact?.id === artifact.id
+                              ? 'is-selected'
+                              : ''
+                          }`}
+                          key={artifact.id}
+                          onClick={() => setSelectedArtifactId(artifact.id)}
+                          aria-pressed={selectedArtifact?.id === artifact.id}
+                        >
+                          <ArtifactKindGlyph kind={artifact.kind} size={16} />
+                          <span className="drawer-artifact-item__body">
+                            <span className="drawer-artifact-item__top">
+                              <strong>{artifact.name}</strong>
+                              <span className="mono">{artifact.size}</span>
+                            </span>
+                            <span className="drawer-artifact-item__meta mono">
+                              {getArtifactKindLabel(artifact.kind, locale)} ·{' '}
+                              {artifact.createdAt}
+                            </span>
+                            <span className="drawer-artifact-item__checksum mono">
+                              {artifact.checksum}
+                            </span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="drawer-artifact-preview">
+                      <ArtifactPreview
+                        artifact={selectedArtifact}
+                        run={run}
+                        compact
+                      />
+                    </div>
+                  </div>
+                )}
+              </section>
+            ) : null}
+
+            {activeTab === 'activity' ? (
+              <section className="drawer-activity" aria-labelledby={`${tabBaseId}-activity-title`}>
+                <div className="drawer-pane-heading">
+                  <div>
+                    <span className="mono-label">
+                      {t('审计追踪', 'Audit trail')}
+                    </span>
+                    <h3 id={`${tabBaseId}-activity-title`}>
+                      {copy.drawer.tabs.activity}
+                    </h3>
+                    <p>
+                      {t(
+                        '结构化事件按最新优先排列；原始 PTY 日志保留终端行序。',
+                        'Structured events are newest first; raw PTY logs retain terminal line order.',
+                      )}
+                    </p>
+                  </div>
+                  <div className="segmented" role="group" aria-label={t('日志视图', 'Log view')}>
+                    <button
+                      type="button"
+                      className={activityView === 'events' ? 'is-active' : ''}
+                      onClick={() => setActivityView('events')}
+                      aria-pressed={activityView === 'events'}
+                    >
+                      {t('结构化事件', 'Events')}
+                    </button>
+                    <button
+                      type="button"
+                      className={activityView === 'logs' ? 'is-active' : ''}
+                      onClick={() => setActivityView('logs')}
+                      aria-pressed={activityView === 'logs'}
+                    >
+                      {copy.drawer.labels.rawLogs}
+                    </button>
+                  </div>
+                </div>
+
+                {activityView === 'events' ? (
+                  run.events.length === 0 ? (
+                    <div className="empty-state drawer-empty">
+                      <strong>{copy.emptyStates.events.title}</strong>
+                      <p>{copy.emptyStates.events.description}</p>
+                    </div>
+                  ) : (
+                    <ol className="drawer-event-timeline">
+                      {[...run.events].reverse().map((event) => (
+                        <li className="drawer-event" key={event.id}>
+                          <div className="drawer-event__rail">
+                            <EventKindGlyph kind={event.kind} />
+                            <span className="drawer-event__line" aria-hidden="true" />
+                          </div>
+                          <div className="drawer-event__body">
+                            <div className="drawer-event__meta">
+                              <time className="mono">{event.time}</time>
+                              <span
+                                className={`drawer-event__kind is-${event.kind}`}
+                              >
+                                {getEventKindLabel(event.kind, locale)}
+                              </span>
+                              {event.tool ? (
+                                <span className="drawer-event__tool mono">
+                                  {event.tool}
+                                </span>
+                              ) : null}
+                            </div>
+                            <strong>
+                              {locale === 'zh'
+                                ? event.text
+                                : event.textEn || event.text}
+                            </strong>
+                            {event.detail ? (
+                              <p>
+                                {locale === 'zh'
+                                  ? event.detail
+                                  : event.detailEn || event.detail}
+                              </p>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )
+                ) : run.result.rawLogs.length === 0 ? (
+                  <div className="empty-state drawer-empty">
+                    <strong>{copy.emptyStates.rawLogs.title}</strong>
+                    <p>{copy.emptyStates.rawLogs.description}</p>
+                  </div>
+                ) : (
+                  <div className="drawer-raw-logs">
+                    <div className="drawer-raw-logs__head">
+                      <span className="mono-label">
+                        {copy.drawer.labels.rawLogs}
+                      </span>
+                      <span className="mono">
+                        {run.result.rawLogs.length} {t('行', 'lines')}
+                      </span>
+                    </div>
+                    <ol>
+                      {run.result.rawLogs.map((line, index) => (
+                        <li key={`${index}-${line}`}>
+                          <span
+                            className="drawer-raw-logs__number"
+                            aria-hidden="true"
+                          >
+                            {index + 1}
+                          </span>
+                          <code>{line || ' '}</code>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </section>
+            ) : null}
+
+            {activeTab === 'controls' ? (
+              <section className="drawer-controls" aria-labelledby={`${tabBaseId}-controls-title`}>
+                <div className="drawer-pane-heading">
+                  <div>
+                    <span className="mono-label">
+                      {t('人工监督', 'Human oversight')}
+                    </span>
+                    <h3 id={`${tabBaseId}-controls-title`}>
+                      {copy.drawer.tabs.controls}
+                    </h3>
+                    <p>
+                      {t(
+                        '不可用的操作会保留原因；所有干预写入可审计事件记录。',
+                        'Unavailable actions stay visible with a reason; every intervention is auditable.',
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="drawer-controls__grid">
+                  <section
+                    className={`drawer-control drawer-control--guide ${
+                      canGuide ? '' : 'is-unavailable'
+                    }`}
+                  >
+                    <div className="drawer-control__head">
+                      <div>
+                        <span className="mono-label">{t('注入信号', 'Inject signal')}</span>
+                        <h4>{copy.drawer.controls.guideTitle}</h4>
+                        <p id={guideNoteId}>
+                          {guideReason ?? copy.drawer.controls.guideHint}
+                        </p>
+                      </div>
+                      <Radio size={18} aria-hidden="true" />
+                    </div>
+                    <form className="drawer-guide-form" onSubmit={handleGuide}>
+                      <label htmlFor={`${tabBaseId}-guide-message`}>
+                        {t('引导内容', 'Guidance message')}
+                      </label>
+                      <textarea
+                        id={`${tabBaseId}-guide-message`}
+                        className="textarea"
+                        value={message}
+                        onChange={(event) => setMessage(event.target.value)}
+                        placeholder={copy.drawer.controls.guidePlaceholder}
+                        rows={4}
+                        disabled={!canGuide}
+                        aria-describedby={guideNoteId}
+                      />
+                      <div className="drawer-guide-form__actions">
+                        <span className="field-hint">
+                          {canGuide
+                            ? copy.drawer.controls.guideHint
+                            : t('当前状态不可注入引导。', 'Guidance is unavailable for this run.')}
+                        </span>
+                        <button
+                          type="submit"
+                          className="button button--primary"
+                          disabled={!canGuide || !message.trim()}
+                          aria-describedby={guideNoteId}
+                        >
+                          <Send size={14} aria-hidden="true" />
+                          {copy.actions.sendGuidance}
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+
+                  <section
+                    className={`drawer-control ${canPause ? '' : 'is-unavailable'}`}
+                  >
+                    <div className="drawer-control__head">
+                      <div>
+                        <span className="mono-label">{t('执行挂起', 'Execution hold')}</span>
+                        <h4>{copy.drawer.controls.pauseTitle}</h4>
+                        <p id={pauseNoteId}>
+                          {pauseReason ?? copy.drawer.controls.pauseHint}
+                        </p>
+                      </div>
+                      {run.state === 'paused' ? (
+                        <Play size={18} aria-hidden="true" />
+                      ) : (
+                        <Pause size={18} aria-hidden="true" />
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="button button--secondary"
+                      onClick={handlePause}
+                      disabled={!canPause}
+                      aria-describedby={pauseNoteId}
+                    >
+                      {run.state === 'paused' ? (
+                        <Play size={15} aria-hidden="true" />
+                      ) : (
+                        <Pause size={15} aria-hidden="true" />
+                      )}
+                      {run.state === 'paused'
+                        ? copy.actions.resume
+                        : copy.actions.pause}
+                    </button>
+                  </section>
+
+                  <section
+                    className={`drawer-control ${canRetry ? '' : 'is-unavailable'}`}
+                  >
+                    <div className="drawer-control__head">
+                      <div>
+                        <span className="mono-label">{t('新尝试', 'Fresh attempt')}</span>
+                        <h4>{copy.drawer.controls.retryTitle}</h4>
+                        <p id={retryNoteId}>
+                          {retryReason ?? copy.drawer.controls.retryHint}
+                        </p>
+                      </div>
+                      <RefreshCw size={18} aria-hidden="true" />
+                    </div>
+                    <button
+                      type="button"
+                      className="button button--secondary"
+                      onClick={handleRetry}
+                      disabled={!canRetry}
+                      aria-describedby={retryNoteId}
+                    >
+                      <RefreshCw size={15} aria-hidden="true" />
+                      {copy.actions.retry}
+                    </button>
+                  </section>
+
+                  <section
+                    className={`drawer-control ${canReassign ? '' : 'is-unavailable'}`}
+                  >
+                    <div className="drawer-control__head">
+                      <div>
+                        <span className="mono-label">{t('引擎交接', 'Harness handoff')}</span>
+                        <h4>{copy.drawer.controls.reassignTitle}</h4>
+                        <p id={reassignNoteId}>
+                          {reassignReason ?? copy.drawer.controls.reassignHint}
+                        </p>
+                      </div>
+                      <UserCog size={18} aria-hidden="true" />
+                    </div>
+                    <div className="drawer-reassign-form">
+                      <label className="sr-only" htmlFor={`${tabBaseId}-harness`}>
+                        {copy.drawer.labels.harness}
+                      </label>
+                      <select
+                        id={`${tabBaseId}-harness`}
+                        className="select"
+                        value={reassignHarness}
+                        onChange={(event) =>
+                          setReassignHarness(event.target.value as Harness)
+                        }
+                        disabled={!canReassign}
+                        aria-describedby={reassignNoteId}
+                      >
+                        {alternateHarnesses.map((harness) => (
+                          <option value={harness} key={harness}>
+                            {harness}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="button button--secondary"
+                        onClick={handleReassign}
+                        disabled={
+                          !canReassign ||
+                          !alternateHarnesses.includes(reassignHarness)
+                        }
+                        aria-describedby={reassignNoteId}
+                      >
+                        {copy.actions.reassign}
+                      </button>
+                    </div>
+                  </section>
+
+                  <section
+                    className={`drawer-control ${canAcceptEvidence ? '' : 'is-unavailable'}`}
+                  >
+                    <div className="drawer-control__head">
+                      <div>
+                        <span className="mono-label">{t('放行证据', 'Release evidence')}</span>
+                        <h4>{copy.drawer.controls.acceptTitle}</h4>
+                        <p id={evidenceNoteId}>
+                          {evidenceReason ?? copy.drawer.controls.acceptHint}
+                        </p>
+                      </div>
+                      <BadgeCheck size={18} aria-hidden="true" />
+                    </div>
+                    <div className="drawer-evidence-gate">
+                      <span>
+                        <strong className="mono">{run.evidence.testsPassed}</strong>{' '}
+                        {copy.drawer.labels.testsPassed}
+                      </span>
+                      <span className={run.evidence.testsFailed > 0 ? 'is-failed' : ''}>
+                        <strong className="mono">{run.evidence.testsFailed}</strong>{' '}
+                        {copy.drawer.labels.testsFailed}
+                      </span>
+                      <span className="mono">{run.evidence.commit.sha}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="button button--primary"
+                      onClick={handleAcceptEvidence}
+                      disabled={!canAcceptEvidence}
+                      aria-describedby={evidenceNoteId}
+                    >
+                      <BadgeCheck size={15} aria-hidden="true" />
+                      {copy.actions.acceptEvidence}
+                    </button>
+                  </section>
+
+                  <section
+                    className={`drawer-control drawer-control--danger ${
+                      canCancel ? '' : 'is-unavailable'
+                    }`}
+                  >
+                    <div className="drawer-control__head">
+                      <div>
+                        <span className="mono-label">{t('停止与释放', 'Stop & release')}</span>
+                        <h4>{copy.drawer.controls.cancelTitle}</h4>
+                        <p id={cancelNoteId}>
+                          {cancelReason ?? copy.drawer.controls.cancelConfirmBody}
+                        </p>
+                      </div>
+                      <Square size={17} aria-hidden="true" />
+                    </div>
+
+                    {confirmingCancel ? (
+                      <div
+                        className="drawer-cancel-confirm"
+                        role="group"
+                        aria-labelledby={confirmTitleId}
+                      >
+                        <p id={confirmTitleId}>
+                          {copy.drawer.controls.cancelConfirmTitle}
+                        </p>
+                        <span>{copy.drawer.controls.cancelConfirmBody}</span>
+                        <div className="drawer-cancel-confirm__actions">
+                          <button
+                            ref={keepRunRef}
+                            type="button"
+                            className="button button--ghost"
+                            onClick={() => setConfirmingCancel(false)}
+                          >
+                            {copy.actions.keepRunning}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button--danger"
+                            onClick={handleCancel}
+                          >
+                            {copy.actions.confirmCancel}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button button--danger"
+                        onClick={() => setConfirmingCancel(true)}
+                        disabled={!canCancel}
+                        aria-describedby={cancelNoteId}
+                      >
+                        <Square size={14} aria-hidden="true" />
+                        {copy.actions.cancel}
+                      </button>
+                    )}
+                  </section>
+                </div>
+              </section>
+            ) : null}
+          </div>
+
+          {tabDefinitions
+            .filter((tab) => tab.id !== activeTab)
+            .map((tab) => (
+              <div
+                id={`${tabBaseId}-panel-${tab.id}`}
+                role="tabpanel"
+                aria-labelledby={`${tabBaseId}-tab-${tab.id}`}
+                hidden
+                key={tab.id}
+              />
+            ))}
+        </div>
+      </section>
+    </dialog>
+  )
+}

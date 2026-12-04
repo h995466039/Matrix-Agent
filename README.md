@@ -9,6 +9,27 @@ RELAY 本地多仓库协作控制平面后端，面向本机多仓库并行开�
 
 前置依赖：Node.js `>= 24.9.0`（DSH 运行时要求）、Git、可选的本机 `pi` / `dsh` / `opencode` CLI。
 
+### 启动 Web 控制平面
+
+终端 1（后端，默认监听 `127.0.0.1:4080`）：
+
+```bash
+cd backend
+npm install
+npm run build
+npm start
+```
+
+终端 2（前端，默认监听 `127.0.0.1:5173`，Vite 将 `/api` 代理到后端）：
+
+```bash
+cd frontend
+npm install
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+打开 <http://127.0.0.1:5173>。首次使用先在「项目仓库」注册本机 Git 仓库，再在「协作任务」创建任务并派发运行。
+
 ### macOS / Linux
 
 ```bash

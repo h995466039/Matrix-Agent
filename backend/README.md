@@ -16,7 +16,7 @@
 | `RELAY_PORT` | `4080` | 监听端口 |
 | `RELAY_DATA_DIR` | `<backend>/data` | SQLite、worktrees、artifacts、logs 与临时目录根路径 |
 | `RELAY_DB_PATH` | `<RELAY_DATA_DIR>/relay.db` | SQLite 数据库路径（自动开启 WAL 与外键） |
-| `RELAY_WORKTREES_ROOT` | `<RELAY_DATA_DIR>/worktrees` | 默认 Git Worktree 根目录 |
+| `RELAY_WORKTREES_ROOT` | `<用户目录>/.relay-worktrees`（`npm start` 启动器） | 默认 Git Worktree 根目录；放在仓库外，避免注册包含后端自身的仓库时触发路径安全校验 |
 | `RELAY_ALLOWED_WORKTREE_ROOTS` | 无 | 额外允许的 Worktree 根目录白名单（使用系统 `path.delimiter`，Windows 为 `;`，POSIX 为 `:`） |
 | `RELAY_PI_COMMAND` | `pi` | 覆盖 PI 可执行路径（支持带空格路径或 `.cmd`） |
 | `RELAY_DSH_COMMAND` | `dsh` | 覆盖 DSH 可执行路径 |
@@ -68,6 +68,10 @@ npm run typecheck
 npm run build
 npm start
 ```
+
+> 注册“包含 RELAY 后端自身的 Git 仓库”时，Worktree 根目录必须位于该仓库之外。
+> `npm start` 默认使用用户目录下的 `.relay-worktrees`；也可通过
+> `RELAY_WORKTREES_ROOT` 显式指定其他允许目录。
 
 3. 验证探针（仅运行 `<cmd> --version`，不调用模型、不消耗额度）：
 

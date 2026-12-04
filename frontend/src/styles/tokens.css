@@ -1,0 +1,237 @@
+:root {
+  color-scheme: dark;
+
+  --bg-0: #070c0b;
+  --bg-1: #0a100e;
+  --bg-2: #0d1512;
+  --panel: #101916;
+  --panel-raised: #141f1b;
+  --panel-hover: #182520;
+  --panel-sunken: #0b1311;
+
+  --ink: #f3eee1;
+  --ink-soft: #d8d2c4;
+  --ink-mid: #aab4ab;
+  --ink-mute: #8a978e;
+  --ink-faint: #66736b;
+
+  --line: rgba(243, 238, 225, 0.08);
+  --line-strong: rgba(243, 238, 225, 0.14);
+  --line-bright: rgba(243, 238, 225, 0.22);
+
+  --amber: #f3c96b;
+  --amber-hot: #ffdd92;
+  --amber-deep: #c89b3c;
+  --amber-wash: rgba(243, 201, 107, 0.12);
+  --on-amber: #1d1709;
+
+  --mint: #85ddb2;
+  --mint-wash: rgba(133, 221, 178, 0.11);
+  --coral: #ff8478;
+  --coral-wash: rgba(255, 132, 120, 0.12);
+  --sky: #94c6d4;
+  --sky-wash: rgba(148, 198, 212, 0.11);
+  --violet: #c5a7e8;
+
+  --ok: var(--mint);
+  --warn: var(--amber);
+  --danger: var(--coral);
+  --info: var(--sky);
+  --idle: #91a098;
+
+  --font-ui: "Instrument Sans Variable", "Instrument Sans", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", ui-sans-serif,
+    sans-serif;
+  --font-mono: "IBM Plex Mono", "SFMono-Regular", "SF Mono", ui-monospace,
+    "PingFang SC", monospace;
+
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
+  --text-3xl: 38px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 13px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 18px 50px rgba(0, 0, 0, 0.26);
+  --shadow-float: 0 32px 100px rgba(0, 0, 0, 0.55);
+  --glow-amber: 0 0 0 1px rgba(243, 201, 107, 0.24),
+    0 0 34px rgba(243, 201, 107, 0.12);
+  --glow-mint: 0 0 0 1px rgba(133, 221, 178, 0.2),
+    0 0 30px rgba(133, 221, 178, 0.1);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-snap: cubic-bezier(0.3, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.22, 1.35, 0.36, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 340ms;
+  --dur-4: 560ms;
+
+  --sidebar-width: 248px;
+  --topbar-height: 66px;
+
+  font-family: var(--font-ui);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+html {
+  background: var(--bg-0);
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg-0);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+
+::selection {
+  color: var(--ink);
+  background: rgba(243, 201, 107, 0.3);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(243, 238, 225, 0.18) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(243, 238, 225, 0.14);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(243, 238, 225, 0.26);
+  background-clip: padding-box;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+dl,
+dd,
+ol,
+ul {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+strong {
+  font-weight: 600;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  color: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
