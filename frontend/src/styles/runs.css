@@ -1509,6 +1509,20 @@
   background: var(--bg-1);
 }
 
+.drawer-raw-logs__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drawer-raw-logs__error {
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255, 132, 120, 0.2);
+  color: var(--coral);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .drawer-diff__files ul {
   max-height: calc(100dvh - 330px);
   overflow-y: auto;

@@ -16,7 +16,6 @@ import type {
   RunEvidence,
   RunResult,
   RunState,
-  TestCaseResult,
 } from './types.js'
 import type { RelayDatabase } from './db.js'
 import type { RuntimeEnvironment } from './env.js'
@@ -31,6 +30,8 @@ import { ApiError } from './errors.js'
 import { RunLogWriter, readLogPage } from './logs.js'
 import { formatDuration, makeId, nowIso, parseJson, truncateText } from './util.js'
 import { renderBranch, parseTestSummary, sanitizeBranchToken } from './git.js'
+import { countTestCases, parseTestCases } from './test-parser.js'
+import { assessContractImpact } from './contracts.js'
 
 export interface RunRow {
   id: string
@@ -1378,7 +1379,17 @@ export class RunManager {
     const commit = row.worktree ? await this.workspace.latestCommit(row.worktree) : emptyEvidence().commit
     const rawLines = this.protocolLines.get(runId) ?? []
     const fallbackLines = writer?.recentLines() ?? []
-    const summary = parseTestSummary(rawLines.length ? rawLines : fallbackLines)
+    const testLines = rawLines.length ? rawLines : fallbackLines
+    const summary = parseTestSummary(testLines)
+    const testCases = parseTestCases(testLines)
+    if (!summary.detected && testCases.length > 0) {
+      const counts = countTestCases(testCases)
+      summary.testsPassed = counts.passed
+      summary.testsFailed = counts.failed
+      summary.testsSkipped = counts.skipped
+      summary.detected = true
+      summary.explanation = 'Parsed individual test case results.'
+    }
     const completedAt = nowIso()
     const elapsed = Math.max(
       Number(row.elapsed_seconds),
@@ -1452,6 +1463,7 @@ export class RunManager {
       testsPassed: summary.testsPassed,
       testsFailed: summary.testsFailed,
       testsSkipped: summary.testsSkipped,
+      testCases,
       source: 'CLI log regex parser',
     }
     const testArtifact = this.artifactService.createFromText({
@@ -1467,6 +1479,16 @@ export class RunManager {
         : 'No test summary was recognized; success was not inferred.',
     })
     artifactsBefore.push(artifactMetadata(testArtifact))
+    const contract = assessContractImpact(diff.diffFiles, runId, row.base_commit)
+    const contractArtifact = this.artifactService.createFromText({
+      runId,
+      name: `${runId}-attempt-${row.attempt}.contract.json`,
+      kind: 'contract',
+      content: `${contract.manifest}\n`,
+      summary: contract.impact,
+      summaryEn: contract.impactEn,
+    })
+    artifactsBefore.push(artifactMetadata(contractArtifact))
     const manifest = {
       runId,
       missionId: row.mission_id,
@@ -1507,8 +1529,8 @@ export class RunManager {
     const result: RunResult = {
       summary: reason,
       summaryEn: reason,
-      contractImpact: '当前后端未执行契约差异评估。',
-      contractImpactEn: 'The current backend did not evaluate contract impact.',
+      contractImpact: contract.impact,
+      contractImpactEn: contract.impactEn,
       crossReview: {
         reviewer: reviewerFor(row.harness, parseJson<Harness[]>(
           (this.projectRow(row.project_id).allowed_harnesses_json),
@@ -1520,7 +1542,7 @@ export class RunManager {
         updatedAt: completedAt,
       },
       acceptanceChecks,
-      testCases: [] as TestCaseResult[],
+      testCases,
       rawLogs: (writer?.recentLines(100) ?? []).slice(-100),
     }
     this.db.transaction(() => {

@@ -36,6 +36,13 @@ import type {
   Project,
   Run,
 } from '../types'
+import {
+  apiErrorMessage,
+  getRunDiff,
+  getRunLogs,
+  subscribeToEvents,
+} from '../api'
+import type { RunDiffPayload } from '../api'
 import { useDialog } from '../hooks'
 import { useLocale } from '../LocaleContext'
 import {
@@ -130,6 +137,48 @@ function diffStatusLabel(
   return translate('修改', 'Modified')
 }
 
+interface LogChunk {
+  runId: string
+  offset: number
+  lines: string[]
+}
+
+interface DiffEventPayload extends RunDiffPayload {
+  runId: string
+}
+
+function parseLogChunk(payload: unknown): LogChunk | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  if (
+    typeof record.runId !== 'string' ||
+    typeof record.offset !== 'number' ||
+    !Array.isArray(record.lines)
+  ) {
+    return null
+  }
+  return {
+    runId: record.runId,
+    offset: record.offset,
+    lines: record.lines.filter((line): line is string => typeof line === 'string'),
+  }
+}
+
+function parseDiffEvent(payload: unknown): DiffEventPayload | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  if (typeof record.runId !== 'string' || !Array.isArray(record.diffFiles)) {
+    return null
+  }
+  return {
+    runId: record.runId,
+    filesTouched: Number(record.filesTouched) || 0,
+    insertions: Number(record.insertions) || 0,
+    deletions: Number(record.deletions) || 0,
+    diffFiles: record.diffFiles as DiffFile[],
+  }
+}
+
 export function RunDrawer({
   open,
   run,
@@ -158,6 +207,14 @@ export function RunDrawer({
   const [reassignHarness, setReassignHarness] = useState<Harness>('DSH')
   const [selectedDiffPath, setSelectedDiffPath] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
+  const [logLines, setLogLines] = useState<string[]>([])
+  const [logsLoading, setLogsLoading] = useState(false)
+  const [logsError, setLogsError] = useState<{ zh: string; en: string } | null>(
+    null,
+  )
+  const [liveDiff, setLiveDiff] = useState<RunDiffPayload | null>(null)
+  const logOffsetRef = useRef(0)
+  const logScrollRef = useRef<HTMLOListElement>(null)
 
   const allowedHarnessKey = project?.allowedHarnesses.join('|') ?? ''
   const alternateHarnesses = (project?.allowedHarnesses ?? []).filter(
@@ -202,6 +259,130 @@ export function RunDrawer({
     if (bodyRef.current) bodyRef.current.scrollTop = 0
   }, [activeTab])
 
+  useEffect(() => {
+    if (!open || !run) return
+
+    const runId = run.id
+    const initialRawLogs = run.result.rawLogs
+    const buffered: LogChunk[] = []
+    let initialized = false
+    let cancelled = false
+
+    logOffsetRef.current = 0
+    setLogLines([])
+    setLogsLoading(true)
+    setLogsError(null)
+    setLiveDiff(null)
+
+    const appendChunk = (chunk: LogChunk) => {
+      if (chunk.runId !== runId || chunk.lines.length === 0) return
+      const end = chunk.offset + chunk.lines.length
+      if (end <= logOffsetRef.current) return
+      const skip = Math.max(0, logOffsetRef.current - chunk.offset)
+      const incoming = chunk.lines.slice(skip)
+      if (incoming.length === 0) return
+      logOffsetRef.current = end
+      setLogLines((current) => {
+        const merged = [...current, ...incoming]
+        return merged.length > 5000 ? merged.slice(merged.length - 5000) : merged
+      })
+    }
+
+    const unsubscribe = subscribeToEvents(
+      {
+        onEvent: (type, payload) => {
+          if (type === 'run.log.chunk') {
+            const chunk = parseLogChunk(payload)
+            if (!chunk || chunk.runId !== runId) return
+            if (!initialized) {
+              buffered.push(chunk)
+              return
+            }
+            appendChunk(chunk)
+            return
+          }
+
+          if (type === 'run.diff.updated') {
+            const diff = parseDiffEvent(payload)
+            if (diff && diff.runId === runId) {
+              setLiveDiff(diff)
+            }
+          }
+        },
+      },
+      { runId },
+    )
+
+    void (async () => {
+      let lines: string[] = []
+      let offset = 0
+      let loadError: { zh: string; en: string } | null = null
+
+      try {
+        for (let page = 0; page < 10; page += 1) {
+          const result = await getRunLogs(runId, offset, 2000)
+          if (cancelled) return
+          lines.push(...result.lines)
+          offset = result.nextOffset
+          if (result.lines.length < 2000) break
+        }
+      } catch (error) {
+        loadError = {
+          zh: apiErrorMessage(error, 'zh'),
+          en: apiErrorMessage(error, 'en'),
+        }
+        lines = [...initialRawLogs]
+      }
+
+      if (cancelled) return
+
+      for (const chunk of buffered) {
+        if (chunk.runId !== runId) continue
+        const end = chunk.offset + chunk.lines.length
+        if (end <= offset) continue
+        const skip = Math.max(0, offset - chunk.offset)
+        lines.push(...chunk.lines.slice(skip))
+        offset = end
+      }
+      buffered.length = 0
+
+      if (lines.length === 0 && initialRawLogs.length > 0) {
+        lines = [...initialRawLogs]
+      }
+      logOffsetRef.current = offset
+      setLogLines(lines.length > 5000 ? lines.slice(lines.length - 5000) : lines)
+      setLogsError(loadError)
+      setLogsLoading(false)
+      initialized = true
+    })()
+
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+    // The stream belongs to one run; prop refreshes must not reconnect it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, run?.id])
+
+  useEffect(() => {
+    if (!open || !run || activeTab !== 'diff') return
+    let cancelled = false
+    void getRunDiff(run.id)
+      .then((diff) => {
+        if (!cancelled) setLiveDiff(diff)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab, open, run?.id])
+
+  useEffect(() => {
+    if (!open || activeTab !== 'activity' || activityView !== 'logs') return
+    const list = logScrollRef.current
+    if (list) list.scrollTop = list.scrollHeight
+  }, [activeTab, activityView, logLines.length, open])
+
   if (!run) return null
 
   const stepCounts = getStepProgressCounts(run.steps)
@@ -218,9 +399,16 @@ export function RunDrawer({
   const startedAt =
     locale === 'zh' ? run.startedAt : run.startedAtEn || run.startedAt
   const stateLabel = copy.states.run[run.state]
+  const diffFiles = liveDiff?.diffFiles ?? run.evidence.diffFiles
+  const filesTouched = liveDiff?.filesTouched ?? run.evidence.filesTouched
+  const insertions = liveDiff?.insertions ?? run.evidence.insertions
+  const deletions = liveDiff?.deletions ?? run.evidence.deletions
+  const displayLogs = logLines.length > 0 ? logLines : run.result.rawLogs
+  const isLive =
+    ['running', 'paused', 'waiting', 'blocked', 'queued'].includes(run.state)
   const selectedDiff =
-    run.evidence.diffFiles.find((file) => file.path === selectedDiffPath) ??
-    run.evidence.diffFiles[0] ??
+    diffFiles.find((file) => file.path === selectedDiffPath) ??
+    diffFiles[0] ??
     null
   const selectedArtifact =
     run.evidence.artifacts.find((artifact) => artifact.id === selectedArtifactId) ??
@@ -562,15 +750,15 @@ export function RunDrawer({
                     <dl className="drawer-evidence-stats">
                       <div>
                         <dt>{copy.drawer.labels.filesTouched}</dt>
-                        <dd className="mono">{run.evidence.filesTouched}</dd>
+                        <dd className="mono">{filesTouched}</dd>
                       </div>
                       <div>
                         <dt>{t('新增行', 'Insertions')}</dt>
-                        <dd className="mono is-added">+{run.evidence.insertions}</dd>
+                        <dd className="mono is-added">+{insertions}</dd>
                       </div>
                       <div>
                         <dt>{t('删除行', 'Deletions')}</dt>
-                        <dd className="mono is-deleted">−{run.evidence.deletions}</dd>
+                        <dd className="mono is-deleted">−{deletions}</dd>
                       </div>
                       <div>
                         <dt>{copy.drawer.labels.testsPassed}</dt>
@@ -1051,11 +1239,11 @@ export function RunDrawer({
                     </p>
                   </div>
                   <span className="chip">
-                    {run.evidence.diffFiles.length} {t('个文件', 'files')}
+                    {diffFiles.length} {t('个文件', 'files')}
                   </span>
                 </div>
 
-                {run.evidence.diffFiles.length === 0 ? (
+                {diffFiles.length === 0 ? (
                   <div className="empty-state drawer-empty drawer-diff-empty">
                     <strong>{copy.emptyStates.diffFiles.title}</strong>
                     <p>{copy.emptyStates.diffFiles.description}</p>
@@ -1071,11 +1259,11 @@ export function RunDrawer({
                           {copy.drawer.labels.diffFiles}
                         </span>
                         <span className="mono">
-                          {run.evidence.diffFiles.length}
+                          {diffFiles.length}
                         </span>
                       </div>
                       <ul>
-                        {run.evidence.diffFiles.map((file) => (
+                        {diffFiles.map((file) => (
                           <li key={file.path}>
                             <button
                               type="button"
@@ -1287,7 +1475,22 @@ export function RunDrawer({
                       ))}
                     </ol>
                   )
-                ) : run.result.rawLogs.length === 0 ? (
+                ) : displayLogs.length === 0 && logsLoading ? (
+                  <div className="empty-state drawer-empty">
+                    <strong>{t('正在接入实时日志…', 'Attaching live logs…')}</strong>
+                    <p>
+                      {t(
+                        '正在读取运行日志并订阅增量输出。',
+                        'Loading run logs and subscribing to incremental output.',
+                      )}
+                    </p>
+                  </div>
+                ) : displayLogs.length === 0 && logsError ? (
+                  <div className="empty-state drawer-empty">
+                    <strong>{t('日志加载失败', 'Log loading failed')}</strong>
+                    <p>{locale === 'zh' ? logsError.zh : logsError.en}</p>
+                  </div>
+                ) : displayLogs.length === 0 ? (
                   <div className="empty-state drawer-empty">
                     <strong>{copy.emptyStates.rawLogs.title}</strong>
                     <p>{copy.emptyStates.rawLogs.description}</p>
@@ -1298,12 +1501,23 @@ export function RunDrawer({
                       <span className="mono-label">
                         {copy.drawer.labels.rawLogs}
                       </span>
-                      <span className="mono">
-                        {run.result.rawLogs.length} {t('行', 'lines')}
+                      <span className="drawer-raw-logs__meta">
+                        {isLive ? (
+                          <span className="live-chip">
+                            <span className="live-dot" aria-hidden="true" />
+                            {t('实时', 'live')}
+                          </span>
+                        ) : null}
+                        {logsLoading ? (
+                          <span className="mono">{t('同步中…', 'syncing…')}</span>
+                        ) : null}
+                        <span className="mono">
+                          {displayLogs.length} {t('行', 'lines')}
+                        </span>
                       </span>
                     </div>
-                    <ol>
-                      {run.result.rawLogs.map((line, index) => (
+                    <ol ref={logScrollRef}>
+                      {displayLogs.map((line, index) => (
                         <li key={`${index}-${line}`}>
                           <span
                             className="drawer-raw-logs__number"
@@ -1315,6 +1529,11 @@ export function RunDrawer({
                         </li>
                       ))}
                     </ol>
+                    {logsError ? (
+                      <p className="drawer-raw-logs__error" role="status">
+                        {locale === 'zh' ? logsError.zh : logsError.en}
+                      </p>
+                    ) : null}
                   </div>
                 )}
               </section>

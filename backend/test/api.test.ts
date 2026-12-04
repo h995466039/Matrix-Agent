@@ -152,6 +152,9 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     assert.ok(piSettled.evidence.filesTouched >= 1)
     assert.equal(piSettled.evidence.testsPassed, 3)
     assert.equal(piSettled.evidence.testsFailed, 0)
+    assert.ok(piSettled.result.testCases.length >= 3)
+    assert.equal(piSettled.result.testCases[0].status, 'passed')
+    assert.match(piSettled.result.contractImpact, /未检测到/)
 
     // Guide/Pause/Resume must return 422 CAPABILITY_UNSUPPORTED
     for (const action of ['guide', 'pause', 'resume'] as const) {
@@ -187,6 +190,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     assert.ok(artList.json().data.total >= 3)
     assert.ok(artList.json().data.kindCounts.patch >= 1)
     assert.ok(artList.json().data.kindCounts.log >= 1)
+    assert.ok(artList.json().data.kindCounts.contract >= 1)
 
     const artDetail = await app.inject({ method: 'GET', url: `/api/v1/artifacts/${capsuleArt.id}` })
     assert.equal(artDetail.statusCode, 200)

@@ -26,7 +26,14 @@ function emit(obj, crlf = false) {
 emit({ type: 'session', version: 3, id: sessionId, cwd: process.cwd() }, true)
 
 if (prompt.includes('MODE:SLEEP')) {
-  emit({ type: 'status', message: 'Waiting on long-running task' })
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'text_delta',
+      contentIndex: 0,
+      delta: 'Waiting on long-running task',
+    },
+  })
   process.stderr.write('fake-pi: sleeping until terminated\n')
   const timer = setInterval(() => {}, 1000)
   process.on('SIGTERM', () => {
@@ -44,22 +51,54 @@ if (prompt.includes('MODE:SLEEP')) {
 } else {
   const targetFile = path.join(process.cwd(), 'pi-change.txt')
   fs.writeFileSync(targetFile, `Updated by fake-pi\nPrompt: ${prompt.trim()}\n`, 'utf8')
-  emit({ type: 'tool_call', toolName: 'edit', args: { path: 'pi-change.txt' } }, true)
+  emit({
+    type: 'agent_start',
+  })
+  emit({
+    type: 'tool_execution_start',
+    toolCallId: 'call-edit-1',
+    toolName: 'edit',
+    args: { path: 'pi-change.txt' },
+  }, true)
+  emit({
+    type: 'tool_execution_end',
+    toolCallId: 'call-edit-1',
+    toolName: 'edit',
+    result: { content: [{ type: 'text', text: 'Edited pi-change.txt' }] },
+    isError: false,
+  })
   if (!prompt.includes('MODE:NO_TESTS')) {
     emit({
-      type: 'tool_result',
+      type: 'tool_execution_start',
+      toolCallId: 'call-bash-1',
       toolName: 'bash',
-      result: 'PASS src/example.test.ts\nTests  3 passed (3)\n',
+      args: { command: 'npm test' },
     })
-  } else {
     emit({
-      type: 'tool_result',
-      toolName: 'edit',
-      result: 'Edited pi-change.txt',
+      type: 'tool_execution_end',
+      toolCallId: 'call-bash-1',
+      toolName: 'bash',
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: 'PASS src/example.test.ts\n  ✓ adds tax\n  ✓ handles zero\n  ✓ rounds cents\nTests  3 passed (3)\n',
+          },
+        ],
+      },
+      isError: false,
     })
   }
-  emit({ type: 'usage', usage: { input: 120, output: 45, totalTokens: 165 } })
-  emit({ type: 'message_end', message: { role: 'assistant', content: 'Completed fake PI run.' } })
+  emit({
+    type: 'message_update',
+    usage: { input: 120, output: 45, totalTokens: 165 },
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Completed fake PI run.' },
+  })
+  emit({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Completed fake PI run.' }] },
+  })
+  emit({ type: 'agent_end', willRetry: false })
   emit({ type: 'agent_settled', aborted: false })
   process.exit(0)
 }

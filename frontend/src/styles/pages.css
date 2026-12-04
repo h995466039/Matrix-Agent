@@ -1801,6 +1801,37 @@ button.project-writer-lock:hover {
   color: var(--mint);
 }
 
+.project-writer-lock-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-unlock-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  transition:
+    border-color var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+
+.project-unlock-button:hover {
+  border-color: rgba(243, 201, 107, 0.3);
+  background: var(--amber-wash);
+  color: var(--amber);
+}
+
 .project-harness-stack {
   display: flex;
   flex-wrap: wrap;

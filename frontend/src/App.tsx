@@ -34,6 +34,7 @@ import {
   retryRun as apiRetryRun,
   saveConfig as apiSaveConfig,
   subscribeToEvents,
+  unlockProject as apiUnlockProject,
   updateProject as apiUpdateProject,
 } from './api'
 import { Artifacts } from './pages/Artifacts'
@@ -643,6 +644,33 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     }
   }
 
+  const handleUnlockProject = async (projectId: string) => {
+    try {
+      const result = await apiUnlockProject(projectId, {
+        force: true,
+        reason: '操作员从仓库注册表申请强制释放写锁。',
+      })
+      await refreshAll(true)
+      setToast(
+        result.approvalCreated
+          ? {
+              title: '已创建解锁审批',
+              titleEn: 'Unlock approval created',
+              detail: `运行 ${result.project.writerLock ?? ''} 持有写锁，审批通过后释放。`,
+              detailEn: `Run ${result.project.writerLock ?? ''} holds the lock; it will release after approval.`,
+            }
+          : {
+              title: '仓库写锁已释放',
+              titleEn: 'Writer lock released',
+              detail: result.project.code,
+              detailEn: result.project.code,
+            },
+      )
+    } catch (error) {
+      showActionError('写锁释放失败', 'Writer lock release failed', error)
+    }
+  }
+
   const handleOpenRegisterProject = () => {
     setRegisterProjectOpen(true)
     setCommandPaletteOpen(false)
@@ -737,6 +765,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
           projects={projectList}
           runs={runList}
           onOpenRun={handleOpenRun}
+          onUnlockProject={handleUnlockProject}
           onRegisterProject={handleOpenRegisterProject}
         />
       )

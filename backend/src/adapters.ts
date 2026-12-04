@@ -264,6 +264,7 @@ export class PiAdapter extends BaseAdapter {
         '--session-id',
         sessionId,
         '--approve',
+        '执行附件中的 RELAY 任务书，并按其中的约束完成实现与验证。',
         `@${promptPath}`,
       ],
       initialState: { sessionId },
@@ -293,6 +294,13 @@ function parsePiLine(
 ): void {
   const type = firstString(parsed.type, parsed.event, parsed.kind)?.toLowerCase() ?? ''
   const sessionId = extractSessionId(parsed)
+  if (type === 'session') {
+    state.sawProtocol = true
+    const session = firstString(parsed.id, sessionId)
+    if (session) state.sessionId = session
+    emit({ kind: 'session', text: 'PI session started.', textEn: 'PI session started.' })
+    return
+  }
   if (sessionId && /session/.test(type)) state.sessionId = sessionId
   if (/agent_settled|agent\.settled|session_settled/.test(type)) {
     state.sawProtocol = true
@@ -305,6 +313,118 @@ function parsePiLine(
     }
     state.finalReason = 'agent_settled'
     emit({ kind: 'final', text: 'PI agent settled.', textEn: 'PI agent settled.', data: parsed })
+    return
+  }
+  if (type === 'tool_execution_start') {
+    state.sawProtocol = true
+    const tool = firstString(parsed.toolName, parsed.tool, parsed.name)
+    emit({
+      kind: 'tool_call',
+      text: tool ? `Tool: ${tool}` : 'Tool call',
+      textEn: tool ? `Tool: ${tool}` : 'Tool call',
+      detail: stableDetail(parsed.args ?? parsed.arguments ?? parsed.input),
+      ...(tool ? { tool } : {}),
+    })
+    return
+  }
+  if (type === 'tool_execution_update') {
+    state.sawProtocol = true
+    return
+  }
+  if (type === 'tool_execution_end') {
+    state.sawProtocol = true
+    const tool = firstString(parsed.toolName, parsed.tool, parsed.name)
+    const resultText = deepText(parsed.result) ?? deepText(parsed.output) ?? 'Tool result'
+    emit({
+      kind: 'tool_result',
+      text: truncateText(resultText, 8000),
+      textEn: truncateText(resultText, 8000),
+      detail: stableDetail(parsed.result ?? parsed),
+      ...(tool ? { tool } : {}),
+    })
+    return
+  }
+  if (type === 'toolcall_end') {
+    state.sawProtocol = true
+    return
+  }
+  if (type === 'message_update') {
+    state.sawProtocol = true
+    const update = asRecord(parsed.assistantMessageEvent)
+    const updateType = firstString(update?.type)?.toLowerCase() ?? ''
+    if (parsed.usage) {
+      emit({
+        kind: 'usage',
+        text: 'Usage updated',
+        textEn: 'Usage updated',
+        detail: stableDetail(parsed.usage),
+      })
+    }
+    if (updateType === 'error') {
+      const message = deepText(update?.error ?? update?.message) ?? 'PI reported an error event.'
+      state.sawError = true
+      state.protocolError = message
+      emit({ kind: 'error', text: message, textEn: message, detail: stableDetail(update) })
+      return
+    }
+    if (updateType === 'thinking_end') {
+      const thinking = deepText(update?.content ?? update?.text) ?? ''
+      if (thinking) emit({ kind: 'thinking', text: truncateText(thinking, 8000), textEn: truncateText(thinking, 8000) })
+    }
+    return
+  }
+  if (type === 'message_end') {
+    state.sawProtocol = true
+    const message = asRecord(parsed.message)
+    const role = firstString(message?.role)?.toLowerCase()
+    if (role === 'assistant' || role === undefined) {
+      const content = deepText(message?.content ?? parsed.content)?.trim()
+      if (content) {
+        emit({
+          kind: 'text',
+          text: truncateText(content, 8000),
+          textEn: truncateText(content, 8000),
+        })
+      }
+      const usage = asRecord(message?.usage) ?? asRecord(parsed.usage)
+      if (usage) {
+        emit({
+          kind: 'usage',
+          text: 'Usage updated',
+          textEn: 'Usage updated',
+          detail: stableDetail(usage),
+        })
+      }
+    }
+    return
+  }
+  if (type === 'agent_end' || type === 'turn_end') {
+    state.sawProtocol = true
+    emit({
+      kind: 'status',
+      text: type === 'agent_end' ? 'PI agent run ended.' : 'PI turn ended.',
+      textEn: type === 'agent_end' ? 'PI agent run ended.' : 'PI turn ended.',
+    })
+    return
+  }
+  if (/compaction|auto_retry|summarization_retry/.test(type)) {
+    state.sawProtocol = true
+    emit({
+      kind: 'status',
+      text: `PI ${type.replace(/_/g, ' ')}`,
+      textEn: `PI ${type.replace(/_/g, ' ')}`,
+      detail: stableDetail(parsed),
+    })
+    return
+  }
+  if (type === 'extension_error') {
+    state.sawProtocol = true
+    emit({
+      kind: 'error',
+      text: deepText(parsed.error) ?? 'PI extension error.',
+      textEn: deepText(parsed.error) ?? 'PI extension error.',
+      detail: stableDetail(parsed),
+    })
     return
   }
   if (/error|fatal/.test(type)) {

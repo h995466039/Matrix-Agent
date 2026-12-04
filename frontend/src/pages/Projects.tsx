@@ -4,6 +4,7 @@ import {
   FolderGit2,
   GitBranch,
   LockKeyhole,
+  LockOpen,
   Network,
   Plus,
   RadioTower,
@@ -18,6 +19,7 @@ interface ProjectsProps {
   projects: Project[]
   runs: Run[]
   onOpenRun: (runId: string) => void
+  onUnlockProject: (projectId: string) => void
   onRegisterProject: () => void
 }
 
@@ -39,6 +41,7 @@ export function Projects({
   projects,
   runs,
   onOpenRun,
+  onUnlockProject,
   onRegisterProject,
 }: ProjectsProps) {
   const { locale, copy, t } = useLocale()
@@ -217,22 +220,42 @@ export function Projects({
                       </td>
                       <td data-label={copy.projects.writerLock}>
                         {project.writerLock ? (
-                          lockedRun ? (
+                          <span className="project-writer-lock-group">
+                            {lockedRun ? (
+                              <button
+                                type="button"
+                                className="project-writer-lock is-locked"
+                                onClick={() => onOpenRun(lockedRun.id)}
+                              >
+                                <LockKeyhole size={12} aria-hidden="true" />
+                                <span className="mono">{project.writerLock}</span>
+                                <ArrowUpRight size={11} aria-hidden="true" />
+                              </button>
+                            ) : (
+                              <span className="project-writer-lock is-locked">
+                                <LockKeyhole size={12} aria-hidden="true" />
+                                <span className="mono">{project.writerLock}</span>
+                              </span>
+                            )}
                             <button
                               type="button"
-                              className="project-writer-lock is-locked"
-                              onClick={() => onOpenRun(lockedRun.id)}
+                              className="project-unlock-button"
+                              title={t('申请释放写锁', 'Request lock release')}
+                              aria-label={t('申请释放写锁', 'Request lock release')}
+                              onClick={() => {
+                                const confirmed = window.confirm(
+                                  t(
+                                    '强制释放该仓库写锁会暂停当前持有者并创建解锁审批。继续？',
+                                    'Force-releasing this writer lock pauses the current holder and creates an unlock approval. Continue?',
+                                  ),
+                                )
+                                if (confirmed) onUnlockProject(project.id)
+                              }}
                             >
-                              <LockKeyhole size={12} aria-hidden="true" />
-                              <span className="mono">{project.writerLock}</span>
-                              <ArrowUpRight size={11} aria-hidden="true" />
+                              <LockOpen size={12} aria-hidden="true" />
+                              {t('释放', 'Release')}
                             </button>
-                          ) : (
-                            <span className="project-writer-lock is-locked">
-                              <LockKeyhole size={12} aria-hidden="true" />
-                              <span className="mono">{project.writerLock}</span>
-                            </span>
-                          )
+                          </span>
                         ) : (
                           <span className="project-writer-lock is-free">
                             <span className="dot dot--online" aria-hidden="true" />

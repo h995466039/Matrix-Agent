@@ -6,6 +6,8 @@ import { buildKillPlan, LfLineDecoder } from '../src/process.js'
 import { validateAndCreateWorktreeRoot, assertRealPathInside } from '../src/safety.js'
 import { assertContained } from '../src/util.js'
 import { renderBranch, parseTestSummary } from '../src/git.js'
+import { countTestCases, parseTestCases } from '../src/test-parser.js'
+import { assessContractImpact, isContractFile } from '../src/contracts.js'
 import { probeCommand } from '../src/adapters.js'
 import { ApiError } from '../src/errors.js'
 import { fixtureCommand, makeTempDir } from './helper.js'
@@ -116,4 +118,97 @@ test('probeCommand detects healthy fixture CLI and classifies missing binary as 
   const missing = await probeCommand('relay-definitely-missing-cli-binary-xyz', 3_000)
   assert.equal(missing.status, 'offline')
   assert.ok(missing.probeError && /ENOENT|not found|找不到|不存在/i.test(missing.probeError))
+})
+
+test('parseTestCases extracts Vitest, Jest traces, pytest and Go result lines', () => {
+  const vitest = parseTestCases([
+    '✓ src/tax.test.ts > tax > adds cents (12 ms)',
+    '× src/tax.test.ts > tax > rounds currency (5 ms)',
+    'FAIL  src/tax.test.ts > tax > rounds currency',
+    'AssertionError: expected 1.005 to be 1.01',
+    ' ❯ src/tax.test.ts:10:5',
+    'Tests  1 failed | 1 passed (2)',
+  ])
+  assert.equal(vitest.length, 2)
+  assert.equal(vitest[0]!.status, 'passed')
+  assert.equal(vitest[0]!.durationMs, 12)
+  assert.equal(vitest[1]!.status, 'failed')
+  assert.match(vitest[1]!.errorTrace ?? '', /expected 1\.005/)
+  assert.deepEqual(countTestCases(vitest), { passed: 1, failed: 1, skipped: 0 })
+
+  const pytest = parseTestCases([
+    'tests/test_tax.py::test_add PASSED [ 50%]',
+    'tests/test_tax.py::test_round FAILED [100%]',
+    '=================================== FAILURES ===================================',
+    '____________________________ test_round ____________________________',
+    'E   assert 1.0 == 1.01',
+  ])
+  assert.equal(pytest.length, 2)
+  assert.equal(pytest[1]!.suite, 'tests/test_tax.py')
+  assert.equal(pytest[1]!.status, 'failed')
+  assert.match(pytest[1]!.errorTrace ?? '', /assert 1\.0 == 1\.01/)
+
+  const go = parseTestCases([
+    '--- PASS: TestAdd (0.01s)',
+    '--- FAIL: TestRound (0.02s)',
+  ])
+  assert.equal(go.length, 2)
+  assert.equal(go[1]!.name, 'TestRound')
+  assert.equal(go[1]!.durationMs, 20)
+
+  const jest = parseTestCases([
+    'PASS src/orders.test.ts',
+    '  ✓ creates an order (3 ms)',
+    '  ✕ rejects invalid order (4 ms)',
+    '  ● orders › rejects invalid order',
+    '    expect(received).toBe(expected)',
+    '    Received: "ok"',
+  ])
+  assert.equal(jest.length, 2)
+  assert.equal(jest[1]!.status, 'failed')
+  assert.match(jest[1]!.errorTrace ?? '', /Received: "ok"/)
+})
+
+test('assessContractImpact flags OpenAPI, protobuf and contract-directory changes', () => {
+  const diff = [
+    {
+      path: 'api/openapi.yaml',
+      additions: 12,
+      deletions: 3,
+      status: 'modified' as const,
+      hunks: '',
+    },
+    {
+      path: 'proto/orders.proto',
+      additions: 5,
+      deletions: 0,
+      status: 'added' as const,
+      hunks: '',
+    },
+    {
+      path: 'src/server.ts',
+      additions: 9,
+      deletions: 2,
+      status: 'modified' as const,
+      hunks: '',
+    },
+  ]
+  assert.equal(isContractFile('api/openapi.yaml'), 'OpenAPI')
+  assert.equal(isContractFile('src/server.ts'), undefined)
+
+  const assessment = assessContractImpact(diff, 'RUN-1', 'abc123')
+  assert.equal(assessment.filesTouched, 2)
+  assert.equal(assessment.insertions, 17)
+  assert.equal(assessment.deletions, 3)
+  assert.match(assessment.impact, /2 个契约文件变更/)
+  assert.match(assessment.impact, /openapi\.yaml/)
+  assert.match(assessment.impactEn, /contract file change/)
+
+  const manifest = JSON.parse(assessment.manifest)
+  assert.equal(manifest.affected.length, 2)
+  assert.equal(manifest.affected[0].kind, 'OpenAPI')
+
+  const none = assessContractImpact([], 'RUN-2', 'def456')
+  assert.equal(none.filesTouched, 0)
+  assert.match(none.impact, /未检测到/)
 })

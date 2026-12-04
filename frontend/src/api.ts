@@ -1,6 +1,7 @@
 import type {
   Approval,
   ArtifactItem,
+  DiffFile,
   Harness,
   HarnessConfig,
   Mission,
@@ -129,6 +130,20 @@ export async function createMission(payload: CreateMissionPayload): Promise<Miss
   return data.mission
 }
 
+export async function updateMission(
+  missionId: string,
+  patch: Pick<Mission, 'dependencies' | 'gates'>,
+): Promise<Mission> {
+  const data = await request<{ mission: Mission }>(
+    `/missions/${encodeURIComponent(missionId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  )
+  return data.mission
+}
+
 export async function dispatchRun(
   missionId: string,
   payload: DispatchRunPayload,
@@ -143,6 +158,36 @@ export function getRun(runId: string): Promise<Run> {
   return request<{ run: Run }>(`/runs/${encodeURIComponent(runId)}`).then(
     (data) => data.run,
   )
+}
+
+export interface RunLogPage {
+  lines: string[]
+  nextOffset: number
+}
+
+export interface RunDiffPayload {
+  filesTouched: number
+  insertions: number
+  deletions: number
+  diffFiles: DiffFile[]
+}
+
+export function getRunLogs(
+  runId: string,
+  offset = 0,
+  limit = 2000,
+): Promise<RunLogPage> {
+  const params = new URLSearchParams({
+    offset: String(offset),
+    limit: String(limit),
+  })
+  return request(
+    `/runs/${encodeURIComponent(runId)}/logs?${params.toString()}`,
+  )
+}
+
+export function getRunDiff(runId: string): Promise<RunDiffPayload> {
+  return request(`/runs/${encodeURIComponent(runId)}/diff`)
 }
 
 export function guideRun(runId: string, message: string): Promise<{ run: Run; event: RunEvent }> {
@@ -236,6 +281,24 @@ export async function updateProject(
     },
   )
   return data.project
+}
+
+export interface UnlockProjectResult {
+  project: Project
+  approvalCreated?: Approval
+}
+
+export function unlockProject(
+  projectId: string,
+  options: { force?: boolean; reason?: string } = {},
+): Promise<UnlockProjectResult> {
+  return request<UnlockProjectResult>(
+    `/projects/${encodeURIComponent(projectId)}/unlock`,
+    {
+      method: 'POST',
+      body: JSON.stringify(options),
+    },
+  )
 }
 
 export async function saveConfig(config: PlatformConfig): Promise<PlatformConfig> {
