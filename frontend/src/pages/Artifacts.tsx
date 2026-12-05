@@ -23,6 +23,8 @@ const artifactKinds: ArtifactKind[] = [
   'contract',
   'capsule',
   'manifest',
+  'handoff',
+  'design',
 ]
 
 export function Artifacts({

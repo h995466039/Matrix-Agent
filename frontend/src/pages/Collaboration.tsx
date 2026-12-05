@@ -27,6 +27,7 @@ import type {
 import {
   completeThread,
   createEdge,
+  createEscalation,
   createTurn,
   decideInbox,
   deleteEdge,
@@ -35,6 +36,7 @@ import {
   reopenThread,
   sendMessage,
   subscribeToEvents,
+  updateThread,
 } from '../api'
 
 interface CollaborationProps {
@@ -112,6 +114,12 @@ export function Collaboration({
   const [messageTo, setMessageTo] = useState('')
   const [messageType, setMessageType] = useState<MissionMessage['type']>('note')
   const [messageBody, setMessageBody] = useState('')
+  const [messageFilter, setMessageFilter] = useState('all')
+  const [threadRole, setThreadRole] = useState('')
+  const [threadInitialTask, setThreadInitialTask] = useState('')
+  const [threadGoal, setThreadGoal] = useState('')
+  const [threadHarness, setThreadHarness] = useState<Harness | ''>('')
+  const [escalationText, setEscalationText] = useState('')
   const [escalationDrafts, setEscalationDrafts] = useState<Record<string, string>>({})
   const reloadTimerRef = useRef<number | null>(null)
 
@@ -178,6 +186,20 @@ export function Collaboration({
     [snapshot],
   )
   const activeThread = activeThreadId ? threadById.get(activeThreadId) : undefined
+
+  useEffect(() => {
+    if (!activeThread) {
+      setThreadRole('')
+      setThreadInitialTask('')
+      setThreadGoal('')
+      setThreadHarness('')
+      return
+    }
+    setThreadRole(activeThread.role)
+    setThreadInitialTask(activeThread.initialTask)
+    setThreadGoal(activeThread.currentGoal)
+    setThreadHarness(activeThread.harness)
+  }, [activeThread?.id])
   const missionRuns = useMemo(
     () => runs.filter((run) => run.missionId === mission?.id).slice(0, 40),
     [runs, mission?.id],
@@ -186,6 +208,14 @@ export function Collaboration({
   const messages = snapshot?.messages ?? []
   const edges = snapshot?.edges ?? []
   const escalations = snapshot?.escalations ?? []
+  const filteredMessages =
+    messageFilter === 'all'
+      ? messages
+      : messages.filter(
+          (message) =>
+            message.threadId === messageFilter ||
+            message.toThreadId === messageFilter,
+        )
 
   const runAction = async (key: string, action: () => Promise<unknown>, success: string) => {
     setBusy(key)
@@ -321,17 +351,35 @@ export function Collaboration({
               <span className="mono-label">{t('时间线', 'Timeline')}</span>
               <h2>{t('跨仓协作消息', 'Cross-repo messages')}</h2>
             </div>
-            <span className="chip">{messages.length}</span>
+            <div className="collaboration-thread-filter">
+              <select
+                value={messageFilter}
+                onChange={(event) => setMessageFilter(event.target.value)}
+                aria-label={t('按线程过滤消息', 'Filter messages by thread')}
+              >
+                <option value="all">{t('全部线程', 'All threads')}</option>
+                {threads.map((thread) => (
+                  <option key={thread.id} value={thread.id}>
+                    {thread.role} ({thread.projectCode})
+                  </option>
+                ))}
+              </select>
+              <span className="chip">{filteredMessages.length}</span>
+            </div>
           </div>
           <ol className="message-list">
-            {messages.length === 0 ? (
+            {filteredMessages.length === 0 ? (
               <li className="empty-state">
                 <strong>{t('还没有协作消息', 'No messages yet')}</strong>
                 <p>{t('派发一个回合并在 outbox 中产出 handoff 或问题。', 'Dispatch a turn and produce a handoff or question in its outbox.')}</p>
               </li>
             ) : (
-              messages.map((message) => {
+              filteredMessages.map((message) => {
                 const label = MESSAGE_TYPE_LABEL[message.type] ?? ['', '']
+                const handoffEdge = edges.find((edge) => edge.id === message.topic)
+                const handoffRun = message.artifactId
+                  ? runs.find((run) => run.handoffArtifactId === message.artifactId)
+                  : undefined
                 return (
                   <li key={message.id} className={`message-card is-${message.type}`}>
                     <div className="message-card__head">
@@ -350,6 +398,22 @@ export function Collaboration({
                     {message.artifactId ? (
                       <span className="message-artifact">
                         <GitBranch size={12} aria-hidden="true" /> {message.artifactId}
+                      </span>
+                    ) : null}
+                    {message.type === 'handoff' ? (
+                      <span className="message-handoff">
+                        {handoffEdge?.handoffTitle ? <strong>{handoffEdge.handoffTitle}</strong> : null}
+                        {handoffEdge?.handoffChecksum ? (
+                          <span className="mono">{handoffEdge.handoffChecksum.slice(0, 12)}…</span>
+                        ) : null}
+                        {handoffRun ? (
+                          <button
+                            className="text-button"
+                            onClick={() => onOpenRun(handoffRun.id)}
+                          >
+                            {t('查看来源运行', 'Open source run')}
+                          </button>
+                        ) : null}
                       </span>
                     ) : null}
                   </li>
@@ -515,6 +579,90 @@ export function Collaboration({
               <p className="muted">
                 {activeThread.branch ? `${t('分支', 'Branch')}: ${activeThread.branch}` : t('尚未创建分支', 'No branch yet')}
               </p>
+              <div className="thread-editor">
+                <label>
+                  <span>{t('角色', 'Role')}</span>
+                  <input
+                    value={threadRole}
+                    onChange={(event) => setThreadRole(event.target.value)}
+                    placeholder={t('例如：前端', 'e.g. Frontend')}
+                  />
+                </label>
+                <label>
+                  <span>{t('执行引擎', 'Harness')}</span>
+                  <select
+                    value={threadHarness || activeThread.harness}
+                    onChange={(event) => setThreadHarness(event.target.value as Harness)}
+                  >
+                    {(['PI', 'DSH', 'OPENCODE'] as const).map((harness) => (
+                      <option key={harness} value={harness}>
+                        {harness}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>{t('首轮任务', 'Initial task')}</span>
+                  <textarea
+                    rows={2}
+                    value={threadInitialTask}
+                    onChange={(event) => setThreadInitialTask(event.target.value)}
+                    placeholder={t('启动任务时自动派发的首轮目标', 'Goal dispatched when the mission launches')}
+                  />
+                </label>
+                <label>
+                  <span>{t('当前目标', 'Current goal')}</span>
+                  <textarea
+                    rows={2}
+                    value={threadGoal}
+                    onChange={(event) => setThreadGoal(event.target.value)}
+                    placeholder={t('后续回合继续实现的目标', 'Goal continued by later turns')}
+                  />
+                </label>
+                <button
+                  className="button button--secondary button--sm"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void runAction(
+                      'thread-save',
+                      () =>
+                        updateThread(mission.id, activeThread.id, {
+                          role: threadRole.trim() || undefined,
+                          harness: threadHarness || undefined,
+                          initialTask: threadInitialTask,
+                          currentGoal: threadGoal,
+                        }),
+                      t('线程设置已保存。', 'Thread settings saved.'),
+                    )
+                  }
+                >
+                  <Check size={14} />
+                  <span>{t('保存线程设置', 'Save thread settings')}</span>
+                </button>
+                <label>
+                  <span>{t('人工升级说明', 'Manual escalation note')}</span>
+                  <textarea
+                    rows={2}
+                    value={escalationText}
+                    onChange={(event) => setEscalationText(event.target.value)}
+                    placeholder={t('说明需要人工裁决的问题…', 'Describe the decision needed from a human…')}
+                  />
+                </label>
+                <button
+                  className="button button--danger button--sm"
+                  disabled={busy !== null || !escalationText.trim()}
+                  onClick={() =>
+                    void runAction(
+                      'human-escalate',
+                      () => createEscalation(mission.id, activeThread.id, escalationText),
+                      t('已升级到人工收件箱。', 'Escalated to the human inbox.'),
+                    ).then(() => setEscalationText(''))
+                  }
+                >
+                  <AlertTriangle size={14} />
+                  <span>{t('升级给人工', 'Escalate to human')}</span>
+                </button>
+              </div>
               <div className="aside-actions">
                 <button
                   className="button"

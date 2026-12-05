@@ -1,5 +1,6 @@
 import {
   FolderGit2,
+  Inbox,
   LayoutDashboard,
   MessageSquare,
   Milestone,
@@ -47,7 +48,10 @@ const navigationGroups: Array<{
   },
   {
     group: 'governance',
-    items: [{ route: 'approvals', icon: ShieldCheck }],
+    items: [
+      { route: 'approvals', icon: ShieldCheck },
+      { route: 'inbox', icon: Inbox },
+    ],
   },
   {
     group: 'platform',
@@ -159,6 +163,17 @@ export function Sidebar({
                       </span>
                     ) : null}
                     {item.route === 'collaboration' && inboxCount > 0 ? (
+                      <span
+                        className="nav-badge nav-badge--warning"
+                        aria-label={t(
+                          `${inboxCount} 项待人工裁决`,
+                          `${inboxCount} pending human decisions`,
+                        )}
+                      >
+                        {inboxCount}
+                      </span>
+                    ) : null}
+                    {item.route === 'inbox' && inboxCount > 0 ? (
                       <span
                         className="nav-badge nav-badge--warning"
                         aria-label={t(

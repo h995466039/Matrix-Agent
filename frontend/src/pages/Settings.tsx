@@ -416,8 +416,16 @@ export function Settings({
                               key={mode}
                               type="button"
                               className={harness.mode === mode ? 'is-active' : ''}
-                              title={copy.harnessModes[mode].description}
+                              title={
+                                mode === 'cli-stream'
+                                  ? copy.harnessModes[mode].description
+                                  : t(
+                                      '当前适配器仅实现 CLI 流式模式；PTY 与 local-api 尚未接通。',
+                                      'Current adapters only implement CLI streaming; PTY and local-api are not wired yet.',
+                                    )
+                              }
                               aria-pressed={harness.mode === mode}
+                              disabled={mode !== 'cli-stream'}
                               onClick={() =>
                                 patchHarness(harness.harness, (current) => ({
                                   ...current,
@@ -431,6 +439,12 @@ export function Settings({
                         </div>
                         <p className="field-hint harness-mode-description">
                           {copy.harnessModes[harness.mode].description}
+                        </p>
+                        <p className="field-hint">
+                          {t(
+                            '当前后端只接通 CLI 流式传输；其他模式保留为后续扩展。',
+                            'The backend currently implements CLI streaming only; other modes are reserved.',
+                          )}
                         </p>
                       </div>
 
@@ -464,6 +478,12 @@ export function Settings({
                             }))
                           }
                         />
+                        <span className="field-hint">
+                          {t(
+                            '当前 CLI 适配器未自动追加模型参数；该值作为路由元数据保留。',
+                            'Current CLI adapters do not append a model flag; this value is kept as routing metadata.',
+                          )}
+                        </span>
                       </label>
 
                       <div className="harness-number-grid">

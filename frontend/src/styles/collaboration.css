@@ -591,3 +591,68 @@
     grid-template-columns: 1fr;
   }
 }
+
+.collaboration-thread-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.collaboration-thread-filter select,
+.thread-editor input,
+.thread-editor select,
+.thread-editor textarea {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 7px 9px;
+  font: inherit;
+}
+
+.thread-editor {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.thread-editor label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.thread-editor textarea {
+  resize: vertical;
+}
+
+.thread-editor .button {
+  justify-self: start;
+}
+
+.message-handoff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.drawer-collab-actions {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  grid-column: 1 / -1;
+  padding-top: 4px;
+}
+
+.drawer-collab-actions > div {
+  display: grid;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}

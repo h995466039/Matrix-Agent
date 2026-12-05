@@ -40,6 +40,7 @@ import {
 import { Artifacts } from './pages/Artifacts'
 import { Approvals } from './pages/Approvals'
 import { Collaboration } from './pages/Collaboration'
+import { Inbox } from './pages/Inbox'
 import { Missions } from './pages/Missions'
 import { Projects } from './pages/Projects'
 import { Runs } from './pages/Runs'
@@ -219,7 +220,10 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
 
   useEffect(() => {
     const unsubscribe = subscribeToEvents({
-      onEvent: () => {
+      onEvent: (type) => {
+        // Raw log chunks are consumed by the RunDrawer; refreshing the whole
+        // bootstrap for every terminal line would create a request storm.
+        if (type === 'run.log.chunk') return
         if (refreshTimerRef.current !== null) {
           window.clearTimeout(refreshTimerRef.current)
         }
@@ -362,6 +366,15 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     setCommandPaletteOpen(false)
     setDrawerOpen(false)
     setMobileNavOpen(false)
+  }
+
+  const handleOpenMission = (missionId: string) => {
+    setSelectedMissionId(missionId)
+    setSelectedRunId(null)
+    setDrawerOpen(false)
+    setCommandPaletteOpen(false)
+    setMobileNavOpen(false)
+    setRoute('collaboration')
   }
 
   const handleSelectMission = (missionId: string) => {
@@ -776,6 +789,15 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       )
     }
 
+    if (route === 'inbox') {
+      return (
+        <Inbox
+          onOpenMission={handleOpenMission}
+          onChanged={() => void refreshAll(true)}
+        />
+      )
+    }
+
     if (route === 'projects') {
       return (
         <Projects
@@ -842,7 +864,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
             route={route}
             context={topbarContext}
             inboxCount={inboxCount}
-            onOpenInbox={() => handleNavigate('collaboration')}
+            onOpenInbox={() => handleNavigate('inbox')}
             onOpenPalette={handleOpenPalette}
             onNewMission={handleOpenNewMission}
             onOpenMobileNav={() => setMobileNavOpen(true)}
@@ -896,6 +918,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
         onRetry={handleRetry}
         onReassign={handleReassign}
         onAcceptEvidence={handleAcceptEvidence}
+        onOpenCollaboration={handleOpenMission}
       />
 
       <CommandPalette

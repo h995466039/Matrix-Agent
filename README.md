@@ -11,10 +11,17 @@ RELAY 面向本机多仓库并行开发，统一编排与观测 `PI`、`DSH`、`
 - **运行控制**：Mission / Run / 5 步进度 / 真实 Git Worktree / Diff / 测试解析 / 产物 SHA-256 下载。
 - **单写者与审批**：每个仓库同时只允许一个写入者；写锁强制释放走人工审批。
 - **协作核心（v2）**：Mission 自动生成仓库 Thread；手动依赖边；handoff 冻结后自动放行下游；outbox → 消息时间线；reply Turn；人工 escalation 收件箱；回合/轮次预算。
-- **协作治理（v2.1）**：依赖边自动投影为 `Mission.dependencies`（RailMap 同步）；handoff 冻结前可人工编辑并保留版本；顶部/侧栏待裁决徽标；RunDrawer 协作上下文与按需完整详情。
+- **协作治理（v2.1）**：依赖边自动投影为 `Mission.dependencies`（RailMap 同步）；handoff 冻结前可人工编辑并保留版本；顶部/侧栏/全局收件箱待裁决徽标；RunDrawer 协作上下文与按需完整详情；协作房间支持线程目标/角色编辑、消息过滤与主动升级。
+- **统一入口**：`POST /missions/:id/runs` 现在作为对应仓库 Thread 的 work Turn 兼容别名；`POST /messages/:id/reply`、人工升级、全局收件箱、旧依赖边同步均已接入。
 - **治理闭环（M4）**：验收后按 `requireCrossReview` + 仓库 `autoCrossReview` 自动调度异构 Harness 交叉审查，并把结论写回原 Run 的 `crossReview`；`contractChange` / `stagePromote` / `externalPush` 审批闸口会挂起运行，批准后恢复等待验收，驳回则终止。
 - **证据驱动验收**：支持测试证据验收；有下游依赖的 Turn 必须产出 handoff 才能验收。
 - **工程护栏**：SQLite v1 → v2 迁移、幂等键、SSE 断线补发、可选 Bearer Token、CORS 白名单、运行列表分页。
+
+## 当前能力边界
+
+- 当前三种 Harness 都通过 CLI 流式协议接入；`DSH` 的 `pty-supervisor`、`OPENCODE` 的 `local-api` 以及运行中 `guide`/`pause`/`resume` 尚未接通，相关 API 会明确返回 `422 CAPABILITY_UNSUPPORTED`，不会记录假成功事件。
+- 设置页的接入模式固定为 `cli-stream`；`defaultModel` 目前仅作为路由元数据保存，尚未自动追加到 CLI 参数。自治等级 `observe` 会强制四类审批闸口，其余等级沿用显式触发器配置。
+- SQLite 事件/播报/幂等键有保留期清理；SSE 补发单次最多 5000 条，前端不再因原始日志块刷新全量 bootstrap。
 
 ## 快速开始
 
@@ -114,7 +121,7 @@ npm run test:e2e:demo
 ```bash
 cd backend
 npm run typecheck
-npm test          # 16 个后端测试
+npm test          # 20 个后端测试
 npm run build
 
 cd frontend

@@ -184,8 +184,10 @@ export async function dispatchRun(
   })
 }
 
-export function getInbox(): Promise<{ items: InboxItem[] }> {
-  return request('/inbox?state=pending')
+export function getInbox(
+  state: 'pending' | 'resolved' | 'all' = 'pending',
+): Promise<{ items: InboxItem[] }> {
+  return request(`/inbox?state=${encodeURIComponent(state)}`)
 }
 
 export function getCollaboration(missionId: string): Promise<CollaborationSnapshot> {
@@ -270,6 +272,27 @@ export function sendMessage(
   return request(`/missions/${encodeURIComponent(missionId)}/messages`, {
     method: 'POST',
     body: JSON.stringify(payload),
+  })
+}
+
+export function replyToMessage(
+  messageId: string,
+  body: string,
+): Promise<{ message: MissionMessage }> {
+  return request(`/messages/${encodeURIComponent(messageId)}/reply`, {
+    method: 'POST',
+    body: JSON.stringify({ body }),
+  })
+}
+
+export function createEscalation(
+  missionId: string,
+  threadId: string,
+  body: string,
+): Promise<{ escalation: MissionMessage }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/escalations`, {
+    method: 'POST',
+    body: JSON.stringify({ threadId, body }),
   })
 }
 

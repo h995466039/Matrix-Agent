@@ -7,6 +7,7 @@ export type Route =
   | 'runs'
   | 'artifacts'
   | 'approvals'
+  | 'inbox'
   | 'projects'
   | 'settings'
 

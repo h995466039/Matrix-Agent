@@ -11,6 +11,7 @@ import {
   GitCommitHorizontal,
   Layers3,
   ListChecks,
+  MessageSquare,
   Package,
   Pause,
   Play,
@@ -90,6 +91,7 @@ interface RunDrawerProps {
   onRetry: (runId: string) => void
   onReassign: (runId: string, harness: Harness) => void
   onAcceptEvidence: (runId: string) => void
+  onOpenCollaboration: (missionId: string) => void
 }
 
 function StepMeter({ steps }: { steps: NodeStep[] }) {
@@ -193,6 +195,7 @@ export function RunDrawer({
   onRetry,
   onReassign,
   onAcceptEvidence,
+  onOpenCollaboration,
 }: RunDrawerProps) {
   const { locale, copy, t } = useLocale()
   const [detailRun, setDetailRun] = useState<Run | null>(null)
@@ -534,10 +537,10 @@ export function RunDrawer({
             `仍有 ${run.evidence.testsFailed} 项测试失败，需先修复后验收。`,
             `Resolve ${run.evidence.testsFailed} failing tests before acceptance.`,
           )
-        : run.evidence.testsPassed === 0
+        : run.evidence.testsPassed === 0 && !run.handoffArtifactId
           ? t(
-              '证据检查点中没有通过的测试记录。',
-              'No passing tests are recorded in the evidence checkpoint.',
+              '证据检查点中没有通过的测试记录，也没有可验收的 handoff。',
+              'No passing tests or handoff are recorded in the evidence checkpoint.',
             )
           : null
 
@@ -744,6 +747,7 @@ export function RunDrawer({
           </div>
 
           {run.threadId ? (
+            <>
             <div className="drawer__hero-meta drawer__hero-meta--collab">
               <div>
                 <span>{t('协作线程', 'Thread')}</span>
@@ -764,6 +768,21 @@ export function RunDrawer({
                 <strong className="mono">{run.checkpointCommit?.slice(0, 12) || '—'}</strong>
               </div>
             </div>
+            <div className="drawer-collab-actions">
+              <div>
+                <span>{t('触发消息', 'Trigger message')}</span>
+                <strong className="mono">{run.triggerMessageId ?? '—'}</strong>
+              </div>
+              <button
+                type="button"
+                className="button button--ghost button--sm"
+                onClick={() => onOpenCollaboration(run.missionId)}
+              >
+                <MessageSquare size={14} aria-hidden="true" />
+                {t('打开协作房间', 'Open collaboration room')}
+              </button>
+            </div>
+            </>
           ) : null}
 
           <div className="drawer__hero-progress">

@@ -11,6 +11,7 @@ import './styles/artifacts.css'
 import './styles/pages.css'
 import './styles/settings.css'
 import './styles/collaboration.css'
+import './styles/inbox.css'
 import App from './App'
 
 createRoot(document.getElementById('root')!).render(
