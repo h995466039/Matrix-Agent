@@ -71,7 +71,7 @@ export class EventBus {
     return () => this.listeners.delete(listener)
   }
 
-  replay(afterSeq: number, scope: EventScope = {}): StoredEvent[] {
+  replay(afterSeq: number, scope: EventScope = {}, limit = 5_000): StoredEvent[] {
     const clauses = ['seq > ?']
     const parameters: (string | number)[] = [afterSeq]
     if (scope.runId) {
@@ -89,9 +89,9 @@ export class EventBus {
     const rows = this.db
       .prepare(
         `SELECT seq, event_type, payload_json, created_at, run_id, mission_id, project_id
-         FROM sse_events WHERE ${clauses.join(' AND ')} ORDER BY seq ASC`,
+         FROM sse_events WHERE ${clauses.join(' AND ')} ORDER BY seq ASC LIMIT ?`,
       )
-      .all(...parameters) as Array<{
+      .all(...parameters, Math.max(1, Math.min(limit, 20_000))) as Array<{
       seq: number
       event_type: string
       payload_json: string

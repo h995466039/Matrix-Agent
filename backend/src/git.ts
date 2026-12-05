@@ -311,7 +311,7 @@ export class WorktreeManager {
     return { worktree: realWorktree, branch: input.branch, created: true }
   }
 
-  async collectDiff(worktreePath: string): Promise<DiffSnapshot> {
+  async collectDiff(worktreePath: string, baseCommit?: string): Promise<DiffSnapshot> {
     try {
       const resolved = canonicalizeExisting(worktreePath)
       if (!fs.existsSync(path.join(resolved, '.git'))) {
@@ -322,7 +322,7 @@ export class WorktreeManager {
         '--no-color',
         '--no-ext-diff',
         '--unified=3',
-        'HEAD',
+        baseCommit?.trim() || 'HEAD',
         '--',
       ])
       if (tracked.exitCode !== 0) return emptyDiff()

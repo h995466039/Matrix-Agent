@@ -423,4 +423,16 @@ export interface HarnessAdapter {
 - **加固**：可选 `RELAY_AUTH_TOKEN` + CORS 白名单；Run 列表分页与 bootstrap 事件截断；Mission `completed` 状态；无测试但含 handoff 的 Turn 可验收。
 - **v2.1 演进**：依赖边投影到 `Mission.dependencies`（含 `completed` 状态）；`PATCH /runs/:runId/handoff` 支持冻结前编辑并保留版本；RunDrawer handoff 编辑器；Topbar/Sidebar pending escalation 徽标；Playwright 点击测试覆盖编辑、验收、徽标与裁决。
 - **M4 治理闭环**：验收后自动选择不同 Harness 创建 `review` Turn，读取 `.relay/reviews/<runId>.patch` 并把结论回写原 Run `crossReview`；`contractChange` / `stagePromote` / `externalPush` 审批闸口通过 `holdForApproval` 挂起运行，`ApprovalService.decide` 支持恢复/驳回，`approvalInterceptionSupport` 四项均生效。
-- **验证**：16 个后端测试通过；前端 typecheck/lint/build 通过；HP 三仓库（1 前端 + 2 后端）Playwright 点击测试完成注册、建任务、加边、上下游派发、验收、冻结、escalation 裁决全流程。
+- **验证**：20 个后端测试通过；前端 typecheck/lint/build 通过；HP 三仓库（1 前端 + 2 后端）Playwright 点击测试完成注册、建任务、加边、上下游派发、验收、冻结、escalation 裁决全流程。
+
+
+## 11. Implementation Status (Convergence 2026-12-05)
+
+- `POST /api/v1/missions/:missionId/runs` is now a compatibility alias that creates a work Turn for the project Thread; a Thread allows at most one unfinished Turn.
+- `PATCH /missions/:missionId` with `dependencies` now upserts/deletes `mission_edges` transactionally and re-projects `Mission.dependencies` from the edges.
+- Work Turns only require human acceptance when they produce a diff or a handoff. No-op Turns auto-complete; handoff-only Turns remain acceptable. Open questions keep the Turn in `waiting_reply`.
+- `POST /messages/:messageId/reply` and `POST /missions/:missionId/escalations` expose human replies and manual escalation; conflicting decisions mark the existing decision `superseded`.
+- Artifact filtering and kind counts now include `handoff` and `design`; mission/dependency/run query enums include `completed`.
+- Restart recovery preserves `waiting` Runs, resumes `queued` Runs, and only marks orphaned `running` Runs failed.
+- Harness slot reservation, approval+run state transitions, SSE heartbeat from config, autonomy `observe` approval forcing, project Git-state caching, operational-data retention, and bounded SSE replay were added.
+- The adapter control surface is intentionally explicit: current CLI adapters do not implement mid-run guide/pause/resume, so those routes return `422 CAPABILITY_UNSUPPORTED` rather than appending a fake event. `mode` is persisted as `cli-stream`; `defaultModel` is not yet passed to the CLIs.

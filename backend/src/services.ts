@@ -134,6 +134,11 @@ function dedupeHarnesses(harnesses: Harness[]): Harness[] {
 }
 
 export class ProjectService {
+  private readonly gitStateCache = new Map<
+    string,
+    { at: number; branch: string; commit: string }
+  >()
+
   constructor(
     private readonly db: RelayDatabase,
     private readonly env: RuntimeEnvironment,
@@ -149,14 +154,25 @@ export class ProjectService {
     if (!refreshGit) return rows.map(rowToProject)
     const items: Project[] = []
     for (const row of rows) {
-      const live = await readProjectGitState(row.path)
-      if (live && (live.branch !== row.branch || live.commit !== row.last_commit)) {
-        const updatedAt = nowIso()
-        this.db
-          .prepare('UPDATE projects SET branch = ?, last_commit = ?, updated_at = ? WHERE id = ?')
-          .run(live.branch, live.commit, updatedAt, row.id)
-        row.branch = live.branch
-        row.last_commit = live.commit
+      const cached = this.gitStateCache.get(row.id)
+      const live =
+        cached && Date.now() - cached.at < 5_000
+          ? cached
+          : await readProjectGitState(row.path)
+      if (live) {
+        this.gitStateCache.set(row.id, {
+          at: Date.now(),
+          branch: live.branch,
+          commit: live.commit,
+        })
+        if (live.branch !== row.branch || live.commit !== row.last_commit) {
+          const updatedAt = nowIso()
+          this.db
+            .prepare('UPDATE projects SET branch = ?, last_commit = ?, updated_at = ? WHERE id = ?')
+            .run(live.branch, live.commit, updatedAt, row.id)
+          row.branch = live.branch
+          row.last_commit = live.commit
+        }
       }
       items.push(rowToProject(row))
     }
@@ -211,6 +227,18 @@ export class ProjectService {
     }
     const allowedHarnesses = dedupeHarnesses(input.allowedHarnesses)
     const gitInfo = await inspectProjectRepository(input.path)
+    const existingPath = this.db
+      .prepare('SELECT id, code FROM projects WHERE lower(path) = lower(?)')
+      .get(gitInfo.path) as { id: string; code: string } | undefined
+    if (existingPath) {
+      throw new ApiError(
+        409,
+        'RESOURCE_IN_USE',
+        `该 Git 仓库已由 ${existingPath.code} 注册。`,
+        `This Git repository is already registered as ${existingPath.code}.`,
+        { path: gitInfo.path, existingProjectId: existingPath.id, existingCode: existingPath.code },
+      )
+    }
     const currentConfig = this.config.get()
     const worktreeRoot = validateAndCreateWorktreeRoot(
       input.worktreeRoot?.trim() || currentConfig.worktreeRoot,
@@ -247,6 +275,11 @@ export class ProjectService {
         now,
       )
     const project = this.get(id)
+    this.gitStateCache.set(id, {
+      at: Date.now(),
+      branch: gitInfo.branch,
+      commit: gitInfo.commit,
+    })
     this.events.emitTicker({
       code: project.code,
       text: `已注册仓库 ${project.code}（${project.branch}）。`,
@@ -319,10 +352,9 @@ export class ProjectService {
     }
     const holderRunId = row.writer_lock
     const reason = input.reason?.trim() || '人工申请释放仓库写锁。'
-    const config = this.config.get()
     const force = input.force === true
 
-    if (force && config.approvalTriggers.lockRelease) {
+    if (force && this.config.approvalRequired('lockRelease')) {
       const existingPending = this.db
         .prepare(
           `SELECT id FROM approvals WHERE run_id = ? AND trigger_type = 'lockRelease' AND state = 'pending'`,
@@ -813,21 +845,24 @@ export class ApprovalService {
     let lockReleased = false
 
     if (row.trigger_type !== 'lockRelease') {
-      this.db.transaction(() => {
-        this.db
-          .prepare('UPDATE approvals SET state = ?, decided_at = ?, decision_note = ? WHERE id = ?')
-          .run(input.decision, decidedAt, note || null, approvalId)
-      })
       const releaseNote =
         note ||
         (input.decision === 'approved'
           ? '审批已批准，运行恢复等待验收。'
           : '审批已驳回，运行终止。')
-      const run =
-        input.decision === 'approved'
-          ? this.runs.releaseApprovalHold(row.run_id, releaseNote)
-          : this.runs.rejectApprovalHold(row.run_id, releaseNote)
-      this.updateMissionBlockedState(row.mission_id, input.decision !== 'approved', row.project_code)
+      let run: RunView
+      this.db.transaction(() => {
+        this.db
+          .prepare('UPDATE approvals SET state = ?, decided_at = ?, decision_note = ? WHERE id = ?')
+          .run(input.decision, decidedAt, note || null, approvalId)
+        run =
+          input.decision === 'approved'
+            ? this.runs.releaseApprovalHold(row.run_id, releaseNote)
+            : this.runs.rejectApprovalHold(row.run_id, releaseNote)
+        this.updateMissionBlockedState(row.mission_id, input.decision !== 'approved', row.project_code)
+      })
+      // Approval, run state and mission projection commit together; only the
+      // audit event is appended after the transaction.
       this.runs.recordApprovalEvent(
         row.run_id,
         input.decision === 'approved'
@@ -842,7 +877,7 @@ export class ApprovalService {
       const mission = this.missions.getMissionOnly(row.mission_id)
       this.events.emit(
         'approval.decided',
-        { approval, run, ...(project ? { project } : {}), mission },
+        { approval, run: run!, ...(project ? { project } : {}), mission },
         { runId: row.run_id, missionId: row.mission_id, ...(project ? { projectId: project.id } : {}) },
       )
       this.events.emitTicker({
@@ -853,7 +888,7 @@ export class ApprovalService {
         missionId: row.mission_id,
         ...(project ? { projectId: project.id } : {}),
       })
-      return { approval, run, ...(project ? { project } : {}), mission }
+      return { approval, run: run!, ...(project ? { project } : {}), mission }
     }
 
     this.db.transaction(() => {

@@ -1,4 +1,10 @@
-import type { Harness, HarnessCapabilities, PlatformConfigRuntime, HarnessConfigRuntime } from './types.js'
+import type {
+  ApprovalTriggers,
+  Harness,
+  HarnessCapabilities,
+  PlatformConfigRuntime,
+  HarnessConfigRuntime,
+} from './types.js'
 import type { RelayDatabase } from './db.js'
 import type { RuntimeEnvironment } from './env.js'
 import { ApiError } from './errors.js'
@@ -159,6 +165,9 @@ function sanitizeConfig(
       ...next,
       harness,
       endpoint: next.endpoint,
+      // The current adapters are CLI-stream only. Keep persisted configuration
+      // honest instead of claiming a PTY/API transport that does not exist.
+      mode: 'cli-stream' as const,
       capabilities: applyCapabilityCeiling(harness, next.capabilities),
       status: endpointChanged ? ('offline' as const) : (previous?.status ?? 'offline'),
       latencyMs: endpointChanged ? 0 : (previous?.latencyMs ?? 0),
@@ -274,6 +283,12 @@ export class ConfigService {
     const config = this.get().harnesses.find((item) => item.harness === harness)
     if (!config) throw new Error(`Unknown harness ${harness}`)
     return config
+  }
+
+  approvalRequired(trigger: keyof ApprovalTriggers): boolean {
+    const config = this.get()
+    if (config.autonomyLevel === 'observe') return true
+    return config.approvalTriggers[trigger]
   }
 
   updateHarness(harness: Harness, patch: Partial<HarnessConfigRuntime>): HarnessConfigRuntime {

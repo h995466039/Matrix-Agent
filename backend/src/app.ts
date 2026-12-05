@@ -90,6 +90,29 @@ export async function createRelayApp(
   const config = new ConfigService(db, env)
   config.initialize()
 
+  const pruneOperationalData = () => {
+    const now = Date.now()
+    const sseCutoff = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString()
+    const tickerCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
+    const idempotencyCutoff = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString()
+    db.prepare('DELETE FROM sse_events WHERE created_at < ?').run(sseCutoff)
+    db.prepare('DELETE FROM ticker_events WHERE time < ?').run(tickerCutoff)
+    db.prepare('DELETE FROM idempotency_keys WHERE created_at < ?').run(idempotencyCutoff)
+  }
+  try {
+    pruneOperationalData()
+  } catch (error) {
+    app.log.warn({ err: error }, 'Operational data pruning failed at startup')
+  }
+  const maintenanceTimer = setInterval(() => {
+    try {
+      pruneOperationalData()
+    } catch (error) {
+      app.log.warn({ err: error }, 'Operational data pruning failed')
+    }
+  }, 6 * 60 * 60 * 1000)
+  maintenanceTimer.unref?.()
+
   const events = new EventBus(db)
   const adapters = new AdapterRegistry(env)
   const probes = new ProbeService(db, env, config, events, adapters)
@@ -139,6 +162,9 @@ export async function createRelayApp(
 
   runs.recoverStaleRuns()
   probes.start()
+  // Queued runs from a previous process are kicked only after recoverStaleRuns
+  // has cleared dead writer locks. Pending-dependency turns stay parked.
+  runs.notifyCapacityReleased()
 
   const services: RelayServices = {
     db,
@@ -217,6 +243,7 @@ export async function createRelayApp(
   const close = async () => {
     if (closed) return
     closed = true
+    clearInterval(maintenanceTimer)
     probes.stop()
     await runs.shutdown()
     await app.close()

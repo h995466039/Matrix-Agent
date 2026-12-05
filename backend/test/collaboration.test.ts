@@ -134,6 +134,14 @@ test('Collaboration: threads, edges, pending turns, handoff freeze, auto-start, 
     assert.equal(handoffBefore.statusCode, 200)
     assert.match(handoffBefore.json().data.artifact.content, /Checkout API v1/)
 
+    const handoffFilter = await app.inject({
+      method: 'GET',
+      url: '/api/v1/artifacts?kind=handoff',
+    })
+    assert.equal(handoffFilter.statusCode, 200, handoffFilter.body)
+    assert.ok(handoffFilter.json().data.total >= 1)
+    assert.ok(handoffFilter.json().data.kindCounts.handoff >= 1)
+
     const editHandoff = await app.inject({
       method: 'PATCH',
       url: `/api/v1/runs/${webTurn.id}/handoff`,

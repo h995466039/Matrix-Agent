@@ -243,7 +243,16 @@ export class ArtifactService {
     const countRows = this.db
       .prepare(`SELECT kind, COUNT(*) AS count FROM artifacts ${countWhere} GROUP BY kind`)
       .all(...countParameters) as Array<{ kind: ArtifactKind; count: number }>
-    const kinds: ArtifactKind[] = ['patch', 'test-report', 'log', 'contract', 'capsule', 'manifest']
+    const kinds: ArtifactKind[] = [
+      'patch',
+      'test-report',
+      'log',
+      'contract',
+      'capsule',
+      'manifest',
+      'handoff',
+      'design',
+    ]
     const kindCounts = Object.fromEntries(kinds.map((kind) => [kind, 0])) as Record<
       ArtifactKind,
       number

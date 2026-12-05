@@ -59,7 +59,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
       name: 'Checkout Web',
       path: repoDir,
       allowedHarnesses: ['PI', 'DSH', 'OPENCODE'],
-      autoCrossReview: true,
+      autoCrossReview: false,
     }
     const p1 = await app.inject({
       method: 'POST',
@@ -90,6 +90,33 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     assert.equal(p1Conflict.statusCode, 409)
     assert.equal(p1Conflict.json().error.code, 'IDEMPOTENCY_KEY_REUSED')
 
+    const duplicatePath = await app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      payload: {
+        code: 'CHK2',
+        name: 'Checkout Duplicate',
+        path: repoDir,
+        allowedHarnesses: ['PI'],
+      },
+    })
+    assert.equal(duplicatePath.statusCode, 409)
+    assert.equal(duplicatePath.json().error.code, 'RESOURCE_IN_USE')
+
+    const ordRepoDir = createTempGitRepo(root, 'order-api')
+    const ordProject = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/projects',
+        payload: {
+          code: 'ORD',
+          name: 'Order API',
+          path: ordRepoDir,
+          allowedHarnesses: ['PI', 'DSH'],
+        },
+      })
+    ).json().data.project
+
     // Reject emptying allowedHarnesses
     const badProjPatch = await app.inject({
       method: 'PATCH',
@@ -105,13 +132,37 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
       payload: {
         name: 'Tax Presentment Rollout',
         owner: 'Ada',
-        projectIds: [project.id],
+        projectIds: [project.id, ordProject.id],
         brief: 'Implement tax presentment across checkout.',
       },
     })
     assert.equal(mRes.statusCode, 201)
     const mission = mRes.json().data.mission
     assert.equal(mission.status, 'planned')
+
+    // Each legacy dispatch now becomes a collaboration work turn. Use one
+    // mission/thread per independent adapter scenario so the one-active-turn
+    // invariant does not force unrelated runs to queue.
+    const createRunMission = async (name: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/missions',
+        payload: {
+          name,
+          owner: 'Ada',
+          projectIds: [project.id],
+          brief: `Fixture mission for ${name}.`,
+        },
+      })
+      assert.equal(res.statusCode, 201, res.body)
+      return res.json().data.mission
+    }
+    const dshMission = await createRunMission('DSH success')
+    const dshBadMission = await createRunMission('DSH bad reason')
+    const ocMission = await createRunMission('OpenCode success')
+    const ocPlainMission = await createRunMission('OpenCode plain log')
+    const noTestMission = await createRunMission('PI no tests')
+    const abortedMission = await createRunMission('PI aborted')
 
     const mPatch = await app.inject({
       method: 'PATCH',
@@ -133,6 +184,23 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     })
     assert.equal(mPatch.statusCode, 200)
     assert.equal(mPatch.json().data.mission.dependencies.length, 1)
+    const edgeAfterPatch = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    assert.equal(edgeAfterPatch.json().data.edges.length, 1)
+    const clearDeps = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/missions/${mission.id}`,
+      payload: { dependencies: [] },
+    })
+    assert.equal(clearDeps.statusCode, 200)
+    assert.equal(clearDeps.json().data.mission.dependencies.length, 0)
+    const edgesAfterClear = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    assert.equal(edgesAfterClear.json().data.edges.length, 0)
 
     // 1) PI run with tests -> waiting -> accept evidence -> passed
     const piRunRes = await app.inject({
@@ -149,6 +217,9 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     const piRunId = piRunRes.json().data.run.id
     const piSettled = await waitForRunState(app, piRunId, ['waiting', 'failed'])
     assert.equal(piSettled.state, 'waiting')
+    assert.ok(piSettled.threadId, 'legacy dispatch must create a collaboration turn')
+    assert.equal(piSettled.turnKind, 'work')
+    assert.equal(piSettled.turnIndex, 1)
     assert.ok(piSettled.evidence.filesTouched >= 1)
     assert.equal(piSettled.evidence.testsPassed, 3)
     assert.equal(piSettled.evidence.testsFailed, 0)
@@ -209,13 +280,13 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
       url: `/api/v1/runs/${piRunId}/accept-evidence`,
       payload: { note: 'Verified diff and tests.' },
     })
-    assert.equal(acceptRes.statusCode, 200)
+    assert.equal(acceptRes.statusCode, 200, acceptRes.body)
     assert.equal(acceptRes.json().data.run.state, 'passed')
 
     // 2) DSH run (completed) + DSH bad final.reason must fail
     const dshOkRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${dshMission.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'DSH headless update',
@@ -231,7 +302,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
 
     const dshBadRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${dshBadMission.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'DSH aborted reason',
@@ -245,7 +316,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     // 3) OPENCODE run (completed) + plain non-JSON log must fail
     const ocOkRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${ocMission.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'OpenCode json run',
@@ -259,7 +330,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
 
     const ocPlainRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${ocPlainMission.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'OpenCode non-json log',
@@ -273,7 +344,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     // 4) PI run without tests cannot be accepted (422 EVIDENCE_NOT_READY)
     const noTestRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${noTestMission.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'No tests output',
@@ -305,7 +376,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     // PI aborted agent_settled must be marked failed and support retry preserving history
     const abortedRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${abortedMission.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'PI aborted run',
@@ -328,7 +399,7 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     assert.ok(retriedRun.events.length > beforeCount)
   } finally {
     await instance.close()
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 })
   }
 })
 
@@ -365,6 +436,31 @@ test('One-writer lock queuing, cancel release, force-unlock approval transaction
       })
     ).json().data.mission
 
+    const mission2 = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/missions',
+        payload: {
+          name: 'Order Lock Test Queue',
+          owner: 'Lin',
+          projectIds: [project.id],
+          brief: 'Second thread for writer lock queueing.',
+        },
+      })
+    ).json().data.mission
+    const mission3 = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/missions',
+        payload: {
+          name: 'Order Lock Test Cancel',
+          owner: 'Lin',
+          projectIds: [project.id],
+          brief: 'Third thread for cancel coverage.',
+        },
+      })
+    ).json().data.mission
+
     // Start a long-running PI run that holds the writer lock
     const r1Res = await app.inject({
       method: 'POST',
@@ -380,10 +476,24 @@ test('One-writer lock queuing, cancel release, force-unlock approval transaction
     assert.equal(r1Res.json().data.lockAcquired, true)
     const r1Id = r1Res.json().data.run.id
 
-    // Second run on same repo must be queued without acquiring lock
-    const r2Res = await app.inject({
+    // A thread can only own one unfinished turn; a second turn in the same
+    // mission thread is rejected rather than silently racing.
+    const sameThread = await app.inject({
       method: 'POST',
       url: `/api/v1/missions/${mission.id}/runs`,
+      payload: {
+        projectId: project.id,
+        task: 'Same thread follow-up',
+        harness: 'PI',
+        prompt: 'MODE:SUCCESS should be rejected',
+      },
+    })
+    assert.equal(sameThread.statusCode, 409)
+
+    // A second mission thread on the same repo must queue without the lock.
+    const r2Res = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission2.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'Queued follow-up run',
@@ -406,11 +516,13 @@ test('One-writer lock queuing, cancel release, force-unlock approval transaction
     assert.equal(softUnlock.json().error.code, 'WRITER_LOCK_CONFLICT')
 
     // Force unlock creates pending approval and suspends r1 while preserving lock
+
     const forceUnlock = await app.inject({
       method: 'POST',
       url: `/api/v1/projects/${project.id}/unlock`,
       payload: { force: true, reason: 'Operator needs lock for hotfix' },
     })
+
     assert.equal(forceUnlock.statusCode, 200)
     const approval = forceUnlock.json().data.approvalCreated
     assert.ok(approval)
@@ -441,7 +553,7 @@ test('One-writer lock queuing, cancel release, force-unlock approval transaction
     // Start another sleeping run and verify cancel releases lock & preserves logs
     const r3Res = await app.inject({
       method: 'POST',
-      url: `/api/v1/missions/${mission.id}/runs`,
+      url: `/api/v1/missions/${mission3.id}/runs`,
       payload: {
         projectId: project.id,
         task: 'Cancel test run',
@@ -491,8 +603,11 @@ test('One-writer lock queuing, cancel release, force-unlock approval transaction
     assert.ok(sseChunk.includes('event: approval.decided'))
     assert.ok(sseChunk.includes('event: project.lock.changed'))
   } finally {
+    // Let the last background finalizer settle before tearing down SQLite and
+    // Windows worktree handles.
+    await new Promise((resolve) => setTimeout(resolve, 500))
     await instance.close()
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 })
   }
 })
 
@@ -569,6 +684,6 @@ test('Restart recovery marks orphaned running/waiting runs and clears stale writ
     assert.equal(projects[0].writerLock, null)
   } finally {
     await second.close()
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 })
   }
 })

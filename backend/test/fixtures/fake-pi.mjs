@@ -48,6 +48,11 @@ if (prompt.includes('MODE:SLEEP')) {
 } else if (prompt.includes('MODE:ABORTED')) {
   emit({ type: 'agent_settled', aborted: true })
   process.exit(0)
+} else if (prompt.includes('MODE:NOOP')) {
+  emit({ type: 'agent_start' })
+  emit({ type: 'agent_end', willRetry: false })
+  emit({ type: 'agent_settled', aborted: false })
+  process.exit(0)
 } else {
   const targetFile = path.join(process.cwd(), 'pi-change.txt')
   fs.writeFileSync(targetFile, `Updated by fake-pi\nPrompt: ${prompt.trim()}\n`, 'utf8')

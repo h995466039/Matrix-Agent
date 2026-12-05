@@ -10,6 +10,7 @@ import type {
   MessageAuthorType,
   MessageType,
   Mission,
+  MissionDependency,
   MissionEdge,
   MissionMessage,
   MissionThread,
@@ -688,7 +689,6 @@ export class CollaborationService {
       ...(thread.worktree ? { worktree: thread.worktree } : {}),
       ...(thread.branch ? { branch: thread.branch } : {}),
       ...(baseCommit ? { baseCommit } : {}),
-      reviewRequired: kind === 'work',
       deferStart: !ready,
     })
     this.db
@@ -704,6 +704,100 @@ export class CollaborationService {
       { missionId, runId: result.run.id },
     )
     return this.runs.getRunView(result.run.id)
+  }
+
+  async createTurnForProject(
+    missionId: string,
+    projectId: string,
+    input: {
+      task: string
+      taskEn?: string
+      prompt: string
+      harness?: Harness
+    },
+  ): Promise<{ run: Run; lockAcquired: boolean }> {
+    this.ensureThreadsForMission(missionId)
+    const thread = this.listThreads(missionId).find(
+      (candidate) => candidate.projectId === projectId,
+    )
+    if (!thread) {
+      throw new ApiError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        '该仓库不属于此任务，无法创建协作回合。',
+        'The project is not part of this mission and cannot create a turn.',
+        { missionId, projectId },
+      )
+    }
+    const run = await this.createTurn(missionId, thread.id, {
+      kind: 'work',
+      task: input.task,
+      taskEn: input.taskEn,
+      prompt: input.prompt,
+      ...(input.harness ? { harness: input.harness } : {}),
+    })
+    return {
+      run,
+      lockAcquired: run.state === 'running' || run.state === 'waiting',
+    }
+  }
+
+  applyLegacyDependencies(
+    missionId: string,
+    dependencies: MissionDependency[],
+  ): void {
+    this.ensureThreadsForMission(missionId)
+    const threads = this.listThreads(missionId)
+    const threadByProject = new Map<string, MissionThread>()
+    for (const thread of threads) {
+      threadByProject.set(thread.projectId, thread)
+      threadByProject.set(thread.projectCode.toUpperCase(), thread)
+    }
+    const desired = new Map<string, { fromThreadId: string; toThreadId: string }>()
+    for (const dependency of dependencies) {
+      const from = threadByProject.get(dependency.from) ??
+        threadByProject.get(dependency.from.toUpperCase())
+      const to = threadByProject.get(dependency.to) ??
+        threadByProject.get(dependency.to.toUpperCase())
+      if (!from || !to) {
+        throw new ApiError(
+          400,
+          'VALIDATION_ERROR',
+          '依赖边必须指向该任务内的仓库 Thread。',
+          'Dependency edges must point to threads inside this mission.',
+          { from: dependency.from, to: dependency.to },
+        )
+      }
+      if (from.id === to.id) {
+        throw new ApiError(
+          400,
+          'VALIDATION_ERROR',
+          '依赖边不能指向自身。',
+          'A dependency edge cannot point to the same thread.',
+          { from: dependency.from, to: dependency.to },
+        )
+      }
+      desired.set(`${from.id}:${to.id}`, {
+        fromThreadId: from.id,
+        toThreadId: to.id,
+      })
+    }
+
+    const existing = this.listEdges(missionId)
+    const existingKeys = new Set(
+      existing.map((edge) => `${edge.fromThreadId}:${edge.toThreadId}`),
+    )
+    for (const edge of existing) {
+      if (!desired.has(`${edge.fromThreadId}:${edge.toThreadId}`)) {
+        this.deleteEdge(missionId, edge.id)
+      }
+    }
+    for (const [key, edge] of desired) {
+      if (!existingKeys.has(key)) {
+        this.createEdge(missionId, edge.fromThreadId, edge.toThreadId)
+      }
+    }
+    this.syncMissionDependencies(missionId)
   }
 
   // -------------------------------------------------------------------------
@@ -748,6 +842,69 @@ export class CollaborationService {
     })
     if (message.toThreadId) this.maybeDispatchReply(message.toThreadId, message.id)
     return message
+  }
+
+  replyToMessage(messageId: string, bodyValue: string): MissionMessage {
+    const row = this.db
+      .prepare(
+        'SELECT id, mission_id, thread_id, to_thread_id FROM mission_messages WHERE id = ?',
+      )
+      .get(messageId) as
+      | { id: string; mission_id: string; thread_id: string | null; to_thread_id: string | null }
+      | undefined
+    if (!row) {
+      throw new ApiError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        '消息不存在。',
+        'Message was not found.',
+        { messageId },
+      )
+    }
+    const body = bodyValue.trim()
+    if (!body) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '答复正文不能为空。', 'A reply body is required.')
+    }
+    return this.createMessage({
+      missionId: row.mission_id,
+      threadId: undefined,
+      authorType: 'human',
+      authorName: 'Operator',
+      toThreadId: row.thread_id ?? row.to_thread_id ?? undefined,
+      type: 'answer',
+      parentId: messageId,
+      body: clampText(body, MAX_MESSAGE_BYTES),
+      requiresHuman: false,
+      round: 1,
+      sourceKey: `reply:${messageId}`,
+    })
+  }
+
+  createHumanEscalation(
+    missionId: string,
+    threadId: string,
+    bodyValue: string,
+  ): MissionMessage {
+    const thread = this.requireThreadInMission(missionId, threadId)
+    const body = bodyValue.trim()
+    if (!body) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '升级说明不能为空。', 'An escalation body is required.')
+    }
+    const active = this.db
+      .prepare(
+        `SELECT id FROM runs WHERE thread_id = ?
+         AND turn_state IN ('queued','running','review','waiting_reply')
+         ORDER BY turn_index DESC LIMIT 1`,
+      )
+      .get(thread.id) as { id: string } | undefined
+    return this.escalate({
+      missionId,
+      threadId: thread.id,
+      ...(active ? { runId: active.id } : {}),
+      reason: 'human_request',
+      body: clampText(body, MAX_MESSAGE_BYTES),
+      suggestedOptions: ['answer', 'stop'],
+    })
   }
 
   async decideInbox(
@@ -1116,7 +1273,7 @@ export class CollaborationService {
         this.createSystemHandoffMessage(thread.missionId, edge.id, from, to, artifact)
       }
     }
-    const goalCompleted = outbox?.status === 'completed' || run.turnKind === 'work'
+    const goalCompleted = outbox?.status === 'completed'
     const open = Number(
       (
         this.db
@@ -1128,7 +1285,12 @@ export class CollaborationService {
     )
     this.db
       .prepare('UPDATE mission_threads SET goal_completed = ?, state = ?, updated_at = ? WHERE id = ?')
-      .run(goalCompleted ? 1 : 0, open > 0 ? 'waiting_reply' : 'completed', nowIso(), thread.id)
+      .run(
+        goalCompleted ? 1 : 0,
+        open > 0 ? 'waiting_reply' : goalCompleted ? 'completed' : 'idle',
+        nowIso(),
+        thread.id,
+      )
     this.db
       .prepare(
         `UPDATE mission_edges SET state = 'completed', updated_at = ?
@@ -1276,6 +1438,12 @@ export class CollaborationService {
       .prepare('SELECT id, thread_id, turn_index, turn_state, state, delivery_cursor FROM runs WHERE id = ?')
       .get(run.id) as unknown as TurnRowLite | undefined
 
+    if (run.state === 'blocked') {
+      // Approval holds and escalations are terminal for this hook; the
+      // surrounding workflow will resume or reject them explicitly.
+      return
+    }
+
     if (run.state === 'failed' || run.state === 'canceled') {
       if (run.turnKind === 'review' && run.parentRunId) {
         this.runs.updateCrossReview(run.parentRunId, {
@@ -1331,6 +1499,7 @@ export class CollaborationService {
         summaryEn: handoffDraft.summary,
       })
       this.db.prepare('UPDATE runs SET handoff_artifact_id = ? WHERE id = ?').run(artifact.id, run.id)
+      this.runs.markReviewRequired(run.id)
     }
 
     const requiresHuman =
@@ -1397,7 +1566,12 @@ export class CollaborationService {
   }
 
   private applyRiskGates(run: Run, thread: MissionThread): void {
-    const triggers = this.config.get().approvalTriggers
+    const triggers = {
+      lockRelease: this.config.approvalRequired('lockRelease'),
+      contractChange: this.config.approvalRequired('contractChange'),
+      stagePromote: this.config.approvalRequired('stagePromote'),
+      externalPush: this.config.approvalRequired('externalPush'),
+    }
     let trigger: 'contractChange' | 'stagePromote' | 'externalPush' | undefined
     let reason = ''
     if (
@@ -1586,6 +1760,9 @@ export class CollaborationService {
       if (!message.body.trim()) return
       const conflict = type === 'decision' ? this.findDecisionConflict(mission.id, message) : undefined
       if (conflict) {
+        this.db
+          .prepare("UPDATE mission_messages SET state = 'superseded', resolved_at = ? WHERE id = ?")
+          .run(nowIso(), conflict.id)
         this.escalate({
           missionId: mission.id,
           threadId: thread.id,
@@ -1747,11 +1924,15 @@ export class CollaborationService {
     if (open > 0) return
     const waiting = this.db
       .prepare(
-        "SELECT id FROM runs WHERE thread_id = ? AND turn_state = 'waiting_reply' ORDER BY turn_index DESC LIMIT 1",
+        "SELECT id, state FROM runs WHERE thread_id = ? AND turn_state = 'waiting_reply' ORDER BY turn_index DESC LIMIT 1",
       )
-      .get(threadId) as { id: string } | undefined
+      .get(threadId) as { id: string; state: string } | undefined
     if (waiting) {
-      await this.runs.completeRun(waiting.id, 'Answers received; waiting turn closed.')
+      if (waiting.state === 'passed') {
+        this.runs.setTurnState(waiting.id, 'completed')
+      } else {
+        await this.runs.completeRun(waiting.id, 'Answers received; waiting turn closed.')
+      }
     }
     this.db
       .prepare(
@@ -1974,7 +2155,7 @@ export class CollaborationService {
     this.logger.warn({ runId: run.id, message }, 'Collaboration protocol warning')
   }
 
-  private syncMissionDependencies(missionId: string): void {
+  syncMissionDependencies(missionId: string): void {
     const edges = this.listEdges(missionId)
     const dependencies = edges.map((edge) => {
       const state: 'frozen' | 'active' | 'waiting' | 'blocked' | 'completed' =

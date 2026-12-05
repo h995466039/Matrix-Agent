@@ -52,6 +52,7 @@ const runStateSchema = z.enum([
   'failed',
   'canceled',
   'queued',
+  'completed',
 ])
 const artifactKindSchema = z.enum([
   'patch',
@@ -60,9 +61,18 @@ const artifactKindSchema = z.enum([
   'contract',
   'capsule',
   'manifest',
+  'handoff',
+  'design',
 ])
-const missionStatusSchema = z.enum(['live', 'watching', 'blocked', 'queued', 'planned'])
-const dependencyStateSchema = z.enum(['frozen', 'active', 'waiting', 'blocked'])
+const missionStatusSchema = z.enum([
+  'live',
+  'watching',
+  'blocked',
+  'queued',
+  'planned',
+  'completed',
+])
+const dependencyStateSchema = z.enum(['frozen', 'active', 'waiting', 'blocked', 'completed'])
 const gateStateSchema = z.enum(['passed', 'blocked', 'pending', 'observing'])
 
 const missionDependencySchema = z.object({
@@ -259,6 +269,15 @@ const decideInboxSchema = z.object({
   body: z.string().trim().min(1),
 })
 
+const replyMessageSchema = z.object({
+  body: z.string().trim().min(1),
+})
+
+const createEscalationSchema = z.object({
+  threadId: z.string().trim().min(1),
+  body: z.string().trim().min(1),
+})
+
 function ok<T>(data: T): ApiSuccess<T> {
   return {
     ok: true,
@@ -428,16 +447,31 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
   app.patch(`${prefix}/missions/:missionId`, async (request, reply) => {
     const { missionId } = request.params as { missionId: string }
     const body = parseWith(patchMissionSchema, request.body ?? {})
-    return withIdempotency(request, reply, services.idempotency, 200, () => ({
-      mission: services.missions.update(missionId, body),
-    }))
+    return withIdempotency(request, reply, services.idempotency, 200, () => {
+      if (body.dependencies) {
+        services.collaboration.applyLegacyDependencies(missionId, body.dependencies)
+      }
+      services.missions.update(missionId, body)
+      if (body.dependencies) {
+        // Edges are the scheduling truth; re-project them onto Mission.dependencies
+        // so the legacy field cannot drift from the scheduler.
+        services.collaboration.syncMissionDependencies(missionId)
+        return { mission: services.missions.getMissionOnly(missionId) }
+      }
+      return { mission: services.missions.getMissionOnly(missionId) }
+    })
   })
 
   app.post(`${prefix}/missions/:missionId/runs`, async (request, reply) => {
     const { missionId } = request.params as { missionId: string }
     const body = parseWith(dispatchRunSchema, request.body)
     return withIdempotency(request, reply, services.idempotency, 201, () =>
-      services.runs.createRun({ missionId, ...body }),
+      services.collaboration.createTurnForProject(missionId, body.projectId, {
+        task: body.task,
+        taskEn: body.taskEn,
+        prompt: body.prompt,
+        harness: body.harness,
+      }),
     )
   })
 
@@ -520,6 +554,26 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     const body = parseWith(sendMessageSchema, request.body)
     return withIdempotency(request, reply, services.idempotency, 201, () => ({
       message: services.collaboration.sendHumanMessage(missionId, body),
+    }))
+  })
+
+  app.post(`${prefix}/messages/:messageId/reply`, async (request, reply) => {
+    const { messageId } = request.params as { messageId: string }
+    const body = parseWith(replyMessageSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      message: services.collaboration.replyToMessage(messageId, body.body),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/escalations`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(createEscalationSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      escalation: services.collaboration.createHumanEscalation(
+        missionId,
+        body.threadId,
+        body.body,
+      ),
     }))
   })
 
@@ -846,10 +900,18 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
       writeSseFrame(reply, event.seq, event.type, event.payload)
     })
 
+    const heartbeatSeconds = (() => {
+      const enabled = services.config
+        .get()
+        .harnesses.filter((item) => item.enabled)
+        .map((item) => item.heartbeatSec)
+        .filter((seconds) => Number.isFinite(seconds) && seconds > 0)
+      return enabled.length ? Math.min(...enabled) : 15
+    })()
     const heartbeat = setInterval(() => {
       if (reply.raw.writableEnded || reply.raw.destroyed) return
       reply.raw.write(': ping\n\n')
-    }, 15_000)
+    }, heartbeatSeconds * 1000)
     heartbeat.unref?.()
 
     const cleanup = () => {

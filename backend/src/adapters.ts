@@ -642,10 +642,14 @@ export class OpenCodeAdapter extends BaseAdapter {
   readonly harness = 'OPENCODE' as const
 
   async startRun(context: AdapterRunContext): Promise<AdapterRunHandle> {
-    assertPromptLengthSupported('OPENCODE', context.prompt)
+    // OPENCODE CLI mode passes the task as one argv value. Windows cmd.exe
+    // rejects argv values containing CR/LF, so collaboration prompts are
+    // normalized to a single line before the length guard.
+    const prompt = context.prompt.replace(/\s*\r?\n\s*/g, ' ')
+    assertPromptLengthSupported('OPENCODE', prompt)
     const args = ['run', '--format', 'json', '--auto']
     if (context.sessionId) args.push('--session', context.sessionId)
-    args.push(context.prompt)
+    args.push(prompt)
     return startParsedProcess({
       context,
       args,
