@@ -1,6 +1,7 @@
 import {
   FolderGit2,
   LayoutDashboard,
+  MessageSquare,
   Milestone,
   PackageOpen,
   ShieldCheck,
@@ -18,6 +19,7 @@ interface SidebarProps {
   route: Route
   mission?: Mission
   approvalsCount: number
+  inboxCount: number
   runners: Runner[]
   mobileOpen: boolean
   onNavigate: (route: Route) => void
@@ -38,6 +40,7 @@ const navigationGroups: Array<{
     items: [
       { route: 'overview', icon: LayoutDashboard },
       { route: 'missions', icon: Milestone },
+      { route: 'collaboration', icon: MessageSquare },
       { route: 'runs', icon: SquareTerminal },
       { route: 'artifacts', icon: PackageOpen },
     ],
@@ -59,6 +62,7 @@ export function Sidebar({
   route,
   mission,
   approvalsCount,
+  inboxCount,
   runners,
   mobileOpen,
   onNavigate,
@@ -152,6 +156,17 @@ export function Sidebar({
                         )}
                       >
                         {approvalsCount}
+                      </span>
+                    ) : null}
+                    {item.route === 'collaboration' && inboxCount > 0 ? (
+                      <span
+                        className="nav-badge nav-badge--warning"
+                        aria-label={t(
+                          `${inboxCount} 项待人工裁决`,
+                          `${inboxCount} pending human decisions`,
+                        )}
+                      >
+                        {inboxCount}
                       </span>
                     ) : null}
                   </button>

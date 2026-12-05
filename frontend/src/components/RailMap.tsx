@@ -50,7 +50,7 @@ const activeStates = new Set<RunState>([
   'blocked',
   'queued',
 ])
-const dependencyStates: DependencyState[] = ['frozen', 'active', 'waiting', 'blocked']
+const dependencyStates: DependencyState[] = ['frozen', 'active', 'waiting', 'blocked', 'completed']
 
 function layoutPositions(count: number): RailPosition[] {
   if (count <= 1) return [{ x: 50, y: 50 }]

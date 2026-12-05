@@ -1,4 +1,4 @@
-import { Menu, Plus, Search } from 'lucide-react'
+import { Inbox, Menu, Plus, Search } from 'lucide-react'
 import type { Locale, Route } from '../types'
 import { formatClock, formatTimeOfDay } from '../utils'
 import { useClock } from '../hooks'
@@ -7,6 +7,8 @@ import { useLocale } from '../LocaleContext'
 interface TopbarProps {
   route: Route
   context?: string
+  inboxCount: number
+  onOpenInbox: () => void
   onOpenPalette: () => void
   onNewMission: () => void
   onOpenMobileNav: () => void
@@ -16,6 +18,8 @@ interface TopbarProps {
 export function Topbar({
   route,
   context,
+  inboxCount,
+  onOpenInbox,
   onOpenPalette,
   onNewMission,
   onOpenMobileNav,
@@ -58,6 +62,19 @@ export function Topbar({
       </div>
 
       <div className="topbar-actions">
+        <button
+          className={`topbar-inbox ${inboxCount > 0 ? 'has-pending' : ''}`}
+          onClick={onOpenInbox}
+          aria-label={t(
+            `待人工确认 ${inboxCount} 项，打开协作房间`,
+            `${inboxCount} pending decisions, open collaboration room`,
+          )}
+        >
+          <Inbox size={15} aria-hidden="true" />
+          <span>{t('待确认', 'Inbox')}</span>
+          {inboxCount > 0 ? <span className="topbar-inbox__count">{inboxCount}</span> : null}
+        </button>
+
         <button
           className="command-trigger"
           onClick={onOpenPalette}

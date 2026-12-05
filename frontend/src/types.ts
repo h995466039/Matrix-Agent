@@ -3,6 +3,7 @@ export type Locale = 'zh' | 'en'
 export type Route =
   | 'overview'
   | 'missions'
+  | 'collaboration'
   | 'runs'
   | 'artifacts'
   | 'approvals'
@@ -20,6 +21,7 @@ export type RunState =
   | 'failed'
   | 'canceled'
   | 'queued'
+  | 'completed'
 
 export type Capability = 'guide' | 'pause' | 'cancel' | 'evidence'
 
@@ -40,10 +42,12 @@ export type ArtifactKind =
   | 'contract'
   | 'capsule'
   | 'manifest'
+  | 'handoff'
+  | 'design'
 
-export type MissionStatus = 'live' | 'watching' | 'blocked' | 'queued' | 'planned'
+export type MissionStatus = 'live' | 'watching' | 'blocked' | 'queued' | 'planned' | 'completed'
 
-export type DependencyState = 'frozen' | 'active' | 'waiting' | 'blocked'
+export type DependencyState = 'frozen' | 'active' | 'waiting' | 'blocked' | 'completed'
 
 export type AcceptanceGateState = 'passed' | 'blocked' | 'pending' | 'observing'
 
@@ -124,6 +128,8 @@ export interface Mission {
   blockedItems: number
   dependencies: MissionDependency[]
   gates: AcceptanceGate[]
+  threads?: MissionThread[]
+  edges?: MissionEdge[]
 }
 
 export interface NodeStep {
@@ -257,6 +263,15 @@ export interface Run {
   result: RunResult
   blockedReason?: string
   blockedReasonEn?: string
+  threadId?: string
+  turnIndex?: number
+  turnKind?: TurnKind
+  turnState?: TurnState
+  triggerMessageId?: string
+  parentRunId?: string
+  reviewRequired?: boolean
+  checkpointCommit?: string
+  handoffArtifactId?: string
 }
 
 export interface Approval {
@@ -291,6 +306,121 @@ export interface TickerEvent {
   text: string
   textEn: string
   runId?: string
+}
+
+// ---------------------------------------------------------------------------
+// Collaboration core
+// ---------------------------------------------------------------------------
+
+export type ThreadState =
+  | 'idle'
+  | 'active'
+  | 'review'
+  | 'waiting_dependency'
+  | 'waiting_reply'
+  | 'escalated'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+
+export type TurnKind = 'work' | 'reply' | 'review'
+
+export type TurnState =
+  | 'pending_dependency'
+  | 'queued'
+  | 'running'
+  | 'review'
+  | 'waiting_reply'
+  | 'escalated'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+
+export type EdgeState = 'waiting' | 'frozen' | 'active' | 'completed' | 'blocked'
+
+export type MessageType = 'handoff' | 'question' | 'answer' | 'decision' | 'note' | 'escalation'
+
+export type MessageState = 'pending' | 'resolved' | 'escalated' | 'superseded'
+
+export interface MissionThread {
+  id: string
+  missionId: string
+  projectId: string
+  projectCode: string
+  projectName: string
+  role: string
+  harness: Harness
+  sessionId?: string
+  state: ThreadState
+  initialTask: string
+  currentGoal: string
+  goalCompleted: boolean
+  worktree?: string
+  branch?: string
+  lastSeenSeq: number
+  turnBudget: number
+  roundGrants: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MissionEdge {
+  id: string
+  missionId: string
+  fromThreadId: string
+  toThreadId: string
+  fromProjectCode: string
+  toProjectCode: string
+  gate: 'upstream_passed'
+  state: EdgeState
+  handoffArtifactId?: string
+  handoffTitle?: string
+  handoffChecksum?: string
+  frozenAt?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MissionMessage {
+  id: string
+  seq: number
+  missionId: string
+  threadId?: string
+  authorType: 'agent' | 'human' | 'system'
+  authorName: string
+  toThreadId?: string
+  toProjectCode?: string
+  type: MessageType
+  topic?: string
+  body: string
+  artifactId?: string
+  parentId?: string
+  context?: unknown
+  state: MessageState
+  requiresHuman: boolean
+  round: number
+  createdAt: string
+  resolvedAt?: string
+}
+
+export interface CollaborationSnapshot {
+  mission: Mission
+  threads: MissionThread[]
+  edges: MissionEdge[]
+  messages: MissionMessage[]
+  turns: Run[]
+  escalations: MissionMessage[]
+  budget: {
+    maxTurnsPerThread: number
+    defaultRoundBudget: number
+  }
+}
+
+export interface InboxItem extends MissionMessage {
+  missionName: string
+  missionCode: string
+  threadRole?: string
+  waitingSince: string
 }
 
 export interface HarnessCapabilities {

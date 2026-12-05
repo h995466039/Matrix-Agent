@@ -39,6 +39,7 @@ import {
 } from './api'
 import { Artifacts } from './pages/Artifacts'
 import { Approvals } from './pages/Approvals'
+import { Collaboration } from './pages/Collaboration'
 import { Missions } from './pages/Missions'
 import { Projects } from './pages/Projects'
 import { Runs } from './pages/Runs'
@@ -56,7 +57,7 @@ import { Toast } from './components/Toast'
 import { Topbar } from './components/Topbar'
 
 const activeRunStates = new Set<RunState>(['running', 'paused', 'waiting', 'blocked', 'queued'])
-const terminalRunStates = new Set<RunState>(['passed', 'failed', 'canceled'])
+const terminalRunStates = new Set<RunState>(['passed', 'failed', 'canceled', 'completed'])
 const retryableRunStates = new Set<RunState>(['blocked', 'failed', 'canceled'])
 const reassignableRunStates = new Set<RunState>([
   'waiting',
@@ -138,6 +139,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   const [projectList, setProjectList] = useState<Project[]>([])
   const [config, setConfig] = useState<PlatformConfig>(EMPTY_CONFIG)
   const [ticker, setTicker] = useState<TickerEvent[]>([])
+  const [inboxCount, setInboxCount] = useState(0)
   const [selectedMissionId, setSelectedMissionId] = useState('')
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -161,6 +163,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       setProjectList(data.projects)
       setConfig(data.config)
       setTicker(data.ticker)
+      setInboxCount(data.inbox?.length ?? 0)
       setSelectedMissionId((current) =>
         data.missions.some((mission) => mission.id === current)
           ? current
@@ -737,6 +740,20 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       return <Runs runs={runList} onOpenRun={handleOpenRun} />
     }
 
+    if (route === 'collaboration') {
+      return (
+        <Collaboration
+          missions={missionList}
+          projects={projectList}
+          selectedMissionId={selectedMissionId}
+          runs={runList}
+          onSelectMission={handleSelectMission}
+          onOpenRun={handleOpenRun}
+          onChanged={() => refreshAll(true)}
+        />
+      )
+    }
+
     if (route === 'artifacts') {
       return (
         <Artifacts
@@ -813,6 +830,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
           route={route}
           mission={selectedMission}
           approvalsCount={pendingApprovals.length}
+          inboxCount={inboxCount}
           runners={sidebarRunners}
           mobileOpen={mobileNavOpen}
           onNavigate={handleNavigate}
@@ -823,6 +841,8 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
           <Topbar
             route={route}
             context={topbarContext}
+            inboxCount={inboxCount}
+            onOpenInbox={() => handleNavigate('collaboration')}
             onOpenPalette={handleOpenPalette}
             onNewMission={handleOpenNewMission}
             onOpenMobileNav={() => setMobileNavOpen(true)}

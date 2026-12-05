@@ -1,18 +1,45 @@
 import type {
   Approval,
   ArtifactItem,
+  CollaborationSnapshot,
   DiffFile,
   Harness,
   HarnessConfig,
+  InboxItem,
+  MessageType,
   Mission,
+  MissionEdge,
+  MissionMessage,
+  MissionThread,
   PlatformConfig,
   Project,
   Run,
   RunEvent,
   TickerEvent,
+  TurnKind,
 } from './types'
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? '/api/v1').replace(/\/+$/, '')
+const TOKEN_KEY = 'relay.token'
+
+export function getAuthToken(): string {
+  const fromEnv = (import.meta.env.VITE_RELAY_TOKEN as string | undefined) ?? ''
+  if (fromEnv) return fromEnv
+  try {
+    return window.localStorage.getItem(TOKEN_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    if (token) window.localStorage.setItem(TOKEN_KEY, token)
+    else window.localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // Storage may be unavailable; the token then only lives for this call.
+  }
+}
 
 interface ApiSuccess<T> {
   ok: true
@@ -48,11 +75,13 @@ export class ApiClientError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken()
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
   })
@@ -82,6 +111,7 @@ export interface BootstrapPayload {
   projects: Project[]
   config: PlatformConfig
   ticker: TickerEvent[]
+  inbox?: InboxItem[]
 }
 
 export interface CreateMissionPayload {
@@ -149,6 +179,105 @@ export async function dispatchRun(
   payload: DispatchRunPayload,
 ): Promise<{ run: Run; lockAcquired: boolean }> {
   return request(`/missions/${encodeURIComponent(missionId)}/runs`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getInbox(): Promise<{ items: InboxItem[] }> {
+  return request('/inbox?state=pending')
+}
+
+export function getCollaboration(missionId: string): Promise<CollaborationSnapshot> {
+  return request(`/missions/${encodeURIComponent(missionId)}/collaboration`)
+}
+
+export function launchMission(missionId: string): Promise<{ runs: Run[] }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/launch`, { method: 'POST' })
+}
+
+export function createTurn(
+  missionId: string,
+  threadId: string,
+  payload: {
+    kind?: TurnKind
+    task?: string
+    taskEn?: string
+    prompt?: string
+    harness?: Harness
+    triggerMessageId?: string
+  },
+): Promise<{ run: Run }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}/turns`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export function updateThread(
+  missionId: string,
+  threadId: string,
+  payload: { role?: string; harness?: Harness; initialTask?: string; currentGoal?: string },
+): Promise<{ thread: MissionThread }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
+}
+
+export function completeThread(
+  missionId: string,
+  threadId: string,
+): Promise<{ thread: MissionThread }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}/complete`,
+    { method: 'POST' },
+  )
+}
+
+export function reopenThread(
+  missionId: string,
+  threadId: string,
+): Promise<{ thread: MissionThread }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}/reopen`,
+    { method: 'POST' },
+  )
+}
+
+export function createEdge(
+  missionId: string,
+  fromThreadId: string,
+  toThreadId: string,
+): Promise<{ edge: MissionEdge }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/edges`, {
+    method: 'POST',
+    body: JSON.stringify({ fromThreadId, toThreadId }),
+  })
+}
+
+export function deleteEdge(missionId: string, edgeId: string): Promise<{ removed: boolean }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/edges/${encodeURIComponent(edgeId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function sendMessage(
+  missionId: string,
+  payload: { toThreadId?: string; type?: MessageType; body: string; topic?: string },
+): Promise<{ message: MissionMessage }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function decideInbox(
+  messageId: string,
+  payload: { decision?: 'answer' | 'approve' | 'reject'; body: string },
+): Promise<{ escalation: MissionMessage; messages: MissionMessage[] }> {
+  return request(`/inbox/${encodeURIComponent(messageId)}/decide`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })
@@ -243,6 +372,22 @@ export function acceptEvidence(runId: string, note?: string): Promise<unknown> {
   })
 }
 
+export function updateRunHandoff(
+  runId: string,
+  payload: { title?: string; summary?: string; content?: string },
+): Promise<{ artifact: ArtifactItem }> {
+  return request(`/runs/${encodeURIComponent(runId)}/handoff`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getArtifact(artifactId: string): Promise<ArtifactItem> {
+  return request<{ artifact: ArtifactItem }>(
+    `/artifacts/${encodeURIComponent(artifactId)}`,
+  ).then((data) => data.artifact)
+}
+
 export function createCapsule(runId: string): Promise<ArtifactItem> {
   return request<{ artifact: ArtifactItem }>(
     `/runs/${encodeURIComponent(runId)}/capsule`,
@@ -325,8 +470,10 @@ export function probeHarnesses(harness?: Harness): Promise<ProbePayload | Single
 }
 
 export async function downloadArtifact(artifactId: string): Promise<Blob> {
+  const token = getAuthToken()
   const response = await fetch(
     `${API_BASE}/artifacts/${encodeURIComponent(artifactId)}/download`,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
   )
   if (!response.ok) {
     let failure: ApiFailure['error'] | undefined
@@ -349,7 +496,9 @@ export async function downloadArtifact(artifactId: string): Promise<Blob> {
 }
 
 export function artifactDownloadUrl(artifactId: string): string {
-  return `${API_BASE}/artifacts/${encodeURIComponent(artifactId)}/download`
+  const token = getAuthToken()
+  const suffix = token ? `?token=${encodeURIComponent(token)}` : ''
+  return `${API_BASE}/artifacts/${encodeURIComponent(artifactId)}/download${suffix}`
 }
 
 export interface EventSubscriptionHandlers {
@@ -370,6 +519,15 @@ const STREAM_EVENTS = [
   'project.lock.changed',
   'harness.probed',
   'ticker.emitted',
+  'thread.updated',
+  'edge.updated',
+  'turn.updated',
+  'collaboration.message',
+  'collaboration.escalation',
+  'collaboration.escalation.resolved',
+  'collaboration.handoff.frozen',
+  'collaboration.handoff.updated',
+  'collaboration.protocol_warning',
 ]
 
 export function subscribeToEvents(
@@ -379,6 +537,8 @@ export function subscribeToEvents(
   const params = new URLSearchParams()
   if (scope.missionId) params.set('missionId', scope.missionId)
   if (scope.runId) params.set('runId', scope.runId)
+  const token = getAuthToken()
+  if (token) params.set('token', token)
   const suffix = params.size > 0 ? `?${params.toString()}` : ''
   const source = new EventSource(`${API_BASE}/events/stream${suffix}`)
 

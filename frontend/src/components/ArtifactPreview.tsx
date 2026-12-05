@@ -41,7 +41,9 @@ function ArtifactKindGlyph({
     contract: ShieldCheck,
     capsule: Package,
     manifest: FileJson,
-  }[kind]
+    handoff: FileText,
+    design: FileText,
+  }[kind] ?? FileText
 
   return (
     <span className="artifact-kind-icon" data-kind={kind} aria-hidden="true">

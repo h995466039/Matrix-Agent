@@ -64,6 +64,7 @@ export const statusLabels: Record<RunState, string> = {
   failed: 'Failed',
   canceled: 'Canceled',
   queued: 'Queued',
+  completed: 'Completed',
 }
 
 export function harnessOrder(harness: Harness) {

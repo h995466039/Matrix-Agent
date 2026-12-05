@@ -27,6 +27,7 @@ const stateOrder: Record<RunState, number> = {
   queued: 4,
   failed: 5,
   passed: 6,
+  completed: 7,
   canceled: 7,
 }
 
@@ -38,6 +39,7 @@ const runStates: RunState[] = [
   'queued',
   'failed',
   'passed',
+  'completed',
   'canceled',
 ]
 

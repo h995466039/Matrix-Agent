@@ -1212,6 +1212,10 @@ kbd {
   stroke: rgba(133, 221, 178, 0.36);
 }
 
+.rail-link--completed {
+  stroke: rgba(133, 221, 178, 0.7);
+}
+
 .rail-link--active {
   stroke: rgba(243, 201, 107, 0.82);
   stroke-dasharray: 5 4;

@@ -38,9 +38,12 @@ import type {
 } from '../types'
 import {
   apiErrorMessage,
+  getArtifact,
+  getRun,
   getRunDiff,
   getRunLogs,
   subscribeToEvents,
+  updateRunHandoff,
 } from '../api'
 import type { RunDiffPayload } from '../api'
 import { useDialog } from '../hooks'
@@ -181,7 +184,7 @@ function parseDiffEvent(payload: unknown): DiffEventPayload | null {
 
 export function RunDrawer({
   open,
-  run,
+  run: runProp,
   project,
   onClose,
   onGuide,
@@ -192,6 +195,8 @@ export function RunDrawer({
   onAcceptEvidence,
 }: RunDrawerProps) {
   const { locale, copy, t } = useLocale()
+  const [detailRun, setDetailRun] = useState<Run | null>(null)
+  const run = detailRun && runProp && detailRun.id === runProp.id ? detailRun : runProp
   const dialogRef = useDialog(open && run !== null, onClose)
   const titleId = useId()
   const summaryId = useId()
@@ -213,8 +218,56 @@ export function RunDrawer({
     null,
   )
   const [liveDiff, setLiveDiff] = useState<RunDiffPayload | null>(null)
+  const [handoffTitle, setHandoffTitle] = useState('')
+  const [handoffSummary, setHandoffSummary] = useState('')
+  const [handoffContent, setHandoffContent] = useState('')
+  const [handoffBusy, setHandoffBusy] = useState(false)
+  const [handoffFeedback, setHandoffFeedback] = useState<string | null>(null)
   const logOffsetRef = useRef(0)
   const logScrollRef = useRef<HTMLOListElement>(null)
+
+  useEffect(() => {
+    if (!open || !runProp) {
+      setDetailRun(null)
+      return
+    }
+    let cancelled = false
+    void getRun(runProp.id)
+      .then((data) => {
+        if (!cancelled) setDetailRun(data)
+      })
+      .catch(() => {
+        // Fall back to the list snapshot when the detail fetch fails.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, runProp?.id])
+
+  useEffect(() => {
+    const artifactId = run?.handoffArtifactId
+    if (!open || !artifactId) {
+      setHandoffTitle('')
+      setHandoffSummary('')
+      setHandoffContent('')
+      setHandoffFeedback(null)
+      return
+    }
+    let cancelled = false
+    void getArtifact(artifactId)
+      .then((artifact) => {
+        if (cancelled) return
+        setHandoffTitle(artifact.name)
+        setHandoffSummary(artifact.summary)
+        setHandoffContent(artifact.content)
+      })
+      .catch(() => {
+        // Keep the editor usable even if the preview cannot be fetched.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, run?.handoffArtifactId])
 
   const allowedHarnessKey = project?.allowedHarnesses.join('|') ?? ''
   const alternateHarnesses = (project?.allowedHarnesses ?? []).filter(
@@ -549,6 +602,26 @@ export function RunDrawer({
     })
   }
 
+  const handleSaveHandoff = async () => {
+    if (!run || handoffBusy || !handoffContent.trim()) return
+    setHandoffBusy(true)
+    setHandoffFeedback(null)
+    try {
+      await updateRunHandoff(run.id, {
+        ...(handoffTitle.trim() ? { title: handoffTitle.trim() } : {}),
+        ...(handoffSummary.trim() ? { summary: handoffSummary.trim() } : {}),
+        content: handoffContent,
+      })
+      const fresh = await getRun(run.id)
+      setDetailRun(fresh)
+      setHandoffFeedback(t('handoff 已保存为新版本。', 'Handoff saved as a new version.'))
+    } catch (error) {
+      setHandoffFeedback(apiErrorMessage(error, locale))
+    } finally {
+      setHandoffBusy(false)
+    }
+  }
+
   const handlePause = () => {
     if (!canPause) return
     const isPaused = run.state === 'paused'
@@ -670,6 +743,29 @@ export function RunDrawer({
             </div>
           </div>
 
+          {run.threadId ? (
+            <div className="drawer__hero-meta drawer__hero-meta--collab">
+              <div>
+                <span>{t('协作线程', 'Thread')}</span>
+                <strong className="mono">{run.threadId}</strong>
+              </div>
+              <div>
+                <span>{t('回合', 'Turn')}</span>
+                <strong className="mono">
+                  #{run.turnIndex ?? '?'} · {run.turnKind ?? 'work'} · {run.turnState ?? 'queued'}
+                </strong>
+              </div>
+              <div>
+                <span>{t('验收义务', 'Review')}</span>
+                <strong>{run.reviewRequired === false ? t('无需验收', 'Not required') : t('需要验收', 'Required')}</strong>
+              </div>
+              <div>
+                <span>{t('检查点', 'Checkpoint')}</span>
+                <strong className="mono">{run.checkpointCommit?.slice(0, 12) || '—'}</strong>
+              </div>
+            </div>
+          ) : null}
+
           <div className="drawer__hero-progress">
             <div className="drawer__hero-progress-copy">
               <span>{copy.drawer.labels.stepsCompleted}</span>
@@ -687,6 +783,50 @@ export function RunDrawer({
             <StepMeter steps={run.steps} />
           </div>
         </header>
+
+        {run.handoffArtifactId && run.state === 'waiting' ? (
+          <details className="drawer-handoff">
+            <summary>
+              {t('编辑 handoff 草稿', 'Edit handoff draft')}
+              <span className="mono">{run.handoffArtifactId}</span>
+            </summary>
+            <div className="drawer-handoff__body">
+              <label>
+                <span>{t('标题', 'Title')}</span>
+                <input
+                  value={handoffTitle}
+                  onChange={(event) => setHandoffTitle(event.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t('摘要', 'Summary')}</span>
+                <input
+                  value={handoffSummary}
+                  onChange={(event) => setHandoffSummary(event.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t('Markdown 全文', 'Markdown content')}</span>
+                <textarea
+                  rows={8}
+                  value={handoffContent}
+                  onChange={(event) => setHandoffContent(event.target.value)}
+                />
+              </label>
+              <div className="drawer-handoff__actions">
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={() => void handleSaveHandoff()}
+                  disabled={handoffBusy || !handoffContent.trim()}
+                >
+                  {handoffBusy ? t('保存中…', 'Saving…') : t('保存 handoff', 'Save handoff')}
+                </button>
+                {handoffFeedback ? <span className="muted">{handoffFeedback}</span> : null}
+              </div>
+            </div>
+          </details>
+        ) : null}
 
         <div
           className="drawer__tabs"

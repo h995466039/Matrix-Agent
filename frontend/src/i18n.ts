@@ -444,6 +444,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routes: {
         overview: '调度总览',
         missions: '协作任务',
+        collaboration: '协作房间',
         runs: '运行节点',
         artifacts: '产物中心',
         approvals: '人工审批',
@@ -453,6 +454,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routeShort: {
         overview: '总览',
         missions: '任务',
+        collaboration: '协作',
         runs: '节点',
         artifacts: '产物',
         approvals: '审批',
@@ -478,6 +480,11 @@ export const copy: Record<Locale, CopyDictionary> = {
         kicker: '跨仓编排',
         title: '协作任务',
         subtitle: '管理跨项目契约依赖、接口冻结检查点与验收门禁。',
+      },
+      collaboration: {
+        kicker: '协作核心',
+        title: '协作房间',
+        subtitle: '按仓库维护线程、依赖边、handoff 与人工升级裁决。',
       },
       runs: {
         kicker: '执行实例',
@@ -515,6 +522,7 @@ export const copy: Record<Locale, CopyDictionary> = {
         failed: '已失败',
         canceled: '已取消',
         queued: '排队中',
+        completed: '已完成',
       },
       mission: {
         live: '推进中',
@@ -522,12 +530,14 @@ export const copy: Record<Locale, CopyDictionary> = {
         blocked: '受阻',
         queued: '待启动',
         planned: '规划中',
+        completed: '已完成',
       },
       dependency: {
         frozen: '契约已冻结',
         active: '联调中',
         waiting: '等待上游',
         blocked: '依赖受阻',
+        completed: '已完成',
       },
       gate: {
         passed: '已放行',
@@ -592,6 +602,8 @@ export const copy: Record<Locale, CopyDictionary> = {
       contract: '契约快照',
       capsule: '上下文胶囊',
       manifest: '执行清单',
+      handoff: '交接包',
+      design: '设计方案',
     },
     capabilities: {
       guide: '中途引导',
@@ -1011,6 +1023,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routes: {
         overview: 'Overview',
         missions: 'Missions',
+        collaboration: 'Collab room',
         runs: 'Runs',
         artifacts: 'Artifacts',
         approvals: 'Approvals',
@@ -1020,6 +1033,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routeShort: {
         overview: 'Overview',
         missions: 'Missions',
+        collaboration: 'Collab',
         runs: 'Runs',
         artifacts: 'Artifacts',
         approvals: 'Approvals',
@@ -1045,6 +1059,11 @@ export const copy: Record<Locale, CopyDictionary> = {
         kicker: 'Cross-repo orchestration',
         title: 'Missions',
         subtitle: 'Track shared contract dependencies, frozen checkpoints, and acceptance gates.',
+      },
+      collaboration: {
+        kicker: 'Collaboration core',
+        title: 'Collaboration room',
+        subtitle: 'Threads, dependency edges, handoffs and human escalations per repository.',
       },
       runs: {
         kicker: 'Execution nodes',
@@ -1082,6 +1101,7 @@ export const copy: Record<Locale, CopyDictionary> = {
         failed: 'Failed',
         canceled: 'Canceled',
         queued: 'Queued',
+        completed: 'Completed',
       },
       mission: {
         live: 'Live',
@@ -1089,12 +1109,14 @@ export const copy: Record<Locale, CopyDictionary> = {
         blocked: 'Blocked',
         queued: 'Queued',
         planned: 'Planned',
+        completed: 'Completed',
       },
       dependency: {
         frozen: 'Frozen',
         active: 'Active',
         waiting: 'Waiting',
         blocked: 'Blocked',
+        completed: 'Completed',
       },
       gate: {
         passed: 'Passed',
@@ -1159,6 +1181,8 @@ export const copy: Record<Locale, CopyDictionary> = {
       contract: 'Contract',
       capsule: 'Context capsule',
       manifest: 'Manifest',
+      handoff: 'Handoff',
+      design: 'Design',
     },
     capabilities: {
       guide: 'Guide',

@@ -10,6 +10,7 @@ import './styles/runs.css'
 import './styles/artifacts.css'
 import './styles/pages.css'
 import './styles/settings.css'
+import './styles/collaboration.css'
 import App from './App'
 
 createRoot(document.getElementById('root')!).render(
