@@ -41,7 +41,25 @@ if (prompt.includes('MODE:SLEEP')) {
     process.exit(143)
   })
 } else {
-  fs.writeFileSync(path.join(process.cwd(), 'dsh-change.txt'), `DSH wrote: ${prompt.trim()}\n`, 'utf8')
+  if (!prompt.includes('RELAY_CROSS_REVIEW')) {
+    fs.writeFileSync(path.join(process.cwd(), 'dsh-change.txt'), `DSH wrote: ${prompt.trim()}\n`, 'utf8')
+  }
+  const outboxMarker = prompt.match(/RELAY_OUTBOX_JSON:\s*([A-Za-z0-9+/=]+)/)
+  if (outboxMarker) {
+    fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
+    fs.writeFileSync(
+      path.join(process.cwd(), '.relay', 'outbox.json'),
+      Buffer.from(outboxMarker[1], 'base64').toString('utf8'),
+      'utf8',
+    )
+  } else if (prompt.includes('RELAY_CROSS_REVIEW')) {
+    fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
+    fs.writeFileSync(
+      path.join(process.cwd(), '.relay', 'outbox.json'),
+      JSON.stringify({ schemaVersion: 1, status: 'completed', summary: 'Cross-review approved by fake DSH.' }),
+      'utf8',
+    )
+  }
   emit({ type: 'tool_call', tool: 'fs_write', input: { file: 'dsh-change.txt' } })
   emit({ type: 'tool_result', tool: 'bash', result: 'Tests  2 passed (2)' })
   emit({ type: 'text', text: 'Applied requested DSH edits.' })

@@ -10,6 +10,7 @@ import { ProbeService } from './probe-service.js'
 import { WorktreeManager } from './git.js'
 import { ArtifactService } from './artifact-service.js'
 import { RunManager } from './run-manager.js'
+import { CollaborationService } from './collaboration-service.js'
 import {
   ApprovalService,
   IdempotencyStore,
@@ -47,8 +48,42 @@ export async function createRelayApp(
   })
 
   await app.register(cors, {
-    origin: true,
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true)
+      return callback(null, env.allowedOrigins.includes(origin))
+    },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  })
+
+  app.addHook('onRequest', async (request, reply) => {
+    if (!env.authToken) return
+    if (!request.url.startsWith('/api/')) return
+    if (request.method === 'OPTIONS') return
+    if (request.url.startsWith('/api/v1/health')) return
+    const authorization = request.headers.authorization
+    const headerToken =
+      typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
+        ? authorization.slice(7).trim()
+        : typeof request.headers['x-relay-token'] === 'string'
+          ? request.headers['x-relay-token']
+          : ''
+    let queryToken = ''
+    try {
+      queryToken = new URL(request.url, 'http://relay.local').searchParams.get('token') ?? ''
+    } catch {
+      queryToken = ''
+    }
+    if (headerToken !== env.authToken && queryToken !== env.authToken) {
+      return reply.code(401).type('application/json; charset=utf-8').send({
+        ok: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: '缺少或无效的访问令牌。',
+          messageEn: 'Missing or invalid access token.',
+        },
+        serverTime: new Date().toISOString(),
+      })
+    }
   })
 
   const db = new RelayDatabase(env.databasePath)
@@ -79,6 +114,28 @@ export async function createRelayApp(
   const missions = new MissionService(db, events, runs)
   const approvals = new ApprovalService(db, events, runs, missions, projects)
   const idempotency = new IdempotencyStore(db)
+  const collaboration = new CollaborationService(
+    db,
+    env,
+    config,
+    events,
+    artifacts,
+    runs,
+    missions,
+    approvals,
+    workspace,
+    {
+      info: (obj, message) => app.log.info(obj, message),
+      warn: (obj, message) => app.log.warn(obj, message),
+      error: (obj, message) => app.log.error(obj, message),
+    },
+  )
+  runs.setCollaborationHooks({
+    onPrepareTurn: ({ run, worktree }) => collaboration.prepareTurn({ run, worktree }),
+    onBeforeAccept: (run) => collaboration.beforeAccept(run),
+    onRunAccepted: (run) => collaboration.afterAccept(run),
+    onRunFinalized: (run) => collaboration.afterRunFinalized(run),
+  })
 
   runs.recoverStaleRuns()
   probes.start()
@@ -95,6 +152,7 @@ export async function createRelayApp(
     missions,
     approvals,
     idempotency,
+    collaboration,
     startedAtMs: Date.now(),
   }
 

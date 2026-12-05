@@ -1,10 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { runMigrations } from './migrations.js'
 
-const SCHEMA_VERSION = 1
-
-const SCHEMA = `
+export const BASE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -217,10 +216,8 @@ export class RelayDatabase {
       this.raw.exec('PRAGMA journal_mode = WAL;')
       this.raw.exec('PRAGMA synchronous = NORMAL;')
     }
-    this.raw.exec(SCHEMA)
-    this.raw
-      .prepare('INSERT INTO schema_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-      .run('schema_version', String(SCHEMA_VERSION))
+    this.raw.exec(BASE_SCHEMA)
+    runMigrations(this)
   }
 
   prepare(sql: string) {

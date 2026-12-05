@@ -405,4 +405,22 @@ export interface HarnessAdapter {
   - 写锁强制释放审批（`POST /projects/:projectId/unlock` + `POST /approvals/:approvalId/decide` 事务联动）。
 - **能力边界与待后续 M4 补齐**：
   - `DSH` 首版使用 `headless --json`（未启用 `node-pty`），`OPENCODE` 首版使用 `run --format json`（未接入 `local-api`）；三者运行中 `guide`/`pause`/`resume` 均如实声明为不支持并返回 `422 CAPABILITY_UNSUPPORTED`。
-  - `contractChange` / `stagePromote` / `externalPush` 自动策略拦截与自动异构交叉审查执行留待 M4，`PlatformConfigRuntime.approvalInterceptionSupport` 已显式标明仅 `lockRelease: true`。
+  - `contractChange` / `stagePromote` / `externalPush` 自动策略拦截与自动异构交叉审查已在第 10 节完成（M4），`PlatformConfigRuntime.approvalInterceptionSupport` 四项均为 `true`。
+
+---
+
+## 10. Implementation Status (Collaboration v2)
+
+协作核心第一阶段已按 `docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md` 落地：
+
+- **数据与迁移**：新增 `mission_threads`、`mission_edges`、`mission_messages`；`runs` 增加 `thread_id / turn_index / turn_kind / turn_state / trigger_message_id / parent_run_id / review_required / checkpoint_commit / handoff_artifact_id / outbox_json / delivery_cursor`。`PRAGMA user_version` 1 → 2，自动回填旧 Mission/Project/Dependency/Run。
+- **Thread / Turn**：Mission 创建时按仓库生成 Thread；Thread 持久复用 Worktree/分支；每轮结束创建 checkpoint commit；`work / reply / review` 三种 Turn。
+- **依赖调度**：`upstream_passed` 边；下游 Turn 在入边全部冻结前为 `pending_dependency`，不占写锁；验收上游并冻结 handoff 后自动转 `queued` 并启动。
+- **Handoff / 消息协议**：启动前写入 `.relay/context.json` 与 handoff 全文；要求 Agent 写 `.relay/outbox.json`；消息入 `mission_messages`；`source_key` 幂等；每轮启动清理旧 outbox。
+- **人工升级**：`requiresHuman` / `status=escalate` / 轮次上限 / decision 冲突会生成 escalation；`/inbox` 提供待办与裁决；裁决生成 decision 消息并恢复 Thread。
+- **API**：`/missions/:id/collaboration`、`/threads/:id/turns`、`/threads/:id/complete|reopen`、`/edges`、`/messages`、`/inbox`、`/inbox/:id/decide`；新增 `thread.updated`、`edge.updated`、`turn.updated`、`collaboration.*` SSE 事件。
+- **前端**：新增「协作房间」页面（线程、依赖边、消息时间线、escalation 收件箱、Turn 派发）；RunDrawer 展示 Thread/Turn/验收义务/checkpoint，并按需拉取完整运行详情。
+- **加固**：可选 `RELAY_AUTH_TOKEN` + CORS 白名单；Run 列表分页与 bootstrap 事件截断；Mission `completed` 状态；无测试但含 handoff 的 Turn 可验收。
+- **v2.1 演进**：依赖边投影到 `Mission.dependencies`（含 `completed` 状态）；`PATCH /runs/:runId/handoff` 支持冻结前编辑并保留版本；RunDrawer handoff 编辑器；Topbar/Sidebar pending escalation 徽标；Playwright 点击测试覆盖编辑、验收、徽标与裁决。
+- **M4 治理闭环**：验收后自动选择不同 Harness 创建 `review` Turn，读取 `.relay/reviews/<runId>.patch` 并把结论回写原 Run `crossReview`；`contractChange` / `stagePromote` / `externalPush` 审批闸口通过 `holdForApproval` 挂起运行，`ApprovalService.decide` 支持恢复/驳回，`approvalInterceptionSupport` 四项均生效。
+- **验证**：16 个后端测试通过；前端 typecheck/lint/build 通过；HP 三仓库（1 前端 + 2 后端）Playwright 点击测试完成注册、建任务、加边、上下游派发、验收、冻结、escalation 裁决全流程。

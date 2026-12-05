@@ -108,9 +108,9 @@ export function createDefaultConfig(env: RuntimeEnvironment): PlatformConfigRunt
     harnesses: HARNESS_NAMES.map((harness) => defaultHarness(harness, env)),
     approvalInterceptionSupport: {
       lockRelease: true,
-      contractChange: false,
-      stagePromote: false,
-      externalPush: false,
+      contractChange: true,
+      stagePromote: true,
+      externalPush: true,
     },
   }
 }
@@ -177,9 +177,9 @@ function sanitizeConfig(
     harnesses,
     approvalInterceptionSupport: {
       lockRelease: true,
-      contractChange: false,
-      stagePromote: false,
-      externalPush: false,
+      contractChange: true,
+      stagePromote: true,
+      externalPush: true,
     },
   }
 }
@@ -246,9 +246,9 @@ export class ConfigService {
       harnesses: resolved,
       approvalInterceptionSupport: {
         lockRelease: true,
-        contractChange: false,
-        stagePromote: false,
-        externalPush: false,
+        contractChange: true,
+        stagePromote: true,
+        externalPush: true,
       },
     }
   }

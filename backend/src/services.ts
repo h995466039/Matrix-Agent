@@ -647,6 +647,86 @@ export class ApprovalService {
     return { approval: rowToApproval(row), ...(run ? { run } : {}) }
   }
 
+  createRiskApproval(input: {
+    run: Run
+    project: { id: string; code: string; path: string }
+    trigger: 'contractChange' | 'stagePromote' | 'externalPush'
+    reason: string
+    evidence: string[]
+    evidenceEn: string[]
+  }): Approval {
+    const existing = this.db
+      .prepare(
+        `SELECT * FROM approvals WHERE run_id = ? AND trigger_type = ? AND state = 'pending' LIMIT 1`,
+      )
+      .get(input.run.id, input.trigger) as unknown as ApprovalRow | undefined
+    if (existing) return rowToApproval(existing)
+    const labels = {
+      contractChange: ['跨仓契约变更审批', 'Cross-repo contract change approval'],
+      stagePromote: ['预发晋升审批', 'Stage promotion approval'],
+      externalPush: ['外部推送审批', 'External push approval'],
+    } as const
+    const actions = {
+      contractChange: [
+        `确认 ${input.run.id} 对跨仓契约的变更`,
+        `Confirm contract changes produced by ${input.run.id}`,
+      ],
+      stagePromote: [
+        `确认 ${input.run.id} 的预发/生产晋升操作`,
+        `Confirm the stage/production promotion from ${input.run.id}`,
+      ],
+      externalPush: [
+        `确认 ${input.run.id} 的外部推送操作`,
+        `Confirm the external push performed by ${input.run.id}`,
+      ],
+    } as const
+    const id = makeId('APR')
+    const requestedAt = nowIso()
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO approvals(
+            id, run_id, mission_id, project_code, requested_by, risk, state,
+            title, title_en, requested_action, requested_action_en, rationale, rationale_en,
+            evidence_json, evidence_en_json, trigger_type, requested_at
+          ) VALUES (?, ?, ?, ?, ?, 'high', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.run.id,
+          input.run.missionId,
+          input.project.code,
+          input.run.harness,
+          labels[input.trigger][0],
+          labels[input.trigger][1],
+          actions[input.trigger][0],
+          actions[input.trigger][1],
+          input.reason,
+          input.reason,
+          JSON.stringify(input.evidence),
+          JSON.stringify(input.evidenceEn),
+          input.trigger,
+          requestedAt,
+        )
+      this.updateMissionBlockedState(input.run.missionId, true, input.project.code)
+    })
+    const approval = rowToApproval(this.raw(id)!)
+    this.events.emit(
+      'approval.created',
+      { approval, runId: input.run.id },
+      { runId: input.run.id, missionId: input.run.missionId, projectId: input.project.id },
+    )
+    this.events.emitTicker({
+      code: id,
+      text: `高风险审批已创建：${labels[input.trigger][0]}`,
+      textEn: `High-risk approval created: ${labels[input.trigger][1]}`,
+      runId: input.run.id,
+      missionId: input.run.missionId,
+      projectId: input.project.id,
+    })
+    return approval
+  }
+
   createLockReleaseApproval(input: { project: Project; run: RunView; reason: string }): Approval {
     const id = makeId('APR')
     const requestedAt = nowIso()
@@ -731,6 +811,50 @@ export class ApprovalService {
       .prepare('SELECT id, code, writer_lock FROM projects WHERE code = ?')
       .get(row.project_code) as { id: string; code: string; writer_lock: string | null } | undefined
     let lockReleased = false
+
+    if (row.trigger_type !== 'lockRelease') {
+      this.db.transaction(() => {
+        this.db
+          .prepare('UPDATE approvals SET state = ?, decided_at = ?, decision_note = ? WHERE id = ?')
+          .run(input.decision, decidedAt, note || null, approvalId)
+      })
+      const releaseNote =
+        note ||
+        (input.decision === 'approved'
+          ? '审批已批准，运行恢复等待验收。'
+          : '审批已驳回，运行终止。')
+      const run =
+        input.decision === 'approved'
+          ? this.runs.releaseApprovalHold(row.run_id, releaseNote)
+          : this.runs.rejectApprovalHold(row.run_id, releaseNote)
+      this.updateMissionBlockedState(row.mission_id, input.decision !== 'approved', row.project_code)
+      this.runs.recordApprovalEvent(
+        row.run_id,
+        input.decision === 'approved'
+          ? `审批 ${approvalId} 已批准${note ? `：${note}` : ''}`
+          : `审批 ${approvalId} 已驳回${note ? `：${note}` : ''}`,
+        input.decision === 'approved'
+          ? `Approval ${approvalId} approved${note ? `: ${note}` : ''}`
+          : `Approval ${approvalId} rejected${note ? `: ${note}` : ''}`,
+      )
+      const approval = rowToApproval(this.raw(approvalId)!)
+      const project = projectRow ? this.projects.get(projectRow.id) : undefined
+      const mission = this.missions.getMissionOnly(row.mission_id)
+      this.events.emit(
+        'approval.decided',
+        { approval, run, ...(project ? { project } : {}), mission },
+        { runId: row.run_id, missionId: row.mission_id, ...(project ? { projectId: project.id } : {}) },
+      )
+      this.events.emitTicker({
+        code: approvalId,
+        text: `审批 ${approvalId} 已${input.decision === 'approved' ? '批准' : '驳回'}。`,
+        textEn: `Approval ${approvalId} was ${input.decision}.`,
+        runId: row.run_id,
+        missionId: row.mission_id,
+        ...(project ? { projectId: project.id } : {}),
+      })
+      return { approval, run, ...(project ? { project } : {}), mission }
+    }
 
     this.db.transaction(() => {
       this.db

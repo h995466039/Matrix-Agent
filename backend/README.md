@@ -25,6 +25,8 @@
 | `RELAY_PROBE_INTERVAL_SEC` | `60` | 周期探针间隔（秒），设为 `0` 关闭 |
 | `RELAY_PROBE_TIMEOUT_MS` | `10000` | 单次 `--version` 探针超时（毫秒） |
 | `RELAY_LOG_LEVEL` | `info` | Fastify 日志级别 |
+| `RELAY_AUTH_TOKEN` | 空（关闭） | 设置后除 `/api/v1/health` 外所有 API 需要 Bearer Token；SSE/下载支持 `?token=` |
+| `RELAY_ALLOWED_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | CORS 允许来源，逗号分隔 |
 
 ## 安装、构建与启动
 
@@ -111,9 +113,23 @@ nssm start RelayControlPlane
 - **路径隔离**：项目路径禁止符号链接，Worktree 必须位于允许根目录白名单内且禁止建在源仓库内部，Artifact 预览与下载均校验 `realpath` 包含关系，单次预览截断超过 `2MB` 的文本。
 - **崩溃与停机恢复**：收到 `SIGINT`/`SIGTERM` 时终止活跃子进程并回收写锁；异常崩溃重启后自动执行 `recoverStaleRuns()` 清理孤儿运行与脏写锁。
 
+## 协作核心（v2）
+
+- 数据库迁移：`PRAGMA user_version` 从 v1 升级到 v2，自动回填 `mission_threads`、`mission_edges` 与既有 runs 的 Turn 字段。
+- Mission 创建时自动为每个仓库生成 Thread；协作房间提供依赖边、消息时间线、escalation 收件箱与回合派发。
+- 每个 Thread 持久复用 Worktree/分支；每轮结束在 Thread 分支创建 checkpoint commit，`.relay/` 不进入 Diff。
+- Turn 启动前写入 `.relay/context.json` 与 `.relay/handoffs/*.md`，并要求 Agent 结束前写入 `.relay/outbox.json`；下一次启动会清理旧 outbox，避免重复消息。
+- 下游 work turn 在入边全部冻结前停留在 `pending_dependency`，不占写锁、不启动 CLI。
+- 人工验收有出边的 Turn 时必须存在 handoff，否则返回 `EVIDENCE_NOT_READY` + `HANDOFF_REQUIRED`。
+- 新增 API：`/missions/:id/collaboration`、`/threads/:id/turns`、`/edges`、`/messages`、`/inbox`、`/inbox/:id/decide` 等。
+- `PATCH /runs/:runId/handoff`：冻结前编辑 handoff 标题、摘要与 Markdown 全文，生成新版本并更新 Turn 引用。
+- 依赖边状态会同步投影到 `Mission.dependencies`，保证 RailMap 与协作房间一致；新增 `completed` 依赖状态。
+- 前端顶部「待确认」与侧栏协作房间显示 pending escalation 数量。
+- M4 治理：验收后异构建交叉审查（`requireCrossReview` + 项目 `autoCrossReview`），结论回写 `RunResult.crossReview`；`contractChange` / `stagePromote` / `externalPush` 触发审批挂起，批准后恢复 `waiting`，驳回后 `failed`。
+
 ## 当前版本能力边界（M1–M3 实装说明）
 
 - `PI`：`pi --mode json --session-id <id> --approve @<promptFile>`，通过临时 prompt 文件避开 Windows 32K 命令行长度上限；支持结构化事件与 usage；不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
 - `DSH`：`dsh --profile headless --json --permission-mode workspace-write --approval-policy never -`，任务经 `stdin` 输入，校验退出码与 `final.reason`；首版未接入 PTY，不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
 - `OPENCODE`：`opencode run --format json --auto <prompt>`，当前走 CLI JSON 模式而非 `local-api`；不支持运行中 `guide`/`pause`/`resume`，且对单 argv prompt 长度实施安全上限校验（Windows 24KB / POSIX 60KB）。
-- **审批与交叉审查**：已完整实现仓库写锁强制释放审批（`lockRelease`）与事务性裁决联动；`contractChange`、`stagePromote`、`externalPush` 自动拦截与自动异构交叉审查调度保留在后续 M4 里程碑，不对外假装已启用。
+- **审批与交叉审查**：写锁强制释放（`lockRelease`）保持原事务联动；`contractChange`、`stagePromote`、`externalPush` 通过 `holdForApproval` 挂起运行并生成高风险审批，批准后恢复 `waiting`，驳回后终止。异构建交叉审查在验收后自动创建 `review` Turn，读取 `.relay/reviews/<runId>.patch` 并把结论回写原 Run 的 `crossReview`。

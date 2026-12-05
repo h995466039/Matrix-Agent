@@ -51,6 +51,24 @@ if (prompt.includes('MODE:SLEEP')) {
 } else {
   const targetFile = path.join(process.cwd(), 'pi-change.txt')
   fs.writeFileSync(targetFile, `Updated by fake-pi\nPrompt: ${prompt.trim()}\n`, 'utf8')
+  if (prompt.includes('MODE:CONTRACT_CHANGE')) {
+    const contractDir = path.join(process.cwd(), 'contracts')
+    fs.mkdirSync(contractDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(contractDir, 'checkout-api.yaml'),
+      'openapi: 3.0.0\ninfo:\n  title: Changed contract\n  version: 1.1.0\n',
+      'utf8',
+    )
+  }
+  const outboxMarker = prompt.match(/RELAY_OUTBOX_JSON:\s*([A-Za-z0-9+/=]+)/)
+  if (outboxMarker) {
+    fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
+    fs.writeFileSync(
+      path.join(process.cwd(), '.relay', 'outbox.json'),
+      Buffer.from(outboxMarker[1], 'base64').toString('utf8'),
+      'utf8',
+    )
+  }
   emit({
     type: 'agent_start',
   })
@@ -60,6 +78,14 @@ if (prompt.includes('MODE:SLEEP')) {
     toolName: 'edit',
     args: { path: 'pi-change.txt' },
   }, true)
+  if (prompt.includes('MODE:EXTERNAL_PUSH')) {
+    emit({
+      type: 'tool_execution_start',
+      toolCallId: 'call-push-1',
+      toolName: 'bash',
+      args: { command: 'git push origin main' },
+    })
+  }
   emit({
     type: 'tool_execution_end',
     toolCallId: 'call-edit-1',

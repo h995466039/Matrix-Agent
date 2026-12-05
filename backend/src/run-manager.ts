@@ -6,6 +6,7 @@ import type {
   ArtifactItem,
   Capability,
   CrossReview,
+  CrossReviewState,
   DiffFile,
   Harness,
   Mission,
@@ -16,6 +17,8 @@ import type {
   RunEvidence,
   RunResult,
   RunState,
+  TurnKind,
+  TurnState,
 } from './types.js'
 import type { RelayDatabase } from './db.js'
 import type { RuntimeEnvironment } from './env.js'
@@ -66,6 +69,17 @@ export interface RunRow {
   pid: number | null
   log_path: string | null
   accepted_note: string | null
+  thread_id?: string | null
+  turn_index?: number | null
+  turn_kind?: TurnKind | null
+  turn_state?: TurnState | null
+  trigger_message_id?: string | null
+  parent_run_id?: string | null
+  review_required?: number | null
+  checkpoint_commit?: string | null
+  handoff_artifact_id?: string | null
+  outbox_json?: string | null
+  delivery_cursor?: number | null
   created_at: string
   updated_at: string
   mission_name?: string
@@ -75,11 +89,23 @@ export interface RunRow {
   project_name_en?: string
 }
 
+export interface CollaborationHooks {
+  onPrepareTurn?: (input: {
+    run: RunRow
+    worktree: string
+  }) => Promise<{ prompt: string } | void> | { prompt: string } | void
+  onBeforeAccept?: (run: RunView) => Promise<void> | void
+  onRunFinalized?: (run: RunView) => Promise<void> | void
+  onRunAccepted?: (run: RunView, note: string) => Promise<void> | void
+  onTurnStateChanged?: (runId: string, turnState: TurnState) => void
+}
+
 export interface RunView extends Run {
   attempt: number
   createdAt: string
   sessionId?: string
   acceptedNote?: string
+  parentRunId?: string
 }
 
 interface MissionRowLite {
@@ -144,7 +170,7 @@ const STEP_DEFINITIONS: Array<[string, string]> = [
   ['交叉审查', 'Cross review'],
 ]
 
-const TERMINAL_STATES: RunState[] = ['passed', 'failed', 'canceled']
+const TERMINAL_STATES: RunState[] = ['passed', 'failed', 'canceled', 'completed']
 const CANCELABLE_STATES: RunState[] = ['queued', 'running', 'waiting', 'blocked', 'paused']
 
 interface ActiveRun {
@@ -259,6 +285,11 @@ export class RunManager {
   private queueSweepRunning = false
   private queueSweepAgain = false
   private shuttingDown = false
+  private hooks: CollaborationHooks = {}
+
+  setCollaborationHooks(hooks: CollaborationHooks): void {
+    this.hooks = hooks
+  }
 
   constructor(
     private readonly db: RelayDatabase,
@@ -280,6 +311,16 @@ export class RunManager {
     harness: Harness
     branch?: string
     prompt: string
+    threadId?: string
+    turnIndex?: number
+    turnKind?: TurnKind
+    turnState?: TurnState
+    triggerMessageId?: string
+    parentRunId?: string
+    worktree?: string
+    baseCommit?: string
+    reviewRequired?: boolean
+    deferStart?: boolean
   }): Promise<{ run: RunView; lockAcquired: boolean }> {
     const mission = this.db
       .prepare('SELECT * FROM missions WHERE id = ?')
@@ -325,7 +366,7 @@ export class RunManager {
     const taskId = makeId('TSK')
     const branch = renderBranch({
       template: config.branchTemplate,
-      requested: input.branch,
+      requested: input.branch ?? (input.threadId ? undefined : input.branch),
       type: input.harness.toLowerCase(),
       mission: mission.code,
       project: project.code,
@@ -374,6 +415,34 @@ export class RunManager {
           startedAt,
           startedAt,
         )
+      if (
+        input.threadId ||
+        input.worktree ||
+        input.baseCommit ||
+        input.turnState ||
+        input.turnKind ||
+        input.reviewRequired !== undefined
+      ) {
+        this.db
+          .prepare(
+            `UPDATE runs SET thread_id = ?, turn_index = ?, turn_kind = ?, turn_state = ?,
+             trigger_message_id = ?, parent_run_id = ?, review_required = ?, worktree = ?,
+             branch = ?, base_commit = ? WHERE id = ?`,
+          )
+          .run(
+            input.threadId ?? null,
+            input.turnIndex ?? null,
+            input.turnKind ?? null,
+            input.turnState ?? 'queued',
+            input.triggerMessageId ?? null,
+            input.parentRunId ?? null,
+            input.reviewRequired ? 1 : 0,
+            input.worktree ?? '',
+            branch,
+            input.baseCommit ?? project.last_commit,
+            runId,
+          )
+      }
       this.createSteps(runId)
       this.db
         .prepare("UPDATE missions SET status = 'queued', updated_at = ? WHERE id = ?")
@@ -398,7 +467,9 @@ export class RunManager {
       projectId: project.id,
     })
 
-    const started = await this.tryStart(runId)
+    const started = input.deferStart
+      ? { started: false, lockAcquired: false, reason: 'Waiting for upstream dependencies.' }
+      : await this.tryStart(runId)
     if (!started.started) {
       await this.markQueued(runId, started.reason)
     }
@@ -417,6 +488,16 @@ export class RunManager {
     const row = this.rawRun(runId)
     if (!row || row.state !== 'queued' || this.starting.has(runId)) {
       return { started: false, lockAcquired: false, reason: 'Run is not queued.' }
+    }
+    if (row.turn_state === 'pending_dependency' || row.turn_state === 'escalated') {
+      return {
+        started: false,
+        lockAcquired: false,
+        reason:
+          row.turn_state === 'pending_dependency'
+            ? 'Waiting for upstream dependencies.'
+            : 'Turn is escalated and needs a human decision.',
+      }
     }
     const config = this.config.get()
     const harnessConfig = this.config.harness(row.harness)
@@ -506,6 +587,22 @@ export class RunManager {
       })
 
       const current = this.rawRun(runId)!
+      let prompt = current.prompt
+      if (current.thread_id) {
+        await this.workspace.ensureRelayExcluded(worktree)
+        const head = await this.workspace.headCommit(worktree)
+        if (head) this.updateRun(runId, { base_commit: head })
+        this.db
+          .prepare(
+            `UPDATE mission_threads SET worktree = ?, branch = ?, state = 'active', updated_at = ? WHERE id = ?`,
+          )
+          .run(worktree, current.branch, nowIso(), current.thread_id)
+        this.setTurnState(runId, 'running')
+        if (this.hooks.onPrepareTurn) {
+          const prepared = await this.hooks.onPrepareTurn({ run: current, worktree })
+          if (prepared && prepared.prompt) prompt = prepared.prompt
+        }
+      }
       const adapterConfig = this.config.harness(current.harness)
       const command = this.env.commandOverrides[current.harness] ?? adapterConfig.endpoint
       const adapter = this.adapters.get(current.harness)
@@ -513,7 +610,7 @@ export class RunManager {
         runId,
         attempt: current.attempt,
         cwd: worktree,
-        prompt: current.prompt,
+        prompt,
         command,
         config: adapterConfig,
         ...(current.session_id ? { sessionId: current.session_id } : {}),
@@ -710,6 +807,7 @@ export class RunManager {
            elapsed_seconds = 0, started_at = ?, started_at_en = ?, ended_at = NULL, pid = NULL,
            blocked_reason = NULL, blocked_reason_en = NULL, current_activity = '重试运行已排队。',
            current_activity_en = 'Retry queued.', attempt = attempt + 1, accepted_note = NULL,
+           turn_state = CASE WHEN thread_id IS NULL THEN turn_state ELSE 'queued' END,
            result_json = ?, evidence_json = ?, log_path = NULL, updated_at = ? WHERE id = ?`,
         )
         .run(
@@ -859,22 +957,42 @@ export class RunManager {
       )
     }
     const evidence = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
-    if (
-      evidence.testsPassed <= 0 ||
-      evidence.testsFailed !== 0 ||
-      evidence.testsPassed + evidence.testsFailed + evidence.testsSkipped === 0
-    ) {
+    const handoffRow = this.db
+      .prepare("SELECT 1 AS present FROM artifacts WHERE run_id = ? AND kind = 'handoff' LIMIT 1")
+      .get(runId) as { present: number } | undefined
+    const hasHandoff = Boolean(handoffRow)
+    if (evidence.testsFailed !== 0) {
       throw new ApiError(
         422,
         'EVIDENCE_NOT_READY',
-        '没有可解释的全通过测试证据，不能验收。',
-        'There is no explainable passing test evidence to accept.',
+        '测试存在失败项，不能验收。',
+        'Failing tests prevent evidence acceptance.',
         {
           testsPassed: evidence.testsPassed,
           testsFailed: evidence.testsFailed,
           testsSkipped: evidence.testsSkipped,
         },
       )
+    }
+    if (
+      evidence.testsPassed <= 0 &&
+      !hasHandoff
+    ) {
+      throw new ApiError(
+        422,
+        'EVIDENCE_NOT_READY',
+        '没有可解释的全通过测试证据或 handoff，不能验收。',
+        'There is no explainable passing test evidence or handoff to accept.',
+        {
+          testsPassed: evidence.testsPassed,
+          testsFailed: evidence.testsFailed,
+          testsSkipped: evidence.testsSkipped,
+          hasHandoff,
+        },
+      )
+    }
+    if (this.hooks.onBeforeAccept) {
+      await this.hooks.onBeforeAccept(this.getRunView(runId))
     }
     const result = parseJson<RunResult>(row.result_json, emptyResult(row.harness))
     result.acceptanceChecks = result.acceptanceChecks.map((check) =>
@@ -910,6 +1028,16 @@ export class RunManager {
       current_activity: '人工验收通过。',
       current_activity_en: 'Human evidence accepted.',
     })
+    if (row.thread_id) {
+      this.setTurnState(runId, 'completed')
+    }
+    if (this.hooks.onRunAccepted) {
+      try {
+        await this.hooks.onRunAccepted(this.getRunView(runId), note)
+      } catch (error) {
+        this.logger.error({ err: error, runId }, 'Collaboration accept hook failed')
+      }
+    }
     this.recalculateMissionStatus(row.mission_id)
     this.emitRunUpdated(runId, { state: 'passed', acceptedNote: note || undefined })
     this.events.emitTicker({
@@ -922,6 +1050,198 @@ export class RunManager {
     })
     this.scheduleQueued()
     return { run: this.getRunView(runId), event }
+  }
+
+  setTurnState(runId: string, turnState: TurnState): void {
+    const row = this.rawRun(runId)
+    if (!row) return
+    if (row.turn_state === turnState) return
+    this.updateRun(runId, { turn_state: turnState })
+    this.hooks.onTurnStateChanged?.(runId, turnState)
+    this.emitRunUpdated(runId)
+  }
+
+  resumeDependentTurn(runId: string): boolean {
+    const row = this.rawRun(runId)
+    if (!row || row.state !== 'queued' || row.turn_state !== 'pending_dependency') return false
+    this.updateRun(runId, { turn_state: 'queued' })
+    this.emitRunUpdated(runId)
+    void this.tryStart(runId)
+    return true
+  }
+
+  async completeRun(runId: string, reason: string): Promise<RunView> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (isTerminal(row.state) && row.state !== 'waiting') return this.getRunView(runId)
+    const completedAt = nowIso()
+    const elapsed = Math.max(
+      Number(row.elapsed_seconds),
+      Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000)),
+    )
+    this.updateRun(runId, {
+      state: 'completed',
+      turn_state: 'completed',
+      phase: '已完成',
+      phase_en: 'Completed',
+      elapsed_seconds: elapsed,
+      ended_at: completedAt,
+      blocked_reason: null,
+      blocked_reason_en: null,
+      current_activity: reason,
+      current_activity_en: reason,
+    })
+    this.releaseWriterLock(runId, row.project_id, 'turn completed')
+    const event = this.events.appendRunEvent(runId, {
+      kind: 'state',
+      text: '回合已完成，无需人工验收。',
+      textEn: 'Turn completed without human acceptance.',
+    })
+    this.updateRun(runId, { last_event: event.text, last_event_en: event.textEn })
+    this.emitRunUpdated(runId, { state: 'completed' })
+    this.recalculateMissionStatus(row.mission_id)
+    this.syncHarnessQueues()
+    this.scheduleQueued()
+    return this.getRunView(runId)
+  }
+
+  async markTurnEscalated(runId: string, reason: string): Promise<RunView> {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const now = nowIso()
+    this.updateRun(runId, {
+      state: 'blocked',
+      turn_state: 'escalated',
+      phase: '等待人工裁决',
+      phase_en: 'Waiting for human decision',
+      blocked_reason: reason,
+      blocked_reason_en: reason,
+      ended_at: row.ended_at ?? now,
+      current_activity: '协作问题已升级给人工。',
+      current_activity_en: 'The collaboration escalation needs a human decision.',
+    })
+    this.releaseWriterLock(runId, row.project_id, 'turn escalated')
+    this.events.appendRunEvent(runId, {
+      kind: 'approval',
+      text: `已升级人工裁决：${reason}`,
+      textEn: `Escalated for a human decision: ${reason}`,
+    })
+    this.emitRunUpdated(runId, { state: 'blocked', blockedReason: reason })
+    this.recalculateMissionStatus(row.mission_id)
+    this.scheduleQueued()
+    return this.getRunView(runId)
+  }
+
+  updateCrossReview(
+    runId: string,
+    input: {
+      reviewer: Harness
+      state: CrossReviewState
+      note: string
+      noteEn?: string
+    },
+  ): RunView {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    const result = parseJson<RunResult>(row.result_json, emptyResult(row.harness))
+    result.crossReview = {
+      reviewer: input.reviewer,
+      state: input.state,
+      note: input.note,
+      noteEn: input.noteEn ?? input.note,
+      updatedAt: nowIso(),
+    }
+    this.updateRun(runId, { result_json: JSON.stringify(result) })
+    this.emitRunUpdated(runId, { crossReview: result.crossReview })
+    return this.getRunView(runId)
+  }
+
+  holdForApproval(
+    runId: string,
+    reason: string,
+    trigger: string,
+  ): RunView {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (isTerminal(row.state)) return this.getRunView(runId)
+    this.updateRun(runId, {
+      state: 'blocked',
+      turn_state: row.turn_state ?? 'review',
+      phase: '等待审批',
+      phase_en: 'Waiting for approval',
+      blocked_reason: reason,
+      blocked_reason_en: reason,
+      current_activity: `审批拦截：${trigger}`,
+      current_activity_en: `Approval gate: ${trigger}`,
+    })
+    this.releaseWriterLock(runId, row.project_id, 'approval gate')
+    this.events.appendRunEvent(runId, {
+      kind: 'approval',
+      text: `运行已挂起等待审批：${reason}`,
+      textEn: `Run held for approval: ${reason}`,
+    })
+    this.emitRunUpdated(runId, { state: 'blocked', blockedReason: reason })
+    this.recalculateMissionStatus(row.mission_id)
+    return this.getRunView(runId)
+  }
+
+  releaseApprovalHold(runId: string, note: string): RunView {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    if (row.state !== 'blocked' || row.turn_state === 'escalated') return this.getRunView(runId)
+    const now = nowIso()
+    this.updateRun(runId, {
+      state: 'waiting',
+      turn_state: 'review',
+      phase: '等待验收',
+      phase_en: 'Waiting for acceptance',
+      blocked_reason: null,
+      blocked_reason_en: null,
+      current_activity: note || '审批已放行，等待人工验收。',
+      current_activity_en: note || 'Approval granted; waiting for human acceptance.',
+    })
+    if (row.thread_id) {
+      this.db
+        .prepare("UPDATE mission_threads SET state = 'review', updated_at = ? WHERE id = ?")
+        .run(now, row.thread_id)
+    }
+    this.events.appendRunEvent(runId, {
+      kind: 'approval',
+      text: note || '审批已批准，运行恢复等待验收。',
+      textEn: note || 'Approval granted; run returned to acceptance.',
+    })
+    this.emitRunUpdated(runId, { state: 'waiting', blockedReason: undefined })
+    this.recalculateMissionStatus(row.mission_id)
+    return this.getRunView(runId)
+  }
+
+  rejectApprovalHold(runId: string, note: string): RunView {
+    const row = this.rawRun(runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
+    this.updateRun(runId, {
+      state: 'failed',
+      turn_state: 'failed',
+      phase: '审批驳回',
+      phase_en: 'Approval rejected',
+      blocked_reason: note,
+      blocked_reason_en: note,
+      current_activity: note,
+      current_activity_en: note,
+      ended_at: row.ended_at ?? nowIso(),
+    })
+    if (row.thread_id) {
+      this.db
+        .prepare("UPDATE mission_threads SET state = 'failed', updated_at = ? WHERE id = ?")
+        .run(nowIso(), row.thread_id)
+    }
+    this.events.appendRunEvent(runId, {
+      kind: 'approval',
+      text: `审批驳回：${note}`,
+      textEn: `Approval rejected: ${note}`,
+    })
+    this.emitRunUpdated(runId, { state: 'failed', blockedReason: note })
+    this.recalculateMissionStatus(row.mission_id)
+    return this.getRunView(runId)
   }
 
   async requireCapability(
@@ -961,7 +1281,7 @@ export class RunManager {
     return { row, event }
   }
 
-  getRunView(runId: string): RunView {
+  getRunView(runId: string, options: { eventLimit?: number } = {}): RunView {
     const row = this.db
       .prepare(
         `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
@@ -972,7 +1292,9 @@ export class RunManager {
       )
       .get(runId) as unknown as RunRow | undefined
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    const events = this.getRunEvents(runId)
+    const events = options.eventLimit
+      ? this.getRecentRunEvents(runId, options.eventLimit)
+      : this.getRunEvents(runId)
     const steps = this.getSteps(runId).map(rowToStep)
     const evidenceBase = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
     const artifactViews = this.artifactService.listForRun(runId)
@@ -1031,6 +1353,15 @@ export class RunManager {
       createdAt: row.created_at,
       ...(row.session_id ? { sessionId: row.session_id } : {}),
       ...(row.accepted_note ? { acceptedNote: row.accepted_note } : {}),
+      ...(row.thread_id ? { threadId: row.thread_id } : {}),
+      ...(row.turn_index != null ? { turnIndex: Number(row.turn_index) } : {}),
+      ...(row.turn_kind ? { turnKind: row.turn_kind } : {}),
+      ...(row.turn_state ? { turnState: row.turn_state } : {}),
+      ...(row.trigger_message_id ? { triggerMessageId: row.trigger_message_id } : {}),
+      ...(row.parent_run_id ? { parentRunId: row.parent_run_id } : {}),
+      ...(row.review_required ? { reviewRequired: Number(row.review_required) === 1 } : {}),
+      ...(row.checkpoint_commit ? { checkpointCommit: row.checkpoint_commit } : {}),
+      ...(row.handoff_artifact_id ? { handoffArtifactId: row.handoff_artifact_id } : {}),
     }
     return run
   }
@@ -1043,6 +1374,9 @@ export class RunManager {
     q?: string
     sort?: string
     dir?: 'asc' | 'desc'
+    limit?: number
+    offset?: number
+    eventLimit?: number
   }): { items: RunView[]; total: number } {
     const clauses: string[] = []
     const parameters: string[] = []
@@ -1081,10 +1415,23 @@ export class RunManager {
     const order = allowedSort[filters.sort ?? 'updated'] ?? allowedSort.updated
     const direction = filters.dir === 'asc' ? 'ASC' : 'DESC'
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+    const totalRow = this.db
+      .prepare(`SELECT COUNT(*) AS count FROM runs JOIN projects ON projects.id = runs.project_id ${where}`)
+      .get(...parameters) as { count: number }
+    const limit = Math.max(1, Math.min(filters.limit ?? 500, 2000))
+    const offset = Math.max(0, filters.offset ?? 0)
     const rows = this.db
-      .prepare(`SELECT runs.id FROM runs JOIN projects ON projects.id = runs.project_id ${where} ORDER BY ${order} ${direction}`)
-      .all(...parameters) as Array<{ id: string }>
-    return { items: rows.map((row) => this.getRunView(row.id)), total: rows.length }
+      .prepare(
+        `SELECT runs.id FROM runs JOIN projects ON projects.id = runs.project_id ${where}
+         ORDER BY ${order} ${direction} LIMIT ? OFFSET ?`,
+      )
+      .all(...parameters, limit, offset) as Array<{ id: string }>
+    return {
+      items: rows.map((row) =>
+        this.getRunView(row.id, filters.eventLimit ? { eventLimit: filters.eventLimit } : {}),
+      ),
+      total: Number(totalRow?.count ?? rows.length),
+    }
   }
 
   listRunsForMission(missionId: string): RunView[] {
@@ -1099,6 +1446,13 @@ export class RunManager {
       .prepare('SELECT * FROM run_events WHERE run_id = ? ORDER BY seq ASC')
       .all(runId) as unknown as RunEventRow[]
     return rows.map(rowToRunEvent)
+  }
+
+  getRecentRunEvents(runId: string, limit: number): RunEvent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM run_events WHERE run_id = ? ORDER BY seq DESC LIMIT ?')
+      .all(runId, Math.max(1, Math.min(limit, 500))) as unknown as RunEventRow[]
+    return rows.reverse().map(rowToRunEvent)
   }
 
   getEventPage(
@@ -1376,7 +1730,7 @@ export class RunManager {
     const diff = row.worktree
       ? await this.workspace.collectDiff(row.worktree)
       : { filesTouched: 0, insertions: 0, deletions: 0, diffFiles: [], patch: '' }
-    const commit = row.worktree ? await this.workspace.latestCommit(row.worktree) : emptyEvidence().commit
+    let commit = row.worktree ? await this.workspace.latestCommit(row.worktree) : emptyEvidence().commit
     const rawLines = this.protocolLines.get(runId) ?? []
     const fallbackLines = writer?.recentLines() ?? []
     const testLines = rawLines.length ? rawLines : fallbackLines
@@ -1419,6 +1773,24 @@ export class RunManager {
     } else {
       state = 'failed'
       reason = completion?.reason ?? 'CLI 执行失败。'
+    }
+    if (row.thread_id && row.worktree && ['waiting', 'passed', 'completed'].includes(state) && diff.filesTouched > 0) {
+      commit = await this.workspace.commitAll(
+        row.worktree,
+        `relay: turn ${row.turn_index ?? '?'} checkpoint for ${runId}`,
+      )
+      if (commit.sha) {
+        this.updateRun(runId, { checkpoint_commit: commit.sha })
+      }
+    }
+    if (row.thread_id) {
+      const turnState: TurnState =
+        state === 'waiting'
+          ? row.turn_kind === 'reply'
+            ? 'waiting_reply'
+            : 'review'
+          : (state as TurnState)
+      this.setTurnState(runId, turnState)
     }
     if (state !== 'blocked' && !stop?.holdLock) {
       // Release after evidence collection below; the flag only controls a
@@ -1612,6 +1984,13 @@ export class RunManager {
         this.logger.warn({ err: error, runId }, 'Automatic capsule creation failed')
       }
     }
+    if (this.hooks.onRunFinalized) {
+      try {
+        await this.hooks.onRunFinalized(this.getRunView(runId))
+      } catch (error) {
+        this.logger.error({ err: error, runId }, 'Collaboration finalize hook failed')
+      }
+    }
     return this.getRunView(runId)
   }
 
@@ -1724,6 +2103,7 @@ export class RunManager {
       .prepare(
         `UPDATE runs SET state = 'canceled', phase = '已取消', phase_en = 'Canceled',
          ended_at = COALESCE(ended_at, ?), blocked_reason = ?, blocked_reason_en = ?,
+         turn_state = CASE WHEN thread_id IS NULL THEN turn_state ELSE 'canceled' END,
          current_activity = ?, current_activity_en = ?, updated_at = ? WHERE id = ?`,
       )
       .run(now, reason, reason, reason, reason, now, runId)
@@ -1851,7 +2231,9 @@ export class RunManager {
     this.queueSweepRunning = true
     const sweep = (async () => {
       const rows = this.db
-        .prepare("SELECT id FROM runs WHERE state = 'queued' ORDER BY created_at ASC LIMIT 100")
+        .prepare(
+          "SELECT id FROM runs WHERE state = 'queued' AND (turn_state IS NULL OR turn_state <> 'pending_dependency') ORDER BY created_at ASC LIMIT 100",
+        )
         .all() as Array<{ id: string }>
       for (const row of rows) {
         if (this.shuttingDown) break
@@ -1876,15 +2258,44 @@ export class RunManager {
     })
   }
 
+  refreshMissionStatus(missionId: string): MissionStatus {
+    return this.recalculateMissionStatus(missionId)
+  }
+
   private recalculateMissionStatus(missionId: string): MissionStatus {
     const rows = this.db
       .prepare('SELECT state FROM runs WHERE mission_id = ?')
       .all(missionId) as Array<{ state: RunState }>
+    const threads = this.db
+      .prepare('SELECT state FROM mission_threads WHERE mission_id = ?')
+      .all(missionId) as Array<{ state: string }>
     let status: MissionStatus = 'planned'
-    if (rows.some((row) => row.state === 'running')) status = 'live'
-    else if (rows.some((row) => row.state === 'waiting')) status = 'watching'
-    else if (rows.some((row) => row.state === 'blocked')) status = 'blocked'
-    else if (rows.some((row) => row.state === 'queued')) status = 'queued'
+    if (threads.length > 0) {
+      if (threads.some((thread) => thread.state === 'escalated')) status = 'blocked'
+      else if (threads.some((thread) => thread.state === 'active') || rows.some((row) => row.state === 'running')) status = 'live'
+      else if (rows.some((row) => row.state === 'waiting')) status = 'watching'
+      else if (rows.some((row) => row.state === 'queued')) status = 'queued'
+      else if (rows.some((row) => row.state === 'blocked')) status = 'blocked'
+      else if (threads.every((thread) => thread.state === 'completed' || thread.state === 'canceled')) status = 'completed'
+      else if (
+        rows.length > 0 &&
+        rows.every((row) => row.state === 'passed' || row.state === 'completed' || row.state === 'canceled') &&
+        rows.some((row) => row.state === 'passed' || row.state === 'completed')
+      ) {
+        status = 'completed'
+      }
+    } else {
+      if (rows.some((row) => row.state === 'running')) status = 'live'
+      else if (rows.some((row) => row.state === 'waiting')) status = 'watching'
+      else if (rows.some((row) => row.state === 'blocked')) status = 'blocked'
+      else if (rows.some((row) => row.state === 'queued')) status = 'queued'
+      else if (
+        rows.length > 0 &&
+        rows.every((row) => row.state === 'passed' || row.state === 'completed' || row.state === 'canceled')
+      ) {
+        status = 'completed'
+      }
+    }
     this.db.prepare('UPDATE missions SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), missionId)
     return status
   }

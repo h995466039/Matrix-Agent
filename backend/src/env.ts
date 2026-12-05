@@ -20,6 +20,8 @@ export interface RuntimeEnvironment {
   probeIntervalSec: number
   probeTimeoutMs: number
   logLevel: string
+  authToken: string
+  allowedOrigins: string[]
   commandOverrides: {
     PI?: string
     DSH?: string
@@ -110,6 +112,11 @@ export function loadEnvironment(
       120_000,
     ),
     logLevel: overrides.logLevel ?? source.RELAY_LOG_LEVEL ?? 'info',
+    authToken: overrides.authToken ?? source.RELAY_AUTH_TOKEN ?? '',
+    allowedOrigins: overrides.allowedOrigins ?? (source.RELAY_ALLOWED_ORIGINS ?? 'http://127.0.0.1:5173,http://localhost:5173')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean),
     commandOverrides,
   }
 }

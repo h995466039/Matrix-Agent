@@ -7,4 +7,5 @@ backend/coverage/
 *.db
 *.db-wal
 *.db-shm
+backend/test/fixtures/fake-*.cmd
 

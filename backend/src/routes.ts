@@ -16,6 +16,7 @@ import type { EventBus, BroadcastEvent } from './events.js'
 import type { ProbeService } from './probe-service.js'
 import type { ArtifactService } from './artifact-service.js'
 import type { RunManager } from './run-manager.js'
+import type { CollaborationService } from './collaboration-service.js'
 import type {
   ApprovalService,
   IdempotencyStore,
@@ -37,6 +38,7 @@ export interface RelayServices {
   missions: MissionService
   approvals: ApprovalService
   idempotency: IdempotencyStore
+  collaboration: CollaborationService
   startedAtMs: number
 }
 
@@ -135,6 +137,12 @@ const acceptEvidenceSchema = z.object({
   note: z.string().trim().optional(),
 })
 
+const updateHandoffSchema = z.object({
+  title: z.string().trim().min(1).optional(),
+  summary: z.string().trim().optional(),
+  content: z.string().min(1).optional(),
+})
+
 const decideApprovalSchema = z.object({
   decision: z.enum(['approved', 'rejected']),
   note: z.string().trim().optional(),
@@ -216,6 +224,39 @@ const platformConfigSchema = z.object({
 
 const putConfigSchema = z.object({
   config: platformConfigSchema,
+})
+
+const updateThreadSchema = z.object({
+  role: z.string().trim().min(1).optional(),
+  harness: harnessSchema.optional(),
+  initialTask: z.string().optional(),
+  currentGoal: z.string().optional(),
+})
+
+const createEdgeSchema = z.object({
+  fromThreadId: z.string().trim().min(1),
+  toThreadId: z.string().trim().min(1),
+})
+
+const createTurnSchema = z.object({
+  kind: z.enum(['work', 'reply', 'review']).optional(),
+  task: z.string().trim().min(1).optional(),
+  taskEn: z.string().trim().optional(),
+  prompt: z.string().trim().min(1).optional(),
+  harness: harnessSchema.optional(),
+  triggerMessageId: z.string().trim().optional(),
+})
+
+const sendMessageSchema = z.object({
+  toThreadId: z.string().trim().min(1).optional(),
+  type: z.enum(['handoff', 'question', 'answer', 'decision', 'note']).optional(),
+  body: z.string().trim().min(1),
+  topic: z.string().trim().optional(),
+})
+
+const decideInboxSchema = z.object({
+  decision: z.enum(['answer', 'approve', 'reject']).optional(),
+  body: z.string().trim().min(1),
 })
 
 function ok<T>(data: T): ApiSuccess<T> {
@@ -348,11 +389,12 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
   app.get(`${prefix}/bootstrap`, async () => {
     const projects = await services.projects.list(true)
     const missions = services.missions.list()
-    const runs = services.runs.listRuns({}).items
+    const runs = services.runs.listRuns({ limit: 300, eventLimit: 50 }).items
     const approvals = services.approvals.list({ state: 'all' }).items
     const config = services.config.get()
     const ticker = services.events.listTicker(30)
-    return ok({ missions, runs, approvals, projects, config, ticker })
+    const inbox = services.collaboration.getInbox('pending')
+    return ok({ missions, runs, approvals, projects, config, ticker, inbox })
   })
 
   app.get(`${prefix}/ticker`, async (request) => {
@@ -376,9 +418,11 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
 
   app.post(`${prefix}/missions`, async (request, reply) => {
     const body = parseWith(createMissionSchema, request.body)
-    return withIdempotency(request, reply, services.idempotency, 201, () => ({
-      mission: services.missions.create(body),
-    }))
+    return withIdempotency(request, reply, services.idempotency, 201, () => {
+      const mission = services.missions.create(body)
+      const threads = services.collaboration.ensureThreadsForMission(mission.id)
+      return { mission: { ...mission, threads } }
+    })
   })
 
   app.patch(`${prefix}/missions/:missionId`, async (request, reply) => {
@@ -397,6 +441,107 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     )
   })
 
+  // -------------------------------------------------------------------------
+  // Collaboration core
+  // -------------------------------------------------------------------------
+
+  app.get(`${prefix}/missions/:missionId/collaboration`, async (request) => {
+    const { missionId } = request.params as { missionId: string }
+    return ok(services.collaboration.getSnapshot(missionId))
+  })
+
+  app.patch(`${prefix}/missions/:missionId/threads/:threadId`, async (request, reply) => {
+    const { missionId, threadId } = request.params as { missionId: string; threadId: string }
+    const body = parseWith(updateThreadSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      thread: services.collaboration.updateThread(missionId, threadId, body),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/threads/:threadId/complete`, async (request, reply) => {
+    const { missionId, threadId } = request.params as { missionId: string; threadId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      thread: services.collaboration.completeThread(missionId, threadId),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/threads/:threadId/reopen`, async (request, reply) => {
+    const { missionId, threadId } = request.params as { missionId: string; threadId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      thread: services.collaboration.reopenThread(missionId, threadId),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/threads/:threadId/turns`, async (request, reply) => {
+    const { missionId, threadId } = request.params as { missionId: string; threadId: string }
+    const body = parseWith(createTurnSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 201, async () => ({
+      run: await services.collaboration.createTurn(missionId, threadId, body),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/launch`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+      runs: await services.collaboration.launchMission(missionId),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/edges`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(createEdgeSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      edge: services.collaboration.createEdge(missionId, body.fromThreadId, body.toThreadId),
+    }))
+  })
+
+  app.delete(`${prefix}/missions/:missionId/edges/:edgeId`, async (request, reply) => {
+    const { missionId, edgeId } = request.params as { missionId: string; edgeId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, () => {
+      services.collaboration.deleteEdge(missionId, edgeId)
+      return { removed: true }
+    })
+  })
+
+  app.get(`${prefix}/missions/:missionId/messages`, async (request) => {
+    const { missionId } = request.params as { missionId: string }
+    const query = request.query as { after?: string; limit?: string }
+    return ok({
+      items: services.collaboration.listMessages(
+        missionId,
+        clampInt(query.after, 0, 0, Number.MAX_SAFE_INTEGER),
+        clampInt(query.limit, 200, 1, 500),
+      ),
+    })
+  })
+
+  app.post(`${prefix}/missions/:missionId/messages`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(sendMessageSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      message: services.collaboration.sendHumanMessage(missionId, body),
+    }))
+  })
+
+  app.get(`${prefix}/inbox`, async (request) => {
+    const query = request.query as { state?: string }
+    const state = query.state === 'resolved' || query.state === 'all' ? query.state : 'pending'
+    const items =
+      state === 'all'
+        ? services.collaboration.getInbox('pending').concat(services.collaboration.getInbox('resolved'))
+        : services.collaboration.getInbox(state)
+    return ok({ items })
+  })
+
+  app.post(`${prefix}/inbox/:messageId/decide`, async (request, reply) => {
+    const { messageId } = request.params as { messageId: string }
+    const body = parseWith(decideInboxSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 200, async () => {
+      const result = await services.collaboration.decideInbox(messageId, body)
+      return { ...result }
+    })
+  })
+
   app.get(`${prefix}/runs`, async (request) => {
     const query = request.query as {
       missionId?: string
@@ -406,6 +551,9 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
       q?: string
       sort?: string
       dir?: string
+      limit?: string
+      offset?: string
+      eventLimit?: string
     }
     const harness = parseOptionalEnum(harnessSchema, query.harness, 'harness') as Harness | undefined
     const state = parseOptionalEnum(runStateSchema, query.state, 'state') as RunState | undefined
@@ -419,6 +567,9 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
         q: query.q || undefined,
         sort: query.sort || undefined,
         dir,
+        limit: clampInt(query.limit, 500, 1, 2000),
+        offset: clampInt(query.offset, 0, 0, 10_000_000),
+        eventLimit: clampInt(query.eventLimit, 50, 1, 500),
       }),
     )
   })
@@ -504,6 +655,14 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     return withIdempotency(request, reply, services.idempotency, 200, () =>
       services.runs.acceptEvidence(runId, body.note || ''),
     )
+  })
+
+  app.patch(`${prefix}/runs/:runId/handoff`, async (request, reply) => {
+    const { runId } = request.params as { runId: string }
+    const body = parseWith(updateHandoffSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      artifact: services.collaboration.updateHandoff(runId, body),
+    }))
   })
 
   app.post(`${prefix}/runs/:runId/capsule`, async (request, reply) => {

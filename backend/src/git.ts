@@ -359,6 +359,47 @@ export class WorktreeManager {
     }
   }
 
+  async headCommit(worktreePath: string): Promise<string> {
+    try {
+      const output = await git(worktreePath, ['rev-parse', 'HEAD'])
+      return output.exitCode === 0 ? output.stdout.trim() : ''
+    } catch {
+      return ''
+    }
+  }
+
+  async ensureRelayExcluded(worktreePath: string): Promise<void> {
+    try {
+      const result = await git(worktreePath, ['rev-parse', '--git-path', 'info/exclude'])
+      if (result.exitCode !== 0) return
+      const reported = result.stdout.trim()
+      if (!reported) return
+      const excludePath = path.isAbsolute(reported) ? reported : path.resolve(worktreePath, reported)
+      fs.mkdirSync(path.dirname(excludePath), { recursive: true })
+      const current = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : ''
+      if (/(^|\n)\.relay\/(\n|$)/.test(current)) return
+      const next = `${current}${current && !current.endsWith('\n') ? '\n' : ''}.relay/\n`
+      fs.writeFileSync(excludePath, next, 'utf8')
+    } catch {
+      // Exclusion is best effort; .relay is also filtered by the caller.
+    }
+  }
+
+  async commitAll(worktreePath: string, message: string): Promise<RunEvidence['commit']> {
+    try {
+      await this.ensureRelayExcluded(worktreePath)
+      const add = await git(worktreePath, ['add', '-A'])
+      if (add.exitCode !== 0) return this.latestCommit(worktreePath)
+      const staged = await git(worktreePath, ['diff', '--cached', '--quiet'])
+      if (staged.exitCode === 0) return this.latestCommit(worktreePath)
+      const commit = await git(worktreePath, ['commit', '-m', message, '--no-verify'])
+      if (commit.exitCode !== 0) return this.latestCommit(worktreePath)
+      return this.latestCommit(worktreePath)
+    } catch {
+      return this.latestCommit(worktreePath)
+    }
+  }
+
   async latestCommit(worktreePath: string): Promise<RunEvidence['commit']> {
     const fallback: RunEvidence['commit'] = {
       sha: '',
