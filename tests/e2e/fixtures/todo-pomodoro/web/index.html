@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Focus List · TODO & Pomodoro</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <h1>Focus List</h1>
+        <p>一个带用户管理与数据存档的 TODO + 番茄钟工作台。</p>
+      </header>
+      <section aria-labelledby="tasks-title">
+        <h2 id="tasks-title">今日任务</h2>
+        <ul id="task-list">
+          <li class="empty">登录后加载任务。</li>
+        </ul>
+      </section>
+      <section aria-labelledby="timer-title">
+        <h2 id="timer-title">番茄钟</h2>
+        <p><span id="timer">25:00</span></p>
+      </section>
+      <section aria-labelledby="archive-title">
+        <h2 id="archive-title">数据存档</h2>
+        <button id="archive">归档已完成任务</button>
+      </section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

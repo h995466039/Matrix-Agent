@@ -1,0 +1,884 @@
+// Browser automation cases for the shipped React console.
+//
+// Each case is independent: the runner starts a fresh SQLite database and a
+// fresh Git-worktree root, then drives the real console with Playwright. The
+// cases assert both the visible UI and the persisted backend state through the
+// same HTTP API the browser uses.
+import { strict as assert } from 'node:assert'
+import {
+  ok,
+  waitFor,
+  waitRun,
+  outbox,
+  sleep,
+} from './lib/harness.mjs'
+import { todoPomodoroCase } from './todo-pomodoro.mjs'
+
+const routeLabels = {
+  Overview: 'overview',
+  Missions: 'missions',
+  Collab: 'collaboration',
+  Runs: 'runs',
+  Artifacts: 'artifacts',
+  Approvals: 'approvals',
+  Inbox: 'inbox',
+  Projects: 'projects',
+  Settings: 'settings',
+}
+
+const routeGroups = {
+  overview: 'workspace',
+  missions: 'workspace',
+  collaboration: 'workspace',
+  runs: 'workspace',
+  artifacts: 'workspace',
+  approvals: 'decisions',
+  inbox: 'decisions',
+  projects: 'platform',
+  settings: 'platform',
+}
+
+async function nav(page, label) {
+  const route = routeLabels[label]
+  if (!route) {
+    await page
+      .locator('.primary-nav .nav-link', { hasText: label })
+      .first()
+      .click()
+    await page.locator('.app-main').waitFor({ state: 'visible' })
+    return
+  }
+
+  const group = routeGroups[route]
+  const groupButton = page.locator(`.primary-nav [data-nav-group="${group}"]`).first()
+  const activeGroup = page.locator(
+    `.primary-nav [data-nav-group="${group}"].is-active`,
+  )
+  if (!(await activeGroup.count())) {
+    await groupButton.click()
+    await page.locator('.app-main').waitFor({ state: 'visible' })
+  }
+  const tab = page.locator(`.page-tabs [data-route="${route}"]`).first()
+  if (!(await tab.count())) {
+    await groupButton.click()
+    await page.locator('.app-main').waitFor({ state: 'visible' })
+    return
+  }
+  const activeTab = page.locator(
+    `.page-tabs [data-route="${route}"].is-active`,
+  )
+  if (!(await activeTab.count())) {
+    await tab.click()
+  }
+  await page.locator('.app-main').waitFor({ state: 'visible' })
+}
+
+async function waitToast(page, text) {
+  const toast = page.locator('.toast', { hasText: text }).first()
+  await toast.waitFor({ state: 'visible', timeout: 15_000 })
+  return toast
+}
+
+async function waitNotice(page, text) {
+  const notice = page.locator('.inline-alert.is-success', { hasText: text }).first()
+  await notice.waitFor({ state: 'visible', timeout: 15_000 })
+  return notice
+}
+
+// The desktop shell replaces every native <select> with the in-app Picker.
+// Tests drive the same visible affordance an operator uses.
+async function pickOption(page, picker, label) {
+  await picker.locator('.picker__trigger').click()
+  const popover = page.locator('.picker-popover').last()
+  await popover.waitFor({ state: 'visible', timeout: 10_000 })
+  const option = popover
+    .locator('.picker-option', { hasText: new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) })
+    .first()
+  await option.click()
+}
+
+async function seedProject(ctx, code, name, repoName) {
+  const path = ctx.harness.repo(repoName)
+  const project = ok(
+    await ctx.api('POST', '/projects', { code, name, path, allowedHarnesses: ['PI', 'DSH', 'OPENCODE'] }),
+    `seed project ${code}`,
+  ).project
+  return project
+}
+
+async function seedMission(ctx, details = {}) {
+  const web = await seedProject(ctx, 'WEB', 'Web console', 'web')
+  const service = await seedProject(ctx, 'SVC', 'Order service', 'service')
+  const mission = ok(
+    await ctx.api('POST', '/missions', {
+      name: details.name ?? 'Guest checkout',
+      owner: 'Ada',
+      brief: details.brief ?? 'Ship guest checkout across the web console and order service.',
+      projectIds: [web.id, service.id],
+    }),
+    'seed mission',
+  ).mission
+  const threads = Object.fromEntries(mission.threads.map((thread) => [thread.projectCode, thread]))
+  return { web, service, mission, threads }
+}
+
+export const cases = []
+
+function uiCase(id, description, steps, options = {}) {
+  cases.push({ id, description, steps, ...options })
+}
+
+// --------------------------------------------------------------------- shell
+
+uiCase(
+  'shell-navigation',
+  'the console loads bootstrap data, navigates every page and opens the command palette',
+  [
+    {
+      id: 'load',
+      async fn({ page }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await page.locator('.app-shell').waitFor({ state: 'visible' })
+        await page.locator('.breadcrumb-current', { hasText: 'Overview' }).waitFor({ timeout: 10_000 })
+        assert.equal(
+          await page.locator('.primary-nav .nav-link').count(),
+          3,
+          'primary navigation is consolidated into three surfaces',
+        )
+        for (const group of ['workspace', 'decisions', 'platform']) {
+          assert.equal(
+            await page.locator(`.primary-nav [data-nav-group="${group}"]`).count(),
+            1,
+            `sidebar has the ${group} group`,
+          )
+        }
+        assert.equal(
+          await page.locator('.page-tabs [data-route]').count(),
+          5,
+          'workspace exposes its five mission tabs',
+        )
+        for (const route of ['missions', 'overview', 'collaboration', 'runs', 'artifacts']) {
+          assert.equal(
+            await page.locator(`.page-tabs [data-route="${route}"]`).count(),
+            1,
+            `workspace has the ${route} tab`,
+          )
+        }
+      },
+    },
+    {
+      id: 'routes',
+      async fn({ page }) {
+        const routes = [
+          ['Missions', 'Missions'],
+          ['Collab', 'Collab room'],
+          ['Runs', 'Runs'],
+          ['Artifacts', 'Artifacts'],
+          ['Approvals', 'Approvals'],
+          ['Inbox', 'Decision inbox'],
+          ['Projects', 'Projects'],
+          ['Settings', 'Settings'],
+          ['Overview', 'Overview'],
+        ]
+        for (const [navLabel, title] of routes) {
+          await nav(page, navLabel)
+          await page.locator('.breadcrumb-current', { hasText: title }).waitFor({ timeout: 10_000 })
+        }
+      },
+    },
+    {
+      id: 'palette',
+      async fn({ page }) {
+        await page.keyboard.press('Control+K')
+        const palette = page.locator('dialog[open].command-palette')
+        await palette.waitFor({ state: 'visible' })
+        const search = palette.getByRole('combobox')
+        await search.fill('Projects')
+        const option = palette.getByRole('option', { name: /Go to Projects/i }).first()
+        await option.waitFor({ state: 'visible' })
+        await option.click()
+        await page.locator('dialog[open].command-palette').waitFor({ state: 'hidden' })
+        await page.locator('.breadcrumb-current', { hasText: 'Projects' }).waitFor({ timeout: 10_000 })
+      },
+    },
+  ],
+)
+
+// ------------------------------------------------------------------ projects
+
+uiCase(
+  'register-project',
+  'a repository is validated and registered through the project dialog',
+  [
+    {
+      id: 'dialog',
+      async fn({ page, state, api, harness }) {
+        state.repo = harness.repo('alpha')
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Projects')
+        await page.getByRole('button', { name: /Register repository/i }).first().click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        await dialog.getByLabel(/Repository code/i).fill('A')
+        await dialog.getByLabel(/Display name/i).fill('Alpha service')
+        await dialog.getByLabel(/Local absolute path/i).fill('relative/path')
+        await dialog.locator('button[type="submit"]').click()
+        const validity = dialog.locator('.new-mission__validity')
+        await validity.waitFor({ state: 'visible' })
+        assert.match(await validity.innerText(), /uppercase|absolute|display name/i)
+        await dialog.getByLabel(/Repository code/i).fill('ALPHA')
+        await dialog.getByLabel(/Local absolute path/i).fill(state.repo)
+        await dialog.locator('button[type="submit"]').click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+        await waitToast(page, 'Repository registered')
+        const projects = ok(await api('GET', '/projects'), 'projects').items
+        state.project = projects.find((item) => item.code === 'ALPHA')
+        assert.ok(state.project, 'project persisted')
+        assert.equal(state.project.path.toLowerCase(), state.repo.toLowerCase())
+      },
+    },
+    {
+      id: 'table',
+      async fn({ page, state }) {
+        await nav(page, 'Projects')
+        const row = page.locator('.project-table tbody tr', { hasText: 'ALPHA' }).first()
+        await row.waitFor({ state: 'visible' })
+        assert.match(await row.innerText(), /Alpha service/i)
+        assert.match(await row.innerText(), /Pi|OpenCode|Dsh/i)
+        assert.match(await row.innerText(), new RegExp(state.repo.split(/[\\/]/).pop(), 'i'))
+      },
+    },
+  ],
+)
+
+// ------------------------------------------------------------------ missions
+
+uiCase(
+  'create-mission',
+  'a cross-repository mission is created from the mission dialog with one thread per repo',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        ctx.state.web = await seedProject(ctx, 'WEB', 'Web console', 'web')
+        ctx.state.service = await seedProject(ctx, 'SVC', 'Order service', 'service')
+      },
+    },
+    {
+      id: 'create',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Missions')
+        await page.getByRole('button', { name: /New mission/i }).first().click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        const inputs = dialog.locator('input')
+        await inputs.nth(0).fill('Guest checkout')
+        await inputs.nth(1).fill('Ada')
+        await dialog.locator('.new-mission__project', { hasText: 'WEB' }).click()
+        await dialog.locator('.new-mission__project', { hasText: 'SVC' }).click()
+        await dialog.locator('textarea').fill('Implement and verify guest checkout across both services.')
+        await dialog.locator('button[type="submit"]').click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+        await waitToast(page, 'Mission created')
+        const missions = ok(await api('GET', '/missions'), 'missions').items
+        state.mission = missions.find((item) => item.name === 'Guest checkout')
+        assert.ok(state.mission, 'mission persisted')
+        assert.equal(state.mission.projectIds.length, 2)
+        assert.equal(state.mission.threads.length, 2)
+      },
+    },
+    {
+      id: 'dossier',
+      async fn({ page, state }) {
+        await nav(page, 'Missions')
+        const dossier = page.locator('.mission-dossier')
+        await dossier.waitFor({ state: 'visible' })
+        assert.match(await dossier.innerText(), /Guest checkout/i)
+        assert.match(await dossier.innerText(), /Ada/)
+        assert.match(await dossier.innerText(), /WEB/)
+        assert.match(await dossier.innerText(), /SVC/)
+        assert.ok(
+          (await page.locator('.mission-project-row').count()) >= 2,
+          'mission lists both repositories',
+        )
+      },
+    },
+  ],
+)
+
+// ------------------------------------------------------------- collaboration
+
+uiCase(
+  'collaboration-handoff',
+  'an edge and upstream turn are created in the collaboration room, the handoff is accepted and frozen',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx)
+        ctx.state.web = seeded.web
+        ctx.state.service = seeded.service
+        ctx.state.mission = seeded.mission
+        ctx.state.threads = seeded.threads
+      },
+    },
+    {
+      id: 'edge',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Collab')
+        await page.locator('.thread-card', { hasText: 'WEB' }).first().waitFor({ state: 'visible' })
+        const edgeForm = page.locator('.edge-form')
+        await pickOption(page, edgeForm.locator('.picker').nth(0), 'WEB')
+        await pickOption(page, edgeForm.locator('.picker').nth(1), 'SVC')
+        await edgeForm.getByRole('button', { name: /Add edge/i }).click()
+        await waitNotice(page, 'Edge added')
+        const snapshot = ok(
+          await api('GET', `/missions/${state.mission.id}/collaboration`),
+          'snapshot',
+        )
+        const edge = snapshot.edges.find(
+          (item) => item.fromProjectCode === 'WEB' && item.toProjectCode === 'SVC',
+        )
+        assert.ok(edge, 'edge persisted')
+        state.edgeId = edge.id
+      },
+    },
+    {
+      id: 'dispatch',
+      async fn({ page, state, api }) {
+        await page.locator('.thread-card', { hasText: 'WEB' }).first().click()
+        const form = page.locator('.dispatch-form')
+        const handoff = {
+          schemaVersion: 1,
+          status: 'completed',
+          summary: 'Published the checkout interface',
+          handoff: {
+            title: 'Checkout API v1',
+            kind: 'interface',
+            summary: 'POST /orders and POST /payments',
+            content: '# Checkout API v1\n\nPOST /orders then POST /payments.',
+          },
+          messages: [
+            { to: '*', type: 'note', body: 'Checkout contract v1 is frozen.' },
+            { to: 'SVC', type: 'note', body: 'Downstream consumer should use POST /orders.' },
+          ],
+        }
+        await form.locator('input').fill('Publish checkout contract')
+        await form.locator('textarea').fill(`Publish the interface handoff.\n${outbox(handoff)}`)
+        await form.getByRole('button', { name: /Dispatch turn/i }).click()
+        await waitNotice(page, 'Turn dispatched')
+        const snapshot = ok(
+          await api('GET', `/missions/${state.mission.id}/collaboration`),
+          'snapshot',
+        )
+        const run = snapshot.turns.find((item) => item.projectCode === 'WEB')
+        assert.ok(run, 'turn persisted')
+        state.runId = run.id
+        const waiting = await waitRun(api, run.id, 'waiting')
+        assert.equal(waiting.state, 'waiting')
+      },
+    },
+    {
+      id: 'parked',
+      async fn({ page, state, api }) {
+        await page.locator('.thread-card', { hasText: 'SVC' }).first().click()
+        const form = page.locator('.dispatch-form')
+        await form.locator('input').fill('Downstream consumer')
+        await form.locator('textarea').fill('Wait for the frozen checkout contract. MODE:NO_TESTS')
+        await form.getByRole('button', { name: /Dispatch turn/i }).click()
+        await waitNotice(page, 'Turn dispatched')
+        const parked = await waitFor(async () => {
+          const snapshot = ok(
+            await api('GET', `/missions/${state.mission.id}/collaboration`),
+            'snapshot',
+          )
+          const turn = snapshot.turns.find((item) => item.projectCode === 'SVC')
+          return turn?.turnState === 'pending_dependency' ? turn : null
+        }, 'downstream turn parked on the dependency')
+        state.downstreamRunId = parked.id
+        await page
+          .locator('.thread-card', { hasText: 'SVC' })
+          .filter({ hasText: /Waiting upstream/i })
+          .first()
+          .waitFor({ state: 'visible', timeout: 15_000 })
+        await page.reload({ waitUntil: 'networkidle' })
+        await nav(page, 'Collab')
+        await page.locator('.thread-card', { hasText: 'SVC' }).first().waitFor({
+          state: 'visible',
+        })
+        assert.match(
+          await page.locator('.thread-card', { hasText: 'SVC' }).first().innerText(),
+          /Waiting upstream/i,
+        )
+        await page.locator('.collaboration-dispatch').waitFor({ state: 'visible' })
+      },
+    },
+    {
+      id: 'flow',
+      async fn({ page }) {
+        const summary = page.locator('[data-testid="relay-summary"]')
+        await summary.waitFor({ state: 'visible' })
+        assert.ok(
+          Number(
+            await page
+              .locator('[data-testid="relay-summary-messages"] .relay-summary__value')
+              .innerText(),
+          ) > 0,
+          'summary counts the collaboration messages',
+        )
+        const arrows = page.locator('[data-testid="relay-arrow"]')
+        assert.ok((await arrows.count()) > 0, 'sequence diagram renders message arrows')
+        assert.ok(
+          (await page.locator('[data-testid="relay-exchange-counts"] .relay-pair').count()) > 0,
+          'project-pair communication counts are shown',
+        )
+        await arrows.first().click()
+        const detail = page.locator('[data-testid="relay-detail"]')
+        await detail.waitFor({ state: 'visible' })
+        await detail.press('Escape')
+        await detail.waitFor({ state: 'hidden' })
+        assert.ok(
+          (await page.locator('[data-testid="relay-log-item"]').count()) > 0,
+          'compact chronological log is present',
+        )
+      },
+    },
+    {
+      id: 'accept',
+      async fn({ page, state, api }) {
+        const turnButton = page
+          .locator('.turn-mini-list button', { hasText: 'WEB' })
+          .first()
+        await turnButton.waitFor({ state: 'visible' })
+        await turnButton.click()
+        const drawer = page.locator('dialog[open].drawer')
+        await drawer.waitFor({ state: 'visible' })
+        const handoffEditor = drawer.locator('.drawer-handoff')
+        if (await handoffEditor.count()) {
+          await handoffEditor.locator('.collapsible__trigger').click()
+          await handoffEditor.locator('textarea').fill('# Checkout API v1\n\nEdited by the browser test.')
+          await handoffEditor.getByRole('button', { name: /Save handoff/i }).click()
+          await drawer.locator('.drawer-handoff .muted', { hasText: /saved/i }).waitFor({ timeout: 10_000 })
+        }
+        const beforeAccept = ok(await api('GET', `/runs/${state.runId}`), 'run').run
+        assert.ok(beforeAccept.handoffArtifactId, 'handoff artifact recorded before acceptance')
+        await drawer.getByRole('tab', { name: /Controls/i }).click()
+        const accept = drawer.getByRole('button', { name: /Accept evidence/i })
+        await accept.waitFor({ state: 'visible' })
+        assert.equal(await accept.isDisabled(), false, 'accept evidence is available')
+        await accept.click()
+        const failureToast = page
+          .locator('.toast')
+          .filter({ hasText: /failed|rejected|required|error/i })
+        await Promise.race([
+          waitFor(async () => {
+            const run = ok(await api('GET', `/runs/${state.runId}`), 'run').run
+            return run.state === 'passed' ? run : null
+          }, 'run passed after evidence acceptance'),
+          failureToast
+            .waitFor({ state: 'visible', timeout: 30_000 })
+            .then(async () => {
+              throw new Error(`accept evidence rejected: ${await failureToast.innerText()}`)
+            }),
+        ])
+        const snapshot = ok(
+          await api('GET', `/missions/${state.mission.id}/collaboration`),
+          'snapshot',
+        )
+        const edge = snapshot.edges.find((item) => item.id === state.edgeId)
+        assert.ok(['frozen', 'completed'].includes(edge.state), `edge is ${edge.state}`)
+      },
+    },
+  ],
+)
+
+// --------------------------------------------------------------------- inbox
+
+uiCase(
+  'inbox-escalation',
+  'a manual escalation blocks the thread, appears in the inbox and is answered by the operator',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx)
+        ctx.state.mission = seeded.mission
+        ctx.state.threads = seeded.threads
+      },
+    },
+    {
+      id: 'escalate',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Collab')
+        await page.locator('.thread-card', { hasText: 'WEB' }).first().click()
+        await page
+          .locator('.aside-thread-settings .collapsible__trigger')
+          .click()
+        const editor = page.locator('.thread-editor')
+        await editor.getByLabel(/Manual escalation/i).fill('Does the migration need to ship first?')
+        await editor.getByRole('button', { name: /Escalate to human/i }).click()
+        await waitNotice(page, 'Escalated to the human inbox')
+        const badge = page.locator('.topbar-inbox__count')
+        await badge.waitFor({ state: 'visible' })
+        assert.equal((await badge.innerText()).trim(), '1')
+        const inbox = ok(await api('GET', '/inbox?state=pending'), 'inbox').items
+        assert.equal(inbox.length, 1)
+        state.escalationId = inbox[0].id
+        assert.match(inbox[0].body, /migration/i)
+      },
+    },
+    {
+      id: 'decide',
+      async fn({ page, state, api }) {
+        await page.locator('.topbar-inbox').click()
+        await page.locator('.breadcrumb-current', { hasText: 'Decision inbox' }).waitFor()
+        const card = page.locator('.inbox-card').first()
+        await card.waitFor({ state: 'visible' })
+        assert.match(await card.innerText(), /migration/i)
+        await card.locator('textarea').fill('No. Sequence the migration after this release.')
+        await card.getByRole('button', { name: /Submit decision/i }).click()
+        await page.locator('.inbox-state', { hasText: /Nothing to decide/i }).waitFor({ timeout: 15_000 })
+        await waitFor(async () => {
+          const pending = ok(await api('GET', '/inbox?state=pending'), 'inbox').items
+          return pending.length === 0
+        }, 'pending inbox empty')
+        const resolved = ok(await api('GET', '/inbox?state=resolved'), 'inbox').items
+        assert.ok(resolved.some((item) => item.id === state.escalationId))
+      },
+    },
+  ],
+)
+
+// ----------------------------------------------------------------- approvals
+
+uiCase(
+  'approval-decision',
+  'a force-unlock approval appears in the approvals workbench and can be approved',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx)
+        ctx.state.web = seeded.web
+        ctx.state.mission = seeded.mission
+        ctx.state.threads = seeded.threads
+        const run = ok(
+          await ctx.api('POST', `/missions/${seeded.mission.id}/runs`, {
+            projectId: seeded.web.id,
+            task: 'Sleeping writer',
+            prompt: 'MODE:SLEEP hold the lock',
+          }),
+          'dispatch',
+        ).run
+        ctx.state.runId = run.id
+        await waitRun(ctx.api, run.id, 'running')
+        const unlocked = ok(
+          await ctx.api('POST', `/projects/${seeded.web.id}/unlock`, {
+            force: true,
+            reason: 'Operator rotated the writer.',
+          }),
+          'force unlock',
+        )
+        ctx.state.approvalId = unlocked.approvalCreated.id
+      },
+    },
+    {
+      id: 'approve',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Approvals')
+        const row = page.locator('.approval-row', { hasText: state.approvalId }).first()
+        await row.waitFor({ state: 'visible' })
+        await row.click()
+        const detail = page.locator('.approval-detail')
+        await detail.waitFor({ state: 'visible' })
+        assert.match(await detail.innerText(), /lockRelease|lock release/i)
+        await detail.getByRole('button', { name: /Approve/i }).click()
+        await waitToast(page, 'approved')
+        const approvals = ok(await api('GET', '/approvals'), 'approvals').items
+        const approval = approvals.find((item) => item.id === state.approvalId)
+        assert.equal(approval.state, 'approved')
+        ok(await api('POST', `/runs/${state.runId}/cancel`, {}), 'cleanup cancel')
+      },
+    },
+  ],
+)
+
+// ---------------------------------------------------------------------- runs
+
+uiCase(
+  'runs-and-drawer',
+  'the runs register filters a run, opens the drawer and accepts evidence from the controls tab',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx)
+        ctx.state.mission = seeded.mission
+        ctx.state.threads = seeded.threads
+        const run = ok(
+          await ctx.api('POST', `/missions/${seeded.mission.id}/threads/${seeded.threads.WEB.id}/turns`, {
+            task: 'Guest checkout UI',
+            prompt: 'MODE:DEFAULT build the checkout screen',
+          }),
+          'turn',
+        ).run
+        ctx.state.runId = run.id
+        await waitRun(ctx.api, run.id, 'waiting')
+      },
+    },
+    {
+      id: 'filter',
+      async fn({ page, state }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Runs')
+        const row = page.locator('tr', { hasText: state.runId }).first()
+        await row.waitFor({ state: 'visible' })
+        // Filter pickers: harness, state, mission, then sort.
+        await pickOption(page, page.locator('.runs-filter-bar .picker').nth(1), 'Waiting')
+        await page.locator('.runs-filter-count').waitFor({ state: 'visible' })
+        assert.match(await page.locator('.runs-filter-count').innerText(), /^0?1 \/ /)
+        await page.getByRole('searchbox').fill(state.runId)
+        await row.waitFor({ state: 'visible' })
+      },
+    },
+    {
+      id: 'drawer',
+      async fn({ page, state, api }) {
+        await page.locator('tr', { hasText: state.runId }).first().click()
+        const drawer = page.locator('dialog[open].drawer')
+        await drawer.waitFor({ state: 'visible' })
+        assert.match(await drawer.innerText(), /Guest checkout UI/)
+        for (const tab of [/Steps/i, /Results/i, /Code diff/i, /Artifacts/i, /Activity/i]) {
+          await drawer.getByRole('tab', { name: tab }).click()
+        }
+        const activity = drawer.getByRole('tab', { name: /Activity/i })
+        await activity.click()
+        await drawer.getByRole('button', { name: /Raw PTY logs|Raw logs/i }).click()
+        await drawer.locator('.drawer-raw-logs').waitFor({ state: 'visible', timeout: 15_000 })
+        assert.ok((await drawer.locator('.drawer-raw-logs li').count()) > 0, 'raw logs rendered')
+        await drawer.getByRole('tab', { name: /Controls/i }).click()
+        const accept = drawer.getByRole('button', { name: /Accept evidence/i })
+        assert.equal(await accept.isDisabled(), false, 'accept evidence enabled')
+        await accept.click()
+        await waitFor(async () => {
+          const run = ok(await api('GET', `/runs/${state.runId}`), 'run').run
+          return run.state === 'passed'
+        }, 'run passes after acceptance')
+      },
+    },
+  ],
+)
+
+// -------------------------------------------------------------------- settings
+
+uiCase(
+  'settings-persistence',
+  'config edits survive a reload, harness probing works and reset restores defaults',
+  [
+    {
+      id: 'edit',
+      async fn({ page, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Settings')
+        const dshSwitch = page.getByRole('switch', { name: /DSH/i }).first()
+        await dshSwitch.click()
+        const piPanel = page
+          .locator('.harness-panel')
+          .filter({ has: page.locator('.harness-name-row .harness-tag', { hasText: /^PI$/ }) })
+          .first()
+        const piMax = piPanel.locator('.number-stepper__input').first()
+        await piMax.fill('3')
+        await piMax.press('Enter')
+        await page.locator('.settings-save-button').click()
+        await page.locator('.settings-save-state', { hasText: /Saved and applied/i }).waitFor()
+        const config = ok(await api('GET', '/config'), 'config')
+        assert.equal(config.harnesses.find((item) => item.harness === 'DSH').enabled, false)
+        assert.equal(config.harnesses.find((item) => item.harness === 'PI').maxConcurrency, 3)
+      },
+    },
+    {
+      id: 'reload',
+      async fn({ page, api }) {
+        await page.reload({ waitUntil: 'networkidle' })
+        await nav(page, 'Settings')
+        const dshSwitch = page.getByRole('switch', { name: /DSH/i }).first()
+        assert.equal(await dshSwitch.getAttribute('aria-checked'), 'false')
+        const config = ok(await api('GET', '/config'), 'config')
+        assert.equal(config.harnesses.find((item) => item.harness === 'DSH').enabled, false)
+      },
+    },
+    {
+      id: 'probe-reset',
+      async fn({ page, api }) {
+        await page.getByRole('button', { name: /Probe all/i }).click()
+        await waitToast(page, /probe/i)
+        await page.locator('.settings-savebar-actions button').first().click()
+        await waitToast(page, /default/i)
+        const config = ok(await api('GET', '/config'), 'config')
+        assert.equal(config.harnesses.find((item) => item.harness === 'DSH').enabled, true)
+        assert.equal(config.harnesses.find((item) => item.harness === 'PI').maxConcurrency, 1)
+      },
+    },
+  ],
+)
+
+// ----------------------------------------------------------------- desktop
+
+uiCase(
+  'desktop-shell',
+  'the de-webified shell uses in-app pickers, confirmations and a desktop context menu',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx)
+        ctx.state.mission = seeded.mission
+        ctx.state.threads = seeded.threads
+        const edge = ok(
+          await ctx.api('POST', `/missions/${seeded.mission.id}/edges`, {
+            fromThreadId: seeded.threads.WEB.id,
+            toThreadId: seeded.threads.SVC.id,
+          }),
+          'seed edge',
+        ).edge
+        ctx.state.edgeId = edge.id
+      },
+    },
+    {
+      id: 'pickers',
+      async fn({ page }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await page.locator('.desktop-titlebar').waitFor({ state: 'visible' })
+        await page.locator('.desktop-titlebar__preview', { hasText: /Browser preview/i }).waitFor()
+        assert.equal(await page.locator('select').count(), 0, 'no native selects on shell pages')
+        assert.equal(await page.locator('details').count(), 0, 'no native details on shell pages')
+        assert.equal(await page.locator('.primary-nav .nav-link').count(), 3)
+        assert.equal(await page.locator('.page-tabs [data-route]').count(), 5)
+        const nextStep = page
+          .locator('.overview-next-action, .overview-start-guide')
+          .first()
+        await nextStep.waitFor({ state: 'visible' })
+        assert.ok(await nextStep.locator('button').count())
+
+        await nav(page, 'Runs')
+        const statePicker = page.locator('.runs-filter-bar .picker').nth(1)
+        await statePicker.locator('.picker__trigger').click()
+        const popover = page.locator('.picker-popover').last()
+        await popover.waitFor({ state: 'visible' })
+        assert.ok((await popover.locator('.picker-option').count()) >= 10)
+        await page.keyboard.press('Escape')
+        await popover.waitFor({ state: 'hidden' })
+
+        await pickOption(page, statePicker, 'Running')
+        assert.equal(
+          (await statePicker.locator('.picker__value').innerText()).trim(),
+          'Running',
+          'picker shows the chosen filter',
+        )
+
+        const search = page.locator('.runs-filter--search input')
+        await search.click({ button: 'right' })
+        const menu = page.locator('.app-context-menu')
+        await menu.waitFor({ state: 'visible' })
+        assert.equal(await menu.getAttribute('role'), 'menu')
+        assert.ok(await menu.getByRole('menuitem', { name: /Paste/i }).count())
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'hidden' })
+      },
+    },
+    {
+      id: 'confirmation',
+      async fn({ page, api, state }) {
+        await nav(page, 'Collab')
+        const row = page.locator('.edge-list li', { hasText: /WEB.*SVC/ }).first()
+        await row.waitFor({ state: 'visible', timeout: 15_000 })
+        await row.getByRole('button', { name: /Delete edge/i }).click()
+        const dialog = page.locator('.app-confirm')
+        await dialog.waitFor({ state: 'visible' })
+        assert.equal(await dialog.getAttribute('role'), 'alertdialog')
+        await dialog.getByRole('button', { name: /Keep edge/i }).click()
+        await dialog.waitFor({ state: 'hidden' })
+        let snapshot = ok(
+          await api('GET', `/missions/${state.mission.id}/collaboration`),
+          'snapshot',
+        )
+        assert.ok(snapshot.edges.some((edge) => edge.id === state.edgeId), 'cancel keeps the edge')
+
+        await row.getByRole('button', { name: /Delete edge/i }).click()
+        await dialog.waitFor({ state: 'visible' })
+        await dialog.getByRole('button', { name: /Delete edge/i }).click()
+        await waitNotice(page, 'Edge deleted')
+        snapshot = ok(
+          await api('GET', `/missions/${state.mission.id}/collaboration`),
+          'snapshot',
+        )
+        assert.ok(!snapshot.edges.some((edge) => edge.id === state.edgeId), 'confirm deletes the edge')
+      },
+    },
+    {
+      id: 'settings-tabs',
+      async fn({ page }) {
+        await nav(page, 'Settings')
+        assert.equal(await page.locator('select').count(), 0, 'settings has no native selects')
+        assert.equal(await page.locator('details').count(), 0, 'settings has no native details')
+        assert.equal(
+          await page.locator('input[type="number"]').count(),
+          0,
+          'numeric config uses the stepper',
+        )
+        assert.ok(await page.locator('.number-stepper').count(), 'stepper rendered')
+        await page.locator('#settings-harnesses').waitFor({ state: 'visible' })
+        await page
+          .locator('.settings-index-link', { hasText: /Project routing/i })
+          .click()
+        await page.locator('#settings-routing').waitFor({ state: 'visible' })
+        await page.locator('#settings-harnesses').waitFor({ state: 'hidden' })
+      },
+    },
+  ],
+)
+
+// ------------------------------------------------------------------------ auth
+
+uiCase(
+  'auth-token',
+  'the console sends the stored bearer token and surfaces an unauthorized backend',
+  [
+    {
+      id: 'authorized',
+      async fn({ page, state }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await page.locator('.app-shell').waitFor({ state: 'visible' })
+        assert.equal(await page.locator('.control-banner--error').count(), 0)
+        state.loaded = true
+      },
+    },
+    {
+      id: 'rejects-missing-token',
+      async fn({ page }) {
+        await page.evaluate(() => window.localStorage.removeItem('relay.token'))
+        await page.reload({ waitUntil: 'networkidle' })
+        const alert = page.locator('.control-banner--error')
+        await alert.waitFor({ state: 'visible', timeout: 15_000 })
+        assert.match(await alert.innerText(), /bearer token|unauthorized/i)
+      },
+    },
+    {
+      id: 'recovers',
+      async fn({ page, state }) {
+        await page.evaluate((token) => window.localStorage.setItem('relay.token', token), state.token)
+        await page.reload({ waitUntil: 'networkidle' })
+        await page.locator('.app-shell').waitFor({ state: 'visible' })
+        assert.equal(await page.locator('.control-banner--error').count(), 0)
+      },
+    },
+  ],
+  { authToken: 'relay-ui-test-token' },
+)
+
+cases.push(todoPomodoroCase)
+

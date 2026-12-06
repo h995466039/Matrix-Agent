@@ -1,0 +1,58 @@
+# GOAL: Make RELAY a usable multi-repo collaboration workspace with real engine feedback
+
+Status: in progress
+Owner: operator + subagents
+Started: 2026-12-07
+
+## Outcome
+
+A first-time operator can open the mission workspace, understand what to do next,
+see live engine output and engine-specific failures, read the collaboration as a
+visual sequence (who said what to whom, in what order, how long it took), and
+run the three-repo TODO + Pomodoro mission against real harness CLIs.
+
+## Tasks
+
+- [x] T1. Fix real engine invocation and scheduling diagnostics.
+  - Windows `.cmd` shim resolution, correct PI/DSH/OpenCode args, live stdout+stderr chunks, idle/stall warning, real elapsed time and actionable failure classification.
+  - Resolve Windows npm CLI shims (`pi.cmd`, `dsh.cmd`, `opencode.cmd`).
+  - Correct DSH / OpenCode / PI launch arguments.
+  - Stream stdout **and** stderr into the run log and `run.log.chunk` SSE events.
+  - Expose last-output time, idle seconds and stalled warning.
+  - Compute real elapsed time instead of `00:00:00`.
+  - Classify quota / auth / model / command-not-found failures into actionable text.
+- [x] T2. Replace hard-coded 5 steps with engine-derived steps.
+  - Persisted `RunStep` records parsed from PI / DSH / OpenCode JSON-lines events; tool calls, active/done/failed state, durations and summaries.
+  - Parse PI / DSH / OpenCode event streams into persistent step records.
+  - Show tool/step labels, state, duration and tool-call counts from real events.
+  - Keep an empty state before the engine emits its first step.
+- [x] T3. Redesign the collaboration room around visual interaction.
+  - Sequence diagram with project lifelines, sender→recipient arrows, summary counts, pair counts, chronological deltas, expandable detail and compact mobile log.
+  - Communication summary: message count, exchanges, participants, elapsed time.
+  - Sequence diagram with project lifelines and sender→recipient arrows.
+  - Chronological labels, type, duration and expandable full message.
+  - Mobile fallback that remains readable.
+- [x] T4. First-time-user simplification and responsive polish.
+  - Guided overview, collapsed metrics/statistics, collapsible filters, advanced project columns, settings disclosures, mobile card tables and 760/900/1180 breakpoints.
+  - Guided overview, collapsed secondary metrics.
+  - Less-dense runs/artifacts/projects pages.
+  - Responsive layouts at 1180 / 900 / 760 widths.
+- [x] T5. Real engine execution validation.
+  - Created and registered `F:\Project\TodoPomodoro\{web,api,auth}`.
+  - Real PI mission `TODO + Pomodoro real run (fixed)` (`MSN-D5BECAD6`) passed all three handoffs.
+  - Delivered files merged into the project repos; AUTH 7 tests and API 17 tests pass.
+  - DSH and OpenCode hit the real provider quota (429 / insufficient_quota); PI completed.
+  - Evidence: `F:\Temp\relay-live\engine-smoke-report.json`, `F:\Temp\relay-live\real-todo-report.json`.
+- [x] T6. Regression and acceptance.
+  - `cargo test` 35 lib tests + scenario suite; clippy/fmt clean.
+  - Full acceptance: 24 API + 11 UI cases pass.
+  - Real engine smoke: PI passes with 11 derived steps and live output; DSH/OpenCode surface quota errors.
+  - Visible audit: no page overflow at 760/900/1024/1280/1440; responsive screenshots in `F:\Temp\relay-live\shots\responsive-*.png`.
+- [ ] T7. Commit and push to GitHub.
+
+## Evidence
+
+- Live mission: `TODO + Pomodoro real run (fixed)` (`MSN-D5BECAD6`)
+- Real project dirs: `F:\Project\TodoPomodoro\{web,api,auth}`
+- Engine smoke: `F:\Temp\relay-live\engine-smoke-report.json`
+- Overflow report: `F:\Temp\relay-live\overflow-report.json`
