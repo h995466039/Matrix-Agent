@@ -48,11 +48,15 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - Full acceptance: 24 API + 11 UI cases pass.
   - Real engine smoke: PI passes with 11 derived steps and live output; DSH/OpenCode surface quota errors.
   - Visible audit: no page overflow at 760/900/1024/1280/1440; responsive screenshots in `F:\Temp\relay-live\shots\responsive-*.png`.
-- [ ] T7. Commit and push to GitHub.
+- [x] T7. Commit and push to GitHub.
+  - Commit `b2315c8` pushed to `origin/main`.
 
 ## Evidence
 
 - Live mission: `TODO + Pomodoro real run (fixed)` (`MSN-D5BECAD6`)
 - Real project dirs: `F:\Project\TodoPomodoro\{web,api,auth}`
 - Engine smoke: `F:\Temp\relay-live\engine-smoke-report.json`
+- Live output: `F:\Temp\relay-live\live-output-report.json` (237 streamed lines, 15 derived steps, 9s)
 - Overflow report: `F:\Temp\relay-live\overflow-report.json`
+- Screenshots: `F:\Temp\relay-live\shots\final-collab.png`, `final-overview.png`, `final-runs.png`, `final-projects.png`, `final-live-output.png`
+- Responsive screenshots: `F:\Temp\relay-live\shots\responsive-{900,760}-*.png`
