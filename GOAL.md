@@ -73,6 +73,11 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - Failed nodes use a coral border, alert icon, status badge, failure summary and tooltip.
   - Every dependency touching a failed node is dashed red and carries a pulsing exclamation break marker; clicking the link opens the failed run.
   - The rail header shows “失败断链” counts and the legend includes the failed-link style; responsive layouts keep the failure banner visible when the SVG is hidden.
+- [x] T13. Remove the Windows console flash and unify the engine pickers.
+  - Every child process (engine launch, probe, `opencode models`, `git`, `taskkill`) now uses `CREATE_NO_WINDOW` on Windows, so opening Projects & Engines or dispatching a run never opens a command prompt window.
+  - Provider, model and reasoning all use the shared `Picker` component; the native `<select>`/`<datalist>` controls were removed.
+  - The model picker searches the engine catalog, shows the model ID with its display name, includes a custom current value, and switches to the first valid model when the provider changes.
+  - UI acceptance asserts zero native selects/datalists and nine shared pickers across the three engine panels.
 
 ## Evidence
 

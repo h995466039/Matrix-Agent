@@ -2,8 +2,8 @@ use crate::db::Store;
 use crate::model::{Approval, Artifact, Evidence, Message, Run, RunStep, StoredEvent};
 use crate::runtime::RuntimeConfig;
 use crate::util::{
-    checkpoint, collect_diff, collect_strings, id, now_iso, parse_iso, parse_tests, run_git,
-    sha256_hex,
+    checkpoint, collect_diff, collect_strings, hide_console, hide_console_async, id, now_iso,
+    parse_iso, parse_tests, run_git, sha256_hex,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -205,7 +205,9 @@ pub async fn add_artifact(
 pub fn kill_pid(pid: u32) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
+        let mut command = std::process::Command::new("taskkill");
+        hide_console(&mut command);
+        let _ = command
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output();
     }
@@ -514,11 +516,13 @@ fn build_child(
             .collect::<Vec<_>>()
             .join(" ");
         let mut command_line = std::process::Command::new("cmd.exe");
+        hide_console(&mut command_line);
         command_line.args(["/C", &command]);
         append_raw(&mut command_line, &line);
         AsyncCommand::from(command_line)
     } else {
         let mut async_command = AsyncCommand::new(&command);
+        hide_console_async(&mut async_command);
         async_command.args(&args);
         async_command
     };

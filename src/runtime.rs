@@ -6,6 +6,7 @@ use crate::db::Store;
 use crate::model::Data;
 use crate::runner::is_batch;
 pub use crate::runner::Runtime;
+use crate::util::hide_console_async;
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Json, Response},
@@ -214,10 +215,13 @@ pub async fn probe_harness(config: &RuntimeConfig, harness: &str) -> (String, St
         .unwrap_or_else(|| harness.to_lowercase());
     let mut child = if is_batch(&command) {
         let mut child = AsyncCommand::new("cmd.exe");
+        hide_console_async(&mut child);
         child.arg("/C").arg(&command);
         child
     } else {
-        AsyncCommand::new(&command)
+        let mut child = AsyncCommand::new(&command);
+        hide_console_async(&mut child);
+        child
     };
     child.arg("--version");
     child.kill_on_drop(true);

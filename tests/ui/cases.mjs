@@ -824,6 +824,12 @@ uiCase(
       async fn({ page }) {
         await nav(page, 'Settings')
         assert.equal(await page.locator('select').count(), 0, 'settings has no native selects')
+        assert.equal(await page.locator('datalist').count(), 0, 'settings has no native datalists')
+        assert.equal(
+          await page.locator('.engine-config .picker').count(),
+          9,
+          'provider, model and reasoning use the shared Picker in every engine panel',
+        )
         assert.equal(await page.locator('details').count(), 0, 'settings has no native details')
         assert.equal(
           await page.locator('input[type="number"]').count(),

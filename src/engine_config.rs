@@ -727,6 +727,7 @@ fn run_cli(command: &str, args: &[&str]) -> Result<String, String> {
         let output = {
             use std::os::windows::process::CommandExt;
             let mut process = std::process::Command::new("cmd.exe");
+            crate::util::hide_console(&mut process);
             process.arg("/C");
             let mut line = format!("\"{thread_command}\"");
             for arg in &args {
@@ -738,10 +739,13 @@ fn run_cli(command: &str, args: &[&str]) -> Result<String, String> {
             process.output()
         };
         #[cfg(not(windows))]
-        let output = std::process::Command::new(&thread_command)
-            .args(&args)
-            .current_dir(std::env::temp_dir())
-            .output();
+        let output = {
+            let mut process = std::process::Command::new(&thread_command);
+            process
+                .args(&args)
+                .current_dir(std::env::temp_dir())
+                .output()
+        };
         let _ = sender.send(output);
     });
     match receiver.recv_timeout(Duration::from_secs(8)) {

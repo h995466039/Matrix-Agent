@@ -7,6 +7,28 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
+/// Hide the console window Windows creates for console-subsystem children.
+/// RELAY is a GUI application; without this flag every `git`, probe or CLI
+/// launch flashes a black command prompt over the desktop.
+#[cfg(windows)]
+pub fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub fn hide_console(_command: &mut Command) {}
+
+#[cfg(windows)]
+pub fn hide_console_async(command: &mut tokio::process::Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub fn hide_console_async(_command: &mut tokio::process::Command) {}
+
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339()
 }
@@ -80,6 +102,7 @@ pub fn collect_strings(value: &Value, out: &mut Vec<String>) {
 
 pub fn run_git(cwd: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
+    hide_console(&mut command);
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }

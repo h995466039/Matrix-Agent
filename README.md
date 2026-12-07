@@ -128,6 +128,9 @@ The committed build is `release/RELAY.exe`. Runtime data lives in
 extracted web assets. The app scans `PATH`, `%APPDATA%\npm` and common
 Homebrew/Unix bin directories for `pi`, `dsh` and `opencode` on launch, so a
 different machine discovers its own CLI installations without a rebuild.
+On Windows every child process (engines, probes, `opencode models`, `git` and
+`taskkill`) is spawned with `CREATE_NO_WINDOW`, so the desktop app never flashes
+a command prompt window.
 
 ## Engine configuration
 
