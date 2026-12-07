@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod db;
+pub mod engine_config;
 pub mod legacy;
 pub mod model;
 pub mod runner;

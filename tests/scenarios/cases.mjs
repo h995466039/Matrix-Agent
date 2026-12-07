@@ -163,6 +163,16 @@ scenario(
       description: 'disable DSH, raise PI concurrency, flip a trigger',
       fn: async (ctx, state) => {
         const before = ok(await ctx.api('GET', '/config'), 'config before')
+        const engines = ok(
+          await ctx.api('GET', '/engines/config'),
+          'engine catalogs',
+        )
+        assert.equal(engines.engines.length, before.harnesses.length)
+        for (const engine of engines.engines) {
+          assert.ok(engine.harness, 'engine has a harness id')
+          assert.ok(engine.native, 'engine exposes native config metadata')
+          assert.ok(Array.isArray(engine.providers), 'engine exposes providers')
+        }
         const harnesses = before.harnesses.map((item) =>
           item.harness === 'PI'
             ? { ...item, maxConcurrency: 3 }

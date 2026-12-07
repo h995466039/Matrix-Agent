@@ -330,6 +330,8 @@ pub fn harness_args(run: &Run, prompt_file: &str) -> Vec<String> {
     match run.harness.as_str() {
         // `dsh` requires an explicit profile. `--json` is the headless event
         // stream; it must not be confused with the TUI's `--mode json`.
+        // DSH has no model flags: its provider/model/reasoning are written to
+        // the headless profile before the run starts.
         "DSH" => vec![
             "--profile".into(),
             "headless".into(),
@@ -338,24 +340,56 @@ pub fn harness_args(run: &Run, prompt_file: &str) -> Vec<String> {
         ],
         // OpenCode session IDs are `ses…`; RELAY run IDs are `RUN…`, so a new
         // session must be created implicitly instead of passing `--session`.
-        "OPENCODE" => vec![
-            "run".into(),
-            "--format".into(),
-            "json".into(),
-            "--auto".into(),
-            prompt_file.to_string(),
-        ],
+        // `provider/model#variant` is the documented CLI way to select a
+        // reasoning variant for one run.
+        "OPENCODE" => {
+            let mut args = vec![
+                "run".into(),
+                "--format".into(),
+                "json".into(),
+                "--auto".into(),
+            ];
+            if !run.model.is_empty() {
+                let base = if run.provider.is_empty() {
+                    run.model.clone()
+                } else {
+                    format!("{}/{}", run.provider, run.model)
+                };
+                let model_ref =
+                    if !run.reasoning_effort.is_empty() && run.reasoning_effort != "default" {
+                        format!("{base}#{}", run.reasoning_effort)
+                    } else {
+                        base
+                    };
+                args.push("--model".into());
+                args.push(model_ref);
+            }
+            args.push(prompt_file.to_string());
+            args
+        }
         // PI needs `--print` for a non-interactive one-shot run. Without it
-        // the CLI opens the TUI and never exits.
-        _ => vec![
-            "--mode".into(),
-            "json".into(),
-            "--session-id".into(),
-            run.id.clone(),
-            "--approve".into(),
-            "-p".into(),
-            format!("@{prompt_file}"),
-        ],
+        // the CLI opens the TUI and never exits. Explicit provider/model keeps
+        // the run independent from later changes to the global defaults.
+        _ => {
+            let mut args = vec![
+                "--mode".into(),
+                "json".into(),
+                "--session-id".into(),
+                run.id.clone(),
+                "--approve".into(),
+            ];
+            // PI resolves provider/model from settings.json. Passing an
+            // explicit --provider here fails when the user's models.json has
+            // a schema warning, even though the native default still works.
+            // The engine-selection save path writes settings.json instead.
+            if !run.reasoning_effort.is_empty() && run.reasoning_effort != "default" {
+                args.push("--thinking".into());
+                args.push(run.reasoning_effort.clone());
+            }
+            args.push("-p".into());
+            args.push(format!("@{prompt_file}"));
+            args
+        }
     }
 }
 
@@ -2011,11 +2045,18 @@ mod tests {
         let run = Run {
             id: "RUN-1".into(),
             harness: "PI".into(),
+            provider: "relay".into(),
+            model: "gpt-5.6-luna".into(),
+            reasoning_effort: "high".into(),
             ..Run::default()
         };
         let pi = harness_args(&run, "/tmp/p.md");
         assert!(pi.contains(&"@/tmp/p.md".to_string()));
         assert!(pi.contains(&"-p".to_string()));
+        assert!(pi.contains(&"--thinking".to_string()));
+        assert!(pi.contains(&"high".to_string()));
+        assert!(!pi.contains(&"--provider".to_string()));
+        assert!(!pi.contains(&"--model".to_string()));
         let dsh = Run {
             harness: "DSH".into(),
             ..run.clone()
@@ -2032,6 +2073,8 @@ mod tests {
         let opencode_args = harness_args(&opencode, "/tmp/p.md");
         assert!(!opencode_args.contains(&"--session".to_string()));
         assert_eq!(opencode_args.last().unwrap(), "/tmp/p.md");
+        assert!(opencode_args.contains(&"--model".to_string()));
+        assert!(opencode_args.contains(&"relay/gpt-5.6-luna#high".to_string()));
     }
 
     #[test]

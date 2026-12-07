@@ -562,6 +562,9 @@ pub fn run(data: &Data, run: &Run) -> Value {
         "missionName": mission.map(|item| item.name.clone()).unwrap_or_default(),
         "missionNameEn": mission.map(|item| item.name.clone()).unwrap_or_default(),
         "harness": run.harness,
+        "provider": run.provider,
+        "model": run.model,
+        "reasoningEffort": run.reasoning_effort,
         "phase": phase_zh.clone(),
         "phaseEn": phase_en.clone(),
         "state": run.state,
@@ -651,12 +654,30 @@ pub fn config(state: &Arc<AppState>, data: &Data) -> Value {
         .harnesses
         .iter()
         .map(|item| {
+            let native = crate::engine_config::native_defaults(&item.harness);
+            let provider = if item.provider.is_empty() {
+                native.provider
+            } else {
+                item.provider.clone()
+            };
+            let model = if item.default_model.is_empty() {
+                native.model
+            } else {
+                item.default_model.clone()
+            };
+            let reasoning = if item.reasoning_effort.is_empty() {
+                native.reasoning
+            } else {
+                item.reasoning_effort.clone()
+            };
             json!({
                 "harness": item.harness,
                 "enabled": item.enabled,
                 "mode": item.mode,
                 "endpoint": "",
-                "defaultModel": item.default_model,
+                "provider": provider,
+                "defaultModel": model,
+                "reasoningEffort": reasoning,
                 "maxConcurrency": item.max_concurrency,
                 "stallTimeoutSec": 120,
                 "heartbeatSec": item.heartbeat_sec,

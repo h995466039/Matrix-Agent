@@ -18,7 +18,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{sse::Event, sse::KeepAlive, IntoResponse, Json, Response, Sse},
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use futures_util::{stream::Stream, StreamExt};
@@ -210,8 +210,14 @@ async fn put_config(
                         if let Some(value) = item.get("heartbeatSec").and_then(|v| v.as_u64()) {
                             target.heartbeat_sec = value as u32;
                         }
+                        if let Some(value) = item.get("provider").and_then(|v| v.as_str()) {
+                            target.provider = value.to_string();
+                        }
                         if let Some(value) = item.get("defaultModel").and_then(|v| v.as_str()) {
                             target.default_model = value.to_string();
+                        }
+                        if let Some(value) = item.get("reasoningEffort").and_then(|v| v.as_str()) {
+                            target.reasoning_effort = value.to_string();
                         }
                         // Only the implemented transport is accepted.
                         target.mode = "cli-stream".into();
@@ -237,6 +243,87 @@ async fn config_reset(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
         .map_err(store_error)?;
     let data = state.store.read(|data| data.clone()).await;
     Ok(ok(json!({ "config": legacy::config(&state, &data) })))
+}
+
+async fn engine_configs(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let data = state.store.read(|data| data.clone()).await;
+    let mut engines = Vec::new();
+    for item in &data.config.harnesses {
+        let command = crate::runner::command_for(&state.runtime, &item.harness);
+        let mut value =
+            tokio::task::block_in_place(|| crate::engine_config::snapshot(&item.harness, &command));
+        value["override"] = json!({
+            "provider": item.provider,
+            "model": item.default_model,
+            "reasoningEffort": item.reasoning_effort,
+        });
+        engines.push(value);
+    }
+    ok(json!({ "engines": engines }))
+}
+
+async fn put_engine_config(
+    State(state): State<Arc<AppState>>,
+    Path(harness): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let provider = optional_str(&body, "provider").unwrap_or_default();
+    let model = required_str(&body, "model")
+        .map_err(|message| err(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", message))?;
+    let reasoning = optional_str(&body, "reasoningEffort").unwrap_or_default();
+    let sync_native = body
+        .get("syncNative")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true);
+    let exists = state
+        .store
+        .read(|data| {
+            data.config
+                .harnesses
+                .iter()
+                .any(|item| item.harness == harness)
+        })
+        .await;
+    if !exists {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "RESOURCE_NOT_FOUND",
+            "Engine not found.",
+        ));
+    }
+    let notes = if sync_native {
+        tokio::task::block_in_place(|| {
+            crate::engine_config::write_native(&harness, &provider, &model, &reasoning)
+        })
+        .map_err(|message| err(StatusCode::BAD_REQUEST, "ENGINE_CONFIG_ERROR", message))?
+    } else {
+        Vec::new()
+    };
+    state
+        .store
+        .mutate(|data| {
+            if let Some(target) = data
+                .config
+                .harnesses
+                .iter_mut()
+                .find(|item| item.harness == harness)
+            {
+                target.provider = provider.clone();
+                target.default_model = model.clone();
+                target.reasoning_effort = reasoning.clone();
+            }
+        })
+        .await
+        .map_err(store_error)?;
+    let data = state.store.read(|data| data.clone()).await;
+    let command = crate::runner::command_for(&state.runtime, &harness);
+    let snapshot =
+        tokio::task::block_in_place(|| crate::engine_config::snapshot(&harness, &command));
+    Ok(ok(json!({
+        "config": legacy::config(&state, &data),
+        "engine": snapshot,
+        "notes": notes,
+    })))
 }
 
 async fn list_projects(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -871,6 +958,18 @@ async fn create_turn_inner(
                 .cloned()
                 .ok_or_else(|| "Project missing".to_string())?;
             let turn_count = thread.turn_count + 1;
+            let harness_name = harness.unwrap_or_else(|| thread.harness.clone());
+            let engine = data
+                .config
+                .harnesses
+                .iter()
+                .find(|item| item.harness == harness_name)
+                .cloned()
+                .unwrap_or_else(|| crate::model::HarnessConfig {
+                    harness: harness_name.clone(),
+                    ..Default::default()
+                });
+            let native = crate::engine_config::native_defaults(&harness_name);
             let run = Run {
                 id: id("RUN"),
                 mission_id: mission_id.to_string(),
@@ -878,7 +977,22 @@ async fn create_turn_inner(
                 thread_id: Some(thread_id.to_string()),
                 turn_index: Some(turn_count),
                 turn_kind: Some(kind.to_string()),
-                harness: harness.unwrap_or_else(|| thread.harness.clone()),
+                harness: harness_name,
+                provider: if engine.provider.is_empty() {
+                    native.provider
+                } else {
+                    engine.provider
+                },
+                model: if engine.default_model.is_empty() {
+                    native.model
+                } else {
+                    engine.default_model
+                },
+                reasoning_effort: if engine.reasoning_effort.is_empty() {
+                    native.reasoning
+                } else {
+                    engine.reasoning_effort
+                },
                 task: task.to_string(),
                 prompt: prompt.to_string(),
                 state: "queued".into(),
@@ -2272,6 +2386,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/bootstrap", get(bootstrap))
         .route("/api/v1/config", get(get_config).put(put_config))
         .route("/api/v1/config/reset", post(config_reset))
+        .route("/api/v1/engines/config", get(engine_configs))
+        .route("/api/v1/engines/:harness/config", put(put_engine_config))
         .route("/api/v1/projects", get(list_projects).post(create_project))
         .route("/api/v1/projects/:project_id", patch(patch_project))
         .route("/api/v1/projects/:project_id/probe", post(probe_project))

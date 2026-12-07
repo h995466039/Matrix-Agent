@@ -68,6 +68,7 @@ async function api(method, path, body, extra = {}) {
       'approvals',
       'events',
       'harnesses',
+      'engines',
     ])
     const targetUrl =
       path.startsWith('/api/') || apiRoots.has(firstSegment)

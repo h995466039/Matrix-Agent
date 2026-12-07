@@ -129,12 +129,29 @@ extracted web assets. The app scans `PATH`, `%APPDATA%\npm` and common
 Homebrew/Unix bin directories for `pi`, `dsh` and `opencode` on launch, so a
 different machine discovers its own CLI installations without a rebuild.
 
+## Engine configuration
+
+Settings reads each harness's native configuration and writes changes back with
+a timestamped backup:
+
+| Harness | Source of truth | RELAY run override |
+| --- | --- | --- |
+| PI | `~/.pi/agent/settings.json` + `models.json` | `--thinking <level>`; provider/model come from `settings.json` |
+| DSH | `~/.dsh/profiles/headless/cordis.patch.yml` (`agent-default-model`) | native headless profile (`provider`, `model`, `reasoningEffort`) |
+| OpenCode | `~/.config/opencode/opencode.json` + `opencode models` | `--model provider/model#reasoning` |
+
+The console shows provider, model, reasoning effort, the resolved config path,
+the native values and any read warnings. “Save to engine” only edits the
+engine-selection keys; unrelated settings and comments are preserved. Each run
+snapshots the values it was dispatched with, so the run drawer shows the exact
+`provider / model / reasoningEffort` after the fact.
+
 ## API surface
 
-`GET /api/v1/bootstrap`, `/config`, `/projects`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream` (SSE, `Last-Event-ID` replay); `POST` counterparts for register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept; `PATCH` for config, mission, thread and handoff. `guide`/`pause`/`resume` intentionally return `422 CAPABILITY_UNSUPPORTED` because the CLI-stream adapters have no mid-run control channel.
+`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream` (SSE, `Last-Event-ID` replay); `PUT /engines/:harness/config` reads/writes the native engine selection; `POST` counterparts for register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept; `PATCH` for config, mission, thread and handoff. `guide`/`pause`/`resume` intentionally return `422 CAPABILITY_UNSUPPORTED` because the CLI-stream adapters have no mid-run control channel.
 
 ## Scope notes
 
-The port keeps the control-plane contract, the original UI and SQLite persistence (schema v1, WAL, transactional mutations); it intentionally simplifies the backend: no PTY/local-api adapters, no mid-run guidance (those routes return `422 CAPABILITY_UNSUPPORTED`), no `defaultModel` propagation and no turn retry cap. `guide`/`pause`/`resume` are explicit unsupported responses, not stubs. The frontend is TypeScript/React and requires Node at *build* time only; the running system is a single Rust process plus static files. The de-webified UI has no native selects, `<details>` elements, `window.confirm`, download anchors or browser zoom/find/refresh affordances in the product surface; those shortcuts are intercepted by the desktop shell.
+The port keeps the control-plane contract, the original UI and SQLite persistence (schema v1, WAL, transactional mutations); it intentionally simplifies the backend: no PTY/local-api adapters, no mid-run guidance (those routes return `422 CAPABILITY_UNSUPPORTED`) and no turn retry cap. Engine provider/model/reasoning are configured from Settings and snapshotted per run. `guide`/`pause`/`resume` are explicit unsupported responses, not stubs. The frontend is TypeScript/React and requires Node at *build* time only; the running system is a single Rust process plus static files. The de-webified UI has no native selects, `<details>` elements, `window.confirm`, download anchors or browser zoom/find/refresh affordances in the product surface; those shortcuts are intercepted by the desktop shell.
 
 The old design documents live in `legacy/BACKEND_DESIGN.md` and `legacy/docs/`.

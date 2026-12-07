@@ -63,6 +63,16 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - `Run.prompt` is returned by the run API and rendered at the top of the drawer overview under “下发提示词”, before the execution summary.
   - Long prompts scroll in place with “展开全部 / 收起”, can be copied in one click, and show their source path (`<worktree>/.relay/prompt.md`).
   - Scenario coverage asserts the dispatched prompt round-trips through the run API; packaged `release/RELAY.exe` was verified with a real PI run.
+- [x] T11. Read and edit native engine configuration from the console.
+  - PI reads `settings.json` + `models.json`; DSH reads the headless `cordis.patch.yml`; OpenCode reads `opencode.json` and its `models` catalog.
+  - Settings exposes provider, model and reasoning-effort pickers with the resolved native path, native values and warnings.
+  - “保存到引擎” writes a timestamped backup, then updates only the engine-selection keys: PI `settings.json`, DSH `agent-default-model`, OpenCode `model`.
+  - Runs snapshot `provider / model / reasoningEffort`; PI applies model via settings and appends `--thinking`, OpenCode appends `--model provider/model#variant`, DSH uses its native headless profile.
+  - Real PI run `RUN-5F109654` completed with `relay/gpt-5.6-luna · max`; OpenCode `RUN-6C2A5D40` reached the configured provider and surfaced a real 429 quota error.
+- [x] T12. Make failed DAG nodes and broken dependencies obvious.
+  - Failed nodes use a coral border, alert icon, status badge, failure summary and tooltip.
+  - Every dependency touching a failed node is dashed red and carries a pulsing exclamation break marker; clicking the link opens the failed run.
+  - The rail header shows “失败断链” counts and the legend includes the failed-link style; responsive layouts keep the failure banner visible when the SVG is hidden.
 
 ## Evidence
 
