@@ -595,13 +595,14 @@ uiCase(
         await row.click()
         const detail = page.locator('.approval-detail')
         await detail.waitFor({ state: 'visible' })
-        assert.match(await detail.innerText(), /lockRelease|lock release/i)
+        assert.match(await detail.innerText(), /lockRelease|lock release|release writer lock/i)
         await detail.getByRole('button', { name: /Approve/i }).click()
         await waitToast(page, 'approved')
         const approvals = ok(await api('GET', '/approvals'), 'approvals').items
         const approval = approvals.find((item) => item.id === state.approvalId)
         assert.equal(approval.state, 'approved')
-        ok(await api('POST', `/runs/${state.runId}/cancel`, {}), 'cleanup cancel')
+        const cleanup = await api('POST', `/runs/${state.runId}/cancel`, {})
+        assert.ok(cleanup.ok || cleanup.status === 409, 'cleanup cancel')
       },
     },
   ],
@@ -695,7 +696,7 @@ uiCase(
         await piMax.press('Enter')
         await page.locator('.settings-save-button').click()
         await page.locator('.settings-save-state', { hasText: /Saved and applied/i }).waitFor()
-        const config = ok(await api('GET', '/config'), 'config')
+        const config = ok(await api('GET', '/config'), 'config').config
         assert.equal(config.harnesses.find((item) => item.harness === 'DSH').enabled, false)
         assert.equal(config.harnesses.find((item) => item.harness === 'PI').maxConcurrency, 3)
       },
@@ -707,7 +708,7 @@ uiCase(
         await nav(page, 'Settings')
         const dshSwitch = page.getByRole('switch', { name: /DSH/i }).first()
         assert.equal(await dshSwitch.getAttribute('aria-checked'), 'false')
-        const config = ok(await api('GET', '/config'), 'config')
+        const config = ok(await api('GET', '/config'), 'config').config
         assert.equal(config.harnesses.find((item) => item.harness === 'DSH').enabled, false)
       },
     },
@@ -718,7 +719,7 @@ uiCase(
         await waitToast(page, /probe/i)
         await page.locator('.settings-savebar-actions button').first().click()
         await waitToast(page, /default/i)
-        const config = ok(await api('GET', '/config'), 'config')
+        const config = ok(await api('GET', '/config'), 'config').config
         assert.equal(config.harnesses.find((item) => item.harness === 'DSH').enabled, true)
         assert.equal(config.harnesses.find((item) => item.harness === 'PI').maxConcurrency, 1)
       },

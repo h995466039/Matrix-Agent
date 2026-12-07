@@ -1,9 +1,8 @@
 // Shared harness for the browser and external-API suites.
 //
-// It starts the real `relay` binary over a scratch SQLite database, scratch Git
-// repositories and the fake harness CLIs, exactly like `cargo run` does. No
-// in-process shortcuts are used here: the UI runner talks to the same HTTP
-// surface a human operator would.
+// It starts the real Node backend over a scratch SQLite database, scratch Git
+// repositories and the fake harness CLIs. No in-process shortcuts are used
+// here: the UI runner talks to the same HTTP surface a human operator would.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, writeFileSync, chmodSync, readFileSync } from 'node:fs'
@@ -16,7 +15,6 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const repoRoot = resolve(here, '../../..')
 
 const isWindows = process.platform === 'win32'
-const binaryName = isWindows ? 'relay.exe' : 'relay'
 
 export function fixture(relative) {
   return join(repoRoot, relative)
@@ -55,7 +53,7 @@ export function systemChromium() {
 export function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_MODULE,
-    join(repoRoot, 'legacy/frontend/node_modules/playwright'),
+    join(repoRoot, 'frontend/node_modules/playwright'),
     'playwright',
   ].filter(Boolean)
   for (const candidate of candidates) {
@@ -66,29 +64,41 @@ export function loadPlaywright() {
     }
   }
   throw new Error(
-    'Playwright is not installed. Run `npm --prefix legacy/frontend install` and `npx playwright install chromium`.',
+    'Playwright is not installed. Run `npm --prefix frontend install` and `npx playwright install chromium`.',
   )
 }
 
-export function ensureBinary() {
-  const explicit = process.env.RELAY_BIN
+export function ensureBackend() {
+  const explicit = process.env.RELAY_SERVER_ENTRY
   if (explicit) {
-    if (!existsSync(explicit)) throw new Error(`RELAY_BIN does not exist: ${explicit}`)
+    if (!existsSync(explicit)) {
+      throw new Error(`RELAY_SERVER_ENTRY does not exist: ${explicit}`)
+    }
     return explicit
   }
-  for (const profile of ['debug', 'release']) {
-    const candidate = join(repoRoot, 'target', profile, binaryName)
-    if (existsSync(candidate)) return candidate
+  const entry = join(repoRoot, 'backend', 'dist', 'server.js')
+  const webDir = join(repoRoot, 'frontend', 'dist')
+  if (existsSync(entry) && existsSync(webDir)) return entry
+  if (!existsSync(webDir)) {
+    const webBuild = spawnSync('npm', ['--prefix', 'frontend', 'run', 'build'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+      shell: isWindows,
+    })
+    if (webBuild.status !== 0) throw new Error('frontend build failed')
   }
-  const build = spawnSync('cargo', ['build'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-    shell: isWindows,
-  })
-  if (build.status !== 0) throw new Error('cargo build failed')
-  const built = join(repoRoot, 'target', 'debug', binaryName)
-  if (!existsSync(built)) throw new Error(`cargo build did not produce ${built}`)
-  return built
+  if (!existsSync(entry)) {
+    const build = spawnSync('npm', ['--prefix', 'backend', 'run', 'build'], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+      shell: isWindows,
+    })
+    if (build.status !== 0) throw new Error('backend build failed')
+  }
+  if (!existsSync(entry)) {
+    throw new Error(`backend build did not produce ${entry}`)
+  }
+  return entry
 }
 
 export function freePort() {
@@ -175,7 +185,7 @@ export async function startRelay({
   logFile,
   fakeHarnesses = true,
 } = {}) {
-  const binary = ensureBinary()
+  const entry = ensureBackend()
   const scratch = root ?? makeRoot()
   const resolvedData = dataDir ?? join(scratch, `data-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
   const worktrees = join(resolvedData, 'worktrees')
@@ -184,7 +194,7 @@ export async function startRelay({
   const resolvedPort = port ?? (await freePort())
   const logs = logFile ?? join(scratch, `relay-${resolvedPort}.log`)
   const out = []
-  const child = spawn(binary, [], {
+  const child = spawn(process.execPath, [entry], {
     cwd: repoRoot,
     detached: !isWindows,
     env: {
@@ -194,7 +204,7 @@ export async function startRelay({
       RELAY_DATA_DIR: resolvedData,
       RELAY_WORKTREES_ROOT: worktrees,
       RELAY_ALLOWED_WORKTREE_ROOTS: worktrees,
-      RELAY_WEB_DIR: fixture('web/dist'),
+      RELAY_WEB_DIR: fixture('frontend/dist'),
       RELAY_PROBE_ON_START: 'false',
       RELAY_COORDINATOR: 'off',
       RELAY_AUTH_TOKEN: token,

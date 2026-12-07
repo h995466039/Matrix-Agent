@@ -1,12 +1,10 @@
 // Scenario driver.
 //
-//   node tests/scenarios/driver.mjs --rust <callback-url> <scenario-dir>
 //   node tests/scenarios/driver.mjs --http <base-url> <scenario-dir>
 //
 // Loads every case from `cases.mjs`, runs it step by step and reports each
-// result as a JSON line (`PASS …` / `FAIL …`). With `--rust` every platform
-// call is forwarded to the tokio test server; with `--http` the same calls
-// become plain `fetch` against a running `relay` binary.
+// result as a JSON line (`PASS …` / `FAIL …`). Every platform call becomes a
+// plain `fetch` against a running RELAY backend.
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -19,8 +17,8 @@ const mode = args[0]
 const target = args[1]
 const scenarioDir = args[2] ?? here
 
-if (!['--rust', '--http'].includes(mode) || !target) {
-  console.error('usage: driver.mjs --rust <url> | --http <base-url> [scenario-dir]')
+if (mode !== '--http' || !target) {
+  console.error('usage: driver.mjs --http <base-url> [scenario-dir]')
   process.exit(2)
 }
 
@@ -28,96 +26,73 @@ const { cases } = await import(new URL('./cases.mjs', `file:///${join(scenarioDi
 
 // ------------------------------------------------------------------ transport
 
-async function rpc(message) {
-  const response = await fetch(target, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(message),
-  })
-  return response.json()
-}
-
 const httpBase = (() => {
-  if (mode !== '--http') return null
   const raw = new URL(target)
-  return { origin: raw.origin, prefix: (raw.pathname.replace(/\/+$/, '') || '/api/v1') }
+  return { origin: raw.origin, prefix: raw.pathname.replace(/\/+$/, '') || '/api/v1' }
 })()
 
 async function api(method, path, body, extra = {}) {
-  if (mode === '--http') {
-    const headers = { accept: 'application/json', ...(extra.headers ?? {}) }
-    const init = { method, headers }
-    if (body !== undefined && body !== null) {
-      headers['content-type'] = 'application/json'
-      init.body = JSON.stringify(body)
-    }
-    if (extra.token) headers.authorization = `Bearer ${extra.token}`
-    // API routes live under the configured prefix; console/static routes are
-    // served from the origin. Keep the same case file usable for both.
-    const firstSegment = path.split('?')[0].split('/').filter(Boolean)[0] ?? ''
-    const apiRoots = new Set([
-      'health',
-      'bootstrap',
-      'config',
-      'projects',
-      'missions',
-      'messages',
-      'inbox',
-      'runs',
-      'artifacts',
-      'approvals',
-      'events',
-      'harnesses',
-      'engines',
-    ])
-    const targetUrl =
-      path.startsWith('/api/') || apiRoots.has(firstSegment)
-        ? `${httpBase.origin}${httpBase.prefix}${path}`
-        : `${httpBase.origin}${path}`
-    const response = await fetch(targetUrl, init)
-    const text = await response.text()
-    if (extra.raw) {
-      const headersOut = {}
-      response.headers.forEach((value, key) => {
-        headersOut[key] = value
-      })
-      return { status: response.status, headers: headersOut, body: text, ok: false }
-    }
-    let parsed = null
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      parsed = null
-    }
-    const ok = parsed ? parsed.ok === true : false
-    return {
-      status: response.status,
-      headers: Object.fromEntries(response.headers),
-      body: parsed ?? text,
-      text,
-      ok,
-      data: parsed?.data ?? null,
-      error: parsed?.error ?? null,
-    }
+  const headers = { accept: 'application/json', ...(extra.headers ?? {}) }
+  const init = { method, headers }
+  if (body !== undefined && body !== null) {
+    headers['content-type'] = 'application/json'
+    init.body = JSON.stringify(body)
   }
-  return rpc({
-    method: 'api',
-    httpMethod: method,
-    path,
-    body: body ?? null,
-    headers: extra.headers ?? {},
-  })
+  if (extra.token) headers.authorization = `Bearer ${extra.token}`
+  // API routes use the configured prefix; console/static routes use the origin.
+  const firstSegment = path.split('?')[0].split('/').filter(Boolean)[0] ?? ''
+  const apiRoots = new Set([
+    'health',
+    'bootstrap',
+    'config',
+    'projects',
+    'missions',
+    'messages',
+    'inbox',
+    'runs',
+    'artifacts',
+    'approvals',
+    'events',
+    'harnesses',
+    'engines',
+  ])
+  const targetUrl =
+    path.startsWith('/api/') || apiRoots.has(firstSegment)
+      ? `${httpBase.origin}${httpBase.prefix}${path}`
+      : `${httpBase.origin}${path}`
+  const response = await fetch(targetUrl, init)
+  const text = await response.text()
+  if (extra.raw) {
+    const headersOut = {}
+    response.headers.forEach((value, key) => {
+      headersOut[key] = value
+    })
+    return { status: response.status, headers: headersOut, body: text, ok: false }
+  }
+  let parsed = null
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = null
+  }
+  const ok = parsed ? parsed.ok === true : false
+  return {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+    body: parsed ?? text,
+    text,
+    ok,
+    data: parsed?.data ?? null,
+    error: parsed?.error ?? null,
+  }
 }
 
 // --------------------------------------------------------------------- stream
 
 function makeStream(path) {
-  if (mode === '--http') {
-    const token = process.env.RELAY_AUTH_TOKEN
-    const suffix = token ? `?token=${encodeURIComponent(token)}` : ''
-    return `${httpBase.origin}${httpBase.prefix}${path}${suffix}`
-  }
-  return rpc({ method: 'stream', path }).then((reply) => reply.url)
+  const token = process.env.RELAY_AUTH_TOKEN
+  const suffix = token ? `?token=${encodeURIComponent(token)}` : ''
+  return `${httpBase.origin}${httpBase.prefix}${path}${suffix}`
 }
 
 async function collectStream(thenableUrl, wanted, timeoutMs) {
@@ -221,10 +196,6 @@ const ctx = {
   api,
   harness: {
     async repo(name) {
-      if (mode === '--rust') {
-        const reply = await rpc({ method: 'repo', name })
-        return reply.path
-      }
       const { makeRepo } = await httpHarness()
       return makeRepo(name)
     },
@@ -241,16 +212,13 @@ const ctx = {
   collectStream,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   outsideWorktreeRoot() {
-    return mode === '--rust'
-      ? '/definitely/outside/the/worktree/allowlist'
-      : require('node:path').join(require('node:os').tmpdir(), 'relay-outside-worktrees')
+    return require('node:path').join(require('node:os').tmpdir(), 'relay-outside-worktrees')
   },
   seed: seeds,
 }
 
 async function httpHarness() {
-  // In --http mode the driver owns the Git repositories; the binary only
-  // records their paths.
+  // The driver owns the Git repositories; the backend only records their paths.
   const fs = require('node:fs')
   const path = require('node:path')
   const { execFileSync } = require('node:child_process')
@@ -281,10 +249,6 @@ let passed = 0
 const failures = []
 for (const testCase of cases) {
   if (only && !only.test(testCase.id) && !only.test(testCase.capability)) continue
-  if (mode === '--rust') {
-    const reset = await rpc({ method: 'reset' })
-    if (!reset.ok) throw new Error(`reset before ${testCase.id}: ${JSON.stringify(reset)}`)
-  }
   const state = {}
   for (const step of testCase.steps) {
     const label = `${testCase.id}/${step.id}`
@@ -312,7 +276,4 @@ if (outDir) {
   fs.writeFileSync(path.join(outDir, `${Date.now()}-driver.json`), JSON.stringify(report, null, 2))
 }
 console.log(`SUMMARY ${passed} passed, ${failures.length} failed`)
-if (mode === '--rust') {
-  await rpc({ method: 'quit' }).catch(() => {})
-}
 process.exit(failures.length === 0 ? 0 : 1)

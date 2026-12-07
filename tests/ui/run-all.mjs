@@ -16,7 +16,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  ensureBinary,
+  ensureBackend,
   makeRepo,
   makeRoot,
   startRelay,
@@ -49,8 +49,8 @@ const reportDir =
 
 mkdirSync(reportDir, { recursive: true })
 const root = makeRoot()
-const bin = ensureBinary()
-const report = { binary: bin, root, startedAt: new Date().toISOString(), api: [], ui: [] }
+const entry = ensureBackend()
+const report = { backend: entry, root, startedAt: new Date().toISOString(), api: [], ui: [] }
 
 let activeServer = null
 let activeBrowser = null

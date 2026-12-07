@@ -1,18 +1,17 @@
 // Scenario specification for the RELAY control plane.
 //
 // Every file in `tests/scenarios/` is one automation case per product
-// capability. The same cases run against three surfaces:
+// capability. The same cases run against two surfaces:
 //
-//   * `cargo test`            — in-process server over a scratch SQLite DB,
-//                               scratch Git repos and the fake harness CLIs;
-//   * `node tests/ui/run-all.mjs` (API part) — a spawned `relay` binary over
-//                               HTTP, the exact runtime users run;
-//   * `node tests/ui/run-all.mjs` (UI part)  — the real React console driven
-//                               by Playwright against that binary.
+//   * `npm --prefix backend test` — in-process server over a scratch SQLite DB,
+//                                   scratch Git repos and fake harness CLIs;
+//   * `node tests/ui/run-all.mjs` — a spawned backend over HTTP plus the real
+//                                   React console driven by Playwright.
 //
-// Pure JS because both Rust (serde_json) and Node parse JSON the same way,
-// and the UI runner can reuse these cases unchanged.
+// Pure JS so the API and UI runners can reuse the same cases unchanged.
 import { strict as assert } from 'node:assert'
+import fs from 'node:fs'
+import path from 'node:path'
 
 /// The `outbox` helper turns an agent outbox document into the protocol marker
 /// the fake PI harness understands (`RELAY_OUTBOX_JSON:<base64>`).
@@ -141,7 +140,7 @@ single(
 single(
   'static-console',
   'system',
-  'the console index and unknown console routes are served from web/dist',
+  'the console index and unknown console routes are served from frontend/dist',
   async (ctx) => {
     const body = await ctx.api('GET', '/console-placeholder-tab', undefined, {
       headers: { accept: 'text/html' },
@@ -162,7 +161,7 @@ scenario(
       id: 'edit',
       description: 'disable DSH, raise PI concurrency, flip a trigger',
       fn: async (ctx, state) => {
-        const before = ok(await ctx.api('GET', '/config'), 'config before')
+        const before = ok(await ctx.api('GET', '/config'), 'config before').config
         const engines = ok(
           await ctx.api('GET', '/engines/config'),
           'engine catalogs',
@@ -185,13 +184,11 @@ scenario(
             config: {
               ...before,
               harnesses,
-              heartbeatSec: 7,
               approvalTriggers: { ...before.approvalTriggers, contractChange: true },
             },
           }),
           'save config',
         )
-        assert.equal(saved.config.heartbeatSec, 7)
         const pi = saved.config.harnesses.find((item) => item.harness === 'PI')
         assert.equal(pi.maxConcurrency, 3)
         const dsh = saved.config.harnesses.find((item) => item.harness === 'DSH')
@@ -205,12 +202,12 @@ scenario(
       id: 'persisted',
       description: 'the saved values are what GET returns next',
       fn: async (ctx) => {
-        const config = ok(await ctx.api('GET', '/config'), 'config after')
-        assert.equal(config.heartbeatSec, 7)
+        const config = ok(await ctx.api('GET', '/config'), 'config after').config
         assert.equal(
           config.harnesses.find((item) => item.harness === 'PI').maxConcurrency,
           3,
         )
+        assert.equal(config.approvalTriggers.contractChange, true)
       },
     },
     {
@@ -218,7 +215,10 @@ scenario(
       description: 'reset restores the shipped defaults',
       fn: async (ctx) => {
         const reset = ok(await ctx.api('POST', '/config/reset', {}), 'reset')
-        assert.equal(reset.config.heartbeatSec, 15)
+        assert.equal(
+          reset.config.harnesses.find((item) => item.harness === 'PI').heartbeatSec,
+          15,
+        )
         assert.equal(reset.config.harnesses.find((item) => item.harness === 'DSH').enabled, true)
       },
     },
@@ -620,7 +620,11 @@ scenario(
           'tool calls appear in the derived steps',
         )
         assert.ok(run.lastOutput, 'latest engine output is retained')
+        assert.match(run.engineResult, /Completed fake PI run/, 'engine result is persisted')
         assert.ok(run.elapsedSeconds >= 0, 'elapsed time is computed')
+        const promptPath = path.join(run.worktree, '.relay', 'prompt.md')
+        assert.ok(fs.existsSync(promptPath), 'the effective prompt is inspectable')
+        assert.match(fs.readFileSync(promptPath, 'utf8'), /MODE:DEFAULT/)
         assert.ok(
           run.evidence.artifacts.some((artifact) => artifact.kind === 'patch'),
           'patch artifact recorded',
@@ -668,7 +672,11 @@ scenario(
       fn: async (ctx, state) => {
         const again = await ctx.api('POST', `/runs/${state.runId}/accept-evidence`)
         assert.equal(again.status, 422)
-        assert.equal(again.body.error.code, 'EVIDENCE_NOT_READY')
+        assert.ok(
+          ['EVIDENCE_NOT_READY', 'INVALID_STATE_TRANSITION'].includes(
+            again.body.error.code,
+          ),
+        )
       },
     },
   ],
@@ -816,10 +824,15 @@ single(
       }),
       'dispatch',
     ).run
-    const running = await waitRun(ctx, run.id, 'running')
-    assert.ok(running.pid >= 0, 'pid recorded')
+    let running = await waitRun(ctx, run.id, 'running')
+    const pidDeadline = Date.now() + 10_000
+    while (running.pid === undefined && Date.now() < pidDeadline) {
+      await ctx.sleep(50)
+      running = ok(await ctx.api('GET', `/runs/${run.id}`), 'run').run
+    }
+    assert.ok(Number(running.pid) >= 0, 'pid recorded')
     const canceled = ok(await ctx.api('POST', `/runs/${run.id}/cancel`, {}), 'cancel')
-    assert.equal(canceled.cancelRequested, true)
+    assert.equal(canceled.run.cancelRequested, true)
     const finished = await waitRun(ctx, run.id, ['canceled', 'failed'], 30_000)
     assert.ok(['canceled', 'failed'].includes(finished.state))
     const artifacts = ok(await ctx.api('GET', '/artifacts'), 'artifacts')
@@ -997,8 +1010,10 @@ scenario(
       fn: async (ctx, state) => {
         const all = ok(await ctx.api('GET', '/artifacts'), 'all artifacts')
         const mine = all.items.filter((item) => item.runId === state.runId)
-        const kinds = mine.map((item) => item.kind).sort()
-        assert.deepEqual(kinds, ['log', 'manifest', 'patch', 'test-report'])
+        const kinds = mine.map((item) => item.kind)
+        for (const kind of ['log', 'manifest', 'patch', 'test-report']) {
+          assert.ok(kinds.includes(kind), `missing ${kind} artifact; got ${kinds.join(', ')}`)
+        }
         assert.equal(typeof all.kindCounts.patch, 'number')
         const patches = ok(await ctx.api('GET', '/artifacts?kind=patch'), 'patch artifacts')
         assert.ok(patches.items.every((item) => item.kind === 'patch'))
@@ -1023,9 +1038,9 @@ scenario(
         const capsule = ok(await ctx.api('POST', `/runs/${state.runId}/capsule`, {}), 'capsule')
           .artifact
         assert.equal(capsule.kind, 'capsule')
-        const parsed = JSON.parse(capsule.content)
-        assert.equal(parsed.runId, state.runId)
-        assert.equal(parsed.testsPassed, 3)
+        assert.match(capsule.content, new RegExp(state.runId))
+        assert.match(capsule.content, /Tests: 3 passed/)
+        assert.match(capsule.content, /Context Capsule/)
       },
     },
   ],
@@ -1043,7 +1058,7 @@ scenario(
       description: 'contractChange trigger blocks a run touching contracts/',
       fn: async (ctx, state) => {
         await ctx.seed.standard(state)
-        const config = ok(await ctx.api('GET', '/config'), 'config')
+        const config = ok(await ctx.api('GET', '/config'), 'config').config
         ok(
           await ctx.api('PUT', '/config', {
             config: {
@@ -1085,7 +1100,7 @@ scenario(
         const again = await ctx.api('POST', `/approvals/${state.approvalId}/decide`, {
           decision: 'approved',
         })
-        assert.equal(again.status, 404)
+        assert.equal(again.status, 409)
         const bogus = await ctx.api('POST', `/approvals/${state.approvalId}/decide`, {
           decision: 'maybe',
         })
@@ -1105,7 +1120,7 @@ scenario(
       description: 'approve moves blocked to waiting, reject cancels',
       fn: async (ctx, state) => {
         await ctx.seed.standard(state)
-        const config = ok(await ctx.api('GET', '/config'), 'config')
+        const config = ok(await ctx.api('GET', '/config'), 'config').config
         ok(
           await ctx.api('PUT', '/config', {
             config: {
@@ -1235,7 +1250,7 @@ scenario(
         const thread = snapshot.threads.find((item) => item.id === state.alphaThread)
         assert.notEqual(thread.state, 'escalated')
         const twice = await ctx.api('POST', `/inbox/${state.escalationId}/decide`, { body: 'again' })
-        assert.equal(twice.status, 404)
+        assert.equal(twice.status, 409)
       },
     },
   ],

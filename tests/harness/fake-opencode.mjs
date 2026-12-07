@@ -11,7 +11,14 @@ if (args.includes('--version') || args.includes('-v')) {
   process.exit(0)
 }
 
-const prompt = args.at(-1) ?? ''
+const promptArg = args.at(-1) ?? ''
+const prompt = (() => {
+  try {
+    return fs.readFileSync(promptArg, 'utf8')
+  } catch {
+    return promptArg
+  }
+})()
 
 function emit(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`)
