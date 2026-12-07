@@ -109,6 +109,26 @@ Runtime failures are classified into actionable messages for provider quota
 missing commands. Engine steps are derived from the JSON event stream, not from
 a fixed five-step template.
 
+## Desktop application
+
+The Tauri shell embeds the Rust control plane and the built React console in a
+single executable. It starts the backend on an ephemeral loopback port and opens
+the native WebView window against it.
+
+```bash
+npm install
+npm run build --prefix legacy/frontend
+rm -rf web/dist && cp -R legacy/frontend/dist web/dist
+npx tauri build --no-bundle
+copy src-tauri/target/release/relay-desktop.exe release/RELAY.exe
+```
+
+The committed build is `release/RELAY.exe`. Runtime data lives in
+`%APPDATA%\com.relay.desktop`: SQLite state, worktrees, artifacts and the
+extracted web assets. The app scans `PATH`, `%APPDATA%\npm` and common
+Homebrew/Unix bin directories for `pi`, `dsh` and `opencode` on launch, so a
+different machine discovers its own CLI installations without a rebuild.
+
 ## API surface
 
 `GET /api/v1/bootstrap`, `/config`, `/projects`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream` (SSE, `Last-Event-ID` replay); `POST` counterparts for register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept; `PATCH` for config, mission, thread and handoff. `guide`/`pause`/`resume` intentionally return `422 CAPABILITY_UNSUPPORTED` because the CLI-stream adapters have no mid-run control channel.

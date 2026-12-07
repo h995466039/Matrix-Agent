@@ -49,7 +49,11 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - Real engine smoke: PI passes with 11 derived steps and live output; DSH/OpenCode surface quota errors.
   - Visible audit: no page overflow at 760/900/1024/1280/1440; responsive screenshots in `F:\Temp\relay-live\shots\responsive-*.png`.
 - [x] T7. Commit and push to GitHub.
-  - Commit `b2315c8` pushed to `origin/main`.
+  - Initial commit `b2315c8`; final follow-up commit contains engine/UI/Tauri fixes.
+- [x] T8. Package the desktop executable with the backend embedded.
+  - Tauri v2 shell embeds the Rust control plane and `web/dist` via `include_dir`; runtime data lives in `%APPDATA%\com.relay.desktop`.
+  - Built `src-tauri/target/release/relay-desktop.exe` and copied it to `release/RELAY.exe` (~18 MB).
+  - Packaged app verified: embedded `/api/v1/health` is nominal, `window.relayDesktop` bridge is present, window controls render, and the app resolves `pi.cmd`, `dsh.cmd`, `opencode.cmd` from this machine.
 
 ## Evidence
 

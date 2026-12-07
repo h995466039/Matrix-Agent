@@ -36,18 +36,40 @@ fn sanitize(value: &str) -> String {
 
 fn default_command(harness: &str) -> String {
     let base = harness.to_lowercase();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    // PATH is authoritative, but npm/Homebrew installs are commonly outside
+    // the environment inherited by a GUI/desktop process. Scan the usual
+    // machine-wide locations so a different machine is discovered on launch.
     #[cfg(windows)]
     {
-        // `std::process::Command` does not apply PATHEXT, so a bare `pi`
-        // would not find the npm `pi.cmd` shim. Resolve the real shim once.
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path) {
-                for ext in [".cmd", ".exe", ".bat"] {
-                    let candidate = dir.join(format!("{base}{ext}"));
-                    if candidate.is_file() {
-                        return candidate.to_string_lossy().to_string();
-                    }
-                }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            dirs.push(std::path::PathBuf::from(home).join("AppData/Roaming/npm"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(std::path::PathBuf::from(&home).join(".local/bin"));
+            dirs.push(std::path::PathBuf::from(&home).join(".npm-global/bin"));
+        }
+        dirs.push(std::path::PathBuf::from("/usr/local/bin"));
+        dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
+    }
+    let extensions: &[&str] = if cfg!(windows) {
+        &[".cmd", ".exe", ".bat", ""]
+    } else {
+        &["", ".exe"]
+    };
+    for dir in dirs {
+        for ext in extensions {
+            let candidate = dir.join(format!("{base}{ext}"));
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
             }
         }
     }
@@ -881,19 +903,31 @@ impl StepTracker {
                 let ending = lower.ends_with("_end")
                     || lower.ends_with("_finish")
                     || matches!(lower.as_str(), "end" | "turn_end" | "step_end");
+                let phase_label = match lower.as_str() {
+                    "turn_start" => Some(("开始回合", "Turn started")),
+                    "step_start" => Some(("开始步骤", "Step started")),
+                    "turn_end" => Some(("回合完成", "Turn completed")),
+                    "step_end" => Some(("步骤完成", "Step completed")),
+                    _ => None,
+                };
                 if ending {
                     self.finish_active("done");
+                    // Status ends are bookkeeping; do not create a new step
+                    // unless the engine attached a human-readable message.
                     if !message.is_empty() {
                         let label = clip(&message, STEP_LABEL_LIMIT);
                         self.push(label.clone(), label, "done");
                     }
                 } else {
-                    let source = if message.is_empty() { phase } else { message };
-                    let (label, label_en) = if source.is_empty() {
-                        ("引擎状态".to_string(), "Engine status".to_string())
-                    } else {
-                        let label = clip(&source, STEP_LABEL_LIMIT);
+                    let (label, label_en) = if let Some((zh, en)) = phase_label {
+                        (zh.to_string(), en.to_string())
+                    } else if !message.is_empty() {
+                        let label = clip(&message, STEP_LABEL_LIMIT);
                         (label.clone(), label)
+                    } else if !phase.is_empty() {
+                        (phase.clone(), phase)
+                    } else {
+                        ("引擎状态".to_string(), "Engine status".to_string())
                     };
                     self.push(label, label_en, "active");
                 }
@@ -920,13 +954,44 @@ impl StepTracker {
             }
             "final" => {
                 let text = field_text(event, &["text", "message"]);
+                let reason_value = event.get("reason").unwrap_or(&Value::Null);
                 let reason = field_text(event, &["reason"]);
-                let failed = matches!(
-                    reason.to_ascii_lowercase().as_str(),
-                    "aborted" | "abort" | "error" | "failed" | "cancel" | "canceled" | "timeout"
+                let reason_kind = reason_value
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let has_error = reason_value.get("error").is_some()
+                    || event.get("error").is_some()
+                    || !matches!(reason_kind.as_str(), "" | "completed" | "stop" | "success");
+                let failed = has_error
+                    || matches!(
+                        reason.to_ascii_lowercase().as_str(),
+                        "aborted"
+                            | "abort"
+                            | "error"
+                            | "failed"
+                            | "cancel"
+                            | "canceled"
+                            | "timeout"
+                    );
+                let summary = if text.is_empty() {
+                    if reason.is_empty() {
+                        reason_kind
+                    } else {
+                        reason
+                    }
+                } else {
+                    text
+                };
+                let index = self.text_step(
+                    &summary,
+                    if failed {
+                        ("引擎失败", "Engine failed")
+                    } else {
+                        ("最终结果", "Final result")
+                    },
                 );
-                let summary = if text.is_empty() { reason } else { text };
-                let index = self.text_step(&summary, ("最终结果", "Final result"));
                 if failed {
                     if let Some(step) = self.steps.get_mut(index) {
                         step.state = "failed".to_string();
@@ -1031,6 +1096,22 @@ impl StepTracker {
                     text = value_text(event, 0);
                 }
                 self.text_step(&text, ("输出", "Output"));
+            }
+            "error" => {
+                let summary = event
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| event.get("message").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(index) = self.steps.iter().rposition(|step| step.state == "active") {
+                    self.complete(index, "failed", Some(summary));
+                } else {
+                    let index = self.text_step(&summary, ("引擎失败", "Engine failed"));
+                    if let Some(step) = self.steps.get_mut(index) {
+                        step.state = "failed".to_string();
+                    }
+                }
             }
             "final" | "done" | "result" => {
                 let text = field_text(event, &["text", "message"]);
@@ -2027,6 +2108,43 @@ mod tests {
         assert!(steps[1].summary.contains("2 passed"));
         assert_eq!(steps[2].label, "Applied requested DSH edits.");
         assert_eq!(steps[3].label, "Done.");
+    }
+
+    #[test]
+    fn dsh_status_labels_are_human_readable_and_errors_fail_the_step() {
+        let mut tracker = StepTracker::default();
+        tracker.apply("DSH", &json!({ "type": "status", "phase": "turn_start" }));
+        tracker.apply("DSH", &json!({ "type": "status", "phase": "step_start" }));
+        tracker.apply(
+            "DSH",
+            &json!({
+                "type": "final",
+                "reason": { "kind": "error", "error": { "code": "QUOTA" } },
+                "text": "429 insufficient_quota"
+            }),
+        );
+        let steps = tracker.steps();
+        assert_eq!(steps[0].label, "开始回合");
+        assert_eq!(steps[1].label, "开始步骤");
+        assert_eq!(steps.last().unwrap().state, "failed");
+        assert!(steps.last().unwrap().summary.contains("insufficient_quota"));
+    }
+
+    #[test]
+    fn opencode_error_marks_the_active_step_failed() {
+        let mut tracker = StepTracker::default();
+        tracker.apply("OPENCODE", &json!({ "type": "step_start" }));
+        tracker.apply(
+            "OPENCODE",
+            &json!({
+                "type": "error",
+                "error": { "message": "429 insufficient_quota" }
+            }),
+        );
+        let steps = tracker.steps();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].state, "failed");
+        assert!(steps[0].summary.contains("insufficient_quota"));
     }
 
     #[test]
