@@ -628,6 +628,7 @@ async fn create_mission(
         project_ids,
         status: "planned".into(),
         dependencies: Vec::new(),
+        coordinator: crate::model::CoordinatorConfig::default(),
         created_at: now_iso(),
         updated_at: now_iso(),
     };
@@ -917,6 +918,31 @@ async fn create_turn_inner(
     prompt: &str,
     harness: Option<String>,
 ) -> Result<Value, ApiError> {
+    let coordinator_decision = crate::coordinator::preflight(
+        &state.runtime,
+        mission_id,
+        thread_id,
+        task,
+        prompt,
+        harness.as_deref(),
+    )
+    .await
+    .map_err(|message| {
+        err(
+            StatusCode::BAD_GATEWAY,
+            "COORDINATOR_FAILED",
+            format!("Coordinator could not decide: {message}"),
+        )
+    })?;
+    if let Some(decision) = &coordinator_decision {
+        if decision.decision == "block" {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "COORDINATOR_BLOCKED",
+                format!("Coordinator blocked the dispatch: {}", decision.reason),
+            ));
+        }
+    }
     let result = state
         .store
         .mutate(|data| -> Result<Value, String> {
@@ -1663,8 +1689,11 @@ async fn accept_evidence(
             if run.state != "waiting" {
                 return Err("Run is not waiting for acceptance.".into());
             }
-            if run.evidence.tests_passed == 0 && run.handoff_artifact_id.is_none() {
-                return Err("No passing tests or handoff are recorded.".into());
+            if run.evidence.tests_passed == 0
+                && run.handoff_artifact_id.is_none()
+                && run.evidence.files_touched == 0
+            {
+                return Err("No passing tests, changed files or handoff are recorded.".into());
             }
             let outbound: Vec<String> = data
                 .edges

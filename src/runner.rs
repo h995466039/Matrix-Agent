@@ -380,10 +380,15 @@ pub fn harness_args(run: &Run, prompt_file: &str) -> Vec<String> {
                 run.id.clone(),
                 "--approve".into(),
             ];
-            // PI resolves provider/model from settings.json. Passing an
-            // explicit --provider here fails when the user's models.json has
-            // a schema warning, even though the native default still works.
-            // The engine-selection save path writes settings.json instead.
+            if !run.provider.is_empty() && !run.model.is_empty() {
+                args.push("--provider".into());
+                args.push(run.provider.clone());
+                args.push("--model".into());
+                args.push(run.model.clone());
+            } else if !run.model.is_empty() {
+                args.push("--model".into());
+                args.push(run.model.clone());
+            }
             if !run.reasoning_effort.is_empty() && run.reasoning_effort != "default" {
                 args.push("--thinking".into());
                 args.push(run.reasoning_effort.clone());
@@ -498,7 +503,7 @@ fn append_raw(command: &mut std::process::Command, line: &str) {
     command.arg(line);
 }
 
-fn build_child(
+pub(crate) fn build_child(
     state: &Runtime,
     run: &Run,
     prompt_path: &Path,
@@ -534,8 +539,13 @@ fn build_child(
             std::process::Stdio::piped()
         } else {
             std::process::Stdio::null()
-        });
+        })
+        .kill_on_drop(true);
     child.spawn()
+}
+
+pub fn clip_for_prompt(value: &str, limit: usize) -> String {
+    clip(value, limit)
 }
 
 const STEP_TEXT_LIMIT: usize = 240;
@@ -890,6 +900,23 @@ impl StepTracker {
             }
             "message_end" => {
                 let message = event.get("message").unwrap_or(event);
+                let stop_reason = field_text(message, &["stopReason"]);
+                let error_message = field_text(message, &["errorMessage"]);
+                if stop_reason == "error" || !error_message.is_empty() {
+                    let summary = if error_message.is_empty() {
+                        "Engine request failed".to_string()
+                    } else {
+                        error_message
+                    };
+                    self.final_text = Some(clip(&summary, 2_000));
+                    let index = self.push("引擎失败".into(), "Engine failed".into(), "failed");
+                    if let Some(step) = self.steps.get_mut(index) {
+                        let summary = clip(&summary, STEP_TEXT_LIMIT);
+                        step.summary = summary.clone();
+                        step.summary_en = summary;
+                    }
+                    return true;
+                }
                 let has_tool = message
                     .get("content")
                     .and_then(Value::as_array)
@@ -1752,6 +1779,14 @@ pub async fn run_pipeline(state: Arc<Runtime>, run_id: String) {
         if kind == "error" {
             outcome_ok = false;
         }
+        if value.pointer("/message/stopReason").and_then(Value::as_str) == Some("error")
+            || value
+                .pointer("/message/errorMessage")
+                .and_then(Value::as_str)
+                .is_some_and(|message| !message.is_empty())
+        {
+            outcome_ok = false;
+        }
         if value
             .get("aborted")
             .and_then(|item| item.as_bool())
@@ -2004,6 +2039,13 @@ pub async fn finalize(
             }
         })
         .await;
+    if final_state == "waiting" {
+        let coordinator_state = Arc::clone(state);
+        let coordinator_run = run_id.to_string();
+        tokio::spawn(async move {
+            crate::coordinator::review_run(coordinator_state, coordinator_run).await;
+        });
+    }
     emit(
         state,
         "run.updated",
@@ -2057,10 +2099,12 @@ mod tests {
         let pi = harness_args(&run, "/tmp/p.md");
         assert!(pi.contains(&"@/tmp/p.md".to_string()));
         assert!(pi.contains(&"-p".to_string()));
+        assert!(pi.contains(&"--provider".to_string()));
+        assert!(pi.contains(&"relay".to_string()));
+        assert!(pi.contains(&"--model".to_string()));
+        assert!(pi.contains(&"gpt-5.6-luna".to_string()));
         assert!(pi.contains(&"--thinking".to_string()));
         assert!(pi.contains(&"high".to_string()));
-        assert!(!pi.contains(&"--provider".to_string()));
-        assert!(!pi.contains(&"--model".to_string()));
         let dsh = Run {
             harness: "DSH".into(),
             ..run.clone()

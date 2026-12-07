@@ -196,6 +196,7 @@ export async function startRelay({
       RELAY_ALLOWED_WORKTREE_ROOTS: worktrees,
       RELAY_WEB_DIR: fixture('web/dist'),
       RELAY_PROBE_ON_START: 'false',
+      RELAY_COORDINATOR: 'off',
       RELAY_AUTH_TOKEN: token,
       ...(fakeHarnesses ? fakeCommands(scratch) : {}),
     },

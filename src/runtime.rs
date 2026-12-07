@@ -46,6 +46,7 @@ pub struct RuntimeConfig {
     pub commands: HashMap<String, String>,
     pub auth_token: String,
     pub probe_on_start: bool,
+    pub coordinator_enabled: bool,
 }
 
 impl RuntimeConfig {
@@ -92,6 +93,15 @@ impl RuntimeConfig {
             commands,
             auth_token: env::var("RELAY_AUTH_TOKEN").unwrap_or_default(),
             probe_on_start: env::var("RELAY_PROBE_ON_START")
+                .map(|value| {
+                    !matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "0" | "false" | "off" | "no"
+                    )
+                })
+                .unwrap_or(true),
+            coordinator_enabled: env::var("RELAY_COORDINATOR")
+                .or_else(|_| env::var("RELAY_COORDINATOR_ENABLED"))
                 .map(|value| {
                     !matches!(
                         value.to_ascii_lowercase().as_str(),

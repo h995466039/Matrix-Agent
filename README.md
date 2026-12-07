@@ -155,6 +155,23 @@ A real DSH validation swept the native catalog and found
 turns passed, both dependency handoffs froze, and the changes were fast-forwarded
 into the TodoPomodoro repositories (AUTH 8 tests, API 18 tests).
 
+## Collaboration coordinator
+
+Every mission has a default PI coordinator. It is an engine-backed decision
+point, not a rules engine:
+
+- **Before dispatch** it reviews the mission, target thread, dependency edges
+  and prompt, then returns `allow` or `block`. A block returns
+  `409 COORDINATOR_BLOCKED` with the reason.
+- **Before acceptance** it reviews the run result, tests, changed files and
+  handoff, then returns `approve` or `rework`. Approval accepts the evidence,
+  synthesizes a handoff draft when an outbound edge needs one, freezes the edge
+  and completes the mission when all threads are done.
+- Decisions are stored on the mission and run, shown in the collaboration room
+  and the run drawer, and survive restarts.
+- `RELAY_COORDINATOR=off` is the test/debug kill switch; the desktop app runs
+  with the coordinator enabled by default.
+
 ## API surface
 
 `GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream` (SSE, `Last-Event-ID` replay); `PUT /engines/:harness/config` reads/writes the native engine selection; `POST` counterparts for register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept; `PATCH` for config, mission, thread and handoff. `guide`/`pause`/`resume` intentionally return `422 CAPABILITY_UNSUPPORTED` because the CLI-stream adapters have no mid-run control channel.

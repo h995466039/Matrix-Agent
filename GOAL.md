@@ -88,6 +88,13 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - `parse_tests` only accepts machine-generated summaries; agent prose such as “sandbox failed” no longer becomes 192 fake failed tests.
   - Startup re-parses affected historical run logs once, repairing false failure counts while keeping real failing summaries.
   - The collaboration thread now adopts the harness used by the dispatched turn, so the room shows DSH rather than the project default.
+- [x] T16. Adapt PI model selection and add the default collaboration coordinator.
+  - PI now resolves model catalogs correctly, repairs legacy `compat.thinkingFormat: "reasoning_effort"` to `"openai"` with a backup, and passes explicit `--provider/--model/--thinking`.
+  - PI API errors inside the JSON event stream (`stopReason: "error"`) now fail the run instead of being counted as completed.
+  - Real PI run `RUN-5B16D06E` completed with `deepseek / deepseek-flash / high` and returned `PI ADAPT OK`.
+  - Each mission has a default PI coordinator. Before dispatch it returns allow/block; before acceptance it returns approve/rework. Decisions are persisted on the mission and run, shown in the collaboration room and run drawer.
+  - Coordinator approval auto-accepts a waiting run, creates a handoff draft when an outbound dependency needs one, freezes the edge and closes the mission when every thread is complete.
+  - Real checks: preflight allow 4.7s (`MSN-E867B156`), dependency-order block 4.3s (`MSN-A2A5A3AC`), file delivery auto-accepted (`MSN-46025E6E`), and a two-repo AUTH → API coordinator-managed handoff completed (`MSN-83E2BDF0`).
 
 ## Evidence
 

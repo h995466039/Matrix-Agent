@@ -148,6 +148,49 @@ impl Default for Project {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CoordinatorDecision {
+    pub id: String,
+    pub phase: String,
+    pub decision: String,
+    pub reason: String,
+    pub guidance: String,
+    pub created_at: String,
+    pub thread_id: Option<String>,
+    pub run_id: Option<String>,
+    pub model: String,
+    pub latency_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CoordinatorConfig {
+    pub enabled: bool,
+    pub harness: String,
+    pub provider: String,
+    pub model: String,
+    pub reasoning_effort: String,
+    pub instructions: String,
+    pub last_decision: Option<CoordinatorDecision>,
+    pub history: Vec<CoordinatorDecision>,
+}
+
+impl Default for CoordinatorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            harness: "PI".into(),
+            provider: String::new(),
+            model: String::new(),
+            reasoning_effort: String::new(),
+            instructions: "Review the mission state as the team coordinator. Protect dependency order, require a usable handoff before downstream work, and reject completion when evidence is missing or the task goal is not met.".into(),
+            last_decision: None,
+            history: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Mission {
@@ -159,6 +202,7 @@ pub struct Mission {
     pub project_ids: Vec<String>,
     pub status: String,
     pub dependencies: Vec<Dependency>,
+    pub coordinator: CoordinatorConfig,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -174,6 +218,7 @@ impl Default for Mission {
             project_ids: Vec::new(),
             status: "planned".into(),
             dependencies: Vec::new(),
+            coordinator: CoordinatorConfig::default(),
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -345,6 +390,7 @@ pub struct Run {
     pub last_output_at: Option<String>,
     pub last_output: Option<String>,
     pub engine_result: Option<String>,
+    pub coordinator: Option<CoordinatorDecision>,
     pub steps: Vec<RunStep>,
     pub created_at: String,
     pub updated_at: String,
@@ -384,6 +430,7 @@ impl Default for Run {
             last_output_at: None,
             last_output: None,
             engine_result: None,
+            coordinator: None,
             steps: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),

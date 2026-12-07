@@ -7,6 +7,7 @@
 //! a scratch Git repository and the fake harness CLIs.
 
 pub mod app;
+pub mod coordinator;
 pub mod db;
 pub mod engine_config;
 pub mod legacy;

@@ -151,6 +151,7 @@ pub async fn start() -> Harness {
         .collect(),
         auth_token: String::new(),
         probe_on_start: false,
+        coordinator_enabled: false,
     };
     std::fs::create_dir_all(&config.worktrees_root).expect("worktrees");
     std::fs::create_dir_all(&config.logs_dir).expect("logs");

@@ -252,6 +252,7 @@ fn pi_read() -> EngineSnapshot {
     };
     let mut providers = Vec::new();
     let mut reasoning_options: Vec<String> = Vec::new();
+    let mut invalid_thinking_formats = 0usize;
     if let Some(map) = models.get("providers").and_then(Value::as_object) {
         for (provider, entry) in map {
             let mut items = Vec::new();
@@ -261,6 +262,13 @@ fn pi_read() -> EngineSnapshot {
                         continue;
                     };
                     let name = model.get("name").and_then(Value::as_str).unwrap_or(id);
+                    if model
+                        .pointer("/compat/thinkingFormat")
+                        .and_then(Value::as_str)
+                        == Some("reasoning_effort")
+                    {
+                        invalid_thinking_formats += 1;
+                    }
                     let mut options = Vec::new();
                     if let Some(levels) = model.get("thinkingLevelMap").and_then(Value::as_object) {
                         for (level, mapped) in levels {
@@ -288,6 +296,11 @@ fn pi_read() -> EngineSnapshot {
             providers.push(json!({ "id": provider, "models": items }));
         }
     }
+    if invalid_thinking_formats > 0 {
+        defaults.warnings.push(format!(
+            "{invalid_thinking_formats} 个 PI 模型使用了不支持的 compat.thinkingFormat='reasoning_effort'；点击“保存到引擎”会自动修复为 'openai'，否则 PI 不会识别这些供应商。"
+        ));
+    }
     let mut reasoning_options = canonical_reasoning(reasoning_options);
     if reasoning_options.is_empty() {
         reasoning_options = canonical_reasoning(
@@ -304,7 +317,7 @@ fn pi_read() -> EngineSnapshot {
         notes: vec![
             "PI 会在每次启动时读取 settings.json 中的 defaultProvider/defaultModel/defaultThinkingLevel。"
                 .into(),
-            "RELAY 下发时会追加 --thinking；provider/model 由 settings.json 生效（显式 --provider 会触发 PI 的 models.json 校验）。"
+            "RELAY 下发时显式追加 --provider/--model/--thinking；保存到引擎会同时写入 settings.json 并修复 models.json 中旧的 thinkingFormat 值。"
                 .into(),
         ],
         supports_write: settings_path.exists(),
@@ -316,12 +329,53 @@ fn pi_snapshot() -> EngineSnapshot {
     pi_read()
 }
 
+fn normalize_pi_models(path: &Path) -> Result<Option<PathBuf>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut models = read_json(path)?;
+    let mut changed = 0usize;
+    if let Some(providers) = models.get_mut("providers").and_then(Value::as_object_mut) {
+        for entry in providers.values_mut() {
+            if let Some(items) = entry.get_mut("models").and_then(Value::as_array_mut) {
+                for model in items {
+                    let Some(compat) = model.get_mut("compat").and_then(Value::as_object_mut)
+                    else {
+                        continue;
+                    };
+                    let Some(format) = compat.get_mut("thinkingFormat") else {
+                        continue;
+                    };
+                    if format.as_str() == Some("reasoning_effort") {
+                        *format = json!("openai");
+                        changed += 1;
+                    }
+                }
+            }
+        }
+    }
+    if changed == 0 {
+        return Ok(None);
+    }
+    let backup_path = backup(path)?;
+    write_json(path, &models)?;
+    Ok(Some(backup_path))
+}
+
 fn pi_write(provider: &str, model: &str, reasoning: &str) -> Result<Vec<String>, String> {
     if model.is_empty() {
         return Err("PI model cannot be empty.".into());
     }
     let dir = pi_dir().ok_or_else(|| "Cannot locate the PI agent directory.".to_string())?;
     let path = dir.join("settings.json");
+    let models_path = dir.join("models.json");
+    let mut notes = Vec::new();
+    if let Some(backup_path) = normalize_pi_models(&models_path)? {
+        notes.push(format!(
+            "PI models.json 的 thinkingFormat 已修复为 openai（备份 {}）。",
+            backup_path.display()
+        ));
+    }
     let mut settings = read_json(&path)?;
     let backup_path = backup(&path)?;
     if !provider.is_empty() {
@@ -349,11 +403,12 @@ fn pi_write(provider: &str, model: &str, reasoning: &str) -> Result<Vec<String>,
         settings["defaultThinkingLevel"] = json!(reasoning);
     }
     write_json(&path, &settings)?;
-    Ok(vec![format!(
+    notes.push(format!(
         "PI 设置已写入 {}（备份 {}）。",
         path.display(),
         backup_path.display()
-    )])
+    ));
+    Ok(notes)
 }
 
 // -------------------------------------------------------------------- DSH
