@@ -67,17 +67,105 @@ fn previous_number(tokens: &[&str], index: usize) -> Option<u32> {
     None
 }
 
+fn value_after(line: &str, key: &str) -> Option<u32> {
+    let index = line.find(key)? + key.len();
+    line[index..]
+        .trim_start_matches(|ch: char| !ch.is_ascii_digit())
+        .split(|ch: char| !ch.is_ascii_digit())
+        .next()
+        .and_then(|value| value.parse().ok())
+}
+
+/// A line is treated as a test summary only when it is machine-generated.
+/// Agent prose often contains the word "failed" ("the sandbox failed with
+/// Win32 5"), which must not become a fake test failure count.
+fn is_test_summary(line: &str) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    if line.starts_with("tests")
+        || line.starts_with("test result")
+        || line.starts_with("ran ")
+        || line == "ok"
+        || line.starts_with("ok (")
+        || line.starts_with("failed (")
+        || line.starts_with("passed!")
+        || line.starts_with("failed!")
+    {
+        return true;
+    }
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > 10 {
+        return false;
+    }
+    tokens.iter().all(|token| {
+        let core = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        core.chars().all(|ch| ch.is_ascii_digit())
+            || matches!(
+                core,
+                "passed"
+                    | "failed"
+                    | "skipped"
+                    | "total"
+                    | "tests"
+                    | "test"
+                    | "ignored"
+                    | "passing"
+                    | "failing"
+                    | "errors"
+                    | "error"
+                    | "failures"
+                    | "failure"
+                    | "ok"
+                    | "in"
+                    | "ms"
+                    | "s"
+            )
+    })
+}
+
 pub fn parse_tests(text: &str) -> (u32, u32) {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
     let mut passed = 0;
     let mut failed = 0;
-    for (index, token) in tokens.iter().enumerate() {
-        let lower = token.to_ascii_lowercase();
-        if lower.contains("passed") {
-            passed += previous_number(&tokens, index).unwrap_or(0);
+    let mut ran: u32 = 0;
+    for raw in text.lines() {
+        let line = raw.trim().to_ascii_lowercase();
+        if line.starts_with("ran ") {
+            ran = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            continue;
         }
-        if lower.contains("failed") {
-            failed += previous_number(&tokens, index).unwrap_or(0);
+        if ran > 0 && (line == "ok" || line.starts_with("ok (")) {
+            passed = ran;
+            failed = 0;
+            continue;
+        }
+        if line.starts_with("failed (") {
+            let failures = value_after(&line, "failures=").unwrap_or(0);
+            let errors = value_after(&line, "errors=").unwrap_or(0);
+            let total_failed = failures + errors;
+            if ran > 0 {
+                failed = total_failed;
+                passed = ran.saturating_sub(total_failed);
+            } else {
+                failed += total_failed;
+            }
+            continue;
+        }
+        if !is_test_summary(&line) {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            if token.starts_with("passed") {
+                passed += previous_number(&tokens, index).unwrap_or(0);
+            }
+            if token.starts_with("failed") {
+                failed += previous_number(&tokens, index).unwrap_or(0);
+            }
         }
     }
     (passed, failed)
@@ -269,6 +357,21 @@ mod tests {
         assert_eq!(parse_tests("Tests  3 passed (3)"), (3, 0));
         assert_eq!(parse_tests("2 passed (2)\n1 failed"), (2, 1));
         assert_eq!(parse_tests("no test output"), (0, 0));
+        assert_eq!(parse_tests("Ran 8 tests in 0.526s\n\nOK"), (8, 0));
+        assert_eq!(
+            parse_tests("Ran 2 tests in 0.1s\nFAILED (failures=1, errors=1)"),
+            (0, 2)
+        );
+        assert_eq!(
+            parse_tests("test result: ok. 35 passed; 0 failed; 0 ignored"),
+            (35, 0)
+        );
+        assert_eq!(
+            parse_tests(
+                "Error: sandbox-local workspace grant failed: SetNamedSecurityInfoW failed (Win32 5); the command did not run"
+            ),
+            (0, 0)
+        );
     }
 
     #[test]

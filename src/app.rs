@@ -970,6 +970,22 @@ async fn create_turn_inner(
                     ..Default::default()
                 });
             let native = crate::engine_config::native_defaults(&harness_name);
+            // The registry snapshot can be stale when a repository changed
+            // outside RELAY. Branch every run from the repository's current
+            // HEAD so agents never start from an old scaffold.
+            let head_commit =
+                crate::util::run_git(Some(FsPath::new(&project.path)), &["rev-parse", "HEAD"])
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+            let base_commit = head_commit
+                .clone()
+                .unwrap_or_else(|| project.last_commit.clone());
+            if let Some(head) = head_commit {
+                if let Some(stored) = data.projects.get_mut(&project_id) {
+                    stored.last_commit = head;
+                }
+            }
             let run = Run {
                 id: id("RUN"),
                 mission_id: mission_id.to_string(),
@@ -1002,13 +1018,14 @@ async fn create_turn_inner(
                 } else {
                     "queued".into()
                 }),
-                base_commit: project.last_commit.clone(),
+                base_commit,
                 created_at: now_iso(),
                 updated_at: now_iso(),
                 ..Run::default()
             };
             if let Some(thread) = data.threads.get_mut(thread_id) {
                 thread.turn_count = turn_count;
+                thread.harness = run.harness.clone();
                 thread.state = if inbound {
                     "waiting_dependency"
                 } else {

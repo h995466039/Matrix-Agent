@@ -149,6 +149,12 @@ engine-selection keys; unrelated settings and comments are preserved. Each run
 snapshots the values it was dispatched with, so the run drawer shows the exact
 `provider / model / reasoningEffort` after the fact.
 
+A real DSH validation swept the native catalog and found
+`magpie/opencode-go/iceman-contributor-free` as the first working route. Mission
+`MSN-B197A9D5` then ran a three-repo AUTH → API → WEB collaboration: all three
+turns passed, both dependency handoffs froze, and the changes were fast-forwarded
+into the TodoPomodoro repositories (AUTH 8 tests, API 18 tests).
+
 ## API surface
 
 `GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream` (SSE, `Last-Event-ID` replay); `PUT /engines/:harness/config` reads/writes the native engine selection; `POST` counterparts for register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept; `PATCH` for config, mission, thread and handoff. `guide`/`pause`/`resume` intentionally return `422 CAPABILITY_UNSUPPORTED` because the CLI-stream adapters have no mid-run control channel.

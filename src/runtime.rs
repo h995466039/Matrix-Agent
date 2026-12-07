@@ -116,6 +116,21 @@ pub async fn start(config: RuntimeConfig, store: Arc<Store>) -> Result<Arc<Runti
                     run.result = Some("Server restarted while the run was active.".into());
                     run.pid = None;
                 }
+                // Older versions counted agent prose ("sandbox failed") as a
+                // failing test. Re-parse affected run logs once with the
+                // summary-only parser; a real failing suite still has its
+                // machine-generated summary in the log.
+                if run.evidence.tests_failed > 0 && !run.log_path.is_empty() {
+                    if let Ok(log) = std::fs::read_to_string(&run.log_path) {
+                        let (passed, failed) = crate::util::parse_tests(&log);
+                        if passed != run.evidence.tests_passed
+                            || failed != run.evidence.tests_failed
+                        {
+                            run.evidence.tests_passed = passed;
+                            run.evidence.tests_failed = failed;
+                        }
+                    }
+                }
             }
             for project in data.projects.values_mut() {
                 project.writer_lock = None;

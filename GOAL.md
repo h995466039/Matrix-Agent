@@ -78,6 +78,16 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - Provider, model and reasoning all use the shared `Picker` component; the native `<select>`/`<datalist>` controls were removed.
   - The model picker searches the engine catalog, shows the model ID with its display name, includes a custom current value, and switches to the first valid model when the provider changes.
   - UI acceptance asserts zero native selects/datalists and nine shared pickers across the three engine panels.
+- [x] T14. Find a working DSH model and run a real three-repo collaboration.
+  - Swept the native DSH catalog in cost order; the first candidate, `magpie/opencode-go/iceman-contributor-free`, completed a real probe in 8s with `DSH MODEL OK`.
+  - Mission `MSN-B197A9D5` (`MSN-DE35B87D`) ran AUTH → API → WEB through DSH: all three turns passed, both dependency edges froze with handoffs, and the room records 6 messages / pair counts.
+  - AUTH added `GET /version` + test (8 tests pass), API added `GET /version` + test (18 tests pass), WEB added the service-versions footer.
+  - The three branches were fast-forwarded into `F:\Project\TodoPomodoro\{auth,api,web}` and re-tested there.
+- [x] T15. Fix stale base commits and false test counts found during the DSH run.
+  - Every new turn now resolves the repository's current `HEAD` and persists it, instead of branching from a stale registry snapshot.
+  - `parse_tests` only accepts machine-generated summaries; agent prose such as “sandbox failed” no longer becomes 192 fake failed tests.
+  - Startup re-parses affected historical run logs once, repairing false failure counts while keeping real failing summaries.
+  - The collaboration thread now adopts the harness used by the dispatched turn, so the room shows DSH rather than the project default.
 
 ## Evidence
 
