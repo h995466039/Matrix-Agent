@@ -554,6 +554,7 @@ pub fn run(data: &Data, run: &Run) -> Value {
         "taskId": format!("TSK-{}", run.id.trim_start_matches("RUN-")),
         "task": run.task,
         "taskEn": run.task,
+        "prompt": run.prompt,
         "projectId": run.project_id,
         "projectCode": project.map(|item| item.code.clone()).unwrap_or_default(),
         "projectName": project.map(|item| item.name.clone()).unwrap_or_default(),

@@ -583,6 +583,11 @@ scenario(
         assert.equal(dispatched.run.state, 'queued')
         assert.equal(dispatched.run.turnIndex, 1)
         assert.equal(dispatched.run.harness, 'PI')
+        assert.equal(
+          dispatched.run.prompt,
+          'MODE:DEFAULT implement tax rounding',
+          'the dispatched prompt is returned for node diagnostics',
+        )
         assert.equal(dispatched.lockAcquired, false)
       },
     },

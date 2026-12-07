@@ -59,6 +59,10 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - The engine's final message is persisted as `engineResult` and rendered in a dedicated “引擎返回” block so a finished turn is distinguishable from a failed one at a glance.
   - The collaboration thread card shows the latest turn result, and the live panel shows success as well as failure.
   - Real PI run `RUN-58354662` returned `ENGINE RESULT OK`; the packaged app renders it in the drawer.
+- [x] T10. Make the dispatched engine prompt inspectable in node details.
+  - `Run.prompt` is returned by the run API and rendered at the top of the drawer overview under “下发提示词”, before the execution summary.
+  - Long prompts scroll in place with “展开全部 / 收起”, can be copied in one click, and show their source path (`<worktree>/.relay/prompt.md`).
+  - Scenario coverage asserts the dispatched prompt round-trips through the run API; packaged `release/RELAY.exe` was verified with a real PI run.
 
 ## Evidence
 
