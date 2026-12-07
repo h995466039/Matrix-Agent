@@ -652,11 +652,16 @@ pub struct StepTracker {
     open_tools: HashMap<String, usize>,
     last_tool: Option<usize>,
     counter: usize,
+    final_text: Option<String>,
 }
 
 impl StepTracker {
     pub fn steps(&self) -> &[RunStep] {
         &self.steps
+    }
+
+    pub fn final_text(&self) -> Option<&str> {
+        self.final_text.as_deref()
     }
 
     pub fn finish(&mut self, state: &str) {
@@ -786,6 +791,9 @@ impl StepTracker {
             } else {
                 (fallback.0.to_string(), fallback.1.to_string())
             };
+        if !trimmed.is_empty() {
+            self.final_text = Some(clip(trimmed, 2_000));
+        }
         self.push_text(text, label, label_en)
     }
 
@@ -1104,6 +1112,9 @@ impl StepTracker {
                     .or_else(|| event.get("message").and_then(Value::as_str))
                     .unwrap_or("")
                     .to_string();
+                if !summary.is_empty() {
+                    self.final_text = Some(clip(&summary, 2_000));
+                }
                 if let Some(index) = self.steps.iter().rposition(|step| step.state == "active") {
                     self.complete(index, "failed", Some(summary));
                 } else {
@@ -1532,6 +1543,7 @@ pub async fn run_pipeline(state: Arc<Runtime>, run_id: String) {
                 current.steps.clear();
                 current.last_output_at = None;
                 current.last_output = None;
+                current.engine_result = None;
             }
         })
         .await;
@@ -1761,6 +1773,17 @@ pub async fn run_pipeline(state: Arc<Runtime>, run_id: String) {
         "done"
     });
     persist_steps(&state, &run_id, tracker.steps()).await;
+    let engine_result = tracker.final_text().map(str::to_string);
+    if let Some(text) = engine_result.clone() {
+        let _ = state
+            .store
+            .mutate(|data| {
+                if let Some(current) = data.runs.get_mut(&run_id) {
+                    current.engine_result = Some(text);
+                }
+            })
+            .await;
+    }
 
     let diff = tokio::task::block_in_place(|| collect_diff(&worktree)).unwrap_or_default();
     let checkpoint_commit = if !diff.files.is_empty() {

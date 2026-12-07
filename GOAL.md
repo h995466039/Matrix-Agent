@@ -54,6 +54,11 @@ run the three-repo TODO + Pomodoro mission against real harness CLIs.
   - Tauri v2 shell embeds the Rust control plane and `web/dist` via `include_dir`; runtime data lives in `%APPDATA%\com.relay.desktop`.
   - Built `src-tauri/target/release/relay-desktop.exe` and copied it to `release/RELAY.exe` (~18 MB).
   - Packaged app verified: embedded `/api/v1/health` is nominal, `window.relayDesktop` bridge is present, window controls render, and the app resolves `pi.cmd`, `dsh.cmd`, `opencode.cmd` from this machine.
+- [x] T9. Surface the engine's real result inside node details.
+  - The run drawer now opens with a full-width outcome banner: state, reason/summary, elapsed time, files and test counts.
+  - The engine's final message is persisted as `engineResult` and rendered in a dedicated “引擎返回” block so a finished turn is distinguishable from a failed one at a glance.
+  - The collaboration thread card shows the latest turn result, and the live panel shows success as well as failure.
+  - Real PI run `RUN-58354662` returned `ENGINE RESULT OK`; the packaged app renders it in the drawer.
 
 ## Evidence
 

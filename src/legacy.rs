@@ -14,10 +14,6 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn text(value: Option<&String>) -> String {
-    value.cloned().unwrap_or_default()
-}
-
 pub fn project(project: &Project) -> Value {
     json!({
         "id": project.id,
@@ -467,6 +463,30 @@ fn harness_heartbeat(data: &Data, harness: &str) -> u32 {
         .unwrap_or(data.config.heartbeat_sec)
 }
 
+fn run_outcome_text(state: &str) -> (&'static str, &'static str) {
+    match state {
+        "passed" => ("执行成功，证据已通过验收。", "Completed and accepted."),
+        "completed" => (
+            "引擎执行完成，等待验收。",
+            "Engine completed; awaiting review.",
+        ),
+        "waiting" => (
+            "引擎执行完成，等待人工验收。",
+            "Engine completed; waiting for acceptance.",
+        ),
+        "failed" => (
+            "引擎执行失败，请查看日志。",
+            "Engine failed; inspect the logs.",
+        ),
+        "canceled" => ("运行已取消。", "Run canceled."),
+        "blocked" => (
+            "运行已阻塞，等待人工处理。",
+            "Run blocked; waiting for a human.",
+        ),
+        _ => ("运行进行中。", "Run in progress."),
+    }
+}
+
 fn phase_text(phase: &str) -> (String, String) {
     let pair = match phase {
         "Queued" => ("排队中", "Queued"),
@@ -514,7 +534,15 @@ pub fn run(data: &Data, run: &Run) -> Value {
         .and_then(|event| event.get("text"))
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let summary = text(run.result.as_ref());
+    let fallback_outcome = run_outcome_text(&run.state);
+    let summary = run
+        .result
+        .clone()
+        .unwrap_or_else(|| fallback_outcome.0.to_string());
+    let summary_en = run
+        .result
+        .clone()
+        .unwrap_or_else(|| fallback_outcome.1.to_string());
     let (phase_zh, phase_en) = phase_text(&run.phase);
     let now = Utc::now();
     let elapsed = elapsed_seconds(run, now);
@@ -539,6 +567,8 @@ pub fn run(data: &Data, run: &Run) -> Value {
         "elapsedSeconds": elapsed,
         "lastOutputAt": run.last_output_at,
         "lastOutput": run.last_output,
+        "engineResult": run.engine_result,
+        "engineResultEn": run.engine_result,
         "idleSeconds": idle,
         "stalled": stalled,
         "pid": run.pid,
@@ -571,7 +601,7 @@ pub fn run(data: &Data, run: &Run) -> Value {
         "steps": run_steps(run),
         "result": {
             "summary": summary,
-            "summaryEn": summary,
+            "summaryEn": summary_en,
             "contractImpact": "none",
             "contractImpactEn": "none",
             "crossReview": {
