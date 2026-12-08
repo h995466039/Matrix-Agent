@@ -445,6 +445,7 @@ export interface HarnessAdapter {
 - **调度集成**：`POST /missions/:id/runs` 和 `POST /threads/:id/turns` 接受 `agentId`；Run 写入 `agent_id/agent_name/agent_name_en/agent_accent/agent_icon` 快照，RunManager 将人设前置到 prompt；显式 `harness` 优先于 Agent 默认引擎；停用 Agent 返回 `409 AGENT_DISABLED`。
 - **线程绑定**：`mission_threads.agent_id` 持久化 Agent 绑定，`PATCH /threads/:id` 可切换；协作房间展示 Agent 徽标与选择器。
 - **主题**：深色（默认）/浅色双主题，CSS 变量统一到 `tokens.css`，主题写入 `document.documentElement.dataset.theme` 与 `.app-shell[data-theme]`，门户弹窗与抽屉同步继承。
-- **视觉素材**：`frontend/public/art/` 存放生成的指挥台/档案库背景与 4 个内置 Agent 徽章（WebP，最长边 1600px / 徽章 256px）；`AgentBadge` 对内置档案显示徽章，自定义档案继续使用可选的 Lucide 图标，避免把演示素材绑死到用户数据。
+- **视觉素材**：`frontend/public/art/` 存放生成的指挥台/档案库主视觉（中继门场景与蓝图版本，1920×1080）与 4 个内置 Agent 徽章（256px）；`AgentBadge` 对内置档案显示徽章，自定义档案继续使用可选的 Lucide 图标，避免把演示素材绑死到用户数据。指挥台以生成主视觉为舞台，叠加交付率仪表、计数 KPI、信号条与卡片徽章水印。
+- **动效**：舞台缓慢漂移、扫描线、粒子、仪表绘制、KPI 计数、看板/档案卡错峰入场与实时波形均由 CSS/轻量 hook 实现，无动画库依赖；`frontend/src/useCountUp.ts` 负责数字缓动。所有动效同时遵循系统 `prefers-reduced-motion` 与设置中的 `motionMode: reduced`。
 - **静态托管**：`@fastify/static` 使用通配路由而不是启动时快照文件列表，`npm run build` 替换的新 hash 资源无需重启即可访问；`assets/` 返回一年 immutable 缓存，`index.html` 返回 `no-cache`。
 - **验证**：后端 35 个测试、前端 typecheck/lint/build、API 24 + Playwright 12 个验收场景全部通过；新增 `ui/agent-profiles` 覆盖创建、线程绑定、派发选择与停用/删除生命周期。

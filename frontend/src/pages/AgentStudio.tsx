@@ -1,14 +1,16 @@
 import { AlertTriangle, Bot, Check, Loader2, Pencil, Plus, Power, Trash2, X } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
+import type { CSSProperties } from 'react'
 import type { CreateAgentPayload, UpdateAgentPayload } from '../api'
 import { apiErrorMessage } from '../api'
 import { useDialog } from '../hooks'
 import { useLocale } from '../LocaleContext'
 import type { AgentAccent, AgentIcon, CustomAgent, Harness } from '../types'
-import { AgentBadge } from '../components/AgentBadge'
+import { AgentBadge, agentPortrait } from '../components/AgentBadge'
 import { Picker } from '../components/ui/Picker'
 import { useConfirm } from '../components/ui/ConfirmDialog'
+import { useCountUp } from '../useCountUp'
 
 interface AgentStudioProps {
   agents: CustomAgent[]
@@ -86,6 +88,10 @@ function draftFromAgent(agent: CustomAgent): AgentDraft {
     tags: agent.tags.join(', '),
     enabled: agent.enabled,
   }
+}
+
+function StatValue({ value }: { value: number }) {
+  return <strong>{useCountUp(value, 640)}</strong>
 }
 
 export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudioProps) {
@@ -240,19 +246,19 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
       <div className="agent-studio__stats">
         <div className="agent-stat">
           <span className="mono-label">{t('档案总数', 'Profiles')}</span>
-          <strong>{agents.length}</strong>
+          <StatValue value={agents.length} />
         </div>
         <div className="agent-stat">
           <span className="mono-label">{t('已启用', 'Enabled')}</span>
-          <strong>{enabledCount}</strong>
+          <StatValue value={enabledCount} />
         </div>
         <div className="agent-stat">
           <span className="mono-label">{t('累计运行', 'Runs')}</span>
-          <strong>{usageCount}</strong>
+          <StatValue value={usageCount} />
         </div>
         <div className="agent-stat">
           <span className="mono-label">{t('线程绑定', 'Thread bindings')}</span>
-          <strong>{threadCount}</strong>
+          <StatValue value={threadCount} />
         </div>
       </div>
 
@@ -279,17 +285,28 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
         </div>
       ) : (
         <div className="agent-grid">
-          {agents.map((agent) => {
+          {agents.map((agent, index) => {
             const name = locale === 'zh' ? agent.name : agent.nameEn || agent.name
             const role = locale === 'zh' ? agent.role : agent.roleEn || agent.role
             const description =
               locale === 'zh' ? agent.description : agent.descriptionEn || agent.description
+            const portrait = agentPortrait(agent.id)
             const isBusy = busy === agent.id
             return (
               <article
                 key={agent.id}
-                className={`agent-card ${agent.enabled ? '' : 'is-disabled'}`}
+                className={`agent-card agent-accent--${agent.accent} ${
+                  agent.enabled ? '' : 'is-disabled'
+                }`}
+                style={{ '--i': index } as CSSProperties}
               >
+                {portrait ? (
+                  <span
+                    className="agent-card__ghost"
+                    style={{ backgroundImage: `url('${portrait}')` }}
+                    aria-hidden="true"
+                  />
+                ) : null}
                 <header className="agent-card__head">
                   <AgentBadge
                     name={name}

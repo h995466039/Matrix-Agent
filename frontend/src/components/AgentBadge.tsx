@@ -30,6 +30,12 @@ const portraitMap: Record<string, string> = {
   'AGT-SCOUT': '/art/agents/scout.webp',
 }
 
+// Cards use the same insignia as a faint embossed watermark, so the artwork
+// reads as part of the interface instead of a thumbnail bolted onto a badge.
+export function agentPortrait(agentId?: string): string | undefined {
+  return agentId ? portraitMap[agentId] : undefined
+}
+
 interface AgentBadgeProps {
   name: string
   agentId?: string

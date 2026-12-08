@@ -4154,6 +4154,7 @@ button.overview-ticker-event:hover {
 .app-shell[data-motion="reduced"] *::before,
 .app-shell[data-motion="reduced"] *::after {
   scroll-behavior: auto !important;
+  animation-delay: 0ms !important;
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;

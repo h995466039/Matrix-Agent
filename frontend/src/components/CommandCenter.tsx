@@ -15,6 +15,7 @@ import {
   Timer,
   Users,
 } from 'lucide-react'
+import type { CSSProperties, ReactNode } from 'react'
 import { useLocale } from '../LocaleContext'
 import type {
   AgentAccent,
@@ -27,8 +28,9 @@ import type {
   RunState,
   TickerEvent,
 } from '../types'
+import { useCountUp } from '../useCountUp'
 import { formatElapsed, formatTimestamp, getStepProgressCounts } from '../utils'
-import { AgentBadge } from './AgentBadge'
+import { AgentBadge, agentPortrait } from './AgentBadge'
 import { HarnessTag } from './HarnessTag'
 import { MissionStatusPill, StatusPill } from './StatusPill'
 import { RailMap } from './RailMap'
@@ -62,6 +64,57 @@ const HARNESS_ACCENT: Record<Run['harness'], AgentAccent> = {
 function runAgentName(run: Run, locale: 'zh' | 'en') {
   if (run.agentName) return run.agentName
   return locale === 'zh' ? `${run.harness} 执行器` : `${run.harness} runner`
+}
+
+function sparkHeights(seed: number, value: number) {
+  return Array.from({ length: 11 }, (_, index) => {
+    const wave = Math.sin((index + 1) * 1.35 + seed * 1.7) * 0.5 + 0.5
+    const lift = Math.min(0.42, value * 0.07)
+    return Math.round(16 + wave * 46 + lift * 100)
+  })
+}
+
+function MetricValue({ value }: { value: number }) {
+  const display = useCountUp(value)
+  return <strong className="command-kpi__value">{display}</strong>
+}
+
+function CommandKpi({
+  icon,
+  label,
+  value,
+  hint,
+  tone,
+  index,
+}: {
+  icon: ReactNode
+  label: string
+  value: number
+  hint: string
+  tone?: 'live' | 'danger'
+  index: number
+}) {
+  return (
+    <div
+      className={`command-kpi${tone ? ` command-kpi--${tone}` : ''}`}
+      style={{ '--i': index } as CSSProperties}
+    >
+      <span className="command-kpi__icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="command-kpi__label">{label}</span>
+      <MetricValue value={value} />
+      <span className="command-kpi__hint">{hint}</span>
+      <span className="command-kpi__spark" aria-hidden="true">
+        {sparkHeights(index, value).map((height, bar) => (
+          <i
+            key={bar}
+            style={{ '--h': `${height}%`, '--bar': bar } as CSSProperties}
+          />
+        ))}
+      </span>
+    </div>
+  )
 }
 
 export function CommandCenter({
@@ -126,6 +179,7 @@ export function CommandCenter({
   ).length
   const deliveryPercent =
     missionRuns.length > 0 ? Math.round((deliveredRuns / missionRuns.length) * 100) : 0
+  const dialPercent = useCountUp(deliveryPercent, 1200)
   const recentTicker = [...ticker].slice(-8).reverse()
 
   const focus = blockedRun
@@ -228,67 +282,96 @@ export function CommandCenter({
           </div>
         </div>
         <div className="command-hero__deck">
-          {crew.length > 0 ? (
-            <div className="command-crew" aria-label={t('任务编队', 'Mission crew')}>
-              <div className="command-crew__stack" aria-hidden="true">
-                {crew.map((agent) => (
-                  <span key={agent.id} className="command-crew__avatar">
-                    <AgentBadge
-                      name={locale === 'zh' ? agent.name : agent.nameEn || agent.name}
-                      agentId={agent.id}
-                      icon={agent.icon}
-                      accent={agent.accent}
-                      size="lg"
-                      showCopy={false}
-                    />
+          <div
+            className="command-dial"
+            role="img"
+            aria-label={t(`运行交付率 ${deliveryPercent}%`, `Run delivery ${deliveryPercent}%`)}
+          >
+            <span className="command-dial__orbit" aria-hidden="true" />
+            <svg viewBox="0 0 120 120" className="command-dial__svg" aria-hidden="true">
+              <circle className="command-dial__track" cx="60" cy="60" r="52" />
+              <circle
+                className="command-dial__value"
+                cx="60"
+                cy="60"
+                r="52"
+                pathLength={100}
+                strokeDasharray="100"
+                strokeDashoffset={100 - dialPercent}
+              />
+            </svg>
+            <span className="command-dial__core">
+              <strong>{dialPercent}%</strong>
+              <span>{t('交付率', 'delivery')}</span>
+            </span>
+          </div>
+          <div className="command-hero__deck-body">
+            {crew.length > 0 ? (
+              <div className="command-crew" aria-label={t('任务编队', 'Mission crew')}>
+                <div className="command-crew__stack" aria-hidden="true">
+                  {crew.map((agent, index) => (
+                    <span
+                      key={agent.id}
+                      className="command-crew__avatar"
+                      style={{ '--i': index } as CSSProperties}
+                    >
+                      <AgentBadge
+                        name={locale === 'zh' ? agent.name : agent.nameEn || agent.name}
+                        agentId={agent.id}
+                        icon={agent.icon}
+                        accent={agent.accent}
+                        size="lg"
+                        showCopy={false}
+                      />
+                    </span>
+                  ))}
+                </div>
+                <div className="command-crew__copy">
+                  <span className="mono-label">{t('任务编队', 'Mission crew')}</span>
+                  <strong>
+                    {t(`${crew.length} 个 Agent 已编队`, `${crew.length} agents deployed`)}
+                  </strong>
+                  <span className="command-crew__runs">
+                    {t(
+                      `${missionRuns.length} 次运行 · ${deliveredRuns} 次已交付`,
+                      `${missionRuns.length} runs · ${deliveredRuns} delivered`,
+                    )}
                   </span>
-                ))}
+                  <span className="command-crew__meter" aria-hidden="true">
+                    <span style={{ width: `${deliveryPercent}%` }} />
+                  </span>
+                </div>
               </div>
-              <div className="command-crew__copy">
-                <span className="mono-label">{t('任务编队', 'Mission crew')}</span>
-                <strong>
-                  {t(`${crew.length} 个 Agent 已编队`, `${crew.length} agents deployed`)}
-                </strong>
-                <span className="command-crew__runs">
-                  {t(
-                    `${missionRuns.length} 次运行 · ${deliveredRuns} 次已交付`,
-                    `${missionRuns.length} runs · ${deliveredRuns} delivered`,
-                  )}
-                </span>
-                <span className="command-crew__meter" aria-hidden="true">
-                  <span style={{ width: `${deliveryPercent}%` }} />
-                </span>
-              </div>
+            ) : null}
+            <div className="command-hero__actions">
+              <button
+                type="button"
+                className="button button--ghost"
+                onClick={onToggleTheater}
+                aria-pressed={theater}
+                title={t('切换大屏模式（Shift+F）', 'Toggle theater mode (Shift+F)')}
+              >
+                {theater ? (
+                  <Minimize2 size={15} aria-hidden="true" />
+                ) : (
+                  <Maximize2 size={15} aria-hidden="true" />
+                )}
+                <span>{theater ? t('退出大屏', 'Exit theater') : t('大屏模式', 'Theater')}</span>
+              </button>
+              <button type="button" className="button button--ghost" onClick={onNewMission}>
+                <Plus size={15} aria-hidden="true" />
+                <span>{t('新建任务', 'New mission')}</span>
+              </button>
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => onDispatch()}
+                disabled={!mission}
+              >
+                <ArrowUpRight size={15} aria-hidden="true" />
+                <span>{t('派发运行', 'Dispatch run')}</span>
+              </button>
             </div>
-          ) : null}
-          <div className="command-hero__actions">
-            <button
-              type="button"
-              className="button button--ghost"
-              onClick={onToggleTheater}
-              aria-pressed={theater}
-              title={t('切换大屏模式（Shift+F）', 'Toggle theater mode (Shift+F)')}
-            >
-              {theater ? (
-                <Minimize2 size={15} aria-hidden="true" />
-              ) : (
-                <Maximize2 size={15} aria-hidden="true" />
-              )}
-              <span>{theater ? t('退出大屏', 'Exit theater') : t('大屏模式', 'Theater')}</span>
-            </button>
-            <button type="button" className="button button--ghost" onClick={onNewMission}>
-              <Plus size={15} aria-hidden="true" />
-              <span>{t('新建任务', 'New mission')}</span>
-            </button>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => onDispatch()}
-              disabled={!mission}
-            >
-              <ArrowUpRight size={15} aria-hidden="true" />
-              <span>{t('派发运行', 'Dispatch run')}</span>
-            </button>
           </div>
         </div>
       </header>
@@ -312,52 +395,43 @@ export function CommandCenter({
       </button>
 
       <section className="command-kpis" aria-label={t('指挥台指标', 'Command metrics')}>
-        <div className="command-kpi command-kpi--live">
-          <span className="command-kpi__icon" aria-hidden="true">
-            <Activity size={16} />
-          </span>
-          <span className="command-kpi__label">{t('执行中', 'Running')}</span>
-          <strong>{running.length}</strong>
-          <span className="command-kpi__hint">
-            {t(`另有 ${queued.length} 个排队`, `${queued.length} queued`)}
-          </span>
-        </div>
-        <div className="command-kpi">
-          <span className="command-kpi__icon" aria-hidden="true">
-            <Timer size={16} />
-          </span>
-          <span className="command-kpi__label">{t('待验收', 'Review')}</span>
-          <strong>{review.length}</strong>
-          <span className="command-kpi__hint">{t('等待证据检查', 'Evidence checks')}</span>
-        </div>
-        <div className="command-kpi command-kpi--danger">
-          <span className="command-kpi__icon" aria-hidden="true">
-            <ShieldAlert size={16} />
-          </span>
-          <span className="command-kpi__label">{t('需介入', 'Attention')}</span>
-          <strong>{attention.length}</strong>
-          <span className="command-kpi__hint">
-            {t(`${pendingApprovals.length} 项审批`, `${pendingApprovals.length} approvals`)}
-          </span>
-        </div>
-        <div className="command-kpi">
-          <span className="command-kpi__icon" aria-hidden="true">
-            <Users size={16} />
-          </span>
-          <span className="command-kpi__label">{t('在线 Agent', 'Agents online')}</span>
-          <strong>{enabledAgents.length}</strong>
-          <span className="command-kpi__hint">
-            {t(`${idleAgents.length} 个待命`, `${idleAgents.length} idle`)}
-          </span>
-        </div>
-        <div className="command-kpi">
-          <span className="command-kpi__icon" aria-hidden="true">
-            <Inbox size={16} />
-          </span>
-          <span className="command-kpi__label">{t('待确认', 'Inbox')}</span>
-          <strong>{inboxCount}</strong>
-          <span className="command-kpi__hint">{t('人工裁决队列', 'Human decisions')}</span>
-        </div>
+        <CommandKpi
+          tone="live"
+          index={0}
+          icon={<Activity size={16} />}
+          label={t('执行中', 'Running')}
+          value={running.length}
+          hint={t(`另有 ${queued.length} 个排队`, `${queued.length} queued`)}
+        />
+        <CommandKpi
+          index={1}
+          icon={<Timer size={16} />}
+          label={t('待验收', 'Review')}
+          value={review.length}
+          hint={t('等待证据检查', 'Evidence checks')}
+        />
+        <CommandKpi
+          tone="danger"
+          index={2}
+          icon={<ShieldAlert size={16} />}
+          label={t('需介入', 'Attention')}
+          value={attention.length}
+          hint={t(`${pendingApprovals.length} 项审批`, `${pendingApprovals.length} approvals`)}
+        />
+        <CommandKpi
+          index={3}
+          icon={<Users size={16} />}
+          label={t('在线 Agent', 'Agents online')}
+          value={enabledAgents.length}
+          hint={t(`${idleAgents.length} 个待命`, `${idleAgents.length} idle`)}
+        />
+        <CommandKpi
+          index={4}
+          icon={<Inbox size={16} />}
+          label={t('待确认', 'Inbox')}
+          value={inboxCount}
+          hint={t('人工裁决队列', 'Human decisions')}
+        />
       </section>
 
       <div className="command-grid">
@@ -390,11 +464,23 @@ export function CommandCenter({
                     {t('所有 Agent 都在执行任务。', 'Every agent is busy.')}
                   </p>
                 ) : (
-                  idleAgents.map((agent) => {
+                  idleAgents.map((agent, index) => {
                     const name = locale === 'zh' ? agent.name : agent.nameEn || agent.name
                     const role = locale === 'zh' ? agent.role : agent.roleEn || agent.role
+                    const portrait = agentPortrait(agent.id)
                     return (
-                      <article key={agent.id} className="command-agent-card">
+                      <article
+                        key={agent.id}
+                        className={`command-agent-card agent-accent--${agent.accent}`}
+                        style={{ '--i': index } as CSSProperties}
+                      >
+                        {portrait ? (
+                          <span
+                            className="command-agent-card__ghost"
+                            style={{ backgroundImage: `url('${portrait}')` }}
+                            aria-hidden="true"
+                          />
+                        ) : null}
                         <AgentBadge
                           name={name}
                           agentId={agent.id}
@@ -438,8 +524,15 @@ export function CommandCenter({
                     {t('暂无运行中的回合。', 'No active turns.')}
                   </p>
                 ) : (
-                  [...running, ...queued].map((run) => (
-                    <RunCard key={run.id} run={run} locale={locale} onOpenRun={onOpenRun} agents={agents} />
+                  [...running, ...queued].map((run, index) => (
+                    <RunCard
+                      key={run.id}
+                      run={run}
+                      index={index}
+                      locale={locale}
+                      onOpenRun={onOpenRun}
+                      agents={agents}
+                    />
                   ))
                 )}
               </div>
@@ -457,8 +550,15 @@ export function CommandCenter({
                     {t('没有等待验收的回合。', 'Nothing awaiting acceptance.')}
                   </p>
                 ) : (
-                  review.map((run) => (
-                    <RunCard key={run.id} run={run} locale={locale} onOpenRun={onOpenRun} agents={agents} />
+                  review.map((run, index) => (
+                    <RunCard
+                      key={run.id}
+                      run={run}
+                      index={index}
+                      locale={locale}
+                      onOpenRun={onOpenRun}
+                      agents={agents}
+                    />
                   ))
                 )}
               </div>
@@ -476,8 +576,15 @@ export function CommandCenter({
                     {t('没有受阻或失败的运行。', 'No blocked or failed runs.')}
                   </p>
                 ) : (
-                  attention.map((run) => (
-                    <RunCard key={run.id} run={run} locale={locale} onOpenRun={onOpenRun} agents={agents} />
+                  attention.map((run, index) => (
+                    <RunCard
+                      key={run.id}
+                      run={run}
+                      index={index}
+                      locale={locale}
+                      onOpenRun={onOpenRun}
+                      agents={agents}
+                    />
                   ))
                 )}
               </div>
@@ -509,6 +616,11 @@ export function CommandCenter({
                   <strong>{locale === 'zh' ? liveRun.task : liveRun.taskEn || liveRun.task}</strong>
                   <span>{locale === 'zh' ? liveRun.currentActivity : liveRun.currentActivityEn}</span>
                 </span>
+                <span className="command-live__wave" aria-hidden="true">
+                  {[0, 1, 2, 3, 4].map((bar) => (
+                    <i key={bar} style={{ '--bar': bar } as CSSProperties} />
+                  ))}
+                </span>
                 <StatusPill state={liveRun.state} compact />
               </button>
             ) : null}
@@ -519,7 +631,7 @@ export function CommandCenter({
                 </li>
               ) : (
                 recentTicker.map((event, index) => (
-                  <li key={`${event.code}-${event.time}-${index}`}>
+                  <li key={`${event.code}-${event.time}-${index}`} style={{ '--i': index } as CSSProperties}>
                     <button
                       type="button"
                       className="command-feed__row"
@@ -550,11 +662,15 @@ export function CommandCenter({
               </button>
             </div>
             <div className="command-roster__list">
-              {enabledAgents.slice(0, 6).map((agent) => {
+              {enabledAgents.slice(0, 6).map((agent, index) => {
                 const name = locale === 'zh' ? agent.name : agent.nameEn || agent.name
                 const role = locale === 'zh' ? agent.role : agent.roleEn || agent.role
                 return (
-                  <div key={agent.id} className="command-roster__row">
+                  <div
+                    key={agent.id}
+                    className="command-roster__row"
+                    style={{ '--i': index } as CSSProperties}
+                  >
                     <AgentBadge
                       name={name}
                       agentId={agent.id}
@@ -699,11 +815,13 @@ export function CommandCenter({
 
 function RunCard({
   run,
+  index,
   locale,
   onOpenRun,
   agents,
 }: {
   run: Run
+  index: number
   locale: 'zh' | 'en'
   onOpenRun: (runId: string) => void
   agents: CustomAgent[]
@@ -713,19 +831,33 @@ function RunCard({
   const profile = run.agentId
     ? agents.find((agent) => agent.id === run.agentId)
     : undefined
+  const accent = profile?.accent ?? run.agentAccent ?? HARNESS_ACCENT[run.harness]
+  const portrait = agentPortrait(profile?.id ?? run.agentId ?? undefined)
   const agentName = profile
     ? locale === 'zh'
       ? profile.name
       : profile.nameEn || profile.name
     : runAgentName(run, locale)
   return (
-    <button type="button" className="command-run-card" onClick={() => onOpenRun(run.id)}>
+    <button
+      type="button"
+      className={`command-run-card agent-accent--${accent}`}
+      style={{ '--i': index } as CSSProperties}
+      onClick={() => onOpenRun(run.id)}
+    >
+      {portrait ? (
+        <span
+          className="command-run-card__ghost"
+          style={{ backgroundImage: `url('${portrait}')` }}
+          aria-hidden="true"
+        />
+      ) : null}
       <span className="command-run-card__top">
         <AgentBadge
           name={agentName}
           agentId={profile?.id ?? run.agentId ?? undefined}
           icon={profile?.icon ?? run.agentIcon ?? 'cpu'}
-          accent={profile?.accent ?? run.agentAccent ?? HARNESS_ACCENT[run.harness]}
+          accent={accent}
           role={run.projectCode}
           size="sm"
         />
