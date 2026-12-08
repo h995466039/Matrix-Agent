@@ -111,6 +111,21 @@ export function CommandCenter({
         .filter((project): project is Project => Boolean(project))
     : projects
   const enabledAgents = agents.filter((agent) => agent.enabled)
+  const missionCrew = Array.from(
+    new Set(
+      missionRuns
+        .map((run) => run.agentId)
+        .filter((agentId): agentId is string => Boolean(agentId)),
+    ),
+  )
+    .map((agentId) => agents.find((agent) => agent.id === agentId))
+    .filter((agent): agent is CustomAgent => Boolean(agent))
+  const crew = (missionCrew.length > 0 ? missionCrew : enabledAgents).slice(0, 4)
+  const deliveredRuns = missionRuns.filter(
+    (run) => run.state === 'passed' || run.state === 'completed',
+  ).length
+  const deliveryPercent =
+    missionRuns.length > 0 ? Math.round((deliveredRuns / missionRuns.length) * 100) : 0
   const recentTicker = [...ticker].slice(-8).reverse()
 
   const focus = blockedRun
@@ -188,6 +203,7 @@ export function CommandCenter({
   return (
     <div className={`page command-center ${theater ? 'command-center--theater' : ''}`}>
       <header className="command-hero">
+        <div className="command-hero__scene" aria-hidden="true" />
         <div className="command-hero__copy">
           <span className="mono-label command-kicker">
             <Sparkles size={13} aria-hidden="true" />
@@ -211,34 +227,69 @@ export function CommandCenter({
             </span>
           </div>
         </div>
-        <div className="command-hero__actions">
-          <button
-            type="button"
-            className="button button--ghost"
-            onClick={onToggleTheater}
-            aria-pressed={theater}
-            title={t('切换大屏模式（Shift+F）', 'Toggle theater mode (Shift+F)')}
-          >
-            {theater ? (
-              <Minimize2 size={15} aria-hidden="true" />
-            ) : (
-              <Maximize2 size={15} aria-hidden="true" />
-            )}
-            <span>{theater ? t('退出大屏', 'Exit theater') : t('大屏模式', 'Theater')}</span>
-          </button>
-          <button type="button" className="button button--ghost" onClick={onNewMission}>
-            <Plus size={15} aria-hidden="true" />
-            <span>{t('新建任务', 'New mission')}</span>
-          </button>
-          <button
-            type="button"
-            className="button button--primary"
-            onClick={() => onDispatch()}
-            disabled={!mission}
-          >
-            <ArrowUpRight size={15} aria-hidden="true" />
-            <span>{t('派发运行', 'Dispatch run')}</span>
-          </button>
+        <div className="command-hero__deck">
+          {crew.length > 0 ? (
+            <div className="command-crew" aria-label={t('任务编队', 'Mission crew')}>
+              <div className="command-crew__stack" aria-hidden="true">
+                {crew.map((agent) => (
+                  <span key={agent.id} className="command-crew__avatar">
+                    <AgentBadge
+                      name={locale === 'zh' ? agent.name : agent.nameEn || agent.name}
+                      agentId={agent.id}
+                      icon={agent.icon}
+                      accent={agent.accent}
+                      size="lg"
+                      showCopy={false}
+                    />
+                  </span>
+                ))}
+              </div>
+              <div className="command-crew__copy">
+                <span className="mono-label">{t('任务编队', 'Mission crew')}</span>
+                <strong>
+                  {t(`${crew.length} 个 Agent 已编队`, `${crew.length} agents deployed`)}
+                </strong>
+                <span className="command-crew__runs">
+                  {t(
+                    `${missionRuns.length} 次运行 · ${deliveredRuns} 次已交付`,
+                    `${missionRuns.length} runs · ${deliveredRuns} delivered`,
+                  )}
+                </span>
+                <span className="command-crew__meter" aria-hidden="true">
+                  <span style={{ width: `${deliveryPercent}%` }} />
+                </span>
+              </div>
+            </div>
+          ) : null}
+          <div className="command-hero__actions">
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={onToggleTheater}
+              aria-pressed={theater}
+              title={t('切换大屏模式（Shift+F）', 'Toggle theater mode (Shift+F)')}
+            >
+              {theater ? (
+                <Minimize2 size={15} aria-hidden="true" />
+              ) : (
+                <Maximize2 size={15} aria-hidden="true" />
+              )}
+              <span>{theater ? t('退出大屏', 'Exit theater') : t('大屏模式', 'Theater')}</span>
+            </button>
+            <button type="button" className="button button--ghost" onClick={onNewMission}>
+              <Plus size={15} aria-hidden="true" />
+              <span>{t('新建任务', 'New mission')}</span>
+            </button>
+            <button
+              type="button"
+              className="button button--primary"
+              onClick={() => onDispatch()}
+              disabled={!mission}
+            >
+              <ArrowUpRight size={15} aria-hidden="true" />
+              <span>{t('派发运行', 'Dispatch run')}</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -327,7 +378,7 @@ export function CommandCenter({
           </div>
 
           <div className="command-columns">
-            <div className="command-column">
+            <div className="command-column command-column--idle">
               <header className="command-column__head">
                 <span className="command-column__dot command-column__dot--idle" aria-hidden="true" />
                 <strong>{t('待命', 'Idle')}</strong>
@@ -346,6 +397,7 @@ export function CommandCenter({
                       <article key={agent.id} className="command-agent-card">
                         <AgentBadge
                           name={name}
+                          agentId={agent.id}
                           role={role}
                           icon={agent.icon}
                           accent={agent.accent}
@@ -374,7 +426,7 @@ export function CommandCenter({
               </div>
             </div>
 
-            <div className="command-column">
+            <div className="command-column command-column--live">
               <header className="command-column__head">
                 <span className="command-column__dot command-column__dot--live" aria-hidden="true" />
                 <strong>{t('执行中', 'Running')}</strong>
@@ -393,7 +445,7 @@ export function CommandCenter({
               </div>
             </div>
 
-            <div className="command-column">
+            <div className="command-column command-column--review">
               <header className="command-column__head">
                 <span className="command-column__dot command-column__dot--review" aria-hidden="true" />
                 <strong>{t('待验收', 'Review')}</strong>
@@ -412,7 +464,7 @@ export function CommandCenter({
               </div>
             </div>
 
-            <div className="command-column">
+            <div className="command-column command-column--danger">
               <header className="command-column__head">
                 <span className="command-column__dot command-column__dot--danger" aria-hidden="true" />
                 <strong>{t('需介入', 'Attention')}</strong>
@@ -505,6 +557,7 @@ export function CommandCenter({
                   <div key={agent.id} className="command-roster__row">
                     <AgentBadge
                       name={name}
+                      agentId={agent.id}
                       role={role}
                       icon={agent.icon}
                       accent={agent.accent}
@@ -670,6 +723,7 @@ function RunCard({
       <span className="command-run-card__top">
         <AgentBadge
           name={agentName}
+          agentId={profile?.id ?? run.agentId ?? undefined}
           icon={profile?.icon ?? run.agentIcon ?? 'cpu'}
           accent={profile?.accent ?? run.agentAccent ?? HARNESS_ACCENT[run.harness]}
           role={run.projectCode}

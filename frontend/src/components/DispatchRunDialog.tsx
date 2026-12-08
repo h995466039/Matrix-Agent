@@ -196,6 +196,7 @@ export function DispatchRunDialog({
               <div className="dispatch-agent-preview">
                 <AgentBadge
                   name={locale === 'zh' ? selectedAgent.name : selectedAgent.nameEn || selectedAgent.name}
+                  agentId={selectedAgent.id}
                   role={locale === 'zh' ? selectedAgent.role : selectedAgent.roleEn || selectedAgent.role}
                   icon={selectedAgent.icon}
                   accent={selectedAgent.accent}

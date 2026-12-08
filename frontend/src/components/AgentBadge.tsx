@@ -21,8 +21,18 @@ const iconMap = {
   layers: Layers,
 } satisfies Record<AgentIcon, typeof Bot>
 
+// Generated crew insignia for the built-in profiles. Custom profiles keep the
+// selectable Lucide icon so the form stays deterministic and dependency free.
+const portraitMap: Record<string, string> = {
+  'AGT-ATLAS': '/art/agents/atlas.webp',
+  'AGT-FORGE': '/art/agents/forge.webp',
+  'AGT-SENTINEL': '/art/agents/sentinel.webp',
+  'AGT-SCOUT': '/art/agents/scout.webp',
+}
+
 interface AgentBadgeProps {
   name: string
+  agentId?: string
   icon?: AgentIcon
   accent?: AgentAccent
   role?: string
@@ -32,6 +42,7 @@ interface AgentBadgeProps {
 
 export function AgentBadge({
   name,
+  agentId,
   icon = 'bot',
   accent = 'amber',
   role,
@@ -39,10 +50,18 @@ export function AgentBadge({
   showCopy = true,
 }: AgentBadgeProps) {
   const Icon = iconMap[icon] ?? Bot
+  const portrait = agentId ? portraitMap[agentId] : undefined
   return (
     <span className={`agent-badge agent-badge--${size} agent-accent--${accent}`}>
-      <span className="agent-badge__mark" aria-hidden="true">
-        <Icon size={size === 'lg' ? 22 : size === 'sm' ? 13 : 16} strokeWidth={1.8} />
+      <span
+        className={`agent-badge__mark ${portrait ? 'agent-badge__mark--portrait' : ''}`}
+        aria-hidden="true"
+      >
+        {portrait ? (
+          <img className="agent-badge__portrait" src={portrait} alt="" loading="lazy" />
+        ) : (
+          <Icon size={size === 'lg' ? 22 : size === 'sm' ? 13 : 16} strokeWidth={1.8} />
+        )}
       </span>
       {showCopy ? (
         <span className="agent-badge__copy">

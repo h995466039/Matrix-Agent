@@ -63,6 +63,10 @@ frontend/ (React/Vite) ── /api/v1 ──> backend/ (Fastify)
 - **Agent 档案**：`custom_agents` 保存名称、角色、System Prompt、默认引擎/模型与配色图标；派发与协作线程可绑定 Agent，运行写入档案快照并将人设前置到 prompt。
 - **协调者**：每个 Mission 默认有一个 PI 协调者；派发前返回 allow/block，验收前返回 approve/rework/abstain，决策持久化并可自动验收。
 
+### 界面素材
+
+指挥台与 Agent 档案库的横幅、4 个内置 Agent 徽章位于 `frontend/public/art/`，均为 WebP：横幅最长边 1600px，徽章 256px。内置档案通过 `AgentBadge` 显示徽章，自定义档案仍使用可选的 Lucide 图标，演示素材不会绑定到用户创建的数据上。静态资源与 API 同源托管：`assets/` 使用一年 immutable 缓存，`index.html` 使用 `no-cache`；重新构建后新的 hash 文件无需重启服务即可访问。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |

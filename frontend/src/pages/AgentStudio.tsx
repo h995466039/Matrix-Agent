@@ -293,6 +293,7 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
                 <header className="agent-card__head">
                   <AgentBadge
                     name={name}
+                    agentId={agent.id}
                     role={role}
                     icon={agent.icon}
                     accent={agent.accent}

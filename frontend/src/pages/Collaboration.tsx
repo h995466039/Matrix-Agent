@@ -448,6 +448,7 @@ export function Collaboration({
                       {agent ? (
                         <AgentBadge
                           name={agentName}
+                          agentId={agent.id}
                           role={thread.role}
                           icon={agent.icon}
                           accent={agent.accent}
