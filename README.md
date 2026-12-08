@@ -15,9 +15,10 @@ RELAY 是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `nod
 ```bash
 npm install
 npm run setup          # 安装 backend / frontend 依赖
-npm run build          # 构建 backend/dist 与 frontend/dist
-npm start              # http://127.0.0.1:4080
+npm start              # 首次启动自动构建，http://127.0.0.1:4080
 ```
+
+`npm start` 是**单服务模式**：同一个 Node 进程同时提供 REST API、SSE 与构建后的 React 控制台，默认端口 `4080`，无需再启动前端服务器。首次启动或源码变更后会自动构建，也可以先手动执行 `npm run build`。
 
 打开 <http://127.0.0.1:4080/>。API 与页面同源；健康检查：`GET /api/v1/health`。
 
@@ -35,9 +36,9 @@ npm run dev
 | 命令 | 作用 |
 |---|---|
 | `npm run setup` | 安装 backend / frontend 依赖 |
-| `npm run dev` | 同时启动后端与 Vite 开发服务器 |
+| `npm run dev` | 同时启动后端与 Vite 开发服务器（前端热更新） |
 | `npm run build` | 构建后端与前端 |
-| `npm start` | 启动生产后端（需先 build） |
+| `npm start` | 构建（如需）并启动单一服务，UI + API 同端口 |
 | `npm test` | 后端测试 + 前端类型检查与 lint |
 | `npm run typecheck` | 前后端类型检查 |
 | `npm run test:acceptance` | API + Playwright 验收套件 |
@@ -79,6 +80,8 @@ frontend/ (React/Vite) ── /api/v1 ──> backend/ (Fastify)
 | `RELAY_ALLOWED_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | 允许的 CORS 来源 |
 | `RELAY_COORDINATOR` | `on` | 设为 `off` 关闭默认协调者 |
 | `RELAY_LOG_LEVEL` | `info` | Fastify 日志级别 |
+| `RELAY_SKIP_BUILD` | 空 | 设为 `1` 时 `npm start` 跳过自动构建（产物必须已存在） |
+| `RELAY_FORCE_BUILD` | 空 | 设为 `1` 时 `npm start` 强制重新构建 |
 
 引擎原生配置文件位置：
 
