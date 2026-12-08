@@ -21,6 +21,19 @@ test('the built frontend is served on the API origin with SPA fallback', async (
     assert.equal(home.statusCode, 200)
     assert.match(home.headers['content-type'] as string, /text\/html/)
     assert.match(home.body, /<div id="root">/)
+    assert.equal(home.headers['cache-control'], 'no-cache')
+
+    const asset = await app.inject({ method: 'GET', url: '/assets/app.js' })
+    assert.equal(asset.statusCode, 200)
+    assert.equal(asset.body, 'console.log("ok")')
+    assert.match(asset.headers['cache-control'] as string, /immutable/)
+
+    // Rebuilding the SPA replaces hashed filenames after the server is already
+    // listening; those new files must be served without a restart.
+    fs.writeFileSync(path.join(webDir, 'assets', 'index-newhash.js'), 'console.log("new")', 'utf8')
+    const rebuiltAsset = await app.inject({ method: 'GET', url: '/assets/index-newhash.js' })
+    assert.equal(rebuiltAsset.statusCode, 200)
+    assert.equal(rebuiltAsset.body, 'console.log("new")')
 
     const deepLink = await app.inject({ method: 'GET', url: '/console/settings' })
     assert.equal(deepLink.statusCode, 200)

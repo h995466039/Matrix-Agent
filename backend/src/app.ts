@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import Fastify, { type FastifyInstance } from 'fastify'
 import cors from '@fastify/cors'
 import fastifyStatic from '@fastify/static'
@@ -92,8 +93,18 @@ export async function createRelayApp(
   if (fs.existsSync(env.webDir)) {
     await app.register(fastifyStatic, {
       root: env.webDir,
-      wildcard: false,
       index: ['index.html'],
+      // Keep a wildcard route instead of snapshotting the files that existed at
+      // boot: `npm run build` may replace hashed assets while the server is
+      // still running, and those new filenames must be served without a restart.
+      wildcard: true,
+      setHeaders: (reply, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          reply.header('Cache-Control', 'no-cache')
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable')
+        }
+      },
     })
   }
 
