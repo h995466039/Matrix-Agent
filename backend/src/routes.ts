@@ -18,6 +18,7 @@ import type { ArtifactService } from './artifact-service.js'
 import type { RunManager } from './run-manager.js'
 import type { CollaborationService } from './collaboration-service.js'
 import type { CoordinatorService } from './coordinator.js'
+import type { AgentService } from './agent-service.js'
 import type {
   ApprovalService,
   IdempotencyStore,
@@ -40,6 +41,7 @@ export interface RelayServices {
   projects: ProjectService
   missions: MissionService
   approvals: ApprovalService
+  agents: AgentService
   idempotency: IdempotencyStore
   collaboration: CollaborationService
   coordinator: CoordinatorService
@@ -163,7 +165,40 @@ const dispatchRunSchema = z.object({
   harness: harnessSchema.optional(),
   branch: z.string().trim().optional(),
   prompt: z.string().trim().min(1),
+  agentId: z.string().trim().min(1).optional(),
 })
+
+const agentAccentSchema = z.enum(['amber', 'mint', 'sky', 'coral', 'violet'])
+const agentIconSchema = z.enum([
+  'bot',
+  'code',
+  'shield',
+  'cpu',
+  'sparkles',
+  'git-branch',
+  'terminal',
+  'layers',
+])
+
+const createAgentSchema = z.object({
+  name: z.string().trim().min(1),
+  nameEn: z.string().trim().optional(),
+  role: z.string().trim().min(1),
+  roleEn: z.string().trim().optional(),
+  description: z.string().trim().optional(),
+  descriptionEn: z.string().trim().optional(),
+  systemPrompt: z.string().trim().min(1).max(20_000),
+  harness: harnessSchema,
+  provider: z.string().trim().optional(),
+  model: z.string().trim().optional(),
+  reasoningEffort: z.string().trim().optional(),
+  accent: agentAccentSchema.optional(),
+  icon: agentIconSchema.optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(8).optional(),
+  enabled: z.boolean().optional(),
+})
+
+const patchAgentSchema = createAgentSchema.partial()
 
 const engineConfigSchema = z.object({
   provider: z.string().trim().optional().default(''),
@@ -289,6 +324,7 @@ const updateThreadSchema = z.object({
   harness: harnessSchema.optional(),
   initialTask: z.string().optional(),
   currentGoal: z.string().optional(),
+  agentId: z.string().trim().min(1).nullable().optional(),
 })
 
 const createEdgeSchema = z.object({
@@ -304,6 +340,7 @@ const createTurnSchema = z
     prompt: z.string().trim().min(1).optional(),
     harness: harnessSchema.optional(),
     triggerMessageId: z.string().trim().optional(),
+    agentId: z.string().trim().min(1).optional(),
   })
   .superRefine((value, context) => {
     if (!value.task && !value.prompt) {
@@ -471,7 +508,8 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     const config = configView(services.config.get())
     const ticker = services.events.listTicker(30)
     const inbox = services.collaboration.getInbox('pending')
-    return ok({ missions, runs, approvals, projects, config, ticker, inbox })
+    const agents = services.agents.list()
+    return ok({ missions, runs, approvals, projects, config, ticker, inbox, agents })
   })
 
   app.get(`${prefix}/ticker`, async (request) => {
@@ -532,6 +570,7 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
         taskEn: body.taskEn,
         prompt: body.prompt,
         harness: body.harness,
+        ...(body.agentId ? { agentId: body.agentId } : {}),
       }),
     )
   })
@@ -854,6 +893,42 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     return withIdempotency(request, reply, services.idempotency, 200, () =>
       services.approvals.decide(approvalId, body),
     )
+  })
+
+  // -------------------------------------------------------------------------
+  // Custom agent profiles
+  // -------------------------------------------------------------------------
+
+  app.get(`${prefix}/agents`, async () => {
+    return ok({ items: services.agents.list() })
+  })
+
+  app.post(`${prefix}/agents`, async (request, reply) => {
+    const body = parseWith(createAgentSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      agent: services.agents.create(body),
+    }))
+  })
+
+  app.get(`${prefix}/agents/:agentId`, async (request) => {
+    const { agentId } = request.params as { agentId: string }
+    return ok({ agent: services.agents.get(agentId) })
+  })
+
+  app.patch(`${prefix}/agents/:agentId`, async (request, reply) => {
+    const { agentId } = request.params as { agentId: string }
+    const body = parseWith(patchAgentSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      agent: services.agents.update(agentId, body),
+    }))
+  })
+
+  app.delete(`${prefix}/agents/:agentId`, async (request, reply) => {
+    const { agentId } = request.params as { agentId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, () => {
+      services.agents.remove(agentId)
+      return { removed: true }
+    })
   })
 
   app.get(`${prefix}/projects`, async () => {

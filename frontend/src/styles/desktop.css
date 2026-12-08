@@ -53,8 +53,8 @@
   align-items: center;
   gap: 10px;
   padding: 0 10px 0 14px;
-  border-bottom: 1px solid rgba(243, 238, 225, 0.07);
-  background: linear-gradient(180deg, #0c1411, #080e0c);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.07);
+  background: linear-gradient(180deg, var(--panel), var(--bg-0));
   color: var(--ink-mute);
   font-size: var(--text-2xs);
   letter-spacing: 0.04em;
@@ -132,7 +132,7 @@
 }
 
 .desktop-titlebar__button:hover {
-  background: rgba(243, 238, 225, 0.07);
+  background: rgba(var(--ink-rgb), 0.07);
   color: var(--ink);
 }
 
@@ -216,7 +216,7 @@
   padding: 5px;
   border: 1px solid var(--line-bright);
   border-radius: var(--radius-md);
-  background: rgba(13, 22, 18, 0.99);
+  background: rgba(var(--bg-2-rgb), 0.99);
   box-shadow: var(--shadow-float);
   animation: picker-enter 140ms var(--ease-out);
   outline: none;
@@ -416,7 +416,7 @@
   padding: 5px 8px;
   border: 1px solid var(--line-bright);
   border-radius: var(--radius-xs);
-  background: #16221d;
+  background: var(--panel-raised);
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
   color: var(--ink-soft);
   content: attr(data-tooltip);
@@ -473,7 +473,7 @@
   padding: 5px;
   border: 1px solid var(--line-bright);
   border-radius: var(--radius-sm);
-  background: rgba(13, 22, 18, 0.99);
+  background: rgba(var(--bg-2-rgb), 0.99);
   box-shadow: var(--shadow-float);
   animation: picker-enter 120ms var(--ease-out);
 }
@@ -530,7 +530,7 @@
 .app-modal-scrim {
   position: absolute;
   inset: 0;
-  background: rgba(2, 7, 5, 0.72);
+  background: rgba(var(--bg-0-rgb), 0.72);
   backdrop-filter: blur(3px);
 }
 
@@ -658,12 +658,12 @@
 
 *::-webkit-scrollbar-thumb:hover,
 .is-scrolling::-webkit-scrollbar-thumb {
-  background: rgba(243, 238, 225, 0.24);
+  background: rgba(var(--ink-rgb), 0.24);
   background-clip: padding-box;
 }
 
 .is-scrolling {
-  scrollbar-color: rgba(243, 238, 225, 0.24) transparent;
+  scrollbar-color: rgba(var(--ink-rgb), 0.24) transparent;
 }
 
 *::-webkit-scrollbar-corner {
@@ -1091,8 +1091,8 @@ textarea {
   border-bottom: 1px solid var(--line);
   background: linear-gradient(
     180deg,
-    rgba(13, 21, 18, 0.82),
-    rgba(7, 12, 11, 0.45)
+    rgba(var(--bg-2-rgb), 0.82),
+    rgba(var(--bg-0-rgb), 0.45)
   );
   overflow-x: auto;
   scrollbar-width: none;
@@ -1124,7 +1124,7 @@ textarea {
 }
 
 .page-tab:hover {
-  background: rgba(243, 238, 225, 0.03);
+  background: rgba(var(--ink-rgb), 0.03);
   color: var(--ink-soft);
 }
 

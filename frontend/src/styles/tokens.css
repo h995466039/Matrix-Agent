@@ -15,9 +15,19 @@
   --ink-mute: #8a978e;
   --ink-faint: #66736b;
 
-  --line: rgba(243, 238, 225, 0.08);
-  --line-strong: rgba(243, 238, 225, 0.14);
-  --line-bright: rgba(243, 238, 225, 0.22);
+  --ink-rgb: 243, 238, 225;
+  --ink-mid-rgb: 170, 180, 171;
+  --ink-mute-rgb: 138, 151, 142;
+  --bg-0-rgb: 7, 12, 11;
+  --bg-1-rgb: 10, 16, 14;
+  --bg-2-rgb: 13, 22, 18;
+  --panel-rgb: 16, 25, 22;
+  --panel-raised-rgb: 20, 31, 27;
+  --panel-sunken-rgb: 11, 19, 17;
+
+  --line: rgba(var(--ink-rgb), 0.08);
+  --line-strong: rgba(var(--ink-rgb), 0.14);
+  --line-bright: rgba(var(--ink-rgb), 0.22);
 
   --amber: #f3c96b;
   --amber-hot: #ffdd92;
@@ -98,6 +108,95 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Light office theme. The dark console stays the default; this layer keeps the
+   same information hierarchy with higher ambient contrast for daylight work. */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-0: #f2efe7;
+  --bg-1: #f8f5ee;
+  --bg-2: #ece8de;
+  --panel: #fffdf8;
+  --panel-raised: #ffffff;
+  --panel-hover: #f5f1e7;
+  --panel-sunken: #eee9df;
+
+  --ink: #16211d;
+  --ink-soft: #2a3731;
+  --ink-mid: #506159;
+  --ink-mute: #6d7d75;
+  --ink-faint: #8b9891;
+
+  --ink-rgb: 22, 33, 29;
+  --ink-mid-rgb: 80, 97, 89;
+  --ink-mute-rgb: 109, 125, 117;
+  --bg-0-rgb: 242, 239, 231;
+  --bg-1-rgb: 248, 245, 238;
+  --bg-2-rgb: 236, 232, 222;
+  --panel-rgb: 255, 253, 248;
+  --panel-raised-rgb: 255, 255, 255;
+  --panel-sunken-rgb: 238, 233, 223;
+
+  --line: rgba(22, 33, 29, 0.1);
+  --line-strong: rgba(22, 33, 29, 0.16);
+  --line-bright: rgba(22, 33, 29, 0.24);
+
+  --amber: #a2680f;
+  --amber-hot: #c07f18;
+  --amber-deep: #7e500b;
+  --amber-wash: rgba(162, 104, 15, 0.12);
+  --on-amber: #fffdf8;
+
+  --mint: #1f7a53;
+  --mint-wash: rgba(31, 122, 83, 0.12);
+  --coral: #bf493e;
+  --coral-wash: rgba(191, 73, 62, 0.12);
+  --sky: #2b6c7d;
+  --sky-wash: rgba(43, 108, 125, 0.12);
+  --violet: #67478f;
+
+  --ok: var(--mint);
+  --warn: var(--amber);
+  --danger: var(--coral);
+  --info: var(--sky);
+  --idle: #7b8a82;
+
+  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 14px 40px rgba(35, 46, 40, 0.08);
+  --shadow-float: 0 24px 70px rgba(35, 46, 40, 0.18);
+  --glow-amber: 0 0 0 1px rgba(162, 104, 15, 0.2),
+    0 0 30px rgba(162, 104, 15, 0.08);
+  --glow-mint: 0 0 0 1px rgba(31, 122, 83, 0.18),
+    0 0 26px rgba(31, 122, 83, 0.07);
+}
+
+[data-theme='light'] body {
+  background: var(--bg-0);
+}
+
+[data-theme='light'] ::selection {
+  background: rgba(162, 104, 15, 0.24);
+}
+
+[data-theme='light'] .app-shell {
+  background:
+    radial-gradient(circle at 86% -10%, rgba(162, 104, 15, 0.06), transparent 28%),
+    radial-gradient(circle at 18% 110%, rgba(31, 122, 83, 0.045), transparent 34%),
+    var(--bg-0);
+}
+
+[data-theme='light'] .app-shell::before {
+  background-image:
+    linear-gradient(rgba(22, 33, 29, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(22, 33, 29, 0.03) 1px, transparent 1px);
+}
+
+[data-theme='light'] .app-main {
+  background:
+    radial-gradient(circle at 88% 8%, rgba(162, 104, 15, 0.04), transparent 22%),
+    linear-gradient(180deg, rgba(248, 245, 238, 0.92), rgba(242, 239, 231, 0.98));
+}
+
 * {
   box-sizing: border-box;
 }
@@ -131,7 +230,7 @@ body {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(243, 238, 225, 0.18) transparent;
+  scrollbar-color: rgba(var(--ink-rgb), 0.18) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -146,12 +245,12 @@ body {
 *::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
-  background: rgba(243, 238, 225, 0.14);
+  background: rgba(var(--ink-rgb), 0.14);
   background-clip: padding-box;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(243, 238, 225, 0.26);
+  background: rgba(var(--ink-rgb), 0.26);
   background-clip: padding-box;
 }
 

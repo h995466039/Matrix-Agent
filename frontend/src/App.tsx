@@ -3,6 +3,7 @@ import { getCopy } from './i18n'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
+  CustomAgent,
   Harness,
   Locale,
   Mission,
@@ -12,6 +13,7 @@ import type {
   Run,
   RunState,
   Runner,
+  ThemeMode,
   TickerEvent,
   ToastMessage,
 } from './types'
@@ -19,10 +21,14 @@ import {
   acceptEvidence as apiAcceptEvidence,
   apiErrorMessage,
   cancelRun as apiCancelRun,
+  createAgent as apiCreateAgent,
   createMission as apiCreateMission,
   decideApproval as apiDecideApproval,
+  deleteAgent as apiDeleteAgent,
   dispatchRun as apiDispatchRun,
+  type CreateAgentPayload,
   type DispatchRunPayload,
+  type UpdateAgentPayload,
   getBootstrap,
   guideRun as apiGuideRun,
   pauseRun as apiPauseRun,
@@ -35,8 +41,10 @@ import {
   saveConfig as apiSaveConfig,
   subscribeToEvents,
   unlockProject as apiUnlockProject,
+  updateAgent as apiUpdateAgent,
   updateProject as apiUpdateProject,
 } from './api'
+import { AgentStudio } from './pages/AgentStudio'
 import { Artifacts } from './pages/Artifacts'
 import { Approvals } from './pages/Approvals'
 import { Collaboration } from './pages/Collaboration'
@@ -46,6 +54,7 @@ import { Projects } from './pages/Projects'
 import { Runs } from './pages/Runs'
 import { Settings } from './pages/Settings'
 import { CommandPalette } from './components/CommandPalette'
+import { CommandCenter } from './components/CommandCenter'
 import { DesktopContextMenu } from './components/DesktopContextMenu'
 import { DesktopTitleBar } from './components/DesktopTitleBar'
 import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
@@ -54,7 +63,6 @@ import type { NewMissionPayload } from './components/NewMissionDialog'
 import { RegisterProjectDialog } from './components/RegisterProjectDialog'
 import type { RegisterProjectPayload } from './api'
 import { DispatchRunDialog } from './components/DispatchRunDialog'
-import { Overview } from './components/Overview'
 import { PageTabs } from './components/PageTabs'
 import { RunDrawer } from './components/RunDrawer'
 import { Sidebar } from './components/Sidebar'
@@ -94,6 +102,14 @@ function readStoredLocale(): Locale {
     return window.localStorage.getItem('relay.locale') === 'en' ? 'en' : 'zh'
   } catch {
     return 'zh'
+  }
+}
+
+function readStoredTheme(): ThemeMode {
+  try {
+    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return 'dark'
   }
 }
 
@@ -149,10 +165,13 @@ export default function App() {
 function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void }) {
   const { locale, t } = useLocale()
   const [route, setRoute] = useState<Route>('overview')
+  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
+  const [theater, setTheater] = useState(false)
   const [missionList, setMissions] = useState<Mission[]>([])
   const [runList, setRuns] = useState<Run[]>([])
   const [approvalList, setApprovals] = useState<Approval[]>([])
   const [projectList, setProjectList] = useState<Project[]>([])
+  const [agentList, setAgents] = useState<CustomAgent[]>([])
   const [config, setConfig] = useState<PlatformConfig>(EMPTY_CONFIG)
   const [ticker, setTicker] = useState<TickerEvent[]>([])
   const [inboxCount, setInboxCount] = useState(0)
@@ -171,6 +190,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   const [newMissionOpen, setNewMissionOpen] = useState(false)
   const [registerProjectOpen, setRegisterProjectOpen] = useState(false)
   const [dispatchRunOpen, setDispatchRunOpen] = useState(false)
+  const [dispatchAgentId, setDispatchAgentId] = useState<string | undefined>(undefined)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [toast, setToast] = useState<ShellToast | null>(null)
@@ -192,6 +212,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       setConfig(data.config)
       setTicker(data.ticker)
       setInboxCount(data.inbox?.length ?? 0)
+      if (data.agents) setAgents(data.agents)
       setSelectedMissionId((current) => {
         if (missions.some((mission) => mission.id === current)) return current
         let stored = ''
@@ -261,6 +282,30 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   }, [selectedMissionId])
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      window.localStorage.setItem('relay.theme', theme)
+    } catch {
+      // Theme persistence is best-effort.
+    }
+  }, [theme])
+
+  const handleToggleTheme = () => {
+    setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  }
+
+  const handleToggleTheater = () => {
+    setTheater((current) => {
+      if (!current) {
+        setRoute('overview')
+        setCommandPaletteOpen(false)
+        setDispatchRunOpen(false)
+      }
+      return !current
+    })
+  }
+
+  useEffect(() => {
     const unsubscribe = subscribeToEvents({
       onEvent: (type) => {
         // Raw log chunks are consumed by the RunDrawer; refreshing the whole
@@ -301,14 +346,6 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     () => runList.flatMap((run) => run.evidence.artifacts),
     [runList],
   )
-
-  const missionRuns = selectedMission
-    ? runList.filter((run) => run.missionId === selectedMission.id)
-    : []
-  const liveRun =
-    missionRuns.find((run) => run.id === selectedRunId && activeRunStates.has(run.state)) ??
-    missionRuns.find((run) => activeRunStates.has(run.state)) ??
-    missionRuns[0]
 
   const sidebarRunners: Runner[] = config.harnesses.map((harness) => ({
     harness: harness.harness,
@@ -416,6 +453,31 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return
 
+      const target = event.target
+      const isEditable =
+        target instanceof HTMLElement &&
+        Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
+
+      if (
+        event.shiftKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'f' &&
+        !isEditable
+      ) {
+        event.preventDefault()
+        setTheater((current) => {
+          if (!current) {
+            setRoute('overview')
+            setCommandPaletteOpen(false)
+            setDispatchRunOpen(false)
+          }
+          return !current
+        })
+        return
+      }
+
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setCommandPaletteOpen(true)
@@ -444,6 +506,9 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       } else if (mobileNavOpen) {
         event.preventDefault()
         setMobileNavOpen(false)
+      } else if (theater) {
+        event.preventDefault()
+        setTheater(false)
       }
     }
 
@@ -456,6 +521,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     mobileNavOpen,
     newMissionOpen,
     registerProjectOpen,
+    theater,
   ])
 
   const handleNavigate = (nextRoute: Route) => {
@@ -817,7 +883,8 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     setMobileNavOpen(false)
   }
 
-  const handleOpenDispatchRun = () => {
+  const handleOpenDispatchRun = (agentId?: string) => {
+    setDispatchAgentId(agentId)
     setDispatchRunOpen(true)
     setCommandPaletteOpen(false)
     setNewMissionOpen(false)
@@ -825,33 +892,73 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     setMobileNavOpen(false)
   }
 
+  const handleCreateAgent = async (payload: CreateAgentPayload) => {
+    const agent = await apiCreateAgent(payload)
+    await refreshAll(true)
+    setToast({
+      title: `Agent「${agent.name}」已创建`,
+      titleEn: `Agent "${agent.nameEn || agent.name}" created`,
+      detail: '档案已加入可复用名册，可在指挥台直接派发。',
+      detailEn: 'The profile joined the reusable roster and can be dispatched from the command center.',
+    })
+  }
+
+  const handleUpdateAgent = async (agentId: string, patch: UpdateAgentPayload) => {
+    const agent = await apiUpdateAgent(agentId, patch)
+    await refreshAll(true)
+    if (typeof patch.enabled === 'boolean') {
+      setToast({
+        title: `${agent.name} 已${agent.enabled ? '启用' : '停用'}`,
+        titleEn: `${agent.nameEn || agent.name} ${agent.enabled ? 'enabled' : 'disabled'}`,
+        detail: agent.enabled
+          ? '该档案已可被派发与线程绑定。'
+          : '已有运行保留快照，新派发会返回 AGENT_DISABLED。',
+        detailEn: agent.enabled
+          ? 'The profile is selectable for dispatch and thread binding.'
+          : 'Existing runs keep snapshots; new dispatches return AGENT_DISABLED.',
+      })
+    }
+  }
+
+  const handleDeleteAgent = async (agentId: string) => {
+    await apiDeleteAgent(agentId)
+    await refreshAll(true)
+    setToast({
+      title: 'Agent 档案已删除',
+      titleEn: 'Agent profile deleted',
+      detail: '历史运行快照与线程绑定已按后端规则处理。',
+      detailEn: 'Historical run snapshots and thread bindings were handled by the backend.',
+    })
+  }
+
   const renderPage = () => {
     if (route === 'overview') {
-      if (!selectedMission) {
-        return (
-          <div className="page">
-            <div className="empty-state" role="status">
-              <strong>{t('尚未选择协作任务', 'No mission selected')}</strong>
-              <p>{t('创建协作任务后即可开始调度运行节点。', 'Create a mission to begin dispatching runs.')}</p>
-            </div>
-          </div>
-        )
-      }
-
       return (
-        <Overview
+        <CommandCenter
           mission={selectedMission}
-          missions={missionList}
           runs={runList}
           projects={projectList}
-          liveRunId={liveRun?.id ?? ''}
           approvals={approvalList}
+          inboxCount={inboxCount}
           ticker={ticker}
-          onOpenRun={handleOpenRun}
+          agents={agentList}
+          theater={theater}
+          onToggleTheater={handleToggleTheater}
           onNavigate={handleNavigate}
-          onGuide={handleGuide}
-          onTogglePause={handleTogglePause}
-          onCancel={handleCancel}
+          onOpenRun={handleOpenRun}
+          onNewMission={handleOpenNewMission}
+          onDispatch={(agentId) => handleOpenDispatchRun(agentId)}
+        />
+      )
+    }
+
+    if (route === 'agents') {
+      return (
+        <AgentStudio
+          agents={agentList}
+          onCreate={handleCreateAgent}
+          onUpdate={handleUpdateAgent}
+          onDelete={handleDeleteAgent}
         />
       )
     }
@@ -866,7 +973,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
           onSelectMission={handleSelectMission}
           onOpenRun={handleOpenRun}
           onNewMission={handleOpenNewMission}
-          onDispatchRun={handleOpenDispatchRun}
+          onDispatchRun={() => handleOpenDispatchRun()}
         />
       )
     }
@@ -882,6 +989,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
           projects={projectList}
           selectedMissionId={selectedMissionId}
           runs={runList}
+          agents={agentList}
           onSelectMission={handleSelectMission}
           onOpenRun={handleOpenRun}
           onChanged={() => refreshAll(true)}
@@ -969,6 +1077,8 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
         className="app-shell"
         data-density={config.density}
         data-motion={config.motionMode}
+        data-theme={theme}
+        data-theater={theater ? 'true' : undefined}
       >
         <DesktopTitleBar
           activeRuns={activeRunCount}
@@ -994,11 +1104,15 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
             route={route}
             context={topbarContext}
             inboxCount={inboxCount}
+            theme={theme}
+            theater={theater}
             onOpenInbox={() => handleNavigate('inbox')}
             onOpenPalette={handleOpenPalette}
             onNewMission={handleOpenNewMission}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onLocaleChange={onLocaleChange}
+            onToggleTheme={handleToggleTheme}
+            onToggleTheater={handleToggleTheater}
           />
 
           <PageTabs
@@ -1088,7 +1202,12 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
         open={dispatchRunOpen}
         mission={selectedMission}
         projects={projectList}
-        onClose={() => setDispatchRunOpen(false)}
+        agents={agentList}
+        initialAgentId={dispatchAgentId}
+        onClose={() => {
+          setDispatchRunOpen(false)
+          setDispatchAgentId(undefined)
+        }}
         onDispatch={handleDispatchRun}
       />
     </>

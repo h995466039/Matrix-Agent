@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { BASE_SCHEMA, RelayDatabase } from '../src/db.js'
 import { makeTempDir } from './helper.js'
 
-test('v1 database migrates to v3, backfills threads/edges/turn fields and is idempotent', () => {
+test('v1 database migrates to v4, backfills threads/edges/turn fields and seeds agents', () => {
   const root = makeTempDir('relay-migration-')
   const filename = path.join(root, 'relay.db')
   const now = '2026-12-04T00:00:00.000Z'
@@ -86,11 +86,11 @@ test('v1 database migrates to v3, backfills threads/edges/turn fields and is ide
   const db = new RelayDatabase(filename)
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 3)
+    assert.equal(Number(version.user_version), 4)
     const meta = db
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string }
-    assert.equal(meta.value, '3')
+    assert.equal(meta.value, '4')
     const coordinator = db
       .prepare('SELECT coordinator_json FROM missions WHERE id = ?')
       .get('MSN-LEGACY') as { coordinator_json: string }
@@ -123,6 +123,19 @@ test('v1 database migrates to v3, backfills threads/edges/turn fields and is ide
     assert.equal(run.turn_kind, 'work')
     assert.equal(run.turn_state, 'review')
     assert.equal(Number(run.review_required), 1)
+
+    const agents = db
+      .prepare('SELECT id, enabled, builtin FROM custom_agents ORDER BY id')
+      .all() as Array<{ id: string; enabled: number; builtin: number }>
+    assert.equal(agents.length, 4)
+    assert.ok(agents.every((agent) => Number(agent.enabled) === 1 && Number(agent.builtin) === 1))
+    const agentColumns = db
+      .prepare("SELECT name FROM pragma_table_info('runs') WHERE name LIKE 'agent_%'")
+      .all() as Array<{ name: string }>
+    assert.deepEqual(
+      agentColumns.map((column) => column.name).sort(),
+      ['agent_accent', 'agent_icon', 'agent_id', 'agent_name'],
+    )
   } finally {
     db.close()
   }

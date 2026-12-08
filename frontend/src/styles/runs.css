@@ -1,7 +1,7 @@
 /* Run register, run table, drawer, step evidence, results, diff, and controls. */
 
 .runs-page {
-  --runs-hairline: rgba(243, 238, 225, 0.085);
+  --runs-hairline: rgba(var(--ink-rgb), 0.085);
 }
 
 .runs-page__header {
@@ -311,7 +311,7 @@
 }
 
 .run-table tbody tr:hover {
-  background: rgba(243, 238, 225, 0.025);
+  background: rgba(var(--ink-rgb), 0.025);
 }
 
 .run-table tbody tr:focus-visible {
@@ -494,7 +494,7 @@
 }
 
 .drawer::backdrop {
-  background: rgba(2, 7, 5, 0.78);
+  background: rgba(var(--bg-0-rgb), 0.78);
   backdrop-filter: blur(3px);
 }
 
@@ -551,7 +551,7 @@
   border-bottom: 1px solid var(--line);
   background:
     linear-gradient(90deg, rgba(243, 201, 107, 0.035), transparent 30%),
-    rgba(16, 25, 22, 0.86);
+    rgba(var(--panel-rgb), 0.86);
 }
 
 .drawer__hero-top {
@@ -733,7 +733,7 @@
 
 .drawer__tab:hover {
   color: var(--ink-soft);
-  background: rgba(243, 238, 225, 0.02);
+  background: rgba(var(--ink-rgb), 0.02);
 }
 
 .drawer__tab.is-active {
@@ -890,7 +890,7 @@
 
 .drawer-blocked p {
   margin-top: 3px;
-  color: #efb5af;
+  color: var(--coral);
   font-size: var(--text-sm);
   line-height: 1.6;
 }
@@ -1284,7 +1284,7 @@
   padding: 1px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
-  background: rgba(243, 238, 225, 0.03);
+  background: rgba(var(--ink-rgb), 0.03);
   color: var(--ink-mid);
   font-family: var(--font-mono);
   font-size: 9px;
@@ -1508,7 +1508,7 @@
   border: 1px solid rgba(255, 132, 120, 0.18);
   border-radius: var(--radius-xs);
   background: var(--bg-0);
-  color: #e8a59e;
+  color: var(--coral);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   line-height: 1.55;
@@ -1667,7 +1667,7 @@
 
 .diff-code {
   min-width: max-content;
-  background: #08100e;
+  background: var(--panel-sunken);
   color: var(--ink-mid);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -1685,8 +1685,8 @@
 
 .diff-line__number {
   padding: 0 8px;
-  border-right: 1px solid rgba(243, 238, 225, 0.045);
-  color: rgba(138, 151, 142, 0.5);
+  border-right: 1px solid rgba(var(--ink-rgb), 0.045);
+  color: rgba(var(--ink-mute-rgb), 0.5);
   font-size: 9px;
   text-align: right;
   user-select: none;
@@ -1700,13 +1700,13 @@
 .diff-line--add {
   border-left-color: var(--mint);
   background: rgba(133, 221, 178, 0.09);
-  color: #b8eacf;
+  color: var(--mint);
 }
 
 .diff-line--delete {
   border-left-color: var(--coral);
   background: rgba(255, 132, 120, 0.085);
-  color: #edb0aa;
+  color: var(--coral);
 }
 
 .diff-line--hunk {
@@ -1721,7 +1721,7 @@
 }
 
 .diff-line--meta {
-  color: rgba(170, 180, 171, 0.48);
+  color: rgba(var(--ink-mid-rgb), 0.48);
 }
 
 .diff-line--context {
@@ -1962,7 +1962,7 @@
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: #08100e;
+  background: var(--panel-sunken);
 }
 
 .drawer-raw-logs ol {
@@ -1981,8 +1981,8 @@
 
 .drawer-raw-logs__number {
   padding: 0 9px;
-  border-right: 1px solid rgba(243, 238, 225, 0.05);
-  color: rgba(138, 151, 142, 0.5);
+  border-right: 1px solid rgba(var(--ink-rgb), 0.05);
+  color: rgba(var(--ink-mute-rgb), 0.5);
   font-family: var(--font-mono);
   font-size: 9px;
   text-align: right;
@@ -2019,12 +2019,12 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background:
-    linear-gradient(180deg, rgba(20, 31, 27, 0.68), rgba(11, 19, 17, 0.6)),
+    linear-gradient(180deg, rgba(var(--panel-raised-rgb), 0.68), rgba(var(--panel-sunken-rgb), 0.6)),
     var(--panel);
 }
 
 .drawer-control.is-unavailable {
-  background: linear-gradient(180deg, rgba(15, 23, 20, 0.7), var(--panel-sunken));
+  background: linear-gradient(180deg, rgba(var(--panel-rgb), 0.7), var(--panel-sunken));
 }
 
 .drawer-control--guide {
@@ -2148,7 +2148,7 @@
 }
 
 .drawer-cancel-confirm > span {
-  color: #dcb0ab;
+  color: var(--coral);
   font-size: var(--text-xs);
   line-height: 1.55;
 }

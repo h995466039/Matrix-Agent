@@ -59,6 +59,7 @@ frontend/ (React/Vite) ── /api/v1 ──> backend/ (Fastify)
 - **实时性**：运行 stdout/stderr 以 `run.log.chunk` 推送；状态、步骤、Diff、协作消息通过 SSE 推送。
 - **隔离**：每个运行使用 Git Worktree；`.relay/` 不进入 Diff。
 - **引擎配置**：Settings 可读取/写入 PI、DSH、OpenCode 的原生配置（带时间戳备份），并在每次运行中快照 `provider/model/reasoningEffort`。
+- **Agent 档案**：`custom_agents` 保存名称、角色、System Prompt、默认引擎/模型与配色图标；派发与协作线程可绑定 Agent，运行写入档案快照并将人设前置到 prompt。
 - **协调者**：每个 Mission 默认有一个 PI 协调者；派发前返回 allow/block，验收前返回 approve/rework/abstain，决策持久化并可自动验收。
 
 ## 环境变量
@@ -89,7 +90,7 @@ frontend/ (React/Vite) ── /api/v1 ──> backend/ (Fastify)
 
 ## API
 
-`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept；`PATCH` 用于 config、mission、thread、handoff。
+`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 register/create/edge/turn/launch/message/reply/escalation/decide/cancel/retry/accept；`PATCH` 用于 config、mission、thread、handoff；`POST/PATCH/DELETE /agents/:id` 管理 Agent 档案，派发载荷可携带 `agentId`。
 
 `guide` / `pause` / `resume` 对 CLI 流式适配器返回 `422 CAPABILITY_UNSUPPORTED`，这是明确的能力边界，不是占位实现。
 

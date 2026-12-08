@@ -1,7 +1,7 @@
 /* Artifact center, artifact index, and shared artifact preview. */
 
 .artifacts-page {
-  --artifacts-hairline: rgba(243, 238, 225, 0.085);
+  --artifacts-hairline: rgba(var(--ink-rgb), 0.085);
 }
 
 .artifacts-page__header {
@@ -94,7 +94,7 @@
   padding: 2px 7px 2px 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
-  background: rgba(243, 238, 225, 0.02);
+  background: rgba(var(--ink-rgb), 0.02);
   color: var(--ink-mid);
   font-size: var(--text-2xs);
   white-space: nowrap;
@@ -459,7 +459,7 @@
 
 .artifact-kind-icon[data-kind="manifest"] {
   border-color: var(--line-strong);
-  background: rgba(243, 238, 225, 0.035);
+  background: rgba(var(--ink-rgb), 0.035);
   color: var(--ink-mid);
 }
 
@@ -620,7 +620,7 @@
 .artifact-preview__content {
   max-height: 58dvh;
   overflow: auto;
-  background: #08100e;
+  background: var(--panel-sunken);
   animation: artifact-content-in var(--dur-3) var(--ease-out) both;
 }
 
@@ -684,7 +684,7 @@
 
 .artifact-numbered-lines {
   min-width: max-content;
-  background: #08100e;
+  background: var(--panel-sunken);
   color: var(--ink-mid);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -695,13 +695,13 @@
   display: grid;
   grid-template-columns: 44px minmax(max-content, 1fr);
   min-height: 21px;
-  border-bottom: 1px solid rgba(243, 238, 225, 0.025);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.025);
 }
 
 .artifact-numbered-line__number {
   padding: 0 9px;
-  border-right: 1px solid rgba(243, 238, 225, 0.045);
-  color: rgba(138, 151, 142, 0.5);
+  border-right: 1px solid rgba(var(--ink-rgb), 0.045);
+  color: rgba(var(--ink-mute-rgb), 0.5);
   font-size: 9px;
   line-height: 2.1;
   text-align: right;
@@ -716,13 +716,13 @@
 .artifact-numbered-line.is-pass {
   box-shadow: inset 2px 0 0 rgba(133, 221, 178, 0.52);
   background: rgba(133, 221, 178, 0.045);
-  color: #b7e7cd;
+  color: var(--mint);
 }
 
 .artifact-numbered-line.is-fail {
   box-shadow: inset 2px 0 0 rgba(255, 132, 120, 0.62);
   background: rgba(255, 132, 120, 0.07);
-  color: #efb1aa;
+  color: var(--coral);
 }
 
 .artifact-code-block {
@@ -730,7 +730,7 @@
   margin: 0;
   overflow: auto;
   padding: 15px 17px;
-  background: #08100e;
+  background: var(--panel-sunken);
   color: var(--ink-mid);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -748,7 +748,7 @@
   padding: 13px 18px 18px;
   background:
     linear-gradient(90deg, rgba(255, 132, 120, 0.025), transparent 30%),
-    #08100e;
+    var(--panel-sunken);
   color: var(--ink-mid);
   font-size: var(--text-xs);
 }
@@ -769,7 +769,7 @@
   grid-template-columns: minmax(100px, 150px) minmax(0, 1fr);
   gap: 16px;
   padding: 6px 0;
-  border-bottom: 1px solid rgba(243, 238, 225, 0.05);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.05);
 }
 
 .artifact-capsule__key {

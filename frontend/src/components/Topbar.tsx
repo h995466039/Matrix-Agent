@@ -1,5 +1,5 @@
-import { Inbox, Menu, Plus, Search } from 'lucide-react'
-import type { Locale, Route } from '../types'
+import { Inbox, Maximize2, Menu, Minimize2, Moon, Plus, Search, Sun } from 'lucide-react'
+import type { Locale, Route, ThemeMode } from '../types'
 import { formatClock, formatTimeOfDay } from '../utils'
 import { useClock } from '../hooks'
 import { useLocale } from '../LocaleContext'
@@ -8,22 +8,30 @@ interface TopbarProps {
   route: Route
   context?: string
   inboxCount: number
+  theme: ThemeMode
+  theater: boolean
   onOpenInbox: () => void
   onOpenPalette: () => void
   onNewMission: () => void
   onOpenMobileNav: () => void
   onLocaleChange: (locale: Locale) => void
+  onToggleTheme: () => void
+  onToggleTheater: () => void
 }
 
 export function Topbar({
   route,
   context,
   inboxCount,
+  theme,
+  theater,
   onOpenInbox,
   onOpenPalette,
   onNewMission,
   onOpenMobileNav,
   onLocaleChange,
+  onToggleTheme,
+  onToggleTheater,
 }: TopbarProps) {
   const { locale, copy, t } = useLocale()
   const now = useClock()
@@ -91,6 +99,53 @@ export function Topbar({
         >
           <span className="mono-label clock-label">{t('本地', 'Local')}</span>
           <time className="clock-time">{formatClock(now)}</time>
+        </div>
+
+        <div className="topbar-view-controls" role="group" aria-label={t('视图控制', 'View controls')}>
+          <button
+            type="button"
+            className="icon-button topbar-toggle"
+            onClick={onToggleTheme}
+            aria-label={
+              theme === 'dark'
+                ? t('切换到浅色主题', 'Switch to light theme')
+                : t('切换到深色主题', 'Switch to dark theme')
+            }
+            aria-pressed={theme === 'light'}
+            title={
+              theme === 'dark'
+                ? t('切换到浅色主题', 'Switch to light theme')
+                : t('切换到深色主题', 'Switch to dark theme')
+            }
+          >
+            {theme === 'dark' ? (
+              <Sun size={16} aria-hidden="true" />
+            ) : (
+              <Moon size={16} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="icon-button topbar-toggle"
+            onClick={onToggleTheater}
+            aria-label={
+              theater
+                ? t('退出大屏模式', 'Exit theater mode')
+                : t('进入大屏模式', 'Enter theater mode')
+            }
+            aria-pressed={theater}
+            title={
+              theater
+                ? t('退出大屏模式（Shift+F）', 'Exit theater mode (Shift+F)')
+                : t('进入大屏模式（Shift+F）', 'Enter theater mode (Shift+F)')
+            }
+          >
+            {theater ? (
+              <Minimize2 size={16} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={16} aria-hidden="true" />
+            )}
+          </button>
         </div>
 
         <div className="locale-switch" role="group" aria-label={copy.meta.switchLocaleAria}>

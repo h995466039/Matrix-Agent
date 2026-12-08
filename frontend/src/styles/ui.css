@@ -131,7 +131,7 @@
 .button--danger:hover:not(:disabled) {
   border-color: rgba(255, 132, 120, 0.5);
   background: rgba(255, 132, 120, 0.18);
-  color: #ffa297;
+  color: var(--coral);
 }
 
 .button--sm {
@@ -184,7 +184,7 @@
   padding: 2px 9px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
-  background: rgba(243, 238, 225, 0.025);
+  background: rgba(var(--ink-rgb), 0.025);
   color: var(--ink-mid);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);

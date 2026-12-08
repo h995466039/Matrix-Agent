@@ -2,6 +2,7 @@ import type {
   Approval,
   ArtifactItem,
   CollaborationSnapshot,
+  CustomAgent,
   DiffFile,
   EngineConfigInfo,
   Harness,
@@ -113,6 +114,7 @@ export interface BootstrapPayload {
   config: PlatformConfig
   ticker: TickerEvent[]
   inbox?: InboxItem[]
+  agents?: CustomAgent[]
 }
 
 export interface CreateMissionPayload {
@@ -128,7 +130,28 @@ export interface DispatchRunPayload {
   harness: Harness
   branch?: string
   prompt: string
+  agentId?: string
 }
+
+export interface CreateAgentPayload {
+  name: string
+  nameEn?: string
+  role: string
+  roleEn?: string
+  description?: string
+  descriptionEn?: string
+  systemPrompt: string
+  harness: Harness
+  provider?: string
+  model?: string
+  reasoningEffort?: string
+  accent?: CustomAgent['accent']
+  icon?: CustomAgent['icon']
+  tags?: string[]
+  enabled?: boolean
+}
+
+export type UpdateAgentPayload = Partial<CreateAgentPayload>
 
 export interface RegisterProjectPayload {
   code: string
@@ -151,6 +174,33 @@ export interface SingleProbePayload {
 
 export function getBootstrap(): Promise<BootstrapPayload> {
   return request('/bootstrap')
+}
+
+export function getAgents(): Promise<{ items: CustomAgent[] }> {
+  return request('/agents')
+}
+
+export async function createAgent(payload: CreateAgentPayload): Promise<CustomAgent> {
+  const data = await request<{ agent: CustomAgent }>('/agents', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+  return data.agent
+}
+
+export async function updateAgent(
+  agentId: string,
+  patch: UpdateAgentPayload,
+): Promise<CustomAgent> {
+  const data = await request<{ agent: CustomAgent }>(
+    `/agents/${encodeURIComponent(agentId)}`,
+    { method: 'PATCH', body: JSON.stringify(patch) },
+  )
+  return data.agent
+}
+
+export function deleteAgent(agentId: string): Promise<{ removed: boolean }> {
+  return request(`/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' })
 }
 
 export async function createMission(payload: CreateMissionPayload): Promise<Mission> {
@@ -209,6 +259,7 @@ export function createTurn(
     prompt?: string
     harness?: Harness
     triggerMessageId?: string
+    agentId?: string
   },
 ): Promise<{ run: Run }> {
   return request(
@@ -220,7 +271,13 @@ export function createTurn(
 export function updateThread(
   missionId: string,
   threadId: string,
-  payload: { role?: string; harness?: Harness; initialTask?: string; currentGoal?: string },
+  payload: {
+    role?: string
+    harness?: Harness
+    initialTask?: string
+    currentGoal?: string
+    agentId?: string | null
+  },
 ): Promise<{ thread: MissionThread }> {
   return request(
     `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}`,
@@ -567,6 +624,7 @@ const STREAM_EVENTS = [
   'collaboration.handoff.frozen',
   'collaboration.handoff.updated',
   'collaboration.protocol_warning',
+  'agent.updated',
 ]
 
 export function subscribeToEvents(

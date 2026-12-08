@@ -19,11 +19,13 @@ import {
 } from 'lucide-react'
 import { useLocale } from '../LocaleContext'
 import { CollaborationFlow, MESSAGE_TYPE_LABEL } from '../components/CollaborationFlow'
+import { AgentBadge } from '../components/AgentBadge'
 import { Collapsible } from '../components/ui/Collapsible'
 import { Picker } from '../components/ui/Picker'
 import { useConfirm } from '../components/ui/ConfirmDialog'
 import type {
   CollaborationSnapshot,
+  CustomAgent,
   Harness,
   Mission,
   MissionEdge,
@@ -52,6 +54,7 @@ interface CollaborationProps {
   projects: Project[]
   selectedMissionId?: string
   runs: Run[]
+  agents: CustomAgent[]
   onSelectMission: (missionId: string) => void
   onOpenRun: (runId: string) => void
   onChanged: () => void
@@ -107,6 +110,7 @@ export function Collaboration({
   projects,
   selectedMissionId,
   runs,
+  agents,
   onSelectMission,
   onOpenRun,
   onChanged,
@@ -133,6 +137,7 @@ export function Collaboration({
   const [threadInitialTask, setThreadInitialTask] = useState('')
   const [threadGoal, setThreadGoal] = useState('')
   const [threadHarness, setThreadHarness] = useState<Harness | ''>('')
+  const [threadAgentId, setThreadAgentId] = useState('')
   const [escalationText, setEscalationText] = useState('')
   const [escalationDrafts, setEscalationDrafts] = useState<Record<string, string>>({})
   const [threadsWidth, setThreadsWidth] = useState(() =>
@@ -281,12 +286,14 @@ export function Collaboration({
       setThreadInitialTask('')
       setThreadGoal('')
       setThreadHarness('')
+      setThreadAgentId('')
       return
     }
     setThreadRole(activeThread.role)
     setThreadInitialTask(activeThread.initialTask)
     setThreadGoal(activeThread.currentGoal)
     setThreadHarness(activeThread.harness)
+    setThreadAgentId(activeThread.agentId ?? '')
   }, [activeThread?.id])
   const missionRuns = useMemo(
     () => runs.filter((run) => run.missionId === mission?.id).slice(0, 40),
@@ -419,6 +426,12 @@ export function Collaboration({
           <ul className="thread-list">
             {threads.map((thread) => {
               const project = projects.find((item) => item.id === thread.projectId)
+              const agent = agents.find((candidate) => candidate.id === thread.agentId)
+              const agentName = agent
+                ? locale === 'zh'
+                  ? agent.name
+                  : agent.nameEn || agent.name
+                : ''
               const label = THREAD_STATE_LABEL[thread.state] ?? ['', '']
               const threadRuns = missionRuns.filter((run) => run.threadId === thread.id)
               const lastRun = threadRuns[threadRuns.length - 1]
@@ -432,7 +445,17 @@ export function Collaboration({
                     }}
                   >
                     <div className="thread-card__top">
-                      <strong>{thread.role}</strong>
+                      {agent ? (
+                        <AgentBadge
+                          name={agentName}
+                          role={thread.role}
+                          icon={agent.icon}
+                          accent={agent.accent}
+                          size="sm"
+                        />
+                      ) : (
+                        <strong>{thread.role}</strong>
+                      )}
                       <span className={`state-pill is-${thread.state}`}>{t(label[0], label[1])}</span>
                     </div>
                     <span className="thread-card__meta">
@@ -817,6 +840,35 @@ export function Collaboration({
                   />
                 </label>
                 <div className="thread-editor__field">
+                  <span>{t('绑定 Agent', 'Agent binding')}</span>
+                  <Picker
+                    value={threadAgentId}
+                    onChange={(next) => {
+                      setThreadAgentId(next)
+                      const agent = agents.find((candidate) => candidate.id === next)
+                      if (agent) setThreadHarness(agent.harness)
+                    }}
+                    options={[
+                      { value: '', label: t('不绑定 Agent', 'No agent binding') },
+                      ...agents
+                        .filter(
+                          (agent) =>
+                            agent.enabled || agent.id === activeThread.agentId,
+                        )
+                        .map((agent) => ({
+                          value: agent.id,
+                          label:
+                            locale === 'zh'
+                              ? agent.name
+                              : agent.nameEn || agent.name,
+                          description: `${locale === 'zh' ? agent.role : agent.roleEn || agent.role} · ${agent.harness}`,
+                        })),
+                    ]}
+                    ariaLabel={t('绑定 Agent', 'Agent binding')}
+                    searchable={agents.length > 6}
+                  />
+                </div>
+                <div className="thread-editor__field">
                   <span>{t('执行引擎', 'Harness')}</span>
                   <Picker
                     value={threadHarness || activeThread.harness}
@@ -858,6 +910,7 @@ export function Collaboration({
                           harness: threadHarness || undefined,
                           initialTask: threadInitialTask,
                           currentGoal: threadGoal,
+                          agentId: threadAgentId || null,
                         }),
                       t('线程设置已保存。', 'Thread settings saved.'),
                     )

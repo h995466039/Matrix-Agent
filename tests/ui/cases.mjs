@@ -16,6 +16,7 @@ import { todoPomodoroCase } from './todo-pomodoro.mjs'
 
 const routeLabels = {
   Overview: 'overview',
+  Agents: 'agents',
   Missions: 'missions',
   Collab: 'collaboration',
   Runs: 'runs',
@@ -28,6 +29,7 @@ const routeLabels = {
 
 const routeGroups = {
   overview: 'workspace',
+  agents: 'workspace',
   missions: 'workspace',
   collaboration: 'workspace',
   runs: 'workspace',
@@ -154,10 +156,10 @@ uiCase(
         }
         assert.equal(
           await page.locator('.page-tabs [data-route]').count(),
-          5,
-          'workspace exposes its five mission tabs',
+          6,
+          'workspace exposes its six mission tabs',
         )
-        for (const route of ['missions', 'overview', 'collaboration', 'runs', 'artifacts']) {
+        for (const route of ['overview', 'agents', 'missions', 'collaboration', 'runs', 'artifacts']) {
           assert.equal(
             await page.locator(`.page-tabs [data-route="${route}"]`).count(),
             1,
@@ -170,6 +172,7 @@ uiCase(
       id: 'routes',
       async fn({ page }) {
         const routes = [
+          ['Agents', 'Agents'],
           ['Missions', 'Missions'],
           ['Collab', 'Collab room'],
           ['Runs', 'Runs'],
@@ -199,6 +202,156 @@ uiCase(
         await option.click()
         await page.locator('dialog[open].command-palette').waitFor({ state: 'hidden' })
         await page.locator('.breadcrumb-current', { hasText: 'Projects' }).waitFor({ timeout: 10_000 })
+      },
+    },
+  ],
+)
+
+// -------------------------------------------------------------------- agents
+
+uiCase(
+  'agent-profiles',
+  'custom agents are created, bound to a collaboration thread, edited, disabled and deleted',
+  [
+    {
+      id: 'create',
+      async fn({ page, api, state }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Agents')
+        await page.locator('.agent-studio').waitFor({ state: 'visible' })
+        assert.equal(
+          await page.locator('.agent-card').count(),
+          4,
+          'four built-in agent profiles are seeded',
+        )
+        await page.getByRole('button', { name: /New agent/i }).click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        await dialog.getByLabel(/Name \(Chinese\)/i).fill('契约守卫')
+        await dialog.getByLabel(/Name \(English\)/i).fill('Contract Guard')
+        await dialog.getByLabel(/Role \(Chinese\)/i).fill('契约审查')
+        await dialog.getByLabel(/Role \(English\)/i).fill('Contract reviewer')
+        await dialog
+          .getByLabel(/System prompt/i)
+          .fill('Review API and protobuf contracts. Block breaking changes.')
+        const engineField = dialog
+          .locator('.new-mission__field', { hasText: /Default engine/i })
+          .first()
+        await engineField.locator('.picker__trigger').click()
+        await page
+          .locator('.picker-popover')
+          .last()
+          .locator('.picker-option', { hasText: /^DSH$/ })
+          .first()
+          .click()
+        await dialog.getByRole('button', { name: /Create agent/i }).click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+        await waitToast(page, /created/i)
+        const card = page.locator('.agent-card', { hasText: 'Contract Guard' }).first()
+        await card.waitFor({ state: 'visible' })
+        const agents = ok(await api('GET', '/agents'), 'agents').items
+        const created = agents.find((agent) => agent.nameEn === 'Contract Guard')
+        assert.ok(created, 'agent profile persisted')
+        assert.equal(created.enabled, true)
+        state.agentId = created.id
+      },
+    },
+    {
+      id: 'bind-thread',
+      async fn({ page, api, state, harness }) {
+        const seeded = await seedMission({ api, state, harness })
+        state.mission = seeded.mission
+        assert.ok(state.agentId, 'agent id from the create step')
+        await page.reload({ waitUntil: 'networkidle' })
+        await nav(page, 'Collab')
+        await page
+          .locator('.collaboration-aside')
+          .getByRole('button', { name: /Thread settings \(advanced\)/i })
+          .click()
+        const agentField = page
+          .locator('.thread-editor__field', { hasText: /Agent binding/i })
+          .first()
+        await agentField.locator('.picker__trigger').click()
+        const popover = page.locator('.picker-popover').last()
+        await popover
+          .locator('.picker-option', { hasText: 'Contract Guard' })
+          .first()
+          .click()
+        await page.getByRole('button', { name: /Save thread settings/i }).click()
+        await page
+          .locator('.inline-alert.is-success', { hasText: /Thread settings saved/i })
+          .waitFor({ state: 'visible', timeout: 15_000 })
+        const snapshot = ok(
+          await api('GET', `/missions/${seeded.mission.id}/collaboration`),
+          'collaboration',
+        )
+        assert.ok(
+          snapshot.threads.some((thread) => thread.agentId === state.agentId),
+          'thread bound to the custom agent',
+        )
+        const threadCard = page.locator('.thread-card', { hasText: 'Contract Guard' }).first()
+        await threadCard.waitFor({ state: 'visible' })
+      },
+    },
+    {
+      id: 'dispatch-selector',
+      async fn({ page }) {
+        await nav(page, 'Overview')
+        await page
+          .locator('.command-hero__actions')
+          .getByRole('button', { name: /^Dispatch run$/i })
+          .click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        const agentPicker = dialog.locator('.dispatch-agent-field .picker').first()
+        await agentPicker.locator('.picker__trigger').click()
+        await page
+          .locator('.picker-popover')
+          .last()
+          .locator('.picker-option', { hasText: 'Contract Guard' })
+          .first()
+          .click()
+        const preview = dialog.locator('.dispatch-agent-preview')
+        await preview.waitFor({ state: 'visible' })
+        assert.match(await preview.innerText(), /Contract Guard/i)
+        assert.match(await preview.innerText(), /DSH/i)
+        await dialog.getByRole('button', { name: /^Cancel$/i }).click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+      },
+    },
+    {
+      id: 'lifecycle',
+      async fn({ page, api, state }) {
+        await nav(page, 'Agents')
+        const card = () =>
+          page.locator('.agent-card', { hasText: /Contract Guard/i }).first()
+        await card().getByRole('button', { name: /Edit/i }).click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        await dialog.getByLabel(/Name \(English\)/i).fill('Contract Guardian')
+        await dialog.getByRole('button', { name: /Save changes/i }).click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+        await page
+          .locator('.agent-card', { hasText: 'Contract Guardian' })
+          .first()
+          .waitFor({ state: 'visible', timeout: 15_000 })
+
+        await card().getByRole('button', { name: /^Disable$/i }).click()
+        await card()
+          .locator('.agent-card__state', { hasText: /Disabled/i })
+          .waitFor({ state: 'visible', timeout: 15_000 })
+        const disabled = ok(await api('GET', `/agents/${state.agentId}`), 'agent').agent
+        assert.equal(disabled.enabled, false, 'agent disabled through the UI')
+
+        await card().getByRole('button', { name: /^Delete$/i }).click()
+        await page.getByRole('button', { name: /Delete profile/i }).click()
+        await waitFor(
+          async () => !(await page.locator('.agent-card', { hasText: 'Contract Guardian' }).count()),
+          'deleted agent card to disappear',
+          15_000,
+        )
+        const missing = await api('GET', `/agents/${state.agentId}`)
+        assert.equal(missing.status, 404, 'deleted profile is gone from the API')
       },
     },
   ],
@@ -758,12 +911,17 @@ uiCase(
         assert.equal(await page.locator('select').count(), 0, 'no native selects on shell pages')
         assert.equal(await page.locator('details').count(), 0, 'no native details on shell pages')
         assert.equal(await page.locator('.primary-nav .nav-link').count(), 3)
-        assert.equal(await page.locator('.page-tabs [data-route]').count(), 5)
+        assert.equal(await page.locator('.page-tabs [data-route]').count(), 6)
         const nextStep = page
-          .locator('.overview-next-action, .overview-start-guide')
+          .locator('.command-focus, .overview-next-action, .overview-start-guide')
           .first()
         await nextStep.waitFor({ state: 'visible' })
-        assert.ok(await nextStep.locator('button').count())
+        assert.ok(
+          await nextStep.evaluate(
+            (element) =>
+              element.tagName === 'BUTTON' || Boolean(element.querySelector('button')),
+          ),
+        )
 
         await nav(page, 'Runs')
         const statePicker = page.locator('.runs-filter-bar .picker').nth(1)

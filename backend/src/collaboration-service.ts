@@ -27,6 +27,7 @@ import type { EventBus } from './events.js'
 import type { ArtifactService, ArtifactView } from './artifact-service.js'
 import type { ApprovalService, MissionService } from './services.js'
 import type { CoordinatorService } from './coordinator.js'
+import type { AgentRow } from './agent-service.js'
 import type { RunManager } from './run-manager.js'
 import type { WorktreeManager } from './git.js'
 import { ApiError } from './errors.js'
@@ -74,6 +75,7 @@ interface ThreadRow {
   last_seen_seq: number
   turn_budget: number
   round_grants: number
+  agent_id: string | null
   created_at: string
   updated_at: string
   project_code?: string
@@ -147,6 +149,7 @@ function mapThread(row: ThreadRow): MissionThread {
     lastSeenSeq: Number(row.last_seen_seq),
     turnBudget: Number(row.turn_budget),
     roundGrants: Number(row.round_grants),
+    ...(row.agent_id ? { agentId: row.agent_id } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -394,9 +397,13 @@ export class CollaborationService {
       harness?: Harness
       initialTask?: string
       currentGoal?: string
+      agentId?: string | null
     },
-  ): MissionThread {    const thread = this.requireThreadInMission(missionId, threadId)
-    if (patch.harness && patch.harness !== thread.harness) {
+  ): MissionThread {
+    const thread = this.requireThreadInMission(missionId, threadId)
+    const agent = patch.agentId ? this.requireAgent(patch.agentId) : undefined
+    const nextHarness = patch.harness ?? (agent ? (agent.harness as Harness) : thread.harness)
+    if (nextHarness !== thread.harness) {
       if (this.hasUnfinishedTurn(thread.id)) {
         throw new ApiError(
           409,
@@ -410,26 +417,27 @@ export class CollaborationService {
         .prepare('SELECT allowed_harnesses_json FROM projects WHERE id = ?')
         .get(thread.projectId) as { allowed_harnesses_json: string } | undefined
       const allowed = parseJson<Harness[]>(project?.allowed_harnesses_json, [])
-      if (!allowed.includes(patch.harness)) {
+      if (!allowed.includes(nextHarness)) {
         throw new ApiError(
           422,
           'CAPABILITY_UNSUPPORTED',
-          `仓库未允许使用 ${patch.harness}。`,
-          `${patch.harness} is not allowed for this repository.`,
-          { threadId, harness: patch.harness, allowed },
+          `仓库未允许使用 ${nextHarness}。`,
+          `${nextHarness} is not allowed for this repository.`,
+          { threadId, harness: nextHarness, allowed },
         )
       }
     }
     this.db
       .prepare(
         `UPDATE mission_threads SET role = ?, harness = ?, initial_task = ?,
-         current_goal = ?, updated_at = ? WHERE id = ?`,
+         current_goal = ?, agent_id = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
-        patch.role ?? thread.role,
-        patch.harness ?? thread.harness,
+        patch.role ?? (agent ? agent.name : thread.role),
+        nextHarness,
         patch.initialTask ?? thread.initialTask,
         patch.currentGoal ?? thread.currentGoal,
+        patch.agentId === undefined ? thread.agentId ?? null : patch.agentId,
         nowIso(),
         thread.id,
       )
@@ -594,11 +602,13 @@ export class CollaborationService {
       taskEn?: string
       prompt?: string
       harness?: Harness
+      agentId?: string
       triggerMessageId?: string
       parentRunId?: string
       skipCoordinator?: boolean
     },
   ): Promise<Run> {
+    const explicitAgent = input.agentId ? this.requireAgent(input.agentId) : undefined
     const thread = this.requireThreadInMission(missionId, threadId)
     if (thread.state === 'escalated') {
       throw new ApiError(
@@ -619,7 +629,9 @@ export class CollaborationService {
       )
     }
     const kind = input.kind ?? 'work'
-    const harness = input.harness ?? thread.harness
+    const agentId = input.agentId ?? thread.agentId
+    const agent = explicitAgent ?? (agentId ? this.requireAgent(agentId) : undefined)
+    const harness = input.harness ?? (agent ? (agent.harness as Harness) : thread.harness)
     const project = this.db
       .prepare(
         'SELECT id, code, name, name_en, path, allowed_harnesses_json FROM projects WHERE id = ?',
@@ -703,8 +715,10 @@ export class CollaborationService {
     // Adopt the harness used by this turn so the collaboration room shows the
     // engine that actually ran instead of the project default forever.
     this.db
-      .prepare('UPDATE mission_threads SET harness = ?, updated_at = ? WHERE id = ?')
-      .run(harness, nowIso(), thread.id)
+      .prepare(
+        'UPDATE mission_threads SET harness = ?, agent_id = COALESCE(?, agent_id), updated_at = ? WHERE id = ?',
+      )
+      .run(harness, agentId ?? null, nowIso(), thread.id)
     // The registry snapshot can be stale when the repository changed outside
     // RELAY. Branch from the repository's current HEAD, not an old scaffold.
     const projectHead = await this.workspace.headCommit(project.path)
@@ -726,6 +740,7 @@ export class CollaborationService {
       threadId: thread.id,
       turnIndex,
       turnKind: kind,
+      ...(agentId ? { agentId } : {}),
       turnState: ready ? 'queued' : 'pending_dependency',
       ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
       ...((input.parentRunId ?? lastRow?.id)
@@ -759,6 +774,7 @@ export class CollaborationService {
       taskEn?: string
       prompt: string
       harness?: Harness
+      agentId?: string
     },
   ): Promise<{ run: Run; lockAcquired: boolean }> {
     this.ensureThreadsForMission(missionId)
@@ -780,6 +796,7 @@ export class CollaborationService {
       taskEn: input.taskEn,
       prompt: input.prompt,
       ...(input.harness ? { harness: input.harness } : {}),
+      ...(input.agentId ? { agentId: input.agentId } : {}),
     })
     return {
       run,
@@ -2295,6 +2312,23 @@ export class CollaborationService {
     if (!row) {
       throw new ApiError(404, 'RESOURCE_NOT_FOUND', '任务不存在。', 'Mission was not found.', {
         missionId,
+      })
+    }
+    return row
+  }
+
+  private requireAgent(agentId: string): AgentRow {
+    const row = this.db
+      .prepare('SELECT * FROM custom_agents WHERE id = ?')
+      .get(agentId) as unknown as AgentRow | undefined
+    if (!row) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', 'Agent 档案不存在。', 'Agent profile was not found.', {
+        agentId,
+      })
+    }
+    if (Number(row.enabled) !== 1) {
+      throw new ApiError(409, 'AGENT_DISABLED', '该 Agent 档案已停用。', 'This agent profile is disabled.', {
+        agentId,
       })
     }
     return row

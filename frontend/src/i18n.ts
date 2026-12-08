@@ -452,7 +452,8 @@ export const copy: Record<Locale, CopyDictionary> = {
         platform: '项目与引擎',
       },
       routes: {
-        overview: '调度总览',
+        overview: '指挥台',
+        agents: '智能体档案',
         missions: '协作任务',
         collaboration: '协作房间',
         runs: '运行节点',
@@ -463,7 +464,8 @@ export const copy: Record<Locale, CopyDictionary> = {
         settings: '系统配置',
       },
       routeShort: {
-        overview: '总览',
+        overview: '指挥台',
+        agents: '智能体',
         missions: '任务',
         collaboration: '协作',
         runs: '节点',
@@ -484,9 +486,14 @@ export const copy: Record<Locale, CopyDictionary> = {
     },
     pages: {
       overview: {
-        kicker: '控制平面',
-        title: '调度总览',
-        subtitle: '跨仓库多智能体轨道拓扑、实时证据流与阻断告警一览。',
+        kicker: '多智能体指挥',
+        title: '指挥台',
+        subtitle: '多 Agent 看板、实时态势、跨仓拓扑与人工待办集中在一个工作面。',
+      },
+      agents: {
+        kicker: '可复用角色',
+        title: '智能体档案',
+        subtitle: '定义角色人设、System Prompt、绑定引擎与模型，并跨项目复用。',
       },
       missions: {
         kicker: '跨仓编排',
@@ -1044,6 +1051,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       },
       routes: {
         overview: 'Overview',
+        agents: 'Agents',
         missions: 'Missions',
         collaboration: 'Collab room',
         runs: 'Runs',
@@ -1055,6 +1063,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       },
       routeShort: {
         overview: 'Overview',
+        agents: 'Agents',
         missions: 'Missions',
         collaboration: 'Collab',
         runs: 'Runs',
@@ -1075,9 +1084,14 @@ export const copy: Record<Locale, CopyDictionary> = {
     },
     pages: {
       overview: {
-        kicker: 'Control plane',
+        kicker: 'Multi-agent command',
         title: 'Mission overview',
-        subtitle: 'Cross-repository rail topology, live run telemetry, and active blockers.',
+        subtitle: 'Agent kanban, live telemetry, cross-repo topology, and human actions in one surface.',
+      },
+      agents: {
+        kicker: 'Reusable personas',
+        title: 'Agent profiles',
+        subtitle: 'Define role, persona, system prompt, engine and model bindings, then reuse them across projects.',
       },
       missions: {
         kicker: 'Cross-repo orchestration',

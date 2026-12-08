@@ -14,7 +14,15 @@ import './styles/collaboration.css'
 import './styles/inbox.css'
 import './styles/desktop.css'
 import './styles/live-output.css'
+import './styles/command-center.css'
 import App from './App'
+
+try {
+  const storedTheme = window.localStorage.getItem('relay.theme')
+  document.documentElement.dataset.theme = storedTheme === 'light' ? 'light' : 'dark'
+} catch {
+  document.documentElement.dataset.theme = 'dark'
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

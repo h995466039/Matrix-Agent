@@ -13,6 +13,7 @@ import { ArtifactService } from './artifact-service.js'
 import { RunManager } from './run-manager.js'
 import { CollaborationService } from './collaboration-service.js'
 import { CoordinatorService } from './coordinator.js'
+import { AgentService } from './agent-service.js'
 import {
   ApprovalService,
   IdempotencyStore,
@@ -147,6 +148,7 @@ export async function createRelayApp(
   const projects = new ProjectService(db, env, config, events, runs)
   const missions = new MissionService(db, events, runs)
   const approvals = new ApprovalService(db, events, runs, missions, projects)
+  const agents = new AgentService(db, events)
   const idempotency = new IdempotencyStore(db)
   const coordinator = new CoordinatorService(
     db,
@@ -199,6 +201,7 @@ export async function createRelayApp(
     projects,
     missions,
     approvals,
+    agents,
     idempotency,
     collaboration,
     coordinator,

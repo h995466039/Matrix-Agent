@@ -284,7 +284,7 @@ test('Collaboration: threads, edges, pending turns, handoff freeze, auto-start, 
 
     // Schema migration and pagination are active.
     const version = instance.services.db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 3)
+    assert.equal(Number(version.user_version), 4)
     const paged = await app.inject({ method: 'GET', url: '/api/v1/runs?limit=1&eventLimit=1' })
     assert.equal(paged.statusCode, 200)
     assert.equal(paged.json().data.items.length, 1)

@@ -77,8 +77,13 @@ export function CommandPalette({
   }> = [
     {
       route: 'overview',
-      hint: t('任务状态与实时运行信号', 'Mission status and live run signal'),
-      keywords: 'home dashboard mission live 总览 调度',
+      hint: t('多 Agent 看板、实时态势与人工待办', 'Agent kanban, live telemetry, and human actions'),
+      keywords: 'home dashboard mission live agents 总览 指挥台 看板',
+    },
+    {
+      route: 'agents',
+      hint: t('可复用 Agent 人设、引擎与模型档案', 'Reusable agent personas, engines, and model profiles'),
+      keywords: 'agent persona profile prompt harness model 智能体 档案 人设',
     },
     {
       route: 'missions',

@@ -71,6 +71,11 @@ export function Picker<T extends string = string>({
 
   const selected = options.find((option) => option.value === value)
   const showSearch = searchable ?? options.length > 10
+  // A native <dialog> is promoted to the top layer, so a portal into <body>
+  // renders underneath it and cannot receive pointer events. Re-parent the
+  // popover into the owning dialog while keeping fixed viewport coordinates.
+  const portalTarget =
+    triggerRef.current?.closest('dialog[open]') ?? document.body
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase()
@@ -316,7 +321,7 @@ export function Picker<T extends string = string>({
                 )}
               </ul>
             </div>,
-            document.body,
+            portalTarget,
           )
         : null}
     </span>

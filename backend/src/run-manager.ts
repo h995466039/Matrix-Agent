@@ -3,6 +3,8 @@ import path from 'node:path'
 import type {
   AcceptanceCheck,
   AdapterCompletion,
+  AgentAccent,
+  AgentIcon,
   ArtifactItem,
   Capability,
   CoordinatorDecision,
@@ -44,6 +46,7 @@ import {
 } from './git.js'
 import { parseTestCases } from './test-parser.js'
 import { assessContractImpact } from './contracts.js'
+import type { AgentRow } from './agent-service.js'
 
 export interface RunRow {
   id: string
@@ -94,6 +97,10 @@ export interface RunRow {
   review_required?: number | null
   checkpoint_commit?: string | null
   handoff_artifact_id?: string | null
+  agent_id?: string | null
+  agent_name?: string | null
+  agent_accent?: string | null
+  agent_icon?: string | null
   outbox_json?: string | null
   delivery_cursor?: number | null
   created_at: string
@@ -319,7 +326,8 @@ export class RunManager {
     projectId: string
     task: string
     taskEn?: string
-    harness: Harness
+    harness?: Harness
+    agentId?: string
     branch?: string
     prompt: string
     threadId?: string
@@ -360,16 +368,33 @@ export class RunManager {
       )
     }
     const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
-    if (!allowed.includes(input.harness)) {
+    let agent: AgentRow | undefined
+    if (input.agentId) {
+      agent = this.db
+        .prepare('SELECT * FROM custom_agents WHERE id = ?')
+        .get(input.agentId) as unknown as AgentRow | undefined
+      if (!agent) {
+        throw new ApiError(404, 'RESOURCE_NOT_FOUND', 'Agent 档案不存在。', 'Agent profile was not found.', {
+          agentId: input.agentId,
+        })
+      }
+      if (Number(agent.enabled) !== 1) {
+        throw new ApiError(409, 'AGENT_DISABLED', '该 Agent 档案已停用。', 'This agent profile is disabled.', {
+          agentId: input.agentId,
+        })
+      }
+    }
+    const harness = input.harness ?? agent?.harness ?? allowed[0]
+    if (!harness || !allowed.includes(harness)) {
       throw new ApiError(
         422,
         'CAPABILITY_UNSUPPORTED',
-        `仓库未允许使用 ${input.harness}。`,
-        `${input.harness} is not allowed for this repository.`,
-        { projectId: project.id, harness: input.harness, allowedHarnesses: allowed },
+        `仓库未允许使用 ${harness ?? '未指定'}。`,
+        `${harness ?? 'unspecified'} is not allowed for this repository.`,
+        { projectId: project.id, harness: harness ?? null, allowedHarnesses: allowed },
       )
     }
-    await this.probes.ensureAvailable(input.harness)
+    await this.probes.ensureAvailable(harness)
 
     const config = this.config.get()
     const runId = makeId('RUN')
@@ -377,24 +402,28 @@ export class RunManager {
     const branch = renderBranch({
       template: config.branchTemplate,
       requested: input.branch ?? (input.threadId ? undefined : input.branch),
-      type: input.harness.toLowerCase(),
+      type: harness.toLowerCase(),
       mission: mission.code,
       project: project.code,
       task: taskId,
       runId,
     })
     const startedAt = nowIso()
-    const capabilities = capabilitiesFor(this.config, input.harness)
+    const capabilities = capabilitiesFor(this.config, harness)
     const allowedHarnesses = parseJson<Harness[]>(project.allowed_harnesses_json, [])
-    const reviewer = reviewerFor(input.harness, allowedHarnesses)
+    const reviewer = reviewerFor(harness, allowedHarnesses)
     const initialEvidence = emptyEvidence()
     const initialResult = emptyResult(reviewer)
-    const harnessConfig = this.config.harness(input.harness)
-    const native = nativeDefaults(input.harness)
-    const provider = harnessConfig.provider || native.provider
-    const model = harnessConfig.defaultModel || native.model
+    const harnessConfig = this.config.harness(harness)
+    const native = nativeDefaults(harness)
+    const provider = agent?.provider || harnessConfig.provider || native.provider
+    const model = agent?.model || harnessConfig.defaultModel || native.model
     const reasoningEffort =
-      harnessConfig.reasoningEffort || native.reasoning
+      agent?.reasoning_effort || harnessConfig.reasoningEffort || native.reasoning
+    const persona = agent?.system_prompt?.trim()
+    const finalPrompt = persona
+      ? `## Agent persona: ${agent?.name} (${agent?.role})\n${persona}\n\n## Task\n${input.prompt}`
+      : input.prompt
     // The registry snapshot can be stale when a repository changed outside
     // RELAY. Branch every run from the repository's current HEAD so agents
     // never start from an old scaffold.
@@ -417,8 +446,8 @@ export class RunManager {
             phase, phase_en, branch, worktree, elapsed_seconds, started_at, started_at_en,
             base_commit, capabilities_json, current_activity, current_activity_en,
             last_event, last_event_en, evidence_json, result_json, attempt,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            agent_id, agent_name, agent_accent, agent_icon, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           runId,
@@ -427,8 +456,8 @@ export class RunManager {
           taskId,
           input.task,
           input.taskEn ?? input.task,
-          input.prompt,
-          input.harness,
+          finalPrompt,
+          harness,
           provider,
           model,
           reasoningEffort,
@@ -445,6 +474,10 @@ export class RunManager {
           'Run queued',
           JSON.stringify(initialEvidence),
           JSON.stringify(initialResult),
+          agent?.id ?? null,
+          agent?.name ?? null,
+          agent?.accent ?? null,
+          agent?.icon ?? null,
           startedAt,
           startedAt,
         )
@@ -492,8 +525,8 @@ export class RunManager {
     })
     this.events.emitTicker({
       code: runId,
-      text: `${project.code} 已排队执行 ${input.harness}。`,
-      textEn: `${project.code} queued a ${input.harness} run.`,
+      text: `${project.code} 已排队执行 ${harness}${agent ? ` · ${agent.name}` : ''}。`,
+      textEn: `${project.code} queued a ${harness} run${agent ? ` · ${agent.name_en}` : ''}.`,
       runId,
       missionId: mission.id,
       projectId: project.id,
@@ -1506,6 +1539,10 @@ export class RunManager {
       ...(row.thread_id ? { reviewRequired: Number(row.review_required ?? 0) === 1 } : {}),
       ...(row.checkpoint_commit ? { checkpointCommit: row.checkpoint_commit } : {}),
       ...(row.handoff_artifact_id ? { handoffArtifactId: row.handoff_artifact_id } : {}),
+      ...(row.agent_id ? { agentId: row.agent_id } : {}),
+      ...(row.agent_name ? { agentName: row.agent_name } : {}),
+      ...(row.agent_accent ? { agentAccent: row.agent_accent as AgentAccent } : {}),
+      ...(row.agent_icon ? { agentIcon: row.agent_icon as AgentIcon } : {}),
     }
     return run
   }

@@ -115,7 +115,7 @@
 }
 
 .mission-index-item:hover {
-  background: rgba(243, 238, 225, 0.028);
+  background: rgba(var(--ink-rgb), 0.028);
 }
 
 .mission-index-item.is-selected {
@@ -827,7 +827,7 @@
 .mission-run-row:hover {
   padding-right: 5px;
   padding-left: 11px;
-  background: rgba(243, 238, 225, 0.028);
+  background: rgba(var(--ink-rgb), 0.028);
 }
 
 .mission-run-task {
@@ -1068,7 +1068,7 @@
 }
 
 .approval-row:hover {
-  background: rgba(243, 238, 225, 0.026);
+  background: rgba(var(--ink-rgb), 0.026);
 }
 
 .approval-row.is-selected {
@@ -1527,7 +1527,7 @@
   margin-bottom: 28px;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
-  background: rgba(16, 25, 22, 0.48);
+  background: rgba(var(--panel-rgb), 0.48);
 }
 
 .project-overview-strip > * {
@@ -1700,7 +1700,7 @@
 }
 
 .project-table tbody tr:hover {
-  background: rgba(243, 238, 225, 0.025);
+  background: rgba(var(--ink-rgb), 0.025);
 }
 
 .project-table td {

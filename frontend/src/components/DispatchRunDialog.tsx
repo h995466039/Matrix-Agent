@@ -5,14 +5,17 @@ import type { DispatchRunPayload } from '../api'
 import { apiErrorMessage } from '../api'
 import { useDialog } from '../hooks'
 import { useLocale } from '../LocaleContext'
-import type { Harness, Mission, Project } from '../types'
+import type { Harness, Mission, Project, CustomAgent } from '../types'
 import { harnessOrder } from '../utils'
+import { AgentBadge } from './AgentBadge'
 import { Picker } from './ui/Picker'
 
 interface DispatchRunDialogProps {
   open: boolean
   mission: Mission | undefined
   projects: Project[]
+  agents: CustomAgent[]
+  initialAgentId?: string
   onClose: () => void
   onDispatch: (payload: DispatchRunPayload) => Promise<void>
 }
@@ -21,6 +24,8 @@ export function DispatchRunDialog({
   open,
   mission,
   projects,
+  agents,
+  initialAgentId,
   onClose,
   onDispatch,
 }: DispatchRunDialogProps) {
@@ -31,6 +36,7 @@ export function DispatchRunDialog({
   const taskRef = useRef<HTMLInputElement>(null)
   const [projectId, setProjectId] = useState('')
   const [harness, setHarness] = useState<Harness>('DSH')
+  const [agentId, setAgentId] = useState('')
   const [task, setTask] = useState('')
   const [prompt, setPrompt] = useState('')
   const [branch, setBranch] = useState('')
@@ -46,12 +52,28 @@ export function DispatchRunDialog({
 
   const selectedProject = missionProjects.find((project) => project.id === projectId)
   const allowedHarnesses = selectedProject?.allowedHarnesses ?? []
+  const enabledAgents = agents.filter((agent) => agent.enabled)
+  const selectedAgent = enabledAgents.find((agent) => agent.id === agentId)
+
+  const selectAgent = (nextAgentId: string) => {
+    setAgentId(nextAgentId)
+    const agent = enabledAgents.find((candidate) => candidate.id === nextAgentId)
+    if (agent && allowedHarnesses.includes(agent.harness)) {
+      setHarness(agent.harness)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
     const firstProject = missionProjects[0]
     setProjectId(firstProject?.id ?? '')
     setHarness(firstProject?.allowedHarnesses[0] ?? 'DSH')
+    setAgentId(
+      initialAgentId &&
+        agents.some((agent) => agent.id === initialAgentId && agent.enabled)
+        ? initialAgentId
+        : '',
+    )
     setTask('')
     setPrompt('')
     setBranch('')
@@ -92,6 +114,7 @@ export function DispatchRunDialog({
         task: cleanTask,
         harness,
         prompt: cleanPrompt,
+        ...(agentId ? { agentId } : {}),
         ...(branch.trim() ? { branch: branch.trim() } : {}),
       })
     } catch (submitError) {
@@ -143,6 +166,55 @@ export function DispatchRunDialog({
         </header>
 
         <form className="new-mission__form" onSubmit={handleSubmit} noValidate>
+          <div className="dispatch-agent-field">
+            <label className="new-mission__field" htmlFor={`${titleId}-agent`}>
+              <span>{t('执行 Agent（可选）', 'Execution agent (optional)')}</span>
+              <Picker
+                id={`${titleId}-agent`}
+                value={agentId}
+                onChange={selectAgent}
+                options={[
+                  { value: '', label: t('不绑定 Agent', 'No agent binding') },
+                  ...enabledAgents.map((agent) => ({
+                    value: agent.id,
+                    label: locale === 'zh' ? agent.name : agent.nameEn || agent.name,
+                    description: `${locale === 'zh' ? agent.role : agent.roleEn || agent.role} · ${agent.harness}`,
+                  })),
+                ]}
+                placeholder={t('不绑定 Agent', 'No agent binding')}
+                ariaLabel={t('执行 Agent', 'Execution agent')}
+                searchable={enabledAgents.length > 6}
+              />
+              <span className="field-hint">
+                {t(
+                  '选择后会把该 Agent 的人设提示词前置到运行提示词，并记录快照。',
+                  'The selected persona is prepended to the prompt and snapshotted onto the run.',
+                )}
+              </span>
+            </label>
+            {selectedAgent ? (
+              <div className="dispatch-agent-preview">
+                <AgentBadge
+                  name={locale === 'zh' ? selectedAgent.name : selectedAgent.nameEn || selectedAgent.name}
+                  role={locale === 'zh' ? selectedAgent.role : selectedAgent.roleEn || selectedAgent.role}
+                  icon={selectedAgent.icon}
+                  accent={selectedAgent.accent}
+                />
+                <span className="field-hint">
+                  {allowedHarnesses.includes(selectedAgent.harness)
+                    ? t(
+                        `引擎已按档案切换为 ${selectedAgent.harness}。`,
+                        `Harness switched to ${selectedAgent.harness} from the profile.`,
+                      )
+                    : t(
+                        `该仓库未允许 ${selectedAgent.harness}，将使用当前引擎 ${harness}。`,
+                        `${selectedAgent.harness} is not allowed here; the current harness ${harness} will be used.`,
+                      )}
+                </span>
+              </div>
+            ) : null}
+          </div>
+
           <div className="new-mission__field-grid">
             <label className="new-mission__field" htmlFor={`${titleId}-project`}>
               <span>{t('目标仓库', 'Target repository')}</span>

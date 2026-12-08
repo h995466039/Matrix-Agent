@@ -40,8 +40,8 @@
   content: "";
   pointer-events: none;
   background-image:
-    linear-gradient(rgba(243, 238, 225, 0.017) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(243, 238, 225, 0.017) 1px, transparent 1px);
+    linear-gradient(rgba(var(--ink-rgb), 0.017) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(var(--ink-rgb), 0.017) 1px, transparent 1px);
   background-size: 42px 42px;
   mask-image: radial-gradient(circle at 58% 30%, #000 0, transparent 72%);
 }
@@ -65,7 +65,7 @@
   overflow-y: auto;
   background:
     radial-gradient(circle at 88% 8%, rgba(243, 201, 107, 0.03), transparent 22%),
-    linear-gradient(180deg, rgba(10, 16, 14, 0.78), rgba(7, 12, 11, 0.94));
+    linear-gradient(180deg, rgba(var(--bg-1-rgb), 0.78), rgba(var(--bg-0-rgb), 0.94));
 }
 
 .app-main:focus {
@@ -85,7 +85,7 @@
   padding: 7px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: rgba(16, 25, 22, 0.94);
+  background: rgba(var(--panel-rgb), 0.94);
   color: var(--ink-mid);
   font-size: 10.5px;
   line-height: 1.45;
@@ -203,9 +203,9 @@
   min-height: 0;
   flex-direction: column;
   padding: 18px 14px 15px;
-  border-right: 1px solid rgba(243, 238, 225, 0.075);
+  border-right: 1px solid rgba(var(--ink-rgb), 0.075);
   background:
-    linear-gradient(180deg, rgba(13, 21, 18, 0.98), rgba(7, 12, 11, 0.99)),
+    linear-gradient(180deg, rgba(var(--bg-2-rgb), 0.98), rgba(var(--bg-0-rgb), 0.99)),
     var(--bg-1);
   box-shadow: 18px 0 60px rgba(0, 0, 0, 0.18);
 }
@@ -237,7 +237,7 @@
   display: none;
   padding: 0;
   border: 0;
-  background: rgba(2, 5, 4, 0.72);
+  background: rgba(var(--bg-0-rgb), 0.72);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-3) var(--ease-out);
@@ -431,7 +431,7 @@
 
 .nav-link:hover {
   border-color: var(--line);
-  background: rgba(243, 238, 225, 0.025);
+  background: rgba(var(--ink-rgb), 0.025);
   color: var(--ink-soft);
 }
 
@@ -504,7 +504,7 @@
   gap: 3px 7px;
   align-items: center;
   padding: 7px 2px;
-  border-bottom: 1px solid rgba(243, 238, 225, 0.045);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.045);
 }
 
 .runner-row:last-child {
@@ -651,7 +651,7 @@
   gap: 20px;
   padding: 0 clamp(16px, 2.4vw, 32px);
   border-bottom: 1px solid var(--line);
-  background: rgba(10, 16, 14, 0.97);
+  background: rgba(var(--bg-1-rgb), 0.97);
 }
 
 .topbar::after {
@@ -708,7 +708,7 @@
 }
 
 .breadcrumb-slash {
-  color: rgba(243, 238, 225, 0.2);
+  color: rgba(var(--ink-rgb), 0.2);
 }
 
 .topbar-actions {
@@ -716,6 +716,34 @@
   min-width: 0;
   align-items: center;
   gap: 9px;
+}
+
+.topbar-view-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: rgba(var(--bg-0-rgb), 0.35);
+}
+
+.topbar-toggle {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--ink-mute);
+}
+
+.topbar-toggle:hover {
+  background: var(--panel-hover);
+  color: var(--ink);
+}
+
+.topbar-toggle[aria-pressed='true'] {
+  color: var(--amber);
 }
 
 .command-trigger {
@@ -763,7 +791,7 @@ kbd {
   padding: 1px 5px;
   border: 1px solid var(--line-strong);
   border-radius: 5px;
-  background: rgba(243, 238, 225, 0.035);
+  background: rgba(var(--ink-rgb), 0.035);
   color: var(--ink-faint);
   font-family: var(--font-mono);
   font-size: 9px;
@@ -1063,7 +1091,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background:
-    linear-gradient(155deg, rgba(243, 238, 225, 0.018), transparent 35%),
+    linear-gradient(155deg, rgba(var(--ink-rgb), 0.018), transparent 35%),
     var(--panel);
   box-shadow: var(--shadow-panel);
 }
@@ -1168,8 +1196,8 @@ kbd {
   flex: 1;
   overflow: hidden;
   background-image:
-    linear-gradient(rgba(243, 238, 225, 0.023) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(243, 238, 225, 0.023) 1px, transparent 1px);
+    linear-gradient(rgba(var(--ink-rgb), 0.023) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(var(--ink-rgb), 0.023) 1px, transparent 1px);
   background-size: 34px 34px;
 }
 
@@ -1180,7 +1208,7 @@ kbd {
   pointer-events: none;
   background:
     radial-gradient(circle at 50% 40%, rgba(243, 201, 107, 0.035), transparent 43%),
-    radial-gradient(circle at 44% 50%, transparent 58%, rgba(7, 12, 11, 0.44));
+    radial-gradient(circle at 44% 50%, transparent 58%, rgba(var(--bg-0-rgb), 0.44));
 }
 
 .rail-links-svg {
@@ -1325,20 +1353,20 @@ kbd {
 
 .rail-link-break-core {
   fill: var(--coral);
-  stroke: #101916;
+  stroke: var(--panel);
   stroke-width: 0.5;
 }
 
 .rail-link-break-x {
   fill: none;
-  stroke: #101916;
+  stroke: var(--panel);
   stroke-width: 1.5;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
 }
 
 .rail-link-break-dot {
-  fill: #101916;
+  fill: var(--panel);
 }
 
 .rail-link-break-marker--failed .rail-link-break-halo {
@@ -1358,8 +1386,8 @@ kbd {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
   background:
-    linear-gradient(150deg, rgba(243, 238, 225, 0.025), transparent 44%),
-    #101916;
+    linear-gradient(150deg, rgba(var(--ink-rgb), 0.025), transparent 44%),
+    var(--panel);
   box-shadow: 0 15px 32px rgba(0, 0, 0, 0.22);
   transform: translate(-50%, -50%);
   outline: none;
@@ -1428,7 +1456,7 @@ kbd {
   border-color: rgba(255, 132, 120, 0.58);
   background:
     linear-gradient(150deg, rgba(255, 132, 120, 0.08), transparent 52%),
-    #171414;
+    var(--panel);
   box-shadow:
     0 0 0 1px rgba(255, 132, 120, 0.12),
     0 15px 32px rgba(0, 0, 0, 0.28);
@@ -1462,7 +1490,7 @@ kbd {
 
 .rail-node-card.is-empty {
   border-style: dashed;
-  background: rgba(16, 25, 22, 0.72);
+  background: rgba(var(--panel-rgb), 0.72);
   box-shadow: none;
 }
 
@@ -1591,7 +1619,7 @@ kbd {
   min-width: 2px;
   flex: 1;
   border-radius: 999px;
-  background: rgba(243, 238, 225, 0.075);
+  background: rgba(var(--ink-rgb), 0.075);
 }
 
 .rail-step-tick--done {
@@ -1923,7 +1951,7 @@ kbd {
   min-width: 3px;
   flex: 1;
   border-radius: 999px;
-  background: rgba(243, 238, 225, 0.075);
+  background: rgba(var(--ink-rgb), 0.075);
 }
 
 .live-step-tick--done {
@@ -1976,7 +2004,7 @@ kbd {
   gap: 7px;
   align-items: start;
   padding: 6px 0;
-  border-top: 1px solid rgba(243, 238, 225, 0.045);
+  border-top: 1px solid rgba(var(--ink-rgb), 0.045);
 }
 
 .live-event-list li:first-child {
@@ -2330,7 +2358,7 @@ kbd {
 }
 
 .overview-runs-section .runs-table tbody tr:hover {
-  background: rgba(243, 238, 225, 0.028);
+  background: rgba(var(--ink-rgb), 0.028);
 }
 
 .overview-runs-section .runs-table tbody tr:focus-visible {
@@ -2340,7 +2368,7 @@ kbd {
 
 .overview-runs-section .runs-table td {
   padding: 10px;
-  border-bottom: 1px solid rgba(243, 238, 225, 0.055);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.055);
   color: var(--ink-mute);
   font-size: 10px;
   vertical-align: middle;
@@ -2457,14 +2485,14 @@ kbd {
   width: 100%;
   padding: 12px 16px;
   border: 0;
-  border-bottom: 1px solid rgba(243, 238, 225, 0.055);
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.055);
   background: transparent;
   text-align: left;
   transition: background var(--dur-2) var(--ease-out);
 }
 
 .overview-approval-item:hover {
-  background: rgba(243, 238, 225, 0.026);
+  background: rgba(var(--ink-rgb), 0.026);
 }
 
 .overview-approval-item > svg {
@@ -2602,7 +2630,7 @@ kbd {
   padding: 5px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
-  background: rgba(243, 238, 225, 0.018);
+  background: rgba(var(--ink-rgb), 0.018);
   color: var(--ink-mute);
   font-size: 10px;
   scroll-snap-align: start;
@@ -2649,7 +2677,7 @@ button.overview-ticker-event:hover {
   padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
-  background: rgba(243, 238, 225, 0.025);
+  background: rgba(var(--ink-rgb), 0.025);
   color: var(--ink-mute);
   font-size: 10px;
   line-height: 1.2;
@@ -2744,7 +2772,7 @@ button.overview-ticker-event:hover {
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: 5px;
-  background: rgba(243, 238, 225, 0.025);
+  background: rgba(var(--ink-rgb), 0.025);
   color: var(--ink-mute);
   font-family: var(--font-mono);
   font-size: 9px;
@@ -2812,7 +2840,7 @@ button.overview-ticker-event:hover {
   height: 100%;
   padding: 0;
   border: 0;
-  background: rgba(3, 7, 6, 0.76);
+  background: rgba(var(--bg-0-rgb), 0.76);
   cursor: default;
   animation: dialog-fade 180ms var(--ease-out) both;
 }
@@ -2827,7 +2855,7 @@ button.overview-ticker-event:hover {
   border-radius: var(--radius-lg);
   background:
     linear-gradient(160deg, rgba(243, 201, 107, 0.035), transparent 34%),
-    #101916;
+    var(--panel);
   box-shadow: var(--shadow-float);
   animation: dialog-spring 440ms var(--ease-spring) both;
 }
@@ -3022,7 +3050,7 @@ button.overview-ticker-event:hover {
   border-radius: var(--radius-lg);
   background:
     radial-gradient(circle at 88% 0, rgba(243, 201, 107, 0.06), transparent 28%),
-    #101916;
+    var(--panel);
   box-shadow: var(--shadow-float);
   animation: dialog-spring 460ms var(--ease-spring) both;
 }
@@ -3128,7 +3156,7 @@ button.overview-ticker-event:hover {
   padding: 8px 9px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgba(243, 238, 225, 0.018);
+  background: rgba(var(--ink-rgb), 0.018);
   cursor: pointer;
   transition:
     border-color var(--dur-2) var(--ease-out),
@@ -3214,7 +3242,7 @@ button.overview-ticker-event:hover {
   min-height: 32px;
   padding: 8px 10px;
   border-left: 2px solid var(--line-strong);
-  background: rgba(243, 238, 225, 0.02);
+  background: rgba(var(--ink-rgb), 0.02);
   color: var(--ink-faint);
   font-size: 10px;
   line-height: 1.5;
@@ -3261,7 +3289,7 @@ button.overview-ticker-event:hover {
   border: 1px solid var(--line-strong);
   border-left: 2px solid var(--amber);
   border-radius: var(--radius-md);
-  background: #111b18;
+  background: var(--panel-hover);
   box-shadow: 0 22px 60px rgba(0, 0, 0, 0.48);
   animation: toast-in 380ms var(--ease-spring) both;
 }
@@ -3827,7 +3855,7 @@ button.overview-ticker-event:hover {
     position: sticky;
     bottom: -18px;
     padding: 12px 0 0;
-    background: linear-gradient(180deg, transparent, #101916 30%);
+    background: linear-gradient(180deg, transparent, var(--panel) 30%);
   }
 
   .command-palette__panel {

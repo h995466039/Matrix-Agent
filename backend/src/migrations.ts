@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 interface MissionRow {
   id: string
@@ -263,6 +263,167 @@ function migrateV3(db: RelayDatabase): void {
   ).run()
 }
 
+interface SeedAgent {
+  id: string
+  name: string
+  nameEn: string
+  role: string
+  roleEn: string
+  description: string
+  descriptionEn: string
+  systemPrompt: string
+  harness: string
+  provider: string
+  model: string
+  reasoningEffort: string
+  accent: string
+  icon: string
+  tags: string[]
+}
+
+const DEFAULT_AGENTS: SeedAgent[] = [
+  {
+    id: 'AGT-ATLAS',
+    name: '阿特拉斯',
+    nameEn: 'Atlas',
+    role: '跨仓协调官',
+    roleEn: 'Mission coordinator',
+    description: '拆解跨仓库目标、编排依赖顺序，并在交接前确认契约边界。',
+    descriptionEn: 'Decomposes cross-repo goals, sequences dependencies, and guards contract boundaries.',
+    systemPrompt:
+      'You are Atlas, the mission coordinator. Break the objective into verifiable repository-level turns, state dependencies explicitly, and never widen a contract without recording the impact.',
+    harness: 'PI',
+    provider: '',
+    model: '',
+    reasoningEffort: '',
+    accent: 'amber',
+    icon: 'layers',
+    tags: ['coordination', 'planning'],
+  },
+  {
+    id: 'AGT-FORGE',
+    name: '铸工',
+    nameEn: 'Forge',
+    role: '实现工程师',
+    roleEn: 'Implementation engineer',
+    description: '在隔离工作区内完成代码实现、测试补齐与检查点提交。',
+    descriptionEn: 'Implements changes, completes tests, and lands checkpoints inside the isolated worktree.',
+    systemPrompt:
+      'You are Forge, an implementation engineer. Prefer small, reviewable diffs. Run the repository test suite before claiming completion and leave verifiable evidence in the run output.',
+    harness: 'DSH',
+    provider: '',
+    model: '',
+    reasoningEffort: '',
+    accent: 'mint',
+    icon: 'code',
+    tags: ['implementation', 'tests'],
+  },
+  {
+    id: 'AGT-SENTINEL',
+    name: '哨兵',
+    nameEn: 'Sentinel',
+    role: '审查与守卫',
+    roleEn: 'Reviewer & guard',
+    description: '独立复核差异、契约影响与安全边界，必要时要求返工。',
+    descriptionEn: 'Independently reviews diffs, contract impact, and safety boundaries, requesting rework when needed.',
+    systemPrompt:
+      'You are Sentinel, an independent reviewer. Assume the implementation may be wrong. Check tests, contract drift, error paths, and security boundaries, then approve or request changes with concrete evidence.',
+    harness: 'OPENCODE',
+    provider: '',
+    model: '',
+    reasoningEffort: '',
+    accent: 'sky',
+    icon: 'shield',
+    tags: ['review', 'security'],
+  },
+  {
+    id: 'AGT-SCOUT',
+    name: '斥候',
+    nameEn: 'Scout',
+    role: '调研分析员',
+    roleEn: 'Research analyst',
+    description: '在动手前梳理代码路径、依赖与风险，输出可执行的技术判断。',
+    descriptionEn: 'Maps code paths, dependencies, and risks before implementation and returns actionable findings.',
+    systemPrompt:
+      'You are Scout, a research analyst. Read before writing. Produce concise findings with file references, explicit uncertainties, and a recommended next step. Do not modify code unless asked.',
+    harness: 'DSH',
+    provider: '',
+    model: '',
+    reasoningEffort: '',
+    accent: 'violet',
+    icon: 'sparkles',
+    tags: ['research', 'analysis'],
+  },
+]
+
+function migrateV4(db: RelayDatabase): void {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS custom_agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  role TEXT NOT NULL,
+  role_en TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  description_en TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL DEFAULT '',
+  harness TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  reasoning_effort TEXT NOT NULL DEFAULT '',
+  accent TEXT NOT NULL DEFAULT 'amber',
+  icon TEXT NOT NULL DEFAULT 'bot',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  builtin INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_custom_agents_enabled ON custom_agents(enabled, builtin);
+`)
+
+  addColumn(db, 'mission_threads', 'agent_id', 'TEXT')
+  addColumn(db, 'runs', 'agent_id', 'TEXT')
+  addColumn(db, 'runs', 'agent_name', 'TEXT')
+  addColumn(db, 'runs', 'agent_accent', 'TEXT')
+  addColumn(db, 'runs', 'agent_icon', 'TEXT')
+
+  db.exec('CREATE INDEX IF NOT EXISTS idx_threads_agent ON mission_threads(agent_id)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_runs_agent ON runs(agent_id, created_at)')
+
+  const insert = db.prepare(
+    `INSERT INTO custom_agents(
+      id, name, name_en, role, role_en, description, description_en, system_prompt,
+      harness, provider, model, reasoning_effort, accent, icon, tags_json,
+      enabled, builtin, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
+    ON CONFLICT(id) DO NOTHING`,
+  )
+  const now = nowIso()
+  for (const agent of DEFAULT_AGENTS) {
+    insert.run(
+      agent.id,
+      agent.name,
+      agent.nameEn,
+      agent.role,
+      agent.roleEn,
+      agent.description,
+      agent.descriptionEn,
+      agent.systemPrompt,
+      agent.harness,
+      agent.provider,
+      agent.model,
+      agent.reasoningEffort,
+      agent.accent,
+      agent.icon,
+      JSON.stringify(agent.tags),
+      now,
+      now,
+    )
+  }
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -279,6 +440,12 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV3(db)
       db.exec('PRAGMA user_version = 3')
+    })
+  }
+  if (version < 4) {
+    db.transaction(() => {
+      migrateV4(db)
+      db.exec('PRAGMA user_version = 4')
     })
   }
   db.prepare(

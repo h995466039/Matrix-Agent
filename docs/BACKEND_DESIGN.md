@@ -436,3 +436,13 @@ export interface HarnessAdapter {
 - Restart recovery preserves `waiting` Runs, resumes `queued` Runs, and only marks orphaned `running` Runs failed.
 - Harness slot reservation, approval+run state transitions, SSE heartbeat from config, autonomy `observe` approval forcing, project Git-state caching, operational-data retention, and bounded SSE replay were added.
 - The adapter control surface is intentionally explicit: current CLI adapters do not implement mid-run guide/pause/resume, so those routes return `422 CAPABILITY_UNSUPPORTED` rather than appending a fake event. `mode` is persisted as `cli-stream`; `defaultModel` is not yet passed to the CLIs.
+
+## 12. Implementation Status (Command Center & Agent Profiles 2026-12-08)
+
+- **Command Center**：默认工作台改为一体化指挥台，聚合 KPI、多 Agent 看板、控制平面事件流、跨仓拓扑与待办；`Shift+F` 或 Topbar 按钮切换大屏模式（隐藏 Sidebar/Topbar/PageTabs），`Escape` 退出。无 Mission 时同样可用，展示全局运行与 Agent 名册。
+- **Agent 档案库**：新增 `custom_agents` 表（`PRAGMA user_version` 3 → 4），字段包含中英文名称/角色/描述、`system_prompt`、默认 `harness/provider/model/reasoning_effort`、`accent/icon/tags/enabled/builtin`；首次迁移种子 4 个内置档案。
+- **Agent API**：`GET/POST /agents`、`GET/PATCH/DELETE /agents/:id`；`bootstrap` 返回 `agents`；`agent.updated` 通过 SSE 推送；删除被线程或运行引用的档案时清空引用而不破坏历史。
+- **调度集成**：`POST /missions/:id/runs` 和 `POST /threads/:id/turns` 接受 `agentId`；Run 写入 `agent_id/agent_name/agent_name_en/agent_accent/agent_icon` 快照，RunManager 将人设前置到 prompt；显式 `harness` 优先于 Agent 默认引擎；停用 Agent 返回 `409 AGENT_DISABLED`。
+- **线程绑定**：`mission_threads.agent_id` 持久化 Agent 绑定，`PATCH /threads/:id` 可切换；协作房间展示 Agent 徽标与选择器。
+- **主题**：深色（默认）/浅色双主题，CSS 变量统一到 `tokens.css`，主题写入 `document.documentElement.dataset.theme` 与 `.app-shell[data-theme]`，门户弹窗与抽屉同步继承。
+- **验证**：后端 35 个测试、前端 typecheck/lint/build、API 24 + Playwright 12 个验收场景全部通过；新增 `ui/agent-profiles` 覆盖创建、线程绑定、派发选择与停用/删除生命周期。

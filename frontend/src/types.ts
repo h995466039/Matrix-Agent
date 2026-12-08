@@ -2,6 +2,7 @@ export type Locale = 'zh' | 'en'
 
 export type Route =
   | 'overview'
+  | 'agents'
   | 'missions'
   | 'collaboration'
   | 'runs'
@@ -73,6 +74,44 @@ export type AutonomyLevel = 'observe' | 'approve-critical' | 'autonomous-audited
 export type DensityMode = 'comfortable' | 'compact'
 
 export type MotionMode = 'full' | 'reduced'
+
+export type ThemeMode = 'dark' | 'light'
+
+export type AgentAccent = 'amber' | 'mint' | 'sky' | 'coral' | 'violet'
+
+export type AgentIcon =
+  | 'bot'
+  | 'code'
+  | 'shield'
+  | 'cpu'
+  | 'sparkles'
+  | 'git-branch'
+  | 'terminal'
+  | 'layers'
+
+export interface CustomAgent {
+  id: string
+  name: string
+  nameEn: string
+  role: string
+  roleEn: string
+  description: string
+  descriptionEn: string
+  systemPrompt: string
+  harness: Harness
+  provider: string
+  model: string
+  reasoningEffort: string
+  accent: AgentAccent
+  icon: AgentIcon
+  tags: string[]
+  enabled: boolean
+  builtin: boolean
+  usageCount: number
+  threadCount: number
+  createdAt: string
+  updatedAt: string
+}
 
 export interface Project {
   id: string
@@ -310,6 +349,10 @@ export interface Run {
   reviewRequired?: boolean
   checkpointCommit?: string
   handoffArtifactId?: string
+  agentId?: string
+  agentName?: string
+  agentAccent?: AgentAccent
+  agentIcon?: AgentIcon
 }
 
 export interface Approval {
@@ -398,6 +441,7 @@ export interface MissionThread {
   lastSeenSeq: number
   turnBudget: number
   roundGrants: number
+  agentId?: string
   createdAt: string
   updatedAt: string
 }
