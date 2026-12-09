@@ -17,6 +17,7 @@ import { todoPomodoroCase } from './todo-pomodoro.mjs'
 const routeLabels = {
   Overview: 'overview',
   Agents: 'agents',
+  Spaces: 'spaces',
   Missions: 'missions',
   Collab: 'collaboration',
   Runs: 'runs',
@@ -30,6 +31,7 @@ const routeLabels = {
 const routeGroups = {
   overview: 'workspace',
   agents: 'workspace',
+  spaces: 'workspace',
   missions: 'workspace',
   collaboration: 'workspace',
   runs: 'workspace',
@@ -73,6 +75,10 @@ async function nav(page, label) {
     await tab.click()
   }
   await page.locator('.app-main').waitFor({ state: 'visible' })
+  await page
+    .locator('[data-testid="page-loading"]')
+    .waitFor({ state: 'hidden', timeout: 15_000 })
+    .catch(() => undefined)
 }
 
 async function waitToast(page, text) {
@@ -156,10 +162,10 @@ uiCase(
         }
         assert.equal(
           await page.locator('.page-tabs [data-route]').count(),
-          6,
-          'workspace exposes its six mission tabs',
+          7,
+          'workspace exposes its seven mission tabs',
         )
-        for (const route of ['overview', 'agents', 'missions', 'collaboration', 'runs', 'artifacts']) {
+        for (const route of ['overview', 'agents', 'spaces', 'missions', 'collaboration', 'runs', 'artifacts']) {
           assert.equal(
             await page.locator(`.page-tabs [data-route="${route}"]`).count(),
             1,
@@ -173,6 +179,7 @@ uiCase(
       async fn({ page }) {
         const routes = [
           ['Agents', 'Agents'],
+          ['Spaces', 'Spaces'],
           ['Missions', 'Missions'],
           ['Collab', 'Collab room'],
           ['Runs', 'Runs'],
@@ -224,7 +231,7 @@ uiCase(
           4,
           'four built-in agent profiles are seeded',
         )
-        await page.getByRole('button', { name: /New agent/i }).click()
+        await page.getByRole('button', { name: /New shared agent/i }).click()
         const dialog = page.locator('dialog[open]')
         await dialog.waitFor({ state: 'visible' })
         await dialog.getByLabel(/Name \(Chinese\)/i).fill('契约守卫')
@@ -244,7 +251,7 @@ uiCase(
           .locator('.picker-option', { hasText: /^DSH$/ })
           .first()
           .click()
-        await dialog.getByRole('button', { name: /Create agent/i }).click()
+        await dialog.getByRole('button', { name: /Create shared agent/i }).click()
         await page.locator('dialog[open]').waitFor({ state: 'hidden' })
         await waitToast(page, /created/i)
         const card = page.locator('.agent-card', { hasText: 'Contract Guard' }).first()
@@ -454,6 +461,261 @@ uiCase(
         assert.ok(
           (await page.locator('.mission-project-row').count()) >= 2,
           'mission lists both repositories',
+        )
+      },
+    },
+  ],
+)
+
+// ------------------------------------------------------------ route health
+
+uiCase(
+  'route-health',
+  'every primary route renders without a page-level error boundary or browser error',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx, {
+          name: 'Route health',
+          brief: 'Render every workspace surface with a live mission present.',
+        })
+        ctx.state.mission = seeded.mission
+      },
+    },
+    {
+      id: 'routes',
+      async fn({ page }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        for (const label of [
+          'Overview',
+          'Agents',
+          'Spaces',
+          'Missions',
+          'Collab',
+          'Runs',
+          'Artifacts',
+          'Approvals',
+          'Inbox',
+          'Projects',
+          'Settings',
+        ]) {
+          await nav(page, label)
+          assert.equal(
+            await page.locator('.page-error').count(),
+            0,
+            `${label} did not render an error boundary`,
+          )
+        }
+      },
+    },
+  ],
+)
+
+// ------------------------------------------------------- multi-repo dispatch
+
+uiCase(
+  'multi-repo-dispatch',
+  'the dispatch dialog targets every linked repository at once and creates one turn per repository',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        const seeded = await seedMission(ctx, {
+          name: 'Multi dispatch',
+          brief: 'Dispatch a coordination turn to both repositories.',
+        })
+        ctx.state.mission = seeded.mission
+        ctx.state.web = seeded.web
+        ctx.state.service = seeded.service
+      },
+    },
+    {
+      id: 'dispatch',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Overview')
+        await page
+          .locator('.command-hero__actions')
+          .getByRole('button', { name: /^Dispatch run$/i })
+          .click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        assert.ok(
+          (await dialog.locator('.new-mission__project').count()) >= 2,
+          'dialog lists every mission repository',
+        )
+        await waitFor(
+          async () =>
+            (await dialog.locator('.new-mission__project.is-selected').count()) === 2,
+          'all linked repositories become selected',
+          5_000,
+        )
+        await dialog.locator('input.input').first().fill('Dual-repo analysis')
+        await dialog
+          .locator('textarea')
+          .fill('MODE:NOOP')
+        await dialog
+          .getByRole('button', { name: /Dispatch and start|派发并启动/i })
+          .click()
+        await page
+          .locator('dialog.new-mission[open]')
+          .waitFor({ state: 'hidden' })
+        const deadline = Date.now() + 20_000
+        let runs = []
+        while (Date.now() < deadline) {
+          const list = ok(
+            await api('GET', `/runs?missionId=${state.mission.id}&detail=false`),
+            'runs',
+          )
+          runs = list.items
+          if (runs.length >= 2) break
+          await sleep(200)
+        }
+        assert.equal(runs.length, 2)
+        assert.deepEqual(
+          runs.map((run) => run.projectCode).sort(),
+          ['SVC', 'WEB'],
+        )
+        for (const run of runs) {
+          await waitRun(api, run.id, ['completed', 'failed', 'canceled'], 20_000)
+        }
+      },
+    },
+  ],
+)
+
+// -------------------------------------------------------------------- spaces
+
+uiCase(
+  'space-analysis',
+  'a space task fans out repository analysis, repositories self-declare involvement and interfaces, then implementation starts',
+  [
+    {
+      id: 'seed',
+      async fn(ctx) {
+        ctx.state.web = await seedProject(ctx, 'WEB', 'Web console', 'web')
+        ctx.state.api = await seedProject(ctx, 'API', 'Checkout API', 'api')
+        ctx.state.skip = await seedProject(ctx, 'SKIP', 'Reporting', 'skip')
+      },
+    },
+    {
+      id: 'create-space',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Spaces')
+        await page.getByRole('button', { name: /New space/i }).first().click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        await dialog.locator('input').first().fill('Commerce')
+        for (const code of ['WEB', 'API', 'SKIP']) {
+          await dialog.locator('.new-mission__project', { hasText: code }).click()
+        }
+        await dialog.locator('textarea').fill('Web and API collaborate on checkout; reporting is independent.')
+        await dialog.locator('button[type="submit"]').click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+        await waitToast(page, 'Space')
+        const spaces = ok(await api('GET', '/spaces'), 'spaces').items
+        state.space = spaces.find((item) => item.name === 'Commerce')
+        assert.ok(state.space, 'space persisted')
+        assert.equal(state.space.projectIds.length, 3)
+        assert.match(await page.locator('.space-detail').innerText(), /Commerce/)
+      },
+    },
+    {
+      id: 'create-task',
+      async fn({ page, state, api }) {
+        await nav(page, 'Spaces')
+        await page.getByRole('button', { name: /New task & analyze/i }).first().click()
+        const dialog = page.locator('dialog[open]')
+        await dialog.waitFor({ state: 'visible' })
+        const inputs = dialog.locator('input')
+        await inputs.nth(0).fill('Guest checkout')
+        await inputs.nth(1).fill('Ada')
+        await dialog.locator('textarea').fill('Add a guest checkout flow across web and API.')
+        await dialog.locator('button[type="submit"]').click()
+        await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+        await waitToast(page, 'Task')
+        const missions = ok(await api('GET', '/missions'), 'missions').items
+        state.mission = missions.find((item) => item.name === 'Guest checkout')
+        assert.ok(state.mission, 'task persisted')
+        assert.equal(state.mission.spaceId, state.space.id)
+
+        const deadline = Date.now() + 30_000
+        let analysis = state.mission.analysis
+        while (Date.now() < deadline) {
+          const res = ok(await api('GET', `/missions/${state.mission.id}/analysis`), 'analysis')
+          analysis = res.analysis
+          if (analysis.state === 'complete' || analysis.state === 'blocked') break
+          await sleep(300)
+        }
+        assert.equal(analysis.state, 'complete', JSON.stringify(analysis))
+        const byCode = Object.fromEntries(
+          analysis.reports.map((report) => [report.projectCode, report]),
+        )
+        assert.equal(byCode.WEB.involved, true)
+        assert.equal(byCode.API.involved, true)
+        assert.equal(byCode.SKIP.involved, false)
+        assert.deepEqual(analysis.plan.participants.sort(), ['API', 'WEB'])
+
+        const planDeadline = Date.now() + 30_000
+        while (Date.now() < planDeadline) {
+          const snapshot = ok(
+            await api('GET', `/missions/${state.mission.id}/collaboration`),
+            'collaboration',
+          )
+          if (snapshot.plan?.state === 'aligned') break
+          if (snapshot.plan?.state === 'proposed' || snapshot.plan?.state === 'aligning') {
+            await api('POST', `/missions/${state.mission.id}/plan/approve`)
+          }
+          await sleep(200)
+        }
+        const aligned = ok(
+          await api('GET', `/missions/${state.mission.id}/collaboration`),
+          'collaboration',
+        )
+        assert.equal(aligned.plan.state, 'aligned')
+        assert.ok(aligned.steps.length >= 2)
+      },
+    },
+    {
+      id: 'review-and-implement',
+      async fn({ page, state, api }) {
+        await page.goto('/', { waitUntil: 'networkidle' })
+        await nav(page, 'Collab')
+        const panel = page.locator('.analysis-panel')
+        await panel.waitFor({ state: 'visible' })
+        assert.match(await panel.innerText(), /WEB/)
+        assert.match(await panel.innerText(), /API/)
+        assert.match(await panel.innerText(), /Not involved|不参与/)
+        const cockpit = page.locator('.collaboration-cockpit')
+        await cockpit.waitFor({ state: 'visible' })
+        assert.match(await cockpit.innerText(), /Collaboration plan|协作计划/i)
+        assert.match(await cockpit.innerText(), /Steps|步骤/i)
+        assert.ok(
+          (await page.locator('.step-group').count()) >= 2,
+          'cockpit shows steps for each participant',
+        )
+        assert.match(await cockpit.innerText(), /Coordinator decisions|协调员决策/i)
+        const implement = page
+          .getByRole('button', { name: /Start implementation|启动实现/i })
+          .first()
+        await implement.click()
+        const deadline = Date.now() + 20_000
+        let runs = []
+        while (Date.now() < deadline) {
+          const snapshot = ok(
+            await api('GET', `/missions/${state.mission.id}/collaboration`),
+            'collaboration',
+          )
+          runs = snapshot.turns.filter((run) => run.turnKind === 'work')
+          if (runs.length >= 2) break
+          await sleep(200)
+        }
+        assert.equal(runs.length, 2)
+        assert.deepEqual(
+          runs.map((run) => run.projectCode).sort(),
+          ['API', 'WEB'],
         )
       },
     },
@@ -911,7 +1173,7 @@ uiCase(
         assert.equal(await page.locator('select').count(), 0, 'no native selects on shell pages')
         assert.equal(await page.locator('details').count(), 0, 'no native details on shell pages')
         assert.equal(await page.locator('.primary-nav .nav-link').count(), 3)
-        assert.equal(await page.locator('.page-tabs [data-route]').count(), 6)
+        assert.equal(await page.locator('.page-tabs [data-route]').count(), 7)
         const nextStep = page
           .locator('.command-focus, .overview-next-action, .overview-start-guide')
           .first()

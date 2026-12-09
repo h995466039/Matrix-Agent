@@ -106,6 +106,11 @@ function compactBody(body: string, limit: number) {
   return `${flat.slice(0, Math.max(1, limit - 1))}…`
 }
 
+/** The topic is the one-line headline both the next agent and a human scan. */
+function messageHeadline(message: MissionMessage, limit: number) {
+  return compactBody(message.topic || message.body, limit)
+}
+
 function formatDuration(ms: number, locale: Locale) {
   const totalSeconds = Math.max(0, Math.round(ms / 1000))
   const days = Math.floor(totalSeconds / 86400)
@@ -792,7 +797,7 @@ export function CollaborationFlow({
                                   {recipientText}
                                 </span>
                                 <span className="relay-seq__label-snippet">
-                                  {compactBody(message.body, 34)}
+                                  {messageHeadline(message, 34)}
                                 </span>
                                 <time className="relay-seq__label-time">{clock}</time>
                               </span>
@@ -924,6 +929,9 @@ export function CollaborationFlow({
                 }`.trim()}
                 data-testid="relay-detail-body"
               >
+                {selectedRow.message.topic ? (
+                  <p className="relay-detail__topic">{selectedRow.message.topic}</p>
+                ) : null}
                 <p>{selectedRow.message.body}</p>
               </div>
 
@@ -957,6 +965,7 @@ export function CollaborationFlow({
           >
             <div className="relay-log__head">
               <span className="mono-label">{t('消息记录', 'Message log')}</span>
+              <em>{t('结论先行，细节放交接', 'Lead with the point; details in the handoff')}</em>
               <span className="chip">{rows.length}</span>
             </div>
             <ol className="relay-log__list" data-testid="relay-log">
@@ -999,7 +1008,7 @@ export function CollaborationFlow({
                           : targetLane.code}
                       </span>
                       <span className="relay-log__snippet">
-                        {compactBody(message.body, 96)}
+                        {messageHeadline(message, 96)}
                       </span>
                       <time
                         className="relay-log__time"
@@ -1032,6 +1041,9 @@ export function CollaborationFlow({
                       hidden={!isLogExpanded}
                       data-testid="relay-log-body"
                     >
+                      {message.topic ? (
+                        <p className="relay-log__topic">{message.topic}</p>
+                      ) : null}
                       <p data-testid="relay-log-message-body">{message.body}</p>
                       <div className="relay-log__meta" data-testid="relay-log-meta">
                         <span>

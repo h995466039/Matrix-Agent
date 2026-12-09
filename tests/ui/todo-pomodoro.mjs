@@ -63,6 +63,10 @@ async function nav(page, label) {
     }
   }
   await page.locator('.app-main').waitFor({ state: 'visible' })
+  await page
+    .locator('[data-testid="page-loading"]')
+    .waitFor({ state: 'hidden', timeout: 15_000 })
+    .catch(() => undefined)
 }
 
 async function pickOption(page, picker, label) {
@@ -337,7 +341,7 @@ export const todoPomodoroCase = {
           state.mission.threads.map((thread) => [thread.projectCode, thread]),
         )
         assert.equal(await page.locator('.primary-nav .nav-link').count(), 3)
-        assert.equal(await page.locator('.page-tabs [data-route]').count(), 6)
+        assert.equal(await page.locator('.page-tabs [data-route]').count(), 7)
       },
     },
     {
@@ -569,7 +573,7 @@ export const todoPomodoroCase = {
       async fn({ page, state }) {
         await nav(page, 'Collab')
         assert.equal(await page.locator('.primary-nav .nav-link').count(), 3)
-        assert.equal(await page.locator('.page-tabs [data-route]').count(), 6)
+        assert.equal(await page.locator('.page-tabs [data-route]').count(), 7)
         assert.ok(await page.locator('.sidebar-mission-picker').count(), 'mission switcher available')
         assert.ok(await page.locator('.collaboration-grid').isVisible())
         const dispatch = page.locator('.collaboration-dispatch')

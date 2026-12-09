@@ -54,6 +54,7 @@ interface EdgeRow {
 
 interface RunRowLite {
   id: string
+  mission_id: string
   project_id: string
   state: string
   task: string
@@ -174,12 +175,88 @@ export class CoordinatorService {
     return decision
   }
 
+  /**
+   * Ask the coordinator which repositories should receive an independent
+   * analysis turn. The result is advisory: the collaboration service falls
+   * back to the full repository roster when the engine is unavailable.
+   */
+  async planAnalysis(input: {
+    missionId: string
+    task: string
+    repositories: Array<{
+      code: string
+      name: string
+      path: string
+      policy?: string
+    }>
+  }): Promise<CoordinatorDecision | null> {
+    if (!this.env.coordinatorEnabled) return null
+    const mission = this.db
+      .prepare('SELECT id, name, brief, status, coordinator_json FROM missions WHERE id = ?')
+      .get(input.missionId) as unknown as MissionRow | undefined
+    if (!mission) return null
+    const coordinator = parseCoordinator(mission)
+    if (!coordinator.enabled) return null
+    const harness = (firstNonempty([
+      coordinator.harness,
+      'PI',
+    ]) || 'PI') as Harness
+    const engine = this.config.harness(harness)
+    const native = nativeDefaults(harness)
+    coordinator.provider = firstNonempty([
+      coordinator.provider,
+      engine.provider,
+      native.provider,
+    ])
+    coordinator.model = firstNonempty([
+      coordinator.model,
+      engine.defaultModel,
+      native.model,
+    ])
+    coordinator.reasoningEffort = firstNonempty([
+      coordinator.reasoningEffort,
+      engine.reasoningEffort,
+      native.reasoning,
+    ])
+    const job: Job = {
+      missionId: mission.id,
+      missionName: mission.name,
+      missionBrief: mission.brief,
+      missionStatus: mission.status,
+      coordinator,
+      harness,
+      provider: coordinator.provider,
+      model: coordinator.model,
+      reasoning: coordinator.reasoningEffort,
+      context: {
+        mission: {
+          id: mission.id,
+          name: mission.name,
+          brief: mission.brief,
+          status: mission.status,
+        },
+        phase: 'analysis',
+        task: input.task,
+        repositories: input.repositories,
+      },
+    }
+    const decision = await this.decide(job, 'analysis')
+    this.record(decision, job)
+    return decision
+  }
+
   async reviewRun(runId: string): Promise<void> {
     if (!this.env.coordinatorEnabled) return
     const run = this.db
       .prepare('SELECT * FROM runs WHERE id = ?')
       .get(runId) as unknown as RunRowLite | undefined
     if (!run || run.state !== 'waiting' || !run.thread_id) return
+    const mission = this.db
+      .prepare('SELECT space_id FROM missions WHERE id = ?')
+      .get(run.mission_id) as { space_id: string | null } | undefined
+    // Space tasks are classified by the step-level rule kernel; the legacy
+    // engine-backed review only applies to missions without a space.
+    if (mission?.space_id) return
     const thread = this.db
       .prepare(
         `SELECT t.*, p.code AS project_code FROM mission_threads t
@@ -341,7 +418,11 @@ export class CoordinatorService {
         .get(run.mission_id) as { count: number }
       if (Number(remaining.count) === 0) {
         this.db
-          .prepare("UPDATE missions SET status = 'completed', updated_at = ? WHERE id = ?")
+          .prepare(
+            `UPDATE missions SET status = 'completed',
+             phase = CASE WHEN phase IN ('planned','implementing') THEN 'completed' ELSE phase END,
+             updated_at = ? WHERE id = ?`,
+          )
           .run(now, run.mission_id)
       }
     })
@@ -506,12 +587,19 @@ export class CoordinatorService {
     }
   }
 
-  private promptFor(job: Job, phase: 'dispatch' | 'completion', decisionPath: string): string {
-    const allowed = phase === 'dispatch' ? '"allow" or "block"' : '"approve" or "rework"'
+  private promptFor(job: Job, phase: 'dispatch' | 'completion' | 'analysis', decisionPath: string): string {
+    const allowed =
+      phase === 'dispatch'
+        ? '"allow" or "block"'
+        : phase === 'completion'
+          ? '"approve" or "rework"'
+          : '"dispatch" or "block"'
     const phaseRules =
       phase === 'dispatch'
         ? 'Before dispatch: allow only when the target thread is not already busy, its inbound dependencies are frozen, and the task matches the mission goal. Block when work would violate dependency order or duplicate an unfinished turn.'
-        : 'Before completion: approve when the requested task is finished and either a handoff exists, tests passed, or changed files are clearly documented in engineResult (RELAY synthesizes a handoff draft for outbound dependencies in that case). Choose rework when evidence is missing, the run failed, or the result does not let the downstream repository start.'
+        : phase === 'analysis'
+          ? 'Before repository analysis: select every repository that may need to investigate or change because of this task. Each selected repository receives an independent analysis turn and decides for itself whether it is involved and which other repositories it needs to coordinate with. Prefer including a repository when the task touches a shared contract or an uncertain boundary; block only when the task is impossible to analyze.'
+          : 'Before completion: approve when the requested task is finished and either a handoff exists, tests passed, or changed files are clearly documented in engineResult (RELAY synthesizes a handoff draft for outbound dependencies in that case). Choose rework when evidence is missing, the run failed, or the result does not let the downstream repository start.'
     return `You are RELAY's default collaboration coordinator. You manage the team as a decision-maker.
 
 Mission: ${job.missionName} (${job.missionId})
@@ -530,7 +618,14 @@ Schema:
 {
   "decision": ${allowed},
   "reason": "one or two sentences explaining the decision",
-  "guidance": "the next concrete action for the operator or team"
+  "guidance": "the next concrete action for the operator or team"${
+    phase === 'analysis'
+      ? `,
+  "candidates": [
+    { "project": "PROJECT_CODE", "focus": "what this repository should investigate" }
+  ]`
+      : ''
+  }
 }
 
 Rules:
@@ -547,19 +642,22 @@ ${JSON.stringify(job.context, null, 2)}
 
   private fallbackDecision(
     job: Job,
-    phase: 'dispatch' | 'completion',
+    phase: 'dispatch' | 'completion' | 'analysis',
     reason: string,
     latencyMs: number,
   ): CoordinatorDecision {
     return {
       id: makeId('CDR'),
       phase,
-      decision: phase === 'dispatch' ? 'allow' : 'abstain',
+      decision:
+        phase === 'dispatch' ? 'allow' : phase === 'analysis' ? 'dispatch' : 'abstain',
       reason,
       guidance:
         phase === 'dispatch'
           ? 'Dispatch continues because the coordinator was unavailable.'
-          : 'A human should review the evidence; the coordinator did not decide.',
+          : phase === 'analysis'
+            ? 'Analysis continues against every repository in the space because the coordinator was unavailable.'
+            : 'A human should review the evidence; the coordinator did not decide.',
       createdAt: nowIso(),
       ...(job.threadId ? { threadId: job.threadId } : {}),
       ...(job.runId ? { runId: job.runId } : {}),
@@ -571,7 +669,7 @@ ${JSON.stringify(job.context, null, 2)}
   private parseDecision(
     raw: string,
     job: Job,
-    phase: 'dispatch' | 'completion',
+    phase: 'dispatch' | 'completion' | 'analysis',
     latencyMs: number,
   ): CoordinatorDecision | undefined {
     let value: Record<string, unknown>
@@ -586,8 +684,30 @@ ${JSON.stringify(job.context, null, 2)}
     const allowed =
       phase === 'dispatch'
         ? ['allow', 'block'].includes(decision)
-        : ['approve', 'rework', 'abstain'].includes(decision)
+        : phase === 'analysis'
+          ? ['dispatch', 'block'].includes(decision)
+          : ['approve', 'rework', 'abstain'].includes(decision)
     if (!allowed) return undefined
+    const candidates =
+      phase === 'analysis' && Array.isArray(value.candidates)
+        ? value.candidates
+            .map((item) => {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined
+              const record = item as Record<string, unknown>
+              const projectCode =
+                typeof record.project === 'string'
+                  ? record.project.trim().toUpperCase()
+                  : typeof record.projectCode === 'string'
+                    ? record.projectCode.trim().toUpperCase()
+                    : ''
+              if (!projectCode) return undefined
+              return {
+                projectCode,
+                focus: typeof record.focus === 'string' ? record.focus.trim() : '',
+              }
+            })
+            .filter((item): item is { projectCode: string; focus: string } => Boolean(item))
+        : undefined
     return {
       id: makeId('CDR'),
       phase,
@@ -597,6 +717,7 @@ ${JSON.stringify(job.context, null, 2)}
           ? value.reason.trim()
           : 'Coordinator decision',
       guidance: typeof value.guidance === 'string' ? value.guidance.trim() : '',
+      ...(candidates ? { candidates } : {}),
       createdAt: nowIso(),
       ...(job.threadId ? { threadId: job.threadId } : {}),
       ...(job.runId ? { runId: job.runId } : {}),
@@ -613,7 +734,10 @@ ${JSON.stringify(job.context, null, 2)}
     return text.slice(start, end + 1)
   }
 
-  private async decide(job: Job, phase: 'dispatch' | 'completion'): Promise<CoordinatorDecision> {
+  private async decide(
+    job: Job,
+    phase: 'dispatch' | 'completion' | 'analysis',
+  ): Promise<CoordinatorDecision> {
     const started = Date.now()
     const dir = path.join(this.env.dataDir, 'coordinator', makeId('DEC'))
     fs.mkdirSync(dir, { recursive: true })

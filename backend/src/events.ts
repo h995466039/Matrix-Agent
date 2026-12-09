@@ -1,6 +1,5 @@
 import type { RelayDatabase } from './db.js'
 import type { RunEvent, TickerEvent } from './types.js'
-import { lastId } from './db.js'
 import { makeId, nowIso } from './util.js'
 
 export interface BroadcastEvent {
@@ -29,17 +28,27 @@ type Listener = (event: BroadcastEvent) => void
 
 export class EventBus {
   private readonly listeners = new Set<Listener>()
+  private nextSeq: number
 
-  constructor(private readonly db: RelayDatabase) {}
+  constructor(private readonly db: RelayDatabase) {
+    const row = this.db
+      .prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM sse_events')
+      .get() as { seq: number | bigint } | undefined
+    this.nextSeq = Number(row?.seq ?? 0) + 1
+  }
 
   emit(type: string, payload: unknown, scope: EventScope = {}): BroadcastEvent {
     const createdAt = nowIso()
-    const result = this.db
+    const seq = this.nextSeq++
+    // Persist with an explicit sequence so transient events (raw log chunks)
+    // can share the same monotonic stream without writing a row per line.
+    this.db
       .prepare(
-        `INSERT INTO sse_events(event_type, payload_json, run_id, mission_id, project_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sse_events(seq, event_type, payload_json, run_id, mission_id, project_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
+        seq,
         type,
         JSON.stringify(payload),
         scope.runId ?? null,
@@ -48,7 +57,7 @@ export class EventBus {
         createdAt,
       )
     const event: BroadcastEvent = {
-      seq: lastId(result),
+      seq,
       type,
       payload,
       createdAt,
@@ -56,6 +65,30 @@ export class EventBus {
       missionId: scope.missionId ?? null,
       projectId: scope.projectId ?? null,
     }
+    this.broadcast(event)
+    return event
+  }
+
+  /**
+   * Broadcast an event without keeping it in the replay table. Raw terminal
+   * lines are high-volume and are re-read from the log file on reconnect, so
+   * persisting every chunk only grew the database and slowed each write path.
+   */
+  emitTransient(type: string, payload: unknown, scope: EventScope = {}): BroadcastEvent {
+    const event: BroadcastEvent = {
+      seq: this.nextSeq++,
+      type,
+      payload,
+      createdAt: nowIso(),
+      runId: scope.runId ?? null,
+      missionId: scope.missionId ?? null,
+      projectId: scope.projectId ?? null,
+    }
+    this.broadcast(event)
+    return event
+  }
+
+  private broadcast(event: BroadcastEvent): void {
     for (const listener of [...this.listeners]) {
       try {
         listener(event)
@@ -63,7 +96,6 @@ export class EventBus {
         // A disconnected or broken listener must never block state transitions.
       }
     }
-    return event
   }
 
   subscribe(listener: Listener): () => void {
@@ -72,8 +104,12 @@ export class EventBus {
   }
 
   replay(afterSeq: number, scope: EventScope = {}, limit = 5_000): StoredEvent[] {
+    // A client may have seen a transient log-chunk sequence from a previous
+    // process that was never persisted. Replaying from that cursor would hide
+    // every new event, so restart from the beginning of retained history.
+    const cursor = afterSeq > this.nextSeq - 1 ? 0 : afterSeq
     const clauses = ['seq > ?']
-    const parameters: (string | number)[] = [afterSeq]
+    const parameters: (string | number)[] = [cursor]
     if (scope.runId) {
       clauses.push('run_id = ?')
       parameters.push(scope.runId)

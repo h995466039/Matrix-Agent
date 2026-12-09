@@ -97,6 +97,7 @@ export interface RunRow {
   review_required?: number | null
   checkpoint_commit?: string | null
   handoff_artifact_id?: string | null
+  step_id?: string | null
   agent_id?: string | null
   agent_name?: string | null
   agent_accent?: string | null
@@ -336,6 +337,7 @@ export class RunManager {
     turnState?: TurnState
     triggerMessageId?: string
     parentRunId?: string
+    stepId?: string
     worktree?: string
     baseCommit?: string
     reviewRequired?: boolean
@@ -487,13 +489,14 @@ export class RunManager {
         input.baseCommit ||
         input.turnState ||
         input.turnKind ||
+        input.stepId ||
         input.reviewRequired !== undefined
       ) {
         this.db
           .prepare(
             `UPDATE runs SET thread_id = ?, turn_index = ?, turn_kind = ?, turn_state = ?,
-             trigger_message_id = ?, parent_run_id = ?, review_required = ?, worktree = ?,
-             branch = ?, base_commit = ? WHERE id = ?`,
+             trigger_message_id = ?, parent_run_id = ?, step_id = ?, review_required = ?,
+             worktree = ?, branch = ?, base_commit = ? WHERE id = ?`,
           )
           .run(
             input.threadId ?? null,
@@ -502,6 +505,7 @@ export class RunManager {
             input.turnState ?? 'queued',
             input.triggerMessageId ?? null,
             input.parentRunId ?? null,
+            input.stepId ?? null,
             input.reviewRequired ? 1 : 0,
             input.worktree ?? '',
             branch,
@@ -1418,7 +1422,7 @@ export class RunManager {
     )
   }
 
-  getRunView(runId: string, options: { eventLimit?: number } = {}): RunView {
+  getRunView(runId: string, options: { eventLimit?: number; detail?: boolean } = {}): RunView {
     const row = this.db
       .prepare(
         `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
@@ -1429,9 +1433,14 @@ export class RunManager {
       )
       .get(runId) as unknown as RunRow | undefined
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    const events = options.eventLimit
-      ? this.getRecentRunEvents(runId, options.eventLimit)
-      : this.getRunEvents(runId)
+    // List endpoints only need the operator-facing summary. Full event history,
+    // prompts and the raw PTY tail are fetched when a run drawer is opened.
+    const summary = options.detail === false
+    const events = summary
+      ? []
+      : options.eventLimit
+        ? this.getRecentRunEvents(runId, options.eventLimit)
+        : this.getRunEvents(runId)
     const steps = this.getSteps(runId)
       .map(rowToStep)
       .map((step) => {
@@ -1455,6 +1464,7 @@ export class RunManager {
       ...emptyResult(row.harness),
       ...parseJson<RunResult>(row.result_json, emptyResult(row.harness)),
     }
+    if (summary) result.rawLogs = []
     const capabilities = parseJson<Capability[]>(
       row.capabilities_json,
       capabilitiesFor(this.config, row.harness),
@@ -1484,7 +1494,7 @@ export class RunManager {
       taskId: row.task_id,
       task: row.task,
       taskEn: row.task_en,
-      prompt: row.prompt,
+      prompt: summary ? '' : row.prompt,
       projectId: row.project_id,
       projectCode: row.project_code ?? '',
       projectName: row.project_name ?? '',
@@ -1539,6 +1549,7 @@ export class RunManager {
       ...(row.thread_id ? { reviewRequired: Number(row.review_required ?? 0) === 1 } : {}),
       ...(row.checkpoint_commit ? { checkpointCommit: row.checkpoint_commit } : {}),
       ...(row.handoff_artifact_id ? { handoffArtifactId: row.handoff_artifact_id } : {}),
+      ...(row.step_id ? { stepId: row.step_id } : {}),
       ...(row.agent_id ? { agentId: row.agent_id } : {}),
       ...(row.agent_name ? { agentName: row.agent_name } : {}),
       ...(row.agent_accent ? { agentAccent: row.agent_accent as AgentAccent } : {}),
@@ -1558,6 +1569,7 @@ export class RunManager {
     limit?: number
     offset?: number
     eventLimit?: number
+    detail?: boolean
   }): { items: RunView[]; total: number } {
     const clauses: string[] = []
     const parameters: string[] = []
@@ -1609,7 +1621,10 @@ export class RunManager {
       .all(...parameters, limit, offset) as Array<{ id: string }>
     return {
       items: rows.map((row) =>
-        this.getRunView(row.id, filters.eventLimit ? { eventLimit: filters.eventLimit } : {}),
+        this.getRunView(row.id, {
+          detail: filters.detail !== false,
+          ...(filters.eventLimit ? { eventLimit: filters.eventLimit } : {}),
+        }),
       ),
       total: Number(totalRow?.count ?? rows.length),
     }
@@ -1871,7 +1886,7 @@ export class RunManager {
     const offset = writer.append(line)
     const row = this.rawRun(runId)
     if (!row) return
-    this.events.emit(
+    this.events.emitTransient(
       'run.log.chunk',
       { runId, lines: [line], offset },
       { runId, missionId: row.mission_id, projectId: row.project_id },
@@ -1917,6 +1932,95 @@ export class RunManager {
     return finalizer
   }
 
+  private async finalizeLightRun(
+    runId: string,
+    row: RunRow,
+    stop: StopRequest | undefined,
+    completion?: AdapterCompletion,
+  ): Promise<RunView | null> {
+    const completedAt = nowIso()
+    const elapsed = Math.max(
+      Number(row.elapsed_seconds),
+      Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000)),
+    )
+    let state: RunState =
+      completion?.outcome === 'failure' ? 'failed' : 'completed'
+    let reason =
+      completion?.reason ||
+      (state === 'failed' ? 'Coordination turn failed.' : 'Coordination turn completed.')
+    if (stop?.state === 'canceled') {
+      state = 'canceled'
+      reason = stop.reason
+    } else if (stop?.state === 'blocked') {
+      state = 'blocked'
+      reason = stop.reason
+    }
+    const result: RunResult = {
+      ...emptyResult(row.harness),
+      summary: reason,
+      summaryEn: reason,
+      rawLogs: [],
+    }
+    const evidence = emptyEvidence()
+    this.db
+      .prepare(
+        `UPDATE runs SET state = ?, phase = ?, phase_en = ?, elapsed_seconds = ?,
+         ended_at = ?, pid = NULL, blocked_reason = ?, blocked_reason_en = ?,
+         current_activity = ?, current_activity_en = ?, evidence_json = ?,
+         result_json = ?, review_required = 0, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        state,
+        state === 'completed' ? '已完成' : state === 'blocked' ? '等待审批' : '运行失败',
+        state === 'completed' ? 'Completed' : state === 'blocked' ? 'Blocked' : 'Failed',
+        elapsed,
+        completedAt,
+        state === 'completed' ? null : reason,
+        state === 'completed' ? null : reason,
+        state === 'completed' ? '协作回合已完成。' : reason,
+        state === 'completed' ? 'Coordination turn completed.' : reason,
+        JSON.stringify(evidence),
+        JSON.stringify(result),
+        completedAt,
+        runId,
+      )
+    this.events.appendRunEvent(runId, {
+      kind: 'state',
+      text:
+        state === 'completed'
+          ? '协作回合已完成，无需交付验收。'
+          : `协作回合结束：${reason}`,
+      textEn:
+        state === 'completed'
+          ? 'Coordination turn completed without delivery acceptance.'
+          : `Coordination turn ended: ${reason}`,
+    })
+    this.emitRunUpdated(runId, { state })
+    this.events.emitTicker({
+      code: runId,
+      text: `${runId} 结束：${state}。`,
+      textEn: `${runId} finished: ${state}.`,
+      runId,
+      missionId: row.mission_id,
+      projectId: row.project_id,
+    })
+    if (!stop?.holdLock) this.releaseWriterLock(runId, row.project_id, state)
+    this.recalculateMissionStatus(row.mission_id)
+    this.cleanupRunRuntime(runId)
+    this.protocolLines.delete(runId)
+    this.stopRequests.delete(runId)
+    this.syncHarnessQueues()
+    this.scheduleQueued()
+    if (this.hooks.onRunFinalized) {
+      try {
+        await this.hooks.onRunFinalized(this.getRunView(runId))
+      } catch (error) {
+        this.logger.error({ err: error, runId }, 'Collaboration finalize hook failed')
+      }
+    }
+    return this.getRunView(runId)
+  }
+
   private async finalizeRun(
     runId: string,
     completion?: AdapterCompletion,
@@ -1933,6 +2037,11 @@ export class RunManager {
     const stop = this.stopRequests.get(runId)
     const writer = this.logWriters.get(runId)
     if (writer) await writer.flush()
+    // Analysis and plan-alignment turns are read-only coordination steps. They
+    // do not need diff evidence, patches, contract manifests or capsules.
+    if (row.turn_kind === 'analysis' || row.turn_kind === 'align') {
+      return this.finalizeLightRun(runId, row, stop, completion)
+    }
     const diff = row.worktree
       ? await this.workspace.collectDiff(row.worktree)
       : { filesTouched: 0, insertions: 0, deletions: 0, diffFiles: [], patch: '' }
@@ -2408,11 +2517,23 @@ export class RunManager {
 
   private recalculateMissionStatus(missionId: string): MissionStatus {
     const rows = this.db
-      .prepare('SELECT state FROM runs WHERE mission_id = ?')
-      .all(missionId) as Array<{ state: RunState }>
+      .prepare('SELECT state, turn_kind FROM runs WHERE mission_id = ?')
+      .all(missionId) as Array<{ state: RunState; turn_kind: string | null }>
+    // Analysis turns are terminal read-only evidence; they must not make a
+    // space task look "completed" before implementation has even started.
+    const deliveryRows = rows.filter(
+      (row) =>
+        row.turn_kind !== 'analysis' &&
+        row.turn_kind !== 'align' &&
+        row.turn_kind !== 'verify',
+    )
     const threads = this.db
       .prepare('SELECT state FROM mission_threads WHERE mission_id = ?')
       .all(missionId) as Array<{ state: string }>
+    const missionState = this.db
+      .prepare('SELECT phase, space_id FROM missions WHERE id = ?')
+      .get(missionId) as { phase: string; space_id: string | null } | undefined
+    const missionPhase = missionState?.phase
     let status: MissionStatus = 'planned'
     if (threads.length > 0) {
       if (threads.some((thread) => thread.state === 'escalated')) status = 'blocked'
@@ -2422,9 +2543,11 @@ export class RunManager {
       else if (rows.some((row) => row.state === 'blocked')) status = 'blocked'
       else if (threads.every((thread) => thread.state === 'completed' || thread.state === 'canceled')) status = 'completed'
       else if (
-        rows.length > 0 &&
-        rows.every((row) => row.state === 'passed' || row.state === 'completed' || row.state === 'canceled') &&
-        rows.some((row) => row.state === 'passed' || row.state === 'completed')
+        deliveryRows.length > 0 &&
+        deliveryRows.every(
+          (row) => row.state === 'passed' || row.state === 'completed' || row.state === 'canceled',
+        ) &&
+        deliveryRows.some((row) => row.state === 'passed' || row.state === 'completed')
       ) {
         status = 'completed'
       }
@@ -2440,7 +2563,26 @@ export class RunManager {
         status = 'completed'
       }
     }
-    this.db.prepare('UPDATE missions SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), missionId)
+    if (missionPhase === 'reworking') status = 'blocked'
+    else if (missionPhase === 'verifying') status = 'watching'
+    else if (missionPhase === 'completed') status = 'completed'
+    else if (missionPhase === 'canceled') status = 'canceled'
+    else if (missionState?.space_id && missionPhase === 'implementing' && status === 'completed') {
+      // Space tasks only become completed after the collaborative verification
+      // phase, not merely because all step runs are terminal.
+      status = 'watching'
+    }
+    this.db
+      .prepare(
+        `UPDATE missions SET status = ?,
+         phase = CASE
+           WHEN ? = 'completed' AND phase IN ('planned','implementing') AND space_id IS NULL
+             THEN 'completed'
+           ELSE phase
+         END,
+         updated_at = ? WHERE id = ?`,
+      )
+      .run(status, status, nowIso(), missionId)
     return status
   }
 

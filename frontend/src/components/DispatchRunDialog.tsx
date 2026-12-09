@@ -34,12 +34,12 @@ export function DispatchRunDialog({
   const titleId = useId()
   const descriptionId = useId()
   const taskRef = useRef<HTMLInputElement>(null)
-  const [projectId, setProjectId] = useState('')
+  const [projectIds, setProjectIds] = useState<string[]>([])
+  const [mode, setMode] = useState<'work' | 'analysis'>('work')
   const [harness, setHarness] = useState<Harness>('DSH')
   const [agentId, setAgentId] = useState('')
   const [task, setTask] = useState('')
   const [prompt, setPrompt] = useState('')
-  const [branch, setBranch] = useState('')
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<{ zh: string; en: string } | null>(null)
@@ -50,10 +50,17 @@ export function DispatchRunDialog({
         .filter((project): project is Project => Boolean(project))
     : []
 
-  const selectedProject = missionProjects.find((project) => project.id === projectId)
-  const allowedHarnesses = selectedProject?.allowedHarnesses ?? []
+  const selectedProjects = missionProjects.filter((project) =>
+    projectIds.includes(project.id),
+  )
+  const allowedHarnesses = missionProjects.length
+    ? missionProjects[0]!.allowedHarnesses.filter((candidate) =>
+        selectedProjects.every((project) => project.allowedHarnesses.includes(candidate)),
+      )
+    : []
   const enabledAgents = agents.filter((agent) => agent.enabled)
   const selectedAgent = enabledAgents.find((agent) => agent.id === agentId)
+  const missionProjectKey = missionProjects.map((project) => project.id).join('|')
 
   const selectAgent = (nextAgentId: string) => {
     setAgentId(nextAgentId)
@@ -63,11 +70,19 @@ export function DispatchRunDialog({
     }
   }
 
+  const toggleProject = (projectId: string) => {
+    setProjectIds((current) =>
+      current.includes(projectId)
+        ? current.filter((id) => id !== projectId)
+        : [...current, projectId],
+    )
+  }
+
   useEffect(() => {
     if (!open) return
-    const firstProject = missionProjects[0]
-    setProjectId(firstProject?.id ?? '')
-    setHarness(firstProject?.allowedHarnesses[0] ?? 'DSH')
+    setProjectIds(missionProjects.map((project) => project.id))
+    setMode('work')
+    setHarness(missionProjects[0]?.allowedHarnesses[0] ?? 'DSH')
     setAgentId(
       initialAgentId &&
         agents.some((agent) => agent.id === initialAgentId && agent.enabled)
@@ -76,7 +91,6 @@ export function DispatchRunDialog({
     )
     setTask('')
     setPrompt('')
-    setBranch('')
     setAttempted(false)
     setSubmitting(false)
     setError(null)
@@ -87,16 +101,27 @@ export function DispatchRunDialog({
   }, [open, mission?.id])
 
   useEffect(() => {
-    if (!open || !selectedProject) return
-    if (!selectedProject.allowedHarnesses.includes(harness)) {
-      setHarness(selectedProject.allowedHarnesses[0] ?? 'DSH')
+    if (!open) return
+    // Projects may finish loading after the mission itself. Seed the selection
+    // once the repository list is available without clobbering later choices.
+    setProjectIds((current) =>
+      current.length > 0 ? current : missionProjects.map((project) => project.id),
+    )
+  }, [open, missionProjectKey])
+
+  useEffect(() => {
+    if (!open) return
+    if (allowedHarnesses.length === 0) return
+    if (!allowedHarnesses.includes(harness)) {
+      setHarness(allowedHarnesses[0] ?? 'DSH')
     }
-  }, [open, selectedProject, harness])
+  }, [open, allowedHarnesses, harness])
 
   const cleanTask = task.trim()
   const cleanPrompt = prompt.trim()
-  const invalidProject = missionProjects.length === 0 || !selectedProject
-  const invalidHarness = allowedHarnesses.length === 0 || !allowedHarnesses.includes(harness)
+  const invalidProject = missionProjects.length === 0 || projectIds.length === 0
+  const invalidHarness =
+    allowedHarnesses.length > 0 && !allowedHarnesses.includes(harness)
   const invalidTask = cleanTask.length === 0
   const invalidPrompt = cleanPrompt.length === 0
   const isValid = !invalidProject && !invalidHarness && !invalidTask && !invalidPrompt
@@ -110,12 +135,12 @@ export function DispatchRunDialog({
     setError(null)
     try {
       await onDispatch({
-        projectId,
+        projectIds,
+        mode,
         task: cleanTask,
-        harness,
+        ...(allowedHarnesses.length > 0 ? { harness } : {}),
         prompt: cleanPrompt,
         ...(agentId ? { agentId } : {}),
-        ...(branch.trim() ? { branch: branch.trim() } : {}),
       })
     } catch (submitError) {
       setError({
@@ -146,12 +171,12 @@ export function DispatchRunDialog({
       <section className="new-mission__panel">
         <header className="new-mission__header">
           <div>
-            <span className="mono-label">{t('运行派发', 'Run dispatch')}</span>
-            <h2 id={titleId}>{t('派发新的执行运行', 'Dispatch a new run')}</h2>
+            <span className="mono-label">{t('协作派发', 'Collaboration dispatch')}</span>
+            <h2 id={titleId}>{t('向多个仓库派发协作回合', 'Dispatch to multiple repositories')}</h2>
             <p id={descriptionId}>
               {t(
-                '后端会创建隔离 worktree、获取仓库写锁，并启动所选 CLI 执行任务。',
-                'The backend creates an isolated worktree, acquires the repository writer lock, and starts the selected CLI.',
+                '一次请求可以覆盖多个仓库。后端为每个仓库创建隔离 worktree、获取写锁，并启动对应 CLI。',
+                'One request can target several repositories. The backend creates an isolated worktree and writer lock per repository.',
               )}
             </p>
           </div>
@@ -168,27 +193,27 @@ export function DispatchRunDialog({
         <form className="new-mission__form" onSubmit={handleSubmit} noValidate>
           <div className="dispatch-agent-field">
             <label className="new-mission__field" htmlFor={`${titleId}-agent`}>
-              <span>{t('执行 Agent（可选）', 'Execution agent (optional)')}</span>
+              <span>{t('公共智能体（可选）', 'Shared agent (optional)')}</span>
               <Picker
                 id={`${titleId}-agent`}
                 value={agentId}
                 onChange={selectAgent}
                 options={[
-                  { value: '', label: t('不绑定 Agent', 'No agent binding') },
+                  { value: '', label: t('由仓库智能体自行处理', 'Handled by the repo agent') },
                   ...enabledAgents.map((agent) => ({
                     value: agent.id,
                     label: locale === 'zh' ? agent.name : agent.nameEn || agent.name,
                     description: `${locale === 'zh' ? agent.role : agent.roleEn || agent.role} · ${agent.harness}`,
                   })),
                 ]}
-                placeholder={t('不绑定 Agent', 'No agent binding')}
-                ariaLabel={t('执行 Agent', 'Execution agent')}
+                placeholder={t('由仓库智能体自行处理', 'Handled by the repo agent')}
+                ariaLabel={t('公共智能体', 'Shared agent')}
                 searchable={enabledAgents.length > 6}
               />
               <span className="field-hint">
                 {t(
-                  '选择后会把该 Agent 的人设提示词前置到运行提示词，并记录快照。',
-                  'The selected persona is prepended to the prompt and snapshotted onto the run.',
+                  '为本次动作拉起一个公共智能体；它会获得独立上下文，不会与其他仓库的调用共享会话。',
+                  'Pulls up a shared agent for this action. It receives an isolated context and never shares a session with other repositories.',
                 )}
               </span>
             </label>
@@ -216,29 +241,50 @@ export function DispatchRunDialog({
             ) : null}
           </div>
 
-          <div className="new-mission__field-grid">
-            <label className="new-mission__field" htmlFor={`${titleId}-project`}>
-              <span>{t('目标仓库', 'Target repository')}</span>
-              <Picker
-                id={`${titleId}-project`}
-                value={projectId}
-                onChange={setProjectId}
-                options={missionProjects.map((project) => ({
-                  value: project.id,
-                  label: project.code,
-                  description: locale === 'zh' ? project.name : project.nameEn,
-                }))}
-                placeholder={t('当前任务没有关联仓库', 'No repositories linked')}
-                ariaLabel={t('目标仓库', 'Target repository')}
-                invalid={attempted && invalidProject}
-              />
-              <span className="field-hint">
-                {mission
-                  ? `${mission.code} · ${locale === 'zh' ? mission.name : mission.nameEn}`
-                  : t('请先选择协作任务。', 'Select a mission first.')}
-              </span>
-            </label>
+          <fieldset className="new-mission__projects">
+            <legend>{t('目标仓库（多选）', 'Target repositories (multi-select)')}</legend>
+            <p className="field-hint">
+              {t(
+                '一个协作任务可以同时向多个仓库派发回合；默认全选该任务关联的仓库。',
+                'One collaboration task can dispatch to several repositories; all linked repositories are selected by default.',
+              )}
+            </p>
+            <div className="new-mission__project-grid">
+              {missionProjects.map((project) => {
+                const selected = projectIds.includes(project.id)
+                return (
+                  <label
+                    className={`new-mission__project ${selected ? 'is-selected' : ''}`}
+                    key={project.id}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      onChange={() => toggleProject(project.id)}
+                    />
+                    <span className="project-code">{project.code}</span>
+                    <span className="new-mission__project-copy">
+                      <strong>{locale === 'zh' ? project.name : project.nameEn}</strong>
+                      <span className="mono">
+                        {project.allowedHarnesses.join(' / ')}
+                      </span>
+                    </span>
+                    <span className="new-mission__project-check" aria-hidden="true">
+                      {selected ? '✓' : ''}
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+            <span className="new-mission__selection-count mono">
+              {t(
+                `已选择 ${projectIds.length} 个仓库`,
+                `${projectIds.length} repositories selected`,
+              )}
+            </span>
+          </fieldset>
 
+          <div className="new-mission__field-grid">
             <label className="new-mission__field" htmlFor={`${titleId}-harness`}>
               <span>{t('执行引擎', 'Execution harness')}</span>
               <Picker
@@ -248,16 +294,40 @@ export function DispatchRunDialog({
                 options={[...allowedHarnesses]
                   .sort((left, right) => harnessOrder(left) - harnessOrder(right))
                   .map((candidate) => ({ value: candidate, label: candidate }))}
-                placeholder={t('无可用引擎', 'No harness available')}
+                placeholder={t('无共同可用引擎', 'No shared harness')}
                 ariaLabel={t('执行引擎', 'Execution harness')}
                 disabled={allowedHarnesses.length === 0}
                 invalid={attempted && invalidHarness}
                 className="mono"
               />
               <span className="field-hint">
+                {allowedHarnesses.length > 0
+                  ? t(
+                      '仅显示所有已选仓库都允许的引擎。',
+                      'Only harnesses allowed by every selected repository are shown.',
+                    )
+                  : t(
+                      '所选仓库没有共同引擎；每个仓库会使用自己的默认引擎。',
+                      'The selected repositories share no harness; each repository will use its own default.',
+                    )}
+              </span>
+            </label>
+            <label className="new-mission__field" htmlFor={`${titleId}-mode`}>
+              <span>{t('回合类型', 'Turn type')}</span>
+              <Picker
+                id={`${titleId}-mode`}
+                value={mode}
+                onChange={(next) => setMode(next as 'work' | 'analysis')}
+                options={[
+                  { value: 'work', label: t('执行回合', 'Work turn') },
+                  { value: 'analysis', label: t('分析回合', 'Analysis turn') },
+                ]}
+                ariaLabel={t('回合类型', 'Turn type')}
+              />
+              <span className="field-hint">
                 {t(
-                  '仅显示该仓库已允许的引擎；离线时后端会返回探针错误。',
-                  'Only repository-allowed harnesses are shown; offline harnesses return a probe error.',
+                  '分析回合只读；执行回合会写入隔离 worktree。',
+                  'Analysis turns are read-only; work turns write into isolated worktrees.',
                 )}
               </span>
             </label>
@@ -306,19 +376,6 @@ export function DispatchRunDialog({
             </span>
           </label>
 
-          <label className="new-mission__field" htmlFor={`${titleId}-branch`}>
-            <span>{t('分支名（可选）', 'Branch name (optional)')}</span>
-            <input
-              id={`${titleId}-branch`}
-              className="input mono"
-              value={branch}
-              onChange={(event) => setBranch(event.target.value)}
-              placeholder={t('留空则使用平台分支模板', 'Leave blank to use the platform branch template')}
-              maxLength={120}
-              autoComplete="off"
-            />
-          </label>
-
           <div
             className={`new-mission__validity ${
               error ? 'is-error' : isValid ? 'is-valid' : ''
@@ -330,7 +387,7 @@ export function DispatchRunDialog({
             ) : attempted && !isValid ? (
               <ul>
                 {invalidProject ? (
-                  <li>{t('当前任务需要至少一个关联仓库。', 'The mission needs at least one linked repository.')}</li>
+                  <li>{t('请至少选择一个目标仓库。', 'Select at least one target repository.')}</li>
                 ) : null}
                 {invalidHarness ? (
                   <li>{t('请选择该仓库允许的执行引擎。', 'Select a harness allowed for this repository.')}</li>
@@ -342,12 +399,12 @@ export function DispatchRunDialog({
               <span>
                 {isValid
                   ? t(
-                      '派发后将立即启动真实 CLI，可能会消耗模型额度。',
-                      'Dispatch starts a real CLI immediately and may consume model quota.',
+                      `将向 ${projectIds.length} 个仓库派发真实 CLI 回合，可能消耗模型额度。`,
+                      `Real CLI turns will be dispatched to ${projectIds.length} repositories and may consume model quota.`,
                     )
                   : t(
-                      '选择仓库与引擎，填写任务名称和提示词后即可派发。',
-                      'Choose a repository and harness, then add a task name and prompt.',
+                      '选择多个仓库与引擎，填写任务名称和提示词后即可派发。',
+                      'Select repositories and a harness, then add a task name and prompt.',
                     )}
               </span>
             )}

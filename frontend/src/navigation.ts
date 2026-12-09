@@ -15,7 +15,7 @@ export const navGroups: NavGroup[] = [
   {
     id: 'workspace',
     defaultRoute: 'overview',
-    routes: ['overview', 'agents', 'missions', 'collaboration', 'runs', 'artifacts'],
+    routes: ['overview', 'spaces', 'missions', 'collaboration', 'agents', 'runs', 'artifacts'],
   },
   {
     id: 'decisions',

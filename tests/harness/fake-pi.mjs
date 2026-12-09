@@ -24,6 +24,159 @@ function emit(obj, crlf = false) {
 
 emit({ type: 'session', version: 3, id: sessionId, cwd: process.cwd() }, true)
 
+if (prompt.includes('## Collaborative verification round')) {
+  fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
+  fs.writeFileSync(
+    path.join(process.cwd(), '.relay', 'outbox.json'),
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        status: 'completed',
+        verification: {
+          passed: true,
+          summary: 'Repository and interface checks passed.',
+          checks: [
+            { label: 'tests', state: 'passed', detail: '3 passed / 0 failed' },
+            { label: 'interface contract', state: 'passed', detail: 'contract matches' },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  emit({ type: 'agent_start' })
+  emit({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Verification passed.' }] },
+  })
+  emit({ type: 'agent_end', willRetry: false })
+  emit({ type: 'agent_settled', aborted: false })
+  process.exit(0)
+}
+
+if (prompt.includes('## Plan alignment round')) {
+  const planVersion = Number(prompt.match(/Plan: v(\d+)/)?.[1] ?? 1)
+  const revise = prompt.includes('PLAN_REVISE') && planVersion === 1
+  fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
+  fs.writeFileSync(
+    path.join(process.cwd(), '.relay', 'outbox.json'),
+    JSON.stringify(
+      revise
+        ? {
+            schemaVersion: 1,
+            status: 'completed',
+            planAck: {
+              state: 'changes_requested',
+              note: 'Split the step into a contract change and a UI change.',
+              steps: [
+                {
+                  title: 'Revised step after alignment',
+                  description: 'Revised scope from the alignment round.',
+                  dependsOn: [],
+                  acceptance: ['Tests pass', 'Contract updated'],
+                },
+              ],
+            },
+          }
+        : {
+            schemaVersion: 1,
+            status: 'completed',
+            planAck: { state: 'accepted', note: 'Plan is workable.' },
+          },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  emit({ type: 'agent_start' })
+  emit({
+    type: 'message_end',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'Accepted the plan.' }] },
+  })
+  emit({ type: 'agent_end', willRetry: false })
+  emit({ type: 'agent_settled', aborted: false })
+  process.exit(0)
+}
+
+if (prompt.includes('## Repository analysis round')) {
+  const projectCode =
+    prompt.match(/Your repository:\s*([A-Z0-9_-]+)/i)?.[1]?.toUpperCase() ?? 'FAKE'
+  const involved = !projectCode.includes('SKIP')
+  const interfaces = projectCode.includes('WEB')
+    ? [
+        {
+          project: 'API',
+          topic: 'checkout-api',
+          expectation: 'Provide POST /checkout',
+          direction: 'consumes',
+          contract: 'POST /checkout { cartId } -> { orderId }',
+          version: 1,
+        },
+      ]
+    : projectCode.includes('API')
+      ? [
+          {
+            project: 'WEB',
+            topic: 'checkout-api',
+            expectation: 'Send the cart payload',
+            direction: 'provides',
+            contract: 'POST /checkout { cartId } -> { orderId }',
+            version: 1,
+          },
+        ]
+      : []
+  fs.mkdirSync(path.join(process.cwd(), '.relay'), { recursive: true })
+  fs.writeFileSync(
+    path.join(process.cwd(), '.relay', 'outbox.json'),
+    JSON.stringify(
+      {
+        schemaVersion: 1,
+        status: 'completed',
+        summary: involved
+          ? `${projectCode} is involved in the checkout task.`
+          : `${projectCode} is not involved in the checkout task.`,
+        analysis: {
+          involved,
+          confidence: 'high',
+          summary: involved
+            ? `${projectCode} owns part of the checkout flow.`
+            : `${projectCode} has no checkout surface.`,
+          scope: involved ? [`Implement the ${projectCode} side of checkout`] : [],
+          steps: involved
+            ? [
+                {
+                  title: `Implement ${projectCode} checkout slice`,
+                  description: `Deliver the ${projectCode} part of the checkout task.`,
+                  dependsOn: [],
+                  acceptance: ['Tests pass', 'Interface contract aligned'],
+                },
+              ]
+            : [],
+          interfaces,
+          questions: [],
+          risks: [],
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  emit({ type: 'agent_start' })
+  emit({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: `Analyzed ${projectCode} involvement.` }],
+    },
+  })
+  emit({ type: 'agent_end', willRetry: false })
+  emit({ type: 'agent_settled', aborted: false })
+  process.exit(0)
+}
+
 if (prompt.includes('MODE:SLEEP')) {
   emit({
     type: 'message_update',

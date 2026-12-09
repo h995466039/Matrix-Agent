@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRelayApp } from '../src/app.js'
+import { SCHEMA_VERSION } from '../src/migrations.js'
 import { createTempGitRepo, createTestApp, makeTempDir, waitForRunState } from './helper.js'
 
 function outboxPrompt(json: unknown): string {
@@ -284,7 +285,7 @@ test('Collaboration: threads, edges, pending turns, handoff freeze, auto-start, 
 
     // Schema migration and pagination are active.
     const version = instance.services.db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 4)
+    assert.equal(Number(version.user_version), SCHEMA_VERSION)
     const paged = await app.inject({ method: 'GET', url: '/api/v1/runs?limit=1&eventLimit=1' })
     assert.equal(paged.statusCode, 200)
     assert.equal(paged.json().data.items.length, 1)
@@ -608,6 +609,56 @@ test('Contract-change approval gate holds a run until a human approves it', asyn
     assert.equal(reject.statusCode, 200, reject.body)
     const rejectedRun = await app.inject({ method: 'GET', url: `/api/v1/runs/${pushGated.id}` })
     assert.equal(rejectedRun.json().data.run.state, 'canceled')
+  } finally {
+    await instance.close()
+  }
+})
+
+test('Agent messages get a plain headline and long details are moved to the handoff', async () => {
+  const root = makeTempDir('relay-message-style-')
+  const instance = await createTestApp(root)
+  const { app } = instance
+  try {
+    const project = await createProject(app, root, 'STYLE')
+    const missionRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/missions',
+      payload: {
+        name: 'Message style',
+        owner: 'Ada',
+        projectIds: [project.id],
+        brief: 'Keep collaboration messages short and plain.',
+      },
+    })
+    const mission = missionRes.json().data.mission
+    const thread = mission.threads[0]
+    const longBody = `Checkout contract is ready. ${'Implementation detail. '.repeat(120)}`
+    const turnRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission.id}/threads/${thread.id}/turns`,
+      payload: {
+        kind: 'work',
+        task: 'Publish a concise message',
+        prompt: outboxPrompt({
+          schemaVersion: 1,
+          status: 'completed',
+          summary: 'Message sent',
+          messages: [{ to: '*', type: 'note', body: longBody }],
+        }),
+      },
+    })
+    assert.equal(turnRes.statusCode, 201, turnRes.body)
+    await waitForRunState(app, turnRes.json().data.run.id, ['waiting', 'failed'], 20_000)
+
+    const snapshot = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    const message = snapshot.json().data.messages.find((item: any) => item.type === 'note')
+    assert.ok(message)
+    assert.equal(message.topic, 'Checkout contract is ready')
+    assert.match(message.body, /\[truncated — move details to the handoff\]/)
+    assert.ok(message.body.length < longBody.length)
   } finally {
     await instance.close()
   }

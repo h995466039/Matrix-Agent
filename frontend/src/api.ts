@@ -10,13 +10,19 @@ import type {
   InboxItem,
   MessageType,
   Mission,
+  MissionDecision,
   MissionEdge,
+  MissionInterface,
   MissionMessage,
+  MissionPlan,
+  MissionRelation,
+  MissionStep,
   MissionThread,
   PlatformConfig,
   Project,
   Run,
   RunEvent,
+  Space,
   TickerEvent,
   TurnKind,
 } from './types'
@@ -115,6 +121,23 @@ export interface BootstrapPayload {
   ticker: TickerEvent[]
   inbox?: InboxItem[]
   agents?: CustomAgent[]
+  spaces?: Space[]
+}
+
+export interface CreateSpacePayload {
+  name: string
+  nameEn?: string
+  brief?: string
+  briefEn?: string
+  projectIds: string[]
+}
+
+export interface CreateSpaceTaskPayload {
+  name: string
+  nameEn?: string
+  owner?: string
+  brief: string
+  briefEn?: string
 }
 
 export interface CreateMissionPayload {
@@ -125,12 +148,20 @@ export interface CreateMissionPayload {
 }
 
 export interface DispatchRunPayload {
-  projectId: string
+  projectIds: string[]
+  mode?: 'analysis' | 'work'
   task: string
-  harness: Harness
-  branch?: string
+  harness?: Harness
   prompt: string
   agentId?: string
+}
+
+export interface CreateRelationPayload {
+  fromProjectCode: string
+  toProjectCode: string
+  type: import('./types').RelationType
+  topic?: string
+  detail?: string
 }
 
 export interface CreateAgentPayload {
@@ -178,6 +209,171 @@ export function getBootstrap(): Promise<BootstrapPayload> {
 
 export function getAgents(): Promise<{ items: CustomAgent[] }> {
   return request('/agents')
+}
+
+export function getSpaces(): Promise<{ items: Space[] }> {
+  return request('/spaces')
+}
+
+export async function createSpace(payload: CreateSpacePayload): Promise<Space> {
+  const data = await request<{ space: Space }>('/spaces', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+  return data.space
+}
+
+export async function updateSpace(
+  spaceId: string,
+  payload: Partial<CreateSpacePayload>,
+): Promise<Space> {
+  const data = await request<{ space: Space }>(
+    `/spaces/${encodeURIComponent(spaceId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
+  return data.space
+}
+
+export async function createSpaceTask(
+  spaceId: string,
+  payload: CreateSpaceTaskPayload,
+): Promise<Mission> {
+  const data = await request<{ mission: Mission }>(
+    `/spaces/${encodeURIComponent(spaceId)}/tasks`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+  return data.mission
+}
+
+export function startMissionAnalysis(
+  missionId: string,
+): Promise<{ analysis: Mission['analysis']; runs: Run[] }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/analysis`, {
+    method: 'POST',
+  })
+}
+
+export function startMissionImplementation(
+  missionId: string,
+): Promise<{ runs: Run[] }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/implement`, {
+    method: 'POST',
+  })
+}
+
+export function resolveDecision(
+  missionId: string,
+  decisionId: string,
+  note = '',
+): Promise<{ decision: MissionDecision }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/decisions/${encodeURIComponent(decisionId)}/resolve`,
+    { method: 'POST', body: JSON.stringify({ note }) },
+  )
+}
+
+export function updateMissionInterface(
+  missionId: string,
+  interfaceId: string,
+  payload: {
+    topic?: string
+    ownerProjectCode?: string
+    contractRef?: string
+    contractContent?: string
+    state?: MissionInterface['state']
+  },
+): Promise<{ interface: MissionInterface }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/interfaces/${encodeURIComponent(interfaceId)}`,
+    { method: 'PATCH', body: JSON.stringify(payload) },
+  )
+}
+
+export function freezeMissionInterface(
+  missionId: string,
+  interfaceId: string,
+): Promise<{ interface: MissionInterface }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/interfaces/${encodeURIComponent(interfaceId)}/freeze`,
+    { method: 'POST' },
+  )
+}
+
+export function retryMissionStep(
+  missionId: string,
+  stepId: string,
+): Promise<{ step: MissionStep }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/steps/${encodeURIComponent(stepId)}/retry`,
+    { method: 'POST' },
+  )
+}
+
+export function skipMissionStep(
+  missionId: string,
+  stepId: string,
+): Promise<{ step: MissionStep }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/steps/${encodeURIComponent(stepId)}/skip`,
+    { method: 'POST' },
+  )
+}
+
+export function acceptMissionStep(
+  missionId: string,
+  stepId: string,
+  note?: string,
+): Promise<{ step: MissionStep }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/steps/${encodeURIComponent(stepId)}/accept`,
+    { method: 'POST', body: JSON.stringify({ note }) },
+  )
+}
+
+export function reworkMissionStep(
+  missionId: string,
+  stepId: string,
+  note?: string,
+): Promise<{ step: MissionStep }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/steps/${encodeURIComponent(stepId)}/rework`,
+    { method: 'POST', body: JSON.stringify({ note }) },
+  )
+}
+
+export function cancelMission(
+  missionId: string,
+  reason?: string,
+): Promise<{ mission: Mission }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  })
+}
+
+export function approveMissionPlan(
+  missionId: string,
+): Promise<{ plan: MissionPlan }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/plan/approve`, {
+    method: 'POST',
+  })
+}
+
+export function dispatchProjects(
+  missionId: string,
+  payload: {
+    projectIds: string[]
+    mode?: 'analysis' | 'work'
+    task: string
+    prompt: string
+    harness?: Harness
+    agentId?: string
+  },
+): Promise<{ runs: Run[]; errors: Array<{ projectId: string; message: string }> }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/dispatch`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
 
 export async function createAgent(payload: CreateAgentPayload): Promise<CustomAgent> {
@@ -319,6 +515,26 @@ export function createEdge(
 export function deleteEdge(missionId: string, edgeId: string): Promise<{ removed: boolean }> {
   return request(
     `/missions/${encodeURIComponent(missionId)}/edges/${encodeURIComponent(edgeId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function createMissionRelation(
+  missionId: string,
+  payload: CreateRelationPayload,
+): Promise<{ relation: MissionRelation }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/relations`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteMissionRelation(
+  missionId: string,
+  relationId: string,
+): Promise<{ removed: boolean }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/relations/${encodeURIComponent(relationId)}`,
     { method: 'DELETE' },
   )
 }
@@ -497,7 +713,11 @@ export async function registerProject(payload: RegisterProjectPayload): Promise<
 
 export async function updateProject(
   projectId: string,
-  patch: Partial<Pick<Project, 'allowedHarnesses' | 'autoCrossReview' | 'worktreeRoot'>>,
+  patch: Partial<
+    Pick<Project, 'allowedHarnesses' | 'autoCrossReview' | 'worktreeRoot'> & {
+      agentId: string | null
+    }
+  >,
 ): Promise<Project> {
   const data = await request<{ project: Project }>(
     `/projects/${encodeURIComponent(projectId)}`,
@@ -624,6 +844,15 @@ const STREAM_EVENTS = [
   'collaboration.handoff.frozen',
   'collaboration.handoff.updated',
   'collaboration.protocol_warning',
+  'analysis.updated',
+  'space.updated',
+  'plan.updated',
+  'step.updated',
+  'progress.updated',
+  'verification.updated',
+  'decision.updated',
+  'interface.updated',
+  'mission.canceled',
   'agent.updated',
 ]
 

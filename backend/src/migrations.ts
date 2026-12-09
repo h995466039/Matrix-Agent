@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 10
 
 interface MissionRow {
   id: string
@@ -424,6 +424,245 @@ CREATE INDEX IF NOT EXISTS idx_custom_agents_enabled ON custom_agents(enabled, b
   }
 }
 
+function migrateV5(db: RelayDatabase): void {
+  // A collaboration space is the long-lived roster of repositories. Tasks
+  // (missions) are created inside it, and each task starts with a repository
+  // analysis round before any implementation turn is dispatched.
+  db.exec(`
+CREATE TABLE IF NOT EXISTS spaces (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  brief TEXT NOT NULL DEFAULT '',
+  brief_en TEXT NOT NULL DEFAULT '',
+  project_ids_json TEXT NOT NULL DEFAULT '[]',
+  coordinator_json TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_spaces_updated ON spaces(updated_at);
+`)
+
+  addColumn(db, 'missions', 'space_id', 'TEXT')
+  addColumn(db, 'missions', 'phase', "TEXT NOT NULL DEFAULT 'draft'")
+  addColumn(db, 'missions', 'analysis_json', "TEXT NOT NULL DEFAULT '{}'")
+  addColumn(db, 'runs', 'analysis_json', 'TEXT')
+
+  db.exec('CREATE INDEX IF NOT EXISTS idx_missions_space ON missions(space_id, created_at)')
+
+  // Existing missions keep their current behavior. Records with runs are
+  // treated as already implementing; empty records remain drafts.
+  db.exec(`
+UPDATE missions
+SET phase = CASE
+  WHEN status = 'completed' THEN 'completed'
+  WHEN EXISTS (SELECT 1 FROM runs WHERE runs.mission_id = missions.id) THEN 'implementing'
+  ELSE 'draft'
+END
+WHERE phase IS NULL OR phase = 'draft'
+`)
+}
+
+function migrateV6(db: RelayDatabase): void {
+  // Step-level collaboration state. The analysis JSON remains a snapshot, but
+  // plans, steps, interfaces, decisions, progress and verification become
+  // first-class records that can be updated incrementally and audited.
+  db.exec(`
+CREATE TABLE IF NOT EXISTS mission_plans (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL DEFAULT 1,
+  state TEXT NOT NULL DEFAULT 'proposed',
+  summary TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT 'coordinator',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(mission_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS mission_steps (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  plan_id TEXT NOT NULL REFERENCES mission_plans(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  thread_id TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'pending',
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  acceptance_json TEXT NOT NULL DEFAULT '[]',
+  order_index INTEGER NOT NULL DEFAULT 0,
+  progress INTEGER NOT NULL DEFAULT 0,
+  run_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mission_plan_acks (
+  plan_id TEXT NOT NULL REFERENCES mission_plans(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  thread_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (plan_id, project_id)
+);
+
+CREATE TABLE IF NOT EXISTS mission_interfaces (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  plan_id TEXT NOT NULL REFERENCES mission_plans(id) ON DELETE CASCADE,
+  from_project_code TEXT NOT NULL,
+  to_project_code TEXT NOT NULL,
+  topic TEXT NOT NULL DEFAULT '',
+  owner_project_code TEXT NOT NULL DEFAULT '',
+  contract_ref TEXT,
+  state TEXT NOT NULL DEFAULT 'proposed',
+  version INTEGER NOT NULL DEFAULT 1,
+  proposal TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(mission_id, plan_id, from_project_code, to_project_code, topic)
+);
+
+CREATE TABLE IF NOT EXISTS mission_decisions (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  subject_type TEXT NOT NULL,
+  subject_id TEXT,
+  decision TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  source TEXT NOT NULL DEFAULT 'rule',
+  model TEXT,
+  state TEXT NOT NULL DEFAULT 'recorded',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS mission_progress (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL REFERENCES mission_steps(id) ON DELETE CASCADE,
+  project_code TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  percent INTEGER NOT NULL DEFAULT 0,
+  summary TEXT NOT NULL DEFAULT '',
+  blocker TEXT,
+  run_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(step_id)
+);
+
+CREATE TABLE IF NOT EXISTS mission_verifications (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  plan_id TEXT NOT NULL REFERENCES mission_plans(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  checks_json TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_plans_mission ON mission_plans(mission_id, version DESC);
+CREATE INDEX IF NOT EXISTS idx_steps_mission ON mission_steps(mission_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_steps_plan ON mission_steps(plan_id, state);
+CREATE INDEX IF NOT EXISTS idx_interfaces_mission ON mission_interfaces(mission_id, plan_id);
+CREATE INDEX IF NOT EXISTS idx_decisions_mission ON mission_decisions(mission_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_progress_mission ON mission_progress(mission_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_verifications_mission ON mission_verifications(mission_id, created_at);
+`)
+
+  addColumn(db, 'missions', 'plan_id', 'TEXT')
+  addColumn(db, 'runs', 'step_id', 'TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_runs_step ON runs(step_id, created_at)')
+
+  // Map the old implementation phase into the new execution vocabulary.
+  db.exec(`
+UPDATE missions SET phase = 'implementing' WHERE phase = 'executing'
+`)
+}
+
+function migrateV7(db: RelayDatabase): void {
+  addColumn(db, 'mission_plan_acks', 'revised_steps_json', "TEXT NOT NULL DEFAULT '[]'")
+  addColumn(db, 'mission_interfaces', 'contract_content', "TEXT NOT NULL DEFAULT ''")
+  addColumn(db, 'mission_interfaces', 'contract_checksum', "TEXT NOT NULL DEFAULT ''")
+  addColumn(db, 'mission_interfaces', 'contract_ref', 'TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_verifications_plan ON mission_verifications(plan_id, scope)')
+}
+
+function migrateV8(db: RelayDatabase): void {
+  // Repository agents are long-lived identities bound to a repository. Shared
+  // agents are a separate pool that repository agents invoke with isolated
+  // contexts; one shared profile can serve several repositories concurrently.
+  addColumn(db, 'projects', 'default_agent_id', 'TEXT')
+
+  // Relationships discovered while a task runs. This is intentionally separate
+  // from mission_edges: edges gate execution, relations describe the topology
+  // (hierarchy, authority, dependency, interface) that the UI renders as a DAG.
+  db.exec(`
+CREATE TABLE IF NOT EXISTS mission_relations (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  from_project_code TEXT NOT NULL,
+  to_project_code TEXT NOT NULL,
+  relation_type TEXT NOT NULL,
+  topic TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'analysis',
+  confidence REAL NOT NULL DEFAULT 0.5,
+  state TEXT NOT NULL DEFAULT 'proposed',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(mission_id, from_project_code, to_project_code, relation_type, topic)
+);
+
+CREATE INDEX IF NOT EXISTS idx_relations_mission ON mission_relations(mission_id, relation_type);
+CREATE INDEX IF NOT EXISTS idx_relations_from ON mission_relations(mission_id, from_project_code);
+CREATE INDEX IF NOT EXISTS idx_relations_to ON mission_relations(mission_id, to_project_code);
+`)
+}
+
+function migrateV9(db: RelayDatabase): void {
+  // Query-shape indexes for the shell and task cockpit. These keep list and
+  // aggregate queries off full table scans as spaces, tasks, runs and relation
+  // records accumulate over time.
+  db.exec(`
+CREATE INDEX IF NOT EXISTS idx_missions_updated ON missions(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_missions_space_updated ON missions(space_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_mission_state ON runs(mission_id, state);
+CREATE INDEX IF NOT EXISTS idx_runs_mission_created ON runs(mission_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_approvals_mission_state ON approvals(mission_id, state);
+CREATE INDEX IF NOT EXISTS idx_approvals_state_requested ON approvals(state, requested_at DESC);
+CREATE INDEX IF NOT EXISTS idx_relations_mission_created ON mission_relations(mission_id, created_at);
+`)
+}
+
+function migrateV10(db: RelayDatabase): void {
+  // Separate a step's terminal lifecycle from its acceptance qualification.
+  // A completed run is a candidate result; only an accepted result may release
+  // hard dependencies and enter collaborative verification.
+  addColumn(db, 'mission_steps', 'acceptance_state', "TEXT NOT NULL DEFAULT 'pending'")
+  addColumn(db, 'mission_steps', 'acceptance_checks_json', "TEXT NOT NULL DEFAULT '[]'")
+  addColumn(db, 'mission_steps', 'acceptance_note', "TEXT NOT NULL DEFAULT ''")
+  addColumn(db, 'mission_steps', 'accepted_at', 'TEXT')
+  addColumn(db, 'mission_steps', 'accepted_by', 'TEXT')
+  db.exec(`
+UPDATE mission_steps SET acceptance_state = 'accepted' WHERE state = 'done' AND acceptance_state = 'pending';
+UPDATE mission_steps SET acceptance_state = 'waived' WHERE state = 'canceled' AND acceptance_state = 'pending';
+UPDATE mission_steps SET acceptance_state = 'rework' WHERE state IN ('failed','blocked') AND acceptance_state = 'pending';
+`)
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -446,6 +685,42 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV4(db)
       db.exec('PRAGMA user_version = 4')
+    })
+  }
+  if (version < 5) {
+    db.transaction(() => {
+      migrateV5(db)
+      db.exec('PRAGMA user_version = 5')
+    })
+  }
+  if (version < 6) {
+    db.transaction(() => {
+      migrateV6(db)
+      db.exec('PRAGMA user_version = 6')
+    })
+  }
+  if (version < 7) {
+    db.transaction(() => {
+      migrateV7(db)
+      db.exec('PRAGMA user_version = 7')
+    })
+  }
+  if (version < 8) {
+    db.transaction(() => {
+      migrateV8(db)
+      db.exec('PRAGMA user_version = 8')
+    })
+  }
+  if (version < 9) {
+    db.transaction(() => {
+      migrateV9(db)
+      db.exec('PRAGMA user_version = 9')
+    })
+  }
+  if (version < 10) {
+    db.transaction(() => {
+      migrateV10(db)
+      db.exec('PRAGMA user_version = 10')
     })
   }
   db.prepare(

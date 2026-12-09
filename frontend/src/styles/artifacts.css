@@ -1,4 +1,4 @@
-/* Artifact center, artifact index, and shared artifact preview. */
+﻿/* Artifact center, artifact index, and shared artifact preview. */
 
 .artifacts-page {
   --artifacts-hairline: rgba(var(--ink-rgb), 0.085);
@@ -122,7 +122,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background:
-    linear-gradient(90deg, rgba(148, 198, 212, 0.025), transparent 28%),
+    linear-gradient(90deg, rgba(59, 130, 246, 0.025), transparent 28%),
     var(--panel);
 }
 
@@ -252,10 +252,10 @@
 }
 
 .artifact-list-item.is-selected {
-  border-color: rgba(243, 201, 107, 0.22);
+  border-color: rgba(0, 229, 255, 0.22);
   border-left-color: var(--amber);
   background:
-    linear-gradient(90deg, rgba(243, 201, 107, 0.085), transparent 68%),
+    linear-gradient(90deg, rgba(0, 229, 255, 0.085), transparent 68%),
     var(--panel-raised);
 }
 
@@ -351,7 +351,7 @@
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-md);
   background:
-    radial-gradient(360px 200px at 50% 12%, rgba(148, 198, 212, 0.035), transparent 70%),
+    radial-gradient(360px 200px at 50% 12%, rgba(59, 130, 246, 0.035), transparent 70%),
     var(--panel-sunken);
   text-align: center;
 }
@@ -361,7 +361,7 @@
   width: 46px;
   height: 46px;
   place-items: center;
-  border: 1px solid rgba(148, 198, 212, 0.22);
+  border: 1px solid rgba(59, 130, 246, 0.22);
   border-radius: 50%;
   background: var(--sky-wash);
   color: var(--sky);
@@ -428,19 +428,19 @@
 }
 
 .artifact-kind-icon[data-kind="patch"] {
-  border-color: rgba(243, 201, 107, 0.2);
+  border-color: rgba(0, 229, 255, 0.2);
   background: var(--amber-wash);
   color: var(--amber);
 }
 
 .artifact-kind-icon[data-kind="test-report"] {
-  border-color: rgba(133, 221, 178, 0.2);
+  border-color: rgba(16, 245, 160, 0.2);
   background: var(--mint-wash);
   color: var(--mint);
 }
 
 .artifact-kind-icon[data-kind="log"] {
-  border-color: rgba(148, 198, 212, 0.2);
+  border-color: rgba(59, 130, 246, 0.2);
   background: var(--sky-wash);
   color: var(--sky);
 }
@@ -452,7 +452,7 @@
 }
 
 .artifact-kind-icon[data-kind="capsule"] {
-  border-color: rgba(255, 132, 120, 0.2);
+  border-color: rgba(255, 59, 92, 0.2);
   background: var(--coral-wash);
   color: var(--coral);
 }
@@ -473,7 +473,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background:
-    radial-gradient(650px 260px at 100% 0%, rgba(148, 198, 212, 0.028), transparent 62%),
+    radial-gradient(650px 260px at 100% 0%, rgba(59, 130, 246, 0.028), transparent 62%),
     var(--panel);
   box-shadow: var(--shadow-panel);
 }
@@ -714,14 +714,14 @@
 }
 
 .artifact-numbered-line.is-pass {
-  box-shadow: inset 2px 0 0 rgba(133, 221, 178, 0.52);
-  background: rgba(133, 221, 178, 0.045);
+  box-shadow: inset 2px 0 0 rgba(16, 245, 160, 0.52);
+  background: rgba(16, 245, 160, 0.045);
   color: var(--mint);
 }
 
 .artifact-numbered-line.is-fail {
-  box-shadow: inset 2px 0 0 rgba(255, 132, 120, 0.62);
-  background: rgba(255, 132, 120, 0.07);
+  box-shadow: inset 2px 0 0 rgba(255, 59, 92, 0.62);
+  background: rgba(255, 59, 92, 0.07);
   color: var(--coral);
 }
 
@@ -747,7 +747,7 @@
   min-height: 180px;
   padding: 13px 18px 18px;
   background:
-    linear-gradient(90deg, rgba(255, 132, 120, 0.025), transparent 30%),
+    linear-gradient(90deg, rgba(255, 59, 92, 0.025), transparent 30%),
     var(--panel-sunken);
   color: var(--ink-mid);
   font-size: var(--text-xs);
@@ -814,7 +814,7 @@
 .artifact-preview-empty {
   min-height: 480px;
   background:
-    radial-gradient(320px 180px at 50% 20%, rgba(148, 198, 212, 0.035), transparent 70%),
+    radial-gradient(320px 180px at 50% 20%, rgba(59, 130, 246, 0.035), transparent 70%),
     var(--panel);
   color: var(--ink-faint);
 }

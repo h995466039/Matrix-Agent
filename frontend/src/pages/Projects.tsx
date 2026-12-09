@@ -11,8 +11,10 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { useState } from 'react'
-import type { Harness, Project, Run } from '../types'
+import type { CustomAgent, Harness, Project, Run } from '../types'
+import { AgentBadge } from '../components/AgentBadge'
 import { HarnessTag } from '../components/HarnessTag'
+import { Picker } from '../components/ui/Picker'
 import { useConfirm } from '../components/ui/ConfirmDialog'
 import { useLocale } from '../LocaleContext'
 import { formatTimestamp, getRunStateLabel, harnessOrder } from '../utils'
@@ -20,9 +22,11 @@ import { formatTimestamp, getRunStateLabel, harnessOrder } from '../utils'
 interface ProjectsProps {
   projects: Project[]
   runs: Run[]
+  agents: CustomAgent[]
   onOpenRun: (runId: string) => void
   onUnlockProject: (projectId: string) => void
   onRegisterProject: () => void
+  onBindAgent: (projectId: string, agentId: string | null) => Promise<void>
 }
 
 const harnessSequence: Harness[] = ['DSH', 'OPENCODE', 'PI']
@@ -42,13 +46,17 @@ function localized(locale: 'zh' | 'en', zh: string, en?: string) {
 export function Projects({
   projects,
   runs,
+  agents,
   onOpenRun,
   onUnlockProject,
   onRegisterProject,
+  onBindAgent,
 }: ProjectsProps) {
   const { locale, copy, t } = useLocale()
   const confirm = useConfirm()
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [bindingAgentId, setBindingAgentId] = useState<string | null>(null)
+  const [bindError, setBindError] = useState<string | null>(null)
   const lockedProjects = projects.filter((project) => project.writerLock)
   const activeRunCount = runs.filter((run) => activeRunStates.has(run.state)).length
   const routedHarnesses = harnessSequence.filter((harness) =>
@@ -86,6 +94,13 @@ export function Projects({
           </button>
         </div>
       </header>
+
+      {bindError ? (
+        <div className="inline-alert is-danger" role="alert">
+          <ShieldCheck size={15} aria-hidden="true" />
+          <span>{bindError}</span>
+        </div>
+      ) : null}
 
       <section
         className="project-overview-strip"
@@ -196,6 +211,7 @@ export function Projects({
                   {showAdvanced ? <th scope="col">{copy.projects.worktreeRoot}</th> : null}
                   <th scope="col">{copy.projects.writerLock}</th>
                   <th scope="col">{copy.projects.allowedHarnesses}</th>
+                  <th scope="col">{t('默认公共智能体', 'Default shared agent')}</th>
                   {showAdvanced ? <th scope="col">{copy.projects.autoCrossReview}</th> : null}
                   {showAdvanced ? <th scope="col">{copy.projects.policy}</th> : null}
                   {showAdvanced ? (
@@ -318,6 +334,69 @@ export function Projects({
                               ))
                           )}
                         </span>
+                      </td>
+                      <td data-label={t('默认公共智能体', 'Default shared agent')}>
+                        <div className="project-agent-binding">
+                          {(() => {
+                            const boundAgent = agents.find(
+                              (agent) => agent.id === project.agentId,
+                            )
+                            return boundAgent ? (
+                              <AgentBadge
+                                name={
+                                  locale === 'zh'
+                                    ? boundAgent.name
+                                    : boundAgent.nameEn || boundAgent.name
+                                }
+                                agentId={boundAgent.id}
+                                role={
+                                  locale === 'zh'
+                                    ? boundAgent.role
+                                    : boundAgent.roleEn || boundAgent.role
+                                }
+                                icon={boundAgent.icon}
+                                accent={boundAgent.accent}
+                                size="sm"
+                              />
+                            ) : (
+                              <span className="project-agent-binding__empty">
+                                {t('由仓库智能体自行执行', 'Handled by repo agent')}
+                              </span>
+                            )
+                          })()}
+                          <Picker
+                            value={project.agentId ?? ''}
+                            onChange={(next) => {
+                              setBindingAgentId(project.id)
+                              setBindError(null)
+                              void onBindAgent(project.id, next || null)
+                                .catch((error: unknown) => {
+                                  setBindError(
+                                    error instanceof Error
+                                      ? error.message
+                                      : String(error),
+                                  )
+                                })
+                                .finally(() => setBindingAgentId(null))
+                            }}
+                            disabled={bindingAgentId === project.id}
+                            options={[
+                              { value: '', label: t('由仓库智能体自行执行', 'Handled by repo agent') },
+                              ...agents
+                                .filter((agent) => agent.enabled || agent.id === project.agentId)
+                                .map((agent) => ({
+                                  value: agent.id,
+                                  label:
+                                    locale === 'zh'
+                                      ? agent.name
+                                      : agent.nameEn || agent.name,
+                                  description: `${locale === 'zh' ? agent.role : agent.roleEn || agent.role} · ${agent.harness}`,
+                                })),
+                            ]}
+                            ariaLabel={t('默认公共智能体', 'Default shared agent')}
+                            searchable={agents.length > 6}
+                          />
+                        </div>
                       </td>
                       {showAdvanced ? (
                         <td data-label={copy.projects.autoCrossReview}>

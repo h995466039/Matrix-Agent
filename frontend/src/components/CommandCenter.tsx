@@ -33,7 +33,7 @@ import { formatElapsed, formatTimestamp, getStepProgressCounts } from '../utils'
 import { AgentBadge, agentPortrait } from './AgentBadge'
 import { HarnessTag } from './HarnessTag'
 import { MissionStatusPill, StatusPill } from './StatusPill'
-import { RailMap } from './RailMap'
+import { RepoRelationGraph } from './RepoRelationGraph'
 
 interface CommandCenterProps {
   mission?: Mission
@@ -704,7 +704,7 @@ export function CommandCenter({
           <div className="panel-heading command-panel-heading">
             <div>
               <span className="mono-label">{t('跨仓拓扑', 'Cross-repo topology')}</span>
-              <h2>{t('依赖轨道与交接门禁', 'Dependency rails and handoff gates')}</h2>
+              <h2>{t('仓库层级、上下级与依赖关系', 'Hierarchy, authority and dependencies')}</h2>
             </div>
             {mission ? (
               <button
@@ -718,12 +718,15 @@ export function CommandCenter({
             ) : null}
           </div>
           {mission ? (
-            <RailMap
+            <RepoRelationGraph
               mission={mission}
-              runs={runs}
-              liveRunId={liveRun?.id ?? ''}
               projects={projects}
+              threads={mission.threads ?? []}
+              runs={runs}
+              agents={agents}
               onOpenRun={onOpenRun}
+              compact
+              showHeader={false}
             />
           ) : (
             <p className="command-column__empty">

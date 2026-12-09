@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type {
@@ -19,6 +21,7 @@ import type { RunManager } from './run-manager.js'
 import type { CollaborationService } from './collaboration-service.js'
 import type { CoordinatorService } from './coordinator.js'
 import type { AgentService } from './agent-service.js'
+import type { SpaceService } from './space-service.js'
 import type {
   ApprovalService,
   IdempotencyStore,
@@ -40,6 +43,7 @@ export interface RelayServices {
   runs: RunManager
   projects: ProjectService
   missions: MissionService
+  spaces: SpaceService
   approvals: ApprovalService
   agents: AgentService
   idempotency: IdempotencyStore
@@ -53,7 +57,7 @@ export interface RelayServices {
  * native selection is shown. Persisted config itself stays override-only so a
  * queue/probe update can never pin native values as explicit overrides.
  */
-function effectiveHarness(
+export function effectiveHarness(
   harness: PlatformConfigRuntime['harnesses'][number],
 ): PlatformConfigRuntime['harnesses'][number] {
   const native = nativeDefaults(harness.harness)
@@ -65,7 +69,7 @@ function effectiveHarness(
   }
 }
 
-function configView(config: PlatformConfigRuntime): PlatformConfigRuntime {
+export function configView(config: PlatformConfigRuntime): PlatformConfigRuntime {
   return {
     ...config,
     harnesses: config.harnesses.map(effectiveHarness),
@@ -101,6 +105,7 @@ const missionStatusSchema = z.enum([
   'queued',
   'planned',
   'completed',
+  'canceled',
 ])
 const dependencyStateSchema = z.enum(['frozen', 'active', 'waiting', 'blocked', 'completed'])
 const gateStateSchema = z.enum(['passed', 'blocked', 'pending', 'observing'])
@@ -135,6 +140,40 @@ const createMissionSchema = z.object({
   briefEn: z.string().trim().optional(),
   summary: z.string().trim().optional(),
   summaryEn: z.string().trim().optional(),
+})
+
+const createSpaceSchema = z.object({
+  name: z.string().trim().min(1),
+  nameEn: z.string().trim().optional(),
+  brief: z.string().trim().optional(),
+  briefEn: z.string().trim().optional(),
+  projectIds: z.array(z.string().trim().min(1)).min(1),
+})
+
+const patchSpaceSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  nameEn: z.string().trim().optional(),
+  brief: z.string().trim().optional(),
+  briefEn: z.string().trim().optional(),
+  projectIds: z.array(z.string().trim().min(1)).min(1).optional(),
+})
+
+const dispatchProjectsSchema = z.object({
+  projectIds: z.array(z.string().trim().min(1)).min(1),
+  mode: z.enum(['analysis', 'work']).optional(),
+  task: z.string().trim().min(1),
+  taskEn: z.string().trim().optional(),
+  prompt: z.string().trim().min(1),
+  harness: harnessSchema.optional(),
+  agentId: z.string().trim().min(1).optional(),
+})
+
+const createSpaceTaskSchema = z.object({
+  name: z.string().trim().min(1),
+  nameEn: z.string().trim().optional(),
+  owner: z.string().trim().optional(),
+  brief: z.string().trim().min(1),
+  briefEn: z.string().trim().optional(),
 })
 
 const missionDependencyPatchSchema = z.object({
@@ -257,6 +296,7 @@ const patchProjectSchema = z.object({
   worktreeRoot: z.string().trim().min(1).optional(),
   policy: z.string().trim().optional(),
   policyEn: z.string().trim().optional(),
+  agentId: z.string().trim().min(1).nullable().optional(),
 })
 
 const unlockProjectSchema = z.object({
@@ -332,6 +372,16 @@ const createEdgeSchema = z.object({
   toThreadId: z.string().trim().min(1),
 })
 
+const relationTypeSchema = z.enum(['hierarchy', 'authority', 'dependency', 'interface'])
+
+const createRelationSchema = z.object({
+  fromProjectCode: z.string().trim().min(1),
+  toProjectCode: z.string().trim().min(1),
+  type: relationTypeSchema,
+  topic: z.string().trim().optional(),
+  detail: z.string().trim().optional(),
+})
+
 const createTurnSchema = z
   .object({
     kind: z.enum(['work', 'reply', 'review']).optional(),
@@ -359,6 +409,24 @@ const sendMessageSchema = z.object({
   topic: z.string().trim().optional(),
 })
 
+const updateInterfaceSchema = z.object({
+  topic: z.string().trim().min(1).optional(),
+  ownerProjectCode: z.string().trim().min(1).optional(),
+  contractRef: z.string().trim().optional(),
+  contractContent: z.string().optional(),
+  state: z
+    .enum(['proposed', 'aligned', 'conflict', 'frozen', 'changed', 'deprecated'])
+    .optional(),
+})
+
+const resolveDecisionSchema = z.object({
+  note: z.string().trim().optional(),
+})
+
+const cancelMissionSchema = z.object({
+  reason: z.string().trim().optional(),
+})
+
 const decideInboxSchema = z.object({
   decision: z.enum(['answer', 'approve', 'reject']).optional(),
   body: z.string().trim().min(1),
@@ -373,12 +441,85 @@ const createEscalationSchema = z.object({
   body: z.string().trim().min(1),
 })
 
+/**
+ * Shared request schemas. The MCP control plane exposes the same operations as
+ * the HTTP API, so it must validate payloads with exactly the same rules.
+ */
+export const routeSchemas = {
+  harness: harnessSchema,
+  runState: runStateSchema,
+  artifactKind: artifactKindSchema,
+  missionStatus: missionStatusSchema,
+  createMission: createMissionSchema,
+  createSpace: createSpaceSchema,
+  patchSpace: patchSpaceSchema,
+  dispatchProjects: dispatchProjectsSchema,
+  createSpaceTask: createSpaceTaskSchema,
+  patchMission: patchMissionSchema,
+  dispatchRun: dispatchRunSchema,
+  createAgent: createAgentSchema,
+  patchAgent: patchAgentSchema,
+  engineConfig: engineConfigSchema,
+  guide: guideSchema,
+  reason: reasonSchema,
+  retry: retrySchema,
+  reassign: reassignSchema,
+  acceptEvidence: acceptEvidenceSchema,
+  updateHandoff: updateHandoffSchema,
+  decideApproval: decideApprovalSchema,
+  registerProject: registerProjectSchema,
+  patchProject: patchProjectSchema,
+  unlockProject: unlockProjectSchema,
+  putConfig: putConfigSchema,
+  platformConfig: platformConfigSchema,
+  updateThread: updateThreadSchema,
+  createEdge: createEdgeSchema,
+  createRelation: createRelationSchema,
+  createTurn: createTurnSchema,
+  sendMessage: sendMessageSchema,
+  updateInterface: updateInterfaceSchema,
+  resolveDecision: resolveDecisionSchema,
+  cancelMission: cancelMissionSchema,
+  decideInbox: decideInboxSchema,
+  replyMessage: replyMessageSchema,
+  createEscalation: createEscalationSchema,
+}
+
 function ok<T>(data: T): ApiSuccess<T> {
   return {
     ok: true,
     data,
     serverTime: nowIso(),
   }
+}
+
+const gzipAsync = promisify(gzip)
+
+/**
+ * Compress large JSON payloads when the caller advertises gzip. The shell and
+ * task cockpit are the two responses that grow with history; smaller control
+ * responses stay uncompressed to avoid per-request CPU overhead.
+ */
+async function okCompressed<T>(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  data: T,
+  minimumBytes = 32 * 1024,
+) {
+  const payload = ok(data)
+  const serialized = JSON.stringify(payload)
+  const acceptsGzip =
+    typeof request.headers['accept-encoding'] === 'string' &&
+    /\bgzip\b/i.test(request.headers['accept-encoding'])
+  if (acceptsGzip && Buffer.byteLength(serialized) >= minimumBytes) {
+    const compressed = await gzipAsync(Buffer.from(serialized))
+    return reply
+      .header('Content-Encoding', 'gzip')
+      .header('Vary', 'Accept-Encoding')
+      .type('application/json; charset=utf-8')
+      .send(compressed)
+  }
+  return payload
 }
 
 function parseWith<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -500,16 +641,30 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     })
   })
 
-  app.get(`${prefix}/bootstrap`, async () => {
-    const projects = await services.projects.list(true)
+  app.get(`${prefix}/bootstrap`, async (request, reply) => {
+    // Bootstrap feeds the shell on every reconnect. It must stay cheap: use the
+    // registered Git snapshot instead of spawning git per repository, and send
+    // run summaries; full event/log history is loaded when a drawer opens.
+    const projects = await services.projects.list(false)
     const missions = services.missions.list()
-    const runs = services.runs.listRuns({ limit: 300, eventLimit: 50 }).items
+    const runs = services.runs.listRuns({ limit: 120, detail: false }).items
     const approvals = services.approvals.list({ state: 'all' }).items
     const config = configView(services.config.get())
     const ticker = services.events.listTicker(30)
     const inbox = services.collaboration.getInbox('pending')
     const agents = services.agents.list()
-    return ok({ missions, runs, approvals, projects, config, ticker, inbox, agents })
+    const spaces = services.spaces.list()
+    return okCompressed(request, reply, {
+      missions,
+      runs,
+      approvals,
+      projects,
+      config,
+      ticker,
+      inbox,
+      agents,
+      spaces,
+    })
   })
 
   app.get(`${prefix}/ticker`, async (request) => {
@@ -518,12 +673,18 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     return ok({ items: services.events.listTicker(limit) })
   })
 
-  app.get(`${prefix}/missions`, async (request) => {
-    const query = request.query as { status?: string; q?: string }
+  app.get(`${prefix}/missions`, async (request, reply) => {
+    const query = request.query as { status?: string; q?: string; spaceId?: string }
     const status = parseOptionalEnum(missionStatusSchema, query.status, 'status') as
       | MissionStatus
       | undefined
-    return ok({ items: services.missions.list({ status, q: query.q }) })
+    return okCompressed(request, reply, {
+      items: services.missions.list({
+        status,
+        q: query.q,
+        spaceId: query.spaceId || undefined,
+      }),
+    })
   })
 
   app.get(`${prefix}/missions/:missionId`, async (request) => {
@@ -537,6 +698,218 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
       const mission = services.missions.create(body)
       const threads = services.collaboration.ensureThreadsForMission(mission.id)
       return { mission: { ...mission, threads } }
+    })
+  })
+
+  // -------------------------------------------------------------------------
+  // Collaboration spaces (repository roster + tasks)
+  // -------------------------------------------------------------------------
+
+  app.get(`${prefix}/spaces`, async () => {
+    return ok({ items: services.spaces.list() })
+  })
+
+  app.post(`${prefix}/spaces`, async (request, reply) => {
+    const body = parseWith(createSpaceSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      space: services.spaces.create(body),
+    }))
+  })
+
+  app.get(`${prefix}/spaces/:spaceId`, async (request) => {
+    const { spaceId } = request.params as { spaceId: string }
+    return ok({ space: services.spaces.get(spaceId) })
+  })
+
+  app.patch(`${prefix}/spaces/:spaceId`, async (request, reply) => {
+    const { spaceId } = request.params as { spaceId: string }
+    const body = parseWith(patchSpaceSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      space: services.spaces.update(spaceId, body),
+    }))
+  })
+
+  app.get(`${prefix}/spaces/:spaceId/tasks`, async (request) => {
+    const { spaceId } = request.params as { spaceId: string }
+    return ok({ items: services.spaces.listTasks(spaceId) })
+  })
+
+  app.post(`${prefix}/spaces/:spaceId/tasks`, async (request, reply) => {
+    const { spaceId } = request.params as { spaceId: string }
+    const body = parseWith(createSpaceTaskSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => {
+      const mission = services.spaces.createTask(spaceId, body)
+      services.collaboration.ensureThreadsForMission(mission.id)
+      // Coordinator planning and analysis turns run in the background; the
+      // task API stays responsive and progress arrives through SSE.
+      setImmediate(() => {
+        void services.collaboration.startAnalysis(mission.id).catch((error) => {
+          request.log.error(
+            { err: error, missionId: mission.id },
+            'Unable to start repository analysis',
+          )
+        })
+      })
+      return { mission: services.missions.getMissionOnly(mission.id) }
+    })
+  })
+
+  app.get(`${prefix}/missions/:missionId/analysis`, async (request) => {
+    const { missionId } = request.params as { missionId: string }
+    return ok({ analysis: services.missions.getMissionOnly(missionId).analysis })
+  })
+
+  app.post(`${prefix}/missions/:missionId/analysis`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, async () => {
+      const result = await services.collaboration.startAnalysis(missionId)
+      return { analysis: services.missions.getMissionOnly(missionId).analysis, runs: result.dispatched }
+    })
+  })
+
+  app.post(`${prefix}/missions/:missionId/implement`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+      runs: await services.collaboration.startImplementation(missionId),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/dispatch`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(dispatchProjectsSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, async () => {
+      const result = await services.collaboration.dispatchProjects(missionId, body)
+      return {
+        runs: result.runs,
+        errors: result.errors,
+      }
+    })
+  })
+
+  app.post(`${prefix}/missions/:missionId/plan/approve`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+      plan: await services.collaboration.approvePlan(missionId),
+    }))
+  })
+
+  app.get(`${prefix}/missions/:missionId/decisions`, async (request) => {
+    const { missionId } = request.params as { missionId: string }
+    return ok({ items: services.collaboration.getDecisions(missionId) })
+  })
+
+  app.post(
+    `${prefix}/missions/:missionId/decisions/:decisionId/resolve`,
+    async (request, reply) => {
+      const { missionId, decisionId } = request.params as {
+        missionId: string
+        decisionId: string
+      }
+      const body = parseWith(resolveDecisionSchema, request.body ?? {})
+      return withIdempotency(request, reply, services.idempotency, 200, () => ({
+        decision: services.collaboration.resolveDecision(
+          missionId,
+          decisionId,
+          body.note ?? '',
+        ),
+      }))
+    },
+  )
+
+  app.patch(
+    `${prefix}/missions/:missionId/interfaces/:interfaceId`,
+    async (request, reply) => {
+      const { missionId, interfaceId } = request.params as {
+        missionId: string
+        interfaceId: string
+      }
+      const body = parseWith(updateInterfaceSchema, request.body ?? {})
+      return withIdempotency(request, reply, services.idempotency, 200, () => ({
+        interface: services.collaboration.updateInterface(
+          missionId,
+          interfaceId,
+          body,
+        ),
+      }))
+    },
+  )
+
+  app.post(
+    `${prefix}/missions/:missionId/interfaces/:interfaceId/freeze`,
+    async (request, reply) => {
+      const { missionId, interfaceId } = request.params as {
+        missionId: string
+        interfaceId: string
+      }
+      return withIdempotency(request, reply, services.idempotency, 200, () => ({
+        interface: services.collaboration.freezeInterface(missionId, interfaceId),
+      }))
+    },
+  )
+
+  app.post(
+    `${prefix}/missions/:missionId/steps/:stepId/retry`,
+    async (request, reply) => {
+      const { missionId, stepId } = request.params as {
+        missionId: string
+        stepId: string
+      }
+      return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+        step: await services.collaboration.retryStep(missionId, stepId),
+      }))
+    },
+  )
+
+  app.post(
+    `${prefix}/missions/:missionId/steps/:stepId/skip`,
+    async (request, reply) => {
+      const { missionId, stepId } = request.params as {
+        missionId: string
+        stepId: string
+      }
+      return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+        step: await services.collaboration.skipStep(missionId, stepId),
+      }))
+    },
+  )
+
+  app.post(
+    `${prefix}/missions/:missionId/steps/:stepId/accept`,
+    async (request, reply) => {
+      const { missionId, stepId } = request.params as {
+        missionId: string
+        stepId: string
+      }
+      const body = parseWith(resolveDecisionSchema, request.body ?? {})
+      return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+        step: await services.collaboration.acceptStep(missionId, stepId, body.note),
+      }))
+    },
+  )
+
+  app.post(
+    `${prefix}/missions/:missionId/steps/:stepId/rework`,
+    async (request, reply) => {
+      const { missionId, stepId } = request.params as {
+        missionId: string
+        stepId: string
+      }
+      const body = parseWith(resolveDecisionSchema, request.body ?? {})
+      return withIdempotency(request, reply, services.idempotency, 200, async () => ({
+        step: await services.collaboration.reworkStep(missionId, stepId, body.note),
+      }))
+    },
+  )
+
+  app.post(`${prefix}/missions/:missionId/cancel`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(cancelMissionSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 200, async () => {
+      await services.collaboration.cancelMission(
+        missionId,
+        body.reason || '操作员取消协作任务。',
+      )
+      return { mission: services.missions.getMissionOnly(missionId) }
     })
   })
 
@@ -579,9 +952,9 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
   // Collaboration core
   // -------------------------------------------------------------------------
 
-  app.get(`${prefix}/missions/:missionId/collaboration`, async (request) => {
+  app.get(`${prefix}/missions/:missionId/collaboration`, async (request, reply) => {
     const { missionId } = request.params as { missionId: string }
-    return ok(services.collaboration.getSnapshot(missionId))
+    return okCompressed(request, reply, services.collaboration.getSnapshot(missionId))
   })
 
   app.patch(`${prefix}/missions/:missionId/threads/:threadId`, async (request, reply) => {
@@ -633,6 +1006,28 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     const { missionId, edgeId } = request.params as { missionId: string; edgeId: string }
     return withIdempotency(request, reply, services.idempotency, 200, () => {
       services.collaboration.deleteEdge(missionId, edgeId)
+      return { removed: true }
+    })
+  })
+
+  app.post(`${prefix}/missions/:missionId/relations`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(createRelationSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      relation: services.collaboration.createRelation(missionId, {
+        ...body,
+        source: 'human',
+      }),
+    }))
+  })
+
+  app.delete(`${prefix}/missions/:missionId/relations/:relationId`, async (request, reply) => {
+    const { missionId, relationId } = request.params as {
+      missionId: string
+      relationId: string
+    }
+    return withIdempotency(request, reply, services.idempotency, 200, () => {
+      services.collaboration.deleteRelation(missionId, relationId)
       return { removed: true }
     })
   })
@@ -708,6 +1103,7 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
       limit?: string
       offset?: string
       eventLimit?: string
+      detail?: string
     }
     const harness = parseOptionalEnum(harnessSchema, query.harness, 'harness') as Harness | undefined
     const state = parseOptionalEnum(runStateSchema, query.state, 'state') as RunState | undefined
@@ -724,6 +1120,7 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
         limit: clampInt(query.limit, 500, 1, 2000),
         offset: clampInt(query.offset, 0, 0, 10_000_000),
         eventLimit: clampInt(query.eventLimit, 50, 1, 500),
+        detail: query.detail !== 'false',
       }),
     )
   })

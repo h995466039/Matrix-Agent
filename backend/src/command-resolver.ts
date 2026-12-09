@@ -2,14 +2,32 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+// Resolution walks every PATH entry and several executable extensions. The
+// config is read on every run view and queue sweep, so memoize the result for
+// the lifetime of the process (PATH does not change at runtime).
+const resolvedCommands = new Map<string, string>()
+
 /**
  * Resolve a bare harness command to an absolute executable. Node children
  * launched from a GUI do not always inherit the npm-global bin directory, so
  * searching the common install locations keeps PI/DSH/OpenCode discoverable.
  */
 export function resolveHarnessCommand(configured: string): string {
-  const command = configured.trim()
-  if (!command) return configured
+  const configKey = configured.trim()
+  if (!configKey) return configured
+  const cached = resolvedCommands.get(configKey)
+  if (cached) return cached
+  const resolved = resolveHarnessCommandUncached(configKey)
+  resolvedCommands.set(configKey, resolved)
+  return resolved
+}
+
+export function clearResolvedCommandCache(): void {
+  resolvedCommands.clear()
+}
+
+function resolveHarnessCommandUncached(configured: string): string {
+  const command = configured
   if (path.isAbsolute(command) || /[\\/]/.test(command)) {
     return command
   }

@@ -3,11 +3,13 @@ export type Locale = 'zh' | 'en'
 export type Route =
   | 'overview'
   | 'agents'
+  | 'spaces'
   | 'missions'
   | 'collaboration'
   | 'runs'
   | 'artifacts'
   | 'approvals'
+  | 'inbox'
   | 'projects'
   | 'settings'
 
@@ -46,7 +48,14 @@ export type ArtifactKind =
   | 'handoff'
   | 'design'
 
-export type MissionStatus = 'live' | 'watching' | 'blocked' | 'queued' | 'planned' | 'completed'
+export type MissionStatus =
+  | 'live'
+  | 'watching'
+  | 'blocked'
+  | 'queued'
+  | 'planned'
+  | 'completed'
+  | 'canceled'
 
 export type DependencyState = 'frozen' | 'active' | 'waiting' | 'blocked' | 'completed'
 
@@ -108,6 +117,11 @@ export interface CustomAgent {
   builtin: boolean
   usageCount: number
   threadCount: number
+  /** Isolated invocations currently running for this shared profile. */
+  activeInvocations: number
+  /** Distinct repositories that have pulled this profile up. */
+  repoCount: number
+  lastInvokedAt?: string
   createdAt: string
   updatedAt: string
 }
@@ -127,6 +141,12 @@ export interface Project {
   policyEn: string
   worktreeRoot: string
   autoCrossReview: boolean
+  /**
+   * Optional shared agent this repository pulls up by default. The repository
+   * agent itself is the mission thread + harness; the shared profile only
+   * supplies a persona for an isolated invocation.
+   */
+  agentId?: string
 }
 
 export interface MissionDependency {
@@ -151,19 +171,26 @@ export interface AcceptanceGate {
 
 export interface CoordinatorDecision {
   id: string
-  phase: 'dispatch' | 'completion' | string
-  decision: 'allow' | 'block' | 'approve' | 'rework' | 'abstain' | string
+  phase: 'dispatch' | 'completion' | 'analysis' | string
+  decision: 'allow' | 'block' | 'approve' | 'rework' | 'abstain' | 'dispatch' | string
   reason: string
   guidance: string
   createdAt: string
   threadId?: string
   runId?: string
+  candidates?: Array<{ projectCode: string; focus: string }>
   model: string
   latencyMs: number
 }
 
 export interface CoordinatorConfig {
   enabled: boolean
+  /**
+   * `rules` is the fast System 1 classifier used by collaboration spaces.
+   * `model` keeps the legacy engine-backed gate for old missions.
+   */
+  mode: 'rules' | 'model'
+  autoAccept: boolean
   harness: Harness
   provider: string
   model: string
@@ -173,12 +200,273 @@ export interface CoordinatorConfig {
   history: CoordinatorDecision[]
 }
 
+export type MissionPhase =
+  | 'draft'
+  | 'analyzing'
+  | 'aligning'
+  | 'planned'
+  | 'implementing'
+  | 'verifying'
+  | 'reworking'
+  | 'completed'
+  | 'canceled'
+
+export type AnalysisState = 'idle' | 'planning' | 'running' | 'complete' | 'blocked'
+
+export type AnalysisDirection = 'provides' | 'consumes' | 'both'
+
+export interface AnalysisInterface {
+  projectCode: string
+  topic: string
+  expectation: string
+  direction: AnalysisDirection
+  contract: string
+  version: number
+}
+
+export interface AnalysisRelation {
+  fromProjectCode: string
+  toProjectCode: string
+  type: RelationType
+  topic: string
+  detail: string
+  confidence: number
+}
+
+export interface RepoAnalysis {
+  threadId: string
+  projectCode: string
+  projectName: string
+  runId: string
+  involved: boolean
+  confidence: string
+  summary: string
+  scope: string[]
+  interfaces: AnalysisInterface[]
+  steps: OutboxAnalysisStep[]
+  relations: AnalysisRelation[]
+  questions: string[]
+  risks: string[]
+  state: 'pending' | 'reported' | 'failed' | 'skipped'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AnalysisPlan {
+  summary: string
+  participants: string[]
+  skipped: string[]
+  interfaces: Array<{
+    from: string
+    to: string
+    topic: string
+    expectation: string
+  }>
+  warnings: string[]
+  createdAt: string
+}
+
+export interface MissionAnalysis {
+  state: AnalysisState
+  candidates: Array<{ projectCode: string; focus: string }>
+  reports: RepoAnalysis[]
+  plan?: AnalysisPlan
+  reason?: string
+  coordinatorDecision?: CoordinatorDecision
+  updatedAt?: string
+}
+
+export type PlanState = 'draft' | 'proposed' | 'aligning' | 'aligned' | 'superseded'
+
+export type MissionStepState =
+  | 'pending'
+  | 'ready'
+  | 'running'
+  | 'review'
+  | 'blocked'
+  | 'done'
+  | 'failed'
+  | 'canceled'
+
+export type StepAcceptanceState = 'pending' | 'accepted' | 'rework' | 'waived'
+
+export type StepAcceptanceCheckKind = 'evidence' | 'test' | 'artifact' | 'manual'
+
+export type StepAcceptanceCheckState = 'pending' | 'passed' | 'failed'
+
+export interface StepAcceptanceCheck {
+  label: string
+  kind: StepAcceptanceCheckKind
+  required: boolean
+  state: StepAcceptanceCheckState
+  detail: string
+}
+
+export type PlanAckState = 'pending' | 'accepted' | 'changes_requested'
+
+export type InterfaceState =
+  | 'proposed'
+  | 'aligned'
+  | 'conflict'
+  | 'frozen'
+  | 'changed'
+  | 'deprecated'
+
+export type DecisionCategory =
+  | 'repo_routing'
+  | 'plan_alignment'
+  | 'interface_conflict'
+  | 'progress_drift'
+  | 'verification'
+  | 'risk_routing'
+
+export type DecisionState = 'recorded' | 'needs_human' | 'resolved' | 'superseded'
+
+export type VerificationState =
+  | 'pending'
+  | 'running'
+  | 'passed'
+  | 'failed'
+  | 'blocked'
+  | 'needs_human'
+
+export interface MissionPlan {
+  id: string
+  missionId: string
+  version: number
+  state: PlanState
+  summary: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MissionStep {
+  id: string
+  missionId: string
+  planId: string
+  projectId: string
+  projectCode: string
+  threadId?: string
+  title: string
+  description: string
+  state: MissionStepState
+  dependsOn: string[]
+  acceptance: string[]
+  acceptanceState: StepAcceptanceState
+  acceptanceChecks: StepAcceptanceCheck[]
+  acceptanceNote: string
+  acceptedAt?: string
+  acceptedBy?: string
+  orderIndex: number
+  progress: number
+  runId?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MissionPlanAck {
+  planId: string
+  projectId: string
+  projectCode: string
+  threadId: string
+  state: PlanAckState
+  note: string
+  revisedSteps: OutboxAnalysisStep[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MissionInterface {
+  id: string
+  missionId: string
+  planId: string
+  fromProjectCode: string
+  toProjectCode: string
+  topic: string
+  ownerProjectCode: string
+  contractRef?: string
+  contractContent: string
+  contractChecksum: string
+  state: InterfaceState
+  version: number
+  proposal: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MissionDecision {
+  id: string
+  missionId: string
+  category: DecisionCategory
+  subjectType: string
+  subjectId?: string
+  decision: string
+  confidence: number
+  reason: string
+  evidence: unknown
+  source: 'rule' | 'model' | 'human'
+  model?: string
+  state: DecisionState
+  createdAt: string
+  resolvedAt?: string
+}
+
+export interface StepProgressRecord {
+  id: string
+  missionId: string
+  stepId: string
+  projectCode: string
+  state: string
+  percent: number
+  summary: string
+  blocker?: string
+  runId?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface VerificationCheck {
+  label: string
+  state: 'passed' | 'failed' | 'pending' | 'blocked'
+  detail: string
+}
+
+export interface MissionVerification {
+  id: string
+  missionId: string
+  planId: string
+  scope: 'repo' | 'interface' | 'integration'
+  subject: string
+  state: VerificationState
+  checks: VerificationCheck[]
+  summary: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Space {
+  id: string
+  code: string
+  name: string
+  nameEn: string
+  brief: string
+  briefEn: string
+  projectIds: string[]
+  coordinator: CoordinatorConfig
+  taskCount: number
+  activeTaskCount: number
+  createdAt: string
+  updatedAt: string
+}
+
 export interface Mission {
   id: string
   code: string
   name: string
   nameEn: string
   status: MissionStatus
+  phase: MissionPhase
   summary: string
   summaryEn: string
   brief: string
@@ -186,14 +474,18 @@ export interface Mission {
   owner: string
   ownerEn?: string
   updated: string
+  spaceId?: string
   projectIds: string[]
   activeRuns: number
   blockedItems: number
   dependencies: MissionDependency[]
   coordinator: CoordinatorConfig
+  analysis: MissionAnalysis
   gates: AcceptanceGate[]
   threads?: MissionThread[]
   edges?: MissionEdge[]
+  /** Cross-repository relationships discovered during analysis. */
+  relations: MissionRelation[]
 }
 
 export interface NodeStep {
@@ -350,6 +642,7 @@ export interface Run {
   reviewRequired?: boolean
   checkpointCommit?: string
   handoffArtifactId?: string
+  stepId?: string
   agentId?: string
   agentName?: string
   agentAccent?: AgentAccent
@@ -496,7 +789,7 @@ export type ThreadState =
   | 'failed'
   | 'canceled'
 
-export type TurnKind = 'work' | 'reply' | 'review'
+export type TurnKind = 'work' | 'reply' | 'review' | 'analysis' | 'align' | 'verify'
 
 export type TurnState =
   | 'pending_dependency'
@@ -509,7 +802,7 @@ export type TurnState =
   | 'failed'
   | 'canceled'
 
-export type EdgeGate = 'upstream_passed'
+export type EdgeGate = 'upstream_passed' | 'interface'
 
 export type EdgeState = 'waiting' | 'frozen' | 'active' | 'completed' | 'blocked'
 
@@ -565,6 +858,35 @@ export interface MissionEdge {
   updatedAt: string
 }
 
+/**
+ * Repository relationships discovered while a collaboration task executes.
+ *
+ * - hierarchy: parent contains a child layer (from = parent, to = child)
+ * - authority: superior directs a subordinate (from = superior, to = subordinate)
+ * - dependency: downstream needs upstream output (from = downstream, to = upstream)
+ * - interface: peers exchange a contract (direction is canonicalised)
+ */
+export type RelationType = 'hierarchy' | 'authority' | 'dependency' | 'interface'
+
+export type RelationSource = 'analysis' | 'human' | 'system'
+
+export type RelationState = 'proposed' | 'confirmed' | 'conflict' | 'stale'
+
+export interface MissionRelation {
+  id: string
+  missionId: string
+  fromProjectCode: string
+  toProjectCode: string
+  type: RelationType
+  topic: string
+  detail: string
+  source: RelationSource
+  confidence: number
+  state: RelationState
+  createdAt: string
+  updatedAt: string
+}
+
 export interface MissionMessage {
   id: string
   seq: number
@@ -603,6 +925,14 @@ export interface CollaborationSnapshot {
   messages: MissionMessage[]
   turns: Run[]
   escalations: MissionMessage[]
+  plan?: MissionPlan
+  steps: MissionStep[]
+  acks: MissionPlanAck[]
+  interfaces: MissionInterface[]
+  relations: MissionRelation[]
+  decisions: MissionDecision[]
+  progress: StepProgressRecord[]
+  verifications: MissionVerification[]
   budget: {
     maxTurnsPerThread: number
     defaultRoundBudget: number
@@ -618,6 +948,59 @@ export interface OutboxMessage {
   parentId?: string | null
 }
 
+export interface OutboxAnalysisStep {
+  title?: string
+  description?: string
+  dependsOn?: string[]
+  acceptance?: string[]
+  acceptanceChecks?: Array<{
+    label?: string
+    kind?: string
+    required?: boolean
+  }>
+}
+
+export interface OutboxAnalysis {
+  involved?: boolean
+  confidence?: string
+  summary?: string
+  scope?: string[]
+  interfaces?: Array<{
+    project?: string
+    topic?: string
+    expectation?: string
+    direction?: AnalysisDirection
+    contract?: string
+    version?: number
+  }>
+  steps?: OutboxAnalysisStep[]
+  relations?: Array<{
+    project?: string
+    type?: string
+    topic?: string
+    detail?: string
+    confidence?: number
+  }>
+  questions?: string[]
+  risks?: string[]
+}
+
+export interface OutboxPlanAck {
+  state?: 'accepted' | 'changes_requested'
+  note?: string
+  steps?: OutboxAnalysisStep[]
+}
+
+export interface OutboxVerification {
+  passed?: boolean
+  summary?: string
+  checks?: Array<{
+    label?: string
+    state?: 'passed' | 'failed' | 'pending' | 'blocked'
+    detail?: string
+  }>
+}
+
 export interface OutboxDocument {
   schemaVersion?: number
   status?: 'completed' | 'needs_reply' | 'escalate' | 'failed'
@@ -628,6 +1011,14 @@ export interface OutboxDocument {
     summary?: string
     content?: string
   } | null
+  analysis?: OutboxAnalysis | null
+  planAck?: OutboxPlanAck | null
+  verification?: OutboxVerification | null
+  selfCheck?: Array<{
+    label?: string
+    state?: 'passed' | 'failed' | 'pending'
+    detail?: string
+  }> | null
   messages?: OutboxMessage[]
 }
 

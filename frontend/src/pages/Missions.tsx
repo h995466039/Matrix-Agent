@@ -16,6 +16,7 @@ import type {
   Mission,
   Project,
   Run,
+  Space,
 } from '../types'
 import { HarnessTag } from '../components/HarnessTag'
 import { useLocale } from '../LocaleContext'
@@ -31,6 +32,7 @@ import {
 interface MissionsProps {
   missions: Mission[]
   projects: Project[]
+  space?: Space
   selectedMissionId: string
   runs: Run[]
   onSelectMission: (missionId: string) => void
@@ -55,6 +57,7 @@ function localized(locale: 'zh' | 'en', zh: string, en?: string) {
 export function Missions({
   missions,
   projects,
+  space,
   selectedMissionId,
   runs,
   onSelectMission,
@@ -93,6 +96,18 @@ export function Missions({
           <div className="page-kicker">{copy.pages.missions.kicker}</div>
           <h1 className="page-title">{copy.pages.missions.title}</h1>
           <p className="page-subtitle">{copy.pages.missions.subtitle}</p>
+          <p className="missions-space-context">
+            <GitBranch size={12} aria-hidden="true" />
+            {space
+              ? t(
+                  `当前空间：${space.code} · ${space.name}。任务只在该空间内创建和分发。`,
+                  `Current space: ${space.code} · ${space.nameEn || space.name}. Tasks are created and dispatched inside it.`,
+                )
+              : t(
+                  '当前显示未归属空间的历史任务；新建协作请先进入协作空间。',
+                  'Showing legacy tasks without a space. Create new work from a collaboration space.',
+                )}
+          </p>
         </div>
         <div className="missions-header-actions">
           <span className="chip chip--amber">{copy.meta.demoTag}</span>
@@ -107,7 +122,7 @@ export function Missions({
           </button>
           <button type="button" className="button button--primary" onClick={onNewMission}>
             <Plus size={16} aria-hidden="true" />
-            {copy.actions.newMission}
+            {space ? t('在空间内新建任务', 'New task in space') : copy.actions.newMission}
           </button>
         </div>
       </header>

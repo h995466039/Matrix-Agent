@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { useLocale } from '../LocaleContext'
 import { CollaborationFlow, MESSAGE_TYPE_LABEL } from '../components/CollaborationFlow'
+import { CollaborationCockpit } from '../components/CollaborationCockpit'
 import { AgentBadge } from '../components/AgentBadge'
 import { Collapsible } from '../components/ui/Collapsible'
 import { Picker } from '../components/ui/Picker'
@@ -32,19 +33,33 @@ import type {
   MissionMessage,
   MissionThread,
   Project,
+  RelationType,
   Run,
+  Space,
 } from '../types'
 import {
+  acceptMissionStep,
+  approveMissionPlan,
+  cancelMission,
   completeThread,
   createEdge,
   createEscalation,
+  createMissionRelation,
   createTurn,
   decideInbox,
   deleteEdge,
+  deleteMissionRelation,
+  freezeMissionInterface,
   getCollaboration,
   launchMission,
   reopenThread,
+  resolveDecision,
+  retryMissionStep,
+  reworkMissionStep,
   sendMessage,
+  skipMissionStep,
+  startMissionAnalysis,
+  startMissionImplementation,
   subscribeToEvents,
   updateThread,
 } from '../api'
@@ -52,11 +67,13 @@ import {
 interface CollaborationProps {
   missions: Mission[]
   projects: Project[]
+  space?: Space
   selectedMissionId?: string
   runs: Run[]
   agents: CustomAgent[]
   onSelectMission: (missionId: string) => void
   onOpenRun: (runId: string) => void
+  onBackToSpace: () => void
   onChanged: () => void
 }
 
@@ -72,6 +89,18 @@ const THREAD_STATE_LABEL: Record<MissionThread['state'], [string, string]> = {
   canceled: ['已取消', 'Canceled'],
 }
 
+const MISSION_PHASE_LABEL: Record<string, [string, string]> = {
+  draft: ['待分析', 'Draft'],
+  analyzing: ['仓库分析中', 'Analyzing repositories'],
+  aligning: ['方案对齐中', 'Aligning plan'],
+  planned: ['待启动实现', 'Ready to implement'],
+  implementing: ['实现中', 'Implementing'],
+  verifying: ['协同验证中', 'Verifying'],
+  reworking: ['待返工/裁决', 'Rework required'],
+  completed: ['已完成', 'Completed'],
+  canceled: ['已取消', 'Canceled'],
+}
+
 const COORDINATOR_DECISION_LABEL: Record<string, [string, string]> = {
   allow: ['允许下发', 'Dispatch allowed'],
   block: ['阻止下发', 'Dispatch blocked'],
@@ -83,9 +112,35 @@ const COORDINATOR_DECISION_LABEL: Record<string, [string, string]> = {
 const HARNESSES = ['PI', 'DSH', 'OPENCODE'] as const
 const THREADS_WIDTH_KEY = 'relay.collab.threadsWidth'
 const ASIDE_WIDTH_KEY = 'relay.collab.asideWidth'
+const MAX_HUMAN_MESSAGE_CHARS = 4_000
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
+}
+
+/**
+ * Older control planes only return the collaboration core (threads/edges/
+ * messages/turns/escalations). The task cockpit added plan/steps/acks/
+ * interfaces/decisions/verifications arrays; default every collection so a
+ * version-skewed backend degrades to an empty board instead of crashing the
+ * whole room with "x is not iterable".
+ */
+function normalizeSnapshot(raw: CollaborationSnapshot): CollaborationSnapshot {
+  return {
+    ...raw,
+    threads: raw.threads ?? [],
+    edges: raw.edges ?? [],
+    messages: raw.messages ?? [],
+    turns: raw.turns ?? [],
+    escalations: raw.escalations ?? [],
+    steps: raw.steps ?? [],
+    acks: raw.acks ?? [],
+    interfaces: raw.interfaces ?? [],
+    decisions: raw.decisions ?? [],
+    progress: raw.progress ?? [],
+    verifications: raw.verifications ?? [],
+    budget: raw.budget ?? { maxTurnsPerThread: 20, defaultRoundBudget: 4 },
+  }
 }
 
 function readStoredWidth(key: string, fallback: number) {
@@ -95,6 +150,13 @@ function readStoredWidth(key: string, fallback: number) {
   } catch {
     return fallback
   }
+}
+
+const RELATION_LABEL: Record<RelationType, [string, string]> = {
+  hierarchy: ['层级', 'Hierarchy'],
+  authority: ['上下级', 'Authority'],
+  dependency: ['依赖', 'Dependency'],
+  interface: ['接口', 'Interface'],
 }
 
 const EDGE_STATE_LABEL: Record<MissionEdge['state'], [string, string]> = {
@@ -108,11 +170,13 @@ const EDGE_STATE_LABEL: Record<MissionEdge['state'], [string, string]> = {
 export function Collaboration({
   missions,
   projects,
+  space,
   selectedMissionId,
   runs,
   agents,
   onSelectMission,
   onOpenRun,
+  onBackToSpace,
   onChanged,
 }: CollaborationProps) {
   const { locale, copy, t } = useLocale()
@@ -127,8 +191,13 @@ export function Collaboration({
   const [turnTask, setTurnTask] = useState('')
   const [turnPrompt, setTurnPrompt] = useState('')
   const [turnHarness, setTurnHarness] = useState<Harness | ''>('')
+  const [turnAgentId, setTurnAgentId] = useState('')
   const [edgeFrom, setEdgeFrom] = useState('')
   const [edgeTo, setEdgeTo] = useState('')
+  const [relationFrom, setRelationFrom] = useState('')
+  const [relationTo, setRelationTo] = useState('')
+  const [relationType, setRelationType] = useState<RelationType>('dependency')
+  const [relationTopic, setRelationTopic] = useState('')
   const [messageTo, setMessageTo] = useState('')
   const [messageType, setMessageType] = useState<MissionMessage['type']>('note')
   const [messageBody, setMessageBody] = useState('')
@@ -223,7 +292,7 @@ export function Collaboration({
     }
     setLoading(true)
     try {
-      const data = await getCollaboration(mission.id)
+      const data = normalizeSnapshot(await getCollaboration(mission.id))
       setSnapshot(data)
       setError(null)
       setActiveThreadId((current) => {
@@ -233,6 +302,12 @@ export function Collaboration({
       if (data.threads.length) {
         setEdgeFrom((current) => current || data.threads[0]!.id)
         setEdgeTo((current) => current || data.threads[1]?.id || '')
+        setRelationFrom(
+          (current) => current || data.threads[0]?.projectCode || '',
+        )
+        setRelationTo(
+          (current) => current || data.threads[1]?.projectCode || '',
+        )
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -249,12 +324,20 @@ export function Collaboration({
     if (!mission) return
     const unsubscribe = subscribeToEvents(
       {
-        onEvent: () => {
+        onEvent: (type) => {
+          if (
+            type === 'run.log.chunk' ||
+            type === 'run.step.updated' ||
+            type === 'run.event.appended' ||
+            type === 'run.diff.updated'
+          ) {
+            return
+          }
           if (reloadTimerRef.current !== null) window.clearTimeout(reloadTimerRef.current)
           reloadTimerRef.current = window.setTimeout(() => {
             reloadTimerRef.current = null
             void load()
-          }, 300)
+          }, 800)
         },
       },
       { missionId: mission.id },
@@ -299,6 +382,35 @@ export function Collaboration({
     () => runs.filter((run) => run.missionId === mission?.id).slice(0, 40),
     [runs, mission?.id],
   )
+  const sharedAgentCalls = useMemo(() => {
+    const grouped = new Map<
+      string,
+      { agentId: string; runs: Run[]; projects: Set<string> }
+    >()
+    for (const run of missionRuns) {
+      if (!run.agentId) continue
+      const entry = grouped.get(run.agentId) ?? {
+        agentId: run.agentId,
+        runs: [],
+        projects: new Set<string>(),
+      }
+      entry.runs.push(run)
+      entry.projects.add(run.projectCode)
+      grouped.set(run.agentId, entry)
+    }
+    return [...grouped.values()]
+      .map((entry) => {
+        const agent = agents.find((candidate) => candidate.id === entry.agentId)
+        const active = entry.runs.filter((run) =>
+          ['running', 'queued', 'waiting', 'paused', 'blocked'].includes(run.state),
+        ).length
+        return { ...entry, agent, active }
+      })
+      .sort(
+        (left, right) =>
+          right.active - left.active || right.runs.length - left.runs.length,
+      )
+  }, [agents, missionRuns])
   const lastThreadFailure = activeThread
     ? [...missionRuns]
         .reverse()
@@ -312,6 +424,7 @@ export function Collaboration({
   const threads = snapshot?.threads ?? []
   const messages = snapshot?.messages ?? []
   const edges = snapshot?.edges ?? []
+  const relations = snapshot?.relations ?? []
   const escalations = snapshot?.escalations ?? []
   const filteredMessages =
     messageFilter === 'all'
@@ -349,11 +462,74 @@ export function Collaboration({
     )
   }
 
+  const phase = mission.phase ?? 'draft'
+  // Bootstrap keeps a summarized analysis; the snapshot carries the full
+  // reports and plan for the task cockpit.
+  const analysis = snapshot?.mission.analysis ?? mission.analysis
+  const analysisState = analysis?.state ?? 'idle'
+  const analysisRunning = analysisState === 'planning' || analysisState === 'running'
+  const planAligning =
+    snapshot?.plan?.state === 'proposed' ||
+    snapshot?.plan?.state === 'aligning' ||
+    phase === 'aligning'
+  const canImplement = snapshot?.plan?.state === 'aligned'
+  const implementationStarted =
+    phase === 'implementing' ||
+    phase === 'verifying' ||
+    phase === 'completed' ||
+    phase === 'canceled'
+  const primaryAction = !mission.spaceId
+    ? 'launch'
+    : canImplement && !implementationStarted
+      ? 'implement'
+      : 'analyze'
+  const primaryActionLabel = !mission.spaceId
+    ? implementationStarted
+      ? phase === 'completed'
+        ? t('任务已完成', 'Task completed')
+        : phase === 'canceled'
+          ? t('任务已取消', 'Task canceled')
+          : phase === 'verifying'
+            ? t('协同验证中…', 'Verifying…')
+            : t('实现已启动', 'Implementation started')
+      : t('启动任务', 'Launch mission')
+    : implementationStarted
+      ? phase === 'completed'
+        ? t('任务已完成', 'Task completed')
+        : phase === 'canceled'
+          ? t('任务已取消', 'Task canceled')
+          : phase === 'verifying'
+            ? t('协同验证中…', 'Verifying…')
+            : t('实现已启动', 'Implementation started')
+      : planAligning
+        ? t('方案对齐中…', 'Aligning plan…')
+        : phase === 'reworking' && canImplement
+          ? t('重试未完成步骤', 'Retry unfinished steps')
+          : canImplement
+            ? t('启动实现', 'Start implementation')
+            : t('启动仓库分析', 'Start repository analysis')
+  const primaryActionDisabled =
+    busy !== null ||
+    analysisRunning ||
+    planAligning ||
+    implementationStarted ||
+    (Boolean(mission.spaceId) && !snapshot) ||
+    (primaryAction === 'implement' && !canImplement)
+
   return (
     <div className="page collaboration-page">
       <header className="collaboration-hero">
         <div>
-          <span className="mono-label">{t('协作房间', 'Collaboration room')}</span>
+          <div className="collaboration-hero__context">
+            {space ? (
+              <button type="button" className="text-button" onClick={onBackToSpace}>
+                {space.code} · {locale === 'zh' ? space.name : space.nameEn || space.name}
+              </button>
+            ) : null}
+            <span className="mono-label">
+              {t('空间内协作任务', 'Task inside space')}
+            </span>
+          </div>
           <h1>{locale === 'zh' ? mission.name : mission.nameEn || mission.name}</h1>
           <p>{locale === 'zh' ? mission.brief : mission.briefEn || mission.brief}</p>
         </div>
@@ -375,20 +551,65 @@ export function Collaboration({
             className="button button--primary"
             onClick={() =>
               void runAction(
-                'launch',
-                () => launchMission(mission.id),
-                t('已启动首轮协作回合。', 'Initial collaboration turns launched.'),
+                primaryAction,
+                () =>
+                  primaryAction === 'launch'
+                    ? launchMission(mission.id)
+                    : primaryAction === 'implement'
+                      ? startMissionImplementation(mission.id)
+                      : startMissionAnalysis(mission.id),
+                primaryAction === 'launch'
+                  ? t('已启动首轮协作回合。', 'Initial collaboration turns launched.')
+                  : primaryAction === 'implement'
+                    ? t('已按分析计划启动实现。', 'Implementation started from the analysis plan.')
+                    : t('协调员已开始分发仓库分析。', 'The coordinator is dispatching repository analysis.'),
               )
             }
-            disabled={busy !== null}
+            disabled={primaryActionDisabled}
           >
-            {busy === 'launch' ? <Loader2 size={15} className="spin" /> : <Play size={15} />}
-            <span>{t('启动任务', 'Launch mission')}</span>
+            {busy === primaryAction || analysisRunning || planAligning ? (
+              <Loader2 size={15} className="spin" />
+            ) : (
+              <Play size={15} />
+            )}
+            <span>
+              {analysisRunning
+                ? t('分析进行中…', 'Analyzing…')
+                : primaryActionLabel}
+            </span>
           </button>
           <button className="button" onClick={() => void load()} disabled={loading}>
             {loading ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
             <span>{t('刷新', 'Refresh')}</span>
           </button>
+          {mission.phase !== 'completed' && mission.phase !== 'canceled' ? (
+            <button
+              className="button button--danger button--sm"
+              disabled={busy !== null}
+              onClick={() => {
+                void (async () => {
+                  const confirmed = await confirm({
+                    title: t('取消协作任务', 'Cancel collaboration task'),
+                    body: t(
+                      '将终止该任务的活动运行并取消未完成步骤。此操作不会删除历史记录。',
+                      'Active runs will be stopped and unfinished steps canceled. History is retained.',
+                    ),
+                    confirmLabel: t('取消任务', 'Cancel task'),
+                    cancelLabel: t('继续任务', 'Keep task'),
+                    danger: true,
+                  })
+                  if (!confirmed) return
+                  await runAction(
+                    'cancel-mission',
+                    () => cancelMission(mission.id, '操作员取消协作任务。'),
+                    t('协作任务已取消。', 'Collaboration task canceled.'),
+                  )
+                })()
+              }}
+            >
+              {t('取消任务', 'Cancel task')}
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -403,6 +624,63 @@ export function Collaboration({
           <Check size={16} aria-hidden="true" />
           <span>{notice}</span>
         </div>
+      ) : null}
+
+      {snapshot ? (
+        <CollaborationCockpit
+          snapshot={snapshot}
+          busy={busy !== null}
+          onApprovePlan={() =>
+            void runAction(
+              'plan-approve',
+              () => approveMissionPlan(mission.id),
+              t('协作计划已批准，可以启动实现。', 'Plan approved; implementation can start.'),
+            )
+          }
+          onResolveDecision={(decisionId) =>
+            void runAction(
+              `decision-${decisionId}`,
+              () => resolveDecision(mission.id, decisionId, '操作员已标记处理。'),
+              t('决策已标记为已处理。', 'Decision marked as resolved.'),
+            )
+          }
+          onAcceptStep={(stepId) =>
+            void runAction(
+              `step-accept-${stepId}`,
+              () => acceptMissionStep(mission.id, stepId),
+              t('步骤结果已被接受。', 'Step result accepted.'),
+            )
+          }
+          onReworkStep={(stepId) =>
+            void runAction(
+              `step-rework-${stepId}`,
+              () => reworkMissionStep(mission.id, stepId, '操作员要求返工。'),
+              t('步骤已退回执行队列。', 'Step returned to execution.'),
+            )
+          }
+          onRetryStep={(stepId) =>
+            void runAction(
+              `step-retry-${stepId}`,
+              () => retryMissionStep(mission.id, stepId),
+              t('步骤已重新进入执行队列。', 'Step re-queued for execution.'),
+            )
+          }
+          onSkipStep={(stepId) =>
+            void runAction(
+              `step-skip-${stepId}`,
+              () => skipMissionStep(mission.id, stepId),
+              t('步骤已跳过。', 'Step skipped.'),
+            )
+          }
+          onFreezeInterface={(interfaceId) =>
+            void runAction(
+              `interface-freeze-${interfaceId}`,
+              () => freezeMissionInterface(mission.id, interfaceId),
+              t('接口契约已冻结。', 'Interface contract frozen.'),
+            )
+          }
+          onOpenRun={onOpenRun}
+        />
       ) : null}
 
       <div
@@ -442,6 +720,7 @@ export function Collaboration({
                     onClick={() => {
                       setActiveThreadId(thread.id)
                       setTurnHarness(thread.harness)
+                      setTurnAgentId('')
                     }}
                   >
                     <div className="thread-card__top">
@@ -592,7 +871,24 @@ export function Collaboration({
               onChange={(event) => setMessageBody(event.target.value)}
               placeholder={t('给 Agent 或团队写一条消息…', 'Write a message to agents or the team…')}
               rows={2}
+              maxLength={MAX_HUMAN_MESSAGE_CHARS}
+              aria-describedby="collab-message-guidance"
             />
+            <div className="message-composer__guidance" id="collab-message-guidance">
+              <span>
+                {t(
+                  '一条消息说一件事：先给结论或请求，细节放 handoff。',
+                  'One point per message: lead with the result or request; put details in the handoff.',
+                )}
+              </span>
+              <span
+                className={`message-composer__count ${
+                  messageBody.length > MAX_HUMAN_MESSAGE_CHARS * 0.9 ? 'is-near-limit' : ''
+                }`}
+              >
+                {messageBody.length}/{MAX_HUMAN_MESSAGE_CHARS}
+              </span>
+            </div>
             <button className="button" type="submit" disabled={busy !== null || !messageBody.trim()}>
               <Send size={14} />
               <span>{t('发送', 'Send')}</span>
@@ -627,6 +923,145 @@ export function Collaboration({
               <span className="mono-label">{t('依赖与升级', 'Dependencies & escalations')}</span>
               <h2>{t('任务治理', 'Mission control')}</h2>
             </div>
+          </div>
+
+          <div className="aside-block analysis-panel">
+            <div className="coordinator-panel__head">
+              <div>
+                <span className="mono-label">{t('仓库分析', 'Repository analysis')}</span>
+                <h3>
+                  <Bot size={15} aria-hidden="true" />
+                  {t(MISSION_PHASE_LABEL[phase]?.[0] ?? phase, MISSION_PHASE_LABEL[phase]?.[1] ?? phase)}
+                </h3>
+              </div>
+              <span className={`chip ${analysisRunning ? 'chip--amber' : ''}`}>
+                {analysisRunning
+                  ? t('进行中', 'Running')
+                  : analysisState === 'blocked'
+                    ? t('待裁决', 'Blocked')
+                    : analysisState === 'complete'
+                      ? t('已完成', 'Complete')
+                      : t('未开始', 'Not started')}
+              </span>
+            </div>
+            <p className="coordinator-panel__empty">
+              {t(
+                '协调员把任务分发给候选仓库；每个仓库自行判断是否参与、需要与谁对接。',
+                'The coordinator fans the task out to candidate repositories; each one decides involvement and interfaces.',
+              )}
+            </p>
+            {analysis?.reason ? (
+              <p className="coordinator-decision__guidance">{analysis.reason}</p>
+            ) : null}
+
+            {(analysis?.reports ?? []).length > 0 ? (
+              <div className="analysis-reports">
+                {(analysis?.reports ?? []).map((report) => (
+                  <div
+                    className={`analysis-report ${report.involved ? 'is-involved' : 'is-skipped'}`}
+                    key={report.projectCode}
+                  >
+                    <div className="analysis-report__head">
+                      <strong>{report.projectCode}</strong>
+                      <span className={`chip ${report.involved ? 'chip--amber' : ''}`}>
+                        {report.state === 'failed'
+                          ? t('分析失败', 'Failed')
+                          : report.involved
+                            ? t('参与', 'Involved')
+                            : t('不参与', 'Not involved')}
+                      </span>
+                    </div>
+                    <p>{report.summary}</p>
+                    {report.scope.length ? (
+                      <ul className="analysis-report__list">
+                        {report.scope.slice(0, 5).map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {report.interfaces.length ? (
+                      <div className="analysis-report__interfaces">
+                        {report.interfaces.map((item) => (
+                          <span className="chip" key={`${item.projectCode}-${item.topic}`}>
+                            {item.projectCode}
+                            {item.topic ? ` · ${item.topic}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {report.relations?.length ? (
+                      <div className="analysis-report__relations">
+                        {report.relations.map((item) => (
+                          <span
+                            className={`relation-chip relation-chip--${item.type}`}
+                            key={`${item.type}-${item.fromProjectCode}-${item.toProjectCode}-${item.topic}`}
+                            title={item.detail}
+                          >
+                            {t(
+                              RELATION_LABEL[item.type]?.[0] ?? item.type,
+                              RELATION_LABEL[item.type]?.[1] ?? item.type,
+                            )}
+                            <strong>
+                              {item.fromProjectCode}→{item.toProjectCode}
+                            </strong>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {report.questions.length ? (
+                      <p className="analysis-report__question">
+                        {t('待确认：', 'Needs: ')}
+                        {report.questions.join('；')}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {analysis?.plan ? (
+              <div className="analysis-plan">
+                <strong>{t('协调员计划', 'Coordinator plan')}</strong>
+                <p>{analysis.plan.summary}</p>
+                <p className="muted">
+                  {t('参与：', 'Participants: ')}
+                  {analysis.plan.participants.join('、') || t('无', 'none')}
+                </p>
+                {analysis.plan.interfaces.length ? (
+                  <ul className="analysis-report__list">
+                    {analysis.plan.interfaces.map((item) => (
+                      <li key={`${item.from}-${item.to}-${item.topic}`}>
+                        {item.from} ↔ {item.to}
+                        {item.topic ? ` · ${item.topic}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {analysis.plan.warnings.length ? (
+                  <ul className="analysis-report__warnings">
+                    {analysis.plan.warnings.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                {canImplement && !implementationStarted ? (
+                  <button
+                    className="button button--primary button--sm"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void runAction(
+                        'implement',
+                        () => startMissionImplementation(mission.id),
+                        t('已按分析计划启动实现。', 'Implementation started from the analysis plan.'),
+                      )
+                    }
+                  >
+                    <Play size={14} />
+                    <span>{t('启动实现', 'Start implementation')}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {mission.coordinator ? (
@@ -698,13 +1133,191 @@ export function Collaboration({
             </div>
           ) : null}
 
+          <div className="aside-block shared-calls">
+            <h3>
+              {t('公共智能体调用', 'Shared agent calls')}
+              <span className="chip">{sharedAgentCalls.length}</span>
+            </h3>
+            <p className="muted shared-calls__hint">
+              {t(
+                '仓库智能体按需拉起公共智能体；每次调用上下文隔离，可同时服务多个仓库。',
+                'Repository agents pull up shared agents on demand. Every call has an isolated context and can serve several repositories at once.',
+              )}
+            </p>
+            <ul className="shared-calls__list">
+              {sharedAgentCalls.map((entry) => {
+                const name = entry.agent
+                  ? locale === 'zh'
+                    ? entry.agent.name
+                    : entry.agent.nameEn || entry.agent.name
+                  : entry.agentId
+                return (
+                  <li key={entry.agentId}>
+                    <div>
+                      <strong>{name}</strong>
+                      <span className="mono">
+                        {[...entry.projects].join(' · ')}
+                      </span>
+                    </div>
+                    <span className={`pill ${entry.active ? 'pill--ok' : ''}`}>
+                      {entry.active
+                        ? t(`${entry.active} 个并发`, `${entry.active} active`)
+                        : t(`${entry.runs.length} 次调用`, `${entry.runs.length} calls`)}
+                    </span>
+                  </li>
+                )
+              })}
+              {sharedAgentCalls.length === 0 ? (
+                <li className="muted">
+                  {t('尚未拉起公共智能体。', 'No shared agent has been pulled up yet.')}
+                </li>
+              ) : null}
+            </ul>
+          </div>
+
+          <div className="aside-block relation-editor">
+            <h3>
+              {t('协作关系', 'Relationships')}
+              <span className="chip">{relations.length}</span>
+            </h3>
+            <ul className="relation-editor__list">
+              {relations.map((relation) => (
+                <li key={relation.id}>
+                  <span className={`relation-chip relation-chip--${relation.type}`}>
+                    {t(
+                      RELATION_LABEL[relation.type]?.[0] ?? relation.type,
+                      RELATION_LABEL[relation.type]?.[1] ?? relation.type,
+                    )}
+                    <strong>
+                      {relation.fromProjectCode}→{relation.toProjectCode}
+                    </strong>
+                  </span>
+                  {relation.topic ? (
+                    <span className="relation-editor__topic">{relation.topic}</span>
+                  ) : null}
+                  <span className="relation-editor__source">
+                    {relation.source === 'analysis'
+                      ? t('分析发现', 'Analysis')
+                      : relation.source === 'human'
+                        ? t('人工补充', 'Human')
+                        : t('系统', 'System')}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={t('删除关系', 'Delete relationship')}
+                    data-tooltip={t('删除关系', 'Delete relationship')}
+                    onClick={() =>
+                      void runAction(
+                        `relation-delete-${relation.id}`,
+                        () => deleteMissionRelation(mission.id, relation.id),
+                        t('关系已删除。', 'Relationship deleted.'),
+                      )
+                    }
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </li>
+              ))}
+              {relations.length === 0 ? (
+                <li className="muted">
+                  {t(
+                    '分析完成后，仓库关系会自动出现在这里。',
+                    'Repository relationships appear here after analysis.',
+                  )}
+                </li>
+              ) : null}
+            </ul>
+            <form
+              className="relation-form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (!relationFrom || !relationTo || relationFrom === relationTo) return
+                void runAction(
+                  'relation-add',
+                  () =>
+                    createMissionRelation(mission.id, {
+                      fromProjectCode: relationFrom,
+                      toProjectCode: relationTo,
+                      type: relationType,
+                      ...(relationTopic.trim() ? { topic: relationTopic.trim() } : {}),
+                    }),
+                  t('关系已添加。', 'Relationship added.'),
+                ).then(() => setRelationTopic(''))
+              }}
+            >
+              <Picker
+                value={relationType}
+                onChange={(next) => setRelationType(next as RelationType)}
+                options={(
+                  ['hierarchy', 'authority', 'dependency', 'interface'] as RelationType[]
+                ).map((type) => ({
+                  value: type,
+                  label: t(
+                    RELATION_LABEL[type][0],
+                    RELATION_LABEL[type][1],
+                  ),
+                }))}
+                ariaLabel={t('关系类型', 'Relationship type')}
+              />
+              <Picker
+                value={relationFrom}
+                onChange={setRelationFrom}
+                options={threads.map((thread) => ({
+                  value: thread.projectCode,
+                  label: thread.projectCode,
+                  description: thread.role,
+                }))}
+                ariaLabel={t('关系起点', 'Relation source')}
+              />
+              <ArrowRight size={12} aria-hidden="true" />
+              <Picker
+                value={relationTo}
+                onChange={setRelationTo}
+                options={[
+                  { value: '', label: t('选择目标', 'Select target') },
+                  ...threads.map((thread) => ({
+                    value: thread.projectCode,
+                    label: thread.projectCode,
+                    description: thread.role,
+                  })),
+                ]}
+                ariaLabel={t('关系终点', 'Relation target')}
+              />
+              <input
+                className="input"
+                value={relationTopic}
+                onChange={(event) => setRelationTopic(event.target.value)}
+                placeholder={t('主题（可选）', 'Topic (optional)')}
+                maxLength={120}
+              />
+              <button
+                className="icon-button"
+                type="submit"
+                aria-label={t('添加关系', 'Add relationship')}
+                disabled={busy !== null || !relationFrom || !relationTo || relationFrom === relationTo}
+              >
+                <Plus size={14} />
+              </button>
+            </form>
+            <p className="relation-editor__hint">
+              {t(
+                '层级：父层→子层；上下级：上级→下级；依赖：下游→上游；接口为对等关系。',
+                'Hierarchy: parent→child; authority: superior→subordinate; dependency: downstream→upstream; interface is peer-to-peer.',
+              )}
+            </p>
+          </div>
+
           <div className="aside-block">
-            <h3>{t('依赖边', 'Edges')}</h3>
+            <h3>{t('调度依赖边', 'Scheduling edges')}</h3>
             <ul className="edge-list">
               {edges.map((edge) => (
                 <li key={edge.id}>
                   <span>
                     {edge.fromProjectCode} <ArrowRight size={11} aria-hidden="true" /> {edge.toProjectCode}
+                    {edge.gate === 'interface' ? (
+                      <span className="chip analysis-interface-chip">{t('对接', 'Interface')}</span>
+                    ) : null}
                   </span>
                   <span className={`state-pill is-${edge.state}`}>
                     {t(EDGE_STATE_LABEL[edge.state][0], EDGE_STATE_LABEL[edge.state][1])}
@@ -841,7 +1454,7 @@ export function Collaboration({
                   />
                 </label>
                 <div className="thread-editor__field">
-                  <span>{t('绑定 Agent', 'Agent binding')}</span>
+                  <span>{t('仓库智能体', 'Agent binding')}</span>
                   <Picker
                     value={threadAgentId}
                     onChange={(next) => {
@@ -850,7 +1463,7 @@ export function Collaboration({
                       if (agent) setThreadHarness(agent.harness)
                     }}
                     options={[
-                      { value: '', label: t('不绑定 Agent', 'No agent binding') },
+                      { value: '', label: t('使用仓库默认智能体', 'Repository default agent') },
                       ...agents
                         .filter(
                           (agent) =>
@@ -865,7 +1478,7 @@ export function Collaboration({
                           description: `${locale === 'zh' ? agent.role : agent.roleEn || agent.role} · ${agent.harness}`,
                         })),
                     ]}
-                    ariaLabel={t('绑定 Agent', 'Agent binding')}
+                    ariaLabel={t('仓库智能体', 'Agent binding')}
                     searchable={agents.length > 6}
                   />
                 </div>
@@ -986,8 +1599,24 @@ export function Collaboration({
                     <span className="mono-label">#{run.turnIndex ?? '?'}</span>
                     <span>
                       {t(
-                        run.turnKind === 'reply' ? '答复' : run.turnKind === 'review' ? '复核' : '执行',
-                        run.turnKind ?? 'work',
+                        run.turnKind === 'reply'
+                          ? '答复'
+                          : run.turnKind === 'review'
+                            ? '复核'
+                            : run.turnKind === 'analysis'
+                              ? '分析'
+                              : run.turnKind === 'align'
+                                ? '对齐'
+                                : run.turnKind === 'verify'
+                                  ? '验证'
+                                  : '执行',
+                        run.turnKind === 'analysis'
+                          ? 'Analysis'
+                          : run.turnKind === 'align'
+                            ? 'Alignment'
+                            : run.turnKind === 'verify'
+                              ? 'Verification'
+                              : run.turnKind ?? 'work',
                       )}
                     </span>
                     <span className={`state-pill is-${run.state}`}>
@@ -1026,6 +1655,7 @@ export function Collaboration({
                   task: turnTask,
                   prompt: turnPrompt,
                   ...(turnHarness ? { harness: turnHarness } : {}),
+                  ...(turnAgentId ? { agentId: turnAgentId } : {}),
                 }),
                 t('回合已派发。', 'Turn dispatched.'),
               ).then(() => {
@@ -1048,6 +1678,35 @@ export function Collaboration({
                 label: harness,
               }))}
               ariaLabel={t('执行引擎', 'Harness')}
+            />
+            <Picker
+              value={turnAgentId}
+              onChange={(next) => {
+                setTurnAgentId(next)
+                const agent = agents.find((candidate) => candidate.id === next)
+                if (agent) setTurnHarness(agent.harness)
+              }}
+              options={[
+                {
+                  value: '',
+                  label: t('由仓库智能体执行', 'Repository agent'),
+                },
+                ...agents
+                  .filter((agent) => agent.enabled)
+                  .map((agent) => ({
+                    value: agent.id,
+                    label: t(
+                      `拉起公共智能体：${agent.name}`,
+                      `Pull up: ${agent.nameEn || agent.name}`,
+                    ),
+                    description: `${agent.harness} · ${t(
+                      `${agent.activeInvocations} 个并发调用`,
+                      `${agent.activeInvocations} active calls`,
+                    )}`,
+                  })),
+              ]}
+              ariaLabel={t('公共智能体', 'Shared agent')}
+              searchable={agents.length > 6}
             />
             {lastThreadFailure ? (
               <p className="dispatch-warning" role="status">

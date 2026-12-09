@@ -5,7 +5,10 @@ import type {
   CoordinatorConfig,
   Harness,
   Mission,
+  MissionAnalysis,
   MissionDependency,
+  MissionPhase,
+  MissionRelation,
   MissionStatus,
   MissionThread,
   Project,
@@ -32,6 +35,7 @@ interface ProjectRow {
   branch: string
   writer_lock: string | null
   allowed_harnesses_json: string
+  default_agent_id: string | null
   worktree_root: string
   auto_cross_review: number
   policy: string
@@ -48,6 +52,7 @@ interface MissionRow {
   name: string
   name_en: string
   status: MissionStatus
+  phase: MissionPhase | null
   summary: string
   summary_en: string
   brief: string
@@ -55,8 +60,10 @@ interface MissionRow {
   owner: string
   owner_en: string | null
   updated_at: string
+  space_id: string | null
   project_ids_json: string
   dependencies_json: string
+  analysis_json: string | null
   gates_json: string
   coordinator_json: string
   created_at: string
@@ -100,6 +107,7 @@ function rowToProject(row: ProjectRow): Project {
     policyEn: row.policy_en,
     worktreeRoot: row.worktree_root,
     autoCrossReview: Number(row.auto_cross_review) === 1,
+    ...(row.default_agent_id ? { agentId: row.default_agent_id } : {}),
   }
 }
 
@@ -303,6 +311,7 @@ export class ProjectService {
       worktreeRoot?: string
       policy?: string
       policyEn?: string
+      agentId?: string | null
     },
   ): Project {
     const row = this.raw(projectId)
@@ -328,11 +337,32 @@ export class ProjectService {
         : patch.policy !== undefined
           ? patch.policy.trim()
           : row.policy_en
+    let defaultAgentId = patch.agentId !== undefined ? patch.agentId : row.default_agent_id
+    if (defaultAgentId) {
+      const agent = this.db
+        .prepare('SELECT id, enabled FROM custom_agents WHERE id = ?')
+        .get(defaultAgentId) as { id: string; enabled: number } | undefined
+      if (!agent) {
+        throw new ApiError(404, 'RESOURCE_NOT_FOUND', '仓库智能体档案不存在。', 'Repository agent was not found.', {
+          agentId: defaultAgentId,
+        })
+      }
+      if (Number(agent.enabled) !== 1) {
+        throw new ApiError(
+          409,
+          'AGENT_DISABLED',
+          '该仓库智能体档案已停用。',
+          'This repository agent profile is disabled.',
+          { agentId: defaultAgentId },
+        )
+      }
+    }
+    if (defaultAgentId === '') defaultAgentId = null
     const updatedAt = nowIso()
     this.db
       .prepare(
         `UPDATE projects SET allowed_harnesses_json = ?, auto_cross_review = ?, worktree_root = ?,
-         policy = ?, policy_en = ?, updated_at = ? WHERE id = ?`,
+         policy = ?, policy_en = ?, default_agent_id = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         JSON.stringify(allowedHarnesses),
@@ -340,6 +370,7 @@ export class ProjectService {
         worktreeRoot,
         policy,
         policyEn,
+        defaultAgentId,
         updatedAt,
         projectId,
       )
@@ -415,6 +446,105 @@ export class ProjectService {
   }
 }
 
+interface ThreadHydrationRow {
+  id: string
+  mission_id: string
+  project_id: string
+  project_code: string
+  project_name: string
+  role: string
+  harness: Harness
+  session_id: string | null
+  state: string
+  initial_task: string
+  current_goal: string
+  goal_completed: number
+  worktree: string | null
+  branch: string | null
+  last_seen_seq: number
+  turn_budget: number
+  round_grants: number
+  agent_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+interface RelationHydrationRow {
+  id: string
+  mission_id: string
+  from_project_code: string
+  to_project_code: string
+  relation_type: MissionRelation['type']
+  topic: string
+  detail: string
+  source: MissionRelation['source']
+  confidence: number
+  state: MissionRelation['state']
+  created_at: string
+  updated_at: string
+}
+
+interface MissionHydrationContext {
+  activeRuns: Map<string, number>
+  blockedRuns: Map<string, number>
+  pendingApprovals: Map<string, number>
+  threads: Map<string, MissionThread[]>
+  relations: Map<string, MissionRelation[]>
+}
+
+function mapHydrationThread(thread: ThreadHydrationRow): MissionThread {
+  return {
+    id: thread.id,
+    missionId: thread.mission_id,
+    projectId: thread.project_id,
+    projectCode: thread.project_code,
+    projectName: thread.project_name,
+    role: thread.role,
+    harness: thread.harness,
+    ...(thread.session_id ? { sessionId: thread.session_id } : {}),
+    state:
+      thread.state === 'pending_dependency'
+        ? 'waiting_dependency'
+        : (thread.state as MissionThread['state']),
+    initialTask: thread.initial_task,
+    currentGoal: thread.current_goal,
+    goalCompleted: Number(thread.goal_completed) === 1,
+    ...(thread.worktree ? { worktree: thread.worktree } : {}),
+    ...(thread.branch ? { branch: thread.branch } : {}),
+    lastSeenSeq: Number(thread.last_seen_seq),
+    turnBudget: Number(thread.turn_budget),
+    roundGrants: Number(thread.round_grants),
+    ...(thread.agent_id ? { agentId: thread.agent_id } : {}),
+    createdAt: thread.created_at,
+    updatedAt: thread.updated_at,
+  }
+}
+
+function mapHydrationRelation(relation: RelationHydrationRow): MissionRelation {
+  return {
+    id: relation.id,
+    missionId: relation.mission_id,
+    fromProjectCode: relation.from_project_code,
+    toProjectCode: relation.to_project_code,
+    type: relation.relation_type,
+    topic: relation.topic,
+    detail: relation.detail,
+    source: relation.source,
+    confidence: Number(relation.confidence),
+    state: relation.state,
+    createdAt: relation.created_at,
+    updatedAt: relation.updated_at,
+  }
+}
+
+function chunkIds(ids: string[], size = 400): string[][] {
+  const chunks: string[][] = []
+  for (let index = 0; index < ids.length; index += size) {
+    chunks.push(ids.slice(index, index + size))
+  }
+  return chunks
+}
+
 export class MissionService {
   constructor(
     private readonly db: RelayDatabase,
@@ -422,12 +552,16 @@ export class MissionService {
     private readonly runs: RunManager,
   ) {}
 
-  list(filters: { status?: MissionStatus; q?: string } = {}): Mission[] {
+  list(filters: { status?: MissionStatus; q?: string; spaceId?: string } = {}): Mission[] {
     const clauses: string[] = []
     const params: string[] = []
     if (filters.status) {
       clauses.push('status = ?')
       params.push(filters.status)
+    }
+    if (filters.spaceId) {
+      clauses.push('space_id = ?')
+      params.push(filters.spaceId)
     }
     if (filters.q) {
       const like = `%${filters.q.trim().toLowerCase()}%`
@@ -438,7 +572,40 @@ export class MissionService {
     const rows = this.db
       .prepare(`SELECT * FROM missions ${where} ORDER BY updated_at DESC`)
       .all(...params) as unknown as MissionRow[]
-    return rows.map((row) => this.hydrateMission(row))
+    const context = this.loadHydrationContext(rows.map((row) => row.id))
+    return rows.map((row) => this.summarizeMission(this.hydrateMission(row, context)))
+  }
+
+  /**
+   * Shell/list payloads keep analysis counts and plan participants but omit
+   * per-repository detail. The task cockpit fetches the full snapshot, so the
+   * bootstrap response stays small as collaboration history grows.
+   */
+  private summarizeMission(mission: Mission): Mission {
+    const reports = mission.analysis.reports.map((report) => ({
+      ...report,
+      scope: [],
+      interfaces: [],
+      steps: [],
+      relations: [],
+      questions: [],
+      risks: [],
+    }))
+    return {
+      ...mission,
+      analysis: {
+        ...mission.analysis,
+        reports,
+        ...(mission.analysis.plan
+          ? {
+              plan: {
+                ...mission.analysis.plan,
+                interfaces: [],
+              },
+            }
+          : {}),
+      },
+    }
   }
 
   get(missionId: string): { mission: Mission; runs: RunView[] } {
@@ -466,6 +633,7 @@ export class MissionService {
     briefEn?: string
     summary?: string
     summaryEn?: string
+    spaceId?: string
   }): Mission {
     const name = input.name.trim()
     const owner = input.owner.trim()
@@ -523,10 +691,10 @@ export class MissionService {
     this.db
       .prepare(
         `INSERT INTO missions(
-          id, code, name, name_en, status, summary, summary_en, brief, brief_en,
-          owner, owner_en, updated_at, project_ids_json, dependencies_json, gates_json,
+          id, code, name, name_en, status, phase, summary, summary_en, brief, brief_en,
+          owner, owner_en, updated_at, space_id, project_ids_json, dependencies_json, gates_json,
           coordinator_json, created_at
-        ) VALUES (?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, 'planned', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
       )
       .run(
         id,
@@ -540,6 +708,7 @@ export class MissionService {
         owner,
         input.ownerEn?.trim() || owner,
         now,
+        input.spaceId ?? null,
         JSON.stringify(uniqueProjectIds),
         JSON.stringify(defaultGates),
         JSON.stringify(defaultCoordinator()),
@@ -603,67 +772,89 @@ export class MissionService {
       .get(missionId) as unknown as MissionRow | undefined
   }
 
-  private hydrateMission(row: MissionRow): Mission {
-    const activeRunsRow = this.db
-      .prepare("SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND state IN ('running','queued','waiting','paused')")
-      .get(row.id) as { count: number }
-    const blockedRunsRow = this.db
-      .prepare("SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND state IN ('blocked','failed')")
-      .get(row.id) as { count: number }
-    const pendingApprovalsRow = this.db
-      .prepare("SELECT COUNT(*) AS count FROM approvals WHERE mission_id = ? AND state = 'pending'")
-      .get(row.id) as { count: number }
-    const threadRows = this.db
-      .prepare(
-        `SELECT t.*, p.code AS project_code, p.name AS project_name
-         FROM mission_threads t JOIN projects p ON p.id = t.project_id
-         WHERE t.mission_id = ? ORDER BY t.created_at ASC`,
-      )
-      .all(row.id) as Array<{
-      id: string
-      mission_id: string
-      project_id: string
-      project_code: string
-      project_name: string
-      role: string
-      harness: Harness
-      session_id: string | null
-      state: string
-      initial_task: string
-      current_goal: string
-      goal_completed: number
-      worktree: string | null
-      branch: string | null
-      last_seen_seq: number
-      turn_budget: number
-      round_grants: number
-      created_at: string
-      updated_at: string
-    }>
-    const threads: MissionThread[] = threadRows.map((thread) => ({
-      id: thread.id,
-      missionId: thread.mission_id,
-      projectId: thread.project_id,
-      projectCode: thread.project_code,
-      projectName: thread.project_name,
-      role: thread.role,
-      harness: thread.harness,
-      ...(thread.session_id ? { sessionId: thread.session_id } : {}),
-      state:
-        thread.state === 'pending_dependency'
-          ? 'waiting_dependency'
-          : (thread.state as MissionThread['state']),
-      initialTask: thread.initial_task,
-      currentGoal: thread.current_goal,
-      goalCompleted: Number(thread.goal_completed) === 1,
-      ...(thread.worktree ? { worktree: thread.worktree } : {}),
-      ...(thread.branch ? { branch: thread.branch } : {}),
-      lastSeenSeq: Number(thread.last_seen_seq),
-      turnBudget: Number(thread.turn_budget),
-      roundGrants: Number(thread.round_grants),
-      createdAt: thread.created_at,
-      updatedAt: thread.updated_at,
-    }))
+  private loadHydrationContext(missionIds: string[]): MissionHydrationContext {
+    const context: MissionHydrationContext = {
+      activeRuns: new Map(),
+      blockedRuns: new Map(),
+      pendingApprovals: new Map(),
+      threads: new Map(),
+      relations: new Map(),
+    }
+    if (missionIds.length === 0) return context
+
+    for (const ids of chunkIds(missionIds)) {
+      const placeholders = ids.map(() => '?').join(',')
+      const activeRows = this.db
+        .prepare(
+          `SELECT mission_id, COUNT(*) AS count FROM runs
+           WHERE mission_id IN (${placeholders})
+             AND state IN ('running','queued','waiting','paused')
+           GROUP BY mission_id`,
+        )
+        .all(...ids) as Array<{ mission_id: string; count: number }>
+      for (const row of activeRows) {
+        context.activeRuns.set(row.mission_id, Number(row.count))
+      }
+
+      const blockedRows = this.db
+        .prepare(
+          `SELECT mission_id, COUNT(*) AS count FROM runs
+           WHERE mission_id IN (${placeholders}) AND state IN ('blocked','failed')
+           GROUP BY mission_id`,
+        )
+        .all(...ids) as Array<{ mission_id: string; count: number }>
+      for (const row of blockedRows) {
+        context.blockedRuns.set(row.mission_id, Number(row.count))
+      }
+
+      const approvalRows = this.db
+        .prepare(
+          `SELECT mission_id, COUNT(*) AS count FROM approvals
+           WHERE mission_id IN (${placeholders}) AND state = 'pending'
+           GROUP BY mission_id`,
+        )
+        .all(...ids) as Array<{ mission_id: string; count: number }>
+      for (const row of approvalRows) {
+        context.pendingApprovals.set(row.mission_id, Number(row.count))
+      }
+
+      const threadRows = this.db
+        .prepare(
+          `SELECT t.*, p.code AS project_code, p.name AS project_name
+           FROM mission_threads t JOIN projects p ON p.id = t.project_id
+           WHERE t.mission_id IN (${placeholders})
+           ORDER BY t.created_at ASC`,
+        )
+        .all(...ids) as unknown as ThreadHydrationRow[]
+      for (const row of threadRows) {
+        const list = context.threads.get(row.mission_id) ?? []
+        list.push(mapHydrationThread(row))
+        context.threads.set(row.mission_id, list)
+      }
+
+      const relationRows = this.db
+        .prepare(
+          `SELECT * FROM mission_relations
+           WHERE mission_id IN (${placeholders}) ORDER BY created_at ASC`,
+        )
+        .all(...ids) as unknown as RelationHydrationRow[]
+      for (const row of relationRows) {
+        const list = context.relations.get(row.mission_id) ?? []
+        list.push(mapHydrationRelation(row))
+        context.relations.set(row.mission_id, list)
+      }
+    }
+
+    return context
+  }
+
+  private hydrateMission(
+    row: MissionRow,
+    context?: MissionHydrationContext,
+  ): Mission {
+    const hydrated = context ?? this.loadHydrationContext([row.id])
+    const threads = hydrated.threads.get(row.id) ?? []
+    const relations = hydrated.relations.get(row.id) ?? []
     const storedCoordinator = parseJson<Partial<CoordinatorConfig>>(
       row.coordinator_json,
       {},
@@ -680,12 +871,14 @@ export class MissionService {
         ? storedCoordinator.history
         : [],
     }
+    const analysis = parseJson<Partial<MissionAnalysis>>(row.analysis_json, {})
     return {
       id: row.id,
       code: row.code,
       name: row.name,
       nameEn: row.name_en,
       status: row.status,
+      phase: (row.phase ?? 'draft') as MissionPhase,
       summary: row.summary,
       summaryEn: row.summary_en,
       brief: row.brief,
@@ -693,13 +886,28 @@ export class MissionService {
       owner: row.owner,
       ...(row.owner_en ? { ownerEn: row.owner_en } : {}),
       updated: row.updated_at,
+      ...(row.space_id ? { spaceId: row.space_id } : {}),
       projectIds: parseJson<string[]>(row.project_ids_json, []),
-      activeRuns: Number(activeRunsRow.count),
-      blockedItems: Number(blockedRunsRow.count) + Number(pendingApprovalsRow.count),
+      activeRuns: hydrated.activeRuns.get(row.id) ?? 0,
+      blockedItems:
+        (hydrated.blockedRuns.get(row.id) ?? 0) +
+        (hydrated.pendingApprovals.get(row.id) ?? 0),
       dependencies: parseJson<MissionDependency[]>(row.dependencies_json, []),
       coordinator,
+      analysis: {
+        state: analysis.state ?? 'idle',
+        candidates: Array.isArray(analysis.candidates) ? analysis.candidates : [],
+        reports: Array.isArray(analysis.reports) ? analysis.reports : [],
+        ...(analysis.plan ? { plan: analysis.plan } : {}),
+        ...(analysis.reason ? { reason: analysis.reason } : {}),
+        ...(analysis.coordinatorDecision
+          ? { coordinatorDecision: analysis.coordinatorDecision }
+          : {}),
+        ...(analysis.updatedAt ? { updatedAt: analysis.updatedAt } : {}),
+      },
       gates: parseJson<AcceptanceGate[]>(row.gates_json, []),
       threads,
+      relations,
     }
   }
 }

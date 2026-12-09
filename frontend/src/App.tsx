@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { getCopy } from './i18n'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
@@ -13,6 +21,7 @@ import type {
   Run,
   RunState,
   Runner,
+  Space,
   ThemeMode,
   TickerEvent,
   ToastMessage,
@@ -23,13 +32,19 @@ import {
   cancelRun as apiCancelRun,
   createAgent as apiCreateAgent,
   createMission as apiCreateMission,
+  createSpace as apiCreateSpace,
+  createSpaceTask as apiCreateSpaceTask,
   decideApproval as apiDecideApproval,
+  updateSpace as apiUpdateSpace,
   deleteAgent as apiDeleteAgent,
-  dispatchRun as apiDispatchRun,
+  dispatchProjects as apiDispatchProjects,
   type CreateAgentPayload,
+  type CreateSpacePayload,
+  type CreateSpaceTaskPayload,
   type DispatchRunPayload,
   type UpdateAgentPayload,
   getBootstrap,
+  getRun,
   guideRun as apiGuideRun,
   pauseRun as apiPauseRun,
   probeHarnesses,
@@ -44,26 +59,19 @@ import {
   updateAgent as apiUpdateAgent,
   updateProject as apiUpdateProject,
 } from './api'
-import { AgentStudio } from './pages/AgentStudio'
-import { Artifacts } from './pages/Artifacts'
-import { Approvals } from './pages/Approvals'
-import { Collaboration } from './pages/Collaboration'
-import { Inbox } from './pages/Inbox'
-import { Missions } from './pages/Missions'
-import { Projects } from './pages/Projects'
-import { Runs } from './pages/Runs'
-import { Settings } from './pages/Settings'
 import { CommandPalette } from './components/CommandPalette'
-import { CommandCenter } from './components/CommandCenter'
 import { DesktopContextMenu } from './components/DesktopContextMenu'
 import { DesktopTitleBar } from './components/DesktopTitleBar'
 import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
 import { NewMissionDialog } from './components/NewMissionDialog'
 import type { NewMissionPayload } from './components/NewMissionDialog'
+import { NewSpaceDialog } from './components/NewSpaceDialog'
+import { NewSpaceTaskDialog } from './components/NewSpaceTaskDialog'
 import { RegisterProjectDialog } from './components/RegisterProjectDialog'
 import type { RegisterProjectPayload } from './api'
 import { DispatchRunDialog } from './components/DispatchRunDialog'
 import { PageTabs } from './components/PageTabs'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { RunDrawer } from './components/RunDrawer'
 import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
@@ -77,6 +85,46 @@ import {
   readStoredUiScale,
   resetUiScale,
 } from './desktop'
+
+// Route-level code splitting keeps the initial shell small. Heavy pages are
+// fetched only when the operator enters that surface.
+const CommandCenter = lazy(() =>
+  import('./components/CommandCenter').then((module) => ({
+    default: module.CommandCenter,
+  })),
+)
+const AgentStudio = lazy(() =>
+  import('./pages/AgentStudio').then((module) => ({ default: module.AgentStudio })),
+)
+const Artifacts = lazy(() =>
+  import('./pages/Artifacts').then((module) => ({ default: module.Artifacts })),
+)
+const Approvals = lazy(() =>
+  import('./pages/Approvals').then((module) => ({ default: module.Approvals })),
+)
+const Collaboration = lazy(() =>
+  import('./pages/Collaboration').then((module) => ({
+    default: module.Collaboration,
+  })),
+)
+const Inbox = lazy(() =>
+  import('./pages/Inbox').then((module) => ({ default: module.Inbox })),
+)
+const Missions = lazy(() =>
+  import('./pages/Missions').then((module) => ({ default: module.Missions })),
+)
+const Spaces = lazy(() =>
+  import('./pages/Spaces').then((module) => ({ default: module.Spaces })),
+)
+const Projects = lazy(() =>
+  import('./pages/Projects').then((module) => ({ default: module.Projects })),
+)
+const Runs = lazy(() =>
+  import('./pages/Runs').then((module) => ({ default: module.Runs })),
+)
+const Settings = lazy(() =>
+  import('./pages/Settings').then((module) => ({ default: module.Settings })),
+)
 
 const activeRunStates = new Set<RunState>(['running', 'paused', 'waiting', 'blocked', 'queued'])
 const terminalRunStates = new Set<RunState>(['passed', 'failed', 'canceled', 'completed'])
@@ -168,6 +216,8 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
   const [theater, setTheater] = useState(false)
   const [missionList, setMissions] = useState<Mission[]>([])
+  const [spaceList, setSpaces] = useState<Space[]>([])
+  const [selectedSpaceId, setSelectedSpaceId] = useState('')
   const [runList, setRuns] = useState<Run[]>([])
   const [approvalList, setApprovals] = useState<Approval[]>([])
   const [projectList, setProjectList] = useState<Project[]>([])
@@ -183,11 +233,15 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     }
   })
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+  const [runDetail, setRunDetail] = useState<Run | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [apiProblem, setApiProblem] = useState<{ zh: string; en: string } | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [newMissionOpen, setNewMissionOpen] = useState(false)
+  const [createSpaceOpen, setCreateSpaceOpen] = useState(false)
+  const [createSpaceTaskOpen, setCreateSpaceTaskOpen] = useState(false)
+  const [sidebarTaskSpaceId, setSidebarTaskSpaceId] = useState('')
   const [registerProjectOpen, setRegisterProjectOpen] = useState(false)
   const [dispatchRunOpen, setDispatchRunOpen] = useState(false)
   const [dispatchAgentId, setDispatchAgentId] = useState<string | undefined>(undefined)
@@ -213,6 +267,13 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       setTicker(data.ticker)
       setInboxCount(data.inbox?.length ?? 0)
       if (data.agents) setAgents(data.agents)
+      if (data.spaces) {
+        setSpaces(data.spaces)
+        setSelectedSpaceId((current) => {
+          if (data.spaces!.some((space) => space.id === current)) return current
+          return data.spaces![0]?.id ?? ''
+        })
+      }
       setSelectedMissionId((current) => {
         if (missions.some((mission) => mission.id === current)) return current
         let stored = ''
@@ -272,6 +333,15 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     void refreshAll()
   }, [refreshAll])
 
+  const hasActiveRuns = runList.some((run) => activeRunStates.has(run.state))
+  useEffect(() => {
+    if (!hasActiveRuns) return
+    // Run patches update rows immediately; this slower sweep refreshes mission
+    // status, inbox and approval projections while work is still in flight.
+    const timer = window.setInterval(() => void refreshAll(true), 8_000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveRuns, refreshAll])
+
   useEffect(() => {
     if (!selectedMissionId) return
     try {
@@ -280,6 +350,26 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       // Local persistence is best-effort.
     }
   }, [selectedMissionId])
+
+  useEffect(() => {
+    if (!drawerOpen || !selectedRunId) {
+      setRunDetail(null)
+      return
+    }
+    let cancelled = false
+    // Bootstrap carries run summaries; the drawer needs the full prompt,
+    // event history and raw log tail only for the one run being inspected.
+    void getRun(selectedRunId)
+      .then((detail) => {
+        if (!cancelled) setRunDetail(detail)
+      })
+      .catch(() => {
+        if (!cancelled) setRunDetail(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [drawerOpen, selectedRunId])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -306,18 +396,76 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   }
 
   useEffect(() => {
+    const scheduleRefresh = (delay: number) => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current)
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null
+        void refreshAll(true)
+      }, delay)
+    }
+
     const unsubscribe = subscribeToEvents({
-      onEvent: (type) => {
-        // Raw log chunks are consumed by the RunDrawer; refreshing the whole
-        // bootstrap for every terminal line would create a request storm.
+      onEvent: (type, payload) => {
+        // Raw log chunks are consumed by the RunDrawer. High-frequency run
+        // patches are applied in place; only structural events trigger a
+        // bootstrap, and even then with a much longer debounce.
         if (type === 'run.log.chunk') return
-        if (refreshTimerRef.current !== null) {
-          window.clearTimeout(refreshTimerRef.current)
+        if (type === 'run.updated') {
+          const event = payload as {
+            runId?: string
+            patch?: Partial<Run> & { state?: RunState }
+          }
+          if (event.runId && event.patch) {
+            const patch = event.patch
+            const runId = event.runId
+            setRuns((current) =>
+              current.map((run) =>
+                run.id === runId
+                  ? {
+                      ...run,
+                      ...patch,
+                      ...(patch.state ? { state: patch.state } : {}),
+                    }
+                  : run,
+              ),
+            )
+            return
+          }
         }
-        refreshTimerRef.current = window.setTimeout(() => {
-          refreshTimerRef.current = null
-          void refreshAll(true)
-        }, 300)
+        if (type === 'run.event.appended') {
+          const event = payload as {
+            runId?: string
+            event?: { text?: string; textEn?: string }
+          }
+          if (event.runId && event.event?.text) {
+            setRuns((current) =>
+              current.map((run) =>
+                run.id === event.runId
+                  ? {
+                      ...run,
+                      lastEvent: event.event!.text!,
+                      lastEventEn: event.event!.textEn ?? event.event!.text!,
+                      currentActivity: event.event!.text!,
+                      currentActivityEn: event.event!.textEn ?? event.event!.text!,
+                    }
+                  : run,
+              ),
+            )
+            return
+          }
+        }
+        if (type === 'run.step.updated' || type === 'run.diff.updated') {
+          // The drawer owns these; list rows do not render them.
+          return
+        }
+        scheduleRefresh(900)
+      },
+      onOpen: () => {
+        // Reconnects may miss transient events (including log chunks) and the
+        // server may have restarted while the console stayed open.
+        scheduleRefresh(150)
       },
     })
 
@@ -330,16 +478,45 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     }
   }, [refreshAll])
 
+  const selectedSpace = spaceList.find((space) => space.id === selectedSpaceId)
+  // Tasks are always read through their space. A task created before spaces
+  // existed remains visible only when no space is selected.
+  const scopedMissions = selectedSpace
+    ? missionList.filter((mission) => mission.spaceId === selectedSpace.id)
+    : missionList.filter((mission) => !mission.spaceId)
   const selectedMission =
-    missionList.find((mission) => mission.id === selectedMissionId) ?? missionList[0]
+    scopedMissions.find((mission) => mission.id === selectedMissionId) ??
+    scopedMissions[0] ??
+    (selectedSpace ? undefined : missionList.find((mission) => mission.id === selectedMissionId) ?? missionList[0])
   const selectedRun =
     selectedRunId && selectedMission
       ? runList.find(
           (run) => run.id === selectedRunId && run.missionId === selectedMission.id,
         )
       : undefined
-  const selectedProject = selectedRun
-    ? projectList.find((project) => project.id === selectedRun.projectId)
+  const drawerRun =
+    selectedRun && runDetail?.id === selectedRun.id
+      ? {
+          ...selectedRun,
+          ...runDetail,
+          // Keep list-maintained projections current while retaining fields
+          // that only the detail endpoint returns.
+          state: selectedRun.state,
+          phase: selectedRun.phase,
+          phaseEn: selectedRun.phaseEn,
+          currentActivity: selectedRun.currentActivity,
+          currentActivityEn: selectedRun.currentActivityEn,
+          lastEvent: selectedRun.lastEvent,
+          lastEventEn: selectedRun.lastEventEn,
+          elapsedSeconds: selectedRun.elapsedSeconds,
+          result: {
+            ...selectedRun.result,
+            rawLogs: runDetail.result.rawLogs,
+          },
+        }
+      : selectedRun
+  const selectedProject = drawerRun
+    ? projectList.find((project) => project.id === drawerRun.projectId)
     : undefined
   const pendingApprovals = approvalList.filter((approval) => approval.state === 'pending')
   const allArtifacts = useMemo(
@@ -356,12 +533,12 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
 
   const topbarContext =
     drawerOpen && selectedRun
-      ? `${selectedRun.projectCode} · ${selectedRun.id}`
+      ? `${selectedSpace?.code ?? 'LEGACY'} · ${selectedRun.projectCode} · ${selectedRun.id}`
       : route === 'runs' && selectedRun
-        ? `${selectedRun.projectCode} · ${selectedRun.id}`
+        ? `${selectedSpace?.code ?? 'LEGACY'} · ${selectedRun.projectCode} · ${selectedRun.id}`
         : selectedMission
-          ? selectedMission.code
-          : undefined
+          ? `${selectedSpace?.code ?? 'LEGACY'} / ${selectedMission.code}`
+          : selectedSpace?.code
   const activeRunCount = runList.filter((run) =>
     activeRunStates.has(run.state),
   ).length
@@ -537,6 +714,8 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
 
     setSelectedRunId(run.id)
     setSelectedMissionId(run.missionId)
+    const runMission = missionList.find((mission) => mission.id === run.missionId)
+    setSelectedSpaceId(runMission?.spaceId ?? '')
     setDrawerOpen(true)
     setCommandPaletteOpen(false)
     setNewMissionOpen(false)
@@ -550,14 +729,24 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   }
 
   const handleOpenNewMission = () => {
-    setNewMissionOpen(true)
     setCommandPaletteOpen(false)
     setDrawerOpen(false)
     setMobileNavOpen(false)
+    // Once a collaboration space exists, new work must be created inside a
+    // space so it inherits the repository roster and coordinator.
+    if (spaceList.length > 0) {
+      const target = selectedSpace ?? spaceList[0]
+      setSidebarTaskSpaceId(target.id)
+      setCreateSpaceTaskOpen(true)
+      return
+    }
+    setNewMissionOpen(true)
   }
 
   const handleOpenMission = (missionId: string) => {
+    const mission = missionList.find((item) => item.id === missionId)
     setSelectedMissionId(missionId)
+    setSelectedSpaceId(mission?.spaceId ?? '')
     setSelectedRunId(null)
     setDrawerOpen(false)
     setCommandPaletteOpen(false)
@@ -566,7 +755,9 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   }
 
   const handleSelectMission = (missionId: string) => {
+    const mission = missionList.find((item) => item.id === missionId)
     setSelectedMissionId(missionId)
+    setSelectedSpaceId(mission?.spaceId ?? '')
     setSelectedRunId((currentId) => {
       const currentRun = runList.find((run) => run.id === currentId)
       if (currentRun?.missionId === missionId) return currentId
@@ -723,6 +914,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       brief: payload.brief.trim() || payload.name,
     })
     setSelectedMissionId(mission.id)
+    setSelectedSpaceId('')
     setSelectedRunId(null)
     setDrawerOpen(false)
     setNewMissionOpen(false)
@@ -736,25 +928,102 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     })
   }
 
+  const handleCreateSpace = async (payload: CreateSpacePayload) => {
+    const space = await apiCreateSpace(payload)
+    setSelectedSpaceId(space.id)
+    setSelectedMissionId('')
+    setRoute('spaces')
+    await refreshAll(true)
+    setToast({
+      title: `协作空间「${space.name}」已创建`,
+      titleEn: `Space "${space.nameEn || space.name}" created`,
+      detail: `${space.projectIds.length} 个仓库已加入协作清单。`,
+      detailEn: `${space.projectIds.length} repositories joined the collaboration roster.`,
+    })
+  }
+
+  const handleCreateSpaceFromSidebar = async (payload: CreateSpacePayload) => {
+    await handleCreateSpace(payload)
+    setCreateSpaceOpen(false)
+  }
+
+  const handleUpdateSpace = async (
+    spaceId: string,
+    payload: CreateSpacePayload,
+  ) => {
+    const space = await apiUpdateSpace(spaceId, payload)
+    await refreshAll(true)
+    setToast({
+      title: `协作空间「${space.name}」已更新`,
+      titleEn: `Space "${space.nameEn || space.name}" updated`,
+      detail: '仓库清单变更只影响之后创建的任务。',
+      detailEn: 'Roster changes apply to tasks created from now on.',
+    })
+  }
+
+  const handleCreateSpaceTask = async (
+    spaceId: string,
+    payload: CreateSpaceTaskPayload,
+  ) => {
+    const mission = await apiCreateSpaceTask(spaceId, payload)
+    setSelectedMissionId(mission.id)
+    setSelectedSpaceId(spaceId)
+    setSelectedRunId(null)
+    setDrawerOpen(false)
+    setRoute('collaboration')
+    await refreshAll(true)
+    setToast({
+      title: `任务「${mission.name}」已创建`,
+      titleEn: `Task "${mission.nameEn || mission.name}" created`,
+      detail: '协调员正在分发仓库分析；各仓库将自行判断是否参与与对接。',
+      detailEn:
+        'The coordinator is fanning out repository analysis; each repository decides involvement and interfaces.',
+    })
+  }
+
+  const handleCreateSpaceTaskFromSidebar = async (
+    spaceId: string,
+    payload: CreateSpaceTaskPayload,
+  ) => {
+    await handleCreateSpaceTask(spaceId, payload)
+    setCreateSpaceTaskOpen(false)
+  }
+
+  const handleSelectSpace = (spaceId: string) => {
+    setSelectedSpaceId(spaceId)
+    const nextMission = missionList.find((mission) => mission.spaceId === spaceId)
+    setSelectedMissionId(nextMission?.id ?? '')
+    setSelectedRunId(null)
+    setDrawerOpen(false)
+    setRoute('spaces')
+  }
+
   const handleDispatchRun = async (payload: DispatchRunPayload) => {
     if (!selectedMission) {
       throw new Error('请先选择一个协作任务。')
     }
-    const result = await apiDispatchRun(selectedMission.id, payload)
+    const result = await apiDispatchProjects(selectedMission.id, payload)
     setDispatchRunOpen(false)
-    setSelectedRunId(result.run.id)
-    setSelectedMissionId(result.run.missionId)
-    setDrawerOpen(true)
+    const first = result.runs[0]
+    if (first) {
+      setSelectedRunId(first.id)
+      setSelectedMissionId(first.missionId)
+      setDrawerOpen(true)
+    }
     await refreshAll(true)
     setToast({
-      title: `${result.run.id} 已派发`,
-      titleEn: `${result.run.id} dispatched`,
-      detail: result.lockAcquired
-        ? '写锁已取得，执行引擎已启动或进入队列。'
-        : '仓库写锁被占用，运行已进入队列。',
-      detailEn: result.lockAcquired
-        ? 'Writer lock acquired; the harness is starting or running.'
-        : 'Repository writer lock is busy; the run was queued.',
+      title: `${result.runs.length} 个仓库已接收协作回合`,
+      titleEn: `${result.runs.length} repositories received a turn`,
+      detail: result.errors.length
+        ? `另有 ${result.errors.length} 个仓库派发失败：${result.errors
+            .map((item) => item.projectId)
+            .join('、')}`
+        : '多仓库回合已创建，写锁可用时立即启动。',
+      detailEn: result.errors.length
+        ? `${result.errors.length} repositories failed to dispatch: ${result.errors
+            .map((item) => item.projectId)
+            .join(', ')}`
+        : 'Multi-repository turns were created and will start when writer locks are available.',
     })
   }
 
@@ -830,12 +1099,25 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
 
   const handleProjectRoutingChange = async (
     projectId: string,
-    patch: Partial<Pick<Project, 'allowedHarnesses' | 'autoCrossReview' | 'worktreeRoot'>>,
+    patch: Partial<
+      Pick<Project, 'allowedHarnesses' | 'autoCrossReview' | 'worktreeRoot'> & {
+        agentId: string | null
+      }
+    >,
   ) => {
     setProjectList((current) =>
-      current.map((project) =>
-        project.id === projectId ? { ...project, ...patch } : project,
-      ),
+      current.map((project) => {
+        if (project.id !== projectId) return project
+        const next: Project = { ...project }
+        if (patch.allowedHarnesses !== undefined) next.allowedHarnesses = patch.allowedHarnesses
+        if (patch.autoCrossReview !== undefined) next.autoCrossReview = patch.autoCrossReview
+        if (patch.worktreeRoot !== undefined) next.worktreeRoot = patch.worktreeRoot
+        if (patch.agentId !== undefined) {
+          if (patch.agentId === null) delete next.agentId
+          else next.agentId = patch.agentId
+        }
+        return next
+      }),
     )
     try {
       const updated = await apiUpdateProject(projectId, patch)
@@ -952,6 +1234,24 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       )
     }
 
+    if (route === 'spaces') {
+      return (
+        <Spaces
+          spaces={spaceList}
+          projects={projectList}
+          missions={missionList}
+          agents={agentList}
+          runs={runList}
+          selectedSpaceId={selectedSpaceId}
+          onSelectSpace={handleSelectSpace}
+          onCreateSpace={handleCreateSpace}
+          onUpdateSpace={handleUpdateSpace}
+          onCreateTask={handleCreateSpaceTask}
+          onOpenMission={handleOpenMission}
+        />
+      )
+    }
+
     if (route === 'agents') {
       return (
         <AgentStudio
@@ -966,9 +1266,10 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     if (route === 'missions') {
       return (
         <Missions
-          missions={missionList}
+          missions={scopedMissions}
           projects={projectList}
-          selectedMissionId={selectedMissionId}
+          space={selectedSpace}
+          selectedMissionId={selectedMission?.id ?? ''}
           runs={runList}
           onSelectMission={handleSelectMission}
           onOpenRun={handleOpenRun}
@@ -985,13 +1286,15 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
     if (route === 'collaboration') {
       return (
         <Collaboration
-          missions={missionList}
+          missions={scopedMissions}
           projects={projectList}
-          selectedMissionId={selectedMissionId}
+          space={selectedSpace}
+          selectedMissionId={selectedMission?.id ?? ''}
           runs={runList}
           agents={agentList}
           onSelectMission={handleSelectMission}
           onOpenRun={handleOpenRun}
+          onBackToSpace={() => handleNavigate('spaces')}
           onChanged={() => refreshAll(true)}
         />
       )
@@ -1033,9 +1336,13 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
         <Projects
           projects={projectList}
           runs={runList}
+          agents={agentList}
           onOpenRun={handleOpenRun}
           onUnlockProject={handleUnlockProject}
           onRegisterProject={handleOpenRegisterProject}
+          onBindAgent={async (projectId, agentId) => {
+            await handleProjectRoutingChange(projectId, { agentId })
+          }}
         />
       )
     }
@@ -1086,9 +1393,11 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
         />
         <Sidebar
           route={route}
-          mission={selectedMission}
           missions={missionList}
-          selectedMissionId={selectedMissionId}
+          missionsWithoutSpace={missionList.filter((mission) => !mission.spaceId)}
+          spaces={spaceList}
+          selectedSpaceId={selectedSpaceId}
+          selectedMissionId={selectedMission?.id ?? ''}
           approvalsCount={pendingApprovals.length}
           inboxCount={inboxCount}
           activeRuns={activeRunCount}
@@ -1096,6 +1405,12 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
           mobileOpen={mobileNavOpen}
           onNavigate={handleNavigate}
           onSelectMission={handleSelectMission}
+          onSelectSpace={handleSelectSpace}
+          onCreateSpace={() => setCreateSpaceOpen(true)}
+          onCreateTask={(spaceId) => {
+            setSidebarTaskSpaceId(spaceId)
+            setCreateSpaceTaskOpen(true)
+          }}
           onCloseMobile={() => setMobileNavOpen(false)}
         />
 
@@ -1146,7 +1461,22 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
                 </button>
               </div>
             ) : null}
-            {renderPage()}
+            <PageErrorBoundary key={route} resetKey={route}>
+              <Suspense
+                fallback={
+                  <div
+                    className="control-banner control-banner--loading page-suspense"
+                    data-testid="page-loading"
+                    role="status"
+                  >
+                    <span className="dot dot--online" aria-hidden="true" />
+                    <span>{t('正在载入页面…', 'Loading page…')}</span>
+                  </div>
+                }
+              >
+                {renderPage()}
+              </Suspense>
+            </PageErrorBoundary>
           </main>
         </div>
       </div>
@@ -1163,7 +1493,7 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
 
       <RunDrawer
         open={drawerOpen}
-        run={selectedRun ?? null}
+        run={drawerRun ?? null}
         project={selectedProject}
         onClose={() => setDrawerOpen(false)}
         onGuide={handleGuide}
@@ -1190,6 +1520,25 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
         projects={projectList}
         onClose={() => setNewMissionOpen(false)}
         onCreate={handleCreateMission}
+      />
+
+      <NewSpaceDialog
+        open={createSpaceOpen}
+        projects={projectList}
+        onClose={() => setCreateSpaceOpen(false)}
+        onCreate={handleCreateSpaceFromSidebar}
+      />
+
+      <NewSpaceTaskDialog
+        open={createSpaceTaskOpen}
+        space={
+          spaceList.find((space) => space.id === sidebarTaskSpaceId) ??
+          selectedSpace ??
+          null
+        }
+        projects={projectList}
+        onClose={() => setCreateSpaceTaskOpen(false)}
+        onCreate={handleCreateSpaceTaskFromSidebar}
       />
 
       <RegisterProjectDialog

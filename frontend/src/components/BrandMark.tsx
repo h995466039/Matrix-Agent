@@ -2,6 +2,10 @@ interface BrandMarkProps {
   size?: number
 }
 
+/**
+ * Nested frames: the outer frame holds the inner one. It is the product's
+ * containment model reduced to a mark, and inherits the surrounding ink color.
+ */
 export function BrandMark({ size = 20 }: BrandMarkProps) {
   return (
     <svg
@@ -9,24 +13,15 @@ export function BrandMark({ size = 20 }: BrandMarkProps) {
       className="brand-mark"
       width={size}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox="0 0 24 24"
       fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinejoin="round"
     >
-      <path
-        d="M7 7v8.2a4.8 4.8 0 0 0 4.8 4.8H25"
-        stroke="currentColor"
-        strokeWidth="2"
-      />
-      <path
-        d="M25 25v-8.2a4.8 4.8 0 0 0-4.8-4.8H7"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeDasharray="2.4 2.4"
-        opacity=".62"
-      />
-      <circle cx="7" cy="7" r="2.5" fill="var(--amber)" />
-      <circle cx="25" cy="25" r="2.5" fill="currentColor" />
-      <circle cx="16" cy="16" r="2" fill="currentColor" />
+      <rect x="2.75" y="2.75" width="18.5" height="18.5" rx="5" />
+      <rect x="7.5" y="7.5" width="9" height="9" rx="2.25" opacity="0.55" />
+      <circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none" />
     </svg>
   )
 }

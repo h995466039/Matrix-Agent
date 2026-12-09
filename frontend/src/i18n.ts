@@ -453,8 +453,9 @@ export const copy: Record<Locale, CopyDictionary> = {
       },
       routes: {
         overview: '指挥台',
-        agents: '智能体档案',
-        missions: '协作任务',
+        agents: '公共智能体',
+        spaces: '协作空间',
+        missions: '空间任务',
         collaboration: '协作房间',
         runs: '运行节点',
         artifacts: '产物中心',
@@ -466,6 +467,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routeShort: {
         overview: '指挥台',
         agents: '智能体',
+        spaces: '空间',
         missions: '任务',
         collaboration: '协作',
         runs: '节点',
@@ -491,14 +493,19 @@ export const copy: Record<Locale, CopyDictionary> = {
         subtitle: '多 Agent 看板、实时态势、跨仓拓扑与人工待办集中在一个工作面。',
       },
       agents: {
-        kicker: '可复用角色',
-        title: '智能体档案',
-        subtitle: '定义角色人设、System Prompt、绑定引擎与模型，并跨项目复用。',
+        kicker: '共享能力池',
+        title: '公共智能体',
+        subtitle: '仓库智能体按需拉起的专项能力；每次调用上下文隔离，可同时服务多个仓库。',
+      },
+      spaces: {
+        kicker: '协作的第一层',
+        title: '协作空间',
+        subtitle: '先固定一组需要协作的仓库，再在空间内创建任务；任务分发给各仓库自己的智能体执行。',
       },
       missions: {
-        kicker: '跨仓编排',
-        title: '协作任务',
-        subtitle: '管理跨项目契约依赖、接口冻结检查点与验收门禁。',
+        kicker: '空间内的任务',
+        title: '空间任务',
+        subtitle: '任务只在所属空间内创建和分发；仓库关系由分析回合识别后进入任务 DAG。',
       },
       collaboration: {
         kicker: '协作核心',
@@ -555,6 +562,7 @@ export const copy: Record<Locale, CopyDictionary> = {
         queued: '待启动',
         planned: '规划中',
         completed: '已完成',
+        canceled: '已取消',
       },
       dependency: {
         frozen: '契约已冻结',
@@ -684,7 +692,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       reassigned: '已切换执行引擎',
     },
     actions: {
-      newMission: '新建协作任务',
+      newMission: '新建空间任务',
       guide: '发送引导',
       sendGuidance: '注入运行约束',
       pause: '暂停运行',
@@ -1052,6 +1060,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routes: {
         overview: 'Overview',
         agents: 'Agents',
+        spaces: 'Spaces',
         missions: 'Missions',
         collaboration: 'Collab room',
         runs: 'Runs',
@@ -1064,6 +1073,7 @@ export const copy: Record<Locale, CopyDictionary> = {
       routeShort: {
         overview: 'Overview',
         agents: 'Agents',
+        spaces: 'Spaces',
         missions: 'Missions',
         collaboration: 'Collab',
         runs: 'Runs',
@@ -1092,6 +1102,11 @@ export const copy: Record<Locale, CopyDictionary> = {
         kicker: 'Reusable personas',
         title: 'Agent profiles',
         subtitle: 'Define role, persona, system prompt, engine and model bindings, then reuse them across projects.',
+      },
+      spaces: {
+        kicker: 'Long-lived collaboration boundary',
+        title: 'Spaces',
+        subtitle: 'Pin a roster of collaborating repositories; each task starts with coordinator-led analysis and repositories decide their own involvement and interfaces.',
       },
       missions: {
         kicker: 'Cross-repo orchestration',
@@ -1153,6 +1168,7 @@ export const copy: Record<Locale, CopyDictionary> = {
         queued: 'Queued',
         planned: 'Planned',
         completed: 'Completed',
+        canceled: 'Canceled',
       },
       dependency: {
         frozen: 'Frozen',

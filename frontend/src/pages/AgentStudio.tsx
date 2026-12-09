@@ -221,31 +221,34 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
   }
 
   const enabledCount = agents.filter((agent) => agent.enabled).length
-  const usageCount = agents.reduce((total, agent) => total + agent.usageCount, 0)
-  const threadCount = agents.reduce((total, agent) => total + agent.threadCount, 0)
+  const activeInvocationCount = agents.reduce(
+    (total, agent) => total + agent.activeInvocations,
+    0,
+  )
+  const servedRepoCount = agents.reduce((total, agent) => total + agent.repoCount, 0)
 
   return (
     <div className="page agent-studio">
       <header className="agent-studio__hero">
         <div>
-          <span className="mono-label">{t('可复用角色库', 'Reusable persona library')}</span>
-          <h1>{t('智能体档案', 'Agent profiles')}</h1>
+          <span className="mono-label">{t('共享能力池', 'Shared capability pool')}</span>
+          <h1>{t('公共智能体', 'Shared agents')}</h1>
           <p>
             {t(
-              '为不同职责定义独立人设、System Prompt 与引擎绑定；派发运行或绑定协作线程时可直接复用。',
-              'Define personas, system prompts, and engine bindings per role, then reuse them when dispatching runs or binding collaboration threads.',
+              '公共智能体是仓库智能体按需拉起的专项能力，不拥有仓库、不占据层级。每次调用都会创建独立上下文，因此同一个公共智能体可以同时服务多个仓库。',
+              'Shared agents are specialist capabilities pulled up by repository agents. They own no repository and sit outside the hierarchy. Every invocation gets an isolated context, so one profile can serve several repositories at once.',
             )}
           </p>
         </div>
         <button type="button" className="button button--primary" onClick={openCreate}>
           <Plus size={16} aria-hidden="true" />
-          <span>{t('新建 Agent', 'New agent')}</span>
+          <span>{t('新建公共智能体', 'New shared agent')}</span>
         </button>
       </header>
 
       <div className="agent-studio__stats">
         <div className="agent-stat">
-          <span className="mono-label">{t('档案总数', 'Profiles')}</span>
+          <span className="mono-label">{t('公共档案', 'Shared profiles')}</span>
           <StatValue value={agents.length} />
         </div>
         <div className="agent-stat">
@@ -253,13 +256,23 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
           <StatValue value={enabledCount} />
         </div>
         <div className="agent-stat">
-          <span className="mono-label">{t('累计运行', 'Runs')}</span>
-          <StatValue value={usageCount} />
+          <span className="mono-label">{t('当前并发调用', 'Active isolated calls')}</span>
+          <StatValue value={activeInvocationCount} />
         </div>
         <div className="agent-stat">
-          <span className="mono-label">{t('线程绑定', 'Thread bindings')}</span>
-          <StatValue value={threadCount} />
+          <span className="mono-label">{t('服务过的仓库', 'Repositories served')}</span>
+          <StatValue value={servedRepoCount} />
         </div>
+      </div>
+
+      <div className="agent-studio__notice" role="note">
+        <Bot size={15} aria-hidden="true" />
+        <span>
+          {t(
+            '仓库智能体负责本仓库任务；公共智能体只接收被拉起的专项动作。它们的上下文彼此隔离，不共享会话或工作区。',
+            'Repository agents own their repository work. Shared agents only receive the specialised action they were pulled up for; their contexts are isolated and never share a session or worktree.',
+          )}
+        </span>
       </div>
 
       {pageError ? (
@@ -323,6 +336,9 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
                 </header>
                 <p className="agent-card__description">{description || t('尚未填写描述。', 'No description yet.')}</p>
                 <div className="agent-card__tags">
+                  <span className="agent-tag agent-tag--shared">
+                    {t('公共池', 'Shared pool')}
+                  </span>
                   {agent.tags.length > 0 ? (
                     agent.tags.map((tag) => (
                       <span key={tag} className="agent-tag">
@@ -343,12 +359,12 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
                     <dd className="mono">{agent.model || t('跟随引擎', 'Engine default')}</dd>
                   </div>
                   <div>
-                    <dt>{t('运行', 'Runs')}</dt>
-                    <dd className="mono">{agent.usageCount}</dd>
+                    <dt>{t('隔离调用', 'Isolated calls')}</dt>
+                    <dd className="mono">{agent.activeInvocations}</dd>
                   </div>
                   <div>
-                    <dt>{t('线程', 'Threads')}</dt>
-                    <dd className="mono">{agent.threadCount}</dd>
+                    <dt>{t('服务仓库', 'Repos served')}</dt>
+                    <dd className="mono">{agent.repoCount}</dd>
                   </div>
                 </dl>
                 <footer className="agent-card__actions">
@@ -411,17 +427,19 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
           <header className="new-mission__header">
             <div>
               <span className="mono-label">
-                {editing ? t('编辑档案', 'Edit profile') : t('新建档案', 'New profile')}
+                {editing
+                  ? t('编辑公共智能体', 'Edit shared agent')
+                  : t('新建公共智能体', 'New shared agent')}
               </span>
               <h2 id={titleId}>
                 {editing
                   ? t(`编辑「${editing.name}」`, `Edit "${editing.nameEn || editing.name}"`)
-                  : t('定义一个可复用 Agent', 'Define a reusable agent')}
+                  : t('定义一个可被仓库拉起的公共智能体', 'Define an agent repositories can pull up')}
               </h2>
               <p>
                 {t(
-                  '人设提示词会注入每次由该 Agent 派发的运行；未填写的模型与推理强度将跟随引擎配置。',
-                  'The persona prompt is injected into every run dispatched with this agent. Blank model or reasoning values fall back to the engine config.',
+                  '人设提示词只注入本次隔离调用；未填写的模型与推理强度跟随引擎配置。公共智能体可以被多个仓库同时拉起。',
+                  'The persona prompt is injected only into that isolated invocation. Blank model or reasoning values fall back to the engine config. Several repositories may pull up the same profile concurrently.',
                 )}
               </p>
             </div>
@@ -643,8 +661,8 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
               ) : (
                 <span>
                   {t(
-                    '保存后即可在指挥台、派发对话框与协作线程中选用。',
-                    'Once saved, the profile is selectable in the command center, dispatch dialog, and collaboration threads.',
+                    '保存后仓库智能体即可在需要专项动作时拉起它；每次拉起使用独立上下文。',
+                    'Once saved, repository agents can pull it up for specialised actions. Every invocation uses an isolated context.',
                   )}
                 </span>
               )}
@@ -656,7 +674,7 @@ export function AgentStudio({ agents, onCreate, onUpdate, onDelete }: AgentStudi
               </button>
               <button type="submit" className="button button--primary" disabled={busy !== null}>
                 {busy === 'save' ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
-                {editing ? t('保存修改', 'Save changes') : t('创建 Agent', 'Create agent')}
+                {editing ? t('保存修改', 'Save changes') : t('创建公共智能体', 'Create shared agent')}
               </button>
             </footer>
           </form>

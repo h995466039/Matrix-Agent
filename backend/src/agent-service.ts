@@ -39,6 +39,9 @@ export interface AgentRow {
   updated_at: string
   usage_count?: number
   thread_count?: number
+  active_invocations?: number
+  repo_count?: number
+  last_invoked_at?: string | null
 }
 
 export interface CreateAgentInput {
@@ -114,10 +117,23 @@ function mapAgent(row: AgentRow): CustomAgent {
     builtin: Number(row.builtin) === 1,
     usageCount: Number(row.usage_count ?? 0),
     threadCount: Number(row.thread_count ?? 0),
+    activeInvocations: Number(row.active_invocations ?? 0),
+    repoCount: Number(row.repo_count ?? 0),
+    ...(row.last_invoked_at ? { lastInvokedAt: row.last_invoked_at } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
 }
+
+const AGENT_AGGREGATES = `
+  (SELECT COUNT(*) FROM runs r WHERE r.agent_id = a.id) AS usage_count,
+  (SELECT COUNT(*) FROM mission_threads t WHERE t.agent_id = a.id) AS thread_count,
+  (SELECT COUNT(*) FROM runs r
+    WHERE r.agent_id = a.id
+      AND r.state IN ('queued','running','waiting','paused','blocked')) AS active_invocations,
+  (SELECT COUNT(DISTINCT r.project_id) FROM runs r WHERE r.agent_id = a.id) AS repo_count,
+  (SELECT MAX(r.created_at) FROM runs r WHERE r.agent_id = a.id) AS last_invoked_at
+`
 
 export class AgentService {
   constructor(
@@ -128,9 +144,7 @@ export class AgentService {
   list(): CustomAgent[] {
     const rows = this.db
       .prepare(
-        `SELECT a.*,
-                (SELECT COUNT(*) FROM runs r WHERE r.agent_id = a.id) AS usage_count,
-                (SELECT COUNT(*) FROM mission_threads t WHERE t.agent_id = a.id) AS thread_count
+        `SELECT a.*, ${AGENT_AGGREGATES}
          FROM custom_agents a
          ORDER BY a.builtin DESC, a.created_at ASC`,
       )
@@ -141,9 +155,7 @@ export class AgentService {
   get(agentId: string): CustomAgent {
     const row = this.db
       .prepare(
-        `SELECT a.*,
-                (SELECT COUNT(*) FROM runs r WHERE r.agent_id = a.id) AS usage_count,
-                (SELECT COUNT(*) FROM mission_threads t WHERE t.agent_id = a.id) AS thread_count
+        `SELECT a.*, ${AGENT_AGGREGATES}
          FROM custom_agents a WHERE a.id = ?`,
       )
       .get(agentId) as unknown as AgentRow | undefined

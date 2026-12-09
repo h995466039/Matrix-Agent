@@ -1,4 +1,4 @@
-/* Desktop-shell adaptations for the optional native host.
+﻿/* Desktop-shell adaptations for the optional native host.
  *
  * The console keeps its visual language, but browser-only affordances are
  * removed or replaced here: native pickers, draggable textareas, chrome
@@ -76,10 +76,10 @@
 .desktop-titlebar__mark {
   width: 12px;
   height: 12px;
-  border: 1px solid rgba(243, 201, 107, 0.55);
+  border: 1px solid rgba(0, 229, 255, 0.55);
   border-radius: 3px;
   background:
-    linear-gradient(135deg, rgba(243, 201, 107, 0.42), transparent 60%),
+    linear-gradient(135deg, rgba(0, 229, 255, 0.42), transparent 60%),
     var(--panel-sunken);
 }
 
@@ -96,7 +96,7 @@
 
 .desktop-titlebar__active {
   padding: 2px 8px;
-  border: 1px solid rgba(243, 201, 107, 0.24);
+  border: 1px solid rgba(0, 229, 255, 0.24);
   border-radius: var(--radius-pill);
   color: var(--amber);
   font-family: var(--font-mono);
@@ -176,7 +176,7 @@
 
 .picker__trigger:focus-visible,
 .picker__trigger.is-open {
-  border-color: rgba(243, 201, 107, 0.6);
+  border-color: rgba(0, 229, 255, 0.6);
   outline: none;
   background: var(--bg-2);
   box-shadow: 0 0 0 3px var(--amber-wash);
@@ -358,7 +358,7 @@
 }
 
 .number-stepper:focus-within {
-  border-color: rgba(243, 201, 107, 0.6);
+  border-color: rgba(0, 229, 255, 0.6);
   box-shadow: 0 0 0 3px var(--amber-wash);
 }
 
@@ -544,7 +544,7 @@
   border: 1px solid var(--line-bright);
   border-radius: var(--radius-lg);
   background:
-    radial-gradient(420px 180px at 10% -20%, rgba(243, 201, 107, 0.06), transparent 70%),
+    radial-gradient(420px 180px at 10% -20%, rgba(0, 229, 255, 0.06), transparent 70%),
     var(--panel-raised);
   box-shadow: var(--shadow-float);
   outline: none;
@@ -556,7 +556,7 @@
   width: 36px;
   height: 36px;
   place-items: center;
-  border: 1px solid rgba(255, 132, 120, 0.3);
+  border: 1px solid rgba(255, 59, 92, 0.3);
   border-radius: 50%;
   background: var(--coral-wash);
   color: var(--coral);
@@ -948,22 +948,22 @@ textarea {
 }
 
 .overview-next-action--warning {
-  border-color: rgba(243, 201, 107, 0.32);
+  border-color: rgba(0, 229, 255, 0.32);
   background: linear-gradient(90deg, var(--amber-wash), transparent 72%), var(--panel-sunken);
 }
 
 .overview-next-action--danger {
-  border-color: rgba(255, 132, 120, 0.36);
-  background: linear-gradient(90deg, rgba(255, 132, 120, 0.1), transparent 72%), var(--panel-sunken);
+  border-color: rgba(255, 59, 92, 0.36);
+  background: linear-gradient(90deg, rgba(255, 59, 92, 0.1), transparent 72%), var(--panel-sunken);
 }
 
 .overview-next-action--success {
-  border-color: rgba(133, 221, 178, 0.3);
-  background: linear-gradient(90deg, rgba(133, 221, 178, 0.08), transparent 72%), var(--panel-sunken);
+  border-color: rgba(16, 245, 160, 0.3);
+  background: linear-gradient(90deg, rgba(16, 245, 160, 0.08), transparent 72%), var(--panel-sunken);
 }
 
 .overview-next-action--live {
-  border-color: rgba(243, 201, 107, 0.28);
+  border-color: rgba(0, 229, 255, 0.28);
 }
 
 .overview-next-action__copy {
@@ -994,7 +994,7 @@ textarea {
 .overview-start-guide {
   margin: 0 0 20px;
   padding: 18px 20px;
-  border: 1px solid rgba(243, 201, 107, 0.3);
+  border: 1px solid rgba(0, 229, 255, 0.3);
   border-radius: var(--radius-md);
   background: linear-gradient(90deg, var(--amber-wash), transparent 72%), var(--panel-sunken);
 }
@@ -1025,7 +1025,7 @@ textarea {
   height: 26px;
   flex: none;
   place-items: center;
-  border: 1px solid rgba(243, 201, 107, 0.45);
+  border: 1px solid rgba(0, 229, 255, 0.45);
   border-radius: 999px;
   color: var(--amber);
   font-family: var(--font-mono);
@@ -1148,7 +1148,7 @@ textarea {
 }
 
 .page-tab__count.is-warning {
-  background: rgba(255, 132, 120, 0.12);
+  background: rgba(255, 59, 92, 0.12);
   color: var(--coral);
 }
 
@@ -1275,7 +1275,7 @@ textarea {
 .collab-resizer:hover::before,
 .collab-resizer:focus-visible::before,
 .collab-resizer.is-dragging::before {
-  background: rgba(243, 201, 107, 0.55);
+  background: rgba(0, 229, 255, 0.55);
 }
 
 .collaboration-dispatch {
@@ -1476,12 +1476,12 @@ textarea {
 
 .overview-next-action {
   padding: 16px 20px;
-  border-color: rgba(243, 201, 107, 0.42);
+  border-color: rgba(0, 229, 255, 0.42);
   border-left: 3px solid var(--amber);
   background:
-    linear-gradient(90deg, rgba(243, 201, 107, 0.13), transparent 64%),
+    linear-gradient(90deg, rgba(0, 229, 255, 0.13), transparent 64%),
     var(--panel-sunken);
-  box-shadow: 0 0 0 1px rgba(243, 201, 107, 0.06) inset;
+  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.06) inset;
 }
 
 .overview-next-action__copy strong {

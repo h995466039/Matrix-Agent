@@ -68,6 +68,14 @@ test('Agent profiles: seeded built-ins, CRUD, dispatch snapshots and thread bind
     assert.equal(projectRes.statusCode, 201, projectRes.body)
     const project = projectRes.json().data.project
 
+    const bindRepoAgent = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/projects/${project.id}`,
+      payload: { agentId: agent.id },
+    })
+    assert.equal(bindRepoAgent.statusCode, 200, bindRepoAgent.body)
+    assert.equal(bindRepoAgent.json().data.project.agentId, agent.id)
+
     const missionRes = await app.inject({
       method: 'POST',
       url: '/api/v1/missions',
@@ -111,6 +119,17 @@ test('Agent profiles: seeded built-ins, CRUD, dispatch snapshots and thread bind
     const snapshot = collab.json().data
     assert.equal(snapshot.threads.length, 1)
     assert.equal(snapshot.threads[0].agentId, agent.id)
+
+    const agentUsage = await app.inject({ method: 'GET', url: `/api/v1/agents/${agent.id}` })
+    assert.equal(agentUsage.statusCode, 200)
+    assert.ok(
+      agentUsage.json().data.agent.repoCount >= 1,
+      'shared agent reports the repositories it served',
+    )
+    assert.ok(
+      typeof agentUsage.json().data.agent.activeInvocations === 'number',
+      'shared agent exposes isolated active invocations',
+    )
 
     const atlas = seeded.find((candidate: any) => candidate.id === 'AGT-ATLAS')
     const rebind = await app.inject({

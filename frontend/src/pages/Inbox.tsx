@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Clock3, MessageSquare, RefreshCw } from 'lucide-react'
-import { decideInbox, getInbox } from '../api'
+import { decideInbox, getInbox, subscribeToEvents } from '../api'
 import type { InboxItem } from '../types'
 import { useLocale } from '../LocaleContext'
 import { formatTimestamp } from '../utils'
@@ -39,6 +39,35 @@ export function Inbox({ onOpenMission, onChanged }: InboxProps) {
     void load()
   }, [load])
 
+  const refreshTimerRef = useRef<number | null>(null)
+  useEffect(() => {
+    const unsubscribe = subscribeToEvents({
+      onEvent: (type) => {
+        if (
+          type !== 'collaboration.escalation' &&
+          type !== 'collaboration.escalation.resolved' &&
+          type !== 'decision.updated'
+        ) {
+          return
+        }
+        if (refreshTimerRef.current !== null) {
+          window.clearTimeout(refreshTimerRef.current)
+        }
+        refreshTimerRef.current = window.setTimeout(() => {
+          refreshTimerRef.current = null
+          void load()
+        }, 500)
+      },
+    })
+    return () => {
+      unsubscribe()
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
+    }
+  }, [load])
+
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(null), 4000)
@@ -75,8 +104,8 @@ export function Inbox({ onOpenMission, onChanged }: InboxProps) {
           <h1 className="page-title">{t('待确认收件箱', 'Decision inbox')}</h1>
           <p className="page-subtitle">
             {t(
-              '集中处理跨仓协作升级、冲突与轮次预算请求。',
-              'Resolve cross-repository escalations, conflicts and budget requests in one place.',
+              '集中处理跨仓协作升级、接口冲突、协调员待裁决分类与轮次预算请求。',
+              'Resolve cross-repository escalations, interface conflicts, coordinator decisions that need a human, and budget requests in one place.',
             )}
           </p>
         </div>
@@ -124,8 +153,8 @@ export function Inbox({ onOpenMission, onChanged }: InboxProps) {
           <strong>{t('没有待处理事项', 'Nothing to decide')}</strong>
           <p>
             {t(
-              '协作升级与冲突会出现在这里。',
-              'Collaboration escalations and conflicts appear here.',
+              '协作升级、接口冲突和需要人工的协调员分类会出现在这里。',
+              'Collaboration escalations, interface conflicts and coordinator decisions that need a human appear here.',
             )}
           </p>
         </div>
@@ -133,12 +162,18 @@ export function Inbox({ onOpenMission, onChanged }: InboxProps) {
         <ol className="inbox-list">
           {items.map((item) => {
             const pending = item.state === 'pending'
+            const context = item.context as
+              | { reason?: string; decisionId?: string }
+              | undefined
             return (
               <li key={item.id} className={`panel inbox-card is-${item.state}`}>
                 <div className="inbox-card__head">
                   <span className="chip">{item.missionCode}</span>
                   <strong>{item.missionName}</strong>
                   <span className="state-pill is-escalated">{item.type}</span>
+                  {context?.reason ? (
+                    <span className="chip">{context.reason}</span>
+                  ) : null}
                   {item.threadRole ? <span className="chip">{item.threadRole}</span> : null}
                   <span className="inbox-card__time">
                     <Clock3 size={13} aria-hidden="true" />

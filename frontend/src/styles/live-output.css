@@ -1,4 +1,4 @@
-.drawer-outcome {
+﻿.drawer-outcome {
   grid-column: 1 / -1;
   display: flex;
   align-items: flex-start;
@@ -12,19 +12,19 @@
 
 .drawer-outcome--passed,
 .drawer-outcome--completed {
-  border-color: rgba(133, 221, 178, 0.34);
-  background: linear-gradient(90deg, rgba(133, 221, 178, 0.08), transparent 70%), var(--panel-sunken);
+  border-color: rgba(16, 245, 160, 0.34);
+  background: linear-gradient(90deg, rgba(16, 245, 160, 0.08), transparent 70%), var(--panel-sunken);
 }
 
 .drawer-outcome--failed,
 .drawer-outcome--canceled,
 .drawer-outcome--blocked {
-  border-color: rgba(255, 132, 120, 0.34);
-  background: linear-gradient(90deg, rgba(255, 132, 120, 0.08), transparent 70%), var(--panel-sunken);
+  border-color: rgba(255, 59, 92, 0.34);
+  background: linear-gradient(90deg, rgba(255, 59, 92, 0.08), transparent 70%), var(--panel-sunken);
 }
 
 .drawer-outcome--waiting {
-  border-color: rgba(243, 201, 107, 0.34);
+  border-color: rgba(0, 229, 255, 0.34);
   background: linear-gradient(90deg, var(--amber-wash), transparent 70%), var(--panel-sunken);
 }
 
@@ -60,12 +60,12 @@
 
 .drawer-coordinator.is-approve,
 .drawer-coordinator.is-allow {
-  border-color: rgba(133, 221, 178, 0.32);
+  border-color: rgba(16, 245, 160, 0.32);
 }
 
 .drawer-coordinator.is-rework,
 .drawer-coordinator.is-block {
-  border-color: rgba(255, 132, 120, 0.38);
+  border-color: rgba(255, 59, 92, 0.38);
 }
 
 .drawer-coordinator svg {
@@ -147,9 +147,9 @@
 .drawer-stalled {
   margin-top: 8px;
   padding: 8px 10px;
-  border: 1px solid rgba(255, 132, 120, 0.38);
+  border: 1px solid rgba(255, 59, 92, 0.38);
   border-radius: var(--radius-sm);
-  background: rgba(255, 132, 120, 0.07);
+  background: rgba(255, 59, 92, 0.07);
   color: var(--coral);
   font-size: var(--text-sm);
 }
@@ -170,9 +170,9 @@
   gap: 8px;
   margin: 0 20px 16px;
   padding: 10px 12px;
-  border: 1px solid rgba(255, 132, 120, 0.38);
+  border: 1px solid rgba(255, 59, 92, 0.38);
   border-radius: var(--radius-sm);
-  background: rgba(255, 132, 120, 0.07);
+  background: rgba(255, 59, 92, 0.07);
   color: var(--coral);
   font-size: var(--text-sm);
   line-height: 1.5;
@@ -180,8 +180,8 @@
 
 .live-failure.is-passed,
 .live-failure.is-completed {
-  border-color: rgba(133, 221, 178, 0.34);
-  background: rgba(133, 221, 178, 0.07);
+  border-color: rgba(16, 245, 160, 0.34);
+  background: rgba(16, 245, 160, 0.07);
   color: var(--mint);
 }
 
@@ -200,8 +200,8 @@
 }
 
 .live-output-block.is-stalled {
-  border-color: rgba(255, 132, 120, 0.38);
-  background: rgba(255, 132, 120, 0.06);
+  border-color: rgba(255, 59, 92, 0.38);
+  background: rgba(255, 59, 92, 0.06);
 }
 
 .live-output-line {

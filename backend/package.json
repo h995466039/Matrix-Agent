@@ -13,7 +13,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node scripts/start-local.mjs",
     "test": "node --import tsx --test --test-concurrency=1 test/**/*.test.ts",
-    "smoke:cli": "tsx scripts/probe-cli.ts"
+    "smoke:cli": "tsx scripts/probe-cli.ts",
+    "mcp": "node --import tsx src/mcp/stdio.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.1.0",

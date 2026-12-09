@@ -15,6 +15,7 @@ import { RunManager } from './run-manager.js'
 import { CollaborationService } from './collaboration-service.js'
 import { CoordinatorService } from './coordinator.js'
 import { AgentService } from './agent-service.js'
+import { SpaceService } from './space-service.js'
 import {
   ApprovalService,
   IdempotencyStore,
@@ -22,6 +23,8 @@ import {
   ProjectService,
 } from './services.js'
 import { registerRoutes, type RelayServices } from './routes.js'
+import { RelayMcpServer } from './mcp/server.js'
+import { registerMcpHttp } from './mcp/http.js'
 import { ApiError, sendError } from './errors.js'
 
 export interface RelayAppInstance {
@@ -61,7 +64,9 @@ export async function createRelayApp(
 
   app.addHook('onRequest', async (request, reply) => {
     if (!env.authToken) return
-    if (!request.url.startsWith('/api/')) return
+    // The MCP endpoint is a first-class control surface, not a static asset.
+    // Protect it with the same bearer token as the REST API.
+    if (!request.url.startsWith('/api/') && !request.url.startsWith('/mcp')) return
     if (request.method === 'OPTIONS') return
     if (request.url.startsWith('/api/v1/health')) return
     const authorization = request.headers.authorization
@@ -158,6 +163,7 @@ export async function createRelayApp(
   )
   const projects = new ProjectService(db, env, config, events, runs)
   const missions = new MissionService(db, events, runs)
+  const spaces = new SpaceService(db, events, missions)
   const approvals = new ApprovalService(db, events, runs, missions, projects)
   const agents = new AgentService(db, events)
   const idempotency = new IdempotencyStore(db)
@@ -197,6 +203,9 @@ export async function createRelayApp(
 
   runs.recoverStaleRuns()
   probes.start()
+  void collaboration.reconcileMissions().catch((error) => {
+    app.log.warn({ err: error }, 'Task-level reconciliation failed at startup')
+  })
   // Queued runs from a previous process are kicked only after recoverStaleRuns
   // has cleared dead writer locks. Pending-dependency turns stay parked.
   runs.notifyCapacityReleased()
@@ -211,6 +220,7 @@ export async function createRelayApp(
     runs,
     projects,
     missions,
+    spaces,
     approvals,
     agents,
     idempotency,
@@ -219,12 +229,38 @@ export async function createRelayApp(
     startedAtMs: Date.now(),
   }
 
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
     if (error instanceof ApiError) {
       return sendError(reply, error)
     }
     const fastifyError = error as { code?: string; statusCode?: number; message?: string }
+    if (
+      request.url.startsWith('/mcp') &&
+      (fastifyError.code === 'FST_ERR_CTP_INVALID_JSON_BODY' ||
+        fastifyError.code === 'FST_ERR_CTP_EMPTY_JSON_BODY')
+    ) {
+      // MCP JSON-RPC clients expect a JSON-RPC error envelope, not the REST
+      // envelope, when the request body cannot be parsed.
+      return reply
+        .code(400)
+        .type('application/json; charset=utf-8')
+        .send({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error: invalid JSON body.' },
+        })
+    }
     if (fastifyError.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || fastifyError.statusCode === 413) {
+      if (request.url.startsWith('/mcp')) {
+        return reply
+          .code(413)
+          .type('application/json; charset=utf-8')
+          .send({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Request body exceeds the MCP body limit.' },
+          })
+      }
       return sendError(
         reply,
         new ApiError(
@@ -288,6 +324,8 @@ export async function createRelayApp(
   })
 
   await registerRoutes(app, services)
+  const mcp = new RelayMcpServer({ services, app, authToken: env.authToken })
+  await registerMcpHttp(app, mcp)
 
   let closed = false
   const close = async () => {

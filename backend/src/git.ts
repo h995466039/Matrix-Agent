@@ -377,9 +377,17 @@ export class WorktreeManager {
       const excludePath = path.isAbsolute(reported) ? reported : path.resolve(worktreePath, reported)
       fs.mkdirSync(path.dirname(excludePath), { recursive: true })
       const current = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : ''
-      if (/(^|\n)\.relay\/(\n|$)/.test(current)) return
-      const next = `${current}${current && !current.endsWith('\n') ? '\n' : ''}.relay/\n`
-      fs.writeFileSync(excludePath, next, 'utf8')
+      // `.relay/` holds handoffs/outbox/control-plane metadata. The PI project
+      // skill is generated per run and must never be committed either: it can
+      // expose the control-plane endpoint to the repository.
+      const patterns = ['.relay/', '.pi/skills/relay-control/']
+      const missing = patterns.filter((pattern) => {
+        const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        return !new RegExp(`(^|\\n)${escaped}(\\n|$)`).test(current)
+      })
+      if (!missing.length) return
+      const prefix = current && !current.endsWith('\n') ? '\n' : ''
+      fs.writeFileSync(excludePath, `${current}${prefix}${missing.join('\n')}\n`, 'utf8')
     } catch {
       // Exclusion is best effort; .relay is also filtered by the caller.
     }

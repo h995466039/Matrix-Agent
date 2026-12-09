@@ -6,6 +6,10 @@ export const DEFAULT_COORDINATOR_INSTRUCTIONS =
 export function defaultCoordinator(): CoordinatorConfig {
   return {
     enabled: true,
+    // Legacy missions keep the engine-backed gate. Collaboration spaces set
+    // `rules` so the coordinator is a fast System 1 classifier.
+    mode: 'model',
+    autoAccept: true,
     harness: 'PI',
     provider: '',
     model: '',

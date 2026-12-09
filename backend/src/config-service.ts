@@ -201,12 +201,18 @@ function sanitizeConfig(
 }
 
 export class ConfigService {
+  // This object is read on every run view, queue sweep and capability check.
+  // Reading and re-resolving three harnesses from SQLite each time dominated
+  // listing latency, so keep one immutable snapshot until a write invalidates it.
+  private cached: PlatformConfigRuntime | null = null
+
   constructor(
     private readonly db: RelayDatabase,
     private readonly env: RuntimeEnvironment,
   ) {}
 
   initialize(): void {
+    this.cached = null
     const existing = this.db
       .prepare("SELECT value_json FROM platform_config WHERE key = 'platform'")
       .get() as { value_json?: string } | undefined
@@ -246,6 +252,7 @@ export class ConfigService {
   }
 
   get(): PlatformConfigRuntime {
+    if (this.cached) return this.cached
     const row = this.db
       .prepare("SELECT value_json FROM platform_config WHERE key = 'platform'")
       .get() as { value_json?: string } | undefined
@@ -263,7 +270,7 @@ export class ConfigService {
         this.env.commandOverrides[item.harness] ?? item.endpoint,
       ),
     }))
-    return {
+    this.cached = {
       ...config,
       harnesses: resolved,
       approvalInterceptionSupport: {
@@ -273,6 +280,7 @@ export class ConfigService {
         externalPush: true,
       },
     }
+    return this.cached
   }
 
   replace(incoming: PlatformConfigRuntime): PlatformConfigRuntime {
@@ -281,6 +289,7 @@ export class ConfigService {
     this.db
       .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
       .run(JSON.stringify(sanitized), nowIso())
+    this.cached = null
     return this.get()
   }
 
@@ -289,6 +298,7 @@ export class ConfigService {
     this.db
       .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
       .run(JSON.stringify(defaults), nowIso())
+    this.cached = null
     return this.get()
   }
 
@@ -305,7 +315,7 @@ export class ConfigService {
   }
 
   updateHarness(harness: Harness, patch: Partial<HarnessConfigRuntime>): HarnessConfigRuntime {
-    const config = this.get()
+    const config = structuredClone(this.get())
     let updated: HarnessConfigRuntime | undefined
     config.harnesses = config.harnesses.map((item) => {
       if (item.harness !== harness) return item
@@ -316,6 +326,7 @@ export class ConfigService {
     this.db
       .prepare("UPDATE platform_config SET value_json = ?, updated_at = ? WHERE key = 'platform'")
       .run(JSON.stringify(config), nowIso())
+    this.cached = null
     return updated
   }
 
