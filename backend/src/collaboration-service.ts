@@ -1855,6 +1855,13 @@ export class CollaborationService {
                 description: 'what this step delivers',
                 dependsOn: ['OTHER_PROJECT_CODE'],
                 acceptance: ['concrete acceptance criterion'],
+                acceptanceChecks: [
+                  {
+                    label: 'concrete acceptance criterion',
+                    kind: 'test | artifact | manual',
+                    required: true,
+                  },
+                ],
               },
             ],
             interfaces: [
@@ -1883,6 +1890,7 @@ export class CollaborationService {
       ),
       '```',
       'Relationship semantics: depends_on = this repository needs the target; parent_of = the target is a lower layer contained by this repository; child_of = this repository is a lower layer of the target; reports_to = this repository is subordinate to the target; supervises = the target is subordinate to this repository; interface = peers exchange a contract.',
+      '`acceptanceChecks` is optional: use `required: false` for advisory criteria; required checks must be reported by the work turn before the step can be auto-accepted.',
       'If your repository is not involved, set `analysis.involved` to false and explain why. Do not invent interfaces or relationships.',
     ]
       .filter((line) => line !== '')
