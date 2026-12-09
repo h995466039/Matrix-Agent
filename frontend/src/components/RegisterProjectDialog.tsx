@@ -1,4 +1,4 @@
-import { FolderGit2, Plus, X } from 'lucide-react'
+import { Folder, FolderGit2, Plus, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { RegisterProjectPayload } from '../api'
@@ -6,6 +6,7 @@ import { apiErrorMessage } from '../api'
 import { useDialog } from '../hooks'
 import { useLocale } from '../LocaleContext'
 import type { Harness } from '../types'
+import { DirectoryPickerDialog } from './DirectoryPickerDialog'
 
 interface RegisterProjectDialogProps {
   open: boolean
@@ -63,10 +64,14 @@ export function RegisterProjectDialog({
   ])
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [browseTarget, setBrowseTarget] = useState<'path' | 'worktreeRoot' | null>(null)
   const [error, setError] = useState<{ zh: string; en: string } | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setBrowseTarget(null)
+      return
+    }
     setCode('')
     setName('')
     setPath('')
@@ -74,6 +79,7 @@ export function RegisterProjectDialog({
     setAllowedHarnesses(['DSH', 'OPENCODE', 'PI'])
     setAttempted(false)
     setSubmitting(false)
+    setBrowseTarget(null)
     setError(null)
     const frame = window.requestAnimationFrame(() => codeRef.current?.focus())
     return () => window.cancelAnimationFrame(frame)
@@ -95,6 +101,36 @@ export function RegisterProjectDialog({
         : [...current, harness],
     )
   }
+
+  const handleDirectorySelected = (selected: string) => {
+    if (browseTarget === 'worktreeRoot') {
+      setWorktreeRoot(selected)
+      return
+    }
+    setPath(selected)
+    const base =
+      selected
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop() ?? ''
+    if (!name.trim() && base) setName(base.slice(0, 80))
+    if (!code.trim() && base) {
+      const derived = base
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]+/g, '-')
+        .replace(/^[^A-Z0-9]+/, '')
+        .replace(/[^A-Z0-9]+$/, '')
+        .slice(0, 32)
+      if (derived.length >= 2) setCode(derived)
+    }
+  }
+
+  const browseCandidate =
+    browseTarget === 'worktreeRoot' ? worktreeRoot.trim() : path.trim()
+  const browseInitialPath =
+    browseCandidate && isAbsoluteProjectPath(browseCandidate)
+      ? browseCandidate
+      : undefined
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -122,13 +158,14 @@ export function RegisterProjectDialog({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="new-mission"
-      aria-labelledby={titleId}
-      aria-describedby={descriptionId}
-      aria-modal="true"
-    >
+    <>
+      <dialog
+        ref={dialogRef}
+        className="new-mission"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        aria-modal="true"
+      >
       <button
         type="button"
         className="new-mission__backdrop"
@@ -202,21 +239,33 @@ export function RegisterProjectDialog({
             </label>
           </div>
 
-          <label className="new-mission__field" htmlFor={`${titleId}-path`}>
-            <span>{t('本机绝对路径', 'Local absolute path')}</span>
-            <input
-              id={`${titleId}-path`}
-              className="input mono"
-              value={path}
-              onChange={(event) => setPath(event.target.value)}
-              placeholder={t(
-                '例如 /Users/you/repo 或 C:\\work\\repo',
-                'e.g. /Users/you/repo or C:\\work\\repo',
-              )}
-              autoComplete="off"
-              aria-required="true"
-              aria-invalid={attempted && invalidPath}
-            />
+          <div className="new-mission__field">
+            <label htmlFor={`${titleId}-path`}>
+              {t('本机绝对路径', 'Local absolute path')}
+            </label>
+            <div className="path-field-row">
+              <input
+                id={`${titleId}-path`}
+                className="input mono"
+                value={path}
+                onChange={(event) => setPath(event.target.value)}
+                placeholder={t(
+                  '例如 /Users/you/repo 或 C:\\work\\repo',
+                  'e.g. /Users/you/repo or C:\\work\\repo',
+                )}
+                autoComplete="off"
+                aria-required="true"
+                aria-invalid={attempted && invalidPath}
+              />
+              <button
+                type="button"
+                className="button button--secondary button--sm path-field-row__browse"
+                onClick={() => setBrowseTarget('path')}
+              >
+                <Folder size={14} aria-hidden="true" />
+                {t('浏览…', 'Browse…')}
+              </button>
+            </div>
             <span className="field-hint">
               <FolderGit2 size={12} aria-hidden="true" />{' '}
               {t(
@@ -224,19 +273,34 @@ export function RegisterProjectDialog({
                 'Must point to an initialized Git repository; the original repository is not copied or moved.',
               )}
             </span>
-          </label>
+          </div>
 
-          <label className="new-mission__field" htmlFor={`${titleId}-worktree-root`}>
-            <span>{t('隔离工作区根目录（可选）', 'Isolated worktree root (optional)')}</span>
-            <input
-              id={`${titleId}-worktree-root`}
-              className="input mono"
-              value={worktreeRoot}
-              onChange={(event) => setWorktreeRoot(event.target.value)}
-              placeholder={t('留空则使用平台配置中的默认值', 'Leave blank to use the platform default')}
-              autoComplete="off"
-            />
-          </label>
+          <div className="new-mission__field">
+            <label htmlFor={`${titleId}-worktree-root`}>
+              {t('隔离工作区根目录（可选）', 'Isolated worktree root (optional)')}
+            </label>
+            <div className="path-field-row">
+              <input
+                id={`${titleId}-worktree-root`}
+                className="input mono"
+                value={worktreeRoot}
+                onChange={(event) => setWorktreeRoot(event.target.value)}
+                placeholder={t(
+                  '留空则使用平台配置中的默认值',
+                  'Leave blank to use the platform default',
+                )}
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                className="button button--secondary button--sm path-field-row__browse"
+                onClick={() => setBrowseTarget('worktreeRoot')}
+              >
+                <Folder size={14} aria-hidden="true" />
+                {t('浏览…', 'Browse…')}
+              </button>
+            </div>
+          </div>
 
           <fieldset className="new-mission__projects">
             <legend>{t('允许的执行引擎', 'Allowed harnesses')}</legend>
@@ -338,6 +402,13 @@ export function RegisterProjectDialog({
           </footer>
         </form>
       </section>
-    </dialog>
+      </dialog>
+      <DirectoryPickerDialog
+        open={browseTarget !== null}
+        initialPath={browseInitialPath || undefined}
+        onClose={() => setBrowseTarget(null)}
+        onSelect={handleDirectorySelected}
+      />
+    </>
   )
 }

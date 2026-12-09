@@ -133,7 +133,7 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 
 ## API
 
-`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept；`PATCH` 用于 config、space、mission、thread、handoff、project agent binding；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations` 供 DAG 渲染。
+`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept；`PATCH` 用于 config、space、mission、thread、handoff、project agent binding；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations` 供 DAG 渲染。
 
 `guide` / `pause` / `resume` 对 CLI 流式适配器返回 `422 CAPABILITY_UNSUPPORTED`，这是明确的能力边界，不是占位实现。
 

@@ -29,6 +29,7 @@ import type {
   ProjectService,
 } from './services.js'
 import { resolveHarnessCommand } from './command-resolver.js'
+import { listDirectories } from './directory-service.js'
 import { nativeDefaults, snapshotAsync, writeNative } from './engine-config.js'
 import { ApiError } from './errors.js'
 import { clampInt, nowIso } from './util.js'
@@ -1326,6 +1327,12 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
       services.agents.remove(agentId)
       return { removed: true }
     })
+  })
+
+  app.get(`${prefix}/directories`, async (request) => {
+    const query = request.query as { path?: string | string[] }
+    const raw = Array.isArray(query.path) ? query.path[0] : query.path
+    return ok({ directory: listDirectories(raw) })
   })
 
   app.get(`${prefix}/projects`, async () => {

@@ -193,6 +193,28 @@ export interface RegisterProjectPayload {
   autoCrossReview?: boolean
 }
 
+export interface DirectoryRoot {
+  name: string
+  path: string
+}
+
+export interface DirectoryEntry {
+  name: string
+  path: string
+  hasGit: boolean
+  hidden: boolean
+}
+
+export interface DirectoryListing {
+  path: string
+  parent?: string
+  home: string
+  roots: DirectoryRoot[]
+  entries: DirectoryEntry[]
+  isGitRepo: boolean
+  truncated: boolean
+}
+
 export interface ProbePayload {
   harnesses: HarnessConfig[]
   probedAt: string
@@ -709,6 +731,12 @@ export async function registerProject(payload: RegisterProjectPayload): Promise<
     body: JSON.stringify(payload),
   })
   return data.project
+}
+
+export async function listDirectories(path?: string): Promise<DirectoryListing> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : ''
+  const data = await request<{ directory: DirectoryListing }>(`/directories${query}`)
+  return data.directory
 }
 
 export async function updateProject(

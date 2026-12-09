@@ -3103,10 +3103,28 @@ button.overview-ticker-event:hover {
 }
 
 .new-mission__field > span:first-child,
+.new-mission__field > label:first-child,
 .new-mission__projects legend {
   color: var(--ink-mid);
   font-size: 11px;
   font-weight: 540;
+}
+
+.path-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.path-field-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.path-field-row__browse {
+  flex: none;
+  white-space: nowrap;
 }
 
 .new-mission__field .input,
@@ -3272,6 +3290,157 @@ button.overview-ticker-event:hover {
   justify-content: flex-end;
   gap: 8px;
   padding-top: 3px;
+}
+
+/* Directory picker */
+
+.directory-picker__panel {
+  width: min(720px, calc(100% - 28px));
+}
+
+.directory-picker__body {
+  display: grid;
+  gap: 10px;
+  min-height: 0;
+  padding: 16px 24px 12px;
+  overflow: hidden;
+}
+
+.directory-picker__nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.directory-picker__path {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+.directory-picker__path .input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.directory-picker__roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.directory-picker__root {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-mid);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.directory-picker__root:hover:not(:disabled),
+.directory-picker__root.is-active {
+  border-color: var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+
+.directory-picker__list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(46vh, 380px);
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.directory-picker__list > li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+}
+
+.directory-picker__list > li:hover {
+  background: var(--surface-raised);
+}
+
+.directory-picker__list > li.is-hidden {
+  opacity: 0.62;
+}
+
+.directory-picker__entry {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.directory-picker__entry:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.directory-picker__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.directory-picker__list > li > .text-button {
+  flex: none;
+  padding-right: 10px;
+}
+
+.directory-picker__empty {
+  padding: 18px 10px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.directory-picker__actions {
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 24px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.directory-picker__selection {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-faint);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.directory-picker__action-buttons {
+  display: flex;
+  flex: none;
+  gap: 8px;
 }
 
 /* Toast */
