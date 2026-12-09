@@ -2788,6 +2788,16 @@ export class RunManager {
         textEn: 'The server restarted while this run was active; it was marked failed.',
       })
       this.recalculateMissionStatus(row.mission_id)
+      // Re-run the collaboration finalizer so a step that was mid-flight does
+      // not stay in `running` forever after a crash. The finalizer is
+      // idempotent and will park the step for rework.
+      const view = this.getRunView(row.id)
+      void Promise.resolve(this.hooks.onRunFinalized?.(view)).catch((error) => {
+        this.logger.warn(
+          { err: error, runId: row.id },
+          'Unable to finalize collaboration state for recovered run',
+        )
+      })
     }
     // Waiting runs are legitimate pending human decisions and have no live
     // process, so they must survive restarts. Only locks left by dead runs are
