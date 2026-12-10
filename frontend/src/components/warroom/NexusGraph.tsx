@@ -1509,6 +1509,7 @@ export function NexusGraph({
     setTimelineOpen(false)
     setTimeAt(null)
     setSimulatedOffline(new Set())
+    setSimulatedCuts(new Set())
     setImpactIds(null)
     shouldFitRef.current = true
   }, [mission.id])
@@ -1758,6 +1759,7 @@ export function NexusGraph({
 
   const [impactIds, setImpactIds] = useState<Set<string> | null>(null)
   const [simulatedOffline, setSimulatedOffline] = useState<Set<string>>(new Set())
+  const [simulatedCuts, setSimulatedCuts] = useState<Set<string>>(new Set())
 
   const computeImpactForCode = useCallback(
     (rawCode: string) => {
@@ -1772,6 +1774,7 @@ export function NexusGraph({
       }
       for (const edge of model.edges) {
         if (edge.kind === 'relation' || edge.kind === 'schedule') {
+          if (simulatedCuts.has(edge.id)) continue
           link(edge.from, edge.to)
         }
       }
@@ -1830,7 +1833,7 @@ export function NexusGraph({
         decisions: decisions.length,
       }
     },
-    [model.edges, model.nodes, nodeById, scopedSnapshot.interfaces],
+    [model.edges, model.nodes, nodeById, scopedSnapshot.interfaces, simulatedCuts],
   )
 
   const impact = useMemo(() => {
@@ -2192,7 +2195,7 @@ export function NexusGraph({
   const handleViewportPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     const target = event.target as HTMLElement
-    if (target.closest('.wr-nx-node, .wr-nx-core, .wr-nx-edge-hit, .wr-nx-inspector, .wr-nx-memory-panel, .wr-nx-merge-panel, .wr-nx-command, .wr-nx-timeline, .wr-nx-hud, .wr-nx-layers, .wr-nx-toolbar, .wr-nx-minimap, .wr-nx-linkmenu, .wr-nx-link-hint')) {
+    if (target.closest('.wr-nx-node, .wr-nx-core, .wr-nx-edge-hit, .wr-nx-inspector, .wr-nx-memory-panel, .wr-nx-merge-panel, .wr-nx-command, .wr-nx-timeline, .wr-nx-hud, .wr-nx-layers, .wr-nx-toolbar, .wr-nx-minimap, .wr-nx-linkmenu, .wr-nx-link-hint, .wr-nx-sim-bar')) {
       return
     }
     const current = viewportStateRef.current
@@ -2228,7 +2231,7 @@ export function NexusGraph({
 
   const handleViewportClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
-    if (target.closest('.wr-nx-node, .wr-nx-core, .wr-nx-edge-hit, .wr-nx-inspector, .wr-nx-memory-panel, .wr-nx-merge-panel, .wr-nx-command, .wr-nx-timeline, .wr-nx-hud, .wr-nx-layers, .wr-nx-toolbar, .wr-nx-minimap, .wr-nx-linkmenu, .wr-nx-link-hint')) {
+    if (target.closest('.wr-nx-node, .wr-nx-core, .wr-nx-edge-hit, .wr-nx-inspector, .wr-nx-memory-panel, .wr-nx-merge-panel, .wr-nx-command, .wr-nx-timeline, .wr-nx-hud, .wr-nx-layers, .wr-nx-toolbar, .wr-nx-minimap, .wr-nx-linkmenu, .wr-nx-link-hint, .wr-nx-sim-bar')) {
       return
     }
     setSelectedId(null)
@@ -2549,6 +2552,41 @@ export function NexusGraph({
                     <strong>{selectedEdge.schedule.handoffTitle}</strong>
                   </>
                 ) : null}
+              </div>
+            ) : null}
+            {selectedEdge.kind === 'relation' || selectedEdge.kind === 'schedule' ? (
+              <div className="wr-nx-inspector__block">
+                <span className="mono-label">{t('What-if 演习', 'What-if drill')}</span>
+                <button
+                  type="button"
+                  className={`button button--ghost button--sm ${
+                    simulatedCuts.has(selectedEdge.id) ? 'is-active' : ''
+                  }`}
+                  onClick={() => {
+                    setSimulatedCuts((current) => {
+                      const next = new Set(current)
+                      if (next.has(selectedEdge.id)) next.delete(selectedEdge.id)
+                      else next.add(selectedEdge.id)
+                      return next
+                    })
+                    setImpactIds(null)
+                  }}
+                >
+                  {simulatedCuts.has(selectedEdge.id) ? (
+                    <RefreshCw size={12} />
+                  ) : (
+                    <Link2 size={12} />
+                  )}
+                  {simulatedCuts.has(selectedEdge.id)
+                    ? t('恢复这条连接', 'Restore connection')
+                    : t('模拟断开', 'Simulate cut')}
+                </button>
+                <p className="muted" style={{ fontSize: 10.5 }}>
+                  {t(
+                    '只在本机推演，不写数据库；断开后影响面会按剩余连接重新计算。',
+                    'Local drill only; nothing is written. The blast radius recomputes from the remaining links.',
+                  )}
+                </p>
               </div>
             ) : null}
             {canDelete ? (
@@ -3481,6 +3519,7 @@ export function NexusGraph({
   const edgeClass = (edge: NexusEdge) => {
     const classes = ['wr-nx-edge', `is-${edge.kind}`, `is-${edge.tone}`]
     if (selectedEdgeId === edge.id) classes.push('is-selected')
+    if (simulatedCuts.has(edge.id)) classes.push('is-simulated-cut')
     if (
       (selectedId && (edge.from === selectedId || edge.to === selectedId)) ||
       (hoverId && (edge.from === hoverId || edge.to === hoverId))
@@ -3535,6 +3574,7 @@ export function NexusGraph({
         <path
           d={d}
           className="wr-nx-edge-hit"
+          data-edge-id={edge.id}
           onClick={(event) => {
             event.stopPropagation()
             setSelectedEdgeId(edge.id)
@@ -3544,6 +3584,11 @@ export function NexusGraph({
         {showLabel ? (
           <text x={labelX} y={labelY} className={`wr-nx-edge-label ${focusState}`}>
             {edge.label}
+            {simulatedCuts.has(edge.id)
+              ? locale === 'zh'
+                ? ' · 演习断开'
+                : ' · drill cut'
+              : ''}
           </text>
         ) : null}
       </g>
@@ -3684,20 +3729,30 @@ export function NexusGraph({
           </div>
         </div>
 
-        {simulatedImpact ? (
+        {simulatedOffline.size > 0 || simulatedCuts.size > 0 ? (
           <div className="wr-nx-sim-bar">
             <ShieldAlert size={13} />
             <span>
-              {t(
-                `演习：${simulatedOffline.size} 个仓库掉线，${simulatedImpact.steps} 个步骤受影响`,
-                `Drill: ${simulatedOffline.size} repo offline, ${simulatedImpact.steps} steps impacted`,
-              )}
+              {simulatedOffline.size > 0
+                ? t(
+                    `演习：${simulatedOffline.size} 个仓库掉线，${simulatedCuts.size} 条连接断开${
+                      simulatedImpact ? `，${simulatedImpact.steps} 个步骤受影响` : ''
+                    }`,
+                    `Drill: ${simulatedOffline.size} offline, ${simulatedCuts.size} cut${
+                      simulatedImpact ? `, ${simulatedImpact.steps} steps impacted` : ''
+                    }`,
+                  )
+                : t(
+                    `演习：${simulatedCuts.size} 条连接断开`,
+                    `Drill: ${simulatedCuts.size} connection cut`,
+                  )}
             </span>
             <button
               type="button"
               className="text-button"
               onClick={() => {
                 setSimulatedOffline(new Set())
+                setSimulatedCuts(new Set())
                 setImpactIds(null)
               }}
             >

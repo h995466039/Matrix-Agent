@@ -117,6 +117,12 @@
 .wr-nx-edge.is-flow { stroke: url(#wr-nx-flow); stroke-width: 2.2; stroke-dasharray: 10 6; opacity: 0.8; }
 .wr-nx-edge.is-danger { stroke: var(--accent-rose); }
 .wr-nx-edge.is-done { stroke: var(--accent-emerald); }
+.wr-nx-edge.is-simulated-cut {
+  stroke: var(--accent-rose) !important;
+  stroke-width: 1.8;
+  stroke-dasharray: 2 8;
+  opacity: 0.72;
+}
 .wr-nx-edge.is-hot { opacity: 1; stroke-width: 2.6; filter: url(#wr-nx-glow); }
 .wr-nx-edge.is-selected { opacity: 1; stroke-width: 3; filter: url(#wr-nx-glow); }
 .wr-nx-edge.is-dim { opacity: 0.09; }
