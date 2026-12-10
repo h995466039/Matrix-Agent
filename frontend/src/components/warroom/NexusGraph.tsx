@@ -85,6 +85,7 @@ import {
   fieldImpactSummary,
   type ContractFieldImpact,
 } from './fieldImpact'
+import { flakyMemoryDraft, triageFlakyTest } from './testTriage'
 import {
   NEXUS_COMMAND_SUGGESTIONS,
   parseNexusCommand,
@@ -920,6 +921,7 @@ function buildModel(
       const failed = tests.filter((test) => test.status === 'failed').length
       const passed = tests.filter((test) => test.status === 'passed').length
       const skipped = tests.filter((test) => test.status === 'skipped').length
+      const flaky = tests.filter((test) => test.flaky).length
       const suites = new Set(tests.map((test) => test.suite))
       nodes.push({
         id: `tests:${code}`,
@@ -927,14 +929,16 @@ function buildModel(
         title: `${code} ${locale === 'zh' ? '测试矩阵' : 'test matrix'}`,
         subtitle: `${passed}/${tests.length} ${locale === 'zh' ? '通过' : 'passed'}${
           failed > 0 ? ` · ${failed} ${locale === 'zh' ? '失败' : 'failed'}` : ''
-        }`,
+        }${flaky > 0 ? ` · ${flaky} ${locale === 'zh' ? '不稳定' : 'flaky'}` : ''}`,
         stateLabel:
           failed > 0
             ? `${failed} ${locale === 'zh' ? '失败' : 'failed'}`
-            : locale === 'zh'
-              ? '全部通过'
-              : 'All passed',
-        tone: failed > 0 ? 'danger' : tests.length > 0 ? 'done' : 'idle',
+            : flaky > 0
+              ? `${flaky} ${locale === 'zh' ? '不稳定' : 'flaky'}`
+              : locale === 'zh'
+                ? '全部通过'
+                : 'All passed',
+        tone: failed > 0 ? 'danger' : flaky > 0 ? 'warn' : tests.length > 0 ? 'done' : 'idle',
         code,
         projectCode: code,
         tests,
@@ -1286,6 +1290,7 @@ export function NexusGraph({
   const [reviewBusy, setReviewBusy] = useState(false)
   const [fieldImpacts, setFieldImpacts] = useState<ContractFieldImpact[]>([])
   const [fieldImpactLoading, setFieldImpactLoading] = useState(false)
+  const [triageBusyId, setTriageBusyId] = useState<string | null>(null)
 
   const stageRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -2154,6 +2159,23 @@ export function NexusGraph({
       await onRequestReview(reviewTarget.id)
     } finally {
       setReviewBusy(false)
+    }
+  }
+
+  const saveFlakyFinding = async (test: TestCaseSummary, repoCode: string) => {
+    if (triageBusyId) return
+    setTriageBusyId(test.id)
+    try {
+      const draft = flakyMemoryDraft(test, repoCode, locale)
+      await onCreateMemory({
+        kind: 'finding',
+        title: draft.title,
+        body: draft.body,
+        ownerProjectCode: repoCode,
+        state: 'open',
+      })
+    } finally {
+      setTriageBusyId(null)
     }
   }
 
@@ -3176,7 +3198,66 @@ export function NexusGraph({
                 <strong>{node.tests.filter((test) => test.status === 'failed').length}</strong>
                 <span>{t('跳过', 'Skipped')}</span>
                 <strong>{node.tests.filter((test) => test.status === 'skipped').length}</strong>
+                <span>{t('不稳定', 'Flaky')}</span>
+                <strong>{node.tests.filter((test) => test.flaky).length}</strong>
               </div>
+              {(() => {
+                const flakyTests = node.tests.filter((test) => test.flaky)
+                if (flakyTests.length === 0) return null
+                return (
+                  <div className="wr-nx-inspector__block">
+                    <span className="mono-label">{t('Flaky 分诊', 'Flaky triage')}</span>
+                    <ul className="wr-nx-flaky-list">
+                      {flakyTests.slice(0, 6).map((test) => {
+                        const triage = triageFlakyTest(test.errorTrace)
+                        const pillClass =
+                          triage.tone === 'danger'
+                            ? 'pill--danger'
+                            : triage.tone === 'warn'
+                              ? 'pill--warn'
+                              : ''
+                        return (
+                          <li key={`${test.id}-triage`}>
+                            <div className="wr-nx-flaky-list__head">
+                              <strong>{test.name}</strong>
+                              <span className={`pill ${pillClass}`}>
+                                {locale === 'zh' ? triage.label : triage.labelEn}
+                              </span>
+                            </div>
+                            <em className="mono">
+                              {test.suite} · {test.passes} {t('次通过', 'pass')} /{' '}
+                              {test.failures} {t('次失败', 'fail')}
+                            </em>
+                            <p>{locale === 'zh' ? triage.reason : triage.reasonEn}</p>
+                            <small>
+                              {locale === 'zh' ? triage.suggestion : triage.suggestionEn}
+                            </small>
+                            {test.errorTrace ? (
+                              <code>{test.errorTrace.slice(0, 220)}</code>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="text-button"
+                              disabled={busy || triageBusyId !== null || !node.projectCode}
+                              onClick={() =>
+                                node.projectCode &&
+                                void saveFlakyFinding(test, node.projectCode)
+                              }
+                            >
+                              {triageBusyId === test.id ? (
+                                <RefreshCw size={11} className="spin" />
+                              ) : (
+                                <Brain size={11} />
+                              )}
+                              {t('记入任务记忆', 'Save to mission memory')}
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                )
+              })()}
               <div className="wr-nx-inspector__block">
                 <span className="mono-label">{t('最近测试结果', 'Latest test results')}</span>
                 <ul className="wr-nx-test-list">

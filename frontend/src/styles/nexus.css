@@ -1095,6 +1095,79 @@
 .wr-nx-test-list small { font-size: 9.5px; color: var(--accent-rose); overflow-wrap: anywhere; }
 .wr-nx-test-list small.is-flaky { color: var(--accent-amber); }
 
+.wr-nx-flaky-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wr-nx-flaky-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent-amber);
+  background: var(--bg-pill);
+}
+.wr-nx-flaky-list__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wr-nx-flaky-list__head strong {
+  font-size: 10.8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.wr-nx-flaky-list__head .pill {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  font-size: 8px;
+}
+.wr-nx-flaky-list em {
+  font-style: normal;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+.wr-nx-flaky-list p {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.wr-nx-flaky-list small {
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: var(--accent-cyan);
+}
+.wr-nx-flaky-list code {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  padding: 5px 6px;
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  line-height: 1.45;
+}
+.wr-nx-flaky-list .text-button {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  color: var(--accent-cyan);
+}
+.wr-nx-flaky-list .text-button:disabled { opacity: 0.5; }
+
 /* Semantic zoom: far away shows topology, close up shows detail. */
 .wr-nexus__world.is-far .wr-nx-repo__activity,
 .wr-nexus__world.is-far .wr-nx-repo__foot,
