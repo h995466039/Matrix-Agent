@@ -93,6 +93,60 @@ test('Research intent stops after read-only analysis without a plan', async () =
   }
 })
 
+test('Local answer mode replies without starting an engine', async () => {
+  const root = makeTempDir('relay-local-answer-')
+  const instance = await createTestApp(root)
+  const { app } = instance
+  try {
+    const config = instance.services.config.get()
+    instance.services.config.replace({ ...config, answerMode: 'local' })
+    const api = await createProject(app, root, 'API')
+    const spaceRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/spaces',
+      payload: {
+        name: 'Local answers',
+        brief: 'Use local persona replies.',
+        projectIds: [api.id],
+      },
+    })
+    const space = spaceRes.json().data.space
+    const taskRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/spaces/${space.id}/tasks`,
+      payload: {
+        name: 'Say halo locally',
+        brief: '请回复我一句 halo',
+        intent: 'ask',
+      },
+    })
+    const mission = taskRes.json().data.mission
+    await waitFor(async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/missions/${mission.id}/collaboration`,
+      })
+      return res.json().data.mission.phase === 'completed'
+    })
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    const snapshot = res.json().data
+    const answer = snapshot.turns.find((run: any) => run.turnKind === 'answer')
+    assert.ok(answer)
+    assert.match(answer.result.summary, /halo —/)
+    assert.ok(
+      snapshot.messages.some(
+        (message: any) =>
+          message.authorType === 'agent' && /halo —/.test(message.body),
+      ),
+    )
+  } finally {
+    await instance.close()
+  }
+})
+
 test('Ask intent replies without scanning code or creating worktrees', async () => {
   const root = makeTempDir('relay-answer-')
   const instance = await createTestApp(root)
@@ -174,6 +228,35 @@ test('Ask intent replies without scanning code or creating worktrees', async () 
       snapshot.actions.some((action: any) => action.kind === 'start_research'),
       JSON.stringify(snapshot.actions),
     )
+    const openMessages = snapshot.actions.find(
+      (action: any) => action.kind === 'open_messages',
+    )
+    const actionRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission.id}/actions/${openMessages.id}`,
+      payload: { kind: 'open_messages' },
+    })
+    assert.equal(actionRes.statusCode, 200, actionRes.body)
+    assert.equal(actionRes.json().data.log.status, 'completed')
+    const loggedRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    assert.ok(
+      loggedRes
+        .json()
+        .data.actionLog.some((entry: any) => entry.kind === 'open_messages'),
+    )
+    const summaryRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration?view=summary`,
+    })
+    assert.equal(summaryRes.statusCode, 200)
+    const summary = summaryRes.json().data
+    assert.equal(summary.turns.length, 0)
+    assert.equal(summary.messages.length, 0)
+    assert.equal(summary.threads.length, 2)
+    assert.ok(summary.actions.length > 0)
 
     const apiThread = snapshot.threads.find(
       (thread: any) => thread.projectCode === 'API',

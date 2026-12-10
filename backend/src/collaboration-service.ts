@@ -15,6 +15,9 @@ import type {
   MessageAuthorType,
   MessageType,
   Mission,
+  MissionAction,
+  MissionActionKind,
+  MissionActionLogEntry,
   MissionAnalysis,
   MissionDependency,
   MissionEdge,
@@ -111,6 +114,35 @@ interface MissionRowLite {
   phase?: string | null
   intent?: MissionIntent | null
   analysis_json?: string | null
+}
+
+interface ActionLogRow {
+  id: string
+  mission_id: string
+  action_id: string
+  kind: MissionActionKind
+  label: string
+  label_en: string
+  status: MissionActionLogEntry['status']
+  reason: string
+  result_json: string
+  created_at: string
+  completed_at: string | null
+}
+
+function mapActionLog(row: ActionLogRow): MissionActionLogEntry {
+  return {
+    id: row.id,
+    missionId: row.mission_id,
+    actionId: row.action_id,
+    kind: row.kind,
+    label: row.label,
+    labelEn: row.label_en,
+    status: row.status,
+    reason: row.reason,
+    createdAt: row.created_at,
+    ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+  }
 }
 
 interface ProjectRowLite {
@@ -745,7 +777,10 @@ export class CollaborationService {
     return this.runs.listRuns({ missionId, limit: 200, detail: false }).items
   }
 
-  getSnapshot(missionId: string): CollaborationSnapshot {
+  getSnapshot(
+    missionId: string,
+    options: { summary?: boolean } = {},
+  ): CollaborationSnapshot {
     this.ensureThreadsForMission(missionId)
     this.ensurePlan(missionId)
     const mission = this.missions.getMissionOnly(missionId)
@@ -771,6 +806,38 @@ export class CollaborationService {
       maxTurnsPerThread: DEFAULT_TURN_BUDGET,
       defaultRoundBudget: MAX_QUESTION_ROUNDS,
     }
+    const actions = buildMissionActions({
+      mission,
+      threads,
+      turns,
+      messages,
+      ...(plan ? { plan } : {}),
+    })
+    if (options.summary) {
+      // First paint keeps the mission shell, repository roster, contracts,
+      // relationships and coordinator actions. Heavy history stays on the
+      // full snapshot request that follows.
+      return {
+        mission,
+        threads,
+        edges: [],
+        messages: [],
+        turns: [],
+        escalations: [],
+        ...(plan ? { plan } : {}),
+        steps: [],
+        acks: [],
+        interfaces,
+        relations,
+        decisions: [],
+        progress: [],
+        verifications: [],
+        memory: [],
+        actions,
+        actionLog: this.listActionLog(missionId),
+        budget,
+      }
+    }
     return {
       mission,
       threads,
@@ -787,13 +854,8 @@ export class CollaborationService {
       progress: this.listProgress(missionId).filter((item) => stepIds.has(item.stepId)),
       verifications,
       memory: this.listMemory(missionId),
-      actions: buildMissionActions({
-        mission,
-        threads,
-        turns,
-        messages,
-        ...(plan ? { plan } : {}),
-      }),
+      actions,
+      actionLog: this.listActionLog(missionId),
       budget,
     }
   }
@@ -1732,11 +1794,187 @@ export class CollaborationService {
     return this.startAnswerTurn(mission, thread, question)
   }
 
+  async executeMissionAction(
+    missionId: string,
+    actionId: string,
+    input: { kind?: MissionActionKind } = {},
+  ): Promise<{
+    action: MissionAction
+    log: MissionActionLogEntry
+    runs: Run[]
+  }> {
+    const snapshot = this.getSnapshot(missionId)
+    const action = snapshot.actions.find(
+      (candidate) =>
+        candidate.id === actionId && (!input.kind || candidate.kind === input.kind),
+    )
+    if (!action) {
+      const logged = this.getActionLogById(missionId, actionId)
+      if (logged) {
+        return {
+          action: this.actionFromLog(logged),
+          log: logged,
+          runs: [],
+        }
+      }
+      throw new ApiError(
+        404,
+        'ACTION_NOT_AVAILABLE',
+        '这个动作已经不再可用。',
+        'This action is no longer available.',
+        { missionId, actionId },
+      )
+    }
+    if (!action.enabled) {
+      throw new ApiError(
+        409,
+        'ACTION_NOT_READY',
+        `现在不能执行「${action.label}」。`,
+        `Action "${action.labelEn}" is not ready.`,
+        { missionId, actionId, reason: action.reason },
+      )
+    }
+    const log = this.createActionLog(missionId, action)
+    try {
+      let runs: Run[] = []
+      switch (action.kind) {
+        case 'start_analysis':
+          await this.startAnalysis(missionId)
+          break
+        case 'start_research':
+          this.missions.update(missionId, { intent: 'research' })
+          await this.startAnalysis(missionId)
+          break
+        case 'approve_plan':
+          await this.approvePlan(missionId)
+          runs = await this.startImplementation(missionId)
+          break
+        case 'start_implementation':
+          runs = await this.startImplementation(missionId)
+          break
+        case 'wait':
+          throw new ApiError(
+            409,
+            'ACTION_NOT_READY',
+            '当前只能等待，没有可执行的动作。',
+            'The coordinator is waiting; no action is executable right now.',
+            { missionId, actionId },
+          )
+        default:
+          // View-only actions are recorded for audit and executed by the UI.
+          break
+      }
+      const completed = this.finishActionLog(log.id, 'completed', {
+        runs: runs.map((run) => run.id),
+        kind: action.kind,
+      })
+      return { action, log: completed, runs }
+    } catch (error) {
+      this.finishActionLog(log.id, 'failed', {
+        message: error instanceof Error ? error.message : String(error),
+        kind: action.kind,
+      })
+      throw error
+    }
+  }
+
+  private actionFromLog(log: MissionActionLogEntry): MissionAction {
+    return {
+      id: log.actionId,
+      kind: log.kind,
+      label: log.label,
+      labelEn: log.labelEn,
+      tone: 'ghost',
+      enabled: false,
+      reason: log.reason,
+      reasonEn: log.reason,
+      source: 'human',
+    }
+  }
+
+  private createActionLog(
+    missionId: string,
+    action: MissionAction,
+  ): MissionActionLogEntry {
+    const now = nowIso()
+    const id = makeId('ACT')
+    this.db
+      .prepare(
+        `INSERT INTO mission_action_log(
+          id, mission_id, action_id, kind, label, label_en, status, reason,
+          result_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, '{}', ?)`,
+      )
+      .run(
+        id,
+        missionId,
+        action.id,
+        action.kind,
+        action.label,
+        action.labelEn,
+        action.reason,
+        now,
+      )
+    return {
+      id,
+      missionId,
+      actionId: action.id,
+      kind: action.kind,
+      label: action.label,
+      labelEn: action.labelEn,
+      status: 'requested',
+      reason: action.reason,
+      createdAt: now,
+    }
+  }
+
+  private finishActionLog(
+    logId: string,
+    status: MissionActionLogEntry['status'],
+    result: Record<string, unknown>,
+  ): MissionActionLogEntry {
+    const now = nowIso()
+    this.db
+      .prepare(
+        'UPDATE mission_action_log SET status = ?, result_json = ?, completed_at = ? WHERE id = ?',
+      )
+      .run(status, JSON.stringify(result), now, logId)
+    const row = this.db
+      .prepare('SELECT * FROM mission_action_log WHERE id = ?')
+      .get(logId) as unknown as ActionLogRow
+    return mapActionLog(row)
+  }
+
+  private getActionLogById(
+    missionId: string,
+    actionId: string,
+  ): MissionActionLogEntry | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM mission_action_log WHERE mission_id = ? AND action_id = ? ORDER BY created_at DESC LIMIT 1',
+      )
+      .get(missionId, actionId) as unknown as ActionLogRow | undefined
+    return row ? mapActionLog(row) : undefined
+  }
+
+  private listActionLog(missionId: string): MissionActionLogEntry[] {
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM mission_action_log WHERE mission_id = ? ORDER BY created_at DESC LIMIT 30',
+      )
+      .all(missionId) as unknown as ActionLogRow[]
+    return rows.map(mapActionLog)
+  }
+
   private async startAnswerTurn(
     mission: MissionRowLite,
     thread: MissionThread,
     question: string,
   ): Promise<Run> {
+    const config = this.config.get()
+    if (config.answerMode === 'local') {
+      return this.startLocalAnswer(mission, thread, question)
+    }
     return this.createTurn(mission.id, thread.id, {
       kind: 'answer',
       task: `回答：${question.slice(0, 32)}`,
@@ -1744,6 +1982,75 @@ export class CollaborationService {
       prompt: this.buildAnswerPrompt(mission, thread, question),
       skipCoordinator: true,
     })
+  }
+
+  private async startLocalAnswer(
+    mission: MissionRowLite,
+    thread: MissionThread,
+    question: string,
+  ): Promise<Run> {
+    const last = this.db
+      .prepare(
+        'SELECT id, turn_index FROM runs WHERE thread_id = ? ORDER BY turn_index DESC, created_at DESC LIMIT 1',
+      )
+      .get(thread.id) as { id: string; turn_index: number | null } | undefined
+    const turnIndex = Number(last?.turn_index ?? 0) + 1
+    const answer = this.localAnswer(thread, question)
+    const { run } = await this.runs.createRun({
+      missionId: mission.id,
+      projectId: thread.projectId,
+      task: `回答：${question.slice(0, 32)}`,
+      taskEn: 'Quick answer',
+      prompt: this.buildAnswerPrompt(mission, thread, question),
+      threadId: thread.id,
+      turnIndex,
+      turnKind: 'answer',
+      turnState: 'queued',
+      ...(last?.id ? { parentRunId: last.id } : {}),
+      deferStart: true,
+      skipProbe: true,
+    })
+    const now = nowIso()
+    const allowed = this.db
+      .prepare('SELECT allowed_harnesses_json FROM projects WHERE id = ?')
+      .get(thread.projectId) as { allowed_harnesses_json: string } | undefined
+    const reviewer = parseJson<Harness[]>(allowed?.allowed_harnesses_json ?? '[]', [])[0] ?? 'PI'
+    const result = {
+      summary: answer,
+      summaryEn: answer,
+      contractImpact: '',
+      contractImpactEn: '',
+      crossReview: {
+        reviewer,
+        state: 'pending',
+        note: '',
+        noteEn: '',
+        updatedAt: now,
+      },
+      acceptanceChecks: [],
+      testCases: [],
+      rawLogs: [],
+    }
+    this.db
+      .prepare(
+        "UPDATE runs SET result_json = ?, phase = '问答完成', phase_en = 'Answer completed', current_activity = ?, current_activity_en = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(JSON.stringify(result), answer, answer, now, now, run.id)
+    const completed = await this.runs.completeRun(run.id, 'Local quick answer')
+    await this.finalizeAnswerTurn(completed, thread)
+    return completed
+  }
+
+  private localAnswer(thread: MissionThread, question: string): string {
+    const greeting = /halo|hello|你好|嗨|^hi\b/i.test(question.trim())
+    const preview = question.trim().length > 80 ? `${question.trim().slice(0, 77)}…` : question.trim()
+    if (greeting) {
+      return `halo — 我是 ${thread.projectCode} 仓库的 ${thread.role}。`
+    }
+    const zh = /[\u4e00-\u9fff]/.test(question)
+    return zh
+      ? `收到：「${preview}」。我是 ${thread.projectCode} 仓库的 ${thread.role}，本轮使用本地快速回复，未读取代码。需要代码证据时请转为调研或开发。`
+      : `Got it: "${preview}". I am ${thread.projectCode} (${thread.role}) replying locally without reading code. Switch to research or build when evidence is needed.`
   }
 
   private buildAnswerPrompt(

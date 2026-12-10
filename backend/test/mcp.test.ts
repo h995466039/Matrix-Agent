@@ -62,6 +62,8 @@ test('MCP handshake, catalog, resources, prompts, and the full control loop', as
       'create_space',
       'create_space_task',
       'get_collaboration',
+      'get_mission_summary',
+      'run_mission_action',
       'run_action',
       'request_adversarial_review',
       'ask_repo_thread',

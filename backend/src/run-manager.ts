@@ -343,6 +343,7 @@ export class RunManager {
     baseCommit?: string
     reviewRequired?: boolean
     deferStart?: boolean
+    skipProbe?: boolean
   }): Promise<{ run: RunView; lockAcquired: boolean }> {
     const mission = this.db
       .prepare('SELECT * FROM missions WHERE id = ?')
@@ -397,7 +398,7 @@ export class RunManager {
         { projectId: project.id, harness: harness ?? null, allowedHarnesses: allowed },
       )
     }
-    await this.probes.ensureAvailable(harness)
+    if (!input.skipProbe) await this.probes.ensureAvailable(harness)
 
     const config = this.config.get()
     const runId = makeId('RUN')

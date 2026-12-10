@@ -960,6 +960,15 @@ export function WarRoomSettings({
                     detail={t('交接时打包决策、改动和未决问题。', 'Package decisions, changes and open questions on handoff.')}
                   />
                   <Toggle
+                    checked={draft.answerMode === 'engine'}
+                    onChange={(value) => patch({ answerMode: value ? 'engine' : 'local' })}
+                    label={t('问答使用真实引擎', 'Use real engines for quick answers')}
+                    detail={t(
+                      '关闭后问答使用本地人设回复，不启动 CLI、不读代码；调研和开发仍走真实引擎。',
+                      'When off, quick answers use a local persona without a CLI or code access; research and build still use engines.',
+                    )}
+                  />
+                  <Toggle
                     checked={draft.liveSimulation}
                     onChange={(value) => patch({ liveSimulation: value })}
                     label={t('演习模式（不写真实仓库）', 'Sandbox mode (no real writes)')}

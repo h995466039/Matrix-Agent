@@ -358,6 +358,7 @@ const platformConfigSchema = z.object({
   oneWriterPerRepo: z.boolean(),
   requireCrossReview: z.boolean(),
   autoContextCapsule: z.boolean(),
+  answerMode: z.enum(['engine', 'local']),
   worktreeRoot: z.string().trim().min(1),
   branchTemplate: z.string().trim().min(1),
   liveSimulation: z.boolean(),
@@ -459,6 +460,25 @@ const sendMessageSchema = z.object({
 
 const askThreadSchema = z.object({
   question: z.string().trim().min(1),
+})
+
+const executeMissionActionSchema = z.object({
+  kind: z
+    .enum([
+      'wait',
+      'open_messages',
+      'open_repo_chat',
+      'start_analysis',
+      'start_research',
+      'approve_plan',
+      'start_implementation',
+      'run_verification',
+      'request_review',
+      'export_brief',
+      'replay',
+      'new_task',
+    ])
+    .optional(),
 })
 
 const updateInterfaceSchema = z.object({
@@ -1030,8 +1050,29 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
 
   app.get(`${prefix}/missions/:missionId/collaboration`, async (request, reply) => {
     const { missionId } = request.params as { missionId: string }
-    return okCompressed(request, reply, services.collaboration.getSnapshot(missionId))
+    const query = request.query as { view?: string } | undefined
+    return okCompressed(
+      request,
+      reply,
+      services.collaboration.getSnapshot(missionId, {
+        summary: query?.view === 'summary',
+      }),
+    )
   })
+
+  app.post(
+    `${prefix}/missions/:missionId/actions/:actionId`,
+    async (request, reply) => {
+      const { missionId, actionId } = request.params as {
+        missionId: string
+        actionId: string
+      }
+      const body = parseWith(executeMissionActionSchema, request.body ?? {})
+      return ok(
+        await services.collaboration.executeMissionAction(missionId, actionId, body),
+      )
+    },
+  )
 
   app.patch(`${prefix}/missions/:missionId/threads/:threadId`, async (request, reply) => {
     const { missionId, threadId } = request.params as { missionId: string; threadId: string }

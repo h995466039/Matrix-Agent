@@ -10,6 +10,9 @@ import type {
   InboxItem,
   MessageType,
   Mission,
+  MissionAction,
+  MissionActionKind,
+  MissionActionLogEntry,
   MissionDecision,
   MissionEdge,
   MissionIntent,
@@ -484,6 +487,29 @@ export function getInbox(
 
 export function getCollaboration(missionId: string): Promise<CollaborationSnapshot> {
   return request(`/missions/${encodeURIComponent(missionId)}/collaboration`)
+}
+
+export function getCollaborationSummary(
+  missionId: string,
+): Promise<CollaborationSnapshot> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/collaboration?view=summary`,
+  )
+}
+
+export function executeMissionAction(
+  missionId: string,
+  actionId: string,
+  kind?: MissionActionKind,
+): Promise<{
+  action: MissionAction
+  log: MissionActionLogEntry
+  runs: Run[]
+}> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/actions/${encodeURIComponent(actionId)}`,
+    { method: 'POST', body: JSON.stringify(kind ? { kind } : {}) },
+  )
 }
 
 export function launchMission(missionId: string): Promise<{ runs: Run[] }> {

@@ -103,6 +103,7 @@ export function createDefaultConfig(env: RuntimeEnvironment): PlatformConfigRunt
     oneWriterPerRepo: true,
     requireCrossReview: true,
     autoContextCapsule: true,
+    answerMode: 'engine',
     worktreeRoot: env.worktreesRoot,
     branchTemplate: 'relay/{mission}/{project}/{task}/{runId}',
     liveSimulation: false,

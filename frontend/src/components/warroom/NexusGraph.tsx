@@ -1604,9 +1604,35 @@ export function NexusGraph({
     () => model.nodes.filter((node) => nodeVisible(node, layers)),
     [layers, model.nodes],
   )
+  const renderedNodes = useMemo(() => {
+    const NODE_BUDGET = 72
+    const SATELLITE_BUDGET_PER_REPO = 8
+    if (visibleNodes.length <= NODE_BUDGET) return visibleNodes
+    const keep = new Set<string>()
+    const perRepo = new Map<string, number>()
+    for (const node of visibleNodes) {
+      if (node.kind === 'core' || node.kind === 'repo' || node.id === selectedId || node.id === hoverId) {
+        keep.add(node.id)
+        continue
+      }
+    }
+    for (const node of visibleNodes) {
+      if (keep.has(node.id)) continue
+      if (!node.projectCode) {
+        keep.add(node.id)
+        continue
+      }
+      const count = perRepo.get(node.projectCode) ?? 0
+      if (count >= SATELLITE_BUDGET_PER_REPO) continue
+      perRepo.set(node.projectCode, count + 1)
+      keep.add(node.id)
+    }
+    return visibleNodes.filter((node) => keep.has(node.id))
+  }, [hoverId, selectedId, visibleNodes])
+  const hiddenNodeCount = visibleNodes.length - renderedNodes.length
   const visibleNodeIds = useMemo(
-    () => new Set(visibleNodes.map((node) => node.id)),
-    [visibleNodes],
+    () => new Set(renderedNodes.map((node) => node.id)),
+    [renderedNodes],
   )
   const visibleEdges = useMemo(
     () =>
@@ -1627,8 +1653,8 @@ export function NexusGraph({
   }, [selectedEdgeId, selectedId, visibleEdges, visibleNodeIds])
 
   const nodeById = useMemo(
-    () => new Map(visibleNodes.map((node) => [node.id, node])),
-    [visibleNodes],
+    () => new Map(renderedNodes.map((node) => [node.id, node])),
+    [renderedNodes],
   )
   const relatedIds = useMemo(() => {
     const focus = selectedId ?? hoverId
@@ -3654,7 +3680,7 @@ export function NexusGraph({
             ) : null}
           </svg>
 
-          {visibleNodes.map((node) => {
+          {renderedNodes.map((node) => {
             const point = positions[node.id]
             if (!point) return null
             if (node.kind === 'core') {
@@ -3735,6 +3761,11 @@ export function NexusGraph({
               <span><strong>{stats.testMatrices}</strong> {t('测试矩阵', 'test sets')}</span>
             ) : stats.tests > 0 ? (
               <span><strong>{stats.tests}</strong> {t('测试通过', 'tests')}</span>
+            ) : null}
+            {hiddenNodeCount > 0 ? (
+              <span title={t('为保证流畅已折叠次要节点，点击仓库查看详情', 'Minor nodes are collapsed for performance; open a repo for details')}>
+                <strong>{hiddenNodeCount}</strong> {t('已折叠', 'collapsed')}
+              </span>
             ) : null}
           </div>
         </div>
@@ -4369,7 +4400,7 @@ export function NexusGraph({
           }}
         >
           <svg viewBox={`0 0 ${WORLD.width} ${WORLD.height}`} preserveAspectRatio="xMidYMid meet">
-            {visibleNodes.map((node) => {
+            {renderedNodes.map((node) => {
               const point = positions[node.id]
               if (!point) return null
               return (

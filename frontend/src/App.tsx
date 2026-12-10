@@ -29,9 +29,11 @@ import {
   deleteEdge as apiDeleteEdge,
   deleteMissionMemory as apiDeleteMissionMemory,
   deleteMissionRelation as apiDeleteMissionRelation,
+  executeMissionAction as apiExecuteMissionAction,
   freezeMissionInterface,
   getBootstrap,
   getCollaboration,
+  getCollaborationSummary,
   guideRun as apiGuideRun,
   pauseRun as apiPauseRun,
   probeHarnesses,
@@ -50,7 +52,6 @@ import {
   subscribeToEvents,
   unlockProject as apiUnlockProject,
   updateAgent as apiUpdateAgent,
-  updateMission as apiUpdateMission,
   updateMissionMemory as apiUpdateMissionMemory,
   updateProject as apiUpdateProject,
   updateSpace as apiUpdateSpace,
@@ -75,6 +76,7 @@ import type {
   CustomAgent,
   Locale,
   Mission,
+  MissionAction,
   MissionIntent,
   PlatformConfig,
   Project,
@@ -99,6 +101,7 @@ const EMPTY_CONFIG: PlatformConfig = {
   oneWriterPerRepo: true,
   requireCrossReview: true,
   autoContextCapsule: true,
+  answerMode: 'engine',
   worktreeRoot: '',
   branchTemplate: 'relay/{mission}/{project}/{task}/{runId}',
   liveSimulation: false,
@@ -140,10 +143,13 @@ function normalizeSnapshot(raw: CollaborationSnapshot): CollaborationSnapshot {
     steps: raw.steps ?? [],
     acks: raw.acks ?? [],
     interfaces: raw.interfaces ?? [],
+    relations: raw.relations ?? [],
     decisions: raw.decisions ?? [],
     progress: raw.progress ?? [],
     verifications: raw.verifications ?? [],
     memory: raw.memory ?? [],
+    actions: raw.actions ?? [],
+    actionLog: raw.actionLog ?? [],
     budget: raw.budget ?? { maxTurnsPerThread: 20, defaultRoundBudget: 4 },
   }
 }
@@ -226,6 +232,7 @@ function WarRoomApp({
 
   const refreshTimerRef = useRef<number | null>(null)
   const snapshotTimerRef = useRef<number | null>(null)
+  const snapshotRequestRef = useRef(0)
   const refreshPromiseRef = useRef<Promise<void> | null>(null)
   const lastAlertSignatureRef = useRef('')
 
@@ -303,20 +310,49 @@ function WarRoomApp({
 
   const loadSnapshot = useCallback(async (missionId: string | undefined) => {
     if (!missionId) {
+      snapshotRequestRef.current += 1
       setSnapshot(null)
       return
     }
+    const requestId = ++snapshotRequestRef.current
     try {
       const data = normalizeSnapshot(await getCollaboration(missionId))
-      setSnapshot(data)
+      if (requestId === snapshotRequestRef.current) setSnapshot(data)
     } catch {
       // ignore transient fetch errors
     }
   }, [])
 
+  const loadMissionProgressive = useCallback(async (missionId: string | undefined) => {
+    if (!missionId) {
+      snapshotRequestRef.current += 1
+      setSnapshot(null)
+      return
+    }
+    const requestId = ++snapshotRequestRef.current
+    try {
+      const summary = normalizeSnapshot(await getCollaborationSummary(missionId))
+      if (requestId !== snapshotRequestRef.current) return
+      setSnapshot(summary)
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve())
+      })
+      const full = normalizeSnapshot(await getCollaboration(missionId))
+      if (requestId === snapshotRequestRef.current) setSnapshot(full)
+    } catch {
+      // Summary is an optimization; fall back to the full snapshot.
+      try {
+        const full = normalizeSnapshot(await getCollaboration(missionId))
+        if (requestId === snapshotRequestRef.current) setSnapshot(full)
+      } catch {
+        // ignore transient fetch errors
+      }
+    }
+  }, [])
+
   useEffect(() => {
-    void loadSnapshot(selectedMission?.id)
-  }, [loadSnapshot, selectedMission?.id])
+    void loadMissionProgressive(selectedMission?.id)
+  }, [loadMissionProgressive, selectedMission?.id])
 
   useEffect(() => {
     if (!selectedMission?.id) return
@@ -530,16 +566,28 @@ function WarRoomApp({
     }
   }
 
-  const handleStartResearch = async () => {
+  const handleExecuteMissionAction = async (action: MissionAction) => {
     if (!selectedMission) return
-    await runAction(async () => {
-      await apiUpdateMission(selectedMission.id, {
-        intent: 'research',
-        dependencies: selectedMission.dependencies,
-        gates: selectedMission.gates,
+    await runAction(
+      () => apiExecuteMissionAction(selectedMission.id, action.id, action.kind),
+      action.label,
+    )
+  }
+
+  const handleLogMissionAction = (action: MissionAction) => {
+    if (!selectedMission) return
+    void apiExecuteMissionAction(selectedMission.id, action.id, action.kind)
+      .then((result) => {
+        setSnapshot((current) =>
+          current
+            ? {
+                ...current,
+                actionLog: [result.log, ...(current.actionLog ?? [])].slice(0, 30),
+              }
+            : current,
+        )
       })
-      await startMissionAnalysis(selectedMission.id)
-    }, t('已转为只读调研', 'Converted to read-only research'))
+      .catch(() => undefined)
   }
 
   const handleSubmitCommand = async (
@@ -821,7 +869,8 @@ function WarRoomApp({
             )
           }}
           onSubmitCommand={handleSubmitCommand}
-          onStartResearch={handleStartResearch}
+          onExecuteMissionAction={handleExecuteMissionAction}
+          onLogMissionAction={handleLogMissionAction}
           onSetComposeNewTaskMode={setComposeNewTaskMode}
           onNotify={notify}
         />

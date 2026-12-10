@@ -1031,6 +1031,46 @@ export function WarRoomDrawer({
                   </ul>
                 </div>
               ) : null}
+              {(snapshot?.actionLog ?? []).length > 0 ? (
+                <div className="wr-card">
+                  <div className="wr-card__head">
+                    <span className="wr-card__title">
+                      {t('协调员动作记录', 'Coordinator action log')}
+                    </span>
+                    <span className="mono-label">{snapshot?.actionLog?.length}</span>
+                  </div>
+                  <ul className="wr-event-list">
+                    {(snapshot?.actionLog ?? []).slice(0, 8).map((entry) => (
+                      <li key={entry.id}>
+                        <div className="wr-event-list__meta">
+                          <span
+                            className={`pill ${
+                              entry.status === 'completed'
+                                ? 'pill--ok'
+                                : entry.status === 'failed'
+                                  ? 'pill--danger'
+                                  : 'pill--warn'
+                            }`}
+                          >
+                            {entry.status === 'completed'
+                              ? t('已完成', 'Done')
+                              : entry.status === 'failed'
+                                ? t('失败', 'Failed')
+                                : t('已请求', 'Requested')}
+                          </span>
+                          <span className="mono">
+                            {formatTimestamp(entry.createdAt, locale)}
+                          </span>
+                        </div>
+                        <strong>{locale === 'zh' ? entry.label : entry.labelEn}</strong>
+                        <span className="muted" style={{ fontSize: 11 }}>
+                          {entry.reason}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </div>
           </>
         ) : null}

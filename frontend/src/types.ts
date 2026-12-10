@@ -235,6 +235,19 @@ export interface MissionAction {
   source: 'coordinator' | 'system' | 'human'
 }
 
+export interface MissionActionLogEntry {
+  id: string
+  missionId: string
+  actionId: string
+  kind: MissionActionKind
+  label: string
+  labelEn: string
+  status: 'requested' | 'completed' | 'failed'
+  reason: string
+  createdAt: string
+  completedAt?: string
+}
+
 export type AnalysisState = 'idle' | 'planning' | 'running' | 'complete' | 'blocked'
 
 export type AnalysisDirection = 'provides' | 'consumes' | 'both'
@@ -857,6 +870,7 @@ export interface CollaborationSnapshot {
   verifications: MissionVerification[]
   memory: MissionMemoryEntry[]
   actions: MissionAction[]
+  actionLog: MissionActionLogEntry[]
   budget: {
     maxTurnsPerThread: number
     defaultRoundBudget: number
@@ -947,6 +961,7 @@ export interface PlatformConfig {
   oneWriterPerRepo: boolean
   requireCrossReview: boolean
   autoContextCapsule: boolean
+  answerMode: 'engine' | 'local'
   worktreeRoot: string
   branchTemplate: string
   liveSimulation: boolean

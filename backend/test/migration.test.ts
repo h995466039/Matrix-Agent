@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { BASE_SCHEMA, RelayDatabase } from '../src/db.js'
 import { makeTempDir } from './helper.js'
 
-test('v1 database migrates to v12, backfills threads/edges/turn fields and seeds agents', () => {
+test('v1 database migrates to v13, backfills threads/edges/turn fields and seeds agents', () => {
   const root = makeTempDir('relay-migration-')
   const filename = path.join(root, 'relay.db')
   const now = '2026-12-04T00:00:00.000Z'
@@ -86,11 +86,21 @@ test('v1 database migrates to v12, backfills threads/edges/turn fields and seeds
   const db = new RelayDatabase(filename)
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 12)
+    assert.equal(Number(version.user_version), 13)
     const meta = db
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string }
-    assert.equal(meta.value, '12')
+    assert.equal(meta.value, '13')
+    const actionLog = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mission_action_log'",
+      )
+      .get() as { name: string } | undefined
+    assert.ok(actionLog)
+    const legacyIntent = db
+      .prepare('SELECT intent FROM missions WHERE id = ?')
+      .get('MSN-LEGACY') as { intent: string }
+    assert.equal(legacyIntent.intent, 'build')
     const coordinator = db
       .prepare('SELECT coordinator_json FROM missions WHERE id = ?')
       .get('MSN-LEGACY') as { coordinator_json: string }

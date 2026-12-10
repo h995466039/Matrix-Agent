@@ -108,9 +108,12 @@ npm run mcp
 | `list_space_tasks` / `create_space_task` | 空间任务；可选 `intent`（`ask / research / build / test / review / coordinate`），`ask` 走轻量问答 |
 | `list_missions` / `get_mission` / `create_mission` / `update_mission` / `cancel_mission` | 任务生命周期 |
 | `start_analysis` / `start_implementation` / `dispatch_projects` / `create_mission_run` / `approve_plan` / `launch_mission` | 分析、计划、派发 |
-| `get_collaboration` / `list_decisions` / `resolve_decision` | 驾驶舱快照与人工决策 |
+| `get_collaboration` / `get_mission_summary` / `list_decisions` / `resolve_decision` | 驾驶舱快照、轻量摘要与人工决策 |
+| `run_mission_action` | 执行或审计协调员动作，结果写入 `mission_action_log` |
 | `update_interface` / `freeze_interface` / `retry_step` / `skip_step` / `accept_step` / `rework_step` | 接口契约与步骤控制 |
 | `list_mission_memory` / `add_mission_memory` / `update_mission_memory` / `delete_mission_memory` | 任务共享记忆：事实、决策、约束、未知数、假设、发现 |
+
+问答模式通过平台配置 `answerMode` 控制：`engine` 调用真实引擎，`local` 使用本地人设直接回复；调研、开发和测试不受影响。
 
 ### 线程、消息与收件箱
 

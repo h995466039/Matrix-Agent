@@ -334,6 +334,7 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
         oneWriterPerRepo: booleanField('Keep at most one writer run per repository.'),
         requireCrossReview: booleanField('Require cross-repository review.'),
         autoContextCapsule: booleanField('Automatically create context capsules.'),
+        answerMode: enumField(['engine', 'local'], 'Quick answer mode: real engine or local persona.'),
         worktreeRoot: stringField('Root directory for Git worktrees.'),
         branchTemplate: stringField('Branch name template.'),
         density: enumField(['comfortable', 'compact'], 'UI density.'),
@@ -359,6 +360,7 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
           'oneWriterPerRepo',
           'requireCrossReview',
           'autoContextCapsule',
+          'answerMode',
           'worktreeRoot',
           'branchTemplate',
           'density',
@@ -1081,6 +1083,58 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
       run: (args) => ({
         snapshot: bounded(services.collaboration.getSnapshot(requireString(args, 'missionId'))),
       }),
+    },
+    {
+      name: 'get_mission_summary',
+      title: 'Get mission summary',
+      description:
+        'Read a lightweight mission summary with coordinator actions; heavy messages, runs and evidence stay out of the payload.',
+      inputSchema: objectField({ missionId: stringField('Mission id.') }, { required: ['missionId'] }),
+      annotations: { readOnlyHint: true },
+      run: (args) => ({
+        snapshot: bounded(
+          services.collaboration.getSnapshot(requireString(args, 'missionId'), {
+            summary: true,
+          }),
+        ),
+      }),
+    },
+    {
+      name: 'run_mission_action',
+      title: 'Run coordinator action',
+      description:
+        'Execute or audit one coordinator action from the mission summary. View-only actions are recorded and the UI opens the panel.',
+      inputSchema: objectField(
+        {
+          missionId: stringField('Mission id.'),
+          actionId: stringField('Action id from the collaboration snapshot.'),
+          kind: enumField(
+            [
+              'wait',
+              'open_messages',
+              'open_repo_chat',
+              'start_analysis',
+              'start_research',
+              'approve_plan',
+              'start_implementation',
+              'run_verification',
+              'request_review',
+              'export_brief',
+              'replay',
+              'new_task',
+            ],
+            'Action kind.',
+          ),
+        },
+        { required: ['missionId', 'actionId'] },
+      ),
+      annotations: { destructiveHint: true },
+      run: (args) =>
+        services.collaboration.executeMissionAction(
+          requireString(args, 'missionId'),
+          requireString(args, 'actionId'),
+          { kind: args.kind as any },
+        ),
     },
     {
       name: 'list_decisions',

@@ -97,7 +97,8 @@ interface WarRoomCanvasProps {
   onDeleteMemory: (memoryId: string) => Promise<void>
   onRequestReview: (runId: string) => Promise<void>
   onSubmitCommand: (text: string, targetCode: string, asNewTask: boolean, intent: MissionIntent) => Promise<void>
-  onStartResearch: () => Promise<void>
+  onExecuteMissionAction: (action: MissionAction) => Promise<void>
+  onLogMissionAction: (action: MissionAction) => void
   onSetComposeNewTaskMode: (value: boolean) => void
   onNotify: (title: string, detail?: string) => void
 }
@@ -403,7 +404,8 @@ export function WarRoomCanvas({
   onDeleteMemory,
   onRequestReview,
   onSubmitCommand,
-  onStartResearch,
+  onExecuteMissionAction,
+  onLogMissionAction,
   onSetComposeNewTaskMode,
   onNotify,
 }: WarRoomCanvasProps) {
@@ -1264,17 +1266,20 @@ export function WarRoomCanvas({
 
   const runMissionAction = (action: MissionAction) => {
     if (!action.enabled) return
+    const serverKinds = new Set([
+      'start_analysis',
+      'start_research',
+      'approve_plan',
+      'start_implementation',
+    ])
+    if (serverKinds.has(action.kind)) {
+      void onExecuteMissionAction(action)
+      return
+    }
+    onLogMissionAction(action)
     switch (action.kind) {
       case 'open_messages':
         onOpenMessages()
-        return
-      case 'approve_plan':
-      case 'start_analysis':
-      case 'start_implementation':
-        onPrimaryAction()
-        return
-      case 'start_research':
-        void onStartResearch()
         return
       case 'export_brief':
         void exportDeliveryBrief()

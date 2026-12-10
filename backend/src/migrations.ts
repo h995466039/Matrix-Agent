@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 interface MissionRow {
   id: string
@@ -696,6 +696,28 @@ function migrateV12(db: RelayDatabase): void {
   addColumn(db, 'missions', 'intent', "TEXT NOT NULL DEFAULT 'build'")
 }
 
+function migrateV13(db: RelayDatabase): void {
+  // Coordinator action audit: every top-bar action request is recorded even
+  // when it only opens a local panel. Server-side actions also store a result.
+  db.exec(`
+CREATE TABLE IF NOT EXISTS mission_action_log (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  action_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  label_en TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'requested',
+  reason TEXT NOT NULL DEFAULT '',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_action_log_mission ON mission_action_log(mission_id, created_at DESC);
+`)
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -766,6 +788,12 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV12(db)
       db.exec('PRAGMA user_version = 12')
+    })
+  }
+  if (version < 13) {
+    db.transaction(() => {
+      migrateV13(db)
+      db.exec('PRAGMA user_version = 13')
     })
   }
   db.prepare(
