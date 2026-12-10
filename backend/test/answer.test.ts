@@ -31,6 +31,68 @@ async function waitFor(
   throw new Error('Timed out waiting for answer round')
 }
 
+test('Research intent stops after read-only analysis without a plan', async () => {
+  const root = makeTempDir('relay-research-')
+  const instance = await createTestApp(root)
+  const { app } = instance
+  try {
+    const api = await createProject(app, root, 'API')
+    const web = await createProject(app, root, 'WEB')
+    const spaceRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/spaces',
+      payload: {
+        name: 'Research space',
+        brief: 'Investigate without implementing.',
+        projectIds: [api.id, web.id],
+      },
+    })
+    assert.equal(spaceRes.statusCode, 201, spaceRes.body)
+    const space = spaceRes.json().data.space
+    const taskRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/spaces/${space.id}/tasks`,
+      payload: {
+        name: 'Investigate checkout',
+        brief: '调研 checkout 链路，只读，不要写代码。',
+        intent: 'research',
+      },
+    })
+    assert.equal(taskRes.statusCode, 201, taskRes.body)
+    const mission = taskRes.json().data.mission
+    assert.equal(mission.intent, 'research')
+
+    await waitFor(async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/missions/${mission.id}/collaboration`,
+      })
+      const snapshot = res.json().data
+      return (
+        snapshot.mission.phase === 'completed' &&
+        snapshot.mission.analysis.state === 'complete'
+      )
+    })
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    const snapshot = res.json().data
+    assert.equal(snapshot.plan, undefined)
+    assert.equal(snapshot.mission.intent, 'research')
+    assert.equal(
+      snapshot.turns.filter((run: any) =>
+        ['work', 'align', 'verify'].includes(run.turnKind),
+      ).length,
+      0,
+    )
+    assert.ok(snapshot.turns.some((run: any) => run.turnKind === 'analysis'))
+  } finally {
+    await instance.close()
+  }
+})
+
 test('Ask intent replies without scanning code or creating worktrees', async () => {
   const root = makeTempDir('relay-answer-')
   const instance = await createTestApp(root)

@@ -103,7 +103,7 @@
 
 ### 1.14 任务意图、协调员动作与单仓会话
 
-- 新建任务可选择 `ask / research / build / test / review / coordinate`；`ask` 使用轻量 `answer` 回合，cwd 是临时目录，不读仓库、不建 worktree、不申请写锁、不生成 Diff。
+- 新建任务可选择 `ask / research / build / test / review / coordinate`；`ask` 使用轻量 `answer` 回合，cwd 是临时目录，不读仓库、不建 worktree、不申请写锁、不生成 Diff；`research` 在只读分析完成后直接结束，不生成计划、不对齐、不实现。
 - 协调员在快照里返回 `actions[]`，前端顶部只渲染这些动作，并展示“为什么现在可以做这个动作”；固定按钮退化为兜底。
 - 仓库检查器和运行抽屉提供「单独对话」，聊天消息按 `thread_id / to_thread_id` 过滤，可直接提问并触发答案回合。
 - 消息抽屉默认只渲染最近 80 条，可继续加载更早消息，避免长历史一次性进入 DOM。

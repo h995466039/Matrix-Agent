@@ -801,6 +801,7 @@ export class CollaborationService {
   private ensurePlan(missionId: string): void {
     if (this.currentPlan(missionId)) return
     const mission = this.missionRow(missionId)
+    if (mission.intent === 'research' || mission.intent === 'ask') return
     const analysis = this.readAnalysis(mission)
     if (
       !analysis.plan ||
@@ -2716,9 +2717,11 @@ export class CollaborationService {
     }
     this.writeAnalysis(missionId, complete)
     const now = nowIso()
-    const createdPlan = participants.size
-      ? this.createPlanFromAnalysis(missionId, complete)
-      : undefined
+    const isResearch = mission.intent === 'research'
+    const createdPlan =
+      !isResearch && participants.size
+        ? this.createPlanFromAnalysis(missionId, complete)
+        : undefined
     if (createdPlan) {
       this.kernel.classifyPlanAlignment({
         missionId,
@@ -2739,16 +2742,25 @@ export class CollaborationService {
         })
       }
     }
+    const nextPhase = isResearch
+      ? 'completed'
+      : participants.size && !blocked
+        ? 'aligning'
+        : participants.size
+          ? 'aligning'
+          : 'completed'
+    const nextStatus = isResearch
+      ? 'completed'
+      : participants.size
+        ? blocked
+          ? 'blocked'
+          : 'planned'
+        : 'completed'
     this.db
       .prepare(
         `UPDATE missions SET phase = ?, status = ?, updated_at = ? WHERE id = ?`,
       )
-      .run(
-        participants.size && !blocked ? 'aligning' : participants.size ? 'aligning' : 'completed',
-        participants.size ? (blocked ? 'blocked' : 'planned') : 'completed',
-        now,
-        missionId,
-      )
+      .run(nextPhase, nextStatus, now, missionId)
     this.createMessage({
       missionId,
       threadId: undefined,
@@ -2756,21 +2768,21 @@ export class CollaborationService {
       authorName: 'RELAY',
       toThreadId: undefined,
       type: 'note',
-      topic: 'analysis-plan',
+      topic: isResearch ? 'research-report' : 'analysis-plan',
       body: clampText(
-        `分析完成：${plan.summary}\n参与：${plan.participants.join('、') || '无'}\n不参与：${plan.skipped.join('、') || '无'}${
+        `${isResearch ? '调研完成' : '分析完成'}：${plan.summary}\n参与：${plan.participants.join('、') || '无'}\n不参与：${plan.skipped.join('、') || '无'}${
           plan.warnings.length ? `\n提示：${plan.warnings.join('；')}` : ''
         }`,
         MAX_MESSAGE_BYTES,
       ),
       requiresHuman: false,
       round: 0,
-      sourceKey: `analysis-plan:${missionId}`,
+      sourceKey: `${isResearch ? 'research-report' : 'analysis-plan'}:${missionId}`,
     })
     this.events.emitTicker({
       code: mission.code,
-      text: `任务「${mission.name}」仓库分析完成：${plan.summary}`,
-      textEn: `Repository analysis finished for ${mission.name}: ${plan.summary}`,
+      text: `${isResearch ? '调研' : '仓库分析'}完成：${plan.summary}`,
+      textEn: `${isResearch ? 'Research' : 'Repository analysis'} finished: ${plan.summary}`,
       missionId,
     })
     this.runs.refreshMissionStatus(missionId)
