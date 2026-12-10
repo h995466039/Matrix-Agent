@@ -18,6 +18,7 @@ import type {
   MissionAnalysis,
   MissionDependency,
   MissionEdge,
+  MissionIntent,
   MissionMessage,
   MissionRelation,
   MissionThread,
@@ -31,6 +32,7 @@ import type {
   ThreadState,
   TurnKind,
 } from './types.js'
+import { buildMissionActions } from './mission-actions.js'
 import type { RelayDatabase } from './db.js'
 import type { RuntimeEnvironment } from './env.js'
 import type { ConfigService } from './config-service.js'
@@ -107,6 +109,7 @@ interface MissionRowLite {
   brief_en: string
   space_id?: string | null
   phase?: string | null
+  intent?: MissionIntent | null
   analysis_json?: string | null
 }
 
@@ -784,6 +787,13 @@ export class CollaborationService {
       progress: this.listProgress(missionId).filter((item) => stepIds.has(item.stepId)),
       verifications,
       memory: this.listMemory(missionId),
+      actions: buildMissionActions({
+        mission,
+        threads,
+        turns,
+        messages,
+        ...(plan ? { plan } : {}),
+      }),
       budget,
     }
   }
@@ -1643,6 +1653,118 @@ export class CollaborationService {
 
   getDecisions(missionId: string): MissionDecision[] {
     return this.kernel.listDecisions(missionId)
+  }
+
+  /**
+   * Lightweight question round for `ask` tasks. Every repository receives an
+   * `answer` turn that runs outside its worktree and is forbidden from reading
+   * code. No diff, writer lock or delivery acceptance is produced.
+   */
+  async startAnswerRound(missionId: string): Promise<Run[]> {
+    const mission = this.missionRow(missionId)
+    const threads = this.ensureThreadsForMission(missionId)
+    const projectIds = new Set(parseJson<string[]>(mission.project_ids_json, []))
+    const targets = threads.filter((thread) => projectIds.has(thread.projectId))
+    if (targets.length === 0) {
+      throw new ApiError(
+        409,
+        'SPACE_EMPTY',
+        '任务没有可回答的仓库。',
+        'The task has no repositories to answer.',
+        { missionId },
+      )
+    }
+    this.createMessage({
+      missionId,
+      authorType: 'human',
+      authorName: 'Operator',
+      type: 'question',
+      body: mission.brief,
+      requiresHuman: false,
+      round: 0,
+      sourceKey: `${missionId}:ask-round`,
+    })
+    this.db
+      .prepare(
+        "UPDATE missions SET phase = 'analyzing', status = 'planned', updated_at = ? WHERE id = ?",
+      )
+      .run(nowIso(), missionId)
+    const runs: Run[] = []
+    for (const thread of targets) {
+      runs.push(await this.startAnswerTurn(mission, thread, mission.brief))
+    }
+    return runs
+  }
+
+  /**
+   * Direct repository chat. Records the human question against the repository
+   * thread and starts a lightweight answer turn when the thread is idle.
+   */
+  async askThread(missionId: string, threadId: string, question: string): Promise<Run> {
+    const mission = this.missionRow(missionId)
+    const thread = this.requireThreadInMission(missionId, threadId)
+    if (this.hasUnfinishedTurn(thread.id)) {
+      throw new ApiError(
+        409,
+        'TURN_CONFLICT',
+        '这个仓库正在执行，请等当前回合结束后再问。',
+        'This repository is busy; ask again after the current turn ends.',
+        { threadId },
+      )
+    }
+    this.createMessage({
+      missionId,
+      threadId: thread.id,
+      authorType: 'human',
+      authorName: 'Operator',
+      toThreadId: thread.id,
+      type: 'question',
+      body: question,
+      requiresHuman: false,
+      round: 0,
+    })
+    if (mission.phase === 'draft') {
+      this.db
+        .prepare("UPDATE missions SET phase = 'analyzing', updated_at = ? WHERE id = ?")
+        .run(nowIso(), missionId)
+    }
+    return this.startAnswerTurn(mission, thread, question)
+  }
+
+  private async startAnswerTurn(
+    mission: MissionRowLite,
+    thread: MissionThread,
+    question: string,
+  ): Promise<Run> {
+    return this.createTurn(mission.id, thread.id, {
+      kind: 'answer',
+      task: `回答：${question.slice(0, 32)}`,
+      taskEn: 'Quick answer',
+      prompt: this.buildAnswerPrompt(mission, thread, question),
+      skipCoordinator: true,
+    })
+  }
+
+  private buildAnswerPrompt(
+    mission: MissionRowLite,
+    thread: MissionThread,
+    question: string,
+  ): string {
+    return [
+      '## 快速问答模式',
+      `你是 ${thread.projectCode}（${thread.projectName}）的仓库智能体。`,
+      '本轮只回答用户的问题。禁止读取仓库文件、运行命令、修改文件、生成实现计划或写交接包。',
+      '如果这个问题必须查看代码才能准确回答，请直接说明，并建议用户转为“调研”或“开发”任务。',
+      '',
+      '## 任务背景',
+      mission.brief,
+      '',
+      '## 用户问题',
+      question,
+      '',
+      '## 输出要求',
+      '用用户使用的语言直接回答，保持简短。不要输出工具调用或文件操作。',
+    ].join('\n')
   }
 
   /**
@@ -5603,6 +5725,10 @@ export class CollaborationService {
       await this.finalizeAnalysisTurn(run, thread, turnRow)
       return
     }
+    if (run.turnKind === 'answer') {
+      await this.finalizeAnswerTurn(run, thread)
+      return
+    }
     if (run.turnKind === 'align') {
       await this.finalizeAlignmentTurn(run, thread, turnRow)
       return
@@ -5732,6 +5858,63 @@ export class CollaborationService {
     await this.handleStepRunFinalized(run, thread)
     this.dispatchPendingReplies(mission.id)
     this.runs.refreshMissionStatus(mission.id)
+  }
+
+  private async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
+    const reply = (run.result.summary || run.lastEvent || '').trim()
+    if (reply) {
+      this.createMessage({
+        missionId: run.missionId,
+        threadId: thread.id,
+        authorType: 'agent',
+        authorName: `${run.harness} ${thread.role}`,
+        type: 'note',
+        body: clampText(reply, MAX_MESSAGE_BYTES),
+        requiresHuman: false,
+        round: 0,
+        sourceKey: `${run.id}:answer`,
+      })
+    }
+    const now = nowIso()
+    this.db
+      .prepare(
+        "UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE thread_id = ? AND type = 'question' AND state = 'pending'",
+      )
+      .run(now, thread.id)
+    this.runs.setTurnState(run.id, 'completed')
+    this.db
+      .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
+      .run(now, thread.id)
+    this.emitThreadUpdated(thread.id)
+
+    const active = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'
+         AND state IN ('queued','running','waiting','paused','blocked')`,
+      )
+      .get(run.missionId) as { count: number }
+    const failed = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'
+         AND state IN ('failed','canceled')`,
+      )
+      .get(run.missionId) as { count: number }
+    if (Number(active.count) === 0 && Number(failed.count) === 0) {
+      const mission = this.missionRow(run.missionId)
+      if (mission.intent === 'ask') {
+        this.db
+          .prepare(
+            "UPDATE missions SET phase = 'completed', status = 'completed', updated_at = ? WHERE id = ?",
+          )
+          .run(now, run.missionId)
+        this.events.emitTicker({
+          code: mission.code,
+          text: `快速问答已收齐：${mission.name}`,
+          textEn: `Quick answer round complete: ${mission.name_en}`,
+          missionId: mission.id,
+        })
+      }
+    }
   }
 
   private async handleStepRunFinalized(run: Run, thread: MissionThread): Promise<void> {
@@ -6906,7 +7089,7 @@ export class CollaborationService {
     const row = this.db
       .prepare(
         `SELECT id, code, name, name_en, project_ids_json, brief, brief_en,
-                space_id, phase, analysis_json FROM missions WHERE id = ?`,
+                space_id, phase, intent, analysis_json FROM missions WHERE id = ?`,
       )
       .get(missionId) as unknown as MissionRowLite | undefined
     if (!row) {

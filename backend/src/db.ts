@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS missions (
   name TEXT NOT NULL,
   name_en TEXT NOT NULL,
   status TEXT NOT NULL,
+  intent TEXT NOT NULL DEFAULT 'build',
   summary TEXT NOT NULL DEFAULT '',
   summary_en TEXT NOT NULL DEFAULT '',
   brief TEXT NOT NULL DEFAULT '',

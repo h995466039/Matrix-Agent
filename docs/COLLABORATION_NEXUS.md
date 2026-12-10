@@ -2,7 +2,7 @@
 
 - 日期：2026-12-10
 - 范围：任务工作台、设置控制台、协作空间与多项目 Agent 协作能力
-- 状态：星图、设置控制台、任务记忆、未知数看板、测试矩阵（含 Flaky 分诊）、影响面雷达、字段级契约影响、语义缩放、时间刮擦、What-if 掉线与关系剪断演习、舰队总览、合并列车、契约测试计划、图内指令、手动对抗审查已实现；其余能力按路线图迭代
+- 状态：星图、设置控制台、任务记忆、未知数看板、测试矩阵（含 Flaky 分诊）、影响面雷达、字段级契约影响、语义缩放、时间刮擦、What-if 掉线与关系剪断演习、舰队总览、合并列车、契约测试计划、图内指令、手动对抗审查、任务意图、协调员动作与单仓会话已实现；其余能力按路线图迭代
 
 ## 1. 这次改了什么
 
@@ -101,6 +101,13 @@
 - 分诊结果可以一键写入任务记忆（`finding`，归属对应仓库），把偶发失败变成可追踪的发现项。
 - 分诊是确定性规则匹配，不调用引擎、不修改仓库；失败日志不足时明确标注「证据不足」。
 
+### 1.14 任务意图、协调员动作与单仓会话
+
+- 新建任务可选择 `ask / research / build / test / review / coordinate`；`ask` 使用轻量 `answer` 回合，cwd 是临时目录，不读仓库、不建 worktree、不申请写锁、不生成 Diff。
+- 协调员在快照里返回 `actions[]`，前端顶部只渲染这些动作，并展示“为什么现在可以做这个动作”；固定按钮退化为兜底。
+- 仓库检查器和运行抽屉提供「单独对话」，聊天消息按 `thread_id / to_thread_id` 过滤，可直接提问并触发答案回合。
+- 消息抽屉默认只渲染最近 80 条，可继续加载更早消息，避免长历史一次性进入 DOM。
+
 ### 1.2 设置控制台
 
 旧版工作台切到作战室后，设置被压缩成一个小弹窗，引擎原生配置识别、审批触发、项目路由等能力消失。本迭代恢复并重做为与作战室同风格的**全屏设置控制台**：
@@ -195,6 +202,8 @@
 - `CollaborationSnapshot.memory`：快照直接返回记忆，星图与任务上下文共用。
 - REST：`GET/POST /missions/:id/memory`，`PATCH/DELETE /missions/:id/memory/:memoryId`。
 - REST：`POST /missions/:missionId/runs/:runId/review` 手动发起异构对抗审查（可指定 `reviewer`，默认自动挑选不同于执行方的引擎）。
+- REST：`POST /missions/:missionId/threads/:threadId/ask` 单仓轻量问答；`POST /spaces/:spaceId/tasks` 支持 `intent`。
+- 快照：`GET /missions/:missionId/collaboration` 返回 `actions`，前端据此渲染协调员动作。
 - MCP：`list_mission_memory`、`add_mission_memory`、`update_mission_memory`、`delete_mission_memory`；`request_adversarial_review` 为已结束的执行回合排入异构审查。
 - 测试矩阵：当前从运行 `result.testCases` 聚合，不额外伪造数据；Flaky 分诊在前端按失败日志规则匹配。
 - 合并列车与契约测试计划：前端基于快照和运行 Diff 计算，只读、不持久化。

@@ -7,6 +7,7 @@ import type {
   Mission,
   MissionAnalysis,
   MissionDependency,
+  MissionIntent,
   MissionPhase,
   MissionRelation,
   MissionStatus,
@@ -53,6 +54,7 @@ interface MissionRow {
   name_en: string
   status: MissionStatus
   phase: MissionPhase | null
+  intent: MissionIntent | null
   summary: string
   summary_en: string
   brief: string
@@ -634,6 +636,7 @@ export class MissionService {
     summary?: string
     summaryEn?: string
     spaceId?: string
+    intent?: MissionIntent
   }): Mission {
     const name = input.name.trim()
     const owner = input.owner.trim()
@@ -691,16 +694,17 @@ export class MissionService {
     this.db
       .prepare(
         `INSERT INTO missions(
-          id, code, name, name_en, status, phase, summary, summary_en, brief, brief_en,
+          id, code, name, name_en, status, intent, phase, summary, summary_en, brief, brief_en,
           owner, owner_en, updated_at, space_id, project_ids_json, dependencies_json, gates_json,
           coordinator_json, created_at
-        ) VALUES (?, ?, ?, ?, 'planned', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, 'planned', ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
       )
       .run(
         id,
         code,
         name,
         input.nameEn?.trim() || name,
+        input.intent ?? 'build',
         summary,
         summaryEn,
         brief,
@@ -728,6 +732,7 @@ export class MissionService {
     missionId: string,
     patch: {
       status?: MissionStatus
+      intent?: MissionIntent
       brief?: string
       briefEn?: string
       summary?: string
@@ -740,6 +745,7 @@ export class MissionService {
     if (!row) throw notFound('任务', missionId)
     const now = nowIso()
     const status = patch.status ?? row.status
+    const intent = patch.intent ?? row.intent ?? 'build'
     const brief = patch.brief !== undefined ? patch.brief.trim() : row.brief
     const briefEn =
       patch.briefEn !== undefined
@@ -759,10 +765,10 @@ export class MissionService {
     const gatesJson = patch.gates !== undefined ? JSON.stringify(patch.gates) : row.gates_json
     this.db
       .prepare(
-        `UPDATE missions SET status = ?, brief = ?, brief_en = ?, summary = ?, summary_en = ?,
+        `UPDATE missions SET status = ?, intent = ?, brief = ?, brief_en = ?, summary = ?, summary_en = ?,
          dependencies_json = ?, gates_json = ?, updated_at = ? WHERE id = ?`,
       )
-      .run(status, brief, briefEn, summary, summaryEn, dependenciesJson, gatesJson, now, missionId)
+      .run(status, intent, brief, briefEn, summary, summaryEn, dependenciesJson, gatesJson, now, missionId)
     return this.getMissionOnly(missionId)
   }
 
@@ -879,6 +885,7 @@ export class MissionService {
       nameEn: row.name_en,
       status: row.status,
       phase: (row.phase ?? 'draft') as MissionPhase,
+      intent: (row.intent ?? 'build') as MissionIntent,
       summary: row.summary,
       summaryEn: row.summary_en,
       brief: row.brief,

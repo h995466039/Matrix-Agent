@@ -64,6 +64,7 @@ test('MCP handshake, catalog, resources, prompts, and the full control loop', as
       'get_collaboration',
       'run_action',
       'request_adversarial_review',
+      'ask_repo_thread',
       'decide_approval',
       'api_request',
     ]) {

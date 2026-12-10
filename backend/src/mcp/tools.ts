@@ -815,7 +815,11 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
           owner: stringField('Owner. Defaults to AI Operator.'),
           brief: stringField('Task brief.'),
           briefEn: stringField('English brief.'),
-          startAnalysis: booleanField('Start analysis immediately (default true).'),
+          intent: enumField(
+            ['ask', 'research', 'build', 'test', 'review', 'coordinate'],
+            'Task intent. Defaults to build.',
+          ),
+          startAnalysis: booleanField('Start the initial round immediately (default true).'),
         },
         { required: ['spaceId', 'name', 'brief'] },
       ),
@@ -828,12 +832,17 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
         const startAnalysis = optionalBoolean(args, 'startAnalysis') ?? true
         if (startAnalysis) {
           setImmediate(() => {
-            void services.collaboration.startAnalysis(mission.id).catch(() => undefined)
+            const start =
+              mission.intent === 'ask'
+                ? services.collaboration.startAnswerRound(mission.id)
+                : services.collaboration.startAnalysis(mission.id)
+            void start.catch(() => undefined)
           })
         }
         return {
           mission: services.missions.getMissionOnly(mission.id),
-          analysisStarted: startAnalysis,
+          analysisStarted: startAnalysis && mission.intent !== 'ask',
+          answerStarted: startAnalysis && mission.intent === 'ask',
         }
       },
     },
@@ -892,6 +901,10 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
           briefEn: stringField('English brief.'),
           summary: stringField('Summary.'),
           summaryEn: stringField('English summary.'),
+          intent: enumField(
+            ['ask', 'research', 'build', 'test', 'review', 'coordinate'],
+            'Task intent. Defaults to build.',
+          ),
           spaceId: stringField('Optional owning space id.'),
         },
         { required: ['name', 'projectIds', 'brief'] },
@@ -1322,6 +1335,28 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
           requireString(args, 'missionId'),
           requireString(args, 'threadId'),
           parseInput(routeSchemas.createTurn, args),
+        ),
+      }),
+    },
+    {
+      name: 'ask_repo_thread',
+      title: 'Ask a repository thread',
+      description:
+        'Ask one repository a quick question. Runs a lightweight answer turn without reading code or creating a diff.',
+      inputSchema: objectField(
+        {
+          missionId: stringField('Mission id.'),
+          threadId: stringField('Repository thread id.'),
+          question: stringField('Question for the repository.'),
+        },
+        { required: ['missionId', 'threadId', 'question'] },
+      ),
+      annotations: { destructiveHint: true },
+      run: (args) => ({
+        run: services.collaboration.askThread(
+          requireString(args, 'missionId'),
+          requireString(args, 'threadId'),
+          requireString(args, 'question'),
         ),
       }),
     },

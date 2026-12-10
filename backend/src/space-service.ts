@@ -1,4 +1,4 @@
-import type { CoordinatorConfig, Mission, Project, Space } from './types.js'
+import type { CoordinatorConfig, Mission, MissionIntent, Project, Space } from './types.js'
 import type { RelayDatabase } from './db.js'
 import type { EventBus } from './events.js'
 import type { MissionService } from './services.js'
@@ -178,6 +178,7 @@ export class SpaceService {
       owner?: string
       brief: string
       briefEn?: string
+      intent?: MissionIntent
     },
   ): Mission {
     const space = this.get(spaceId)
@@ -196,6 +197,7 @@ export class SpaceService {
       owner: input.owner?.trim() || 'Operator',
       brief: input.brief,
       briefEn: input.briefEn,
+      intent: input.intent,
       projectIds: space.projectIds,
       spaceId,
     })

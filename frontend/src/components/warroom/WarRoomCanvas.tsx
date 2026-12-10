@@ -34,6 +34,8 @@ import type {
   CollaborationSnapshot,
   CustomAgent,
   Mission,
+  MissionAction,
+  MissionIntent,
   MissionInterface,
   MissionMemoryKind,
   MissionMemoryState,
@@ -71,6 +73,7 @@ interface WarRoomCanvasProps {
   onSelectNode: (projectCode: string) => void
   onOpenCoordinator: () => void
   onOpenMessages: () => void
+  onOpenRepoChat: (code: string) => void
   onOpenDecisions: () => void
   onCreateSpace: () => void
   onRegisterRepo: () => void
@@ -93,7 +96,8 @@ interface WarRoomCanvasProps {
   ) => Promise<void>
   onDeleteMemory: (memoryId: string) => Promise<void>
   onRequestReview: (runId: string) => Promise<void>
-  onSubmitCommand: (text: string, targetCode: string, asNewTask: boolean) => Promise<void>
+  onSubmitCommand: (text: string, targetCode: string, asNewTask: boolean, intent: MissionIntent) => Promise<void>
+  onStartResearch: () => Promise<void>
   onSetComposeNewTaskMode: (value: boolean) => void
   onNotify: (title: string, detail?: string) => void
 }
@@ -384,6 +388,7 @@ export function WarRoomCanvas({
   onSelectNode,
   onOpenCoordinator,
   onOpenMessages,
+  onOpenRepoChat,
   onOpenDecisions,
   onCreateSpace,
   onRegisterRepo,
@@ -398,6 +403,7 @@ export function WarRoomCanvas({
   onDeleteMemory,
   onRequestReview,
   onSubmitCommand,
+  onStartResearch,
   onSetComposeNewTaskMode,
   onNotify,
 }: WarRoomCanvasProps) {
@@ -405,6 +411,7 @@ export function WarRoomCanvas({
   const [viewMode, setViewMode] = useState<CanvasViewMode>(readViewMode)
   const [command, setCommand] = useState('')
   const [targetCode, setTargetCode] = useState('ALL')
+  const [newTaskIntent, setNewTaskIntent] = useState<MissionIntent>('build')
   const [sending, setSending] = useState(false)
   const [popover, setPopover] = useState<EdgePopoverState | null>(null)
   const [popoverReply, setPopoverReply] = useState('')
@@ -1149,6 +1156,19 @@ export function WarRoomCanvas({
       : canStartAnalyze
         ? t('开始分析需求', 'Start analysis')
         : null
+  const coordinatorActions = snapshot?.actions ?? []
+  const intentLabel =
+    mission?.intent === 'ask'
+      ? t('问答', 'Ask')
+      : mission?.intent === 'research'
+        ? t('调研', 'Research')
+        : mission?.intent === 'test'
+          ? t('测试', 'Test')
+          : mission?.intent === 'review'
+            ? t('审查', 'Review')
+            : mission?.intent === 'coordinate'
+              ? t('协调', 'Coordinate')
+              : t('开发', 'Build')
 
   const isNewTaskMode = !mission || composeNewTaskMode
   const densityClass = nodes.length >= 7 ? 'is-dense' : nodes.length >= 5 ? 'is-compact' : ''
@@ -1170,7 +1190,7 @@ export function WarRoomCanvas({
     if (!clean || sending) return
     setSending(true)
     try {
-      await onSubmitCommand(clean, targetCode, isNewTaskMode)
+      await onSubmitCommand(clean, targetCode, isNewTaskMode, newTaskIntent)
       setCommand('')
       if (composeNewTaskMode) onSetComposeNewTaskMode(false)
     } finally {
@@ -1237,9 +1257,40 @@ export function WarRoomCanvas({
     event.preventDefault()
     const clean = popoverReply.trim()
     if (!clean || !popover?.replyTargetCode) return
-    await onSubmitCommand(clean, popover.replyTargetCode, false)
+    await onSubmitCommand(clean, popover.replyTargetCode, false, 'build')
     setPopoverReply('')
     setPopover(null)
+  }
+
+  const runMissionAction = (action: MissionAction) => {
+    if (!action.enabled) return
+    switch (action.kind) {
+      case 'open_messages':
+        onOpenMessages()
+        return
+      case 'approve_plan':
+      case 'start_analysis':
+      case 'start_implementation':
+        onPrimaryAction()
+        return
+      case 'start_research':
+        void onStartResearch()
+        return
+      case 'export_brief':
+        void exportDeliveryBrief()
+        return
+      case 'replay':
+        startReplay()
+        return
+      case 'new_task':
+        onSetComposeNewTaskMode(true)
+        return
+      case 'open_repo_chat':
+        if (action.targetCode) onOpenRepoChat(action.targetCode)
+        return
+      default:
+        onNotify(t('该动作暂未开放', 'This action is not available yet'))
+    }
   }
 
   const exportDeliveryBrief = async () => {
@@ -1512,7 +1563,7 @@ export function WarRoomCanvas({
             </div>
           ) : null}
 
-          {primaryActionLabel && !composeNewTaskMode && !replaying ? (
+          {primaryActionLabel && coordinatorActions.length === 0 && !composeNewTaskMode && !replaying ? (
             <button
               type="button"
               className="button button--primary button--sm"
@@ -1565,10 +1616,35 @@ export function WarRoomCanvas({
         </div>
       </header>
 
+      {mission && !composeNewTaskMode && !replaying && coordinatorActions.length > 0 ? (
+        <div className="wr-action-bar">
+          <div className="wr-action-bar__title">
+            <Sparkles size={13} />
+            <span>{t('协调员下一步', 'Coordinator next')}</span>
+            <span className="pill">{intentLabel}</span>
+          </div>
+          <div className="wr-action-bar__items">
+            {coordinatorActions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                className={`wr-action-btn is-${action.tone}`}
+                disabled={!action.enabled || busy}
+                title={locale === 'zh' ? action.reason : action.reasonEn}
+                onClick={() => runMissionAction(action)}
+              >
+                {locale === 'zh' ? action.label : action.labelEn}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {mission && !composeNewTaskMode && replaying ? null : mission &&
         !composeNewTaskMode &&
         canApprovePlan &&
-        snapshot?.plan ? (
+        snapshot?.plan &&
+        coordinatorActions.length === 0 ? (
         <div className="wr-float-banner">
           <div className="wr-float-banner__copy">
             <strong>{t('方案已生成，确认后将同时通知各仓库开工', 'Plan ready to start')}</strong>
@@ -1586,7 +1662,7 @@ export function WarRoomCanvas({
         </div>
       ) : null}
 
-      {mission && !composeNewTaskMode && activePhase === 'completed' && !replaying ? (
+      {mission && !composeNewTaskMode && activePhase === 'completed' && !replaying && coordinatorActions.length === 0 ? (
         <div className="wr-float-banner is-done">
           <div className="wr-float-banner__copy">
             <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -1716,6 +1792,7 @@ export function WarRoomCanvas({
             onSelectRepo={onSelectNode}
             onOpenCoordinator={onOpenCoordinator}
             onOpenMessages={onOpenMessages}
+            onOpenRepoChat={onOpenRepoChat}
             onOpenDecisions={onOpenDecisions}
             onFreezeInterface={onFreezeInterface}
             onCreateRelation={onCreateRelation}
@@ -2258,6 +2335,32 @@ export function WarRoomCanvas({
                 <Rewind size={12} />
                 {t('回放这次协作', 'Replay collaboration')}
               </button>
+            ) : null}
+
+            {isNewTaskMode ? (
+              <div className="wr-intent-chips">
+                <span className="mono-label">{t('任务意图', 'Intent')}</span>
+                {(
+                  [
+                    ['ask', t('问答', 'Ask'), t('只回复，不读代码', 'Reply only; no code scan')],
+                    ['research', t('调研', 'Research'), t('只读代码，不改文件', 'Read-only investigation')],
+                    ['build', t('开发', 'Build'), t('分析、实现、验证', 'Analyze, implement, verify')],
+                    ['test', t('测试', 'Test'), t('复现与验证', 'Reproduce and verify')],
+                    ['review', t('审查', 'Review'), t('检查改动与风险', 'Review changes and risk')],
+                  ] as Array<[MissionIntent, string, string]>
+                ).map(([value, label, hint]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`wr-intent-chip ${newTaskIntent === value ? 'is-active' : ''}`}
+                    onClick={() => setNewTaskIntent(value)}
+                    title={hint}
+                  >
+                    <strong>{label}</strong>
+                    <small>{hint}</small>
+                  </button>
+                ))}
+              </div>
             ) : null}
 
             {isNewTaskMode && !command.trim() ? (

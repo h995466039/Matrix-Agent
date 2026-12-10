@@ -200,6 +200,41 @@ export type MissionPhase =
   | 'completed'
   | 'canceled'
 
+export type MissionIntent =
+  | 'ask'
+  | 'research'
+  | 'build'
+  | 'test'
+  | 'review'
+  | 'coordinate'
+
+export type MissionActionKind =
+  | 'wait'
+  | 'open_messages'
+  | 'open_repo_chat'
+  | 'start_analysis'
+  | 'start_research'
+  | 'approve_plan'
+  | 'start_implementation'
+  | 'run_verification'
+  | 'request_review'
+  | 'export_brief'
+  | 'replay'
+  | 'new_task'
+
+export interface MissionAction {
+  id: string
+  kind: MissionActionKind
+  label: string
+  labelEn: string
+  tone: 'primary' | 'secondary' | 'danger' | 'ghost'
+  enabled: boolean
+  reason: string
+  reasonEn: string
+  targetCode?: string
+  source: 'coordinator' | 'system' | 'human'
+}
+
 export type AnalysisState = 'idle' | 'planning' | 'running' | 'complete' | 'blocked'
 
 export type AnalysisDirection = 'provides' | 'consumes' | 'both'
@@ -474,6 +509,7 @@ export interface Mission {
   nameEn: string
   status: MissionStatus
   phase: MissionPhase
+  intent: MissionIntent
   summary: string
   summaryEn: string
   brief: string
@@ -702,7 +738,7 @@ export type ThreadState =
   | 'failed'
   | 'canceled'
 
-export type TurnKind = 'work' | 'reply' | 'review' | 'analysis' | 'align' | 'verify'
+export type TurnKind = 'work' | 'reply' | 'review' | 'analysis' | 'align' | 'verify' | 'answer'
 
 export type TurnState =
   | 'pending_dependency'
@@ -820,6 +856,7 @@ export interface CollaborationSnapshot {
   progress: StepProgressRecord[]
   verifications: MissionVerification[]
   memory: MissionMemoryEntry[]
+  actions: MissionAction[]
   budget: {
     maxTurnsPerThread: number
     defaultRoundBudget: number

@@ -300,6 +300,7 @@ export class RunManager {
   private readonly activePipelines = new Set<Promise<unknown>>()
   private readonly protocolLines = new Map<string, string[]>()
   private readonly stepTrackers = new Map<string, StepTracker>()
+  private readonly answerDirs = new Map<string, string>()
   private readonly lastOutputWrites = new Map<string, number>()
   private queueSweepRunning = false
   private queueSweepAgain = false
@@ -579,6 +580,7 @@ export class RunManager {
       }
     }
     const config = this.config.get()
+    const lightweight = row.turn_kind === 'answer'
 
     this.starting.add(runId)
     let lockAcquired = false
@@ -613,21 +615,23 @@ export class RunManager {
             reason: `${current.harness} concurrency limit reached.`,
           }
         }
-        if (!this.acquireWriterLock(current, config.oneWriterPerRepo)) {
+        if (!lightweight && !this.acquireWriterLock(current, config.oneWriterPerRepo)) {
           return { ok: false as const, reason: 'Repository writer lock is held.' }
         }
         const startedAt = nowIso()
         this.updateRun(runId, {
           state: 'running',
-          phase: '准备隔离工作区',
-          phase_en: 'Preparing isolated worktree',
+          phase: lightweight ? '快速问答中' : '准备隔离工作区',
+          phase_en: lightweight ? 'Answering' : 'Preparing isolated worktree',
           started_at: startedAt,
           started_at_en: startedAt,
           ended_at: null,
           elapsed_seconds: 0,
           pid: null,
-          current_activity: '创建 Git Worktree。',
-          current_activity_en: 'Creating a Git worktree.',
+          current_activity: lightweight ? '只回答消息，不读取仓库。' : '创建 Git Worktree。',
+          current_activity_en: lightweight
+            ? 'Answering the message without reading the repository.'
+            : 'Creating a Git worktree.',
           blocked_reason: null,
           blocked_reason_en: null,
           updated_at: startedAt,
@@ -637,13 +641,17 @@ export class RunManager {
       if (!reservation.ok) {
         return { started: false, lockAcquired: false, reason: reservation.reason }
       }
-      lockAcquired = true
+      lockAcquired = !lightweight
       this.recalculateMissionStatus(row.mission_id)
       this.emitRunUpdated(runId)
       this.events.emitTicker({
         code: runId,
-        text: `${row.harness} 已取得仓库写锁。`,
-        textEn: `${row.harness} acquired the repository writer lock.`,
+        text: lightweight
+          ? `${row.harness} 开始快速问答。`
+          : `${row.harness} 已取得仓库写锁。`,
+        textEn: lightweight
+          ? `${row.harness} started a quick answer turn.`
+          : `${row.harness} acquired the repository writer lock.`,
         runId,
         missionId: row.mission_id,
         projectId: row.project_id,
@@ -651,7 +659,11 @@ export class RunManager {
 
       this.startLogWriter(row)
       let worktree = row.worktree
-      if (!worktree || !fs.existsSync(path.join(worktree, '.git'))) {
+      let answerDir = ''
+      if (lightweight) {
+        answerDir = fs.mkdtempSync(path.join(this.env.tempDir, `relay-answer-${runId}-`))
+        this.answerDirs.set(runId, answerDir)
+      } else if (!worktree || !fs.existsSync(path.join(worktree, '.git'))) {
         const project = this.projectRow(row.project_id)
         const created = await this.workspace.createOrReuseWorktree({
           runId,
@@ -663,41 +675,45 @@ export class RunManager {
           baseCommit: row.base_commit,
         })
         worktree = created.worktree
+        this.updateRun(runId, {
+          worktree,
+          phase: '执行中',
+          phase_en: 'Executing',
+          current_activity: 'Worktree 已就绪，启动 CLI。',
+          current_activity_en: 'Worktree ready; starting the CLI.',
+        })
+        this.recordSystemEvent(runId, {
+          kind: 'signal',
+          text: '隔离 Worktree 已创建并通过路径校验。',
+          textEn: 'The isolated worktree was created and path-validated.',
+          detail: worktree,
+        })
       }
-      this.updateRun(runId, {
-        worktree,
-        phase: '执行中',
-        phase_en: 'Executing',
-        current_activity: 'Worktree 已就绪，启动 CLI。',
-        current_activity_en: 'Worktree ready; starting the CLI.',
-      })
-      this.recordSystemEvent(runId, {
-        kind: 'signal',
-        text: '隔离 Worktree 已创建并通过路径校验。',
-        textEn: 'The isolated worktree was created and path-validated.',
-        detail: worktree,
-      })
-
+      const cwd = lightweight ? answerDir : worktree
       const current = this.rawRun(runId)!
       let prompt = current.prompt
-      await this.workspace.ensureRelayExcluded(worktree)
-      if (current.thread_id) {
-        const head = await this.workspace.headCommit(worktree)
-        if (head) this.updateRun(runId, { base_commit: head })
-        this.db
-          .prepare(
-            `UPDATE mission_threads SET worktree = ?, branch = ?, state = 'active', updated_at = ? WHERE id = ?`,
-          )
-          .run(worktree, current.branch, nowIso(), current.thread_id)
-        this.setTurnState(runId, 'running')
-        if (this.hooks.onPrepareTurn) {
-          const prepared = await this.hooks.onPrepareTurn({ run: current, worktree })
-          if (prepared && prepared.prompt) prompt = prepared.prompt
+      if (!lightweight) {
+        await this.workspace.ensureRelayExcluded(worktree)
+        if (current.thread_id) {
+          const head = await this.workspace.headCommit(worktree)
+          if (head) this.updateRun(runId, { base_commit: head })
+          this.db
+            .prepare(
+              `UPDATE mission_threads SET worktree = ?, branch = ?, state = 'active', updated_at = ? WHERE id = ?`,
+            )
+            .run(worktree, current.branch, nowIso(), current.thread_id)
+          this.setTurnState(runId, 'running')
+          if (this.hooks.onPrepareTurn) {
+            const prepared = await this.hooks.onPrepareTurn({ run: current, worktree })
+            if (prepared && prepared.prompt) prompt = prepared.prompt
+          }
         }
+      } else if (current.thread_id) {
+        this.setTurnState(runId, 'running')
       }
       // Keep the exact prompt handed to the engine in the worktree so the run
       // drawer can inspect it, including collaboration context added above.
-      const relayDir = path.join(worktree, '.relay')
+      const relayDir = path.join(cwd, '.relay')
       fs.mkdirSync(relayDir, { recursive: true })
       fs.writeFileSync(path.join(relayDir, 'prompt.md'), prompt, {
         mode: 0o600,
@@ -716,7 +732,7 @@ export class RunManager {
       const handle = await adapter.startRun({
         runId,
         attempt: current.attempt,
-        cwd: worktree,
+        cwd,
         prompt,
         command,
         config: adapterConfig,
@@ -1955,10 +1971,15 @@ export class RunManager {
       state = 'blocked'
       reason = stop.reason
     }
+    const answerText =
+      row.turn_kind === 'answer'
+        ? this.stepTrackers.get(runId)?.finalText()?.trim()
+        : undefined
+    const summary = answerText || reason
     const result: RunResult = {
       ...emptyResult(row.harness),
-      summary: reason,
-      summaryEn: reason,
+      summary,
+      summaryEn: summary,
       rawLogs: [],
     }
     const evidence = emptyEvidence()
@@ -1971,14 +1992,34 @@ export class RunManager {
       )
       .run(
         state,
-        state === 'completed' ? '已完成' : state === 'blocked' ? '等待审批' : '运行失败',
-        state === 'completed' ? 'Completed' : state === 'blocked' ? 'Blocked' : 'Failed',
+        state === 'completed'
+          ? row.turn_kind === 'answer'
+            ? '问答完成'
+            : '已完成'
+          : state === 'blocked'
+            ? '等待审批'
+            : '运行失败',
+        state === 'completed'
+          ? row.turn_kind === 'answer'
+            ? 'Answer completed'
+            : 'Completed'
+          : state === 'blocked'
+            ? 'Blocked'
+            : 'Failed',
         elapsed,
         completedAt,
         state === 'completed' ? null : reason,
         state === 'completed' ? null : reason,
-        state === 'completed' ? '协作回合已完成。' : reason,
-        state === 'completed' ? 'Coordination turn completed.' : reason,
+        state === 'completed'
+          ? row.turn_kind === 'answer'
+            ? '回答已完成。'
+            : '协作回合已完成。'
+          : reason,
+        state === 'completed'
+          ? row.turn_kind === 'answer'
+            ? 'Answer turn completed.'
+            : 'Coordination turn completed.'
+          : reason,
         JSON.stringify(evidence),
         JSON.stringify(result),
         completedAt,
@@ -1988,11 +2029,15 @@ export class RunManager {
       kind: 'state',
       text:
         state === 'completed'
-          ? '协作回合已完成，无需交付验收。'
+          ? row.turn_kind === 'answer'
+            ? '快速问答回合已完成。'
+            : '协作回合已完成，无需交付验收。'
           : `协作回合结束：${reason}`,
       textEn:
         state === 'completed'
-          ? 'Coordination turn completed without delivery acceptance.'
+          ? row.turn_kind === 'answer'
+            ? 'Quick answer turn completed.'
+            : 'Coordination turn completed without delivery acceptance.'
           : `Coordination turn ended: ${reason}`,
     })
     this.emitRunUpdated(runId, { state })
@@ -2037,9 +2082,14 @@ export class RunManager {
     const stop = this.stopRequests.get(runId)
     const writer = this.logWriters.get(runId)
     if (writer) await writer.flush()
-    // Analysis and plan-alignment turns are read-only coordination steps. They
-    // do not need diff evidence, patches, contract manifests or capsules.
-    if (row.turn_kind === 'analysis' || row.turn_kind === 'align') {
+    // Analysis, plan-alignment and quick-answer turns are read-only
+    // coordination steps. They do not need diff evidence, patches, contract
+    // manifests or capsules.
+    if (
+      row.turn_kind === 'analysis' ||
+      row.turn_kind === 'align' ||
+      row.turn_kind === 'answer'
+    ) {
       return this.finalizeLightRun(runId, row, stop, completion)
     }
     const diff = row.worktree
@@ -2689,6 +2739,15 @@ export class RunManager {
     this.stepTrackers.delete(runId)
     this.lastOutputWrites.delete(runId)
     this.lastOutputWrites.delete(`steps:${runId}`)
+    const answerDir = this.answerDirs.get(runId)
+    if (answerDir) {
+      this.answerDirs.delete(runId)
+      try {
+        fs.rmSync(answerDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort cleanup; the temp directory is harmless if locked.
+      }
+    }
     const writer = this.logWriters.get(runId)
     if (writer) {
       void writer.close()

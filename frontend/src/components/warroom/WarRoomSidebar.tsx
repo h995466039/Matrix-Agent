@@ -57,6 +57,24 @@ function missionDotClass(mission: Mission): string {
   return 'wr-dot--idle'
 }
 
+function missionIntentLabel(mission: Mission, locale: 'zh' | 'en'): string {
+  const zh = locale === 'zh'
+  switch (mission.intent) {
+    case 'ask':
+      return zh ? '问答' : 'Ask'
+    case 'research':
+      return zh ? '调研' : 'Research'
+    case 'test':
+      return zh ? '测试' : 'Test'
+    case 'review':
+      return zh ? '审查' : 'Review'
+    case 'coordinate':
+      return zh ? '协调' : 'Coordinate'
+    default:
+      return zh ? '开发' : 'Build'
+  }
+}
+
 export function WarRoomSidebar({
   collapsed,
   spaces,
@@ -297,6 +315,9 @@ export function WarRoomSidebar({
                             aria-hidden="true"
                           />
                           <span className="wr-task-item__name">{title}</span>
+                          <span className={`wr-task-item__intent is-${mission.intent}`}>
+                            {missionIntentLabel(mission, locale)}
+                          </span>
                           {mission.activeRuns > 0 ? (
                             <span className="wr-task-item__badge">
                               {mission.activeRuns}
@@ -345,6 +366,9 @@ export function WarRoomSidebar({
                       aria-hidden="true"
                     />
                     <span className="wr-task-item__name">{title}</span>
+                    <span className={`wr-task-item__intent is-${mission.intent}`}>
+                      {missionIntentLabel(mission, locale)}
+                    </span>
                   </button>
                 )
               })}

@@ -1,9 +1,27 @@
 # RELAY 设计与后续方案存档
 
 - 日期：2026-12-10
-- 状态：存档；后续迭代按本文第 8 节推进
+- 状态：P0 第一版已落地；P1 性能与渐进加载继续
 - 范围：任务意图、协调员动作、单仓对话、渐进式加载与整体性能
 - 关联文档：[PRODUCT_REDESIGN.md](./PRODUCT_REDESIGN.md)、[COLLABORATION_NEXUS.md](./COLLABORATION_NEXUS.md)、[MCP_CONTROL_PLANE.md](./MCP_CONTROL_PLANE.md)
+
+## 0. 实施进度（2026-12-10）
+
+已落地：
+
+- 任务意图 `ask / research / build / test / review / coordinate`，新建任务时可选，数据库迁移到 v12。
+- `ask` 意图走轻量 `answer` 回合：不读仓库、不建 worktree、不申请写锁、不生成 Diff，问答结束后任务直接完成。
+- 协调员动作栏第一版：快照返回 `actions[]`，顶部按动作渲染，不再固定显示“确认开工 / 回放 / 导出”组合。
+- 单仓会话：Nexus 仓库检查器和仓库运行抽屉都有「单独对话」，消息按线程隔离，可直接发问并触发轻量回答。
+- 消息抽屉窗口化：默认只渲染最近 80 条，可继续加载更早消息。
+- MCP 增加 `ask_repo_thread`，`create_space_task` 支持 `intent`。
+
+下一阶段：
+
+- P1 首屏摘要接口、Nexus 隐藏层不渲染、列表虚拟化。
+- `ask` 是否调用真实引擎做成设置项。
+- 协调员动作闭环和动作审计。
+
 
 ## 1. 这份文档怎么用
 

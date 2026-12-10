@@ -131,6 +131,15 @@ const acceptanceGateSchema = z.object({
   state: gateStateSchema,
 })
 
+const missionIntentSchema = z.enum([
+  'ask',
+  'research',
+  'build',
+  'test',
+  'review',
+  'coordinate',
+])
+
 const createMissionSchema = z.object({
   name: z.string().trim().min(1),
   nameEn: z.string().trim().optional(),
@@ -141,6 +150,7 @@ const createMissionSchema = z.object({
   briefEn: z.string().trim().optional(),
   summary: z.string().trim().optional(),
   summaryEn: z.string().trim().optional(),
+  intent: missionIntentSchema.optional(),
 })
 
 const createSpaceSchema = z.object({
@@ -175,6 +185,7 @@ const createSpaceTaskSchema = z.object({
   owner: z.string().trim().optional(),
   brief: z.string().trim().min(1),
   briefEn: z.string().trim().optional(),
+  intent: missionIntentSchema.optional(),
 })
 
 const missionDependencyPatchSchema = z.object({
@@ -190,6 +201,7 @@ const missionDependencyPatchSchema = z.object({
 
 const patchMissionSchema = z.object({
   status: missionStatusSchema.optional(),
+  intent: missionIntentSchema.optional(),
   brief: z.string().trim().min(1).optional(),
   briefEn: z.string().trim().optional(),
   summary: z.string().trim().optional(),
@@ -420,7 +432,7 @@ const patchMemorySchema = z.object({
 
 const createTurnSchema = z
   .object({
-    kind: z.enum(['work', 'reply', 'review']).optional(),
+    kind: z.enum(['work', 'reply', 'review', 'answer']).optional(),
     task: z.string().trim().min(1).optional(),
     taskEn: z.string().trim().optional(),
     prompt: z.string().trim().min(1).optional(),
@@ -443,6 +455,10 @@ const sendMessageSchema = z.object({
   type: z.enum(['handoff', 'question', 'answer', 'decision', 'note']).optional(),
   body: z.string().trim().min(1),
   topic: z.string().trim().optional(),
+})
+
+const askThreadSchema = z.object({
+  question: z.string().trim().min(1),
 })
 
 const updateInterfaceSchema = z.object({
@@ -515,6 +531,7 @@ export const routeSchemas = {
   createMemory: createMemorySchema,
   patchMemory: patchMemorySchema,
   createTurn: createTurnSchema,
+  askThread: askThreadSchema,
   sendMessage: sendMessageSchema,
   updateInterface: updateInterfaceSchema,
   resolveDecision: resolveDecisionSchema,
@@ -779,13 +796,17 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     return withIdempotency(request, reply, services.idempotency, 201, () => {
       const mission = services.spaces.createTask(spaceId, body)
       services.collaboration.ensureThreadsForMission(mission.id)
-      // Coordinator planning and analysis turns run in the background; the
-      // task API stays responsive and progress arrives through SSE.
+      // Quick questions use a lightweight answer round; development and
+      // research tasks keep the repository analysis pipeline.
       setImmediate(() => {
-        void services.collaboration.startAnalysis(mission.id).catch((error) => {
+        const start =
+          mission.intent === 'ask'
+            ? services.collaboration.startAnswerRound(mission.id)
+            : services.collaboration.startAnalysis(mission.id)
+        void start.catch((error) => {
           request.log.error(
-            { err: error, missionId: mission.id },
-            'Unable to start repository analysis',
+            { err: error, missionId: mission.id, intent: mission.intent },
+            'Unable to start task rounds',
           )
         })
       })
@@ -1039,6 +1060,14 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     const body = parseWith(createTurnSchema, request.body ?? {})
     return withIdempotency(request, reply, services.idempotency, 201, async () => ({
       run: await services.collaboration.createTurn(missionId, threadId, body),
+    }))
+  })
+
+  app.post(`${prefix}/missions/:missionId/threads/:threadId/ask`, async (request, reply) => {
+    const { missionId, threadId } = request.params as { missionId: string; threadId: string }
+    const body = parseWith(askThreadSchema, request.body ?? {})
+    return withIdempotency(request, reply, services.idempotency, 201, async () => ({
+      run: await services.collaboration.askThread(missionId, threadId, body.question),
     }))
   })
 

@@ -14,6 +14,7 @@ import {
   acceptMissionStep,
   apiErrorMessage,
   approveMissionPlan,
+  askRepoThread as apiAskRepoThread,
   cancelMission,
   cancelRun as apiCancelRun,
   createAgent as apiCreateAgent,
@@ -49,6 +50,7 @@ import {
   subscribeToEvents,
   unlockProject as apiUnlockProject,
   updateAgent as apiUpdateAgent,
+  updateMission as apiUpdateMission,
   updateMissionMemory as apiUpdateMissionMemory,
   updateProject as apiUpdateProject,
   updateSpace as apiUpdateSpace,
@@ -73,6 +75,7 @@ import type {
   CustomAgent,
   Locale,
   Mission,
+  MissionIntent,
   PlatformConfig,
   Project,
   Run,
@@ -527,10 +530,23 @@ function WarRoomApp({
     }
   }
 
+  const handleStartResearch = async () => {
+    if (!selectedMission) return
+    await runAction(async () => {
+      await apiUpdateMission(selectedMission.id, {
+        intent: 'research',
+        dependencies: selectedMission.dependencies,
+        gates: selectedMission.gates,
+      })
+      await startMissionAnalysis(selectedMission.id)
+    }, t('已转为只读调研', 'Converted to read-only research'))
+  }
+
   const handleSubmitCommand = async (
     text: string,
     targetCode: string,
     asNewTask: boolean,
+    intent: MissionIntent = 'build',
   ) => {
     if (asNewTask || !selectedMission) {
       if (!selectedSpace) return
@@ -539,10 +555,13 @@ function WarRoomApp({
         const created = await apiCreateSpaceTask(selectedSpace.id, {
           name: title,
           brief: text,
+          intent,
         })
         setSelectedMissionId(created.id)
         await loadSnapshot(created.id)
-      }, t('新需求已创建并启动分析', 'Task created & analyzing'))
+      }, intent === 'ask'
+        ? t('新问题已创建，正在收齐仓库回复', 'Question created; collecting repo replies')
+        : t('新需求已创建并启动分析', 'Task created & analyzing'))
       return
     }
 
@@ -718,6 +737,10 @@ function WarRoomApp({
             setSelectedNodeCode(null)
             setDrawerMode('messages')
           }}
+          onOpenRepoChat={(code) => {
+            setSelectedNodeCode(code)
+            setDrawerMode('chat')
+          }}
           onOpenDecisions={() => {
             setSelectedNodeCode(null)
             setDrawerMode('decisions')
@@ -798,6 +821,7 @@ function WarRoomApp({
             )
           }}
           onSubmitCommand={handleSubmitCommand}
+          onStartResearch={handleStartResearch}
           onSetComposeNewTaskMode={setComposeNewTaskMode}
           onNotify={notify}
         />
@@ -816,6 +840,10 @@ function WarRoomApp({
           setDrawerMode(null)
           setSelectedNodeCode(null)
         }}
+        onOpenRepoChat={(code) => {
+          setSelectedNodeCode(code)
+          setDrawerMode('chat')
+        }}
         onGuideRun={(runId, msg) =>
           runAction(() => apiGuideRun(runId, msg), t('引导已发送', 'Guidance sent'))
         }
@@ -829,6 +857,14 @@ function WarRoomApp({
                     body,
                   }),
                 t('消息已发送', 'Message sent'),
+              )
+            : Promise.resolve()
+        }
+        onAskRepo={(threadId, body) =>
+          selectedMission
+            ? runAction(
+                () => apiAskRepoThread(selectedMission.id, threadId, body),
+                t('已发送，等待仓库回答', 'Sent; waiting for the repository'),
               )
             : Promise.resolve()
         }

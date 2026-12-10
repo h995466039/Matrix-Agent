@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 interface MissionRow {
   id: string
@@ -690,6 +690,12 @@ CREATE INDEX IF NOT EXISTS idx_memory_mission_updated ON mission_memory(mission_
 `)
 }
 
+function migrateV12(db: RelayDatabase): void {
+  // Task intent keeps quick questions from entering the full analysis and
+  // implementation pipeline. Older rows default to the previous behavior.
+  addColumn(db, 'missions', 'intent', "TEXT NOT NULL DEFAULT 'build'")
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -754,6 +760,12 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV11(db)
       db.exec('PRAGMA user_version = 11')
+    })
+  }
+  if (version < 12) {
+    db.transaction(() => {
+      migrateV12(db)
+      db.exec('PRAGMA user_version = 12')
     })
   }
   db.prepare(

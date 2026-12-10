@@ -12,6 +12,7 @@ import type {
   Mission,
   MissionDecision,
   MissionEdge,
+  MissionIntent,
   MissionInterface,
   MissionMemoryEntry,
   MissionMemoryKind,
@@ -141,6 +142,7 @@ export interface CreateSpaceTaskPayload {
   owner?: string
   brief: string
   briefEn?: string
+  intent?: MissionIntent
 }
 
 export interface CreateMissionPayload {
@@ -434,7 +436,11 @@ export async function createMission(payload: CreateMissionPayload): Promise<Miss
 
 export async function updateMission(
   missionId: string,
-  patch: Pick<Mission, 'dependencies' | 'gates'>,
+  patch: Pick<Mission, 'dependencies' | 'gates'> & {
+    intent?: MissionIntent
+    brief?: string
+    briefEn?: string
+  },
 ): Promise<Mission> {
   const data = await request<{ mission: Mission }>(
     `/missions/${encodeURIComponent(missionId)}`,
@@ -500,6 +506,17 @@ export function createTurn(
   return request(
     `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}/turns`,
     { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export function askRepoThread(
+  missionId: string,
+  threadId: string,
+  question: string,
+): Promise<{ run: Run }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/threads/${encodeURIComponent(threadId)}/ask`,
+    { method: 'POST', body: JSON.stringify({ question }) },
   )
 }
 

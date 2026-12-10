@@ -52,7 +52,7 @@ import {
   plainState,
 } from './plainLanguage'
 
-export type DrawerMode = 'node' | 'coordinator' | 'messages' | 'decisions' | null
+export type DrawerMode = 'node' | 'coordinator' | 'messages' | 'chat' | 'decisions' | null
 
 interface WarRoomDrawerProps {
   mode: DrawerMode
@@ -64,8 +64,10 @@ interface WarRoomDrawerProps {
   pendingApprovals: Approval[]
   busy: boolean
   onClose: () => void
+  onOpenRepoChat: (code: string) => void
   onGuideRun: (runId: string, message: string) => Promise<void>
   onSendMessage: (toThreadId: string | undefined, body: string) => Promise<void>
+  onAskRepo: (threadId: string, body: string) => Promise<void>
   onTogglePause: (runId: string) => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
   onRetryRun: (runId: string) => Promise<void>
@@ -94,8 +96,10 @@ export function WarRoomDrawer({
   pendingApprovals,
   busy,
   onClose,
+  onOpenRepoChat,
   onGuideRun,
   onSendMessage,
+  onAskRepo,
   onTogglePause,
   onCancelRun,
   onRetryRun,
@@ -126,6 +130,7 @@ export function WarRoomDrawer({
   const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set())
   const [reviewBusy, setReviewBusy] = useState(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
+  const [messageWindow, setMessageWindow] = useState(80)
   const logOffsetRef = useRef(0)
   const streamEndRef = useRef<HTMLSpanElement>(null)
 
@@ -148,6 +153,17 @@ export function WarRoomDrawer({
       ['running', 'queued', 'waiting', 'paused', 'blocked'].includes(r.state),
     ) ?? nodeRuns[nodeRuns.length - 1]
   const run = detailRun && baseRun && detailRun.id === baseRun.id ? detailRun : baseRun
+  const chatMessages = thread
+    ? (snapshot?.messages ?? []).filter(
+        (message) => message.threadId === thread.id || message.toThreadId === thread.id,
+      )
+    : []
+  const streamMessages = (snapshot?.messages ?? []).slice(-messageWindow)
+  const visibleChatMessages = chatMessages.slice(-messageWindow)
+
+  useEffect(() => {
+    setMessageWindow(80)
+  }, [mode])
 
   useEffect(() => {
     if (mode !== 'node' || !baseRun) {
@@ -228,7 +244,7 @@ export function WarRoomDrawer({
   }, [mode, reviewState, run?.id])
 
   useEffect(() => {
-    if (mode !== 'messages') return
+    if (mode !== 'messages' && mode !== 'chat') return
     streamEndRef.current?.scrollIntoView({ block: 'nearest' })
   }, [mode, snapshot?.messages?.length])
 
@@ -260,6 +276,14 @@ export function WarRoomDrawer({
     const text = msgText.trim()
     if (!text) return
     await onSendMessage(undefined, text)
+    setMsgText('')
+  }
+
+  const handleRepoMessage = async (event: FormEvent) => {
+    event.preventDefault()
+    const text = msgText.trim()
+    if (!text || !thread) return
+    await onAskRepo(thread.id, text)
     setMsgText('')
   }
 
@@ -359,6 +383,14 @@ export function WarRoomDrawer({
                 ) : (
                   <span className="pill">{t('待命中', 'Standby')}</span>
                 )}
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => upperCode && onOpenRepoChat(upperCode)}
+                >
+                  <MessageSquare size={11} />
+                  {t('单独对话', 'Repo chat')}
+                </button>
                 {run?.branch ? <span className="chip mono">{run.branch}</span> : null}
                 {run ? <span className="chip mono">{formatElapsed(run.elapsedSeconds)}</span> : null}
                 {run && ['running', 'queued'].includes(run.state) ? (
@@ -1003,6 +1035,135 @@ export function WarRoomDrawer({
           </>
         ) : null}
 
+        {/* REPOSITORY CHAT MODE */}
+        {mode === 'chat' ? (
+          <>
+            <header className="wr-drawer__header">
+              <div className="wr-drawer__top">
+                <div>
+                  <span className="mono-label">{t('仓库会话', 'Repository chat')}</span>
+                  <h2 className="wr-drawer__title">
+                    {upperCode ? t(`和 ${upperCode} 对话`, `Chat with ${upperCode}`) : t('仓库对话', 'Repository chat')}
+                  </h2>
+                  <div className="wr-drawer__meta">
+                    {thread ? <span className="pill">{thread.role}</span> : null}
+                    {run ? <span className="pill">{plainState(run.state, locale)}</span> : null}
+                    {thread ? <span className="mono">{thread.projectCode}</span> : null}
+                  </div>
+                </div>
+                <button type="button" className="wr-icon-btn" onClick={onClose}>
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="wr-drawer__body">
+              {!thread ? (
+                <div className="wr-card">
+                  <span className="muted">
+                    {t('该仓库还没有会话线程。', 'This repository has no conversation thread yet.')}
+                  </span>
+                </div>
+              ) : chatMessages.length === 0 ? (
+                <div className="wr-card">
+                  <span className="muted">
+                    {t('还没有消息，直接问这个仓库吧。', 'No messages yet. Ask this repository anything.')}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {chatMessages.length > visibleChatMessages.length ? (
+                    <button
+                      type="button"
+                      className="button button--ghost button--sm"
+                      onClick={() => setMessageWindow((current) => current + 80)}
+                    >
+                      {t(`加载更早消息 (${chatMessages.length - visibleChatMessages.length})`, `Load earlier (${chatMessages.length - visibleChatMessages.length})`)}
+                    </button>
+                  ) : null}
+                  <ul className="wr-event-list wr-message-timeline">
+                    {visibleChatMessages.map((msg) => {
+                    const open = expandedMessages.has(msg.id)
+                    const long = msg.body.length > 220
+                    return (
+                      <li key={msg.id}>
+                        <div className="wr-event-list__meta wr-msg-meta">
+                          <span
+                            className={`wr-msg-avatar ${
+                              msg.authorType === 'system' ? 'is-system' : ''
+                            }`}
+                            aria-hidden="true"
+                          >
+                            {msg.authorType === 'system' ? (
+                              <Bot size={12} />
+                            ) : (
+                              msg.authorName.slice(0, 2)
+                            )}
+                          </span>
+                          <strong className="wr-msg-sender">
+                            {msg.authorType === 'human'
+                              ? t('你', 'You')
+                              : msg.authorType === 'system'
+                                ? t('协调中枢', 'Coordinator')
+                                : msg.authorName}
+                          </strong>
+                          <span className="pill">{plainMessageType(msg.type, locale)}</span>
+                        </div>
+                        <span
+                          className={`wr-msg-body ${open ? 'is-open' : ''}`}
+                          title={open ? undefined : msg.body}
+                        >
+                          {msg.body}
+                        </span>
+                        {long ? (
+                          <button
+                            type="button"
+                            className="text-button wr-msg-toggle"
+                            onClick={() => toggleMessage(msg.id)}
+                          >
+                            {open
+                              ? t('收起', 'Collapse')
+                              : t(`展开全文 (${msg.body.length} 字)`, `Read full (${msg.body.length})`)}
+                          </button>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                  <span ref={streamEndRef} />
+                  </ul>
+                </>
+              )}
+            </div>
+            <form className="wr-drawer__footer" onSubmit={handleRepoMessage}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input"
+                  value={msgText}
+                  onChange={(e) => setMsgText(e.target.value)}
+                  placeholder={
+                    upperCode
+                      ? t(`单独问 ${upperCode}…`, `Ask ${upperCode}…`)
+                      : t('给这个仓库发消息…', 'Message this repository…')
+                  }
+                  disabled={!thread}
+                />
+                <button
+                  type="submit"
+                  className="button button--primary"
+                  disabled={busy || !thread || !msgText.trim()}
+                >
+                  <Send size={13} />
+                </button>
+              </div>
+              <p className="muted" style={{ fontSize: 10.5, margin: 0 }}>
+                {t(
+                  '只发送给这个仓库；如果它正在执行，等当前回合结束后再问。',
+                  'Sent only to this repository; wait for the current turn to finish if it is busy.',
+                )}
+              </p>
+            </form>
+          </>
+        ) : null}
+
         {/* MESSAGES STREAM MODE */}
         {mode === 'messages' ? (
           <>
@@ -1023,8 +1184,21 @@ export function WarRoomDrawer({
                   <span className="muted">{t('暂无消息。', 'No messages yet.')}</span>
                 </div>
               ) : (
-                <ul className="wr-event-list wr-message-timeline">
-                  {(snapshot?.messages ?? []).map((msg) => {
+                <>
+                  {(snapshot?.messages ?? []).length > streamMessages.length ? (
+                    <button
+                      type="button"
+                      className="button button--ghost button--sm"
+                      onClick={() => setMessageWindow((current) => current + 80)}
+                    >
+                      {t(
+                        `加载更早消息 (${(snapshot?.messages ?? []).length - streamMessages.length})`,
+                        `Load earlier (${(snapshot?.messages ?? []).length - streamMessages.length})`,
+                      )}
+                    </button>
+                  ) : null}
+                  <ul className="wr-event-list wr-message-timeline">
+                    {streamMessages.map((msg) => {
                     const open = expandedMessages.has(msg.id)
                     const long = msg.body.length > 220
                     return (
@@ -1071,7 +1245,8 @@ export function WarRoomDrawer({
                     )
                   })}
                   <span ref={streamEndRef} />
-                </ul>
+                  </ul>
+                </>
               )}
             </div>
             <form className="wr-drawer__footer" onSubmit={handleGlobalMessage}>

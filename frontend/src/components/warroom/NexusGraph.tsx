@@ -1206,6 +1206,7 @@ export interface NexusGraphProps {
   onSelectRepo: (code: string) => void
   onOpenCoordinator: () => void
   onOpenMessages: () => void
+  onOpenRepoChat: (code: string) => void
   onOpenDecisions: () => void
   onFreezeInterface: (interfaceId: string) => void
   onCreateRelation: (from: string, to: string, type: RelationType) => Promise<void>
@@ -1245,6 +1246,7 @@ export function NexusGraph({
   onSelectRepo,
   onOpenCoordinator,
   onOpenMessages,
+  onOpenRepoChat,
   onOpenDecisions,
   onFreezeInterface,
   onCreateRelation,
@@ -2957,6 +2959,14 @@ export function NexusGraph({
                 >
                   <ScanEye size={13} />
                   {t('打开节点详情', 'Open repo inspector')}
+                </button>
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={() => node.code && onOpenRepoChat(node.code)}
+                >
+                  <MessageSquare size={13} />
+                  {t('单独对话', 'Repo chat')}
                 </button>
                 <button
                   type="button"

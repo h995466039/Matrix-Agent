@@ -105,7 +105,7 @@ npm run mcp
 | 工具 | 作用 |
 |---|---|
 | `list_spaces` / `get_space` / `create_space` / `update_space` | 空间与协调员配置 |
-| `list_space_tasks` / `create_space_task` | 空间任务；可自动触发 analysis |
+| `list_space_tasks` / `create_space_task` | 空间任务；可选 `intent`（`ask / research / build / test / review / coordinate`），`ask` 走轻量问答 |
 | `list_missions` / `get_mission` / `create_mission` / `update_mission` / `cancel_mission` | 任务生命周期 |
 | `start_analysis` / `start_implementation` / `dispatch_projects` / `create_mission_run` / `approve_plan` / `launch_mission` | 分析、计划、派发 |
 | `get_collaboration` / `list_decisions` / `resolve_decision` | 驾驶舱快照与人工决策 |
@@ -123,6 +123,7 @@ npm run mcp
 | `list_runs` / `get_run` / `get_run_logs` / `get_run_diff` / `get_run_events` | 运行观察 |
 | `run_action` | cancel / retry / reassign / accept_evidence / create_capsule / update_handoff / guide / pause / resume |
 | `request_adversarial_review` | 为已结束的执行回合排入异构对抗审查；默认选择不同于执行方的允许引擎 |
+| `ask_repo_thread` | 向单个仓库线程提问，运行轻量 `answer` 回合，不读代码、不建 worktree、不生成 Diff |
 | `list_approvals` / `get_approval` / `decide_approval` | 高风险审批 |
 | `list_artifacts` / `read_artifact` | 补丁、测试报告、handoff、capsule 等 |
 | `get_ticker` / `replay_events` | 活动流与 SSE 事件回放 |

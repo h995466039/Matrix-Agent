@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
+
+async function createProject(app: any, root: string, code: string) {
+  const repo = createTempGitRepo(root, code.toLowerCase())
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: {
+      code,
+      name: `${code} Service`,
+      path: repo,
+      allowedHarnesses: ['PI'],
+      autoCrossReview: false,
+    },
+  })
+  assert.equal(res.statusCode, 201, res.body)
+  return res.json().data.project
+}
+
+async function waitFor(
+  fn: () => Promise<boolean>,
+  timeoutMs = 20_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await fn()) return
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  throw new Error('Timed out waiting for answer round')
+}
+
+test('Ask intent replies without scanning code or creating worktrees', async () => {
+  const root = makeTempDir('relay-answer-')
+  const instance = await createTestApp(root)
+  const { app } = instance
+  try {
+    const api = await createProject(app, root, 'API')
+    const web = await createProject(app, root, 'WEB')
+
+    const spaceRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/spaces',
+      payload: {
+        name: 'Quick questions',
+        brief: 'Ask repositories simple questions.',
+        projectIds: [api.id, web.id],
+      },
+    })
+    assert.equal(spaceRes.statusCode, 201, spaceRes.body)
+    const space = spaceRes.json().data.space
+
+    const taskRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/spaces/${space.id}/tasks`,
+      payload: {
+        name: 'Say halo',
+        brief: '请每个仓库回复我一句 halo，不要读代码。',
+        intent: 'ask',
+      },
+    })
+    assert.equal(taskRes.statusCode, 201, taskRes.body)
+    const mission = taskRes.json().data.mission
+    assert.equal(mission.intent, 'ask')
+    assert.equal(mission.phase, 'draft')
+
+    await waitFor(async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/missions/${mission.id}/collaboration`,
+      })
+      const snapshot = res.json().data
+      const answers = snapshot.turns.filter((run: any) => run.turnKind === 'answer')
+      return (
+        answers.length === 2 &&
+        answers.every((run: any) => run.state === 'completed' || run.state === 'failed') &&
+        snapshot.mission.phase === 'completed'
+      )
+    })
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    const snapshot = res.json().data
+    assert.equal(snapshot.mission.intent, 'ask')
+    assert.equal(snapshot.mission.phase, 'completed')
+    assert.equal(snapshot.turns.filter((run: any) => run.turnKind === 'analysis').length, 0)
+    const answers = snapshot.turns.filter((run: any) => run.turnKind === 'answer')
+    assert.equal(answers.length, 2)
+    for (const answer of answers) {
+      assert.equal(answer.state, 'completed')
+      assert.equal(answer.worktree, '')
+      assert.equal(answer.evidence.filesTouched, 0)
+      assert.equal(answer.evidence.insertions, 0)
+      assert.equal(answer.evidence.deletions, 0)
+    }
+    const agentMessages = snapshot.messages.filter(
+      (message: any) => message.authorType === 'agent',
+    )
+    assert.ok(agentMessages.length >= 2, 'each repository should reply')
+    assert.ok(
+      agentMessages.some((message: any) => /Completed fake PI run/.test(message.body)),
+      agentMessages.map((message: any) => message.body).join('\n'),
+    )
+    assert.ok(
+      snapshot.actions.some((action: any) => action.kind === 'open_messages'),
+      JSON.stringify(snapshot.actions),
+    )
+    assert.ok(
+      snapshot.actions.some((action: any) => action.kind === 'start_research'),
+      JSON.stringify(snapshot.actions),
+    )
+
+    const apiThread = snapshot.threads.find(
+      (thread: any) => thread.projectCode === 'API',
+    )
+    assert.ok(apiThread)
+    const before = snapshot.messages.length
+    const chatRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission.id}/threads/${apiThread.id}/ask`,
+      payload: { question: '再回复一句 halo' },
+    })
+    assert.equal(chatRes.statusCode, 201, chatRes.body)
+    const chatRun = chatRes.json().data.run
+    await waitFor(async () => {
+      const latest = await app.inject({
+        method: 'GET',
+        url: `/api/v1/missions/${mission.id}/collaboration`,
+      })
+      const run = latest
+        .json()
+        .data.turns.find((turn: any) => turn.id === chatRun.id)
+      return run?.state === 'completed'
+    })
+    const latestRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/missions/${mission.id}/collaboration`,
+    })
+    const latest = latestRes.json().data
+    assert.ok(latest.messages.length > before)
+    assert.ok(
+      latest.messages.some(
+        (message: any) =>
+          message.threadId === apiThread.id && /Completed fake PI run/.test(message.body),
+      ),
+    )
+  } finally {
+    await instance.close()
+  }
+})
