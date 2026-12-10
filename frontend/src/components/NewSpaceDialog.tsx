@@ -13,6 +13,7 @@ interface NewSpaceDialogProps {
   space?: Space | null
   onClose: () => void
   onCreate: (payload: CreateSpacePayload) => Promise<void>
+  onOpenRegisterRepo?: () => void
 }
 
 export function NewSpaceDialog({
@@ -21,6 +22,7 @@ export function NewSpaceDialog({
   space,
   onClose,
   onCreate,
+  onOpenRegisterRepo,
 }: NewSpaceDialogProps) {
   const editing = Boolean(space)
   const { locale, t } = useLocale()
@@ -127,12 +129,30 @@ export function NewSpaceDialog({
 
           <fieldset className="new-mission__projects">
             <legend>{t('协作仓库清单', 'Repository roster')}</legend>
-            <p className="field-hint">
-              {t(
-                '选择可能围绕同一目标协作的仓库，至少一个。仓库间层级、上下级与依赖不在此配置，而由任务分析回合识别。',
-                'Select repositories that may collaborate on the same goal. Hierarchy, authority and dependencies are discovered during task analysis, not configured here.',
-              )}
-            </p>
+            {onOpenRegisterRepo ? (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span className="field-hint">
+                  {projects.length === 0
+                    ? t('当前还没有已注册仓库，请先添加本机 Git 仓库。', 'No repositories yet. Register one first.')
+                    : t('选择可能围绕同一目标协作的仓库，至少一个。', 'Select at least one repository for this space.')}
+                </span>
+                <button
+                  type="button"
+                  className="button button--secondary button--sm"
+                  onClick={onOpenRegisterRepo}
+                >
+                  <Plus size={12} aria-hidden="true" />
+                  {t('注册本机仓库', 'Register repo')}
+                </button>
+              </div>
+            ) : (
+              <p className="field-hint">
+                {t(
+                  '选择可能围绕同一目标协作的仓库，至少一个。仓库间层级、上下级与依赖不在此配置，而由任务分析回合识别。',
+                  'Select repositories that may collaborate on the same goal. Hierarchy, authority and dependencies are discovered during task analysis, not configured here.',
+                )}
+              </p>
+            )}
             <div className="new-mission__project-grid">
               {projects.map((project) => {
                 const selected = projectIds.includes(project.id)

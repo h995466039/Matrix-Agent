@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { BASE_SCHEMA, RelayDatabase } from '../src/db.js'
 import { makeTempDir } from './helper.js'
 
-test('v1 database migrates to v10, backfills threads/edges/turn fields and seeds agents', () => {
+test('v1 database migrates to v11, backfills threads/edges/turn fields and seeds agents', () => {
   const root = makeTempDir('relay-migration-')
   const filename = path.join(root, 'relay.db')
   const now = '2026-12-04T00:00:00.000Z'
@@ -86,11 +86,11 @@ test('v1 database migrates to v10, backfills threads/edges/turn fields and seeds
   const db = new RelayDatabase(filename)
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 10)
+    assert.equal(Number(version.user_version), 11)
     const meta = db
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string }
-    assert.equal(meta.value, '10')
+    assert.equal(meta.value, '11')
     const coordinator = db
       .prepare('SELECT coordinator_json FROM missions WHERE id = ?')
       .get('MSN-LEGACY') as { coordinator_json: string }

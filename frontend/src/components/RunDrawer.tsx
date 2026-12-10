@@ -20,6 +20,7 @@ import {
   RefreshCw,
   ScanLine,
   Send,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Square,
@@ -44,6 +45,7 @@ import {
   getRun,
   getRunDiff,
   getRunLogs,
+  requestAdversarialReview,
   subscribeToEvents,
   updateRunHandoff,
 } from '../api'
@@ -232,6 +234,8 @@ export function RunDrawer({
   const [handoffContent, setHandoffContent] = useState('')
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [handoffFeedback, setHandoffFeedback] = useState<string | null>(null)
+  const [reviewBusy, setReviewBusy] = useState<'pending' | Harness | null>(null)
+  const [reviewFeedback, setReviewFeedback] = useState<LocalizedFeedback | null>(null)
   const logOffsetRef = useRef(0)
   const logScrollRef = useRef<HTMLOListElement>(null)
 
@@ -440,6 +444,27 @@ export function RunDrawer({
       cancelled = true
     }
   }, [activeTab, open, run?.id])
+
+  const reviewState = run?.result.crossReview.state
+  useEffect(() => {
+    if (!open || !run || reviewState !== 'reviewing') return
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      void getRun(run.id)
+        .then((next) => {
+          if (cancelled) return
+          setDetailRun(next)
+          if (next.result.crossReview.state !== 'reviewing') {
+            window.clearInterval(timer)
+          }
+        })
+        .catch(() => undefined)
+    }, 3000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [open, reviewState, run?.id])
 
   useEffect(() => {
     if (!open || activeTab !== 'activity' || activityView !== 'logs') return
@@ -706,6 +731,34 @@ export function RunDrawer({
       en: 'Evidence accepted · this run will be marked as passed.',
     })
   }
+
+  const canRequestReview =
+    run.turnKind === 'work' &&
+    ['passed', 'completed', 'failed'].includes(run.state) &&
+    run.result.crossReview.state !== 'reviewing'
+
+  const handleAdversarialReview = (reviewer?: Harness) => {
+    if (!canRequestReview || reviewBusy) return
+    setReviewBusy(reviewer ?? 'pending')
+    setReviewFeedback(null)
+    void requestAdversarialReview(run.missionId, run.id, reviewer)
+      .then((result) => {
+        setDetailRun(result.run)
+        setReviewFeedback({
+          zh: `已交给 ${result.reviewer} 进行对抗审查（${result.review.id}）。`,
+          en: `Handed to ${result.reviewer} for adversarial review (${result.review.id}).`,
+        })
+      })
+      .catch((error: unknown) => {
+        setReviewFeedback({
+          zh: `无法发起审查：${apiErrorMessage(error, 'zh')}`,
+          en: `Unable to request review: ${apiErrorMessage(error, 'en')}`,
+        })
+      })
+      .finally(() => setReviewBusy(null))
+  }
+
+  const reviewInFlight = reviewBusy !== null || run.result.crossReview.state === 'reviewing'
 
   const currentEvents = run.events.slice(-5).reverse()
   const testTotal =
@@ -1423,6 +1476,40 @@ export function RunDrawer({
                       : run.result.crossReview.noteEn ||
                         run.result.crossReview.note}
                   </p>
+                  {canRequestReview ? (
+                    <div className="drawer-cross-review__actions">
+                      {(alternateHarnesses.length > 0
+                        ? alternateHarnesses
+                        : [undefined]
+                      ).map((harness) => (
+                        <button
+                          key={harness ?? 'auto'}
+                          type="button"
+                          className="button button--ghost button--sm"
+                          disabled={reviewInFlight}
+                          onClick={() => handleAdversarialReview(harness)}
+                        >
+                          {reviewBusy !== null &&
+                          reviewBusy === (harness ?? 'pending') ? (
+                            <RefreshCw size={12} className="spin" />
+                          ) : (
+                            <ShieldAlert size={12} />
+                          )}
+                          {harness
+                            ? t(
+                                `由 ${harness} 对抗审查`,
+                                `Adversarial review by ${harness}`,
+                              )
+                            : t('发起对抗审查', 'Request adversarial review')}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  {reviewFeedback ? (
+                    <p className="drawer-cross-review__note">
+                      {locale === 'zh' ? reviewFeedback.zh : reviewFeedback.en}
+                    </p>
+                  ) : null}
                 </section>
 
                 <section className="drawer-section" aria-labelledby={`${tabBaseId}-acceptance`}>

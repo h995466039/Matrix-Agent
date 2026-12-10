@@ -13,6 +13,9 @@ import type {
   MissionDecision,
   MissionEdge,
   MissionInterface,
+  MissionMemoryEntry,
+  MissionMemoryKind,
+  MissionMemoryState,
   MissionMessage,
   MissionPlan,
   MissionRelation,
@@ -453,6 +456,20 @@ export async function dispatchRun(
   })
 }
 
+export async function requestAdversarialReview(
+  missionId: string,
+  runId: string,
+  reviewer?: Harness,
+): Promise<{ run: Run; review: Run; reviewer: Harness }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/runs/${encodeURIComponent(runId)}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(reviewer ? { reviewer } : {}),
+    },
+  )
+}
+
 export function getInbox(
   state: 'pending' | 'resolved' | 'all' = 'pending',
 ): Promise<{ items: InboxItem[] }> {
@@ -557,6 +574,57 @@ export function deleteMissionRelation(
 ): Promise<{ removed: boolean }> {
   return request(
     `/missions/${encodeURIComponent(missionId)}/relations/${encodeURIComponent(relationId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function listMissionMemory(missionId: string): Promise<{ items: MissionMemoryEntry[] }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/memory`)
+}
+
+export function createMissionMemory(
+  missionId: string,
+  payload: {
+    kind?: MissionMemoryKind
+    title: string
+    body?: string
+    state?: MissionMemoryState
+    ownerProjectCode?: string
+    confidence?: number
+    pinned?: boolean
+  },
+): Promise<{ memory: MissionMemoryEntry }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/memory`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateMissionMemory(
+  missionId: string,
+  memoryId: string,
+  patch: {
+    kind?: MissionMemoryKind
+    title?: string
+    body?: string
+    state?: MissionMemoryState
+    ownerProjectCode?: string | null
+    confidence?: number
+    pinned?: boolean
+  },
+): Promise<{ memory: MissionMemoryEntry }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/memory/${encodeURIComponent(memoryId)}`,
+    { method: 'PATCH', body: JSON.stringify(patch) },
+  )
+}
+
+export function deleteMissionMemory(
+  missionId: string,
+  memoryId: string,
+): Promise<{ removed: boolean }> {
+  return request(
+    `/missions/${encodeURIComponent(missionId)}/memory/${encodeURIComponent(memoryId)}`,
     { method: 'DELETE' },
   )
 }

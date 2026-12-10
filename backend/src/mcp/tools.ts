@@ -20,6 +20,7 @@ import {
   emptySchema,
   enumField,
   integerField,
+  numberField,
   objectField,
   stringField,
   type JsonSchema,
@@ -68,6 +69,8 @@ const AGENT_ICONS = [
   'layers',
 ] as const
 const RELATION_TYPES = ['hierarchy', 'authority', 'dependency', 'interface'] as const
+const MEMORY_KINDS = ['fact', 'decision', 'constraint', 'question', 'hypothesis', 'finding'] as const
+const MEMORY_STATES = ['open', 'confirmed', 'resolved', 'dismissed'] as const
 const INTERFACE_STATES = [
   'proposed',
   'aligned',
@@ -1323,6 +1326,26 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
       }),
     },
     {
+      name: 'request_adversarial_review',
+      title: 'Request adversarial review',
+      description: 'Queue a heterogeneous adversarial review for a finished work run.',
+      inputSchema: objectField(
+        {
+          missionId: stringField('Mission id.'),
+          runId: stringField('Finished work run id.'),
+          reviewer: enumField(HARNESSES, 'Reviewer harness; defaults to a different allowed harness.'),
+        },
+        { required: ['missionId', 'runId'] },
+      ),
+      annotations: { destructiveHint: true },
+      run: (args) =>
+        services.collaboration.requestAdversarialReview(
+          requireString(args, 'missionId'),
+          requireString(args, 'runId'),
+          parseInput(routeSchemas.requestReview, args),
+        ),
+    },
+    {
       name: 'create_edge',
       title: 'Create scheduling edge',
       description: 'Create a scheduling dependency from one thread to another.',
@@ -1420,6 +1443,93 @@ export function createRelayTools(context: RelayToolContext): ToolDefinition[] {
           Math.min(optionalInteger(args, 'limit', 200) ?? 200, 500),
         ),
       }),
+    },
+    {
+      name: 'list_mission_memory',
+      title: 'List mission memory',
+      description:
+        'List the shared mission blackboard: facts, decisions, constraints, open questions, hypotheses and findings.',
+      inputSchema: objectField(
+        { missionId: stringField('Mission id.') },
+        { required: ['missionId'] },
+      ),
+      annotations: { readOnlyHint: true },
+      run: (args) => ({
+        items: services.collaboration.listMemory(requireString(args, 'missionId')),
+      }),
+    },
+    {
+      name: 'add_mission_memory',
+      title: 'Add mission memory',
+      description:
+        'Record a fact, decision, constraint, open question, hypothesis or investigation finding on the shared mission blackboard.',
+      inputSchema: objectField(
+        {
+          missionId: stringField('Mission id.'),
+          kind: enumField(MEMORY_KINDS, 'Memory kind.'),
+          title: stringField('Short headline.'),
+          body: stringField('Details, evidence or context.'),
+          state: enumField(MEMORY_STATES, 'Lifecycle state.'),
+          ownerProjectCode: stringField('Repository code this memory belongs to.'),
+          confidence: numberField('Confidence from 0 to 1.'),
+          pinned: booleanField('Pin to the top of the blackboard.'),
+        },
+        { required: ['missionId', 'title'] },
+      ),
+      annotations: { destructiveHint: false },
+      run: (args) => ({
+        memory: services.collaboration.createMemory(requireString(args, 'missionId'), {
+          ...parseInput(routeSchemas.createMemory, args),
+          source: 'agent',
+        }),
+      }),
+    },
+    {
+      name: 'update_mission_memory',
+      title: 'Update mission memory',
+      description: 'Update or resolve an entry on the shared mission blackboard.',
+      inputSchema: objectField(
+        {
+          missionId: stringField('Mission id.'),
+          memoryId: stringField('Memory entry id.'),
+          kind: enumField(MEMORY_KINDS, 'Memory kind.'),
+          title: stringField('Short headline.'),
+          body: stringField('Details, evidence or context.'),
+          state: enumField(MEMORY_STATES, 'Lifecycle state.'),
+          ownerProjectCode: stringField('Repository code this memory belongs to.'),
+          confidence: numberField('Confidence from 0 to 1.'),
+          pinned: booleanField('Pin to the top of the blackboard.'),
+        },
+        { required: ['missionId', 'memoryId'] },
+      ),
+      annotations: { destructiveHint: true },
+      run: (args) => ({
+        memory: services.collaboration.updateMemory(
+          requireString(args, 'missionId'),
+          requireString(args, 'memoryId'),
+          parseInput(routeSchemas.patchMemory, args),
+        ),
+      }),
+    },
+    {
+      name: 'delete_mission_memory',
+      title: 'Delete mission memory',
+      description: 'Delete an outdated entry from the shared mission blackboard.',
+      inputSchema: objectField(
+        {
+          missionId: stringField('Mission id.'),
+          memoryId: stringField('Memory entry id.'),
+        },
+        { required: ['missionId', 'memoryId'] },
+      ),
+      annotations: { destructiveHint: true },
+      run: (args) => {
+        services.collaboration.deleteMemory(
+          requireString(args, 'missionId'),
+          requireString(args, 'memoryId'),
+        )
+        return { removed: true }
+      },
     },
     {
       name: 'send_message',

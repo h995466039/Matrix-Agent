@@ -1,169 +1,95 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
-import { getCopy } from './i18n'
-import { LocaleProvider, useLocale } from './LocaleContext'
-import type {
-  Approval,
-  CustomAgent,
-  Harness,
-  Locale,
-  Mission,
-  PlatformConfig,
-  Project,
-  Route,
-  Run,
-  RunState,
-  Runner,
-  Space,
-  ThemeMode,
-  TickerEvent,
-  ToastMessage,
-} from './types'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
+import { DesktopTitleBar } from './components/DesktopTitleBar'
+import { NewSpaceDialog } from './components/NewSpaceDialog'
+import { RegisterProjectDialog } from './components/RegisterProjectDialog'
+import { Toast } from './components/Toast'
+import { ManageModals, type ManageModalKind } from './components/warroom/ManageModals'
+import { PortfolioGraph } from './components/warroom/PortfolioGraph'
+import { WarRoomCanvas } from './components/warroom/WarRoomCanvas'
+import { WarRoomDrawer, type DrawerMode } from './components/warroom/WarRoomDrawer'
+import { WarRoomSidebar } from './components/warroom/WarRoomSidebar'
 import {
   acceptEvidence as apiAcceptEvidence,
+  acceptMissionStep,
   apiErrorMessage,
+  approveMissionPlan,
+  cancelMission,
   cancelRun as apiCancelRun,
   createAgent as apiCreateAgent,
-  createMission as apiCreateMission,
+  createEdge as apiCreateEdge,
+  createMissionMemory as apiCreateMissionMemory,
+  createMissionRelation as apiCreateMissionRelation,
   createSpace as apiCreateSpace,
   createSpaceTask as apiCreateSpaceTask,
   decideApproval as apiDecideApproval,
-  updateSpace as apiUpdateSpace,
+  decideInbox,
   deleteAgent as apiDeleteAgent,
-  dispatchProjects as apiDispatchProjects,
-  type CreateAgentPayload,
-  type CreateSpacePayload,
-  type CreateSpaceTaskPayload,
-  type DispatchRunPayload,
-  type UpdateAgentPayload,
+  deleteEdge as apiDeleteEdge,
+  deleteMissionMemory as apiDeleteMissionMemory,
+  deleteMissionRelation as apiDeleteMissionRelation,
+  freezeMissionInterface,
   getBootstrap,
-  getRun,
+  getCollaboration,
   guideRun as apiGuideRun,
   pauseRun as apiPauseRun,
   probeHarnesses,
-  reassignRun as apiReassignRun,
   registerProject as apiRegisterProject,
+  requestAdversarialReview as apiRequestAdversarialReview,
   resetConfig as apiResetConfig,
+  resolveDecision,
   resumeRun as apiResumeRun,
+  retryMissionStep,
   retryRun as apiRetryRun,
+  reworkMissionStep,
   saveConfig as apiSaveConfig,
+  sendMessage,
+  startMissionAnalysis,
+  startMissionImplementation,
   subscribeToEvents,
   unlockProject as apiUnlockProject,
   updateAgent as apiUpdateAgent,
+  updateMissionMemory as apiUpdateMissionMemory,
   updateProject as apiUpdateProject,
+  updateSpace as apiUpdateSpace,
+  type CreateAgentPayload,
+  type CreateSpacePayload,
+  type RegisterProjectPayload,
+  type UpdateAgentPayload,
 } from './api'
-import { CommandPalette } from './components/CommandPalette'
-import { DesktopContextMenu } from './components/DesktopContextMenu'
-import { DesktopTitleBar } from './components/DesktopTitleBar'
-import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
-import { NewMissionDialog } from './components/NewMissionDialog'
-import type { NewMissionPayload } from './components/NewMissionDialog'
-import { NewSpaceDialog } from './components/NewSpaceDialog'
-import { NewSpaceTaskDialog } from './components/NewSpaceTaskDialog'
-import { RegisterProjectDialog } from './components/RegisterProjectDialog'
-import type { RegisterProjectPayload } from './api'
-import { DispatchRunDialog } from './components/DispatchRunDialog'
-import { PageTabs } from './components/PageTabs'
-import { PageErrorBoundary } from './components/PageErrorBoundary'
-import { RunDrawer } from './components/RunDrawer'
-import { Sidebar } from './components/Sidebar'
-import { Toast } from './components/Toast'
-import { Topbar } from './components/Topbar'
 import {
   applyUiScale,
   desktopBridge,
   installDesktopShell,
   nextUiScale,
-  notifyHuman,
   readStoredUiScale,
   resetUiScale,
 } from './desktop'
+import { getCopy } from './i18n'
+import { LocaleProvider, useLocale } from './LocaleContext'
+import type {
+  Approval,
+  CollaborationSnapshot,
+  CustomAgent,
+  Locale,
+  Mission,
+  PlatformConfig,
+  Project,
+  Run,
+  RunState,
+  Runner,
+  Space,
+  ThemeMode,
+  ToastMessage,
+} from './types'
 
-// Route-level code splitting keeps the initial shell small. Heavy pages are
-// fetched only when the operator enters that surface.
-const CommandCenter = lazy(() =>
-  import('./components/CommandCenter').then((module) => ({
-    default: module.CommandCenter,
-  })),
-)
-const AgentStudio = lazy(() =>
-  import('./pages/AgentStudio').then((module) => ({ default: module.AgentStudio })),
-)
-const Artifacts = lazy(() =>
-  import('./pages/Artifacts').then((module) => ({ default: module.Artifacts })),
-)
-const Approvals = lazy(() =>
-  import('./pages/Approvals').then((module) => ({ default: module.Approvals })),
-)
-const Collaboration = lazy(() =>
-  import('./pages/Collaboration').then((module) => ({
-    default: module.Collaboration,
-  })),
-)
-const Inbox = lazy(() =>
-  import('./pages/Inbox').then((module) => ({ default: module.Inbox })),
-)
-const Missions = lazy(() =>
-  import('./pages/Missions').then((module) => ({ default: module.Missions })),
-)
-const Spaces = lazy(() =>
-  import('./pages/Spaces').then((module) => ({ default: module.Spaces })),
-)
-const Projects = lazy(() =>
-  import('./pages/Projects').then((module) => ({ default: module.Projects })),
-)
-const Runs = lazy(() =>
-  import('./pages/Runs').then((module) => ({ default: module.Runs })),
-)
-const Settings = lazy(() =>
-  import('./pages/Settings').then((module) => ({ default: module.Settings })),
-)
-
-const activeRunStates = new Set<RunState>(['running', 'paused', 'waiting', 'blocked', 'queued'])
-const terminalRunStates = new Set<RunState>(['passed', 'failed', 'canceled', 'completed'])
-const retryableRunStates = new Set<RunState>(['blocked', 'failed', 'canceled'])
-const reassignableRunStates = new Set<RunState>([
+const ACTIVE_RUN_STATES = new Set<RunState>([
+  'running',
+  'paused',
   'waiting',
   'blocked',
-  'paused',
-  'failed',
-  'canceled',
   'queued',
 ])
-const zhCopy = getCopy('zh')
-const enCopy = getCopy('en')
-
-type ShellToast = ToastMessage & {
-  titleEn?: string
-  detailEn?: string
-}
-
-function readStoredLocale(): Locale {
-  try {
-    return window.localStorage.getItem('relay.locale') === 'en' ? 'en' : 'zh'
-  } catch {
-    return 'zh'
-  }
-}
-
-function readStoredTheme(): ThemeMode {
-  try {
-    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
-  } catch {
-    return 'dark'
-  }
-}
-
-function truncate(value: string, limit: number) {
-  return value.length > limit ? `${value.slice(0, limit - 1).trimEnd()}…` : value
-}
 
 const EMPTY_CONFIG: PlatformConfig = {
   autonomyLevel: 'approve-critical',
@@ -184,6 +110,41 @@ const EMPTY_CONFIG: PlatformConfig = {
   harnesses: [],
 }
 
+function readStoredLocale(): Locale {
+  try {
+    return window.localStorage.getItem('relay.locale') === 'en' ? 'en' : 'zh'
+  } catch {
+    return 'zh'
+  }
+}
+
+function readStoredTheme(): ThemeMode {
+  try {
+    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
+
+function normalizeSnapshot(raw: CollaborationSnapshot): CollaborationSnapshot {
+  return {
+    ...raw,
+    threads: raw.threads ?? [],
+    edges: raw.edges ?? [],
+    messages: raw.messages ?? [],
+    turns: raw.turns ?? [],
+    escalations: raw.escalations ?? [],
+    steps: raw.steps ?? [],
+    acks: raw.acks ?? [],
+    interfaces: raw.interfaces ?? [],
+    decisions: raw.decisions ?? [],
+    progress: raw.progress ?? [],
+    verifications: raw.verifications ?? [],
+    memory: raw.memory ?? [],
+    budget: raw.budget ?? { maxTurnsPerThread: 20, defaultRoundBudget: 4 },
+  }
+}
+
 export default function App() {
   const [locale, setLocale] = useState<Locale>(readStoredLocale)
 
@@ -197,34 +158,46 @@ export default function App() {
     try {
       window.localStorage.setItem('relay.locale', nextLocale)
     } catch {
-      // Local persistence is best-effort; the in-memory locale remains authoritative.
+      // ignore storage errors
     }
   }
 
   return (
     <LocaleProvider locale={locale}>
       <ConfirmProvider>
-        <AppShell onLocaleChange={handleLocaleChange} />
+        <WarRoomApp onLocaleChange={handleLocaleChange} />
       </ConfirmProvider>
     </LocaleProvider>
   )
 }
 
-function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void }) {
+function WarRoomApp({
+  onLocaleChange,
+}: {
+  onLocaleChange: (locale: Locale) => void
+}) {
   const { locale, t } = useLocale()
-  const [route, setRoute] = useState<Route>('overview')
+  const confirm = useConfirm()
+
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
-  const [theater, setTheater] = useState(false)
-  const [missionList, setMissions] = useState<Mission[]>([])
-  const [spaceList, setSpaces] = useState<Space[]>([])
-  const [selectedSpaceId, setSelectedSpaceId] = useState('')
-  const [runList, setRuns] = useState<Run[]>([])
-  const [approvalList, setApprovals] = useState<Approval[]>([])
-  const [projectList, setProjectList] = useState<Project[]>([])
-  const [agentList, setAgents] = useState<CustomAgent[]>([])
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.innerWidth < 900
+    } catch {
+      return false
+    }
+  })
+  const [uiScale, setUiScale] = useState(readStoredUiScale)
+
+  const [spaces, setSpaces] = useState<Space[]>([])
+  const [missions, setMissions] = useState<Mission[]>([])
+  const [runs, setRuns] = useState<Run[]>([])
+  const [approvals, setApprovals] = useState<Approval[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
+  const [agents, setAgents] = useState<CustomAgent[]>([])
   const [config, setConfig] = useState<PlatformConfig>(EMPTY_CONFIG)
-  const [ticker, setTicker] = useState<TickerEvent[]>([])
-  const [inboxCount, setInboxCount] = useState(0)
+
+  const [selectedSpaceId, setSelectedSpaceId] = useState('')
   const [selectedMissionId, setSelectedMissionId] = useState(() => {
     try {
       return window.localStorage.getItem('relay.missionId') ?? ''
@@ -232,62 +205,52 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
       return ''
     }
   })
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
-  const [runDetail, setRunDetail] = useState<Run | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const [apiProblem, setApiProblem] = useState<{ zh: string; en: string } | null>(null)
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
-  const [newMissionOpen, setNewMissionOpen] = useState(false)
-  const [createSpaceOpen, setCreateSpaceOpen] = useState(false)
-  const [createSpaceTaskOpen, setCreateSpaceTaskOpen] = useState(false)
-  const [sidebarTaskSpaceId, setSidebarTaskSpaceId] = useState('')
-  const [registerProjectOpen, setRegisterProjectOpen] = useState(false)
-  const [dispatchRunOpen, setDispatchRunOpen] = useState(false)
-  const [dispatchAgentId, setDispatchAgentId] = useState<string | undefined>(undefined)
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const [toast, setToast] = useState<ShellToast | null>(null)
-  const [uiScale, setUiScale] = useState(readStoredUiScale)
+  const [snapshot, setSnapshot] = useState<CollaborationSnapshot | null>(null)
+  const [composeNewTaskMode, setComposeNewTaskMode] = useState(false)
+
+  const [drawerMode, setDrawerMode] = useState<DrawerMode>(null)
+  const [selectedNodeCode, setSelectedNodeCode] = useState<string | null>(null)
+  const [manageModal, setManageModal] = useState<ManageModalKind>(null)
+
+  const [spaceDialogOpen, setSpaceDialogOpen] = useState(false)
+  const [editingSpace, setEditingSpace] = useState<Space | null>(null)
+  const [registerRepoOpen, setRegisterRepoOpen] = useState(false)
+  const [portfolioOpen, setPortfolioOpen] = useState(false)
+
+  const [busy, setBusy] = useState(false)
+  const [streamConnected, setStreamConnected] = useState(true)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
+
   const refreshTimerRef = useRef<number | null>(null)
+  const snapshotTimerRef = useRef<number | null>(null)
   const refreshPromiseRef = useRef<Promise<void> | null>(null)
-  const previousInboxRef = useRef(inboxCount)
-  const confirm = useConfirm()
+  const lastAlertSignatureRef = useRef('')
+
+  const notify = useCallback((title: string, detail?: string) => {
+    setToast({ title, detail })
+  }, [])
 
   const applyBootstrap = useCallback(
     (data: Awaited<ReturnType<typeof getBootstrap>>) => {
-      const missions = [...data.missions].sort((left, right) =>
-        (right.updated ?? '').localeCompare(left.updated ?? ''),
+      const sortedMissions = [...data.missions].sort((a, b) =>
+        (b.updated ?? '').localeCompare(a.updated ?? ''),
       )
-      setMissions(missions)
+      setMissions(sortedMissions)
       setRuns(data.runs)
       setApprovals(data.approvals)
-      setProjectList(data.projects)
+      setProjects(data.projects)
       setConfig(data.config)
-      setTicker(data.ticker)
-      setInboxCount(data.inbox?.length ?? 0)
       if (data.agents) setAgents(data.agents)
       if (data.spaces) {
         setSpaces(data.spaces)
-        setSelectedSpaceId((current) => {
-          if (data.spaces!.some((space) => space.id === current)) return current
-          return data.spaces![0]?.id ?? ''
-        })
+        setSelectedSpaceId((curr) =>
+          data.spaces!.some((s) => s.id === curr) ? curr : data.spaces![0]?.id ?? '',
+        )
       }
-      setSelectedMissionId((current) => {
-        if (missions.some((mission) => mission.id === current)) return current
-        let stored = ''
-        try {
-          stored = window.localStorage.getItem('relay.missionId') ?? ''
-        } catch {
-          stored = ''
-        }
-        if (missions.some((mission) => mission.id === stored)) return stored
-        return missions[0]?.id ?? ''
+      setSelectedMissionId((curr) => {
+        if (sortedMissions.some((m) => m.id === curr)) return curr
+        return sortedMissions[0]?.id ?? ''
       })
-      setSelectedRunId((current) =>
-        current && data.runs.some((run) => run.id === current) ? current : null,
-      )
     },
     [],
   )
@@ -295,1270 +258,796 @@ function AppShell({ onLocaleChange }: { onLocaleChange: (locale: Locale) => void
   const refreshAll = useCallback(
     async (quiet = false): Promise<void> => {
       if (refreshPromiseRef.current) return refreshPromiseRef.current
-
       const task = (async () => {
-        setRefreshing(true)
         try {
           const data = await getBootstrap()
           applyBootstrap(data)
-          setApiProblem(null)
         } catch (error) {
-          const problem = {
-            zh: apiErrorMessage(error, 'zh'),
-            en: apiErrorMessage(error, 'en'),
-          }
-          setApiProblem(problem)
           if (!quiet) {
-            setToast({
-              title: '控制平面连接失败',
-              titleEn: 'Control-plane connection failed',
-              detail: problem.zh,
-              detailEn: problem.en,
-            })
+            notify(
+              t('控制平面连接失败', 'Control-plane connection failed'),
+              apiErrorMessage(error, locale),
+            )
           }
         } finally {
-          setLoading(false)
-          setRefreshing(false)
           refreshPromiseRef.current = null
         }
       })()
-
       refreshPromiseRef.current = task
       return task
     },
-    [applyBootstrap],
+    [applyBootstrap, locale, notify, t],
   )
 
   useEffect(() => {
     void refreshAll()
   }, [refreshAll])
 
-  const hasActiveRuns = runList.some((run) => activeRunStates.has(run.state))
-  useEffect(() => {
-    if (!hasActiveRuns) return
-    // Run patches update rows immediately; this slower sweep refreshes mission
-    // status, inbox and approval projections while work is still in flight.
-    const timer = window.setInterval(() => void refreshAll(true), 8_000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveRuns, refreshAll])
+  const selectedSpace = useMemo(() => {
+    const explicitlySelected = missions.find((m) => m.id === selectedMissionId)
+    if (explicitlySelected && !explicitlySelected.spaceId) return undefined
+    return spaces.find((s) => s.id === selectedSpaceId) ?? spaces[0]
+  }, [missions, selectedMissionId, selectedSpaceId, spaces])
+  const scopedMissions = useMemo(
+    () =>
+      selectedSpace
+        ? missions.filter((m) => m.spaceId === selectedSpace.id)
+        : missions,
+    [missions, selectedSpace],
+  )
+  const selectedMission =
+    scopedMissions.find((m) => m.id === selectedMissionId) ?? scopedMissions[0]
 
-  useEffect(() => {
-    if (!selectedMissionId) return
-    try {
-      window.localStorage.setItem('relay.missionId', selectedMissionId)
-    } catch {
-      // Local persistence is best-effort.
-    }
-  }, [selectedMissionId])
-
-  useEffect(() => {
-    if (!drawerOpen || !selectedRunId) {
-      setRunDetail(null)
+  const loadSnapshot = useCallback(async (missionId: string | undefined) => {
+    if (!missionId) {
+      setSnapshot(null)
       return
     }
-    let cancelled = false
-    // Bootstrap carries run summaries; the drawer needs the full prompt,
-    // event history and raw log tail only for the one run being inspected.
-    void getRun(selectedRunId)
-      .then((detail) => {
-        if (!cancelled) setRunDetail(detail)
-      })
-      .catch(() => {
-        if (!cancelled) setRunDetail(null)
-      })
-    return () => {
-      cancelled = true
+    try {
+      const data = normalizeSnapshot(await getCollaboration(missionId))
+      setSnapshot(data)
+    } catch {
+      // ignore transient fetch errors
     }
-  }, [drawerOpen, selectedRunId])
+  }, [])
+
+  useEffect(() => {
+    void loadSnapshot(selectedMission?.id)
+  }, [loadSnapshot, selectedMission?.id])
+
+  useEffect(() => {
+    if (!selectedMission?.id) return
+    try {
+      window.localStorage.setItem('relay.missionId', selectedMission.id)
+    } catch {
+      // ignore
+    }
+  }, [selectedMission?.id])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     try {
       window.localStorage.setItem('relay.theme', theme)
     } catch {
-      // Theme persistence is best-effort.
+      // ignore
     }
   }, [theme])
 
-  const handleToggleTheme = () => {
-    setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
-  }
+  useEffect(() => {
+    applyUiScale(uiScale)
+  }, [uiScale])
 
-  const handleToggleTheater = () => {
-    setTheater((current) => {
-      if (!current) {
-        setRoute('overview')
-        setCommandPaletteOpen(false)
-        setDispatchRunOpen(false)
-      }
-      return !current
-    })
-  }
+  useEffect(() => {
+    // The fixed sidebar would eat the whole canvas on a phone-sized window, so
+    // narrow viewports start collapsed and reopen only on explicit request.
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(max-width: 900px)')
+    const handleChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setSidebarCollapsed(true)
+    }
+    query.addEventListener('change', handleChange)
+    return () => query.removeEventListener('change', handleChange)
+  }, [])
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), 4200)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  useEffect(
+    () =>
+      installDesktopShell({
+        onFind: () => setDrawerMode('messages'),
+        onZoomIn: () => setUiScale((c) => nextUiScale(c, 1)),
+        onZoomOut: () => setUiScale((c) => nextUiScale(c, -1)),
+        onZoomReset: () => setUiScale(resetUiScale()),
+      }),
+    [],
+  )
+
+  const hasActiveRuns = runs.some((r) => ACTIVE_RUN_STATES.has(r.state))
+  useEffect(() => {
+    if (!hasActiveRuns) return
+    const timer = window.setInterval(() => {
+      void refreshAll(true)
+      if (selectedMission?.id) void loadSnapshot(selectedMission.id)
+    }, 6_000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveRuns, loadSnapshot, refreshAll, selectedMission?.id])
 
   useEffect(() => {
     const scheduleRefresh = (delay: number) => {
-      if (refreshTimerRef.current !== null) {
-        window.clearTimeout(refreshTimerRef.current)
-      }
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current)
       refreshTimerRef.current = window.setTimeout(() => {
         refreshTimerRef.current = null
         void refreshAll(true)
       }, delay)
     }
 
+    const scheduleSnapshot = (delay: number) => {
+      if (!selectedMission?.id) return
+      if (snapshotTimerRef.current !== null) window.clearTimeout(snapshotTimerRef.current)
+      snapshotTimerRef.current = window.setTimeout(() => {
+        snapshotTimerRef.current = null
+        void loadSnapshot(selectedMission.id)
+      }, delay)
+    }
+
     const unsubscribe = subscribeToEvents({
+      onOpen: () => {
+        setStreamConnected(true)
+        scheduleRefresh(150)
+        scheduleSnapshot(200)
+      },
+      onError: () => {
+        setStreamConnected(false)
+      },
       onEvent: (type, payload) => {
-        // Raw log chunks are consumed by the RunDrawer. High-frequency run
-        // patches are applied in place; only structural events trigger a
-        // bootstrap, and even then with a much longer debounce.
         if (type === 'run.log.chunk') return
-        if (type === 'run.updated') {
-          const event = payload as {
-            runId?: string
-            patch?: Partial<Run> & { state?: RunState }
-          }
-          if (event.runId && event.patch) {
-            const patch = event.patch
-            const runId = event.runId
-            setRuns((current) =>
-              current.map((run) =>
-                run.id === runId
-                  ? {
-                      ...run,
-                      ...patch,
-                      ...(patch.state ? { state: patch.state } : {}),
-                    }
-                  : run,
-              ),
+        if (type === 'run.updated' && payload && typeof payload === 'object') {
+          const ev = payload as { runId?: string; patch?: Partial<Run> }
+          if (ev.runId && ev.patch) {
+            setRuns((curr) =>
+              curr.map((r) => (r.id === ev.runId ? { ...r, ...ev.patch } : r)),
             )
             return
           }
         }
-        if (type === 'run.event.appended') {
-          const event = payload as {
+        if (type === 'run.event.appended' && payload && typeof payload === 'object') {
+          const ev = payload as {
             runId?: string
             event?: { text?: string; textEn?: string }
           }
-          if (event.runId && event.event?.text) {
-            setRuns((current) =>
-              current.map((run) =>
-                run.id === event.runId
+          if (ev.runId && ev.event?.text) {
+            setRuns((curr) =>
+              curr.map((r) =>
+                r.id === ev.runId
                   ? {
-                      ...run,
-                      lastEvent: event.event!.text!,
-                      lastEventEn: event.event!.textEn ?? event.event!.text!,
-                      currentActivity: event.event!.text!,
-                      currentActivityEn: event.event!.textEn ?? event.event!.text!,
+                      ...r,
+                      lastEvent: ev.event!.text!,
+                      lastEventEn: ev.event!.textEn ?? ev.event!.text!,
+                      currentActivity: ev.event!.text!,
+                      currentActivityEn: ev.event!.textEn ?? ev.event!.text!,
                     }
-                  : run,
+                  : r,
               ),
             )
             return
           }
         }
-        if (type === 'run.step.updated' || type === 'run.diff.updated') {
-          // The drawer owns these; list rows do not render them.
-          return
-        }
-        scheduleRefresh(900)
-      },
-      onOpen: () => {
-        // Reconnects may miss transient events (including log chunks) and the
-        // server may have restarted while the console stayed open.
-        scheduleRefresh(150)
+        scheduleRefresh(700)
+        scheduleSnapshot(700)
       },
     })
 
     return () => {
       unsubscribe()
-      if (refreshTimerRef.current !== null) {
-        window.clearTimeout(refreshTimerRef.current)
-        refreshTimerRef.current = null
-      }
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current)
+      if (snapshotTimerRef.current !== null) window.clearTimeout(snapshotTimerRef.current)
     }
-  }, [refreshAll])
+  }, [loadSnapshot, refreshAll, selectedMission?.id])
 
-  const selectedSpace = spaceList.find((space) => space.id === selectedSpaceId)
-  // Tasks are always read through their space. A task created before spaces
-  // existed remains visible only when no space is selected.
-  const scopedMissions = selectedSpace
-    ? missionList.filter((mission) => mission.spaceId === selectedSpace.id)
-    : missionList.filter((mission) => !mission.spaceId)
-  const selectedMission =
-    scopedMissions.find((mission) => mission.id === selectedMissionId) ??
-    scopedMissions[0] ??
-    (selectedSpace ? undefined : missionList.find((mission) => mission.id === selectedMissionId) ?? missionList[0])
-  const selectedRun =
-    selectedRunId && selectedMission
-      ? runList.find(
-          (run) => run.id === selectedRunId && run.missionId === selectedMission.id,
-        )
-      : undefined
-  const drawerRun =
-    selectedRun && runDetail?.id === selectedRun.id
-      ? {
-          ...selectedRun,
-          ...runDetail,
-          // Keep list-maintained projections current while retaining fields
-          // that only the detail endpoint returns.
-          state: selectedRun.state,
-          phase: selectedRun.phase,
-          phaseEn: selectedRun.phaseEn,
-          currentActivity: selectedRun.currentActivity,
-          currentActivityEn: selectedRun.currentActivityEn,
-          lastEvent: selectedRun.lastEvent,
-          lastEventEn: selectedRun.lastEventEn,
-          elapsedSeconds: selectedRun.elapsedSeconds,
-          result: {
-            ...selectedRun.result,
-            rawLogs: runDetail.result.rawLogs,
-          },
-        }
-      : selectedRun
-  const selectedProject = drawerRun
-    ? projectList.find((project) => project.id === drawerRun.projectId)
-    : undefined
-  const pendingApprovals = approvalList.filter((approval) => approval.state === 'pending')
-  const allArtifacts = useMemo(
-    () => runList.flatMap((run) => run.evidence.artifacts),
-    [runList],
-  )
+  const runAction = async (fn: () => Promise<unknown>, successTitle?: string) => {
+    setBusy(true)
+    try {
+      await fn()
+      if (successTitle) notify(successTitle)
+      await refreshAll(true)
+      if (selectedMission?.id) await loadSnapshot(selectedMission.id)
+    } catch (error) {
+      notify(t('操作失败', 'Action failed'), apiErrorMessage(error, locale))
+    } finally {
+      setBusy(false)
+    }
+  }
 
-  const sidebarRunners: Runner[] = config.harnesses.map((harness) => ({
-    harness: harness.harness,
-    status: harness.enabled ? harness.status : 'offline',
-    latency: `${harness.latencyMs} ms`,
-    queue: harness.queue,
+  const pendingApprovals = approvals.filter((a) => a.state === 'pending')
+  const pendingEscalationsCount = (snapshot?.escalations ?? []).filter(
+    (e) => e.state === 'pending',
+  ).length
+  const openDecisionsCount = (snapshot?.decisions ?? []).filter(
+    (d) => d.state === 'needs_human',
+  ).length
+  const pendingDecisionsCount =
+    pendingApprovals.length + pendingEscalationsCount + openDecisionsCount
+
+  const activeRunCount = runs.filter((r) => ACTIVE_RUN_STATES.has(r.state)).length
+
+  useEffect(() => {
+    const sig = `${selectedMission?.id ?? ''}:${selectedMission?.phase ?? ''}:${pendingDecisionsCount}`
+    if (sig === lastAlertSignatureRef.current) return
+    lastAlertSignatureRef.current = sig
+    if (!document.hidden || !selectedMission) return
+
+    const bridge = desktopBridge()
+    if (pendingDecisionsCount > 0) {
+      bridge?.notify?.(
+        t('有事项等你拍板', 'Decision needed'),
+        `${selectedMission.name} · ${t(`${pendingDecisionsCount} 项待处理`, `${pendingDecisionsCount} pending`)}`,
+      )
+    } else if (selectedMission.phase === 'completed') {
+      bridge?.notify?.(t('需求已交付完成', 'Mission completed'), selectedMission.name)
+    }
+  }, [pendingDecisionsCount, selectedMission, t])
+
+  const runners: Runner[] = config.harnesses.map((h) => ({
+    harness: h.harness,
+    status: h.enabled ? h.status : 'offline',
+    latency: `${h.latencyMs} ms`,
+    queue: h.queue,
   }))
 
-  const topbarContext =
-    drawerOpen && selectedRun
-      ? `${selectedSpace?.code ?? 'LEGACY'} · ${selectedRun.projectCode} · ${selectedRun.id}`
-      : route === 'runs' && selectedRun
-        ? `${selectedSpace?.code ?? 'LEGACY'} · ${selectedRun.projectCode} · ${selectedRun.id}`
-        : selectedMission
-          ? `${selectedSpace?.code ?? 'LEGACY'} / ${selectedMission.code}`
-          : selectedSpace?.code
-  const activeRunCount = runList.filter((run) =>
-    activeRunStates.has(run.state),
-  ).length
-
-  useEffect(() => {
-    if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 5000)
-    return () => window.clearTimeout(timer)
-  }, [toast])
-
-  useEffect(() => {
-    applyUiScale(uiScale)
-  }, [uiScale])
-
-  useEffect(
-    () =>
-      installDesktopShell({
-        onFind: () => {
-          setCommandPaletteOpen(true)
-          setNewMissionOpen(false)
-          setMobileNavOpen(false)
-        },
-        onZoomIn: () => setUiScale((current) => nextUiScale(current, 1)),
-        onZoomOut: () => setUiScale((current) => nextUiScale(current, -1)),
-        onZoomReset: () => setUiScale(resetUiScale()),
-      }),
-    [],
-  )
-
-  useEffect(() => {
-    let timer: number | null = null
-    const handleScroll = (event: Event) => {
-      const target =
-        event.target === document ? document.documentElement : event.target
-      if (!(target instanceof HTMLElement)) return
-      target.classList.add('is-scrolling')
-      if (timer !== null) window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        target.classList.remove('is-scrolling')
-        timer = null
-      }, 700)
+  const handlePrimaryAction = () => {
+    if (!selectedMission) return
+    const activePhase = snapshot?.mission.phase ?? selectedMission.phase ?? 'draft'
+    const planState = snapshot?.plan?.state
+    if (
+      planState === 'aligned' &&
+      !['implementing', 'verifying', 'completed', 'canceled'].includes(activePhase)
+    ) {
+      void runAction(
+        () => startMissionImplementation(selectedMission.id),
+        t('已启动并发实现', 'Implementation started'),
+      )
+      return
     }
-    document.addEventListener('scroll', handleScroll, true)
-    return () => {
-      document.removeEventListener('scroll', handleScroll, true)
-      if (timer !== null) window.clearTimeout(timer)
+    if (snapshot?.plan && planState !== 'aligned' && planState !== 'superseded') {
+      void runAction(async () => {
+        await approveMissionPlan(selectedMission.id)
+        await startMissionImplementation(selectedMission.id)
+      }, t('方案已确认，各仓库开始并发干活', 'Plan approved & started'))
+      return
     }
-  }, [])
-
-  useEffect(() => {
-    const previous = previousInboxRef.current
-    previousInboxRef.current = inboxCount
-    if (inboxCount > previous && document.visibilityState === 'hidden') {
-      notifyHuman(
-        t('RELAY 需要人工裁决', 'RELAY needs a human decision'),
-        t(
-          `${inboxCount - previous} 项新的待确认事项已进入收件箱。`,
-          `${inboxCount - previous} new decision${inboxCount - previous === 1 ? '' : 's'} entered the inbox.`,
-        ),
+    if (activePhase === 'draft') {
+      void runAction(
+        () => startMissionAnalysis(selectedMission.id),
+        t('已启动仓库分析', 'Repository analysis started'),
       )
     }
-  }, [inboxCount, t])
+  }
+
+  const handleSubmitCommand = async (
+    text: string,
+    targetCode: string,
+    asNewTask: boolean,
+  ) => {
+    if (asNewTask || !selectedMission) {
+      if (!selectedSpace) return
+      await runAction(async () => {
+        const title = text.length > 36 ? `${text.slice(0, 35).trimEnd()}…` : text
+        const created = await apiCreateSpaceTask(selectedSpace.id, {
+          name: title,
+          brief: text,
+        })
+        setSelectedMissionId(created.id)
+        await loadSnapshot(created.id)
+      }, t('新需求已创建并启动分析', 'Task created & analyzing'))
+      return
+    }
+
+    if (targetCode !== 'ALL') {
+      const targetRun = runs.find(
+        (r) =>
+          r.missionId === selectedMission.id &&
+          r.projectCode.toUpperCase() === targetCode.toUpperCase() &&
+          ACTIVE_RUN_STATES.has(r.state),
+      )
+      if (targetRun) {
+        await runAction(
+          () => apiGuideRun(targetRun.id, text),
+          t(`已发送引导至 ${targetCode}`, `Guided ${targetCode}`),
+        )
+        return
+      }
+      const targetThread = (snapshot?.threads ?? []).find(
+        (th) => th.projectCode.toUpperCase() === targetCode.toUpperCase(),
+      )
+      await runAction(
+        () =>
+          sendMessage(selectedMission.id, {
+            ...(targetThread ? { toThreadId: targetThread.id } : {}),
+            type: 'note',
+            body: text,
+          }),
+        t(`消息已发送至 ${targetCode}`, `Sent to ${targetCode}`),
+      )
+      return
+    }
+
+    await runAction(
+      () => sendMessage(selectedMission.id, { type: 'note', body: text }),
+      t('已广播至作战室', 'Broadcast sent'),
+    )
+  }
+
+  const handleSaveSpace = async (payload: CreateSpacePayload) => {
+    if (editingSpace) {
+      const updated = await apiUpdateSpace(editingSpace.id, payload)
+      setSelectedSpaceId(updated.id)
+      setSpaceDialogOpen(false)
+      setEditingSpace(null)
+      await refreshAll(true)
+      notify(t(`空间「${updated.name}」已更新`, 'Space updated'))
+    } else {
+      const created = await apiCreateSpace(payload)
+      setSelectedSpaceId(created.id)
+      setSelectedMissionId('')
+      setSpaceDialogOpen(false)
+      await refreshAll(true)
+      notify(t(`空间「${created.name}」已创建`, 'Space created'))
+    }
+  }
+
+  const handleRegisterRepo = async (payload: RegisterProjectPayload) => {
+    const project = await apiRegisterProject(payload)
+    setRegisterRepoOpen(false)
+    await refreshAll(true)
+    notify(t('仓库已注册', 'Repository registered'), `${project.code} · ${project.path}`)
+  }
 
   const requestDesktopClose = async () => {
     const bridge = desktopBridge()
     if (!bridge) return
     if (bridge.confirmClose) {
       if (!(await bridge.confirmClose())) return
-    } else if (activeRunStates.size > 0) {
-      const active = runList.filter((run) => activeRunStates.has(run.state)).length
-      if (active > 0) {
-        const confirmed = await confirm({
-          title: t('仍有运行中的节点', 'Runs are still active'),
-          body: t(
-            `关闭窗口会结束当前界面；${active} 个活动节点可能继续在后台运行。确定关闭吗？`,
-            `Closing the window ends this console; ${active} active run${active === 1 ? '' : 's'} may continue in the background. Close anyway?`,
-          ),
-          confirmLabel: t('关闭窗口', 'Close window'),
-          cancelLabel: t('继续查看', 'Keep watching'),
-          danger: true,
-        })
-        if (!confirmed) return
-      }
+    } else if (activeRunCount > 0) {
+      const ok = await confirm({
+        title: t('仍有运行中的节点', 'Runs are still active'),
+        body: t(
+          `当前有 ${activeRunCount} 个节点在后台运行，确定关闭窗口吗？`,
+          `${activeRunCount} runs are active. Close window anyway?`,
+        ),
+        confirmLabel: t('关闭', 'Close'),
+        cancelLabel: t('取消', 'Cancel'),
+        danger: true,
+      })
+      if (!ok) return
     }
     bridge.close()
   }
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing) return
-
-      const target = event.target
-      const isEditable =
-        target instanceof HTMLElement &&
-        Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
-
-      if (
-        event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === 'f' &&
-        !isEditable
-      ) {
-        event.preventDefault()
-        setTheater((current) => {
-          if (!current) {
-            setRoute('overview')
-            setCommandPaletteOpen(false)
-            setDispatchRunOpen(false)
-          }
-          return !current
-        })
-        return
-      }
-
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setCommandPaletteOpen(true)
-        setNewMissionOpen(false)
-        setMobileNavOpen(false)
-        return
-      }
-
-      if (event.key !== 'Escape') return
-
-      if (commandPaletteOpen) {
-        event.preventDefault()
-        setCommandPaletteOpen(false)
-      } else if (newMissionOpen) {
-        event.preventDefault()
-        setNewMissionOpen(false)
-      } else if (registerProjectOpen) {
-        event.preventDefault()
-        setRegisterProjectOpen(false)
-      } else if (dispatchRunOpen) {
-        event.preventDefault()
-        setDispatchRunOpen(false)
-      } else if (drawerOpen) {
-        event.preventDefault()
-        setDrawerOpen(false)
-      } else if (mobileNavOpen) {
-        event.preventDefault()
-        setMobileNavOpen(false)
-      } else if (theater) {
-        event.preventDefault()
-        setTheater(false)
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [
-    commandPaletteOpen,
-    dispatchRunOpen,
-    drawerOpen,
-    mobileNavOpen,
-    newMissionOpen,
-    registerProjectOpen,
-    theater,
-  ])
-
-  const handleNavigate = (nextRoute: Route) => {
-    setRoute(nextRoute)
-    setCommandPaletteOpen(false)
-    setMobileNavOpen(false)
-    setDrawerOpen(false)
-  }
-
-  const handleOpenRun = (runId: string) => {
-    const run = runList.find((candidate) => candidate.id === runId)
-    if (!run) return
-
-    setSelectedRunId(run.id)
-    setSelectedMissionId(run.missionId)
-    const runMission = missionList.find((mission) => mission.id === run.missionId)
-    setSelectedSpaceId(runMission?.spaceId ?? '')
-    setDrawerOpen(true)
-    setCommandPaletteOpen(false)
-    setNewMissionOpen(false)
-    setMobileNavOpen(false)
-  }
-
-  const handleOpenPalette = () => {
-    setCommandPaletteOpen(true)
-    setNewMissionOpen(false)
-    setMobileNavOpen(false)
-  }
-
-  const handleOpenNewMission = () => {
-    setCommandPaletteOpen(false)
-    setDrawerOpen(false)
-    setMobileNavOpen(false)
-    // Once a collaboration space exists, new work must be created inside a
-    // space so it inherits the repository roster and coordinator.
-    if (spaceList.length > 0) {
-      const target = selectedSpace ?? spaceList[0]
-      setSidebarTaskSpaceId(target.id)
-      setCreateSpaceTaskOpen(true)
-      return
-    }
-    setNewMissionOpen(true)
-  }
-
-  const handleOpenMission = (missionId: string) => {
-    const mission = missionList.find((item) => item.id === missionId)
-    setSelectedMissionId(missionId)
-    setSelectedSpaceId(mission?.spaceId ?? '')
-    setSelectedRunId(null)
-    setDrawerOpen(false)
-    setCommandPaletteOpen(false)
-    setMobileNavOpen(false)
-    setRoute('collaboration')
-  }
-
-  const handleSelectMission = (missionId: string) => {
-    const mission = missionList.find((item) => item.id === missionId)
-    setSelectedMissionId(missionId)
-    setSelectedSpaceId(mission?.spaceId ?? '')
-    setSelectedRunId((currentId) => {
-      const currentRun = runList.find((run) => run.id === currentId)
-      if (currentRun?.missionId === missionId) return currentId
-
-      const nextRun =
-        runList.find(
-          (run) => run.missionId === missionId && activeRunStates.has(run.state),
-        ) ?? runList.find((run) => run.missionId === missionId)
-
-      return nextRun?.id ?? null
-    })
-    setDrawerOpen(false)
-  }
-
-  const showActionError = (title: string, titleEn: string, error: unknown) => {
-    setToast({
-      title,
-      titleEn,
-      detail: apiErrorMessage(error, 'zh'),
-      detailEn: apiErrorMessage(error, 'en'),
-    })
-  }
-
-  const handleGuide = async (runId: string, message: string) => {
-    const cleanMessage = message.trim()
-    if (!cleanMessage) return
-    try {
-      await apiGuideRun(runId, cleanMessage)
-      setToast({
-        title: `引导已发送至 ${runId}`,
-        titleEn: `Guidance sent to ${runId}`,
-        detail: truncate(cleanMessage, 140),
-        detailEn: truncate(cleanMessage, 140),
-      })
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('引导发送失败', 'Guidance rejected', error)
-    }
-  }
-
-  const handleTogglePause = async (runId: string) => {
-    const run = runList.find((candidate) => candidate.id === runId)
-    if (!run) return
-    if (!run.capabilities.includes('pause') || !['running', 'paused'].includes(run.state)) {
-      setToast({
-        title: '暂停操作不可用',
-        titleEn: 'Pause unavailable',
-        detail: `${run.id} 当前为${zhCopy.states.run[run.state]}，其执行引擎不支持运行中暂停。`,
-        detailEn: `${run.id} is ${enCopy.states.run[run.state].toLowerCase()} and its harness does not support in-run pause.`,
-      })
-      return
-    }
-    try {
-      if (run.state === 'paused') {
-        await apiResumeRun(runId)
-      } else {
-        await apiPauseRun(runId, '操作员从控制平面暂停。')
-      }
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('暂停/恢复失败', 'Pause/resume rejected', error)
-    }
-  }
-
-  const handleCancel = async (runId: string) => {
-    const run = runList.find((candidate) => candidate.id === runId)
-    if (!run || terminalRunStates.has(run.state)) return
-    try {
-      await apiCancelRun(runId, '操作员从控制平面终止。')
-      setToast({
-        title: `${runId} 已终止`,
-        titleEn: `${runId} canceled`,
-        detail: '运行进程已终止，日志与已有产物均被保留。',
-        detailEn: 'The process was stopped and its logs and artifacts were preserved.',
-      })
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('终止失败', 'Cancel rejected', error)
-    }
-  }
-
-  const handleDecide = async (
-    approvalId: string,
-    decision: 'approved' | 'rejected',
-  ) => {
-    try {
-      await apiDecideApproval(approvalId, decision)
-      setToast({
-        title: `${approvalId} ${decision === 'approved' ? '已批准' : '已驳回'}`,
-        titleEn: `${approvalId} ${decision === 'approved' ? 'approved' : 'rejected'}`,
-        detail: '审批状态、运行状态与写锁已完成事务联动。',
-        detailEn: 'Approval, run state, and writer lock were reconciled atomically.',
-      })
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('审批裁决失败', 'Approval decision failed', error)
-    }
-  }
-
-  const handleRetry = async (runId: string) => {
-    const run = runList.find((candidate) => candidate.id === runId)
-    if (!run || !retryableRunStates.has(run.state)) return
-    try {
-      await apiRetryRun(runId)
-      setToast({
-        title: `${runId} 已开始重试`,
-        titleEn: `${runId} retry started`,
-        detail: '新尝试已入队，此前事件与产物仍保留。',
-        detailEn: 'A fresh attempt was queued; prior events and artifacts are retained.',
-      })
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('重试失败', 'Retry rejected', error)
-    }
-  }
-
-  const handleReassign = async (runId: string, harness: Harness) => {
-    const run = runList.find((candidate) => candidate.id === runId)
-    if (!run || !reassignableRunStates.has(run.state) || run.harness === harness) return
-    try {
-      await apiReassignRun(runId, harness)
-      setToast({
-        title: `${runId} 已切换至 ${harness}`,
-        titleEn: `${runId} reassigned to ${harness}`,
-        detail: '执行引擎与上下文胶囊已交接。',
-        detailEn: 'Harness and handoff capsule were updated.',
-      })
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('切换执行引擎失败', 'Harness reassignment failed', error)
-    }
-  }
-
-  const handleAcceptEvidence = async (runId: string) => {
-    try {
-      await apiAcceptEvidence(runId, '操作员从控制平面验收。')
-      setToast({
-        title: `${runId} 证据已验收`,
-        titleEn: `${runId} evidence accepted`,
-        detail: '通过测试与代码变更已记录为验收检查点。',
-        detailEn: 'Passing tests and code changes were recorded as the acceptance checkpoint.',
-      })
-      await refreshAll(true)
-    } catch (error) {
-      showActionError('证据验收失败', 'Evidence acceptance failed', error)
-    }
-  }
-
-  const handleCreateMission = async (payload: NewMissionPayload) => {
-    const mission = await apiCreateMission({
-      name: payload.name,
-      owner: payload.owner.trim() || t('陈玛雅', 'Maya Chen'),
-      projectIds: payload.projectIds,
-      brief: payload.brief.trim() || payload.name,
-    })
-    setSelectedMissionId(mission.id)
-    setSelectedSpaceId('')
-    setSelectedRunId(null)
-    setDrawerOpen(false)
-    setNewMissionOpen(false)
-    setRoute('missions')
-    await refreshAll(true)
-    setToast({
-      title: '协作任务已创建',
-      titleEn: 'Mission created',
-      detail: `${mission.name} 已写入控制平面，可继续派发运行。`,
-      detailEn: `${mission.nameEn || mission.name} was persisted and is ready for dispatch.`,
-    })
-  }
-
-  const handleCreateSpace = async (payload: CreateSpacePayload) => {
-    const space = await apiCreateSpace(payload)
-    setSelectedSpaceId(space.id)
-    setSelectedMissionId('')
-    setRoute('spaces')
-    await refreshAll(true)
-    setToast({
-      title: `协作空间「${space.name}」已创建`,
-      titleEn: `Space "${space.nameEn || space.name}" created`,
-      detail: `${space.projectIds.length} 个仓库已加入协作清单。`,
-      detailEn: `${space.projectIds.length} repositories joined the collaboration roster.`,
-    })
-  }
-
-  const handleCreateSpaceFromSidebar = async (payload: CreateSpacePayload) => {
-    await handleCreateSpace(payload)
-    setCreateSpaceOpen(false)
-  }
-
-  const handleUpdateSpace = async (
-    spaceId: string,
-    payload: CreateSpacePayload,
-  ) => {
-    const space = await apiUpdateSpace(spaceId, payload)
-    await refreshAll(true)
-    setToast({
-      title: `协作空间「${space.name}」已更新`,
-      titleEn: `Space "${space.nameEn || space.name}" updated`,
-      detail: '仓库清单变更只影响之后创建的任务。',
-      detailEn: 'Roster changes apply to tasks created from now on.',
-    })
-  }
-
-  const handleCreateSpaceTask = async (
-    spaceId: string,
-    payload: CreateSpaceTaskPayload,
-  ) => {
-    const mission = await apiCreateSpaceTask(spaceId, payload)
-    setSelectedMissionId(mission.id)
-    setSelectedSpaceId(spaceId)
-    setSelectedRunId(null)
-    setDrawerOpen(false)
-    setRoute('collaboration')
-    await refreshAll(true)
-    setToast({
-      title: `任务「${mission.name}」已创建`,
-      titleEn: `Task "${mission.nameEn || mission.name}" created`,
-      detail: '协调员正在分发仓库分析；各仓库将自行判断是否参与与对接。',
-      detailEn:
-        'The coordinator is fanning out repository analysis; each repository decides involvement and interfaces.',
-    })
-  }
-
-  const handleCreateSpaceTaskFromSidebar = async (
-    spaceId: string,
-    payload: CreateSpaceTaskPayload,
-  ) => {
-    await handleCreateSpaceTask(spaceId, payload)
-    setCreateSpaceTaskOpen(false)
-  }
-
-  const handleSelectSpace = (spaceId: string) => {
-    setSelectedSpaceId(spaceId)
-    const nextMission = missionList.find((mission) => mission.spaceId === spaceId)
-    setSelectedMissionId(nextMission?.id ?? '')
-    setSelectedRunId(null)
-    setDrawerOpen(false)
-    setRoute('spaces')
-  }
-
-  const handleDispatchRun = async (payload: DispatchRunPayload) => {
-    if (!selectedMission) {
-      throw new Error('请先选择一个协作任务。')
-    }
-    const result = await apiDispatchProjects(selectedMission.id, payload)
-    setDispatchRunOpen(false)
-    const first = result.runs[0]
-    if (first) {
-      setSelectedRunId(first.id)
-      setSelectedMissionId(first.missionId)
-      setDrawerOpen(true)
-    }
-    await refreshAll(true)
-    setToast({
-      title: `${result.runs.length} 个仓库已接收协作回合`,
-      titleEn: `${result.runs.length} repositories received a turn`,
-      detail: result.errors.length
-        ? `另有 ${result.errors.length} 个仓库派发失败：${result.errors
-            .map((item) => item.projectId)
-            .join('、')}`
-        : '多仓库回合已创建，写锁可用时立即启动。',
-      detailEn: result.errors.length
-        ? `${result.errors.length} repositories failed to dispatch: ${result.errors
-            .map((item) => item.projectId)
-            .join(', ')}`
-        : 'Multi-repository turns were created and will start when writer locks are available.',
-    })
-  }
-
-  const handleRegisterProject = async (payload: RegisterProjectPayload) => {
-    const project = await apiRegisterProject(payload)
-    setRegisterProjectOpen(false)
-    await refreshAll(true)
-    setToast({
-      title: '仓库已注册',
-      titleEn: 'Repository registered',
-      detail: `${project.code} · ${project.path}`,
-      detailEn: `${project.code} · ${project.path}`,
-    })
-  }
-
-  const handleSaveConfig = async (nextConfig: PlatformConfig) => {
-    try {
-      const saved = await apiSaveConfig(nextConfig)
-      setConfig(saved)
-      setToast({
-        title: '平台配置已保存',
-        titleEn: 'Platform config saved',
-        detail: '后端已应用新的引擎、并发与工作区策略。',
-        detailEn: 'The backend applied the new harness, concurrency, and workspace policy.',
-      })
-      await refreshAll(true)
-      return true
-    } catch (error) {
-      showActionError('配置保存失败', 'Config save failed', error)
-      return false
-    }
-  }
-
-  const handleResetConfig = async () => {
-    try {
-      const reset = await apiResetConfig()
-      setConfig(reset)
-      setToast({
-        title: '已恢复默认配置',
-        titleEn: 'Default config restored',
-        detail: '后端配置已重置。',
-        detailEn: 'Backend configuration was reset.',
-      })
-      await refreshAll(true)
-      return true
-    } catch (error) {
-      showActionError('配置重置失败', 'Config reset failed', error)
-      return false
-    }
-  }
-
-  const handleProbe = async (target: Harness | 'all'): Promise<boolean> => {
-    try {
-      const payload = await probeHarnesses(target === 'all' ? undefined : target)
-      if ('harnesses' in payload) {
-        setConfig((current) => ({ ...current, harnesses: payload.harnesses }))
-      } else {
-        const probed = payload.harness
-        setConfig((current) => ({
-          ...current,
-          harnesses: current.harnesses.map((item) =>
-            item.harness === probed.harness ? probed : item,
-          ),
-        }))
-      }
-      await refreshAll(true)
-      return true
-    } catch (error) {
-      showActionError('能力探针失败', 'Harness probe failed', error)
-      return false
-    }
-  }
-
-  const handleProjectRoutingChange = async (
-    projectId: string,
-    patch: Partial<
-      Pick<Project, 'allowedHarnesses' | 'autoCrossReview' | 'worktreeRoot'> & {
-        agentId: string | null
-      }
-    >,
-  ) => {
-    setProjectList((current) =>
-      current.map((project) => {
-        if (project.id !== projectId) return project
-        const next: Project = { ...project }
-        if (patch.allowedHarnesses !== undefined) next.allowedHarnesses = patch.allowedHarnesses
-        if (patch.autoCrossReview !== undefined) next.autoCrossReview = patch.autoCrossReview
-        if (patch.worktreeRoot !== undefined) next.worktreeRoot = patch.worktreeRoot
-        if (patch.agentId !== undefined) {
-          if (patch.agentId === null) delete next.agentId
-          else next.agentId = patch.agentId
-        }
-        return next
-      }),
-    )
-    try {
-      const updated = await apiUpdateProject(projectId, patch)
-      setProjectList((current) =>
-        current.map((project) => (project.id === projectId ? updated : project)),
-      )
-    } catch (error) {
-      await refreshAll(true)
-      showActionError('仓库路由保存失败', 'Project routing update failed', error)
-    }
-  }
-
-  const handleUnlockProject = async (projectId: string) => {
-    try {
-      const result = await apiUnlockProject(projectId, {
-        force: true,
-        reason: '操作员从仓库注册表申请强制释放写锁。',
-      })
-      await refreshAll(true)
-      setToast(
-        result.approvalCreated
-          ? {
-              title: '已创建解锁审批',
-              titleEn: 'Unlock approval created',
-              detail: `运行 ${result.project.writerLock ?? ''} 持有写锁，审批通过后释放。`,
-              detailEn: `Run ${result.project.writerLock ?? ''} holds the lock; it will release after approval.`,
-            }
-          : {
-              title: '仓库写锁已释放',
-              titleEn: 'Writer lock released',
-              detail: result.project.code,
-              detailEn: result.project.code,
-            },
-      )
-    } catch (error) {
-      showActionError('写锁释放失败', 'Writer lock release failed', error)
-    }
-  }
-
-  const handleOpenRegisterProject = () => {
-    setRegisterProjectOpen(true)
-    setCommandPaletteOpen(false)
-    setNewMissionOpen(false)
-    setDrawerOpen(false)
-    setMobileNavOpen(false)
-  }
-
-  const handleOpenDispatchRun = (agentId?: string) => {
-    setDispatchAgentId(agentId)
-    setDispatchRunOpen(true)
-    setCommandPaletteOpen(false)
-    setNewMissionOpen(false)
-    setDrawerOpen(false)
-    setMobileNavOpen(false)
-  }
-
-  const handleCreateAgent = async (payload: CreateAgentPayload) => {
-    const agent = await apiCreateAgent(payload)
-    await refreshAll(true)
-    setToast({
-      title: `Agent「${agent.name}」已创建`,
-      titleEn: `Agent "${agent.nameEn || agent.name}" created`,
-      detail: '档案已加入可复用名册，可在指挥台直接派发。',
-      detailEn: 'The profile joined the reusable roster and can be dispatched from the command center.',
-    })
-  }
-
-  const handleUpdateAgent = async (agentId: string, patch: UpdateAgentPayload) => {
-    const agent = await apiUpdateAgent(agentId, patch)
-    await refreshAll(true)
-    if (typeof patch.enabled === 'boolean') {
-      setToast({
-        title: `${agent.name} 已${agent.enabled ? '启用' : '停用'}`,
-        titleEn: `${agent.nameEn || agent.name} ${agent.enabled ? 'enabled' : 'disabled'}`,
-        detail: agent.enabled
-          ? '该档案已可被派发与线程绑定。'
-          : '已有运行保留快照，新派发会返回 AGENT_DISABLED。',
-        detailEn: agent.enabled
-          ? 'The profile is selectable for dispatch and thread binding.'
-          : 'Existing runs keep snapshots; new dispatches return AGENT_DISABLED.',
-      })
-    }
-  }
-
-  const handleDeleteAgent = async (agentId: string) => {
-    await apiDeleteAgent(agentId)
-    await refreshAll(true)
-    setToast({
-      title: 'Agent 档案已删除',
-      titleEn: 'Agent profile deleted',
-      detail: '历史运行快照与线程绑定已按后端规则处理。',
-      detailEn: 'Historical run snapshots and thread bindings were handled by the backend.',
-    })
-  }
-
-  const renderPage = () => {
-    if (route === 'overview') {
-      return (
-        <CommandCenter
-          mission={selectedMission}
-          runs={runList}
-          projects={projectList}
-          approvals={approvalList}
-          inboxCount={inboxCount}
-          ticker={ticker}
-          agents={agentList}
-          theater={theater}
-          onToggleTheater={handleToggleTheater}
-          onNavigate={handleNavigate}
-          onOpenRun={handleOpenRun}
-          onNewMission={handleOpenNewMission}
-          onDispatch={(agentId) => handleOpenDispatchRun(agentId)}
-        />
-      )
-    }
-
-    if (route === 'spaces') {
-      return (
-        <Spaces
-          spaces={spaceList}
-          projects={projectList}
-          missions={missionList}
-          agents={agentList}
-          runs={runList}
-          selectedSpaceId={selectedSpaceId}
-          onSelectSpace={handleSelectSpace}
-          onCreateSpace={handleCreateSpace}
-          onUpdateSpace={handleUpdateSpace}
-          onCreateTask={handleCreateSpaceTask}
-          onOpenMission={handleOpenMission}
-        />
-      )
-    }
-
-    if (route === 'agents') {
-      return (
-        <AgentStudio
-          agents={agentList}
-          onCreate={handleCreateAgent}
-          onUpdate={handleUpdateAgent}
-          onDelete={handleDeleteAgent}
-        />
-      )
-    }
-
-    if (route === 'missions') {
-      return (
-        <Missions
-          missions={scopedMissions}
-          projects={projectList}
-          space={selectedSpace}
-          selectedMissionId={selectedMission?.id ?? ''}
-          runs={runList}
-          onSelectMission={handleSelectMission}
-          onOpenRun={handleOpenRun}
-          onNewMission={handleOpenNewMission}
-          onDispatchRun={() => handleOpenDispatchRun()}
-        />
-      )
-    }
-
-    if (route === 'runs') {
-      return <Runs runs={runList} onOpenRun={handleOpenRun} />
-    }
-
-    if (route === 'collaboration') {
-      return (
-        <Collaboration
-          missions={scopedMissions}
-          projects={projectList}
-          space={selectedSpace}
-          selectedMissionId={selectedMission?.id ?? ''}
-          runs={runList}
-          agents={agentList}
-          onSelectMission={handleSelectMission}
-          onOpenRun={handleOpenRun}
-          onBackToSpace={() => handleNavigate('spaces')}
-          onChanged={() => refreshAll(true)}
-        />
-      )
-    }
-
-    if (route === 'artifacts') {
-      return (
-        <Artifacts
-          artifacts={allArtifacts}
-          projects={projectList}
-          runs={runList}
-          onOpenRun={handleOpenRun}
-        />
-      )
-    }
-
-    if (route === 'approvals') {
-      return (
-        <Approvals
-          approvals={approvalList}
-          runs={runList}
-          onDecide={handleDecide}
-          onOpenRun={handleOpenRun}
-        />
-      )
-    }
-
-    if (route === 'inbox') {
-      return (
-        <Inbox
-          onOpenMission={handleOpenMission}
-          onChanged={() => void refreshAll(true)}
-        />
-      )
-    }
-
-    if (route === 'projects') {
-      return (
-        <Projects
-          projects={projectList}
-          runs={runList}
-          agents={agentList}
-          onOpenRun={handleOpenRun}
-          onUnlockProject={handleUnlockProject}
-          onRegisterProject={handleOpenRegisterProject}
-          onBindAgent={async (projectId, agentId) => {
-            await handleProjectRoutingChange(projectId, { agentId })
-          }}
-        />
-      )
-    }
-
-    return (
-      <Settings
-        config={config}
-        projects={projectList}
-        locale={locale}
-        onConfigChange={setConfig}
-        onSaveConfig={handleSaveConfig}
-        onResetConfig={handleResetConfig}
-        onProbe={handleProbe}
-        onProjectRoutingChange={handleProjectRoutingChange}
-        onLocaleChange={onLocaleChange}
-        onToast={setToast}
-      />
-    )
-  }
-
-  const localizedToastTitle = toast
-    ? locale === 'zh'
-      ? toast.title
-      : toast.titleEn ?? toast.title
-    : ''
-  const localizedToastDetail = toast
-    ? locale === 'zh'
-      ? toast.detail
-      : toast.detailEn ?? toast.detail
-    : undefined
-
   return (
-    <>
-      <a className="skip-link" href="#main-content">
-        {t('跳至主要内容', 'Skip to main content')}
-      </a>
+    <div
+      className="wr-root"
+      data-theme={theme}
+      data-motion={config.motionMode}
+      data-drawer={drawerMode ? 'true' : undefined}
+    >
+      <DesktopTitleBar
+        activeRuns={activeRunCount}
+        onRequestClose={() => void requestDesktopClose()}
+      />
 
-      <div
-        className="app-shell"
-        data-density={config.density}
-        data-motion={config.motionMode}
-        data-theme={theme}
-        data-theater={theater ? 'true' : undefined}
-      >
-        <DesktopTitleBar
-          activeRuns={activeRunCount}
-          onRequestClose={() => void requestDesktopClose()}
-        />
-        <Sidebar
-          route={route}
-          missions={missionList}
-          missionsWithoutSpace={missionList.filter((mission) => !mission.spaceId)}
-          spaces={spaceList}
-          selectedSpaceId={selectedSpaceId}
+      <div className="wr-shell">
+        <WarRoomSidebar
+          collapsed={sidebarCollapsed}
+          spaces={spaces}
+          missions={missions}
+          selectedSpaceId={selectedSpace?.id ?? ''}
           selectedMissionId={selectedMission?.id ?? ''}
-          approvalsCount={pendingApprovals.length}
-          inboxCount={inboxCount}
-          activeRuns={activeRunCount}
-          runners={sidebarRunners}
-          mobileOpen={mobileNavOpen}
-          onNavigate={handleNavigate}
-          onSelectMission={handleSelectMission}
-          onSelectSpace={handleSelectSpace}
-          onCreateSpace={() => setCreateSpaceOpen(true)}
-          onCreateTask={(spaceId) => {
-            setSidebarTaskSpaceId(spaceId)
-            setCreateSpaceTaskOpen(true)
+          pendingDecisionsCount={pendingDecisionsCount}
+          runners={runners}
+          theme={theme}
+          locale={locale}
+          onToggleCollapse={() => setSidebarCollapsed(true)}
+          onSelectSpace={(spaceId) => {
+            setSelectedSpaceId(spaceId)
+            const first = missions.find((m) => m.spaceId === spaceId)
+            setSelectedMissionId(first?.id ?? '')
+            setComposeNewTaskMode(false)
+            setDrawerMode(null)
+            setSelectedNodeCode(null)
           }}
-          onCloseMobile={() => setMobileNavOpen(false)}
+          onSelectMission={(missionId) => {
+            const target = missions.find((m) => m.id === missionId)
+            setSelectedSpaceId(target?.spaceId ?? '')
+            setSelectedMissionId(missionId)
+            setComposeNewTaskMode(false)
+            setDrawerMode(null)
+            setSelectedNodeCode(null)
+          }}
+          onCreateSpace={() => {
+            setEditingSpace(null)
+            setSpaceDialogOpen(true)
+          }}
+          onEditSpace={(space) => {
+            setEditingSpace(space)
+            setSpaceDialogOpen(true)
+          }}
+          onQuickNewTask={(spaceId) => {
+            setSelectedSpaceId(spaceId)
+            setComposeNewTaskMode(true)
+            setDrawerMode(null)
+          }}
+          onOpenDecisions={() => {
+            setSelectedNodeCode(null)
+            setDrawerMode('decisions')
+          }}
+          onOpenRepos={() => setManageModal('repos')}
+          onOpenAgents={() => setManageModal('agents')}
+          onOpenSettings={() => setManageModal('settings')}
+          onOpenPortfolio={() => setPortfolioOpen(true)}
+          onToggleTheme={() => setTheme((c) => (c === 'dark' ? 'light' : 'dark'))}
+          onToggleLocale={() => onLocaleChange(locale === 'zh' ? 'en' : 'zh')}
         />
 
-        <div className="app-frame">
-          <Topbar
-            route={route}
-            context={topbarContext}
-            inboxCount={inboxCount}
-            theme={theme}
-            theater={theater}
-            onOpenInbox={() => handleNavigate('inbox')}
-            onOpenPalette={handleOpenPalette}
-            onNewMission={handleOpenNewMission}
-            onOpenMobileNav={() => setMobileNavOpen(true)}
-            onLocaleChange={onLocaleChange}
-            onToggleTheme={handleToggleTheme}
-            onToggleTheater={handleToggleTheater}
-          />
-
-          <PageTabs
-            route={route}
-            approvalsCount={pendingApprovals.length}
-            inboxCount={inboxCount}
-            activeRuns={activeRunCount}
-            onNavigate={handleNavigate}
-          />
-
-          <main
-            className="app-main"
-            id="main-content"
-            tabIndex={-1}
-            aria-busy={loading || refreshing}
-          >
-            {loading ? (
-              <div className="control-banner control-banner--loading" role="status">
-                <span className="dot dot--online" aria-hidden="true" />
-                <span>{t('正在连接本机控制平面…', 'Connecting to the local control plane…')}</span>
-              </div>
-            ) : apiProblem ? (
-              <div className="control-banner control-banner--error" role="alert">
-                <span>{locale === 'zh' ? apiProblem.zh : apiProblem.en}</span>
-                <button
-                  type="button"
-                  className="button button--ghost button--sm"
-                  onClick={() => void refreshAll()}
-                >
-                  {t('重试连接', 'Retry')}
-                </button>
-              </div>
-            ) : null}
-            <PageErrorBoundary key={route} resetKey={route}>
-              <Suspense
-                fallback={
-                  <div
-                    className="control-banner control-banner--loading page-suspense"
-                    data-testid="page-loading"
-                    role="status"
-                  >
-                    <span className="dot dot--online" aria-hidden="true" />
-                    <span>{t('正在载入页面…', 'Loading page…')}</span>
-                  </div>
-                }
-              >
-                {renderPage()}
-              </Suspense>
-            </PageErrorBoundary>
-          </main>
-        </div>
+        <WarRoomCanvas
+          sidebarCollapsed={sidebarCollapsed}
+          streamConnected={streamConnected}
+          space={selectedSpace}
+          mission={selectedMission}
+          snapshot={snapshot}
+          projects={projects}
+          runs={runs}
+          agents={agents}
+          pendingApprovals={pendingApprovals}
+          selectedNodeCode={drawerMode === 'node' ? selectedNodeCode : null}
+          busy={busy}
+          composeNewTaskMode={composeNewTaskMode}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
+          onSelectNode={(code) => {
+            setSelectedNodeCode(code)
+            setDrawerMode('node')
+          }}
+          onOpenCoordinator={() => {
+            setSelectedNodeCode(null)
+            setDrawerMode('coordinator')
+          }}
+          onOpenMessages={() => {
+            setSelectedNodeCode(null)
+            setDrawerMode('messages')
+          }}
+          onOpenDecisions={() => {
+            setSelectedNodeCode(null)
+            setDrawerMode('decisions')
+          }}
+          onCreateSpace={() => {
+            setEditingSpace(null)
+            setSpaceDialogOpen(true)
+          }}
+          onRegisterRepo={() => setRegisterRepoOpen(true)}
+          onPrimaryAction={handlePrimaryAction}
+          onFreezeInterface={(interfaceId) => {
+            if (!selectedMission) return
+            void runAction(
+              () => freezeMissionInterface(selectedMission.id, interfaceId),
+              t('接口契约已冻结', 'Interface frozen'),
+            )
+          }}
+          onCreateRelation={(from, to, type) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () =>
+                apiCreateMissionRelation(selectedMission.id, {
+                  fromProjectCode: from,
+                  toProjectCode: to,
+                  type,
+                  topic: t('人工关联', 'Manual relation'),
+                }),
+              t('仓库关联已建立', 'Relation created'),
+            )
+          }}
+          onDeleteRelation={(relationId) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiDeleteMissionRelation(selectedMission.id, relationId),
+              t('仓库关联已移除', 'Relation removed'),
+            )
+          }}
+          onCreateScheduleEdge={(fromThreadId, toThreadId) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiCreateEdge(selectedMission.id, fromThreadId, toThreadId),
+              t('排程门禁已建立', 'Schedule gate created'),
+            )
+          }}
+          onDeleteScheduleEdge={(edgeId) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiDeleteEdge(selectedMission.id, edgeId),
+              t('排程门禁已移除', 'Schedule gate removed'),
+            )
+          }}
+          onCreateMemory={(payload) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiCreateMissionMemory(selectedMission.id, payload),
+              t('已写入任务记忆', 'Memory added'),
+            )
+          }}
+          onUpdateMemory={(memoryId, patch) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiUpdateMissionMemory(selectedMission.id, memoryId, patch),
+              t('任务记忆已更新', 'Memory updated'),
+            )
+          }}
+          onDeleteMemory={(memoryId) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiDeleteMissionMemory(selectedMission.id, memoryId),
+              t('任务记忆已删除', 'Memory deleted'),
+            )
+          }}
+          onRequestReview={(runId) => {
+            if (!selectedMission) return Promise.resolve()
+            return runAction(
+              () => apiRequestAdversarialReview(selectedMission.id, runId),
+              t('对抗审查已入队', 'Adversarial review queued'),
+            )
+          }}
+          onSubmitCommand={handleSubmitCommand}
+          onSetComposeNewTaskMode={setComposeNewTaskMode}
+          onNotify={notify}
+        />
       </div>
 
-      {toast ? (
-        <Toast
-          title={localizedToastTitle}
-          detail={localizedToastDetail}
-          onClose={() => setToast(null)}
+      <WarRoomDrawer
+        mode={drawerMode}
+        nodeCode={selectedNodeCode}
+        mission={selectedMission}
+        snapshot={snapshot}
+        projects={projects}
+        runs={runs}
+        pendingApprovals={pendingApprovals}
+        busy={busy}
+        onClose={() => {
+          setDrawerMode(null)
+          setSelectedNodeCode(null)
+        }}
+        onGuideRun={(runId, msg) =>
+          runAction(() => apiGuideRun(runId, msg), t('引导已发送', 'Guidance sent'))
+        }
+        onSendMessage={(toThreadId, body) =>
+          selectedMission
+            ? runAction(
+                () =>
+                  sendMessage(selectedMission.id, {
+                    ...(toThreadId ? { toThreadId } : {}),
+                    type: 'note',
+                    body,
+                  }),
+                t('消息已发送', 'Message sent'),
+              )
+            : Promise.resolve()
+        }
+        onTogglePause={async (runId) => {
+          const target = runs.find((r) => r.id === runId)
+          if (!target) return
+          await runAction(
+            () =>
+              target.state === 'paused'
+                ? apiResumeRun(runId)
+                : apiPauseRun(runId, '操作员暂停'),
+            target.state === 'paused' ? t('已恢复', 'Resumed') : t('已暂停', 'Paused'),
+          )
+        }}
+        onCancelRun={(runId) =>
+          runAction(() => apiCancelRun(runId, '操作员终止'), t('已终止运行', 'Run stopped'))
+        }
+        onRetryRun={(runId) =>
+          runAction(() => apiRetryRun(runId), t('已重新入队', 'Retry queued'))
+        }
+        onAcceptEvidence={(runId) =>
+          runAction(() => apiAcceptEvidence(runId, '作战室验收'), t('证据已验收', 'Evidence accepted'))
+        }
+        onApprovePlan={() =>
+          selectedMission
+            ? runAction(() => approveMissionPlan(selectedMission.id), t('计划已批准', 'Plan approved'))
+            : Promise.resolve()
+        }
+        onStartAnalysis={() =>
+          selectedMission
+            ? runAction(() => startMissionAnalysis(selectedMission.id), t('分析已启动', 'Analysis started'))
+            : Promise.resolve()
+        }
+        onStartImplementation={() =>
+          selectedMission
+            ? runAction(
+                () => startMissionImplementation(selectedMission.id),
+                t('并发实现已启动', 'Implementation started'),
+              )
+            : Promise.resolve()
+        }
+        onCancelMission={() =>
+          selectedMission
+            ? runAction(
+                () => cancelMission(selectedMission.id, '操作员取消任务'),
+                t('任务已取消', 'Mission canceled'),
+              )
+            : Promise.resolve()
+        }
+        onAcceptStep={(stepId) =>
+          selectedMission
+            ? runAction(() => acceptMissionStep(selectedMission.id, stepId), t('步骤已接受', 'Step accepted'))
+            : Promise.resolve()
+        }
+        onReworkStep={(stepId, reason) =>
+          selectedMission
+            ? runAction(
+                () => reworkMissionStep(selectedMission.id, stepId, reason),
+                t('已退回返工', 'Returned for rework'),
+              )
+            : Promise.resolve()
+        }
+        onRetryStep={(stepId) =>
+          selectedMission
+            ? runAction(() => retryMissionStep(selectedMission.id, stepId), t('已重试步骤', 'Step retried'))
+            : Promise.resolve()
+        }
+        onReanalyze={() =>
+          selectedMission
+            ? runAction(
+                () => startMissionAnalysis(selectedMission.id),
+                t('已重新启动仓库分析', 'Re-analysis started'),
+              )
+            : Promise.resolve()
+        }
+        onFreezeInterface={(interfaceId) =>
+          selectedMission
+            ? runAction(() => freezeMissionInterface(selectedMission.id, interfaceId), t('接口已冻结', 'Interface frozen'))
+            : Promise.resolve()
+        }
+        onResolveDecision={(decisionId) =>
+          selectedMission
+            ? runAction(() => resolveDecision(selectedMission.id, decisionId, '已处理'), t('决策已处理', 'Decision resolved'))
+            : Promise.resolve()
+        }
+        onDecideApproval={(approvalId, decision) =>
+          runAction(
+            () => apiDecideApproval(approvalId, decision),
+            decision === 'approved' ? t('已批准', 'Approved') : t('已驳回', 'Rejected'),
+          )
+        }
+        onDecideEscalation={(messageId, decision, body) =>
+          runAction(() => decideInbox(messageId, { decision, body }), t('已答复升级请求', 'Escalation answered'))
+        }
+      />
+
+      {portfolioOpen ? (
+        <PortfolioGraph
+          spaces={spaces}
+          missions={missions}
+          projects={projects}
+          agents={agents}
+          runs={runs}
+          approvals={approvals}
+          onClose={() => setPortfolioOpen(false)}
+          onSelectMission={(missionId) => {
+            const target = missions.find((mission) => mission.id === missionId)
+            setSelectedSpaceId(target?.spaceId ?? '')
+            setSelectedMissionId(missionId)
+            setComposeNewTaskMode(false)
+            setDrawerMode(null)
+            setSelectedNodeCode(null)
+            setPortfolioOpen(false)
+          }}
+          onSelectSpace={(spaceId) => {
+            setSelectedSpaceId(spaceId)
+            const first = missions.find((mission) => mission.spaceId === spaceId)
+            setSelectedMissionId(first?.id ?? '')
+            setComposeNewTaskMode(false)
+            setDrawerMode(null)
+            setSelectedNodeCode(null)
+            setPortfolioOpen(false)
+          }}
         />
       ) : null}
 
-      <DesktopContextMenu />
-
-      <RunDrawer
-        open={drawerOpen}
-        run={drawerRun ?? null}
-        project={selectedProject}
-        onClose={() => setDrawerOpen(false)}
-        onGuide={handleGuide}
-        onTogglePause={handleTogglePause}
-        onCancel={handleCancel}
-        onRetry={handleRetry}
-        onReassign={handleReassign}
-        onAcceptEvidence={handleAcceptEvidence}
-        onOpenCollaboration={handleOpenMission}
-      />
-
-      <CommandPalette
-        open={commandPaletteOpen}
-        runs={runList}
-        selectedRunId={selectedRunId}
-        onClose={() => setCommandPaletteOpen(false)}
-        onNavigate={handleNavigate}
-        onNewMission={handleOpenNewMission}
-        onOpenRun={handleOpenRun}
-      />
-
-      <NewMissionDialog
-        open={newMissionOpen}
-        projects={projectList}
-        onClose={() => setNewMissionOpen(false)}
-        onCreate={handleCreateMission}
+      <ManageModals
+        kind={manageModal}
+        projects={projects}
+        agents={agents}
+        config={config}
+        theme={theme}
+        onClose={() => setManageModal(null)}
+        onOpenRegisterRepo={() => setRegisterRepoOpen(true)}
+        onUnlockRepo={(projectId) =>
+          runAction(() => apiUnlockProject(projectId, { force: true }), t('写锁已释放', 'Lock released'))
+        }
+        onBindRepoAgent={(projectId, agentId) =>
+          runAction(() => apiUpdateProject(projectId, { agentId }), t('默认 Agent 已更新', 'Agent updated'))
+        }
+        onCreateAgent={(payload: CreateAgentPayload) =>
+          runAction(() => apiCreateAgent(payload), t('Agent 已创建', 'Agent created'))
+        }
+        onUpdateAgent={(agentId: string, patch: UpdateAgentPayload) =>
+          runAction(() => apiUpdateAgent(agentId, patch), t('Agent 已更新', 'Agent updated'))
+        }
+        onDeleteAgent={(agentId: string) =>
+          runAction(() => apiDeleteAgent(agentId), t('Agent 已删除', 'Agent deleted'))
+        }
+        onSaveConfig={async (nextConfig) => {
+          try {
+            const saved = await apiSaveConfig(nextConfig)
+            setConfig(saved)
+            notify(t('平台配置已保存', 'Config saved'))
+            return true
+          } catch (error) {
+            notify(t('配置保存失败', 'Save failed'), apiErrorMessage(error, locale))
+            return false
+          }
+        }}
+        onResetConfig={async () => {
+          try {
+            const reset = await apiResetConfig()
+            setConfig(reset)
+            await refreshAll(true)
+            notify(t('平台配置已恢复默认', 'Config reset'))
+            return true
+          } catch (error) {
+            notify(t('恢复默认失败', 'Reset failed'), apiErrorMessage(error, locale))
+            return false
+          }
+        }}
+        onUpdateProject={(projectId, patch) =>
+          runAction(
+            () => apiUpdateProject(projectId, patch),
+            t('项目路由已更新', 'Project routing updated'),
+          )
+        }
+        onToggleTheme={() => setTheme((c) => (c === 'dark' ? 'light' : 'dark'))}
+        onToggleLocale={() => onLocaleChange(locale === 'zh' ? 'en' : 'zh')}
+        onProbe={async (target) => {
+          try {
+            await probeHarnesses(target === 'all' ? undefined : target)
+            await refreshAll(true)
+            notify(t('引擎探测完成', 'Probe complete'))
+            return true
+          } catch (error) {
+            notify(t('引擎探测失败', 'Probe failed'), apiErrorMessage(error, locale))
+            return false
+          }
+        }}
+        onNotify={notify}
       />
 
       <NewSpaceDialog
-        open={createSpaceOpen}
-        projects={projectList}
-        onClose={() => setCreateSpaceOpen(false)}
-        onCreate={handleCreateSpaceFromSidebar}
-      />
-
-      <NewSpaceTaskDialog
-        open={createSpaceTaskOpen}
-        space={
-          spaceList.find((space) => space.id === sidebarTaskSpaceId) ??
-          selectedSpace ??
-          null
-        }
-        projects={projectList}
-        onClose={() => setCreateSpaceTaskOpen(false)}
-        onCreate={handleCreateSpaceTaskFromSidebar}
+        open={spaceDialogOpen}
+        projects={projects}
+        space={editingSpace}
+        onClose={() => {
+          setSpaceDialogOpen(false)
+          setEditingSpace(null)
+        }}
+        onCreate={handleSaveSpace}
+        onOpenRegisterRepo={() => setRegisterRepoOpen(true)}
       />
 
       <RegisterProjectDialog
-        open={registerProjectOpen}
-        onClose={() => setRegisterProjectOpen(false)}
-        onRegister={handleRegisterProject}
+        open={registerRepoOpen}
+        onClose={() => setRegisterRepoOpen(false)}
+        onRegister={handleRegisterRepo}
       />
 
-      <DispatchRunDialog
-        open={dispatchRunOpen}
-        mission={selectedMission}
-        projects={projectList}
-        agents={agentList}
-        initialAgentId={dispatchAgentId}
-        onClose={() => {
-          setDispatchRunOpen(false)
-          setDispatchAgentId(undefined)
-        }}
-        onDispatch={handleDispatchRun}
-      />
-    </>
+      {toast ? (
+        <Toast
+          title={toast.title}
+          detail={toast.detail}
+          onClose={() => setToast(null)}
+        />
+      ) : null}
+    </div>
   )
 }

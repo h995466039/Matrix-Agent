@@ -46,6 +46,9 @@ import type {
   MissionPlanAck,
   MissionStep,
   MissionVerification,
+  MissionMemoryEntry,
+  MissionMemoryKind,
+  MissionMemoryState,
   StepProgressRecord,
   MissionStepState,
   StepAcceptanceCheck,
@@ -70,6 +73,15 @@ const MAX_OUTBOX_BYTES = 256 * 1024
 const MAX_OUTBOX_MESSAGES = 20
 const MAX_QUESTION_ROUNDS = 4
 const DEFAULT_TURN_BUDGET = 20
+const MEMORY_KINDS: MissionMemoryKind[] = [
+  'fact',
+  'decision',
+  'constraint',
+  'question',
+  'hypothesis',
+  'finding',
+]
+const MEMORY_STATES: MissionMemoryState[] = ['open', 'confirmed', 'resolved', 'dismissed']
 
 /**
  * Both the receiving agent and a human operator read these messages. Keep the
@@ -77,12 +89,12 @@ const DEFAULT_TURN_BUDGET = 20
  * the hard stop for engines that ignore the instruction.
  */
 const MESSAGE_STYLE_GUIDE = [
-  'Messages are read by other agents and by humans. Keep them simple and direct.',
-  'One message = one point. Start with the result, decision, or request in one sentence.',
-  'Add at most two short sentences: why it matters and who acts next.',
-  'Use a concrete `topic` (<= 80 chars). No logs, stack traces, code blocks, or private reasoning.',
-  'Aim for <= 600 characters. Put technical detail in the handoff, not in the message.',
-  'Write in the mission language; keep code identifiers unchanged.',
+  '你的消息会直接展示在作战空间给用户看，请像同事在群里正常沟通一样说话，简单直白、人人秒懂。',
+  '每条消息只说一件事：第一句直接说结论、结果，或希望对方配合做什么；最多再补 1~2 句原因或下一步。',
+  '严禁堆砌晦涩术语或内部系统词（如 handoff、worktree、thread、runId、artifact、checksum、DAG、upstream/downstream、payload、schema）。',
+  '如果必须提到接口名或文件路径，先用大白话说明是什么功能，再把具体名称放在括号里；详细技术细节放进交接文档，不要塞在消息里。',
+  '标题（topic）控制在 20 字以内，正文控制在 240 字以内，不要贴日志、堆栈、大段代码块或内心思考过程。',
+  '始终使用与任务需求相同的语言回复。',
 ].join('\n')
 
 interface MissionRowLite {
@@ -348,7 +360,7 @@ function normalizeMessageBody(
   )
   const cut = boundary >= Math.floor(maxChars * 0.6) ? boundary + 1 : maxChars
   return {
-    body: `${cleaned.slice(0, cut).trimEnd()}\n\n[truncated — move details to the handoff]`,
+    body: `${cleaned.slice(0, cut).trimEnd()}\n\n……（详细技术内容已收进交接记录，点击节点可查看）`,
     truncated: true,
   }
 }
@@ -771,6 +783,7 @@ export class CollaborationService {
       decisions: this.kernel.listDecisions(missionId),
       progress: this.listProgress(missionId).filter((item) => stepIds.has(item.stepId)),
       verifications,
+      memory: this.listMemory(missionId),
       budget,
     }
   }
@@ -1032,6 +1045,282 @@ export class CollaborationService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }))
+  }
+
+  listMemory(missionId: string): MissionMemoryEntry[] {
+    this.missionRow(missionId)
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM mission_memory WHERE mission_id = ?
+         ORDER BY pinned DESC, updated_at DESC`,
+      )
+      .all(missionId) as Array<{
+      id: string
+      mission_id: string
+      kind: MissionMemoryKind
+      title: string
+      body: string
+      state: MissionMemoryState
+      owner_project_code: string | null
+      source: MissionMemoryEntry['source']
+      confidence: number
+      pinned: number
+      created_at: string
+      updated_at: string
+      resolved_at: string | null
+    }>
+    return rows.map((row) => ({
+      id: row.id,
+      missionId: row.mission_id,
+      kind: row.kind,
+      title: row.title,
+      body: row.body,
+      state: row.state,
+      ...(row.owner_project_code
+        ? { ownerProjectCode: row.owner_project_code.toUpperCase() }
+        : {}),
+      source: row.source,
+      confidence: Number(row.confidence),
+      pinned: row.pinned === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      ...(row.resolved_at ? { resolvedAt: row.resolved_at } : {}),
+    }))
+  }
+
+  createMemory(
+    missionId: string,
+    input: {
+      kind?: MissionMemoryKind
+      title: string
+      body?: string
+      state?: MissionMemoryState
+      ownerProjectCode?: string
+      source?: MissionMemoryEntry['source']
+      confidence?: number
+      pinned?: boolean
+    },
+  ): MissionMemoryEntry {
+    this.missionRow(missionId)
+    const title = input.title.trim()
+    if (!title) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '记忆标题不能为空。', 'Memory title is required.')
+    }
+    const kind = input.kind ?? 'fact'
+    if (!MEMORY_KINDS.includes(kind)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '未知的记忆类型。', 'Unknown memory kind.', { kind })
+    }
+    const state = input.state ?? (kind === 'question' || kind === 'hypothesis' ? 'open' : 'confirmed')
+    if (!MEMORY_STATES.includes(state)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '未知的记忆状态。', 'Unknown memory state.', { state })
+    }
+    const ownerProjectCode = input.ownerProjectCode?.trim().toUpperCase() || undefined
+    if (ownerProjectCode) {
+      const codes = new Set(
+        this.ensureThreadsForMission(missionId).map((thread) => thread.projectCode.toUpperCase()),
+      )
+      if (!codes.has(ownerProjectCode)) {
+        throw new ApiError(
+          400,
+          'VALIDATION_ERROR',
+          '记忆归属仓库不在当前任务中。',
+          'The memory owner is not a repository in this mission.',
+          { ownerProjectCode },
+        )
+      }
+    }
+    const now = nowIso()
+    const id = makeId('MEM')
+    this.db
+      .prepare(
+        `INSERT INTO mission_memory(
+          id, mission_id, kind, title, body, state, owner_project_code,
+          source, confidence, pinned, created_at, updated_at, resolved_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        missionId,
+        kind,
+        title,
+        (input.body ?? '').trim(),
+        state,
+        ownerProjectCode ?? null,
+        input.source ?? 'human',
+        Math.max(0, Math.min(1, input.confidence ?? 1)),
+        input.pinned ? 1 : 0,
+        now,
+        now,
+        state === 'resolved' || state === 'dismissed' ? now : null,
+      )
+    const entry = this.listMemory(missionId).find((item) => item.id === id)
+    if (!entry) {
+      throw new ApiError(500, 'INTERNAL_ERROR', '记忆写入后无法读取。', 'Memory was not readable after insert.')
+    }
+    this.events.emit('memory.updated', { missionId, memory: entry }, { missionId })
+    return entry
+  }
+
+  updateMemory(
+    missionId: string,
+    memoryId: string,
+    patch: {
+      kind?: MissionMemoryKind
+      title?: string
+      body?: string
+      state?: MissionMemoryState
+      ownerProjectCode?: string | null
+      confidence?: number
+      pinned?: boolean
+    },
+  ): MissionMemoryEntry {
+    this.missionRow(missionId)
+    const existing = this.db
+      .prepare('SELECT * FROM mission_memory WHERE id = ? AND mission_id = ?')
+      .get(memoryId, missionId) as
+      | {
+          kind: MissionMemoryKind
+          title: string
+          body: string
+          state: MissionMemoryState
+          owner_project_code: string | null
+          confidence: number
+          pinned: number
+          resolved_at: string | null
+        }
+      | undefined
+    if (!existing) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '记忆条目不存在。', 'Memory entry not found.', {
+        memoryId,
+      })
+    }
+    const kind = patch.kind ?? existing.kind
+    if (!MEMORY_KINDS.includes(kind)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '未知的记忆类型。', 'Unknown memory kind.', { kind })
+    }
+    const state = patch.state ?? existing.state
+    if (!MEMORY_STATES.includes(state)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '未知的记忆状态。', 'Unknown memory state.', { state })
+    }
+    const title = patch.title?.trim() ?? existing.title
+    if (!title) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '记忆标题不能为空。', 'Memory title is required.')
+    }
+    const ownerProjectCode =
+      patch.ownerProjectCode === null
+        ? null
+        : patch.ownerProjectCode !== undefined
+          ? patch.ownerProjectCode.trim().toUpperCase() || null
+          : existing.owner_project_code
+    if (ownerProjectCode) {
+      const codes = new Set(
+        this.ensureThreadsForMission(missionId).map((thread) => thread.projectCode.toUpperCase()),
+      )
+      if (!codes.has(ownerProjectCode)) {
+        throw new ApiError(
+          400,
+          'VALIDATION_ERROR',
+          '记忆归属仓库不在当前任务中。',
+          'The memory owner is not a repository in this mission.',
+          { ownerProjectCode },
+        )
+      }
+    }
+    const now = nowIso()
+    const resolvedAt =
+      state === 'resolved' || state === 'dismissed'
+        ? existing.resolved_at ?? now
+        : null
+    this.db
+      .prepare(
+        `UPDATE mission_memory
+         SET kind = ?, title = ?, body = ?, state = ?, owner_project_code = ?,
+             confidence = ?, pinned = ?, updated_at = ?, resolved_at = ?
+         WHERE id = ? AND mission_id = ?`,
+      )
+      .run(
+        kind,
+        title,
+        patch.body?.trim() ?? existing.body,
+        state,
+        ownerProjectCode,
+        Math.max(0, Math.min(1, patch.confidence ?? Number(existing.confidence))),
+        patch.pinned === undefined ? existing.pinned : patch.pinned ? 1 : 0,
+        now,
+        resolvedAt,
+        memoryId,
+        missionId,
+      )
+    const entry = this.listMemory(missionId).find((item) => item.id === memoryId)
+    if (!entry) {
+      throw new ApiError(500, 'INTERNAL_ERROR', '记忆更新后无法读取。', 'Memory was not readable after update.')
+    }
+    this.events.emit('memory.updated', { missionId, memory: entry }, { missionId })
+    return entry
+  }
+
+  deleteMemory(missionId: string, memoryId: string): void {
+    this.missionRow(missionId)
+    const existing = this.db
+      .prepare('SELECT id FROM mission_memory WHERE id = ? AND mission_id = ?')
+      .get(memoryId, missionId) as { id: string } | undefined
+    if (!existing) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '记忆条目不存在。', 'Memory entry not found.', {
+        memoryId,
+      })
+    }
+    this.db
+      .prepare('DELETE FROM mission_memory WHERE id = ? AND mission_id = ?')
+      .run(memoryId, missionId)
+    this.events.emit('memory.updated', { missionId, memoryId, removed: true }, { missionId })
+  }
+
+  private captureReconMemory(
+    missionId: string,
+    projectCode: string,
+    report: RepoAnalysis,
+  ): void {
+    if (report.state === 'failed') return
+    const existing = new Set(
+      this.listMemory(missionId).map(
+        (entry) =>
+          `${entry.kind}|${entry.ownerProjectCode ?? ''}|${entry.title.toLowerCase()}`,
+      ),
+    )
+    const add = (
+      kind: MissionMemoryKind,
+      title: string,
+      body: string,
+      confidence: number,
+    ) => {
+      const clean = title.trim().slice(0, 240)
+      if (!clean) return
+      const key = `${kind}|${projectCode.toUpperCase()}|${clean.toLowerCase()}`
+      if (existing.has(key)) return
+      existing.add(key)
+      try {
+        this.createMemory(missionId, {
+          kind,
+          title: clean,
+          body,
+          ownerProjectCode: projectCode,
+          source: 'agent',
+          confidence,
+          state: kind === 'question' ? 'open' : 'confirmed',
+        })
+      } catch (error) {
+        this.logger.warn(
+          { err: error, missionId, projectCode, title: clean },
+          'Unable to capture recon memory',
+        )
+      }
+    }
+    for (const question of report.questions.slice(0, 8)) {
+      add('question', question, 'Raised by the repository analysis round.', 0.5)
+    }
+    for (const risk of report.risks.slice(0, 8)) {
+      add('finding', risk, 'Risk observed during repository analysis.', 0.55)
+    }
   }
 
   getInbox(state = 'pending'): InboxItem[] {
@@ -1989,6 +2278,7 @@ export class CollaborationService {
       thread.projectCode,
       report.relations,
     )
+    this.captureReconMemory(run.missionId, thread.projectCode, report)
     if (failed || report.involved) {
       this.db
         .prepare("UPDATE mission_threads SET state = ?, updated_at = ? WHERE id = ?")
@@ -4667,6 +4957,9 @@ export class CollaborationService {
       })
     }
 
+    const memory = this.listMemory(mission.id)
+      .filter((entry) => entry.state === 'open' || entry.state === 'confirmed')
+      .slice(0, 30)
     const context = {
       schemaVersion: 1,
       mission: {
@@ -4675,6 +4968,15 @@ export class CollaborationService {
         name: mission.name,
         brief: mission.brief ?? '',
       },
+      memory: memory.map((entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        title: entry.title,
+        body: clampText(entry.body, 1_200),
+        state: entry.state,
+        owner: entry.ownerProjectCode ?? null,
+        confidence: entry.confidence,
+      })),
       project: { code: project?.code ?? '', name: project?.name ?? '' },
       thread: {
         id: thread.id,
@@ -4720,6 +5022,23 @@ export class CollaborationService {
     sections.push(`Thread role: ${thread.role}`)
     sections.push(`Turn: #${run.turn_index ?? '?'} (${run.turn_kind ?? 'work'})`)
     if (thread.currentGoal) sections.push(`Current goal: ${thread.currentGoal}`)
+    if (memory.length) {
+      sections.push(
+        '',
+        '### Shared mission memory',
+        'Facts, decisions and constraints here are authoritative. Open questions and hypotheses are not settled; do not implement against them as if they were facts.',
+      )
+      for (const entry of memory) {
+        sections.push(
+          `- [${entry.kind}/${entry.state}${
+            entry.ownerProjectCode ? ` · ${entry.ownerProjectCode}` : ''
+          }] ${entry.title}${entry.body ? ` — ${clampText(entry.body, 800)}` : ''}`,
+        )
+      }
+      sections.push(
+        'When you discover a durable fact, decision, constraint, finding or open question, record it with `add_mission_memory` or `POST /api/v1/missions/:missionId/memory`. Keep it short and evidence-based.',
+      )
+    }
     sections.push(
       '',
       '### RELAY control plane (optional)',
@@ -4996,8 +5315,131 @@ export class CollaborationService {
     await this.maybeScheduleCrossReview(run, thread)
   }
 
-  private async maybeScheduleCrossReview(run: Run, thread: MissionThread): Promise<void> {
-    if (run.turnKind !== 'work') return
+  /**
+   * Manually queues an adversarial review on a finished work run. Unlike the
+   * automatic cross-review it is always available (provided the repository
+   * allows a second harness) and asks the reviewer to actively falsify the
+   * change instead of merely approving it.
+   */
+  async requestAdversarialReview(
+    missionId: string,
+    runId: string,
+    input: { reviewer?: Harness } = {},
+  ): Promise<{ run: Run; review: Run; reviewer: Harness }> {
+    this.missionRow(missionId)
+    const run = this.runs.getRunView(runId)
+    if (run.missionId !== missionId) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不属于该任务。', 'Run does not belong to this mission.', {
+        runId,
+        missionId,
+      })
+    }
+    if (run.turnKind !== 'work') {
+      throw new ApiError(
+        409,
+        'REVIEW_NOT_APPLICABLE',
+        '只有执行回合可以发起对抗审查。',
+        'Only work turns can be sent to adversarial review.',
+        { runId, turnKind: run.turnKind },
+      )
+    }
+    if (!['passed', 'completed', 'failed'].includes(run.state)) {
+      throw new ApiError(
+        409,
+        'REVIEW_NOT_READY',
+        '请先验收或结束执行回合，再发起对抗审查。',
+        'Finish or accept the work run before requesting adversarial review.',
+        { runId, state: run.state },
+      )
+    }
+    if (!run.threadId) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行缺少线程信息。', 'Run has no collaboration thread.', {
+        runId,
+      })
+    }
+    const thread = this.requireThreadInMission(missionId, run.threadId)
+    const project = this.db
+      .prepare('SELECT allowed_harnesses_json FROM projects WHERE id = ?')
+      .get(thread.projectId) as { allowed_harnesses_json: string } | undefined
+    if (!project) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '仓库不存在。', 'Project was not found.', {
+        projectId: thread.projectId,
+      })
+    }
+    const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
+    const reviewer = input.reviewer ?? allowed.find((harness) => harness !== run.harness)
+    if (!reviewer) {
+      throw new ApiError(
+        409,
+        'NO_HETEROGENEOUS_REVIEWER',
+        '该仓库没有其他可用的异构引擎。',
+        'No other harness is allowed for this repository.',
+        { projectId: thread.projectId, allowed },
+      )
+    }
+    if (!allowed.includes(reviewer)) {
+      throw new ApiError(
+        400,
+        'HARNESS_NOT_ALLOWED',
+        `仓库未允许使用 ${reviewer}。`,
+        `${reviewer} is not allowed for this repository.`,
+        { projectId: thread.projectId, reviewer, allowed },
+      )
+    }
+    if (reviewer === run.harness) {
+      throw new ApiError(
+        400,
+        'REVIEWER_NOT_HETEROGENEOUS',
+        '对抗审查必须由不同的引擎执行。',
+        'Adversarial review must use a different harness than the implementer.',
+        { runId, harness: run.harness },
+      )
+    }
+    const active = this.db
+      .prepare(
+        `SELECT id FROM runs WHERE parent_run_id = ? AND turn_kind = 'review'
+         AND state NOT IN ('completed','failed','canceled') LIMIT 1`,
+      )
+      .get(run.id) as { id: string } | undefined
+    if (active) {
+      throw new ApiError(
+        409,
+        'REVIEW_ALREADY_RUNNING',
+        '该运行已有一场未结束的审查。',
+        'An active review already exists for this run.',
+        { runId, reviewRunId: active.id },
+      )
+    }
+    const previous = run.result.crossReview
+    const prompt = await this.buildCrossReviewPrompt(run, thread, reviewer, 'adversarial')
+    this.runs.updateCrossReview(run.id, {
+      reviewer,
+      state: 'reviewing',
+      note: 'Adversarial review queued.',
+      noteEn: 'Adversarial review queued.',
+    })
+    try {
+      const review = await this.createTurn(missionId, thread.id, {
+        kind: 'review',
+        task: `Adversarial review ${run.id}`,
+        prompt,
+        harness: reviewer,
+        parentRunId: run.id,
+        skipCoordinator: true,
+      })
+      return { run: this.runs.getRunView(run.id), review, reviewer }
+    } catch (error) {
+      this.runs.updateCrossReview(run.id, {
+        reviewer: previous.reviewer,
+        state: previous.state,
+        note: previous.note,
+        noteEn: previous.noteEn,
+      })
+      throw error
+    }
+  }
+
+  private async maybeScheduleCrossReview(run: Run, thread: MissionThread): Promise<void> {    if (run.turnKind !== 'work') return
     if (!this.config.get().requireCrossReview) return
     const project = this.db
       .prepare('SELECT allowed_harnesses_json, auto_cross_review FROM projects WHERE id = ?')
@@ -5046,6 +5488,7 @@ export class CollaborationService {
     run: Run,
     thread: MissionThread,
     reviewer: Harness,
+    mode: 'auto' | 'adversarial' = 'auto',
   ): Promise<string> {
     const lines = [
       '## RELAY cross-review',
@@ -5056,6 +5499,16 @@ export class CollaborationService {
       `Tests: ${run.evidence.testsPassed} passed / ${run.evidence.testsFailed} failed / ${run.evidence.testsSkipped} skipped.`,
       `Contract impact: ${run.result.contractImpact}`,
       '',
+      ...(mode === 'adversarial'
+        ? [
+            'Adversarial stance:',
+            '- Assume the change is wrong and try to falsify it with concrete failure scenarios.',
+            '- Name at least three risks: regression, contract drift, missing or weak test, rollback gap.',
+            '- For every risk, point to the file or contract line that makes it plausible.',
+            '- State exactly what evidence would change your verdict.',
+            '',
+          ]
+        : []),
       'Do not modify code. Review correctness, contract compatibility and test evidence.',
       'Write `.relay/outbox.json` when finished:',
       '- `status: "completed"` means approved.',

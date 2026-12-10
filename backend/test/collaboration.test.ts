@@ -463,6 +463,86 @@ test('Auto heterogeneous cross-review runs on a different harness after acceptan
   }
 })
 
+test('Manual adversarial review queues a heterogeneous reviewer and rejects self-review', async () => {
+  const root = makeTempDir('relay-adversarial-review-')
+  const instance = await createTestApp(root)
+  const { app } = instance
+  try {
+    const repo = createTempGitRepo(root, 'adversarial-repo')
+    const projectRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      payload: {
+        code: 'ADV',
+        name: 'Adversarial Repo',
+        path: repo,
+        allowedHarnesses: ['PI', 'DSH'],
+        autoCrossReview: false,
+      },
+    })
+    assert.equal(projectRes.statusCode, 201, projectRes.body)
+    const project = projectRes.json().data.project
+
+    const missionRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/missions',
+      payload: {
+        name: 'Adversarial review mission',
+        owner: 'Ada',
+        projectIds: [project.id],
+        brief: 'Review a finished work run adversarially.',
+      },
+    })
+    const mission = missionRes.json().data.mission
+    const thread = mission.threads[0]
+
+    const turnRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission.id}/threads/${thread.id}/turns`,
+      payload: {
+        kind: 'work',
+        task: 'Implement adversarial target',
+        prompt: outboxPrompt({ status: 'completed', summary: 'Implemented target.' }),
+      },
+    })
+    assert.equal(turnRes.statusCode, 201, turnRes.body)
+    const workRun = await waitForRunState(app, turnRes.json().data.run.id, ['waiting', 'failed'], 20_000)
+    assert.equal(workRun.state, 'waiting')
+
+    const accept = await app.inject({
+      method: 'POST',
+      url: `/api/v1/runs/${workRun.id}/accept-evidence`,
+      payload: { note: 'accepted before adversarial review' },
+    })
+    assert.equal(accept.statusCode, 200, accept.body)
+
+    const selfReview = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission.id}/runs/${workRun.id}/review`,
+      payload: { reviewer: 'PI' },
+    })
+    assert.equal(selfReview.statusCode, 400, selfReview.body)
+
+    const reviewRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/missions/${mission.id}/runs/${workRun.id}/review`,
+      payload: { reviewer: 'DSH' },
+    })
+    assert.equal(reviewRes.statusCode, 201, reviewRes.body)
+    const review = reviewRes.json().data.review
+    assert.equal(review.harness, 'DSH')
+    assert.equal(review.parentRunId, workRun.id)
+    assert.equal(review.turnKind, 'review')
+
+    const settled = await waitForRunState(app, review.id, ['completed', 'failed', 'waiting'], 25_000)
+    assert.equal(settled.state, 'completed')
+    const reviewed = await waitForCrossReview(app, workRun.id, 'approved')
+    assert.equal(reviewed.result.crossReview.reviewer, 'DSH')
+  } finally {
+    await instance.close()
+  }
+})
+
 async function waitForCrossReview(app: any, runId: string, state: string, timeoutMs = 25_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -657,7 +737,7 @@ test('Agent messages get a plain headline and long details are moved to the hand
     const message = snapshot.json().data.messages.find((item: any) => item.type === 'note')
     assert.ok(message)
     assert.equal(message.topic, 'Checkout contract is ready')
-    assert.match(message.body, /\[truncated — move details to the handoff\]/)
+    assert.match(message.body, /……（详细技术内容已收进交接记录，点击节点可查看）/)
     assert.ok(message.body.length < longBody.length)
   } finally {
     await instance.close()

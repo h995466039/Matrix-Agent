@@ -10,6 +10,7 @@ interface DesktopTitleBarProps {
 export function DesktopTitleBar({ activeRuns, onRequestClose }: DesktopTitleBarProps) {
   const { t } = useLocale()
   const bridge = desktopBridge()
+  if (!bridge) return null
 
   return (
     <div className="desktop-titlebar" data-tauri-drag-region>

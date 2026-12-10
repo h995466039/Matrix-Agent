@@ -110,6 +110,7 @@ npm run mcp
 | `start_analysis` / `start_implementation` / `dispatch_projects` / `create_mission_run` / `approve_plan` / `launch_mission` | 分析、计划、派发 |
 | `get_collaboration` / `list_decisions` / `resolve_decision` | 驾驶舱快照与人工决策 |
 | `update_interface` / `freeze_interface` / `retry_step` / `skip_step` / `accept_step` / `rework_step` | 接口契约与步骤控制 |
+| `list_mission_memory` / `add_mission_memory` / `update_mission_memory` / `delete_mission_memory` | 任务共享记忆：事实、决策、约束、未知数、假设、发现 |
 
 ### 线程、消息与收件箱
 
@@ -121,6 +122,7 @@ npm run mcp
 |---|---|
 | `list_runs` / `get_run` / `get_run_logs` / `get_run_diff` / `get_run_events` | 运行观察 |
 | `run_action` | cancel / retry / reassign / accept_evidence / create_capsule / update_handoff / guide / pause / resume |
+| `request_adversarial_review` | 为已结束的执行回合排入异构对抗审查；默认选择不同于执行方的允许引擎 |
 | `list_approvals` / `get_approval` / `decide_approval` | 高风险审批 |
 | `list_artifacts` / `read_artifact` | 补丁、测试报告、handoff、capsule 等 |
 | `get_ticker` / `replay_events` | 活动流与 SSE 事件回放 |

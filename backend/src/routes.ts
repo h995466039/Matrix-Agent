@@ -208,6 +208,10 @@ const dispatchRunSchema = z.object({
   agentId: z.string().trim().min(1).optional(),
 })
 
+const requestReviewSchema = z.object({
+  reviewer: harnessSchema.optional(),
+})
+
 const agentAccentSchema = z.enum(['amber', 'mint', 'sky', 'coral', 'violet'])
 const agentIconSchema = z.enum([
   'bot',
@@ -383,6 +387,37 @@ const createRelationSchema = z.object({
   detail: z.string().trim().optional(),
 })
 
+const memoryKindSchema = z.enum([
+  'fact',
+  'decision',
+  'constraint',
+  'question',
+  'hypothesis',
+  'finding',
+])
+const memoryStateSchema = z.enum(['open', 'confirmed', 'resolved', 'dismissed'])
+
+const createMemorySchema = z.object({
+  kind: memoryKindSchema.optional(),
+  title: z.string().trim().min(1).max(240),
+  body: z.string().trim().max(8_000).optional(),
+  state: memoryStateSchema.optional(),
+  ownerProjectCode: z.string().trim().optional(),
+  source: z.enum(['human', 'agent', 'system']).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  pinned: z.boolean().optional(),
+})
+
+const patchMemorySchema = z.object({
+  kind: memoryKindSchema.optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  body: z.string().trim().max(8_000).optional(),
+  state: memoryStateSchema.optional(),
+  ownerProjectCode: z.string().trim().min(1).nullable().optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  pinned: z.boolean().optional(),
+})
+
 const createTurnSchema = z
   .object({
     kind: z.enum(['work', 'reply', 'review']).optional(),
@@ -458,6 +493,7 @@ export const routeSchemas = {
   createSpaceTask: createSpaceTaskSchema,
   patchMission: patchMissionSchema,
   dispatchRun: dispatchRunSchema,
+  requestReview: requestReviewSchema,
   createAgent: createAgentSchema,
   patchAgent: patchAgentSchema,
   engineConfig: engineConfigSchema,
@@ -476,6 +512,8 @@ export const routeSchemas = {
   updateThread: updateThreadSchema,
   createEdge: createEdgeSchema,
   createRelation: createRelationSchema,
+  createMemory: createMemorySchema,
+  patchMemory: patchMemorySchema,
   createTurn: createTurnSchema,
   sendMessage: sendMessageSchema,
   updateInterface: updateInterfaceSchema,
@@ -949,6 +987,22 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     )
   })
 
+  app.post(
+    `${prefix}/missions/:missionId/runs/:runId/review`,
+    async (request, reply) => {
+      const { missionId, runId } = request.params as {
+        missionId: string
+        runId: string
+      }
+      const body = parseWith(requestReviewSchema, request.body ?? {})
+      return withIdempotency(request, reply, services.idempotency, 201, () =>
+        services.collaboration.requestAdversarialReview(missionId, runId, {
+          ...(body.reviewer ? { reviewer: body.reviewer } : {}),
+        }),
+      )
+    },
+  )
+
   // -------------------------------------------------------------------------
   // Collaboration core
   // -------------------------------------------------------------------------
@@ -1029,6 +1083,44 @@ export async function registerRoutes(app: FastifyInstance, services: RelayServic
     }
     return withIdempotency(request, reply, services.idempotency, 200, () => {
       services.collaboration.deleteRelation(missionId, relationId)
+      return { removed: true }
+    })
+  })
+
+  app.get(`${prefix}/missions/:missionId/memory`, async (request) => {
+    const { missionId } = request.params as { missionId: string }
+    return ok({ items: services.collaboration.listMemory(missionId) })
+  })
+
+  app.post(`${prefix}/missions/:missionId/memory`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(createMemorySchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 201, () => ({
+      memory: services.collaboration.createMemory(missionId, {
+        ...body,
+        source: body.source ?? 'human',
+      }),
+    }))
+  })
+
+  app.patch(`${prefix}/missions/:missionId/memory/:memoryId`, async (request, reply) => {
+    const { missionId, memoryId } = request.params as {
+      missionId: string
+      memoryId: string
+    }
+    const body = parseWith(patchMemorySchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 200, () => ({
+      memory: services.collaboration.updateMemory(missionId, memoryId, body),
+    }))
+  })
+
+  app.delete(`${prefix}/missions/:missionId/memory/:memoryId`, async (request, reply) => {
+    const { missionId, memoryId } = request.params as {
+      missionId: string
+      memoryId: string
+    }
+    return withIdempotency(request, reply, services.idempotency, 200, () => {
+      services.collaboration.deleteMemory(missionId, memoryId)
       return { removed: true }
     })
   })

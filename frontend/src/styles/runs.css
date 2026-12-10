@@ -1350,6 +1350,13 @@
   line-height: 1.68;
 }
 
+.drawer-cross-review__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 11px;
+}
+
 .result-checklist {
   display: grid;
   gap: 0;

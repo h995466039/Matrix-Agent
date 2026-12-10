@@ -171,7 +171,7 @@ export class CoordinatorKernel {
       decision: 'analyze_all',
       confidence: 0.92,
       reason:
-        '协作空间内的全部仓库都收到只读分析请求；各仓库自行判断是否参与及需要与谁对接。',
+        '已通知空间里的全部仓库先看一遍需求，各自确认要不要参与、需要跟谁配合。',
       evidence: { candidates },
     })
   }
@@ -190,7 +190,9 @@ export class CoordinatorKernel {
       for (const item of report.interfaces) {
         const target = byCode.get(item.projectCode.toUpperCase())
         if (target && !target.involved) {
-          conflicts.push(`${report.projectCode} 需要 ${item.projectCode} 对接，但后者判定不参与`)
+          conflicts.push(
+            `${report.projectCode} 需要和 ${item.projectCode} 配合，但 ${item.projectCode} 觉得这次不需要自己改，请你确认一下`,
+          )
         }
       }
     }
@@ -204,7 +206,7 @@ export class CoordinatorKernel {
       confidence: conflicts.length ? 0.98 : 0.86,
       reason: conflicts.length
         ? conflicts.join('；')
-        : `计划包含 ${input.interfaces.length} 条接口与 ${input.reports.filter((item) => item.involved).length} 个参与仓库。`,
+        : `已对齐：共 ${input.reports.filter((item) => item.involved).length} 个仓库参与，需要互相配合 ${input.interfaces.length} 处。`,
       evidence: { conflicts, interfaces: input.interfaces },
       state: conflicts.length ? 'needs_human' : 'recorded',
     })
@@ -221,22 +223,22 @@ export class CoordinatorKernel {
   }): MissionDecision {
     let decision = 'needs_human'
     let confidence = 0.55
-    let reason = '没有足够的测试或变更证据。'
+    let reason = '还没看到代码改动、测试结果或交接说明，请你确认一下。'
     if (input.testsFailed > 0) {
       decision = 'rework'
       confidence = 0.96
-      reason = `测试失败 ${input.testsFailed} 项，需要返工。`
+      reason = `有 ${input.testsFailed} 项测试没通过，需要返工修复。`
     } else if (input.testsPassed > 0 || input.hasHandoff) {
       decision = 'accept'
       confidence = 0.9
       reason =
         input.testsPassed > 0
-          ? `测试通过 ${input.testsPassed} 项，允许进入下一步。`
-          : '存在可用的 handoff，允许进入下一步。'
+          ? `有 ${input.testsPassed} 项测试已通过，可以继续下一步。`
+          : '已经写清楚了下一步需要的交接信息，可以继续往下做。'
     } else if (input.filesTouched > 0) {
       decision = 'needs_human'
       confidence = 0.6
-      reason = `检测到 ${input.filesTouched} 个文件变更，但没有通过的测试或 handoff。`
+      reason = `改动了 ${input.filesTouched} 个文件，但还没跑测试也没写交接说明，需要你确认一下。`
     }
     return this.recordDecision({
       missionId: input.missionId,
@@ -265,6 +267,14 @@ export class CoordinatorKernel {
     blocker?: string
   }): MissionDecision {
     const blocked = ['failed', 'blocked', 'canceled'].includes(input.state)
+    const stateLabel =
+      input.state === 'failed'
+        ? '出错了'
+        : input.state === 'blocked'
+          ? '卡住了'
+          : input.state === 'canceled'
+            ? '已取消'
+            : input.state
     return this.recordDecision({
       missionId: input.missionId,
       category: 'progress_drift',
@@ -273,8 +283,8 @@ export class CoordinatorKernel {
       decision: blocked ? 'needs_human' : 'on_track',
       confidence: blocked ? 0.95 : 0.82,
       reason: blocked
-        ? `步骤「${input.stepTitle}」进入 ${input.state}${input.blocker ? `：${input.blocker}` : ''}`
-        : `步骤「${input.stepTitle}」按计划推进。`,
+        ? `「${input.stepTitle}」${stateLabel}${input.blocker ? `：${input.blocker}` : ''}`
+        : `「${input.stepTitle}」正在按计划推进。`,
       evidence: { state: input.state, blocker: input.blocker ?? null },
       state: blocked ? 'needs_human' : 'recorded',
     })
@@ -297,10 +307,10 @@ export class CoordinatorKernel {
       confidence: decision === 'passed' ? 0.94 : decision === 'failed' ? 0.97 : 0.6,
       reason:
         decision === 'passed'
-          ? `协同验证 ${input.checks.length} 项全部通过。`
+          ? `联合检查 ${input.checks.length} 项全部通过，可以交付了。`
           : decision === 'failed'
-            ? `协同验证失败 ${failed.length} 项：${failed.map((item) => item.label).join('、')}`
-            : `协同验证仍有 ${pending.length} 项待处理。`,
+            ? `联合检查有 ${failed.length} 项没通过：${failed.map((item) => item.label).join('、')}`
+            : `联合检查还有 ${pending.length} 项等你处理。`,
       evidence: { checks: input.checks },
       state: decision === 'passed' ? 'resolved' : 'needs_human',
     })

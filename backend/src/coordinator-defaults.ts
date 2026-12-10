@@ -1,7 +1,7 @@
 import type { CoordinatorConfig } from './types.js'
 
 export const DEFAULT_COORDINATOR_INSTRUCTIONS =
-  'Review the mission state as the team coordinator. Protect dependency order, require a usable handoff before downstream work, and reject completion when evidence is missing or the task goal is not met.'
+  '你是团队的协调中枢。负责安排各仓库的先后顺序，确认前一个仓库交接清楚后再让下一个仓库开工；如果缺少测试或没完成目标，就打回重做。你写给仓库和用户的每一句话都必须简单直白、像日常沟通一样，不要用专业黑话和系统内部术语。'
 
 export function defaultCoordinator(): CoordinatorConfig {
   return {

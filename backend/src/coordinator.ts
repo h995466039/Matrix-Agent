@@ -284,7 +284,7 @@ export class CoordinatorService {
         this.logger.warn({ runId, err: error }, 'Coordinator approval could not be accepted')
         const result = parseJson<RunResult | null>(run.result_json, null)
         if (result) {
-          result.summary = `Coordinator approved, but evidence could not be accepted: ${message}`
+          result.summary = `协调中枢已同意，但验收材料还不完整：${message}`
           result.summaryEn = result.summary
           this.db
             .prepare('UPDATE runs SET result_json = ?, updated_at = ? WHERE id = ?')
@@ -294,7 +294,7 @@ export class CoordinatorService {
     } else if (decision.decision === 'rework') {
       const result = parseJson<RunResult | null>(run.result_json, null)
       if (result) {
-        result.summary = `Coordinator requested rework: ${decision.reason}`
+        result.summary = `协调中枢建议返工：${decision.reason}`
         result.summaryEn = result.summary
         this.db
           .prepare('UPDATE runs SET result_json = ?, updated_at = ? WHERE id = ?')
@@ -350,7 +350,7 @@ export class CoordinatorService {
         title: run.task,
         kind: 'handoff',
         content,
-        summary: 'Coordinator-approved handoff',
+        summary: '协调中枢确认的交接说明',
         summaryEn: 'Coordinator-approved handoff',
       })
       handoffId = artifact.id
@@ -373,7 +373,7 @@ export class CoordinatorService {
     }
     const now = nowIso()
     const result = parseJson<Record<string, unknown>>(run.result_json, {})
-    result.summary = `Coordinator approved: ${reason}`
+    result.summary = `协调中枢已确认通过：${reason}`
     result.summaryEn = result.summary
     this.db.transaction(() => {
       this.db
@@ -630,7 +630,8 @@ Schema:
 
 Rules:
 - Use only the supplied mission context.
-- Write the reason and guidance in the language used by the mission brief.
+- Write the reason, guidance, and focus in the language used by the mission brief.
+- Speak in plain, everyday language that a non-technical user can immediately understand. Never use internal system jargon (like handoff, worktree, thread, runId, artifact, DAG, upstream/downstream) in reason, guidance, or focus.
 - Do not modify any other file.
 - Do not run tests or inspect repositories.
 - After writing the file, reply with the same JSON object and nothing else.
@@ -654,10 +655,10 @@ ${JSON.stringify(job.context, null, 2)}
       reason,
       guidance:
         phase === 'dispatch'
-          ? 'Dispatch continues because the coordinator was unavailable.'
+          ? '协调中枢暂时没响应，已直接让该仓库继续执行。'
           : phase === 'analysis'
-            ? 'Analysis continues against every repository in the space because the coordinator was unavailable.'
-            : 'A human should review the evidence; the coordinator did not decide.',
+            ? '协调中枢暂时没响应，已通知空间内所有仓库各自查看需求。'
+            : '协调中枢暂时没给出结论，请你顺手看一下结果并确认。',
       createdAt: nowIso(),
       ...(job.threadId ? { threadId: job.threadId } : {}),
       ...(job.runId ? { runId: job.runId } : {}),

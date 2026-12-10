@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 interface MissionRow {
   id: string
@@ -663,6 +663,33 @@ UPDATE mission_steps SET acceptance_state = 'rework' WHERE state IN ('failed','b
 `)
 }
 
+function migrateV11(db: RelayDatabase): void {
+  // Mission memory is the shared blackboard for a task: facts, decisions,
+  // constraints, open questions, hypotheses and investigation findings. It is
+  // intentionally small and human-readable so both agents and the operator can
+  // use it as the single source of truth.
+  db.exec(`
+CREATE TABLE IF NOT EXISTS mission_memory (
+  id TEXT PRIMARY KEY,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'fact',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'open',
+  owner_project_code TEXT,
+  source TEXT NOT NULL DEFAULT 'human',
+  confidence REAL NOT NULL DEFAULT 1,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_mission_state ON mission_memory(mission_id, state, kind);
+CREATE INDEX IF NOT EXISTS idx_memory_mission_updated ON mission_memory(mission_id, updated_at DESC);
+`)
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -721,6 +748,12 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV10(db)
       db.exec('PRAGMA user_version = 10')
+    })
+  }
+  if (version < 11) {
+    db.transaction(() => {
+      migrateV11(db)
+      db.exec('PRAGMA user_version = 11')
     })
   }
   db.prepare(

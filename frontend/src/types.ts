@@ -426,6 +426,32 @@ export interface MissionVerification {
   updatedAt: string
 }
 
+export type MissionMemoryKind =
+  | 'fact'
+  | 'decision'
+  | 'constraint'
+  | 'question'
+  | 'hypothesis'
+  | 'finding'
+
+export type MissionMemoryState = 'open' | 'confirmed' | 'resolved' | 'dismissed'
+
+export interface MissionMemoryEntry {
+  id: string
+  missionId: string
+  kind: MissionMemoryKind
+  title: string
+  body: string
+  state: MissionMemoryState
+  ownerProjectCode?: string
+  source: 'human' | 'agent' | 'system'
+  confidence: number
+  pinned: boolean
+  createdAt: string
+  updatedAt: string
+  resolvedAt?: string
+}
+
 export interface Space {
   id: string
   code: string
@@ -793,6 +819,7 @@ export interface CollaborationSnapshot {
   decisions: MissionDecision[]
   progress: StepProgressRecord[]
   verifications: MissionVerification[]
+  memory: MissionMemoryEntry[]
   budget: {
     maxTurnsPerThread: number
     defaultRoundBudget: number

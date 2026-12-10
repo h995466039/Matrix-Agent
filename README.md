@@ -95,13 +95,37 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 - **接口契约**：接口记录包含 owner、版本、契约内容与 SHA-256，可冻结、可冲突裁决。
 - **协同验证**：步骤完成后为参与仓库派发只读 `verify` 回合，汇总仓库、接口与集成验证矩阵。
 - **决策闭环**：协调员 `needs_human` 决策进入全局 Inbox，可在任务驾驶舱或收件箱处理。
+- **任务记忆**：任务级共享黑板保存事实、决策、约束、未知数、假设与发现；分析回合的问题/风险会自动归档，所有仓库回合在 prompt 和 `.relay/context.json` 中读取同一份记忆。可通过 REST `/missions/:id/memory` 或 MCP `add_mission_memory` 写入。
+- **测试与影响面**：星图从运行的测试结果聚合测试矩阵，并标记跨运行不稳定测试；选中仓库可计算经依赖、排程与接口关系传播的下游影响面，还支持仓库掉线 What-if 演习。仓库检查器还会把最新 Diff 与关联契约字段逐项比对，标出改动触及的字段。
+- **合并列车**：按依赖排序的只读合并队列，展示每仓分支、Diff、测试数、契约门禁与跨仓文件冲突；不写库、不自动合并。
+- **契约测试计划**：接口检查器从契约内容生成确定性测试计划与 TypeScript / Vitest 骨架，可复制或写入任务记忆。
+- **图内指令**：`/` 打开指令条，支持预设、仓库定位、影响面、What-if、建立关系与面板开关。
+- **对抗审查**：已结束的执行回合可交给不同引擎做对抗式审查，审查结果回写父运行并在抽屉轮询展示；自动异构审查与手动审查共用同一状态机。
+- **舰队总览**：侧栏「空间全景」把空间、任务、仓库放进同一张图，支持过滤、拖拽、缩放，并可一键进入具体任务的 Nexus 星图。
 - **任务操作**：步骤可重试/跳过，任务可取消；重启后自动 reconciliation。
 
 详细说明见 [`docs/COLLABORATION_SPACES.md`](docs/COLLABORATION_SPACES.md)。
 
 ### 界面素材与动效
 
-界面采用暖石墨 + 骨白的极简视觉：左侧固定导航、发丝级分隔线、单一香槟强调色，移除霓虹渐变、扫描线与玻璃拟态。左侧导航按会话管理的方式组织协作空间与空间任务：新建空间 / 新建空间任务固定在顶部，空间可展开收起，任务缩进挂在所属空间下；协作空间页再用「空间 → 任务 → 仓库智能体 → 公共智能体」的嵌套层级图展示包裹关系与前置信条，空层会明确提示下一步先创建什么。内置 Agent 徽章位于 `frontend/public/art/agents/`，在界面中统一去饱和显示；旧的主视觉素材仍保留在 `frontend/public/art/`，但不再用于工作页面。页面入场漂移、数字缓动和卡片错峰动画已停用，仅保留状态变化与焦点反馈，并遵循系统 `prefers-reduced-motion` 与设置中的「减少动效」开关。静态资源与 API 同源托管：`assets/` 使用一年 immutable 缓存，`index.html` 使用 `no-cache`；重新构建后新的 hash 文件无需重启服务即可访问。
+界面是暖石墨（浅色为雾白）的双栏作战室：左侧按会话方式组织「空间 → 任务」，右侧是轨道画布——协调中枢居中，仓库智能体分布在轨道上，消息沿贝塞尔光束流动。
+
+- **身份可读**：每个仓库节点显示公共 Agent 徽章、执行引擎、当前活动、代码增删和步骤进度；运行中的活动行带光标，等待人工处理的节点带脉冲与角标。
+- **事件驱动动效**：新消息到达时，协调中枢扩散一次脉冲，对应光束与连线加亮，节点短暂闪光；空闲时只保留极轻的雷达扫描和呼吸光。动效用于表达状态变化，而不是装饰页面。
+- **协作回放**：已完成的任务可一键回放。回放按消息时间轴重建当时的节点状态、活动文本与连线，支持拖动进度、1×/2×/4× 速度和空格暂停；回放期间命令栏让位给回放控制条。
+- **直接下达指令**：底部命令栏提供受众选择器（全体 / 单个仓库）和 `@仓库` 提及补全；`Ctrl/⌘ + K` 聚焦命令栏，`Enter` 发送、`Shift + Enter` 换行。
+- **渐进披露**：节点抽屉分「实时流 / 代码变更 / 消息」；实时流逐行高亮并自动滚动，消息流带时间轴、身份徽章、正文折叠与「展开全文」。
+- **Nexus 星图**：顶部可一键在轨道视图与星图之间切换。星图把协调中枢、仓库、步骤、接口、侦察报告、验证、证据和待裁决放在同一张可拖拽画布上，支持平移缩放、节点持久化、邻域聚焦、手工建立仓库关系 / 排程门禁、连线检查和小地图。
+- **信息层与剧本**：星图可按结构、执行、接口、侦察、验证、证据、风险、消息独立开关，并提供「开发 / 调查 / 测试 / 全景」预设，方便从同一张图切换协作视角。
+- **合并列车与契约测试**：工具栏「列车」打开只读合并队列，按依赖与门禁排序并标出跨仓文件冲突；接口检查器可生成契约测试计划与 Vitest 骨架。
+- **字段级契约影响**：仓库检查器读取最新 Diff，与关联契约的声明字段比对，列出生/消费/归属角色、触及字段与严重度，并可复制成 Markdown 清单。
+- **图内指令与对抗审查**：`/` 打开指令条执行定位、影响面、What-if、建立关系等动作；仓库检查器和运行抽屉都可把已结束的执行回合交给另一个引擎做对抗审查。
+- **设置控制台**：恢复完整的本地设置，包括 PI / DSH / OpenCode 原生配置识别、provider / model / reasoning 选择、探测与写回、自治护栏、worktree 与分支、审批触发、项目引擎路由、主题语言和本机 MCP 运行信息。
+- **窄屏适配**：≤900px 自动收起侧栏；≤560px 画布切换为纵向仓库卡片栈，避免轨道布局在手机上被压缩。
+- **无障碍与降级**：所有动效遵循系统 `prefers-reduced-motion` 与设置中的「减少动效」；状态同时用颜色、文本和位置表达，键盘焦点有明确描边。
+
+静态资源与 API 同源托管：`assets/` 使用一年 immutable 缓存，`index.html` 使用 `no-cache`；重新构建后新的 hash 文件无需重启服务即可访问。
+
 
 ## 环境变量
 
@@ -133,7 +157,7 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 
 ## API
 
-`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept；`PATCH` 用于 config、space、mission、thread、handoff、project agent binding；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations` 供 DAG 渲染。
+`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/missions/:id/memory`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept、memory、`/missions/:id/runs/:runId/review`（手动异构对抗审查）；`PATCH` 用于 config、space、mission、thread、handoff、project agent binding、memory；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations`、`verifications` 与 `memory` 供星图渲染。
 
 `guide` / `pause` / `resume` 对 CLI 流式适配器返回 `422 CAPABILITY_UNSUPPORTED`，这是明确的能力边界，不是占位实现。
 
@@ -190,4 +214,4 @@ RELAY_REAL_ENGINES=1 node tests/e2e/real-engine-smoke.mjs
 - 项目路径、Worktree、Artifact 预览/下载均校验真实路径包含关系；项目路径禁止符号链接。
 - 异常退出后重启会清理孤儿运行、写锁与伪造的历史测试计数。
 
-产品重设计见 [`docs/PRODUCT_REDESIGN.md`](docs/PRODUCT_REDESIGN.md)；协作模型见 [`docs/COLLABORATION_SPACES.md`](docs/COLLABORATION_SPACES.md)；AI 控制面见 [`docs/MCP_CONTROL_PLANE.md`](docs/MCP_CONTROL_PLANE.md)；后端设计见 [`docs/BACKEND_DESIGN.md`](docs/BACKEND_DESIGN.md) 与 [`docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md`](docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md)。
+产品重设计见 [`docs/PRODUCT_REDESIGN.md`](docs/PRODUCT_REDESIGN.md)；协作模型见 [`docs/COLLABORATION_SPACES.md`](docs/COLLABORATION_SPACES.md)；星图与多项目 Agent 协作能力见 [`docs/COLLABORATION_NEXUS.md`](docs/COLLABORATION_NEXUS.md)；AI 控制面见 [`docs/MCP_CONTROL_PLANE.md`](docs/MCP_CONTROL_PLANE.md)；后端设计见 [`docs/BACKEND_DESIGN.md`](docs/BACKEND_DESIGN.md) 与 [`docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md`](docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md)。

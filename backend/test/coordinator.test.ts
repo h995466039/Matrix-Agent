@@ -237,7 +237,7 @@ test('coordinator rework leaves the run waiting for a human', async () => {
     }
     assert.equal(latest.state, 'waiting')
     assert.equal(latest.coordinator.decision, 'rework')
-    assert.match(latest.result.summary, /Coordinator requested rework/)
+    assert.match(latest.result.summary, /协调中枢建议返工/)
   } finally {
     await instance.close()
   }
