@@ -863,7 +863,15 @@ export class CollaborationService {
   private ensurePlan(missionId: string): void {
     if (this.currentPlan(missionId)) return
     const mission = this.missionRow(missionId)
-    if (mission.intent === 'research' || mission.intent === 'ask') return
+    if (
+      mission.intent === 'ask' ||
+      mission.intent === 'research' ||
+      mission.intent === 'test' ||
+      mission.intent === 'review' ||
+      mission.intent === 'coordinate'
+    ) {
+      return
+    }
     const analysis = this.readAnalysis(mission)
     if (
       !analysis.plan ||
@@ -3024,9 +3032,21 @@ export class CollaborationService {
     }
     this.writeAnalysis(missionId, complete)
     const now = nowIso()
-    const isResearch = mission.intent === 'research'
+    const readOnlyIntent =
+      mission.intent === 'research' ||
+      mission.intent === 'test' ||
+      mission.intent === 'review' ||
+      mission.intent === 'coordinate'
+    const readOnlyLabel =
+      mission.intent === 'test'
+        ? '测试侦察完成'
+        : mission.intent === 'review'
+          ? '审查侦察完成'
+          : mission.intent === 'coordinate'
+            ? '协调分析完成'
+            : '调研完成'
     const createdPlan =
-      !isResearch && participants.size
+      !readOnlyIntent && participants.size
         ? this.createPlanFromAnalysis(missionId, complete)
         : undefined
     if (createdPlan) {
@@ -3049,14 +3069,14 @@ export class CollaborationService {
         })
       }
     }
-    const nextPhase = isResearch
+    const nextPhase = readOnlyIntent
       ? 'completed'
       : participants.size && !blocked
         ? 'aligning'
         : participants.size
           ? 'aligning'
           : 'completed'
-    const nextStatus = isResearch
+    const nextStatus = readOnlyIntent
       ? 'completed'
       : participants.size
         ? blocked
@@ -3075,21 +3095,21 @@ export class CollaborationService {
       authorName: 'RELAY',
       toThreadId: undefined,
       type: 'note',
-      topic: isResearch ? 'research-report' : 'analysis-plan',
+      topic: readOnlyIntent ? `${mission.intent}-report` : 'analysis-plan',
       body: clampText(
-        `${isResearch ? '调研完成' : '分析完成'}：${plan.summary}\n参与：${plan.participants.join('、') || '无'}\n不参与：${plan.skipped.join('、') || '无'}${
+        `${readOnlyIntent ? readOnlyLabel : '分析完成'}：${plan.summary}\n参与：${plan.participants.join('、') || '无'}\n不参与：${plan.skipped.join('、') || '无'}${
           plan.warnings.length ? `\n提示：${plan.warnings.join('；')}` : ''
         }`,
         MAX_MESSAGE_BYTES,
       ),
       requiresHuman: false,
       round: 0,
-      sourceKey: `${isResearch ? 'research-report' : 'analysis-plan'}:${missionId}`,
+      sourceKey: `${readOnlyIntent ? `${mission.intent}-report` : 'analysis-plan'}:${missionId}`,
     })
     this.events.emitTicker({
       code: mission.code,
-      text: `${isResearch ? '调研' : '仓库分析'}完成：${plan.summary}`,
-      textEn: `${isResearch ? 'Research' : 'Repository analysis'} finished: ${plan.summary}`,
+      text: `${readOnlyIntent ? readOnlyLabel : '仓库分析完成'}：${plan.summary}`,
+      textEn: `${readOnlyIntent ? 'Read-only report' : 'Repository analysis'} finished: ${plan.summary}`,
       missionId,
     })
     this.runs.refreshMissionStatus(missionId)
@@ -6218,8 +6238,18 @@ export class CollaborationService {
          AND state IN ('failed','canceled')`,
       )
       .get(run.missionId) as { count: number }
-    if (Number(active.count) === 0 && Number(failed.count) === 0) {
-      const mission = this.missionRow(run.missionId)
+    const answerCount = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'`,
+      )
+      .get(run.missionId) as { count: number }
+    const mission = this.missionRow(run.missionId)
+    const targetCount = parseJson<string[]>(mission.project_ids_json, []).length
+    if (
+      Number(active.count) === 0 &&
+      Number(failed.count) === 0 &&
+      Number(answerCount.count) >= targetCount
+    ) {
       if (mission.intent === 'ask') {
         this.db
           .prepare(

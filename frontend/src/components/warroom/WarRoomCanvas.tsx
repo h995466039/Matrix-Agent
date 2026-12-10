@@ -17,6 +17,7 @@ import {
   Plus,
   Radio,
   Rewind,
+  ScanEye,
   Send,
   ShieldCheck,
   Snowflake,
@@ -159,6 +160,7 @@ const PHASES = [
 const ACTIVE_RUN_STATES = new Set(['running', 'queued', 'waiting', 'paused', 'blocked'])
 const REPLAY_DURATION_MS = 26_000
 const VIEW_MODE_KEY = 'relay.viewMode'
+const CINEMATIC_KEY = 'relay.cinematic'
 
 type CanvasViewMode = 'orbit' | 'nexus'
 
@@ -167,6 +169,14 @@ function readViewMode(): CanvasViewMode {
     return window.localStorage.getItem(VIEW_MODE_KEY) === 'orbit' ? 'orbit' : 'nexus'
   } catch {
     return 'nexus'
+  }
+}
+
+function readCinematic(): boolean {
+  try {
+    return window.localStorage.getItem(CINEMATIC_KEY) === 'on'
+  } catch {
+    return false
   }
 }
 
@@ -411,6 +421,9 @@ export function WarRoomCanvas({
 }: WarRoomCanvasProps) {
   const { locale, t } = useLocale()
   const [viewMode, setViewMode] = useState<CanvasViewMode>(readViewMode)
+  const [cinematic, setCinematic] = useState(readCinematic)
+  const [cinematicBoot, setCinematicBoot] = useState(false)
+  const [clockLabel, setClockLabel] = useState('')
   const [command, setCommand] = useState('')
   const [targetCode, setTargetCode] = useState('ALL')
   const [newTaskIntent, setNewTaskIntent] = useState<MissionIntent>('build')
@@ -488,6 +501,39 @@ export function WarRoomCanvas({
       // Best-effort preference only.
     }
   }, [viewMode])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CINEMATIC_KEY, cinematic ? 'on' : 'off')
+    } catch {
+      // Best-effort preference only.
+    }
+  }, [cinematic])
+
+  useEffect(() => {
+    if (!cinematic) {
+      setClockLabel('')
+      setCinematicBoot(false)
+      return
+    }
+    setCinematicBoot(true)
+    const bootTimer = window.setTimeout(() => setCinematicBoot(false), 1300)
+    const tick = () =>
+      setClockLabel(
+        new Date().toLocaleTimeString([], {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      )
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => {
+      window.clearInterval(timer)
+      window.clearTimeout(bootTimer)
+    }
+  }, [cinematic])
 
   useEffect(() => {
     if (!popover) return
@@ -1471,12 +1517,25 @@ export function WarRoomCanvas({
 
   return (
     <section
-      className={`wr-stage ${replaying ? 'is-replaying' : ''}`}
+      className={`wr-stage ${replaying ? 'is-replaying' : ''} ${cinematic ? 'is-cinematic' : ''}`}
       aria-label={t('作战空间画布', 'War room canvas')}
     >
       <div className="wr-stage__bg" aria-hidden="true" />
       <div className="wr-stage__aurora" aria-hidden="true" />
+      <div className="wr-stage__grid" aria-hidden="true" />
+      <div className="wr-stage__scan" aria-hidden="true" />
       <div className="wr-stage__vignette" aria-hidden="true" />
+      {cinematicBoot ? (
+        <div className="wr-cinema-boot" aria-hidden="true">
+          <div className="wr-cinema-boot__ring" />
+          <span className="mono-label">HOLOGRAPHIC LINK</span>
+          <strong>{mission?.code ?? 'RELAY'}</strong>
+          <div className="wr-cinema-boot__bar">
+            <i />
+          </div>
+          <small>同步拓扑 · 校准信号 · 建立链路</small>
+        </div>
+      ) : null}
 
       <header className="wr-topbar">
         <div className="wr-topbar__left">
@@ -1545,6 +1604,14 @@ export function WarRoomCanvas({
             </span>
           ) : null}
 
+          {cinematic ? (
+            <span className="wr-hud-signal" aria-label={t('沉浸模式已开启', 'Cinema mode on')}>
+              <span className="wr-hud-signal__wave" aria-hidden="true" />
+              <span className="mono">{clockLabel}</span>
+              <span className="wr-hud-signal__label">LINK STABLE</span>
+            </span>
+          ) : null}
+
           {mission && !composeNewTaskMode && !replaying && !compactLayout ? (
             <div className="wr-view-switch" role="group" aria-label={t('画布视图', 'Canvas view')}>
               <button
@@ -1566,6 +1633,22 @@ export function WarRoomCanvas({
                 <span>{t('轨道', 'Orbit')}</span>
               </button>
             </div>
+          ) : null}
+
+          {!replaying ? (
+            <button
+              type="button"
+              className={`wr-status-pill wr-cinema-toggle ${cinematic ? 'is-active' : ''}`}
+              onClick={() => setCinematic((value) => !value)}
+              title={t(
+                '沉浸模式：强化星图光效、扫描线和节点层次',
+                'Cinema mode: stronger graph glow, scanlines and depth',
+              )}
+              aria-pressed={cinematic}
+            >
+              <ScanEye size={14} />
+              <span>{t('沉浸', 'Cinema')}</span>
+            </button>
           ) : null}
 
           {primaryActionLabel && coordinatorActions.length === 0 && !composeNewTaskMode && !replaying ? (

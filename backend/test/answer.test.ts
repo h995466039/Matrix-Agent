@@ -21,6 +21,7 @@ async function createProject(app: any, root: string, code: string) {
 
 async function waitFor(
   fn: () => Promise<boolean>,
+  label = 'answer round',
   timeoutMs = 20_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
@@ -28,7 +29,7 @@ async function waitFor(
     if (await fn()) return
     await new Promise((resolve) => setTimeout(resolve, 150))
   }
-  throw new Error('Timed out waiting for answer round')
+  throw new Error(`Timed out waiting for ${label}`)
 }
 
 test('Research intent stops after read-only analysis without a plan', async () => {
@@ -142,6 +143,59 @@ test('Local answer mode replies without starting an engine', async () => {
           message.authorType === 'agent' && /halo —/.test(message.body),
       ),
     )
+  } finally {
+    await instance.close()
+  }
+})
+
+test('Test and review intents stay read-only', async () => {
+  const root = makeTempDir('relay-readonly-intents-')
+  const instance = await createTestApp(root)
+  const { app } = instance
+  try {
+    const api = await createProject(app, root, 'API')
+    const spaceRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/spaces',
+      payload: {
+        name: 'Read-only intents',
+        brief: 'Test and review without implementation.',
+        projectIds: [api.id],
+      },
+    })
+    const space = spaceRes.json().data.space
+    for (const intent of ['test', 'review']) {
+      const taskRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${space.id}/tasks`,
+        payload: {
+          name: `${intent} only`,
+          brief: `${intent} 只读，不要实现`,
+          intent,
+        },
+      })
+      const mission = taskRes.json().data.mission
+      await waitFor(async () => {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/v1/missions/${mission.id}/collaboration`,
+        })
+        return res.json().data.mission.phase === 'completed'
+      }, `${intent} mission completed`)
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/missions/${mission.id}/collaboration`,
+      })
+      const snapshot = res.json().data
+      assert.equal(snapshot.mission.intent, intent)
+      assert.equal(snapshot.plan, undefined)
+      assert.equal(
+        snapshot.turns.filter((run: any) =>
+          ['work', 'align'].includes(run.turnKind),
+        ).length,
+        0,
+      )
+    }
   } finally {
     await instance.close()
   }

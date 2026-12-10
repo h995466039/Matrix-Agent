@@ -103,7 +103,7 @@
 
 ### 1.14 任务意图、协调员动作与单仓会话
 
-- 新建任务可选择 `ask / research / build / test / review / coordinate`；`ask` 使用轻量 `answer` 回合，cwd 是临时目录，不读仓库、不建 worktree、不申请写锁、不生成 Diff；`research` 在只读分析完成后直接结束，不生成计划、不对齐、不实现。
+- 新建任务可选择 `ask / research / build / test / review / coordinate`；`ask` 使用轻量 `answer` 回合，cwd 是临时目录，不读仓库、不建 worktree、不申请写锁、不生成 Diff；`research` 在只读分析完成后直接结束，不生成计划、不对齐、不实现；`test / review / coordinate` 目前同样停在只读分析，避免误改代码。
 - 协调员在快照里返回 `actions[]`，前端顶部只渲染这些动作，并展示“为什么现在可以做这个动作”；固定按钮退化为兜底。
 - 动作通过 `POST /missions/:id/actions/:actionId` 统一执行或记录，`mission_action_log` 保存请求、完成、失败和结果；协调中心抽屉展示最近动作。
 - 首屏可先请求 `GET /missions/:id/collaboration?view=summary`，只拿任务壳、仓库、契约、关系和动作，再加载完整快照。

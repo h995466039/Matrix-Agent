@@ -2362,3 +2362,85 @@
   .wr-view-switch { display: none; }
   .wr-settings-footer > span { display: none; }
 }
+
+/* Cinematic mode: stronger holographic depth without changing the data model. */
+.wr-stage.is-cinematic .wr-nx-node.wr-nx-repo {
+  border-color: rgba(56, 189, 248, 0.42);
+  box-shadow:
+    0 0 0 1px rgba(56, 189, 248, 0.16),
+    0 0 34px rgba(56, 189, 248, 0.14),
+    var(--shadow-card);
+}
+.wr-stage.is-cinematic .wr-nx-node.wr-nx-repo::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 9px;
+  pointer-events: none;
+  opacity: 0.55;
+  background:
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) left top / 12px 1px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) left top / 1px 12px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) right top / 12px 1px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) right top / 1px 12px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) left bottom / 12px 1px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) left bottom / 1px 12px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) right bottom / 12px 1px no-repeat,
+    linear-gradient(var(--accent-cyan), var(--accent-cyan)) right bottom / 1px 12px no-repeat;
+}
+.wr-stage.is-cinematic .wr-nx-core__halo {
+  animation-duration: 8s;
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 26px rgba(56, 189, 248, 0.16);
+}
+.wr-stage.is-cinematic .wr-nx-core::before {
+  content: '';
+  position: absolute;
+  inset: -48px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 68deg,
+    rgba(56, 189, 248, 0.34) 74deg,
+    transparent 80deg 360deg
+  );
+  mask-image: radial-gradient(circle, transparent 58%, black 61%, black 78%, transparent 81%);
+  animation: wr-nx-spin 6.5s linear infinite;
+}
+.wr-stage.is-cinematic .wr-nx-core__ring {
+  animation-duration: 18s;
+  opacity: 0.85;
+}
+.wr-stage.is-cinematic .wr-nx-core__img {
+  filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.62));
+  animation: wr-core-breathe 4.2s ease-in-out infinite;
+}
+@keyframes wr-core-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+.wr-stage.is-cinematic .wr-nx-edge.is-relation {
+  stroke-dasharray: 10 6;
+  animation: wr-cinema-flow 2.6s linear infinite;
+}
+@keyframes wr-cinema-flow {
+  to { stroke-dashoffset: -32; }
+}
+.wr-stage.is-cinematic .wr-nx-node {
+  animation: wr-holo-in 0.28s ease both;
+}
+.wr-stage.is-cinematic .wr-nx-layers { opacity: 0.62; transition: opacity 0.3s ease; }
+.wr-stage.is-cinematic .wr-nx-layers:hover { opacity: 1; }
+.wr-stage.is-cinematic .wr-nx-toolbar { opacity: 0.78; transition: opacity 0.3s ease; }
+.wr-stage.is-cinematic .wr-nx-toolbar:hover { opacity: 1; }
+@keyframes wr-holo-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+[data-motion='reduced'] .wr-stage.is-cinematic .wr-nx-node,
+[data-motion='reduced'] .wr-stage.is-cinematic .wr-nx-core::before,
+[data-motion='reduced'] .wr-stage.is-cinematic .wr-nx-core__img,
+[data-motion='reduced'] .wr-stage.is-cinematic .wr-nx-edge.is-relation {
+  animation: none !important;
+}
