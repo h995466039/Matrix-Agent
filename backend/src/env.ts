@@ -1,3 +1,4 @@
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { clampInt } from './util.js'
@@ -56,8 +57,17 @@ export function loadEnvironment(
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => path.resolve(entry))
+  // The desktop console stores isolated worktrees under ~/.relay-worktrees by
+  // default. Always allow that conventional home location so a restart without
+  // extra environment variables does not reject an existing configuration.
+  const homeWorktreesRoot = path.join(os.homedir(), '.relay-worktrees')
   const allowedWorktreeRoots = Array.from(
-    new Set([worktreesRoot, ...(overrides.allowedWorktreeRoots ?? []), ...configuredRoots]),
+    new Set([
+      worktreesRoot,
+      homeWorktreesRoot,
+      ...(overrides.allowedWorktreeRoots ?? []),
+      ...configuredRoots,
+    ]),
   )
 
   const commandOverrides: RuntimeEnvironment['commandOverrides'] = {
