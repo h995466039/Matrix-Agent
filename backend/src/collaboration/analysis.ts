@@ -8,6 +8,7 @@ import { isContractFile } from '../contracts.js'
 import { nowIso, parseJson } from '../util.js'
 import { buildAnalysisPrompt, buildAnswerPrompt } from './prompts.js'
 import { readOutbox } from './outbox.js'
+import { listInterfaces } from './steps-store.js'
 import { MAX_MESSAGE_BYTES, MissionRowLite, TurnRowLite, canonicalPair, clampText, normalizeRelationType, relationTypeLabel, text } from './shared.js'
 
 /**
@@ -1218,7 +1219,7 @@ async requestPlanAlignment(
       this.plans.markPlanAligned(missionId, planId)
       return
     }
-    const interfaces = this.plans.listInterfaces(missionId)
+    const interfaces = listInterfaces(this.db, missionId)
     if (acks.length === 1 && interfaces.length === 0) {
       this.plans.markPlanAligned(missionId, planId)
       return

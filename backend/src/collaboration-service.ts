@@ -4,6 +4,7 @@ import { MissionPlanService } from './collaboration/plans.js'
 import { MissionAnalysisService } from './collaboration/analysis.js'
 import { MissionThreadService } from './collaboration/threads.js'
 import { MissionVerificationService } from './collaboration/verification.js'
+import { MissionInterfaceService } from './collaboration/interfaces.js'
 import { MissionTurnService } from './collaboration/turns.js'
 import { buildAnalysisPrompt, buildAnswerPrompt, evaluateStepAcceptance } from './collaboration/prompts.js'
 import { readOutbox } from './collaboration/outbox.js'
@@ -182,6 +183,7 @@ export class CollaborationService extends CollaborationDomain {
     this.memory = new MissionMemoryService(this.ctx)
     this.plans = new MissionPlanService(this.ctx)
     this.analysis = new MissionAnalysisService(this.ctx, this.plans, this.memory, this)
+    this.interfaces = new MissionInterfaceService(this.ctx, this.plans)
     this.verification = new MissionVerificationService(this.ctx, this.plans)
     this.plans.setVerification(this.verification)
     this.threads = new MissionThreadService(this.ctx, this.plans)
@@ -191,6 +193,7 @@ export class CollaborationService extends CollaborationDomain {
   private readonly memory: MissionMemoryService
   private readonly plans: MissionPlanService
   private readonly analysis: MissionAnalysisService
+  private readonly interfaces: MissionInterfaceService
   private readonly verification: MissionVerificationService
   private readonly threads: MissionThreadService
   private readonly turns: MissionTurnService
@@ -468,7 +471,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   listInterfaces(missionId: string): MissionInterface[] {
-    return this.plans.listInterfaces(missionId)
+    return this.interfaces.listInterfaces(missionId)
   }
 
   updateInterface(missionId: string, interfaceId: string, patch: {
@@ -478,11 +481,11 @@ export class CollaborationService extends CollaborationDomain {
       contractContent?: string
       state?: MissionInterface['state']
     }): MissionInterface {
-    return this.plans.updateInterface(missionId, interfaceId, patch)
+    return this.interfaces.updateInterface(missionId, interfaceId, patch)
   }
 
   freezeInterface(missionId: string, interfaceId: string): MissionInterface {
-    return this.plans.freezeInterface(missionId, interfaceId)
+    return this.interfaces.freezeInterface(missionId, interfaceId)
   }
 
   resolveDecision(missionId: string, decisionId: string, note: string): MissionDecision {
@@ -490,7 +493,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   invalidateInterfaceConsumers(missionId: string, interfaceId: string, fromProjectCode: string, toProjectCode: string, ownerProjectCode: string, topic: string): void {
-    return this.plans.invalidateInterfaceConsumers(missionId, interfaceId, fromProjectCode, toProjectCode, ownerProjectCode, topic)
+    return this.interfaces.invalidateInterfaceConsumers(missionId, interfaceId, fromProjectCode, toProjectCode, ownerProjectCode, topic)
   }
 
   currentPlan(missionId: string): MissionPlan | undefined {
