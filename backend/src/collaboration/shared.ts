@@ -1,15 +1,18 @@
 // Row shapes, mappers and enums shared by the collaboration domains.
 import type {
-  RelationType,
+  EdgeState,
   Harness,
   MessageAuthorType,
   MessageType,
+  MissionEdge,
   MissionIntent,
   MissionMemoryKind,
   MissionMemoryState,
   MissionMessage,
+  MissionRelation,
   MissionStep,
   MissionThread,
+  RelationType,
   StepAcceptanceCheck,
   ThreadState,
 } from '../types.js'
@@ -269,4 +272,72 @@ export function relationTypeLabel(type: RelationType): string {
   if (type === 'authority') return '上下级'
   if (type === 'dependency') return '依赖'
   return '接口'
+}
+
+export interface EdgeRow {
+  id: string
+  mission_id: string
+  from_thread_id: string
+  to_thread_id: string
+  gate: string
+  state: EdgeState
+  handoff_artifact_id: string | null
+  frozen_at: string | null
+  created_at: string
+  updated_at: string
+  from_project_code?: string
+  to_project_code?: string
+  handoff_title?: string | null
+  handoff_checksum?: string | null
+}
+
+export function mapEdge(row: EdgeRow): MissionEdge {
+  return {
+    id: row.id,
+    missionId: row.mission_id,
+    fromThreadId: row.from_thread_id,
+    toThreadId: row.to_thread_id,
+    fromProjectCode: row.from_project_code ?? '',
+    toProjectCode: row.to_project_code ?? '',
+    gate: row.gate === 'interface' ? 'interface' : 'upstream_passed',
+    state: row.state,
+    ...(row.handoff_artifact_id ? { handoffArtifactId: row.handoff_artifact_id } : {}),
+    ...(row.handoff_title ? { handoffTitle: row.handoff_title } : {}),
+    ...(row.handoff_checksum ? { handoffChecksum: row.handoff_checksum } : {}),
+    ...(row.frozen_at ? { frozenAt: row.frozen_at } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+export interface RelationRow {
+  id: string
+  mission_id: string
+  from_project_code: string
+  to_project_code: string
+  relation_type: RelationType
+  topic: string
+  detail: string
+  source: MissionRelation['source']
+  confidence: number
+  state: MissionRelation['state']
+  created_at: string
+  updated_at: string
+}
+
+export function mapRelation(row: RelationRow): MissionRelation {
+  return {
+    id: row.id,
+    missionId: row.mission_id,
+    fromProjectCode: row.from_project_code,
+    toProjectCode: row.to_project_code,
+    type: row.relation_type,
+    topic: row.topic,
+    detail: row.detail,
+    source: row.source,
+    confidence: Number(row.confidence),
+    state: row.state,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
 }
