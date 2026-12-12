@@ -9,7 +9,6 @@ import {
   Network,
   Orbit,
   PanelLeftOpen,
-  Pause,
   Play,
   Plus,
   Radio,
@@ -49,6 +48,7 @@ import type { CSSProperties, FormEvent, KeyboardEvent, MouseEvent as ReactMouseE
 import { saveTextFile } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
 import { CanvasBanners } from './CanvasBanners'
+import { ReplayControls } from './ReplayControls'
 import type {
   Approval,
   CollaborationSnapshot,
@@ -2019,88 +2019,43 @@ export function WarRoomCanvas({
       ) : null}
 
       {replaying ? (
-        <div className="wr-replay" role="region" aria-label={t('协作回放', 'Collaboration replay')}>
-          <div className="wr-replay__caption">
-            <span className={`wr-dot ${replayMessage && replayMessage.type === 'escalation' && replayMessage.state === 'pending' ? 'wr-dot--warn' : 'wr-dot--live'}`} />
-            <span className="wr-replay__route mono">{replayRoute}</span>
-            <span className="wr-replay__text" key={replayMessage?.id ?? 'start'}>
-              {replayText}
-            </span>
-            <span className="wr-replay__clock mono">{formatClock(new Date(replayAt!))}</span>
-          </div>
-          <div className="wr-replay__controls">
-            <button
-              type="button"
-              className="wr-replay__play"
-              onClick={() => {
-                if (replayPlaying) {
-                  setReplayPlaying(false)
-                  return
-                }
-                if (replayAt !== null && replayAt >= replayEnd) {
-                  replayAtRef.current = replayStart
-                  setReplayAt(replayStart)
-                }
-                setReplayPlaying(true)
-              }}
-              aria-label={replayPlaying ? t('暂停回放', 'Pause replay') : t('继续回放', 'Resume replay')}
-            >
-              {replayPlaying ? <Pause size={14} /> : <Play size={14} />}
-            </button>
-            <div
-              className="wr-replay__track"
-              role="slider"
-              tabIndex={0}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(replayPct)}
-              aria-label={t('回放进度', 'Replay position')}
-              onClick={seekReplay}
-              onKeyDown={(event) => {
-                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-                event.preventDefault()
-                const step = ((replayEnd - replayStart) / 40) * (event.key === 'ArrowRight' ? 1 : -1)
-                const next = clampPct(replayAt! + step, replayStart, replayEnd)
-                replayAtRef.current = next
-                setReplayAt(next)
-                setReplayPlaying(false)
-              }}
-            >
-              <span className="wr-replay__fill" style={{ width: `${replayPct}%` }} />
-              {timeline.length <= 90
-                ? timeline.map((item) => (
-                    <i
-                      key={item.id}
-                      className="wr-replay__tick"
-                      style={{
-                        left: `${((item.at - replayStart) / (replayEnd - replayStart)) * 100}%`,
-                      }}
-                    />
-                  ))
-                : null}
-              <span className="wr-replay__thumb" style={{ left: `${replayPct}%` }} />
-            </div>
-            <span className="wr-replay__count mono">
-              {replayVisibleCount}/{messages.length}
-            </span>
-            <button
-              type="button"
-              className="wr-replay__speed mono"
-              onClick={() => setReplaySpeed((speed) => (speed === 1 ? 2 : speed === 2 ? 4 : 1))}
-              title={t('切换回放速度', 'Replay speed')}
-            >
-              {replaySpeed}×
-            </button>
-            <button
-              type="button"
-              className="wr-icon-btn wr-icon-btn--sm"
-              onClick={exitReplay}
-              aria-label={t('退出回放', 'Exit replay')}
-            >
-              <X size={14} />
-            </button>
-          </div>
-        </div>
+        <ReplayControls
+          message={replayMessage}
+          route={replayRoute}
+          text={replayText}
+          at={replayAt ?? replayStart}
+          pct={replayPct}
+          start={replayStart}
+          end={replayEnd}
+          visibleCount={replayVisibleCount}
+          messageCount={messages.length}
+          timeline={timeline}
+          speed={replaySpeed}
+          playing={replayPlaying}
+          onPlayToggle={() => {
+            if (replayPlaying) {
+              setReplayPlaying(false)
+              return
+            }
+            if (replayAt !== null && replayAt >= replayEnd) {
+              replayAtRef.current = replayStart
+              setReplayAt(replayStart)
+            }
+            setReplayPlaying(true)
+          }}
+          onTrackClick={seekReplay}
+          onTrackKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            const step = ((replayEnd - replayStart) / 40) * (event.key === 'ArrowRight' ? 1 : -1)
+            const next = clampPct(replayAt! + step, replayStart, replayEnd)
+            replayAtRef.current = next
+            setReplayAt(next)
+            setReplayPlaying(false)
+          }}
+          onCycleSpeed={() => setReplaySpeed((speed) => (speed === 1 ? 2 : speed === 2 ? 4 : 1))}
+          onExit={exitReplay}
+        />
       ) : space || mission ? (
         <div className="wr-command-dock">
           <div className="wr-command-chips">
