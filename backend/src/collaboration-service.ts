@@ -3,6 +3,7 @@ import { MissionMemoryService } from './collaboration/memory.js'
 import { MissionPlanService } from './collaboration/plans.js'
 import { MissionAnalysisService } from './collaboration/analysis.js'
 import { MissionThreadService } from './collaboration/threads.js'
+import { MissionVerificationService } from './collaboration/verification.js'
 import { MissionTurnService } from './collaboration/turns.js'
 import { buildAnalysisPrompt, buildAnswerPrompt, evaluateStepAcceptance } from './collaboration/prompts.js'
 import { readOutbox } from './collaboration/outbox.js'
@@ -181,13 +182,16 @@ export class CollaborationService extends CollaborationDomain {
     this.memory = new MissionMemoryService(this.ctx)
     this.plans = new MissionPlanService(this.ctx)
     this.analysis = new MissionAnalysisService(this.ctx, this.plans, this.memory, this)
+    this.verification = new MissionVerificationService(this.ctx, this.plans)
+    this.plans.setVerification(this.verification)
     this.threads = new MissionThreadService(this.ctx, this.plans)
-    this.turns = new MissionTurnService(this.ctx, this.plans, this.memory, this.analysis, this.threads)
+    this.turns = new MissionTurnService(this.ctx, this.plans, this.memory, this.analysis, this.threads, this.verification)
   }
 
   private readonly memory: MissionMemoryService
   private readonly plans: MissionPlanService
   private readonly analysis: MissionAnalysisService
+  private readonly verification: MissionVerificationService
   private readonly threads: MissionThreadService
   private readonly turns: MissionTurnService
 
@@ -578,7 +582,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   startVerification(missionId: string): void {
-    return this.plans.startVerification(missionId)
+    return this.verification.startVerification(missionId)
   }
 
   listVerifications(missionId: string): MissionVerification[] {
@@ -586,15 +590,15 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   async dispatchVerificationTurns(missionId: string, plan: MissionPlan, steps: MissionStep[]): Promise<void> {
-    return await this.plans.dispatchVerificationTurns(missionId, plan, steps)
+    return await this.verification.dispatchVerificationTurns(missionId, plan, steps)
   }
 
   buildVerificationPrompt(mission: MissionRowLite, plan: MissionPlan, thread: MissionThread, steps: MissionStep[]): string {
-    return this.plans.buildVerificationPrompt(mission, plan, thread, steps)
+    return this.verification.buildVerificationPrompt(mission, plan, thread, steps)
   }
 
   finalizeVerification(missionId: string): void {
-    return this.plans.finalizeVerification(missionId)
+    return this.verification.finalizeVerification(missionId)
   }
 
   insertVerification(missionId: string, planId: string, scope: MissionVerification['scope'], subject: string, state: MissionVerification['state'], checks: MissionVerification['checks'], summary: string): void {
@@ -602,7 +606,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   reopenStepsAfterVerification(missionId: string, planId: string): void {
-    return this.plans.reopenStepsAfterVerification(missionId, planId)
+    return this.verification.reopenStepsAfterVerification(missionId, planId)
   }
 
   escalate(input: {

@@ -6,6 +6,7 @@ import type { MissionPlanService } from './plans.js'
 import type { MissionMemoryService } from './memory.js'
 import type { MissionAnalysisService } from './analysis.js'
 import type { MissionThreadService } from './threads.js'
+import type { MissionVerificationPort } from './verification.js'
 import type { Run, OutboxDocument, HandoffDraft, MissionThread, Harness, MissionVerification, OutboxMessage } from '../types.js'
 import { nowIso, parseJson } from '../util.js'
 import { readOutbox } from '../collaboration/outbox.js'
@@ -26,6 +27,7 @@ export class MissionTurnService extends CollaborationDomain {
     private readonly memory: MissionMemoryService,
     private readonly analysis: MissionAnalysisService,
     private readonly threads: MissionThreadService,
+    private readonly verification: MissionVerificationPort,
   ) {
     super(ctx)
   }
@@ -478,7 +480,7 @@ async finalizeVerificationTurn(
          AND state NOT IN ('completed','passed','failed','canceled','blocked') LIMIT 1`,
       )
       .get(run.missionId) as { id: string } | undefined
-    if (!active) this.plans.finalizeVerification(run.missionId)
+    if (!active) this.verification.finalizeVerification(run.missionId)
   }
 
 findDecisionConflict(
