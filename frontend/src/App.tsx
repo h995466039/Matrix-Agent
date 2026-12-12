@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
 import { DesktopTitleBar } from './components/DesktopTitleBar'
 import { NewSpaceDialog } from './components/NewSpaceDialog'
@@ -69,6 +69,7 @@ import {
 import { getCopy } from './i18n'
 import { useEventStream } from './state/useEventStream'
 import { useMissionSnapshot } from './state/missionSnapshot'
+import { useMissionSelection } from './state/useMissionSelection'
 import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
@@ -185,14 +186,8 @@ function WarRoomApp({
   const [agents, setAgents] = useState<CustomAgent[]>([])
   const [config, setConfig] = useState<PlatformConfig>(EMPTY_CONFIG)
 
-  const [selectedSpaceId, setSelectedSpaceId] = useState('')
-  const [selectedMissionId, setSelectedMissionId] = useState(() => {
-    try {
-      return window.localStorage.getItem('relay.missionId') ?? ''
-    } catch {
-      return ''
-    }
-  })
+  const { setSelectedSpaceId, setSelectedMissionId, selectedSpace, selectedMission } =
+    useMissionSelection({ missions, spaces })
   const [composeNewTaskMode, setComposeNewTaskMode] = useState(false)
 
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(null)
@@ -263,20 +258,6 @@ function WarRoomApp({
     void refreshAll()
   }, [refreshAll])
 
-  const selectedSpace = useMemo(() => {
-    const explicitlySelected = missions.find((m) => m.id === selectedMissionId)
-    if (explicitlySelected && !explicitlySelected.spaceId) return undefined
-    return spaces.find((s) => s.id === selectedSpaceId) ?? spaces[0]
-  }, [missions, selectedMissionId, selectedSpaceId, spaces])
-  const scopedMissions = useMemo(
-    () =>
-      selectedSpace
-        ? missions.filter((m) => m.spaceId === selectedSpace.id)
-        : missions,
-    [missions, selectedSpace],
-  )
-  const selectedMission =
-    scopedMissions.find((m) => m.id === selectedMissionId) ?? scopedMissions[0]
 
   const { snapshot, setSnapshot, reload: loadSnapshot } = useMissionSnapshot(selectedMission?.id)
 
