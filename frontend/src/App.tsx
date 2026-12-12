@@ -59,11 +59,9 @@ import {
   type UpdateAgentPayload,
 } from './api'
 import {
-  applyUiScale,
   desktopBridge,
   installDesktopShell,
   nextUiScale,
-  readStoredUiScale,
   resetUiScale,
 } from './desktop'
 import { getCopy } from './i18n'
@@ -71,6 +69,7 @@ import { useEventStream } from './state/useEventStream'
 import { useMissionSnapshot } from './state/missionSnapshot'
 import { useMissionSelection } from './state/useMissionSelection'
 import { useOverlayState } from './state/useOverlayState'
+import { usePreferences } from './state/usePreferences'
 import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
@@ -86,7 +85,6 @@ import type {
   RunState,
   Runner,
   Space,
-  ThemeMode,
 } from './types'
 
 const ACTIVE_RUN_STATES = new Set<RunState>([
@@ -122,14 +120,6 @@ function readStoredLocale(): Locale {
     return window.localStorage.getItem('relay.locale') === 'en' ? 'en' : 'zh'
   } catch {
     return 'zh'
-  }
-}
-
-function readStoredTheme(): ThemeMode {
-  try {
-    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
-  } catch {
-    return 'dark'
   }
 }
 
@@ -169,15 +159,8 @@ function WarRoomApp({
   const { locale, t } = useLocale()
   const confirm = useConfirm()
 
-  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    try {
-      return window.innerWidth < 900
-    } catch {
-      return false
-    }
-  })
-  const [uiScale, setUiScale] = useState(readStoredUiScale)
+  const { theme, setTheme, sidebarCollapsed, setSidebarCollapsed, setUiScale } =
+    usePreferences()
 
   const [spaces, setSpaces] = useState<Space[]>([])
   const [missions, setMissions] = useState<Mission[]>([])
@@ -279,19 +262,6 @@ function WarRoomApp({
       // ignore
     }
   }, [selectedMission?.id])
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    try {
-      window.localStorage.setItem('relay.theme', theme)
-    } catch {
-      // ignore
-    }
-  }, [theme])
-
-  useEffect(() => {
-    applyUiScale(uiScale)
-  }, [uiScale])
 
   useEffect(() => {
     // The fixed sidebar would eat the whole canvas on a phone-sized window, so
