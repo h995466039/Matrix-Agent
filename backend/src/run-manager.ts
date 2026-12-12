@@ -38,6 +38,8 @@ import { classifyFailure } from './failure-classifier.js'
 import { StepTracker } from './step-tracker.js'
 import { RunLogWriter, readLogPage } from './logs.js'
 import { makeId, nowIso, parseJson, truncateText } from './util.js'
+import { RunReader } from './runs/reader.js'
+import { getSteps, projectRow, rawRun } from './runs/store.js'
 import {
   readProjectGitState,
   renderBranch,
@@ -143,7 +145,7 @@ interface MissionRowLite {
   gates_json: string
 }
 
-interface ProjectRowLite {
+export interface ProjectRowLite {
   id: string
   code: string
   name: string
@@ -156,7 +158,7 @@ interface ProjectRowLite {
   last_commit: string
 }
 
-interface RunEventRow {
+export interface RunEventRow {
   id: string
   run_id: string
   time: string
@@ -168,7 +170,7 @@ interface RunEventRow {
   tool: string | null
 }
 
-interface StepRow {
+export interface StepRow {
   run_id: string
   step_index: number
   id: string
@@ -195,13 +197,13 @@ interface ActiveRun {
   startedAt: number
 }
 
-interface StopRequest {
+export interface StopRequest {
   state: 'canceled' | 'blocked'
   reason: string
   holdLock: boolean
 }
 
-function emptyEvidence(): RunEvidence {
+export function emptyEvidence(): RunEvidence {
   return {
     filesTouched: 0,
     insertions: 0,
@@ -215,7 +217,7 @@ function emptyEvidence(): RunEvidence {
   }
 }
 
-function emptyResult(reviewer: Harness): RunResult {
+export function emptyResult(reviewer: Harness): RunResult {
   return {
     summary: '',
     summaryEn: '',
@@ -275,7 +277,7 @@ function reviewerFor(harness: Harness, allowed: Harness[]): Harness {
   return allowed.find((candidate) => candidate !== harness) ?? allowed[0] ?? harness
 }
 
-function capabilitiesFor(
+export function capabilitiesFor(
   config: ConfigService,
   harness: Harness,
 ): Capability[] {
@@ -321,7 +323,64 @@ export class RunManager {
     private readonly adapters: AdapterRegistry,
     private readonly probes: ProbeService,
     private readonly logger: ManagerLogger,
-  ) {}
+  ) {
+    this.reader = new RunReader(
+      db,
+      config,
+      events,
+      workspace,
+      artifactService,
+      this.stopRequests,
+      this.logWriters,
+    )
+  }
+
+  private readonly reader: RunReader
+
+  getRunView(runId: string, options: { eventLimit?: number; detail?: boolean } = {}): RunView {
+    return this.reader.getRunView(runId, options)
+  }
+
+  listRuns(filters: {
+    missionId?: string
+    projectId?: string
+    harness?: Harness
+    state?: RunState
+    q?: string
+    sort?: string
+    dir?: 'asc' | 'desc'
+    limit?: number
+    offset?: number
+    eventLimit?: number
+    detail?: boolean
+  }): { items: RunView[]; total: number } {
+    return this.reader.listRuns(filters)
+  }
+
+  getRunEvents(runId: string): RunEvent[] {
+    return this.reader.getRunEvents(runId)
+  }
+
+  getRecentRunEvents(runId: string, limit: number): RunEvent[] {
+    return this.reader.getRecentRunEvents(runId, limit)
+  }
+
+  getEventPage(runId: string, afterEventId: string | undefined, limit: number): { items: RunEvent[]; hasMore: boolean } {
+    return this.reader.getEventPage(runId, afterEventId, limit)
+  }
+
+  async getLogs(runId: string, offset: number, limit: number): Promise<{ lines: string[]; nextOffset: number }> {
+    return await this.reader.getLogs(runId, offset, limit)
+  }
+
+  async getDiff(runId: string): Promise<{
+    filesTouched: number
+    insertions: number
+    deletions: number
+    diffFiles: DiffFile[]
+  }> {
+    return await this.reader.getDiff(runId)
+  }
 
   async createRun(input: {
     missionId: string
@@ -566,7 +625,7 @@ export class RunManager {
     reason: string
   }> {
     if (this.shuttingDown) return { started: false, lockAcquired: false, reason: 'Server shutting down.' }
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row || row.state !== 'queued' || this.starting.has(runId)) {
       return { started: false, lockAcquired: false, reason: 'Run is not queued.' }
     }
@@ -587,7 +646,7 @@ export class RunManager {
     let lockAcquired = false
     try {
       const reservation = this.db.transaction(() => {
-        const current = this.rawRun(runId)
+        const current = rawRun(this.db, runId)
         if (!current || current.state !== 'queued') {
           return { ok: false as const, reason: 'Run is not queued.' }
         }
@@ -665,7 +724,7 @@ export class RunManager {
         answerDir = fs.mkdtempSync(path.join(this.env.tempDir, `relay-answer-${runId}-`))
         this.answerDirs.set(runId, answerDir)
       } else if (!worktree || !fs.existsSync(path.join(worktree, '.git'))) {
-        const project = this.projectRow(row.project_id)
+        const project = projectRow(this.db, row.project_id)
         const created = await this.workspace.createOrReuseWorktree({
           runId,
           projectId: row.project_id,
@@ -691,7 +750,7 @@ export class RunManager {
         })
       }
       const cwd = lightweight ? answerDir : worktree
-      const current = this.rawRun(runId)!
+      const current = rawRun(this.db, runId)!
       let prompt = current.prompt
       if (!lightweight) {
         await this.workspace.ensureRelayExcluded(worktree)
@@ -797,9 +856,9 @@ export class RunManager {
     runId: string,
     reason: string,
   ): Promise<{ run: RunView; event: RunEvent; releasedProjectId?: string }> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    const hadLock = this.projectRow(row.project_id).writer_lock === runId
+    const hadLock = projectRow(this.db, row.project_id).writer_lock === runId
     if (isTerminal(row.state)) {
       throw new ApiError(
         409,
@@ -844,7 +903,7 @@ export class RunManager {
       text: `运行已取消：${reason}`,
       textEn: `Run canceled: ${reason}`,
     })
-    const project = this.projectRow(row.project_id)
+    const project = projectRow(this.db, row.project_id)
     const released = hadLock && project.writer_lock !== runId ? project.id : undefined
     return {
       run: { ...view, cancelRequested: true },
@@ -854,10 +913,10 @@ export class RunManager {
   }
 
   async suspendForApproval(runId: string, reason: string): Promise<RunView> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (isTerminal(row.state)) return this.getRunView(runId)
-    const project = this.projectRow(row.project_id)
+    const project = projectRow(this.db, row.project_id)
     if (project.writer_lock !== runId) {
       this.updateRun(runId, {
         state: 'blocked',
@@ -899,7 +958,7 @@ export class RunManager {
     runId: string,
     preserveHistory: boolean,
   ): Promise<{ run: RunView; event: RunEvent }> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (!['blocked', 'failed', 'canceled'].includes(row.state)) {
       throw new ApiError(
@@ -910,7 +969,7 @@ export class RunManager {
         { runId, state: row.state },
       )
     }
-    const project = this.projectRow(row.project_id)
+    const project = projectRow(this.db, row.project_id)
     if (project.writer_lock && project.writer_lock !== runId) {
       throw new ApiError(
         409,
@@ -979,7 +1038,7 @@ export class RunManager {
     harness: Harness,
     generateCapsule: boolean,
   ): Promise<{ run: RunView; event: RunEvent; capsuleArtifact?: ArtifactItem }> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (!['queued', 'waiting', 'blocked', 'failed', 'canceled'].includes(row.state)) {
       throw new ApiError(
@@ -999,7 +1058,7 @@ export class RunManager {
         { runId, harness },
       )
     }
-    const project = this.projectRow(row.project_id)
+    const project = projectRow(this.db, row.project_id)
     const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
     if (!allowed.includes(harness)) {
       throw new ApiError(
@@ -1077,7 +1136,7 @@ export class RunManager {
     runId: string,
     note: string,
   ): Promise<{ run: RunView; event: RunEvent }> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (row.state !== 'waiting') {
       throw new ApiError(
@@ -1215,7 +1274,7 @@ export class RunManager {
   }
 
   setTurnState(runId: string, turnState: TurnState): void {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) return
     if (row.turn_state === turnState) return
     this.updateRun(runId, { turn_state: turnState })
@@ -1224,14 +1283,14 @@ export class RunManager {
   }
 
   markReviewRequired(runId: string): void {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row || Number(row.review_required ?? 0) === 1) return
     this.updateRun(runId, { review_required: 1 })
     this.emitRunUpdated(runId, { reviewRequired: true })
   }
 
   resumeDependentTurn(runId: string): boolean {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row || row.state !== 'queued' || row.turn_state !== 'pending_dependency') return false
     this.updateRun(runId, { turn_state: 'queued' })
     this.emitRunUpdated(runId)
@@ -1240,7 +1299,7 @@ export class RunManager {
   }
 
   async completeRun(runId: string, reason: string): Promise<RunView> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (isTerminal(row.state) && row.state !== 'waiting') return this.getRunView(runId)
     const completedAt = nowIso()
@@ -1275,7 +1334,7 @@ export class RunManager {
   }
 
   async markTurnEscalated(runId: string, reason: string): Promise<RunView> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     const now = nowIso()
     this.updateRun(runId, {
@@ -1310,7 +1369,7 @@ export class RunManager {
       noteEn?: string
     },
   ): RunView {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     const result = parseJson<RunResult>(row.result_json, emptyResult(row.harness))
     result.crossReview = {
@@ -1330,7 +1389,7 @@ export class RunManager {
     reason: string,
     trigger: string,
   ): RunView {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (isTerminal(row.state)) return this.getRunView(runId)
     this.updateRun(runId, {
@@ -1355,7 +1414,7 @@ export class RunManager {
   }
 
   releaseApprovalHold(runId: string, note: string): RunView {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (row.state !== 'blocked' || row.turn_state === 'escalated') return this.getRunView(runId)
     const now = nowIso()
@@ -1385,7 +1444,7 @@ export class RunManager {
   }
 
   rejectApprovalHold(runId: string, note: string): RunView {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     this.updateRun(runId, {
       state: 'canceled',
@@ -1417,7 +1476,7 @@ export class RunManager {
     runId: string,
     action: 'guide' | 'pause' | 'resume',
   ): Promise<{ row: RunRow; event: RunEvent }> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (isTerminal(row.state)) {
       throw new ApiError(
@@ -1439,318 +1498,23 @@ export class RunManager {
     )
   }
 
-  getRunView(runId: string, options: { eventLimit?: number; detail?: boolean } = {}): RunView {
-    const row = this.db
-      .prepare(
-        `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
-                projects.code AS project_code, projects.name AS project_name,
-                projects.name_en AS project_name_en
-         FROM runs JOIN missions ON missions.id = runs.mission_id
-         JOIN projects ON projects.id = runs.project_id WHERE runs.id = ?`,
-      )
-      .get(runId) as unknown as RunRow | undefined
-    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    // List endpoints only need the operator-facing summary. Full event history,
-    // prompts and the raw PTY tail are fetched when a run drawer is opened.
-    const summary = options.detail === false
-    const events = summary
-      ? []
-      : options.eventLimit
-        ? this.getRecentRunEvents(runId, options.eventLimit)
-        : this.getRunEvents(runId)
-    const steps = this.getSteps(runId)
-      .map(rowToStep)
-      .map((step) => {
-        if (step.state !== 'active') return step
-        if (['failed', 'canceled', 'blocked'].includes(row.state)) {
-          return { ...step, state: 'failed' as const }
-        }
-        if (['completed', 'passed', 'waiting'].includes(row.state)) {
-          return { ...step, state: 'done' as const }
-        }
-        return step
-      })
-    const evidenceBase = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
-    const artifactViews = this.artifactService.listForRun(runId)
-    const evidence: RunEvidence = {
-      ...emptyEvidence(),
-      ...evidenceBase,
-      artifacts: artifactViews.map(artifactMetadata),
-    }
-    const result = {
-      ...emptyResult(row.harness),
-      ...parseJson<RunResult>(row.result_json, emptyResult(row.harness)),
-    }
-    if (summary) result.rawLogs = []
-    const capabilities = parseJson<Capability[]>(
-      row.capabilities_json,
-      capabilitiesFor(this.config, row.harness),
-    )
-    const storedElapsed = Number(row.elapsed_seconds) || 0
-    const startedMs = Date.parse(row.created_at)
-    const activeElapsed = ['queued', 'running', 'paused'].includes(row.state)
-    const elapsedEnd = activeElapsed
-      ? Date.now()
-      : Date.parse(row.updated_at) || Date.now()
-    const elapsed = Number.isFinite(startedMs)
-      ? Math.max(storedElapsed, Math.max(0, Math.floor((elapsedEnd - startedMs) / 1000)))
-      : storedElapsed
-    const idleReference = [row.last_output_at, row.updated_at, row.created_at]
-      .map((value) => (value ? Date.parse(value) : NaN))
-      .find((value) => Number.isFinite(value))
-    const idleSeconds =
-      row.state === 'running' && idleReference !== undefined
-        ? Math.max(0, Math.floor((Date.now() - idleReference) / 1000))
-        : 0
-    const heartbeat = this.config.harness(row.harness).heartbeatSec
-    const stalled = row.state === 'running' && idleSeconds > Math.max(60, heartbeat * 4)
-    const coordinator =
-      parseJson<CoordinatorDecision | null>(row.coordinator_json, null) ?? undefined
-    const run: RunView = {
-      id: row.id,
-      taskId: row.task_id,
-      task: row.task,
-      taskEn: row.task_en,
-      prompt: summary ? '' : row.prompt,
-      projectId: row.project_id,
-      projectCode: row.project_code ?? '',
-      projectName: row.project_name ?? '',
-      missionId: row.mission_id,
-      missionName: row.mission_name ?? '',
-      missionNameEn: row.mission_name_en ?? row.mission_name ?? '',
-      harness: row.harness,
-      provider: row.provider ?? '',
-      model: row.model ?? '',
-      reasoningEffort: row.reasoning_effort ?? '',
-      phase: row.phase,
-      phaseEn: row.phase_en,
-      state: row.state,
-      elapsedSeconds: elapsed,
-      startedAt: row.started_at,
-      ...(row.started_at_en ? { startedAtEn: row.started_at_en } : {}),
-      branch: row.branch,
-      worktree: row.worktree,
-      capabilities,
-      currentActivity: row.current_activity,
-      currentActivityEn: row.current_activity_en,
-      lastEvent: row.last_event,
-      lastEventEn: row.last_event_en,
-      events,
-      evidence,
-      steps,
-      ...(row.last_output_at ? { lastOutputAt: row.last_output_at } : {}),
-      ...(row.last_output ? { lastOutput: row.last_output } : {}),
-      ...(row.engine_result
-        ? { engineResult: row.engine_result, engineResultEn: row.engine_result }
-        : {}),
-      ...(coordinator ? { coordinator } : {}),
-      idleSeconds,
-      stalled,
-      ...(row.pid ? { pid: Number(row.pid) } : {}),
-      ...(this.stopRequests.get(runId)?.state === 'canceled'
-        ? { cancelRequested: true }
-        : {}),
-      result,
-      ...(row.blocked_reason ? { blockedReason: row.blocked_reason } : {}),
-      ...(row.blocked_reason_en ? { blockedReasonEn: row.blocked_reason_en } : {}),
-      attempt: Number(row.attempt),
-      createdAt: row.created_at,
-      ...(row.session_id ? { sessionId: row.session_id } : {}),
-      ...(row.accepted_note ? { acceptedNote: row.accepted_note } : {}),
-      ...(row.thread_id ? { threadId: row.thread_id } : {}),
-      ...(row.turn_index != null ? { turnIndex: Number(row.turn_index) } : {}),
-      ...(row.turn_kind ? { turnKind: row.turn_kind } : {}),
-      ...(row.turn_state ? { turnState: row.turn_state } : {}),
-      ...(row.trigger_message_id ? { triggerMessageId: row.trigger_message_id } : {}),
-      ...(row.parent_run_id ? { parentRunId: row.parent_run_id } : {}),
-      ...(row.thread_id ? { reviewRequired: Number(row.review_required ?? 0) === 1 } : {}),
-      ...(row.checkpoint_commit ? { checkpointCommit: row.checkpoint_commit } : {}),
-      ...(row.handoff_artifact_id ? { handoffArtifactId: row.handoff_artifact_id } : {}),
-      ...(row.step_id ? { stepId: row.step_id } : {}),
-      ...(row.agent_id ? { agentId: row.agent_id } : {}),
-      ...(row.agent_name ? { agentName: row.agent_name } : {}),
-      ...(row.agent_accent ? { agentAccent: row.agent_accent as AgentAccent } : {}),
-      ...(row.agent_icon ? { agentIcon: row.agent_icon as AgentIcon } : {}),
-    }
-    return run
-  }
 
-  listRuns(filters: {
-    missionId?: string
-    projectId?: string
-    harness?: Harness
-    state?: RunState
-    q?: string
-    sort?: string
-    dir?: 'asc' | 'desc'
-    limit?: number
-    offset?: number
-    eventLimit?: number
-    detail?: boolean
-  }): { items: RunView[]; total: number } {
-    const clauses: string[] = []
-    const parameters: string[] = []
-    if (filters.missionId) {
-      clauses.push('runs.mission_id = ?')
-      parameters.push(filters.missionId)
-    }
-    if (filters.projectId) {
-      clauses.push('runs.project_id = ?')
-      parameters.push(filters.projectId)
-    }
-    if (filters.harness) {
-      clauses.push('runs.harness = ?')
-      parameters.push(filters.harness)
-    }
-    if (filters.state) {
-      clauses.push('runs.state = ?')
-      parameters.push(filters.state)
-    }
-    if (filters.q) {
-      clauses.push(
-        '(lower(runs.task) LIKE ? OR lower(runs.task_id) LIKE ? OR lower(runs.last_event) LIKE ? OR lower(runs.current_activity) LIKE ?)',
-      )
-      const query = `%${filters.q.toLowerCase()}%`
-      parameters.push(query, query, query, query)
-    }
-    const allowedSort: Record<string, string> = {
-      state: 'runs.state',
-      harness: 'runs.harness',
-      project: 'projects.code',
-      task: 'runs.task',
-      elapsed: 'runs.elapsed_seconds',
-      startedAt: 'runs.started_at',
-      updated: 'runs.updated_at',
-    }
-    const order = allowedSort[filters.sort ?? 'updated'] ?? allowedSort.updated
-    const direction = filters.dir === 'asc' ? 'ASC' : 'DESC'
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
-    const totalRow = this.db
-      .prepare(`SELECT COUNT(*) AS count FROM runs JOIN projects ON projects.id = runs.project_id ${where}`)
-      .get(...parameters) as { count: number }
-    const limit = Math.max(1, Math.min(filters.limit ?? 500, 2000))
-    const offset = Math.max(0, filters.offset ?? 0)
-    const rows = this.db
-      .prepare(
-        `SELECT runs.id FROM runs JOIN projects ON projects.id = runs.project_id ${where}
-         ORDER BY ${order} ${direction} LIMIT ? OFFSET ?`,
-      )
-      .all(...parameters, limit, offset) as Array<{ id: string }>
-    return {
-      items: rows.map((row) =>
-        this.getRunView(row.id, {
-          detail: filters.detail !== false,
-          ...(filters.eventLimit ? { eventLimit: filters.eventLimit } : {}),
-        }),
-      ),
-      total: Number(totalRow?.count ?? rows.length),
-    }
-  }
 
   listRunsForMission(missionId: string): RunView[] {
     return this.listRuns({ missionId, sort: 'startedAt', dir: 'asc' }).items
   }
 
-  getRunEvents(runId: string): RunEvent[] {
-    if (!this.rawRun(runId)) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    }
-    const rows = this.db
-      .prepare('SELECT * FROM run_events WHERE run_id = ? ORDER BY seq ASC')
-      .all(runId) as unknown as RunEventRow[]
-    return rows.map(rowToRunEvent)
-  }
 
-  getRecentRunEvents(runId: string, limit: number): RunEvent[] {
-    const rows = this.db
-      .prepare('SELECT * FROM run_events WHERE run_id = ? ORDER BY seq DESC LIMIT ?')
-      .all(runId, Math.max(1, Math.min(limit, 500))) as unknown as RunEventRow[]
-    return rows.reverse().map(rowToRunEvent)
-  }
 
-  getEventPage(
-    runId: string,
-    afterEventId: string | undefined,
-    limit: number,
-  ): { items: RunEvent[]; hasMore: boolean } {
-    if (!this.rawRun(runId)) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    }
-    let afterSeq = 0
-    if (afterEventId) {
-      const existing = this.db
-        .prepare('SELECT seq FROM run_events WHERE run_id = ? AND id = ?')
-        .get(runId, afterEventId) as { seq: number } | undefined
-      if (!existing) {
-        throw new ApiError(400, 'VALIDATION_ERROR', 'afterEventId 不属于该运行。', 'afterEventId does not belong to this run.', {
-          afterEventId,
-        })
-      }
-      afterSeq = Number(existing.seq)
-    }
-    const rows = this.db
-      .prepare('SELECT * FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
-      .all(runId, afterSeq, limit + 1) as unknown as RunEventRow[]
-    const hasMore = rows.length > limit
-    return {
-      items: rows.slice(0, limit).map(rowToRunEvent),
-      hasMore,
-    }
-  }
 
-  async getLogs(
-    runId: string,
-    offset: number,
-    limit: number,
-  ): Promise<{ lines: string[]; nextOffset: number }> {
-    const row = this.rawRun(runId)
-    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    const writer = this.logWriters.get(runId)
-    if (writer) return writer.readPage(offset, limit)
-    if (!row.log_path) return { lines: [], nextOffset: offset }
-    return readLogPage(row.log_path, offset, limit)
-  }
 
-  async getDiff(runId: string): Promise<{
-    filesTouched: number
-    insertions: number
-    deletions: number
-    diffFiles: DiffFile[]
-  }> {
-    const row = this.rawRun(runId)
-    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    const diff = row.worktree ? await this.workspace.collectDiff(row.worktree, row.base_commit) : {
-      filesTouched: 0,
-      insertions: 0,
-      deletions: 0,
-      diffFiles: [],
-      patch: '',
-    }
-    this.events.emit(
-      'run.diff.updated',
-      {
-        runId,
-        filesTouched: diff.filesTouched,
-        insertions: diff.insertions,
-        deletions: diff.deletions,
-        diffFiles: diff.diffFiles,
-      },
-      { runId, missionId: row.mission_id, projectId: row.project_id },
-    )
-    return {
-      filesTouched: diff.filesTouched,
-      insertions: diff.insertions,
-      deletions: diff.deletions,
-      diffFiles: diff.diffFiles,
-    }
-  }
 
   createCapsule(runId: string): ArtifactView {
     return this.createCapsuleWork(runId)
   }
 
   releaseWriterLock(runId: string, projectId: string, reason: string): boolean {
-    const project = this.projectRow(projectId)
+    const project = projectRow(this.db, projectId)
     if (project.writer_lock !== runId) return false
     const time = nowIso()
     this.db.transaction(() => {
@@ -1758,7 +1522,7 @@ export class RunManager {
         .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ? AND writer_lock = ?')
         .run(time, time, projectId, runId)
     })
-    const updated = this.projectRow(projectId)
+    const updated = projectRow(this.db, projectId)
     this.events.emit(
       'project.lock.changed',
       {
@@ -1786,7 +1550,7 @@ export class RunManager {
   }
 
   recordApprovalEvent(runId: string, text: string, textEn: string): RunEvent {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     const event = this.events.appendRunEvent(runId, { kind: 'approval', text, textEn })
     this.updateRun(runId, { last_event: text, last_event_en: textEn })
@@ -1798,7 +1562,7 @@ export class RunManager {
     runId: string,
     event: import('./types.js').NormalizedAdapterEvent,
   ): void {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row || isTerminal(row.state)) return
     const text = truncateText(event.text.trim() || `${row.harness} event`, 8000)
     const textEn = truncateText(event.textEn?.trim() || text, 8000)
@@ -1885,7 +1649,7 @@ export class RunManager {
         )
       })
     })
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (row) {
       for (const step of steps) {
         this.events.emit(
@@ -1901,7 +1665,7 @@ export class RunManager {
     const writer = this.logWriters.get(runId)
     if (!writer) return
     const offset = writer.append(line)
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) return
     this.events.emitTransient(
       'run.log.chunk',
@@ -2071,7 +1835,7 @@ export class RunManager {
     runId: string,
     completion?: AdapterCompletion,
   ): Promise<RunView | null> {
-    let row = this.rawRun(runId)
+    let row = rawRun(this.db, runId)
     if (!row) return null
     if (isTerminal(row.state) || row.state === 'blocked') {
       this.cleanupRunRuntime(runId)
@@ -2275,7 +2039,7 @@ export class RunManager {
       contractImpactEn: contract.impactEn,
       crossReview: {
         reviewer: reviewerFor(row.harness, parseJson<Harness[]>(
-          (this.projectRow(row.project_id).allowed_harnesses_json),
+          (projectRow(this.db, row.project_id).allowed_harnesses_json),
           [row.harness],
         )),
         state: 'pending',
@@ -2400,7 +2164,7 @@ export class RunManager {
   }
 
   private async transitionNonRunningToCanceled(runId: string, reason: string): Promise<void> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row || isTerminal(row.state)) return
     const now = nowIso()
     this.db
@@ -2433,7 +2197,7 @@ export class RunManager {
 
   private createCapsuleWork(runId: string, assignmentNote?: string): ArtifactView {
     const run = this.getRunView(runId)
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     const artifacts = run.evidence.artifacts
       .map((item) => `- ${item.kind}: ${item.name} (${item.checksum.slice(0, 12)}…)`)
@@ -2496,7 +2260,7 @@ export class RunManager {
       return true
     })
     if (acquired) {
-      const project = this.projectRow(row.project_id)
+      const project = projectRow(this.db, row.project_id)
       this.events.emit(
         'project.lock.changed',
         {
@@ -2512,7 +2276,7 @@ export class RunManager {
   }
 
   private async markQueued(runId: string, reason: string): Promise<void> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row || row.state !== 'queued') return
     if (row.current_activity === reason) return
     this.updateRun(runId, {
@@ -2650,23 +2414,8 @@ export class RunManager {
     }
   }
 
-  private getSteps(runId: string): StepRow[] {
-    return this.db
-      .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
-      .all(runId) as unknown as StepRow[]
-  }
 
-  private rawRun(runId: string): RunRow | undefined {
-    return this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as unknown as RunRow | undefined
-  }
 
-  private projectRow(projectId: string): ProjectRowLite & { last_activity?: string } {
-    const row = this.db
-      .prepare('SELECT * FROM projects WHERE id = ?')
-      .get(projectId) as unknown as (ProjectRowLite & { last_activity?: string }) | undefined
-    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '仓库不存在。', 'Project was not found.', { projectId })
-    return row
-  }
 
   private updateRun(runId: string, fields: Record<string, string | number | null>): void {
     const entries = Object.entries(fields)
@@ -2678,7 +2427,7 @@ export class RunManager {
   }
 
   private emitRunUpdated(runId: string, extra: Record<string, unknown> = {}): void {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) return
     const patch = {
       state: row.state,
@@ -2712,7 +2461,7 @@ export class RunManager {
     runId: string,
     event: Omit<RunEvent, 'id' | 'time'>,
   ): RunEvent {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     const stored = this.events.appendRunEvent(runId, event)
     this.updateRun(runId, {
@@ -2757,7 +2506,7 @@ export class RunManager {
   }
 
   private async forceFailure(runId: string, error: unknown): Promise<RunView | null> {
-    const row = this.rawRun(runId)
+    const row = rawRun(this.db, runId)
     if (!row) return null
     const reason = error instanceof Error ? error.message : String(error)
     const now = nowIso()
@@ -2926,7 +2675,7 @@ export class RunManager {
       }
     }
     for (const project of projects) {
-      const row = this.projectRow(project.id)
+      const row = projectRow(this.db, project.id)
       this.events.emit(
         'project.lock.changed',
         { projectId: row.id, code: row.code, writerLock: null, lastActivity: nowIso() },
@@ -2938,7 +2687,7 @@ export class RunManager {
   }
 }
 
-function rowToRunEvent(row: RunEventRow): RunEvent {
+export function rowToRunEvent(row: RunEventRow): RunEvent {
   return {
     id: row.id,
     time: row.time,
@@ -2951,7 +2700,7 @@ function rowToRunEvent(row: RunEventRow): RunEvent {
   }
 }
 
-function rowToStep(row: StepRow): NodeStep {
+export function rowToStep(row: StepRow): NodeStep {
   return {
     id: row.id,
     label: row.label,
@@ -2964,7 +2713,7 @@ function rowToStep(row: StepRow): NodeStep {
   }
 }
 
-function artifactMetadata(item: ArtifactItem): ArtifactItem {
+export function artifactMetadata(item: ArtifactItem): ArtifactItem {
   return { ...item, content: '' }
 }
 
