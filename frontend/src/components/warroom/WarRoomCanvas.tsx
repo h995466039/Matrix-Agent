@@ -48,6 +48,7 @@ import { saveTextFile } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
 import { CanvasBanners } from './CanvasBanners'
 import { filterMentionOptions, insertMention, matchMention } from '../../state/mentions'
+import { useAudiencePicker } from '../../state/useAudiencePicker'
 import { CommandChips } from './CommandChips'
 import { ReplayControls } from './ReplayControls'
 import type {
@@ -206,22 +207,11 @@ export function WarRoomCanvas({
   const [popoverReply, setPopoverReply] = useState('')
   const [showStandbyRepos, setShowStandbyRepos] = useState(false)
   const [hoverCode, setHoverCode] = useState<string | null>(null)
-  const [audienceOpen, setAudienceOpen] = useState(false)
+  const { open: audienceOpen, setOpen: setAudienceOpen } = useAudiencePicker()
   const [caretPos, setCaretPos] = useState(0)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [tickerIndex, setTickerIndex] = useState(0)
   const [tickerHeld, setTickerHeld] = useState(false)
-
-  useEffect(() => {
-    if (!audienceOpen) return
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null
-      if (target?.closest('.wr-audience')) return
-      setAudienceOpen(false)
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    return () => document.removeEventListener('pointerdown', handlePointerDown)
-  }, [audienceOpen])
 
   const [replayAt, setReplayAt] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
@@ -317,15 +307,6 @@ export function WarRoomCanvas({
     document.addEventListener('keydown', handleKey)
     return () => document.removeEventListener('keydown', handleKey)
   }, [popover])
-
-  useEffect(() => {
-    if (!audienceOpen) return
-    const handleKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setAudienceOpen(false)
-    }
-    document.addEventListener('keydown', handleKey)
-    return () => document.removeEventListener('keydown', handleKey)
-  }, [audienceOpen])
 
   useEffect(() => {
     replayAtRef.current = replayAt
