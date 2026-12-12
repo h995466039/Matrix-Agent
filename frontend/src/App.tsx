@@ -4,11 +4,11 @@ import { DesktopTitleBar } from './components/DesktopTitleBar'
 import { NewSpaceDialog } from './components/NewSpaceDialog'
 import { RegisterProjectDialog } from './components/RegisterProjectDialog'
 import { Toast } from './components/Toast'
-import { ManageModals, type ManageModalKind } from './components/warroom/ManageModals'
+import { ManageModals } from './components/warroom/ManageModals'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { PortfolioGraph } from './components/warroom/PortfolioGraph'
 import { WarRoomCanvas } from './components/warroom/WarRoomCanvas'
-import { WarRoomDrawer, type DrawerMode } from './components/warroom/WarRoomDrawer'
+import { WarRoomDrawer } from './components/warroom/WarRoomDrawer'
 import { WarRoomSidebar } from './components/warroom/WarRoomSidebar'
 import {
   acceptEvidence as apiAcceptEvidence,
@@ -70,6 +70,7 @@ import { getCopy } from './i18n'
 import { useEventStream } from './state/useEventStream'
 import { useMissionSnapshot } from './state/missionSnapshot'
 import { useMissionSelection } from './state/useMissionSelection'
+import { useOverlayState } from './state/useOverlayState'
 import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
@@ -188,16 +189,24 @@ function WarRoomApp({
 
   const { setSelectedSpaceId, setSelectedMissionId, selectedSpace, selectedMission } =
     useMissionSelection({ missions, spaces })
-  const [composeNewTaskMode, setComposeNewTaskMode] = useState(false)
-
-  const [drawerMode, setDrawerMode] = useState<DrawerMode>(null)
-  const [selectedNodeCode, setSelectedNodeCode] = useState<string | null>(null)
-  const [manageModal, setManageModal] = useState<ManageModalKind>(null)
-
-  const [spaceDialogOpen, setSpaceDialogOpen] = useState(false)
-  const [editingSpace, setEditingSpace] = useState<Space | null>(null)
-  const [registerRepoOpen, setRegisterRepoOpen] = useState(false)
-  const [portfolioOpen, setPortfolioOpen] = useState(false)
+  const {
+    composeNewTaskMode,
+    setComposeNewTaskMode,
+    drawerMode,
+    setDrawerMode,
+    selectedNodeCode,
+    setSelectedNodeCode,
+    manageModal,
+    setManageModal,
+    spaceDialogOpen,
+    setSpaceDialogOpen,
+    editingSpace,
+    setEditingSpace,
+    registerRepoOpen,
+    setRegisterRepoOpen,
+    portfolioOpen,
+    setPortfolioOpen,
+  } = useOverlayState()
 
   const [busy, setBusy] = useState(false)
   const { toast, notify, dismiss } = useToast()
