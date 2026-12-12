@@ -1,6 +1,7 @@
 import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
+import { turnProtocol } from './turn-protocols.js'
 import { CollaborationDomain, type CollaborationContext } from './domain.js'
 import type { MissionPlanService } from './plans.js'
 import type { MissionMemoryService } from './memory.js'
@@ -893,116 +894,7 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
       }
       sections.push('RELAY_EXTERNAL_DATA>>>')
     }
-    if (run.turn_kind === 'verify') {
-      sections.push(
-        '',
-        '### Verification protocol',
-        'Do not modify product code in this turn. Run the repository tests and interface checks.',
-        'Before finishing, write `.relay/outbox.json` with this shape:',
-        '```json',
-        JSON.stringify(
-          {
-            schemaVersion: 1,
-            status: 'completed | failed',
-            verification: {
-              passed: true,
-              summary: 'what was verified',
-              checks: [
-                { label: 'tests', state: 'passed', detail: '3 passed / 0 failed' },
-                { label: 'interface contract', state: 'passed', detail: 'matches owner contract' },
-              ],
-            },
-          },
-          null,
-          2,
-        ),
-        '```',
-      )
-    } else if (run.turn_kind === 'analysis') {
-      sections.push(
-        '',
-        '### Analysis protocol',
-        'Before finishing, write `.relay/outbox.json` with this shape:',
-        '```json',
-        JSON.stringify(
-          {
-            schemaVersion: 1,
-            status: 'completed | escalate | failed',
-            summary: 'analysis result',
-            analysis: {
-              involved: true,
-              confidence: 'high | medium | low',
-              summary: 'why your repository is or is not involved',
-              scope: ['concrete implementation scope'],
-              steps: [
-                {
-                  title: 'one executable milestone',
-                  description: 'what this step delivers',
-                  dependsOn: ['OTHER_REPO'],
-                  acceptance: ['concrete acceptance criterion'],
-                },
-              ],
-              interfaces: [
-                {
-                  project: 'PROJECT_CODE',
-                  topic: 'interface topic',
-                  expectation: 'what you need from that repository',
-                  direction: 'provides | consumes | both',
-                },
-              ],
-              questions: ['question for a human'],
-              risks: ['risk worth tracking'],
-            },
-            messages: [
-              {
-                to: 'PROJECT_CODE or *',
-                type: 'question | answer | decision | note',
-                topic: 'short plain headline',
-                body: 'one point: result, decision, or request. No logs or code.',
-                requiresHuman: false,
-              },
-            ],
-          },
-          null,
-          2,
-        ),
-        '```',
-        'Do not modify code in an analysis turn. Only reference repositories listed in the roster.',
-      )
-    } else {
-      sections.push(
-        '',
-        '### Collaboration protocol',
-        'Before finishing, write `.relay/outbox.json` with this shape:',
-        '```json',
-        JSON.stringify(
-          {
-            schemaVersion: 1,
-            status: 'completed | needs_reply | escalate | failed',
-            summary: 'what you did',
-            handoff: {
-              title: 'handoff title',
-              kind: 'interface | design | note',
-              summary: 'short summary',
-              content: 'Markdown full text',
-            },
-            messages: [
-              {
-                to: 'PROJECT_CODE or *',
-                type: 'question | answer | decision | note',
-                topic: 'short plain headline',
-                body: 'one point: result, decision, or request. No logs or code.',
-                requiresHuman: false,
-              },
-            ],
-          },
-          null,
-          2,
-        ),
-        '```',
-        'Rules: max 20 messages. Every message needs a short `topic` headline. Aim for <= 600 chars and never exceed 1,200 chars per body; handoff content <= 1 MB. Put logs and code in the handoff. Do not put secrets in messages.',
-      )
-    }
+    sections.push(...turnProtocol(run.turn_kind))
     return { prompt: sections.join('\n') }
   }
 
