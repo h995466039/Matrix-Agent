@@ -12,6 +12,7 @@
     "test": "npm --prefix backend test && npm --prefix frontend run typecheck && npm --prefix frontend run lint",
     "test:acceptance": "node tests/ui/run-all.mjs",
     "test:warroom": "node scripts/e2e-warroom.mjs",
+    "test:console": "node tests/e2e/console-smoke.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "mcp": "npm --prefix backend run mcp",
     "install:pi": "npm --prefix backend run build && node scripts/install-pi-control-plane.mjs"
