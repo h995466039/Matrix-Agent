@@ -50,7 +50,6 @@ import {
   sendMessage,
   startMissionAnalysis,
   startMissionImplementation,
-  subscribeToEvents,
   unlockProject as apiUnlockProject,
   updateAgent as apiUpdateAgent,
   updateMissionMemory as apiUpdateMissionMemory,
@@ -70,7 +69,7 @@ import {
   resetUiScale,
 } from './desktop'
 import { getCopy } from './i18n'
-import { applyRunEvent } from './state/runUpdates'
+import { useEventStream } from './state/useEventStream'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
@@ -229,11 +228,8 @@ function WarRoomApp({
   const [portfolioOpen, setPortfolioOpen] = useState(false)
 
   const [busy, setBusy] = useState(false)
-  const [streamConnected, setStreamConnected] = useState(true)
   const [toast, setToast] = useState<ToastMessage | null>(null)
 
-  const refreshTimerRef = useRef<number | null>(null)
-  const snapshotTimerRef = useRef<number | null>(null)
   const snapshotRequestRef = useRef(0)
   const refreshPromiseRef = useRef<Promise<void> | null>(null)
   const lastAlertSignatureRef = useRef('')
@@ -417,63 +413,12 @@ function WarRoomApp({
     return () => window.clearInterval(timer)
   }, [hasActiveRuns, loadSnapshot, refreshAll, selectedMission?.id])
 
-  useEffect(() => {
-    const scheduleRefresh = (delay: number) => {
-      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current)
-      refreshTimerRef.current = window.setTimeout(() => {
-        refreshTimerRef.current = null
-        void refreshAll(true)
-      }, delay)
-    }
-
-    const scheduleSnapshot = (delay: number) => {
-      if (!selectedMission?.id) return
-      if (snapshotTimerRef.current !== null) window.clearTimeout(snapshotTimerRef.current)
-      snapshotTimerRef.current = window.setTimeout(() => {
-        snapshotTimerRef.current = null
-        void loadSnapshot(selectedMission.id)
-      }, delay)
-    }
-
-    const unsubscribe = subscribeToEvents({
-      onOpen: () => {
-        setStreamConnected(true)
-        scheduleRefresh(150)
-        scheduleSnapshot(200)
-      },
-      onError: () => {
-        setStreamConnected(false)
-      },
-      onEvent: (type, payload) => {
-        if (type === 'run.log.chunk') return
-        if (type === 'run.updated' && payload && typeof payload === 'object') {
-          const ev = payload as { runId?: string; patch?: Partial<Run> }
-          if (ev.runId && ev.patch) {
-            setRuns((curr) => applyRunEvent(curr, type, payload))
-            return
-          }
-        }
-        if (type === 'run.event.appended' && payload && typeof payload === 'object') {
-          const ev = payload as {
-            runId?: string
-            event?: { text?: string; textEn?: string }
-          }
-          if (ev.runId && ev.event?.text) {
-            setRuns((curr) => applyRunEvent(curr, type, payload))
-            return
-          }
-        }
-        scheduleRefresh(700)
-        scheduleSnapshot(700)
-      },
-    })
-
-    return () => {
-      unsubscribe()
-      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current)
-      if (snapshotTimerRef.current !== null) window.clearTimeout(snapshotTimerRef.current)
-    }
-  }, [loadSnapshot, refreshAll, selectedMission?.id])
+  const streamConnected = useEventStream({
+    missionId: selectedMission?.id,
+    refreshAll,
+    loadSnapshot,
+    setRuns,
+  })
 
   const runAction = async (fn: () => Promise<unknown>, successTitle?: string) => {
     setBusy(true)
