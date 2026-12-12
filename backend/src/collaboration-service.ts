@@ -1,12 +1,17 @@
 import { CollaborationDomain, type CollaborationContext, type CollaborationLogger } from './collaboration/domain.js'
 import { MissionMemoryService } from './collaboration/memory.js'
 import { MissionPlanService } from './collaboration/plans.js'
+import { MissionAnalysisService } from './collaboration/analysis.js'
 import { buildAnalysisPrompt, buildAnswerPrompt, evaluateStepAcceptance } from './collaboration/prompts.js'
 import { readOutbox } from './collaboration/outbox.js'
 import {
   ACTIVE_TURN_STATES,
   DEFAULT_TURN_BUDGET,
   MAX_HANDOFF_BYTES,
+  TurnRowLite,
+  canonicalPair,
+  normalizeRelationType,
+  relationTypeLabel,
   MEMORY_KINDS,
   MEMORY_STATES,
   ACCEPTANCE_CHECK_KINDS,
@@ -174,15 +179,6 @@ interface RelationRow {
   updated_at: string
 }
 
-interface TurnRowLite {
-  id: string
-  thread_id: string | null
-  turn_index: number | null
-  turn_state: string | null
-  state: string
-  delivery_cursor: number | null
-}
-
 function mapEdge(row: EdgeRow): MissionEdge {
   return {
     id: row.id,
@@ -217,43 +213,6 @@ function mapRelation(row: RelationRow): MissionRelation {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
-}
-
-function relationTypeLabel(type: RelationType): string {
-  if (type === 'hierarchy') return '层级'
-  if (type === 'authority') return '上下级'
-  if (type === 'dependency') return '依赖'
-  return '接口'
-}
-
-function normalizeRelationType(value: string | undefined): RelationType | null {
-  const raw = (value ?? '').trim().toLowerCase()
-  if (!raw) return null
-  if (['depends_on', 'depends', 'dependency', '依赖', 'uses'].includes(raw)) {
-    return 'dependency'
-  }
-  if (['parent_of', 'contains', 'hierarchy', '层级', 'upstream_layer'].includes(raw)) {
-    return 'hierarchy'
-  }
-  if (['child_of', 'contained_by', 'downstream_layer'].includes(raw)) {
-    return 'hierarchy'
-  }
-  if (
-    ['reports_to', 'subordinate_of', 'authority', '上下级', '下级', 'superior'].includes(raw)
-  ) {
-    return 'authority'
-  }
-  if (['supervises', 'superior_of', 'directs'].includes(raw)) {
-    return 'authority'
-  }
-  if (['interface', 'integrates_with', '对接', 'peer', 'contract'].includes(raw)) {
-    return 'interface'
-  }
-  return null
-}
-
-function canonicalPair(left: string, right: string): [string, string] {
-  return left.localeCompare(right) <= 0 ? [left, right] : [right, left]
 }
 
 /**
@@ -329,10 +288,138 @@ export class CollaborationService extends CollaborationDomain {
     super({ db, env, config, events, artifacts, runs, missions, approvals, workspace, coordinator, logger })
     this.memory = new MissionMemoryService(this.ctx)
     this.plans = new MissionPlanService(this.ctx)
+    this.analysis = new MissionAnalysisService(this.ctx, this.plans, this.memory, this)
   }
 
   private readonly memory: MissionMemoryService
   private readonly plans: MissionPlanService
+  private readonly analysis: MissionAnalysisService
+
+  applyLegacyDependencies(missionId: string, dependencies: MissionDependency[]): void {
+    return this.analysis.applyLegacyDependencies(missionId, dependencies)
+  }
+
+  applyRiskGates(run: Run, thread: MissionThread): void {
+    return this.analysis.applyRiskGates(run, thread)
+  }
+
+  async askThread(missionId: string, threadId: string, question: string): Promise<Run> {
+    return await this.analysis.askThread(missionId, threadId, question)
+  }
+
+  buildAlignmentPrompt(missionId: string, plan: MissionPlan, steps: MissionStep[], interfaces: MissionInterface[], projectCode: string): string {
+    return this.analysis.buildAlignmentPrompt(missionId, plan, steps, interfaces, projectCode)
+  }
+
+  captureReconMemory(missionId: string, projectCode: string, report: RepoAnalysis): void {
+    return this.analysis.captureReconMemory(missionId, projectCode, report)
+  }
+
+  async dispatchAnalysisRound(missionId: string, initial: MissionAnalysis): Promise<void> {
+    return await this.analysis.dispatchAnalysisRound(missionId, initial)
+  }
+
+  dispatchPendingReplies(missionId: string): void {
+    return this.analysis.dispatchPendingReplies(missionId)
+  }
+
+  async dispatchProjects(missionId: string, input: {
+      projectIds: string[]
+      mode?: 'analysis' | 'work'
+      task: string
+      taskEn?: string
+      prompt: string
+      harness?: Harness
+      agentId?: string
+    }): Promise<{
+    runs: Run[]
+    errors: Array<{ projectId: string; message: string }>
+  }> {
+    return await this.analysis.dispatchProjects(missionId, input)
+  }
+
+  async finalizeAlignmentTurn(run: Run, thread: MissionThread, turnRow: TurnRowLite | undefined): Promise<void> {
+    return await this.analysis.finalizeAlignmentTurn(run, thread, turnRow)
+  }
+
+  async finalizeAnalysisTurn(run: Run, thread: MissionThread, turnRow: TurnRowLite | undefined): Promise<void> {
+    return await this.analysis.finalizeAnalysisTurn(run, thread, turnRow)
+  }
+
+  async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
+    return await this.analysis.finalizeAnswerTurn(run, thread)
+  }
+
+  async launchMission(missionId: string): Promise<Run[]> {
+    return await this.analysis.launchMission(missionId)
+  }
+
+  listAcks(planId: string): MissionPlanAck[] {
+    return this.analysis.listAcks(planId)
+  }
+
+  localAnswer(thread: MissionThread, question: string): string {
+    return this.analysis.localAnswer(thread, question)
+  }
+
+  maybeDispatchReply(threadId: string, triggerMessageId: string): void {
+    return this.analysis.maybeDispatchReply(threadId, triggerMessageId)
+  }
+
+  async maybeFinalizeAnalysis(missionId: string): Promise<void> {
+    return await this.analysis.maybeFinalizeAnalysis(missionId)
+  }
+
+  normalizeAnalysisInterfaces(mission: MissionRowLite, raw: OutboxAnalysis | null, sourceProjectCode: string): AnalysisInterface[] {
+    return this.analysis.normalizeAnalysisInterfaces(mission, raw, sourceProjectCode)
+  }
+
+  normalizeAnalysisRelations(mission: MissionRowLite, raw: OutboxAnalysis | null, sourceProjectCode: string): AnalysisRelation[] {
+    return this.analysis.normalizeAnalysisRelations(mission, raw, sourceProjectCode)
+  }
+
+  readAnalysis(mission: MissionRowLite): MissionAnalysis {
+    return this.analysis.readAnalysis(mission)
+  }
+
+  replaceAnalysisRelationsForProject(missionId: string, projectCode: string, relations: AnalysisRelation[]): void {
+    return this.analysis.replaceAnalysisRelationsForProject(missionId, projectCode, relations)
+  }
+
+  async requestPlanAlignment(missionId: string, planId: string): Promise<void> {
+    return await this.analysis.requestPlanAlignment(missionId, planId)
+  }
+
+  revisePlanFromAcks(missionId: string, plan: MissionPlan, revisions: MissionPlanAck[]): void {
+    return this.analysis.revisePlanFromAcks(missionId, plan, revisions)
+  }
+
+  async startAnalysis(missionId: string): Promise<{
+    analysis: MissionAnalysis
+    dispatched: Run[]
+  }> {
+    return await this.analysis.startAnalysis(missionId)
+  }
+
+  async startAnswerRound(missionId: string): Promise<Run[]> {
+    return await this.analysis.startAnswerRound(missionId)
+  }
+
+  async startAnswerTurn(mission: MissionRowLite, thread: MissionThread, question: string): Promise<Run> {
+    return await this.analysis.startAnswerTurn(mission, thread, question)
+  }
+
+  async startImplementation(missionId: string): Promise<Run[]> {
+    return await this.analysis.startImplementation(missionId)
+  }
+
+  async startLocalAnswer(mission: MissionRowLite, thread: MissionThread, question: string): Promise<Run> {
+    return await this.analysis.startLocalAnswer(mission, thread, question)
+  }
+
+  writeAnalysis(missionId: string, analysis: MissionAnalysis): void {
+    return this.analysis.writeAnalysis(missionId, analysis)
+  }
 
   listInterfaces(missionId: string): MissionInterface[] {
     return this.plans.listInterfaces(missionId)
@@ -582,7 +669,7 @@ export class CollaborationService extends CollaborationDomain {
     return rows.map(mapRelation)
   }
 
-  private upsertRelations(
+  upsertRelations(
     missionId: string,
     relations: AnalysisRelation[],
     source: MissionRelation['source'],
@@ -840,40 +927,6 @@ export class CollaborationService extends CollaborationDomain {
     }
   }
 
-  private listAcks(planId: string): MissionPlanAck[] {
-    const rows = this.db
-      .prepare(
-        `SELECT a.*, p.code AS project_code
-         FROM mission_plan_acks a JOIN projects p ON p.id = a.project_id
-         WHERE a.plan_id = ? ORDER BY p.code ASC`,
-      )
-      .all(planId) as Array<{
-      plan_id: string
-      project_id: string
-      project_code: string
-      thread_id: string
-      state: MissionPlanAck['state']
-      note: string
-      revised_steps_json: string
-      created_at: string
-      updated_at: string
-    }>
-    return rows.map((row) => ({
-      planId: row.plan_id,
-      projectId: row.project_id,
-      projectCode: row.project_code,
-      threadId: row.thread_id,
-      state: row.state,
-      note: row.note,
-      revisedSteps: parseJson<MissionPlanAck['revisedSteps']>(
-        row.revised_steps_json,
-        [],
-      ),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    }))
-  }
-
   private listProgress(missionId: string): StepProgressRecord[] {
     const rows = this.db
       .prepare('SELECT * FROM mission_progress WHERE mission_id = ? ORDER BY updated_at DESC')
@@ -903,54 +956,6 @@ export class CollaborationService extends CollaborationDomain {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }))
-  }
-
-  private captureReconMemory(
-    missionId: string,
-    projectCode: string,
-    report: RepoAnalysis,
-  ): void {
-    if (report.state === 'failed') return
-    const existing = new Set(
-      this.listMemory(missionId).map(
-        (entry) =>
-          `${entry.kind}|${entry.ownerProjectCode ?? ''}|${entry.title.toLowerCase()}`,
-      ),
-    )
-    const add = (
-      kind: MissionMemoryKind,
-      title: string,
-      body: string,
-      confidence: number,
-    ) => {
-      const clean = title.trim().slice(0, 240)
-      if (!clean) return
-      const key = `${kind}|${projectCode.toUpperCase()}|${clean.toLowerCase()}`
-      if (existing.has(key)) return
-      existing.add(key)
-      try {
-        this.createMemory(missionId, {
-          kind,
-          title: clean,
-          body,
-          ownerProjectCode: projectCode,
-          source: 'agent',
-          confidence,
-          state: kind === 'question' ? 'open' : 'confirmed',
-        })
-      } catch (error) {
-        this.logger.warn(
-          { err: error, missionId, projectCode, title: clean },
-          'Unable to capture recon memory',
-        )
-      }
-    }
-    for (const question of report.questions.slice(0, 8)) {
-      add('question', question, 'Raised by the repository analysis round.', 0.5)
-    }
-    for (const risk of report.risks.slice(0, 8)) {
-      add('finding', risk, 'Risk observed during repository analysis.', 0.55)
-    }
   }
 
   getInbox(state = 'pending'): InboxItem[] {
@@ -1170,182 +1175,23 @@ export class CollaborationService extends CollaborationDomain {
   // Turns
   // -------------------------------------------------------------------------
 
-  async launchMission(missionId: string): Promise<Run[]> {
-    this.ensureThreadsForMission(missionId)
-    const threads = this.listThreads(missionId)
-    const created: Run[] = []
-    for (const thread of threads) {
-      if (thread.state === 'escalated' || thread.state === 'active' || thread.state === 'review') continue
-      if (this.hasUnfinishedTurn(thread.id)) continue
-      const goal = thread.currentGoal || thread.initialTask
-      if (!goal.trim()) continue
-      try {
-        const run = await this.createTurn(missionId, thread.id, {
-          kind: 'work',
-          task: goal.slice(0, 200),
-          prompt: goal,
-        })
-        created.push(run)
-      } catch (error) {
-        // A coordinator block or a per-thread conflict must not abort the
-        // remaining threads of the launch.
-        this.logger.warn(
-          { err: error, missionId, threadId: thread.id },
-          'Skipping thread during mission launch',
-        )
-      }
-    }
-    return created
-  }
-
   /**
    * Start the repository analysis round for a task. The coordinator selects
    * candidate repositories in the background; every candidate then receives an
    * independent analysis turn and reports whether it is involved and which
    * other repositories it needs to talk to.
    */
-  async startAnalysis(missionId: string): Promise<{
-    analysis: MissionAnalysis
-    dispatched: Run[]
-  }> {
-    const mission = this.missionRow(missionId)
-    const existing = this.readAnalysis(mission)
-    if (existing.state === 'planning' || existing.state === 'running') {
-      return { analysis: existing, dispatched: [] }
-    }
-    const threads = this.ensureThreadsForMission(missionId)
-    if (threads.length === 0) {
-      throw new ApiError(
-        409,
-        'SPACE_EMPTY',
-        '任务没有可分析的仓库。',
-        'The task has no repositories to analyze.',
-        { missionId },
-      )
-    }
-    const projectIds = new Set(parseJson<string[]>(mission.project_ids_json, []))
-    const repositories = threads
-      .filter((thread) => projectIds.has(thread.projectId))
-      .map((thread) => {
-        const row = this.db
-          .prepare('SELECT path, policy FROM projects WHERE id = ?')
-          .get(thread.projectId) as { path: string; policy: string } | undefined
-        return {
-          code: thread.projectCode,
-          name: thread.projectName,
-          path: row?.path ?? '',
-          policy: row?.policy ?? '',
-        }
-      })
-    const routing = this.kernel.classifyRepoRouting({
-      missionId,
-      task: mission.name,
-      brief: mission.brief,
-      repositories,
-    })
-    const routed = (routing.evidence as {
-      candidates?: Array<{ projectCode: string; focus: string }>
-    }).candidates
-    const analysis: MissionAnalysis = {
-      state: 'planning',
-      candidates:
-        routed?.length
-          ? routed
-          : repositories.map((repo) => ({ projectCode: repo.code, focus: mission.brief })),
-      reports: [],
-      reason: routing.reason,
-      updatedAt: nowIso(),
-    }
-    this.writeAnalysis(missionId, analysis)
-    this.db
-      .prepare(
-        "UPDATE missions SET phase = 'analyzing', status = 'planned', updated_at = ? WHERE id = ?",
-      )
-      .run(nowIso(), missionId)
-
-    setImmediate(() => {
-      void this.dispatchAnalysisRound(missionId, analysis).catch((error) => {
-        this.logger.error({ err: error, missionId }, 'Analysis dispatch failed')
-      })
-    })
-    return { analysis, dispatched: [] }
-  }
 
   /**
    * Lightweight question round for `ask` tasks. Every repository receives an
    * `answer` turn that runs outside its worktree and is forbidden from reading
    * code. No diff, writer lock or delivery acceptance is produced.
    */
-  async startAnswerRound(missionId: string): Promise<Run[]> {
-    const mission = this.missionRow(missionId)
-    const threads = this.ensureThreadsForMission(missionId)
-    const projectIds = new Set(parseJson<string[]>(mission.project_ids_json, []))
-    const targets = threads.filter((thread) => projectIds.has(thread.projectId))
-    if (targets.length === 0) {
-      throw new ApiError(
-        409,
-        'SPACE_EMPTY',
-        '任务没有可回答的仓库。',
-        'The task has no repositories to answer.',
-        { missionId },
-      )
-    }
-    this.createMessage({
-      missionId,
-      authorType: 'human',
-      authorName: 'Operator',
-      type: 'question',
-      body: mission.brief,
-      requiresHuman: false,
-      round: 0,
-      sourceKey: `${missionId}:ask-round`,
-    })
-    this.db
-      .prepare(
-        "UPDATE missions SET phase = 'analyzing', status = 'planned', updated_at = ? WHERE id = ?",
-      )
-      .run(nowIso(), missionId)
-    const runs: Run[] = []
-    for (const thread of targets) {
-      runs.push(await this.startAnswerTurn(mission, thread, mission.brief))
-    }
-    return runs
-  }
 
   /**
    * Direct repository chat. Records the human question against the repository
    * thread and starts a lightweight answer turn when the thread is idle.
    */
-  async askThread(missionId: string, threadId: string, question: string): Promise<Run> {
-    const mission = this.missionRow(missionId)
-    const thread = this.requireThreadInMission(missionId, threadId)
-    if (this.hasUnfinishedTurn(thread.id)) {
-      throw new ApiError(
-        409,
-        'TURN_CONFLICT',
-        '这个仓库正在执行，请等当前回合结束后再问。',
-        'This repository is busy; ask again after the current turn ends.',
-        { threadId },
-      )
-    }
-    this.createMessage({
-      missionId,
-      threadId: thread.id,
-      authorType: 'human',
-      authorName: 'Operator',
-      toThreadId: thread.id,
-      type: 'question',
-      body: question,
-      requiresHuman: false,
-      round: 0,
-    })
-    if (mission.phase === 'draft') {
-      this.db
-        .prepare("UPDATE missions SET phase = 'analyzing', updated_at = ? WHERE id = ?")
-        .run(nowIso(), missionId)
-    }
-    return this.startAnswerTurn(mission, thread, question)
-  }
 
   async executeMissionAction(
     missionId: string,
@@ -1519,93 +1365,6 @@ export class CollaborationService extends CollaborationDomain {
     return rows.map(mapActionLog)
   }
 
-  private async startAnswerTurn(
-    mission: MissionRowLite,
-    thread: MissionThread,
-    question: string,
-  ): Promise<Run> {
-    const config = this.config.get()
-    if (config.answerMode === 'local') {
-      return this.startLocalAnswer(mission, thread, question)
-    }
-    return this.createTurn(mission.id, thread.id, {
-      kind: 'answer',
-      task: `回答：${question.slice(0, 32)}`,
-      taskEn: 'Quick answer',
-      prompt: buildAnswerPrompt(mission, thread, question),
-      skipCoordinator: true,
-    })
-  }
-
-  private async startLocalAnswer(
-    mission: MissionRowLite,
-    thread: MissionThread,
-    question: string,
-  ): Promise<Run> {
-    const last = this.db
-      .prepare(
-        'SELECT id, turn_index FROM runs WHERE thread_id = ? ORDER BY turn_index DESC, created_at DESC LIMIT 1',
-      )
-      .get(thread.id) as { id: string; turn_index: number | null } | undefined
-    const turnIndex = Number(last?.turn_index ?? 0) + 1
-    const answer = this.localAnswer(thread, question)
-    const { run } = await this.runs.createRun({
-      missionId: mission.id,
-      projectId: thread.projectId,
-      task: `回答：${question.slice(0, 32)}`,
-      taskEn: 'Quick answer',
-      prompt: buildAnswerPrompt(mission, thread, question),
-      threadId: thread.id,
-      turnIndex,
-      turnKind: 'answer',
-      turnState: 'queued',
-      ...(last?.id ? { parentRunId: last.id } : {}),
-      deferStart: true,
-      skipProbe: true,
-    })
-    const now = nowIso()
-    const allowed = this.db
-      .prepare('SELECT allowed_harnesses_json FROM projects WHERE id = ?')
-      .get(thread.projectId) as { allowed_harnesses_json: string } | undefined
-    const reviewer = parseJson<Harness[]>(allowed?.allowed_harnesses_json ?? '[]', [])[0] ?? 'PI'
-    const result = {
-      summary: answer,
-      summaryEn: answer,
-      contractImpact: '',
-      contractImpactEn: '',
-      crossReview: {
-        reviewer,
-        state: 'pending',
-        note: '',
-        noteEn: '',
-        updatedAt: now,
-      },
-      acceptanceChecks: [],
-      testCases: [],
-      rawLogs: [],
-    }
-    this.db
-      .prepare(
-        "UPDATE runs SET result_json = ?, phase = '问答完成', phase_en = 'Answer completed', current_activity = ?, current_activity_en = ?, ended_at = ?, updated_at = ? WHERE id = ?",
-      )
-      .run(JSON.stringify(result), answer, answer, now, now, run.id)
-    const completed = await this.runs.completeRun(run.id, 'Local quick answer')
-    await this.finalizeAnswerTurn(completed, thread)
-    return completed
-  }
-
-  private localAnswer(thread: MissionThread, question: string): string {
-    const greeting = /halo|hello|你好|嗨|^hi\b/i.test(question.trim())
-    const preview = question.trim().length > 80 ? `${question.trim().slice(0, 77)}…` : question.trim()
-    if (greeting) {
-      return `halo — 我是 ${thread.projectCode} 仓库的 ${thread.role}。`
-    }
-    const zh = /[\u4e00-\u9fff]/.test(question)
-    return zh
-      ? `收到：「${preview}」。我是 ${thread.projectCode} 仓库的 ${thread.role}，本轮使用本地快速回复，未读取代码。需要代码证据时请转为调研或开发。`
-      : `Got it: "${preview}". I am ${thread.projectCode} (${thread.role}) replying locally without reading code. Switch to research or build when evidence is needed.`
-  }
-
   /**
    * Resume space tasks that were interrupted between phases (for example a
    * coordinator planning turn created no run before the process restarted).
@@ -1660,168 +1419,6 @@ export class CollaborationService extends CollaborationDomain {
    * request out to several repositories in a single action; the coordinator
    * and the plan continue to own ordering and alignment.
    */
-  async dispatchProjects(
-    missionId: string,
-    input: {
-      projectIds: string[]
-      mode?: 'analysis' | 'work'
-      task: string
-      taskEn?: string
-      prompt: string
-      harness?: Harness
-      agentId?: string
-    },
-  ): Promise<{
-    runs: Run[]
-    errors: Array<{ projectId: string; message: string }>
-  }> {
-    this.ensureThreadsForMission(missionId)
-    const threads = this.listThreads(missionId)
-    const projectIds = input.projectIds.length
-      ? input.projectIds
-      : parseJson<string[]>(this.missionRow(missionId).project_ids_json, [])
-    const runs: Run[] = []
-    const errors: Array<{ projectId: string; message: string }> = []
-    for (const projectId of new Set(projectIds)) {
-      const thread = threads.find((item) => item.projectId === projectId)
-      if (!thread) {
-        errors.push({ projectId, message: '项目不在该协作任务中。' })
-        continue
-      }
-      try {
-        const run = await this.createTurn(missionId, thread.id, {
-          kind: input.mode === 'analysis' ? 'analysis' : 'work',
-          task: input.task,
-          taskEn: input.taskEn,
-          prompt: input.prompt,
-          ...(input.harness ? { harness: input.harness } : {}),
-          ...(input.agentId ? { agentId: input.agentId } : {}),
-          skipCoordinator: true,
-        })
-        runs.push(run)
-      } catch (error) {
-        errors.push({
-          projectId,
-          message: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
-    return { runs, errors }
-  }
-
-  async startImplementation(missionId: string): Promise<Run[]> {
-    const plan = this.currentPlan(missionId)
-    if (!plan || plan.state !== 'aligned') {
-      throw new ApiError(
-        409,
-        'PLAN_NOT_ALIGNED',
-        '协作计划尚未对齐，不能开始实现。',
-        'The collaboration plan is not aligned; implementation cannot start.',
-        { missionId, planState: plan?.state ?? 'missing' },
-      )
-    }
-    const steps = this.listSteps(missionId).filter((step) => step.planId === plan.id)
-    if (steps.length === 0) {
-      throw new ApiError(
-        409,
-        'PLAN_NOT_READY',
-        '协作计划没有可执行的步骤。',
-        'The collaboration plan has no executable steps.',
-        { missionId, planId: plan.id },
-      )
-    }
-    const activeWork = this.db
-      .prepare(
-        `SELECT id FROM runs WHERE mission_id = ? AND turn_kind = 'work'
-         AND state NOT IN ('passed','completed','failed','canceled') LIMIT 1`,
-      )
-      .get(missionId) as { id: string } | undefined
-    if (activeWork) {
-      throw new ApiError(
-        409,
-        'INVALID_STATE_TRANSITION',
-        '该任务已经有进行中的实现回合。',
-        'This mission already has an active implementation turn.',
-        { missionId, runId: activeWork.id },
-      )
-    }
-    if (this.missionRow(missionId).phase === 'reworking') {
-      this.db
-        .prepare(
-          `UPDATE mission_steps SET state = 'pending', progress = 0, run_id = NULL, updated_at = ?
-           WHERE mission_id = ? AND plan_id = ? AND state IN ('failed','blocked','canceled')`,
-        )
-        .run(nowIso(), missionId, plan.id)
-      this.db
-        .prepare('DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ?')
-        .run(missionId, plan.id)
-    }
-    this.db
-      .prepare("UPDATE missions SET phase = 'implementing', updated_at = ? WHERE id = ?")
-      .run(nowIso(), missionId)
-    this.runs.refreshMissionStatus(missionId)
-    return this.advanceSteps(missionId)
-  }
-
-  private async dispatchAnalysisRound(
-    missionId: string,
-    initial: MissionAnalysis,
-  ): Promise<void> {
-    const mission = this.missionRow(missionId)
-    const threads = this.listThreads(missionId)
-    const byCode = new Map(
-      threads.map((thread) => [thread.projectCode.toUpperCase(), thread]),
-    )
-    const candidates = initial.candidates
-      .map((candidate) => ({
-        ...candidate,
-        projectCode: candidate.projectCode.toUpperCase(),
-      }))
-      .filter((candidate) => byCode.has(candidate.projectCode))
-    const running: MissionAnalysis = {
-      ...initial,
-      state: 'running',
-      candidates,
-      reports: [],
-      updatedAt: nowIso(),
-    }
-    this.writeAnalysis(missionId, running)
-    const dispatched: Run[] = []
-    for (const candidate of candidates) {
-      const thread = byCode.get(candidate.projectCode)
-      if (!thread) continue
-      if (this.hasUnfinishedTurn(thread.id)) continue
-      try {
-        const run = await this.createTurn(missionId, thread.id, {
-          kind: 'analysis',
-          task: `Analyze impact: ${mission.name}`.slice(0, 200),
-          prompt: buildAnalysisPrompt(mission, thread, candidates, candidate.focus),
-          skipCoordinator: true,
-        })
-        dispatched.push(run)
-      } catch (error) {
-        this.logger.warn(
-          { err: error, missionId, threadId: thread.id },
-          'Unable to dispatch repository analysis turn',
-        )
-      }
-    }
-    if (dispatched.length === 0) {
-      const blocked: MissionAnalysis = {
-        ...running,
-        state: 'blocked',
-        reason:
-          '没有仓库线程可以接收分析回合；请检查线程状态或回合预算后重试。',
-        updatedAt: nowIso(),
-      }
-      this.writeAnalysis(missionId, blocked)
-      this.db
-        .prepare("UPDATE missions SET status = 'blocked', updated_at = ? WHERE id = ?")
-        .run(nowIso(), missionId)
-      return
-    }
-    await this.maybeFinalizeAnalysis(missionId)
-  }
 
   private buildImplementationPrompt(
     mission: MissionRowLite,
@@ -1856,752 +1453,6 @@ export class CollaborationService extends CollaborationDomain {
     ]
       .filter((line) => line !== '')
       .join('\n')
-  }
-
-  private async finalizeAnalysisTurn(
-    run: Run,
-    thread: MissionThread,
-    turnRow: TurnRowLite | undefined,
-  ): Promise<void> {
-    const mission = this.missionRow(run.missionId)
-    const analysis = this.readAnalysis(mission)
-    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
-    const failed = run.state === 'failed' || run.state === 'canceled'
-    const raw = outbox?.analysis ?? null
-    const previous = analysis.reports.find(
-      (report) => report.projectCode.toUpperCase() === thread.projectCode.toUpperCase(),
-    )
-    const report: RepoAnalysis = {
-      threadId: thread.id,
-      projectCode: thread.projectCode,
-      projectName: thread.projectName,
-      runId: run.id,
-      involved: raw?.involved !== undefined ? Boolean(raw.involved) : !failed,
-      confidence: raw?.confidence?.trim() || (raw ? 'medium' : 'low'),
-      summary:
-        raw?.summary?.trim() ||
-        outbox?.summary?.trim() ||
-        run.result.summary?.trim() ||
-        run.lastEvent?.trim() ||
-        (failed ? 'Analysis turn failed.' : 'Analysis completed without a summary.'),
-      scope: (raw?.scope ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 20),
-      interfaces: this.normalizeAnalysisInterfaces(mission, raw, thread.projectCode),
-      steps: (raw?.steps ?? []).slice(0, 12),
-      relations: this.normalizeAnalysisRelations(mission, raw, thread.projectCode),
-      questions: (raw?.questions ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 20),
-      risks: (raw?.risks ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 20),
-      state: failed ? 'failed' : 'reported',
-      createdAt: previous?.createdAt ?? nowIso(),
-      updatedAt: nowIso(),
-    }
-    this.db
-      .prepare('UPDATE runs SET analysis_json = ? WHERE id = ?')
-      .run(JSON.stringify(report), run.id)
-    const reports = [
-      ...analysis.reports.filter(
-        (item) => item.projectCode.toUpperCase() !== thread.projectCode.toUpperCase(),
-      ),
-      report,
-    ]
-    const next: MissionAnalysis = {
-      ...analysis,
-      state: analysis.state === 'planning' ? 'running' : analysis.state,
-      reports,
-      updatedAt: nowIso(),
-    }
-    this.writeAnalysis(run.missionId, next)
-    this.replaceAnalysisRelationsForProject(
-      run.missionId,
-      thread.projectCode,
-      report.relations,
-    )
-    this.captureReconMemory(run.missionId, thread.projectCode, report)
-    if (failed || report.involved) {
-      this.db
-        .prepare("UPDATE mission_threads SET state = ?, updated_at = ? WHERE id = ?")
-        .run(failed ? 'failed' : 'idle', nowIso(), thread.id)
-    } else {
-      this.db
-        .prepare(
-          "UPDATE mission_threads SET state = 'completed', goal_completed = 1, updated_at = ? WHERE id = ?",
-        )
-        .run(nowIso(), thread.id)
-    }
-    this.createMessage({
-      missionId: run.missionId,
-      threadId: thread.id,
-      authorType: 'agent',
-      authorName: `${run.harness} ${thread.role}`,
-      toThreadId: undefined,
-      type: 'note',
-      topic: `analysis:${thread.projectCode}`,
-      body: clampText(
-        `${thread.projectCode} ${report.involved ? '参与' : '不参与'}：${report.summary}${
-          report.interfaces.length
-            ? `\n对接：${report.interfaces
-                .map((item) => `${item.projectCode}(${item.topic || 'interface'})`)
-                .join('、')}`
-            : ''
-        }${
-          report.relations.length
-            ? `\n关系：${report.relations
-                .map(
-                  (item) =>
-                    `${relationTypeLabel(item.type)} ${item.fromProjectCode}→${item.toProjectCode}${
-                      item.topic ? `(${item.topic})` : ''
-                    }`,
-                )
-                .join('、')}`
-            : ''
-        }`,
-        MAX_MESSAGE_BYTES,
-      ),
-      requiresHuman: false,
-      round: 0,
-      sourceKey: `${run.id}:analysis`,
-    })
-    this.emitThreadUpdated(thread.id)
-    this.runs.setTurnState(run.id, failed ? 'failed' : 'completed')
-    if (!failed) {
-      await this.runs.completeRun(run.id, 'Repository analysis recorded.')
-    }
-    if (turnRow?.delivery_cursor) {
-      this.db
-        .prepare('UPDATE mission_threads SET last_seen_seq = ? WHERE id = ?')
-        .run(Number(turnRow.delivery_cursor), thread.id)
-    }
-    await this.maybeFinalizeAnalysis(run.missionId)
-  }
-
-  private normalizeAnalysisInterfaces(
-    mission: MissionRowLite,
-    raw: OutboxAnalysis | null,
-    sourceProjectCode: string,
-  ): AnalysisInterface[] {
-    if (!raw?.interfaces?.length) return []
-    const projectCodes = new Set(
-      this.listThreads(mission.id).map((thread) => thread.projectCode.toUpperCase()),
-    )
-    const seen = new Set<string>()
-    const result: AnalysisInterface[] = []
-    for (const item of raw.interfaces.slice(0, 20)) {
-      const projectCode = (item.project ?? '').trim().toUpperCase()
-      if (!projectCode || !projectCodes.has(projectCode)) continue
-      if (projectCode === sourceProjectCode.toUpperCase()) continue
-      const topic = (item.topic ?? '').trim()
-      const key = `${projectCode}:${topic}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      result.push({
-        projectCode,
-        topic,
-        expectation: (item.expectation ?? '').trim(),
-        direction:
-          item.direction === 'provides' || item.direction === 'consumes'
-            ? item.direction
-            : 'both',
-        contract: item.contract ?? '',
-        version: item.version ?? 1,
-      })
-    }
-    return result
-  }
-
-  private normalizeAnalysisRelations(
-    mission: MissionRowLite,
-    raw: OutboxAnalysis | null,
-    sourceProjectCode: string,
-  ): AnalysisRelation[] {
-    if (!raw) return []
-    const threads = this.listThreads(mission.id)
-    const codes = new Set(threads.map((thread) => thread.projectCode.toUpperCase()))
-    const source = sourceProjectCode.trim().toUpperCase()
-    if (!codes.has(source)) return []
-    const result: AnalysisRelation[] = []
-    const seen = new Set<string>()
-    const push = (
-      fromProjectCode: string,
-      toProjectCode: string,
-      type: RelationType,
-      topic: string,
-      detail: string,
-      confidence: number,
-    ) => {
-      const from = fromProjectCode.trim().toUpperCase()
-      const to = toProjectCode.trim().toUpperCase()
-      if (!from || !to || from === to) return
-      if (!codes.has(from) || !codes.has(to)) return
-      const [canonicalFrom, canonicalTo] = type === 'interface' ? canonicalPair(from, to) : [from, to]
-      const key = `${type}:${canonicalFrom}:${canonicalTo}:${topic.toLowerCase()}`
-      if (seen.has(key)) return
-      seen.add(key)
-      result.push({
-        fromProjectCode: canonicalFrom,
-        toProjectCode: canonicalTo,
-        type,
-        topic: topic.trim().slice(0, 120),
-        detail: detail.trim().slice(0, 600),
-        confidence: Math.max(0, Math.min(1, confidence)),
-      })
-      if (result.length >= 40) throw new Error('relation-limit')
-    }
-
-    const relationItems = raw.relations ?? []
-    for (const item of relationItems.slice(0, 20)) {
-      const target = (item.project ?? '').trim().toUpperCase()
-      if (!target || !codes.has(target) || target === source) continue
-      const type = normalizeRelationType(item.type)
-      if (!type) continue
-      const rawType = (item.type ?? '').trim().toLowerCase()
-      let from = source
-      let to = target
-      if (rawType === 'child_of' || rawType === 'contained_by' || rawType === 'downstream_layer') {
-        from = target
-        to = source
-      } else if (rawType === 'reports_to' || rawType === 'subordinate_of') {
-        from = target
-        to = source
-      }
-      try {
-        push(
-          from,
-          to,
-          type,
-          item.topic ?? '',
-          item.detail ?? '',
-          typeof item.confidence === 'number' ? item.confidence : 0.6,
-        )
-      } catch {
-        break
-      }
-    }
-
-    // Existing interface declarations are also first-class graph relations.
-    for (const item of (raw.interfaces ?? []).slice(0, 20)) {
-      const target = (item.project ?? '').trim().toUpperCase()
-      if (!target || !codes.has(target) || target === source) continue
-      try {
-        push(source, target, 'interface', item.topic ?? '', item.expectation ?? '', 0.8)
-      } catch {
-        break
-      }
-    }
-
-    // A step that waits on another repository is a concrete dependency, even
-    // when the agent did not repeat it in `relations`.
-    for (const step of (raw.steps ?? []).slice(0, 12)) {
-      for (const dependency of step.dependsOn ?? []) {
-        const target = String(dependency).trim().toUpperCase()
-        if (!target || !codes.has(target) || target === source) continue
-        try {
-          push(
-            source,
-            target,
-            'dependency',
-            step.title ?? '',
-            step.description ?? '',
-            0.7,
-          )
-        } catch {
-          break
-        }
-      }
-    }
-
-    return result
-  }
-
-  private replaceAnalysisRelationsForProject(
-    missionId: string,
-    projectCode: string,
-    relations: AnalysisRelation[],
-  ): void {
-    const source = projectCode.trim().toUpperCase()
-    if (!source) return
-    this.db
-      .prepare(
-        `DELETE FROM mission_relations
-         WHERE mission_id = ? AND source = 'analysis'
-           AND (from_project_code = ? OR to_project_code = ?)`,
-      )
-      .run(missionId, source, source)
-    this.upsertRelations(missionId, relations, 'analysis')
-    this.events.emit('relation.updated', { missionId }, { missionId })
-  }
-
-  private async maybeFinalizeAnalysis(missionId: string): Promise<void> {
-    const mission = this.missionRow(missionId)
-    const analysis = this.readAnalysis(mission)
-    if (analysis.state !== 'running' || analysis.candidates.length === 0) return
-    const byCode = new Map(
-      analysis.reports.map((report) => [report.projectCode.toUpperCase(), report]),
-    )
-    for (const candidate of analysis.candidates) {
-      if (!byCode.has(candidate.projectCode.toUpperCase())) return
-    }
-    const threads = this.listThreads(missionId)
-    const threadByCode = new Map(
-      threads.map((thread) => [thread.projectCode.toUpperCase(), thread]),
-    )
-    const participants = new Set<string>()
-    const warnings: string[] = []
-    const interfaces = new Map<
-      string,
-      { from: string; to: string; topic: string; expectation: string }
-    >()
-    for (const report of analysis.reports) {
-      if (report.state === 'failed') {
-        warnings.push(`${report.projectCode} 的分析回合失败，已按保守策略计入参与方。`)
-        participants.add(report.projectCode)
-        continue
-      }
-      if (report.involved) participants.add(report.projectCode)
-      for (const item of report.interfaces) {
-        const targetCode = item.projectCode.toUpperCase()
-        if (targetCode === report.projectCode.toUpperCase()) continue
-        const targetThread = threadByCode.get(targetCode)
-        if (!targetThread) {
-          warnings.push(`${report.projectCode} 请求与未知仓库 ${item.projectCode} 对接。`)
-          continue
-        }
-        const sourceThread = threadByCode.get(report.projectCode.toUpperCase())
-        if (!sourceThread) continue
-        const target = byCode.get(targetCode)
-        if (target && !target.involved) {
-          warnings.push(
-            `${report.projectCode} 需要 ${item.projectCode} 对接，但后者判定不参与，已升级人工裁决。`,
-          )
-          this.escalate({
-            missionId,
-            threadId: sourceThread.id,
-            reason: 'interface_conflict',
-            body: `${report.projectCode} 需要与 ${item.projectCode} 对接（${item.topic || '接口'}），但 ${item.projectCode} 声明不参与本任务。请裁决是否强制 ${item.projectCode} 参与。`,
-            suggestedOptions: ['include-target', 'respect-decision'],
-          })
-        }
-        participants.add(report.projectCode)
-        if (!target || target.involved) participants.add(item.projectCode)
-        const ordered = [report.projectCode, item.projectCode].sort((left, right) =>
-          left.localeCompare(right),
-        )
-        const key = `${ordered[0]}::${ordered[1]}::${item.topic}`
-        const existing = interfaces.get(key)
-        interfaces.set(key, {
-          from: ordered[0]!,
-          to: ordered[1]!,
-          topic: item.topic,
-          expectation: existing?.expectation || item.expectation,
-        })
-        const fromThread = threadByCode.get(ordered[0]!)
-        const toThread = threadByCode.get(ordered[1]!)
-        if (fromThread && toThread) {
-          this.createEdge(missionId, fromThread.id, toThread.id, 'interface')
-        }
-      }
-    }
-    const analysisRelations = analysis.reports.flatMap((report) => report.relations ?? [])
-    for (const report of analysis.reports) {
-      if (report.relations?.length) {
-        this.upsertRelations(missionId, report.relations, 'analysis')
-      }
-    }
-    const relationTypes = new Set(analysisRelations.map((relation) => relation.type))
-    const planInterfaces = [...interfaces.values()]
-    const plan: AnalysisPlan = {
-      summary: participants.size
-        ? `${participants.size} 个仓库参与；${planInterfaces.length} 条跨仓库对接关系；识别到 ${relationTypes.size} 类仓库关系。${
-            warnings.length ? ` ${warnings.length} 条提示待处理。` : ''
-          }`
-        : '没有仓库声明与该任务相关，任务可结束。',
-      participants: [...participants].sort(),
-      skipped: analysis.reports
-        .filter((report) => !report.involved && report.state !== 'failed')
-        .map((report) => report.projectCode)
-        .sort(),
-      interfaces: planInterfaces,
-      warnings,
-      createdAt: nowIso(),
-    }
-    const blocked = warnings.some((warning) => warning.includes('升级人工裁决'))
-    const complete: MissionAnalysis = {
-      ...analysis,
-      state: blocked ? 'blocked' : 'complete',
-      plan,
-      updatedAt: nowIso(),
-    }
-    this.writeAnalysis(missionId, complete)
-    const now = nowIso()
-    const readOnlyIntent =
-      mission.intent === 'research' ||
-      mission.intent === 'test' ||
-      mission.intent === 'review' ||
-      mission.intent === 'coordinate'
-    const readOnlyLabel =
-      mission.intent === 'test'
-        ? '测试侦察完成'
-        : mission.intent === 'review'
-          ? '审查侦察完成'
-          : mission.intent === 'coordinate'
-            ? '协调分析完成'
-            : '调研完成'
-    const createdPlan =
-      !readOnlyIntent && participants.size
-        ? this.createPlanFromAnalysis(missionId, complete)
-        : undefined
-    if (createdPlan) {
-      this.kernel.classifyPlanAlignment({
-        missionId,
-        planId: createdPlan.id,
-        reports: complete.reports,
-        interfaces: planInterfaces.map((item) => ({
-          from: item.from,
-          to: item.to,
-          topic: item.topic,
-        })),
-      })
-      if (!blocked) {
-        void this.requestPlanAlignment(missionId, createdPlan.id).catch((error) => {
-          this.logger.warn(
-            { err: error, missionId, planId: createdPlan.id },
-            'Unable to start plan alignment',
-          )
-        })
-      }
-    }
-    const nextPhase = readOnlyIntent
-      ? 'completed'
-      : participants.size && !blocked
-        ? 'aligning'
-        : participants.size
-          ? 'aligning'
-          : 'completed'
-    const nextStatus = readOnlyIntent
-      ? 'completed'
-      : participants.size
-        ? blocked
-          ? 'blocked'
-          : 'planned'
-        : 'completed'
-    this.db
-      .prepare(
-        `UPDATE missions SET phase = ?, status = ?, updated_at = ? WHERE id = ?`,
-      )
-      .run(nextPhase, nextStatus, now, missionId)
-    this.createMessage({
-      missionId,
-      threadId: undefined,
-      authorType: 'system',
-      authorName: 'RELAY',
-      toThreadId: undefined,
-      type: 'note',
-      topic: readOnlyIntent ? `${mission.intent}-report` : 'analysis-plan',
-      body: clampText(
-        `${readOnlyIntent ? readOnlyLabel : '分析完成'}：${plan.summary}\n参与：${plan.participants.join('、') || '无'}\n不参与：${plan.skipped.join('、') || '无'}${
-          plan.warnings.length ? `\n提示：${plan.warnings.join('；')}` : ''
-        }`,
-        MAX_MESSAGE_BYTES,
-      ),
-      requiresHuman: false,
-      round: 0,
-      sourceKey: `${readOnlyIntent ? `${mission.intent}-report` : 'analysis-plan'}:${missionId}`,
-    })
-    this.events.emitTicker({
-      code: mission.code,
-      text: `${readOnlyIntent ? readOnlyLabel : '仓库分析完成'}：${plan.summary}`,
-      textEn: `${readOnlyIntent ? 'Read-only report' : 'Repository analysis'} finished: ${plan.summary}`,
-      missionId,
-    })
-    this.runs.refreshMissionStatus(missionId)
-  }
-
-  private readAnalysis(mission: MissionRowLite): MissionAnalysis {
-    const parsed = parseJson<Partial<MissionAnalysis>>(mission.analysis_json ?? '', {})
-    return {
-      state: parsed.state ?? 'idle',
-      candidates: Array.isArray(parsed.candidates) ? parsed.candidates : [],
-      reports: Array.isArray(parsed.reports) ? parsed.reports : [],
-      ...(parsed.plan ? { plan: parsed.plan } : {}),
-      ...(parsed.reason ? { reason: parsed.reason } : {}),
-      ...(parsed.coordinatorDecision
-        ? { coordinatorDecision: parsed.coordinatorDecision }
-        : {}),
-      ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
-    }
-  }
-
-  private writeAnalysis(missionId: string, analysis: MissionAnalysis): void {
-    this.db
-      .prepare('UPDATE missions SET analysis_json = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(analysis), nowIso(), missionId)
-    this.events.emit('analysis.updated', { missionId, analysis }, { missionId })
-  }
-
-  private async requestPlanAlignment(
-    missionId: string,
-    planId: string,
-  ): Promise<void> {
-    const plan = this.currentPlan(missionId)
-    if (!plan || plan.id !== planId) return
-    const acks = this.listAcks(planId)
-    if (acks.length === 0) {
-      this.markPlanAligned(missionId, planId)
-      return
-    }
-    const interfaces = this.listInterfaces(missionId)
-    if (acks.length === 1 && interfaces.length === 0) {
-      this.markPlanAligned(missionId, planId)
-      return
-    }
-    this.db
-      .prepare("UPDATE mission_plans SET state = 'aligning', updated_at = ? WHERE id = ?")
-      .run(nowIso(), planId)
-    this.db
-      .prepare("UPDATE missions SET phase = 'aligning', updated_at = ? WHERE id = ?")
-      .run(nowIso(), missionId)
-    const steps = this.listSteps(missionId).filter((step) => step.planId === planId)
-    for (const ack of acks) {
-      if (ack.state !== 'pending') continue
-      const thread = this.getThread(ack.threadId)
-      if (this.hasUnfinishedTurn(thread.id)) continue
-      try {
-        await this.createTurn(missionId, thread.id, {
-          kind: 'align',
-          task: `Align plan v${plan.version}`,
-          prompt: this.buildAlignmentPrompt(missionId, plan, steps, interfaces, ack.projectCode),
-          skipCoordinator: true,
-        })
-      } catch (error) {
-        this.logger.warn(
-          { err: error, missionId, planId, threadId: thread.id },
-          'Unable to dispatch plan alignment turn',
-        )
-      }
-    }
-  }
-
-  private buildAlignmentPrompt(
-    missionId: string,
-    plan: MissionPlan,
-    steps: MissionStep[],
-    interfaces: MissionInterface[],
-    projectCode: string,
-  ): string {
-    const mission = this.missionRow(missionId)
-    const ownSteps = steps.filter(
-      (step) => step.projectCode.toUpperCase() === projectCode.toUpperCase(),
-    )
-    const relevantInterfaces = interfaces.filter(
-      (item) =>
-        item.fromProjectCode.toUpperCase() === projectCode.toUpperCase() ||
-        item.toProjectCode.toUpperCase() === projectCode.toUpperCase(),
-    )
-    return [
-      '## Plan alignment round',
-      'Do not modify code in this turn. Review the coordination plan and either accept it or request concrete changes.',
-      `Mission: ${mission.name}`,
-      `Plan: v${plan.version} — ${plan.summary}`,
-      `Your repository: ${projectCode}`,
-      '',
-      'Your steps:',
-      ...(ownSteps.length
-        ? ownSteps.map(
-            (step, index) =>
-              `${index + 1}. ${step.title}${step.dependsOn.length ? ` (after ${step.dependsOn.join(', ')})` : ''}${step.acceptance.length ? ` — acceptance: ${step.acceptance.join('; ')}` : ''}`,
-          )
-        : ['- (no steps assigned)']),
-      '',
-      'Interfaces involving your repository:',
-      ...(relevantInterfaces.length
-        ? relevantInterfaces.map(
-            (item) =>
-              `- ${item.fromProjectCode} <-> ${item.toProjectCode} / ${item.topic || 'interface'} (owner: ${item.ownerProjectCode})`,
-          )
-        : ['- (none)']),
-      '',
-      'Write `.relay/outbox.json` with:',
-      '```json',
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          status: 'completed',
-          planAck: {
-            state: 'accepted | changes_requested',
-            note: 'why you accept or what must change',
-            steps: [
-              {
-                title: 'revised step title',
-                description: 'scope and constraints',
-                dependsOn: ['OTHER_REPO or step id'],
-                acceptance: ['concrete acceptance criterion'],
-              },
-            ],
-          },
-        },
-        null,
-        2,
-      ),
-      '```',
-      'Only request changes that are necessary for your repository to deliver safely.',
-    ].join('\n')
-  }
-
-  private async finalizeAlignmentTurn(
-    run: Run,
-    thread: MissionThread,
-    turnRow: TurnRowLite | undefined,
-  ): Promise<void> {
-    const plan = this.currentPlan(run.missionId)
-    const expectedVersion = Number(run.task.match(/Align plan v(\d+)/)?.[1] ?? 0)
-    if (!plan || (expectedVersion > 0 && plan.version !== expectedVersion)) {
-      this.db
-        .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
-        .run(nowIso(), thread.id)
-      this.emitThreadUpdated(thread.id)
-      this.runs.setTurnState(run.id, 'completed')
-      await this.runs.completeRun(run.id, 'Plan alignment superseded by a newer plan.')
-      return
-    }
-    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
-    const ack = outbox?.planAck
-    const failed = run.state === 'failed' || run.state === 'canceled'
-    const state: MissionPlanAck['state'] = failed
-      ? 'pending'
-      : ack?.state === 'changes_requested'
-        ? 'changes_requested'
-        : 'accepted'
-    this.db
-      .prepare(
-        `UPDATE mission_plan_acks SET state = ?, note = ?, revised_steps_json = ?, updated_at = ?
-         WHERE plan_id = ? AND thread_id = ?`,
-      )
-      .run(
-        state,
-        clampText(ack?.note ?? '', MAX_MESSAGE_BYTES),
-        JSON.stringify((ack?.steps ?? []).slice(0, 12)),
-        nowIso(),
-        plan.id,
-        thread.id,
-      )
-    this.kernel.recordDecision({
-      missionId: run.missionId,
-      category: 'plan_alignment',
-      subjectType: 'plan_ack',
-      subjectId: plan.id,
-      decision: failed ? 'needs_human' : state,
-      confidence: failed ? 0.95 : ack ? 0.9 : 0.6,
-      reason: failed
-        ? `${thread.projectCode} 的方案对齐回合失败，需人工处理。`
-        : ack?.note?.trim() ||
-          (state === 'accepted'
-            ? `${thread.projectCode} 接受计划 v${plan.version}。`
-            : `${thread.projectCode} 请求修改计划 v${plan.version}。`),
-      evidence: { projectCode: thread.projectCode, state, runState: run.state },
-      state: failed || state === 'changes_requested' ? 'needs_human' : 'recorded',
-    })
-    this.createMessage({
-      missionId: run.missionId,
-      threadId: thread.id,
-      authorType: 'agent',
-      authorName: `${run.harness} ${thread.role}`,
-      toThreadId: undefined,
-      type: 'note',
-      topic: `plan-ack:${plan.id}`,
-      body: clampText(
-        `${thread.projectCode} ${state === 'accepted' ? '接受' : '请求修改'}计划 v${plan.version}${
-          ack?.note ? `：${ack.note}` : ''
-        }`,
-        MAX_MESSAGE_BYTES,
-      ),
-      requiresHuman: state === 'changes_requested',
-      round: 0,
-      sourceKey: `${run.id}:plan-ack`,
-    })
-    this.db
-      .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
-      .run(nowIso(), thread.id)
-    this.emitThreadUpdated(thread.id)
-    this.runs.setTurnState(run.id, failed ? 'failed' : 'completed')
-    if (!failed) {
-      await this.runs.completeRun(run.id, 'Plan alignment recorded.')
-    }
-    if (turnRow?.delivery_cursor) {
-      this.db
-        .prepare('UPDATE mission_threads SET last_seen_seq = ? WHERE id = ?')
-        .run(Number(turnRow.delivery_cursor), thread.id)
-    }
-    const acks = this.listAcks(plan.id)
-    if (acks.every((item) => item.state === 'accepted')) {
-      this.markPlanAligned(run.missionId, plan.id)
-      return
-    }
-    // Wait for every participant to finish the alignment round before revising.
-    if (acks.some((item) => item.state === 'pending')) return
-    const revisions = acks.filter(
-      (item) => item.state === 'changes_requested' && item.revisedSteps.length > 0,
-    )
-    if (revisions.length > 0) {
-      const planCount = Number(
-        (
-          this.db
-            .prepare('SELECT COUNT(*) AS count FROM mission_plans WHERE mission_id = ?')
-            .get(run.missionId) as { count: number }
-        ).count,
-      )
-      if (planCount < 3) {
-        this.revisePlanFromAcks(run.missionId, plan, revisions)
-      }
-    }
-  }
-
-  private revisePlanFromAcks(
-    missionId: string,
-    plan: MissionPlan,
-    revisions: MissionPlanAck[],
-  ): void {
-    const mission = this.missionRow(missionId)
-    const analysis = this.readAnalysis(mission)
-    for (const revision of revisions) {
-      const report = analysis.reports.find(
-        (item) => item.projectCode.toUpperCase() === revision.projectCode.toUpperCase(),
-      )
-      if (!report) continue
-      report.steps = revision.revisedSteps
-    }
-    this.writeAnalysis(missionId, analysis)
-    const staleDecisions = this.db
-      .prepare(
-        `SELECT id FROM mission_decisions WHERE mission_id = ? AND category = 'plan_alignment'
-         AND subject_id = ? AND state = 'needs_human'`,
-      )
-      .all(missionId, plan.id) as Array<{ id: string }>
-    const now = nowIso()
-    for (const decision of staleDecisions) {
-      this.db
-        .prepare("UPDATE mission_decisions SET state = 'superseded', resolved_at = ? WHERE id = ?")
-        .run(now, decision.id)
-      this.db
-        .prepare(
-          `UPDATE mission_messages SET state = 'resolved', resolved_at = ?
-           WHERE mission_id = ? AND type = 'escalation' AND state = 'pending'
-             AND context_json LIKE ?`,
-        )
-        .run(now, missionId, `%${decision.id}%`)
-    }
-    const next = this.createPlanFromAnalysis(missionId, analysis)
-    if (!next) return
-    this.kernel.recordDecision({
-      missionId,
-      category: 'plan_alignment',
-      subjectType: 'plan',
-      subjectId: next.id,
-      decision: 'revised',
-      confidence: 0.9,
-      reason: `根据仓库修订生成了计划 v${next.version}。`,
-      evidence: { fromPlan: plan.id, revisions: revisions.map((item) => item.projectCode) },
-    })
-    void this.requestPlanAlignment(missionId, next.id).catch((error) => {
-      this.logger.warn({ err: error, missionId, planId: next.id }, 'Plan revision alignment failed')
-    })
   }
 
   private async finalizeVerificationTurn(
@@ -2758,66 +1609,6 @@ export class CollaborationService extends CollaborationDomain {
       run,
       lockAcquired: run.state === 'running' || run.state === 'waiting',
     }
-  }
-
-  applyLegacyDependencies(
-    missionId: string,
-    dependencies: MissionDependency[],
-  ): void {
-    this.ensureThreadsForMission(missionId)
-    const threads = this.listThreads(missionId)
-    const threadByProject = new Map<string, MissionThread>()
-    for (const thread of threads) {
-      threadByProject.set(thread.projectId, thread)
-      threadByProject.set(thread.projectCode.toUpperCase(), thread)
-    }
-    const desired = new Map<string, { fromThreadId: string; toThreadId: string }>()
-    for (const dependency of dependencies) {
-      const from = threadByProject.get(dependency.from) ??
-        threadByProject.get(dependency.from.toUpperCase())
-      const to = threadByProject.get(dependency.to) ??
-        threadByProject.get(dependency.to.toUpperCase())
-      if (!from || !to) {
-        throw new ApiError(
-          400,
-          'VALIDATION_ERROR',
-          '依赖边必须指向该任务内的仓库 Thread。',
-          'Dependency edges must point to threads inside this mission.',
-          { from: dependency.from, to: dependency.to },
-        )
-      }
-      if (from.id === to.id) {
-        throw new ApiError(
-          400,
-          'VALIDATION_ERROR',
-          '依赖边不能指向自身。',
-          'A dependency edge cannot point to the same thread.',
-          { from: dependency.from, to: dependency.to },
-        )
-      }
-      desired.set(`${from.id}:${to.id}`, {
-        fromThreadId: from.id,
-        toThreadId: to.id,
-      })
-    }
-
-    const existing = this.listEdges(missionId).filter(
-      (edge) => edge.gate === 'upstream_passed',
-    )
-    const existingKeys = new Set(
-      existing.map((edge) => `${edge.fromThreadId}:${edge.toThreadId}`),
-    )
-    for (const edge of existing) {
-      if (!desired.has(`${edge.fromThreadId}:${edge.toThreadId}`)) {
-        this.deleteEdge(missionId, edge.id)
-      }
-    }
-    for (const [key, edge] of desired) {
-      if (!existingKeys.has(key)) {
-        this.createEdge(missionId, edge.fromThreadId, edge.toThreadId)
-      }
-    }
-    this.syncMissionDependencies(missionId)
   }
 
   // -------------------------------------------------------------------------
@@ -3942,73 +2733,6 @@ export class CollaborationService extends CollaborationDomain {
     this.runs.refreshMissionStatus(mission.id)
   }
 
-  private async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
-    const reply = (run.result.summary || run.lastEvent || '').trim()
-    if (reply) {
-      this.createMessage({
-        missionId: run.missionId,
-        threadId: thread.id,
-        authorType: 'agent',
-        authorName: `${run.harness} ${thread.role}`,
-        type: 'note',
-        body: clampText(reply, MAX_MESSAGE_BYTES),
-        requiresHuman: false,
-        round: 0,
-        sourceKey: `${run.id}:answer`,
-      })
-    }
-    const now = nowIso()
-    this.db
-      .prepare(
-        "UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE thread_id = ? AND type = 'question' AND state = 'pending'",
-      )
-      .run(now, thread.id)
-    this.runs.setTurnState(run.id, 'completed')
-    this.db
-      .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
-      .run(now, thread.id)
-    this.emitThreadUpdated(thread.id)
-
-    const active = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'
-         AND state IN ('queued','running','waiting','paused','blocked')`,
-      )
-      .get(run.missionId) as { count: number }
-    const failed = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'
-         AND state IN ('failed','canceled')`,
-      )
-      .get(run.missionId) as { count: number }
-    const answerCount = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'`,
-      )
-      .get(run.missionId) as { count: number }
-    const mission = this.missionRow(run.missionId)
-    const targetCount = parseJson<string[]>(mission.project_ids_json, []).length
-    if (
-      Number(active.count) === 0 &&
-      Number(failed.count) === 0 &&
-      Number(answerCount.count) >= targetCount
-    ) {
-      if (mission.intent === 'ask') {
-        this.db
-          .prepare(
-            "UPDATE missions SET phase = 'completed', status = 'completed', updated_at = ? WHERE id = ?",
-          )
-          .run(now, run.missionId)
-        this.events.emitTicker({
-          code: mission.code,
-          text: `快速问答已收齐：${mission.name}`,
-          textEn: `Quick answer round complete: ${mission.name_en}`,
-          missionId: mission.id,
-        })
-      }
-    }
-  }
-
   private async handleStepRunFinalized(run: Run, thread: MissionThread): Promise<void> {
     if (!run.stepId) return
     const step = this.listSteps(run.missionId).find((item) => item.id === run.stepId)
@@ -4118,78 +2842,6 @@ export class CollaborationService extends CollaborationDomain {
         coordinatorRow?.coordinator_json ?? '',
         {},
       ).autoAccept !== false
-    )
-  }
-
-  private applyRiskGates(run: Run, thread: MissionThread): void {
-    const triggers = {
-      lockRelease: this.config.approvalRequired('lockRelease'),
-      contractChange: this.config.approvalRequired('contractChange'),
-      stagePromote: this.config.approvalRequired('stagePromote'),
-      externalPush: this.config.approvalRequired('externalPush'),
-    }
-    let trigger: 'contractChange' | 'stagePromote' | 'externalPush' | undefined
-    let reason = ''
-    if (
-      triggers.contractChange &&
-      run.evidence.diffFiles.some((file) => Boolean(isContractFile(file.path)))
-    ) {
-      const contractFiles = run.evidence.diffFiles.filter((file) => Boolean(isContractFile(file.path)))
-      trigger = 'contractChange'
-      reason = `运行 ${run.id} 修改了 ${contractFiles.length} 个跨仓契约文件：${contractFiles
-        .map((file) => file.path)
-        .slice(0, 5)
-        .join('、')}；等待人工审批（approval）。`
-    }
-    if (!trigger && (triggers.externalPush || triggers.stagePromote)) {
-      const haystack = run.events
-        .map((event) => `${event.text}\n${event.detail ?? ''}`)
-        .join('\n')
-      if (triggers.externalPush && /\bgit\s+push\b|\bgh\s+pr\s+create\b|\bnpm\s+publish\b|\bpnpm\s+publish\b|\byarn\s+publish\b/i.test(haystack)) {
-        trigger = 'externalPush'
-        reason = `运行 ${run.id} 的活动记录包含外部推送或发布命令。`
-      } else if (
-        triggers.stagePromote &&
-        /\b(deploy|promote|rollout|release)\b[^\n]{0,48}\b(staging|stage|prod|production)\b/i.test(haystack)
-      ) {
-        trigger = 'stagePromote'
-        reason = `运行 ${run.id} 的活动记录包含预发/生产晋升操作。`
-      }
-    }
-    if (!trigger) return
-    const project = this.db
-      .prepare('SELECT id, code, path FROM projects WHERE id = ?')
-      .get(thread.projectId) as { id: string; code: string; path: string } | undefined
-    if (!project) return
-    const approval = this.approvals.createRiskApproval({
-      run,
-      project,
-      trigger,
-      reason,
-      evidence: [
-        `运行: ${run.id} (${run.harness})`,
-        `任务: ${run.task}`,
-        `原因: ${reason}`,
-        ...(trigger === 'contractChange'
-          ? run.evidence.diffFiles
-              .filter((file) => Boolean(isContractFile(file.path)))
-              .map((file) => `${file.path} (+${file.additions}/-${file.deletions})`)
-          : run.events
-              .filter((event) => event.kind === 'tool')
-              .slice(-5)
-              .map((event) => `${event.text}${event.detail ? ` — ${event.detail}` : ''}`)),
-      ],
-      evidenceEn: [
-        `Run: ${run.id} (${run.harness})`,
-        `Task: ${run.taskEn || run.task}`,
-        `Reason: ${reason}`,
-      ],
-    })
-    this.runs.holdForApproval(run.id, reason, trigger)
-    this.events.emit(
-      'collaboration.risk_gate',
-      { runId: run.id, approvalId: approval.id, trigger },
-      { missionId: thread.missionId, runId: run.id },
     )
   }
 
@@ -4336,80 +2988,6 @@ export class CollaborationService extends CollaborationDomain {
       .get(missionId, message.topic, message.body) as { id: string } | undefined
   }
 
-  private maybeDispatchReply(threadId: string, triggerMessageId: string): void {
-    const thread = this.getThread(threadId)
-    if (['active', 'escalated', 'review'].includes(thread.state)) return
-    if (this.hasUnfinishedTurn(threadId)) return
-    const pending = Number(
-      (
-        this.db
-          .prepare(
-            `SELECT COUNT(*) AS count FROM mission_messages
-             WHERE (to_thread_id = ? OR to_thread_id IS NULL)
-               AND seq > ?
-               AND (thread_id IS NULL OR thread_id <> ?)
-               AND type IN ('question','answer','decision')
-               AND state IN ('pending','resolved')`,
-          )
-          .get(threadId, Number(thread.lastSeenSeq), threadId) as { count: number }
-      ).count,
-    )
-    if (pending === 0) return
-    const turnCount = Number(
-      (
-        this.db.prepare('SELECT COUNT(*) AS count FROM runs WHERE thread_id = ?').get(threadId) as {
-          count: number
-        }
-      ).count,
-    )
-    if (turnCount >= thread.turnBudget + thread.roundGrants * 2) {
-      this.escalate({
-        missionId: thread.missionId,
-        threadId,
-        reason: 'turn_budget',
-        body: `Thread ${thread.role} exhausted its turn budget.`,
-      })
-      return
-    }
-    void this.createTurn(thread.missionId, threadId, {
-      kind: 'reply',
-      task: '回答协作消息',
-      prompt: 'Read the unread collaboration messages and answer or decide as needed.',
-      triggerMessageId,
-      skipCoordinator: true,
-    }).catch((error) => {
-      this.logger.warn({ err: error, threadId }, 'Unable to auto-dispatch reply turn')
-    })
-  }
-
-  private dispatchPendingReplies(missionId: string): void {
-    const threads = this.listThreads(missionId)
-    for (const thread of threads) {
-      if (!['idle', 'completed', 'waiting_reply'].includes(thread.state)) continue
-      if (this.hasUnfinishedTurn(thread.id)) continue
-      const pending = Number(
-        (
-          this.db
-            .prepare(
-              `SELECT COUNT(*) AS count FROM mission_messages
-               WHERE (to_thread_id = ? OR to_thread_id IS NULL)
-                 AND seq > ?
-                 AND (thread_id IS NULL OR thread_id <> ?)
-                 AND type IN ('question','answer','decision')
-                 AND state IN ('pending','resolved')`,
-            )
-            .get(thread.id, Number(thread.lastSeenSeq), thread.id) as { count: number }
-        ).count,
-      )
-      if (pending > 0) {
-        const last = this.db
-          .prepare('SELECT id FROM mission_messages WHERE (to_thread_id = ? OR to_thread_id IS NULL) ORDER BY seq DESC LIMIT 1')
-          .get(thread.id) as { id: string } | undefined
-        if (last) this.maybeDispatchReply(thread.id, last.id)
-      }
-    }
-  }
-
   // -------------------------------------------------------------------------
   // Escalation / handoff / dependencies
   // -------------------------------------------------------------------------
@@ -4483,7 +3061,7 @@ export class CollaborationService extends CollaborationDomain {
     }
   }
 
-  private recordProtocolWarning(run: Run, message: string): void {
+  recordProtocolWarning(run: Run, message: string): void {
     this.events.appendRunEvent(run.id, {
       kind: 'signal',
       text: `协作协议警告：${message}`,

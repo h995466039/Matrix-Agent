@@ -1,5 +1,6 @@
 // Row shapes, mappers and enums shared by the collaboration domains.
 import type {
+  RelationType,
   Harness,
   MessageAuthorType,
   MessageType,
@@ -222,4 +223,50 @@ export const ACCEPTANCE_CHECK_KINDS = new Set<StepAcceptanceCheck['kind']>([
 
 export function acceptanceKey(label: string): string {
   return label.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+export interface TurnRowLite {
+  id: string
+  thread_id: string | null
+  turn_index: number | null
+  turn_state: string | null
+  state: string
+  delivery_cursor: number | null
+}
+
+export function canonicalPair(left: string, right: string): [string, string] {
+  return left.localeCompare(right) <= 0 ? [left, right] : [right, left]
+}
+
+export function normalizeRelationType(value: string | undefined): RelationType | null {
+  const raw = (value ?? '').trim().toLowerCase()
+  if (!raw) return null
+  if (['depends_on', 'depends', 'dependency', '依赖', 'uses'].includes(raw)) {
+    return 'dependency'
+  }
+  if (['parent_of', 'contains', 'hierarchy', '层级', 'upstream_layer'].includes(raw)) {
+    return 'hierarchy'
+  }
+  if (['child_of', 'contained_by', 'downstream_layer'].includes(raw)) {
+    return 'hierarchy'
+  }
+  if (
+    ['reports_to', 'subordinate_of', 'authority', '上下级', '下级', 'superior'].includes(raw)
+  ) {
+    return 'authority'
+  }
+  if (['supervises', 'superior_of', 'directs'].includes(raw)) {
+    return 'authority'
+  }
+  if (['interface', 'integrates_with', '对接', 'peer', 'contract'].includes(raw)) {
+    return 'interface'
+  }
+  return null
+}
+
+export function relationTypeLabel(type: RelationType): string {
+  if (type === 'hierarchy') return '层级'
+  if (type === 'authority') return '上下级'
+  if (type === 'dependency') return '依赖'
+  return '接口'
 }
