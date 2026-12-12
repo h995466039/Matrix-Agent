@@ -47,6 +47,7 @@ import type { CSSProperties, FormEvent, KeyboardEvent, MouseEvent as ReactMouseE
 import { saveTextFile } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
 import { CanvasBanners } from './CanvasBanners'
+import { filterMentionOptions, insertMention, matchMention } from '../../state/mentions'
 import { CommandChips } from './CommandChips'
 import { ReplayControls } from './ReplayControls'
 import type {
@@ -1019,27 +1020,21 @@ export function WarRoomCanvas({
     }
   }
 
-  const mentionMatch =
-    caretPos >= 0 ? /(^|\s)@([a-z0-9_-]*)$/i.exec(command.slice(0, caretPos)) : null
-  const mentionQuery = mentionMatch ? mentionMatch[2].toLowerCase() : null
-  const mentionOptions =
-    mentionQuery === null
-      ? []
-      : nodes.filter((node) => node.code.toLowerCase().startsWith(mentionQuery)).slice(0, 6)
+  const mention = matchMention(command, caretPos)
+  const mentionOptions = filterMentionOptions(nodes, mention?.query ?? null)
 
   const applyMention = (code: string) => {
-    if (!mentionMatch) return
-    const start = caretPos - mentionMatch[2].length - 1
-    const next = `${command.slice(0, start)}@${code} ${command.slice(caretPos)}`
-    setCommand(next)
+    if (!mention) return
+    const inserted = insertMention(command, caretPos, mention.start, code)
+    setCommand(inserted.text)
     setTargetCode(code)
-    setCaretPos(start + code.length + 2)
+    setCaretPos(inserted.caret)
     setMentionIndex(0)
     requestAnimationFrame(() => {
       const ta = textareaRef.current
       if (!ta) return
       ta.focus()
-      ta.setSelectionRange(start + code.length + 2, start + code.length + 2)
+      ta.setSelectionRange(inserted.caret, inserted.caret)
     })
   }
 
