@@ -6,7 +6,7 @@ import { MissionThreadService } from './collaboration/threads.js'
 import { MissionVerificationService } from './collaboration/verification.js'
 import { MissionInterfaceService } from './collaboration/interfaces.js'
 import { MissionTurnService } from './collaboration/turns.js'
-import { buildAnalysisPrompt, buildAnswerPrompt, evaluateStepAcceptance } from './collaboration/prompts.js'
+import { buildAnalysisPrompt, buildAnswerPrompt, evaluateStepAcceptance, buildStepPrompt } from './collaboration/prompts.js'
 import { readOutbox } from './collaboration/outbox.js'
 import {
   ACTIVE_TURN_STATES,
@@ -566,7 +566,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   buildStepPrompt(mission: MissionRowLite, plan: MissionPlan, step: MissionStep, steps: MissionStep[]): string {
-    return this.plans.buildStepPrompt(mission, plan, step, steps)
+    return buildStepPrompt(this.db, mission, plan, step, steps)
   }
 
   async createTurn(missionId: string, threadId: string, input: {

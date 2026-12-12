@@ -1,4 +1,6 @@
-import type { MissionThread, MissionStep, Run, MissionDecision, OutboxDocument, StepAcceptanceCheck } from '../types.js'
+import type { MissionThread, MissionStep, Run, MissionDecision, OutboxDocument, StepAcceptanceCheck, MissionPlan } from '../types.js'
+import type { RelayDatabase } from '../db.js'
+import { listInterfaces } from './steps-store.js'
 import { MissionRowLite, acceptanceChecksFromStep, acceptanceKey } from './shared.js'
 
 // Prompt builders and acceptance evaluation. Pure: no database, no clock, no I/O.
@@ -192,4 +194,58 @@ export function evaluateStepAcceptance(
               .join('、')}`
           : decision.reason || '证据不足，等待人工验收。'
     return { checks, passed, failed: failed.length > 0, note }
+  }
+
+export function buildStepPrompt(
+  db: RelayDatabase,
+
+    mission: MissionRowLite,
+    plan: MissionPlan,
+    step: MissionStep,
+    steps: MissionStep[],
+  ): string {
+    const interfaces = listInterfaces(db, mission.id).filter(
+      (item) =>
+        item.fromProjectCode.toUpperCase() === step.projectCode.toUpperCase() ||
+        item.toProjectCode.toUpperCase() === step.projectCode.toUpperCase(),
+    )
+    const dependencies = step.dependsOn
+      .map((dependency) => steps.find((candidate) => candidate.id === dependency))
+      .filter((candidate): candidate is MissionStep => Boolean(candidate))
+    const acceptanceLabels = step.acceptanceChecks
+      .filter((check) => check.kind !== 'evidence')
+      .map((check) => check.label)
+    const criteria = acceptanceLabels.length ? acceptanceLabels : step.acceptance
+    return [
+      '## Execute one coordination step',
+      `Mission: ${mission.name}`,
+      `Mission brief: ${mission.brief}`,
+      `Plan: v${plan.version} — ${plan.summary}`,
+      `Step: ${step.title}`,
+      step.description ? `Description: ${step.description}` : '',
+      criteria.length
+        ? [
+            'Acceptance criteria (report each result in outbox.selfCheck):',
+            ...criteria.map((item) => `- ${item}`),
+          ].join('\n')
+        : '',
+      dependencies.length
+        ? ['Completed prerequisites:', ...dependencies.map((item) => `- ${item.title} (${item.projectCode})`)].join('\n')
+        : '',
+      interfaces.length
+        ? [
+            'Interfaces to keep aligned:',
+            ...interfaces.map(
+              (item) =>
+                `- ${item.fromProjectCode} <-> ${item.toProjectCode} / ${item.topic || 'interface'} (owner: ${item.ownerProjectCode})`,
+            ),
+          ].join('\n')
+        : '',
+      'Implement only this step in your repository. Do not expand scope to other steps.',
+      'A finished run is only a candidate result. Downstream repositories may not start until this step is accepted.',
+      'Write `.relay/outbox.json` with status, summary and any interface/handoff updates when finished.',
+      'Include `selfCheck: [{ label, state: "passed" | "failed" | "pending", detail }]` for the acceptance criteria you verified.',
+    ]
+      .filter((line) => line !== '')
+      .join('\n')
   }
