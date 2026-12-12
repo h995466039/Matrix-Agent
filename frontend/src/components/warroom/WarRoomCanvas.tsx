@@ -43,12 +43,12 @@ import {
   placeLabel,
 } from './orbitLayout'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, FormEvent, KeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
+import type { CSSProperties, FormEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { saveTextFile } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
 import { CanvasBanners } from './CanvasBanners'
-import { filterMentionOptions, insertMention, matchMention } from '../../state/mentions'
 import { useAudiencePicker } from '../../state/useAudiencePicker'
+import { useCommandComposer } from '../../state/useCommandComposer'
 import { CommandChips } from './CommandChips'
 import { ReplayControls } from './ReplayControls'
 import type {
@@ -199,17 +199,11 @@ export function WarRoomCanvas({
   const [cinematic, setCinematic] = useState(readCinematic)
   const [cinematicBoot, setCinematicBoot] = useState(false)
   const [clockLabel, setClockLabel] = useState('')
-  const [command, setCommand] = useState('')
-  const [targetCode, setTargetCode] = useState('ALL')
-  const [newTaskIntent, setNewTaskIntent] = useState<MissionIntent>('build')
-  const [sending, setSending] = useState(false)
   const [popover, setPopover] = useState<EdgePopoverState | null>(null)
   const [popoverReply, setPopoverReply] = useState('')
   const [showStandbyRepos, setShowStandbyRepos] = useState(false)
   const [hoverCode, setHoverCode] = useState<string | null>(null)
   const { open: audienceOpen, setOpen: setAudienceOpen } = useAudiencePicker()
-  const [caretPos, setCaretPos] = useState(0)
-  const [mentionIndex, setMentionIndex] = useState(0)
   const [tickerIndex, setTickerIndex] = useState(0)
   const [tickerHeld, setTickerHeld] = useState(false)
 
@@ -245,13 +239,6 @@ export function WarRoomCanvas({
     observer.observe(el)
     return () => observer.disconnect()
   }, [space?.id, mission?.id, composeNewTaskMode])
-
-  useEffect(() => {
-    const ta = textareaRef.current
-    if (!ta) return
-    ta.style.height = 'auto'
-    ta.style.height = `${Math.min(120, Math.max(32, ta.scrollHeight))}px`
-  }, [command])
 
   useEffect(() => {
     setReplayAt(null)
@@ -974,6 +961,37 @@ export function WarRoomCanvas({
               : t('开发', 'Build')
 
   const isNewTaskMode = !mission || composeNewTaskMode
+  const {
+    command,
+    setCommand,
+    targetCode,
+    setTargetCode,
+    newTaskIntent,
+    setNewTaskIntent,
+    sending,
+    setCaretPos,
+    mentionIndex,
+    setMentionIndex,
+    mentionOptions,
+    applyMention,
+    handleFormSubmit,
+    handleKeyDown,
+  } = useCommandComposer({
+    nodes,
+    textareaRef,
+    isNewTaskMode,
+    composeNewTaskMode,
+    onSetComposeNewTaskMode,
+    onSubmitCommand,
+  })
+
+  useEffect(() => {
+    const ta = textareaRef.current
+    if (!ta) return
+    ta.style.height = 'auto'
+    ta.style.height = `${Math.min(120, Math.max(32, ta.scrollHeight))}px`
+  }, [command])
+
   const densityClass = nodes.length >= 7 ? 'is-dense' : nodes.length >= 5 ? 'is-compact' : ''
 
   const missionRuns = mission ? visibleRuns.filter((r) => r.missionId === mission.id) : []
@@ -988,67 +1006,6 @@ export function WarRoomCanvas({
       : 0
   const liveCodes = nodes.filter((n) => n.tone === 'live' || n.tone === 'warn').map((n) => n.code)
 
-  const submitCommand = async () => {
-    const clean = command.trim()
-    if (!clean || sending) return
-    setSending(true)
-    try {
-      await onSubmitCommand(clean, targetCode, isNewTaskMode, newTaskIntent)
-      setCommand('')
-      if (composeNewTaskMode) onSetComposeNewTaskMode(false)
-    } finally {
-      setSending(false)
-    }
-  }
-
-  const mention = matchMention(command, caretPos)
-  const mentionOptions = filterMentionOptions(nodes, mention?.query ?? null)
-
-  const applyMention = (code: string) => {
-    if (!mention) return
-    const inserted = insertMention(command, caretPos, mention.start, code)
-    setCommand(inserted.text)
-    setTargetCode(code)
-    setCaretPos(inserted.caret)
-    setMentionIndex(0)
-    requestAnimationFrame(() => {
-      const ta = textareaRef.current
-      if (!ta) return
-      ta.focus()
-      ta.setSelectionRange(inserted.caret, inserted.caret)
-    })
-  }
-
-  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    void submitCommand()
-  }
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionOptions.length > 0) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault()
-        const delta = event.key === 'ArrowDown' ? 1 : -1
-        setMentionIndex((index) => (index + delta + mentionOptions.length) % mentionOptions.length)
-        return
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
-        const option = mentionOptions[Math.min(mentionIndex, mentionOptions.length - 1)]
-        if (option) applyMention(option.code)
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setCaretPos(-1)
-        return
-      }
-    }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      void submitCommand()
-    }
-  }
 
   const handlePopoverReply = async (event: FormEvent) => {
     event.preventDefault()
