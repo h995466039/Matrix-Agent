@@ -79,3 +79,21 @@ node F:\tmp\测试项目群\demo-scenarios.mjs   # 有头、约 30 秒，自动�
 $env:RELAY_PI_COMMAND = 'pi'
 # 重启服务后新建任务，观察真实耗时、日志流与推断质量
 ```
+
+
+## 真实 PI 执行验证（2026-12-12 补充）
+
+不是探针，而是通过平台真实派发一次运行：
+
+| 项 | 结果 |
+|---|---|
+| 实例 | 独立进程端口 4100，数据 .relay-realpi，**未设置** RELAY_PI_COMMAND（走 PATH 上的真实 pi） |
+| 仓库 | web-console（项目代码 PIREAL，允许引擎仅 PI） |
+| 任务 | 单仓运行：写 pi-smoke.txt |
+| 运行 | RUN-2PNR2D → **passed**，耗时 **30s**，状态流 running → waiting → passed |
+| 产出 | 分支 elay/MSN-H9PSAN/PIREAL/TSK-V6W38F/RUN-2PNR2D，提交 3ed5807，pi-smoke.txt +1 行，内容为 hello from real pi |
+| 用量 | 日志 usage：input 11678 / output 98 tokens，cost ≈ \.0018 |
+| 模型 | opencode-go/deepseek-v4.1-flash（RELAY 读取 PI 原生配置） |
+| 结论 | 平台调用真实 PI 可正常执行、流式输出、写入隔离工作区并提交检查点 |
+
+**顺带发现**：启动时 RELAY_PROBE_ON_START=false，bootstrap 里 PI 显示 status=offline，但派发仍成功（运行时按需解析）。建议在 UI 上区分“未探针/离线”，避免误导。
