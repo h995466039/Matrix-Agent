@@ -70,6 +70,7 @@ import {
   resetUiScale,
 } from './desktop'
 import { getCopy } from './i18n'
+import { applyRunEvent } from './state/runUpdates'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
@@ -448,9 +449,7 @@ function WarRoomApp({
         if (type === 'run.updated' && payload && typeof payload === 'object') {
           const ev = payload as { runId?: string; patch?: Partial<Run> }
           if (ev.runId && ev.patch) {
-            setRuns((curr) =>
-              curr.map((r) => (r.id === ev.runId ? { ...r, ...ev.patch } : r)),
-            )
+            setRuns((curr) => applyRunEvent(curr, type, payload))
             return
           }
         }
@@ -460,19 +459,7 @@ function WarRoomApp({
             event?: { text?: string; textEn?: string }
           }
           if (ev.runId && ev.event?.text) {
-            setRuns((curr) =>
-              curr.map((r) =>
-                r.id === ev.runId
-                  ? {
-                      ...r,
-                      lastEvent: ev.event!.text!,
-                      lastEventEn: ev.event!.textEn ?? ev.event!.text!,
-                      currentActivity: ev.event!.text!,
-                      currentActivityEn: ev.event!.textEn ?? ev.event!.text!,
-                    }
-                  : r,
-              ),
-            )
+            setRuns((curr) => applyRunEvent(curr, type, payload))
             return
           }
         }
