@@ -85,3 +85,16 @@ npm --prefix frontend run build
 | 主题/缩放/侧栏 | `usePreferences.ts` |
 
 新增界面的临时状态时，先判断属于哪个域；不属于任何域再新建 `useXxx.ts`，不要塞回 App。服务端数据缓存（spaces/missions/runs/...）仍留在 App，属于数据层而非 UI 状态。
+
+### 前端命令表单（WarRoomCanvas 拆分后）
+
+| 模块 | 职责 |
+|---|---|
+| `state/mentions.ts` | `@仓库` 匹配、候选过滤、插入文本与光标计算（纯函数） |
+| `state/useAudiencePicker.ts` | 受众下拉开关 + 点击外部关闭 + Escape 关闭 |
+| `state/useCommandComposer.ts` | 草稿、受众目标、任务意图、发送态、光标追踪、`@` 键盘交互与提交 |
+| `components/warroom/CommandBar.tsx` | 表单标记：受众菜单、textarea、提及浮层、发送按钮 |
+
+`WarRoomCanvas` 现在只负责：订阅 composer/audience 的返回值、自动高度 effect、轨道渲染与手势。
+
+**新增表单能力时**：输入/发送相关加在 `useCommandComposer`，纯文本运算加在 `mentions.ts`，新 UI 元素加在 `CommandBar`；不要再把状态塞回画布。
