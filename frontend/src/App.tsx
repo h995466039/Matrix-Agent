@@ -33,8 +33,6 @@ import {
   executeMissionAction as apiExecuteMissionAction,
   freezeMissionInterface,
   getBootstrap,
-  getCollaboration,
-  getCollaborationSummary,
   guideRun as apiGuideRun,
   pauseRun as apiPauseRun,
   probeHarnesses,
@@ -70,11 +68,11 @@ import {
 } from './desktop'
 import { getCopy } from './i18n'
 import { useEventStream } from './state/useEventStream'
+import { useMissionSnapshot } from './state/missionSnapshot'
 import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
-  CollaborationSnapshot,
   CustomAgent,
   Locale,
   Mission,
@@ -133,27 +131,7 @@ function readStoredTheme(): ThemeMode {
   }
 }
 
-function normalizeSnapshot(raw: CollaborationSnapshot): CollaborationSnapshot {
-  return {
-    ...raw,
-    threads: raw.threads ?? [],
-    edges: raw.edges ?? [],
-    messages: raw.messages ?? [],
-    turns: raw.turns ?? [],
-    escalations: raw.escalations ?? [],
-    steps: raw.steps ?? [],
-    acks: raw.acks ?? [],
-    interfaces: raw.interfaces ?? [],
-    relations: raw.relations ?? [],
-    decisions: raw.decisions ?? [],
-    progress: raw.progress ?? [],
-    verifications: raw.verifications ?? [],
-    memory: raw.memory ?? [],
-    actions: raw.actions ?? [],
-    actionLog: raw.actionLog ?? [],
-    budget: raw.budget ?? { maxTurnsPerThread: 20, defaultRoundBudget: 4 },
-  }
-}
+
 
 export default function App() {
   const [locale, setLocale] = useState<Locale>(readStoredLocale)
@@ -215,7 +193,6 @@ function WarRoomApp({
       return ''
     }
   })
-  const [snapshot, setSnapshot] = useState<CollaborationSnapshot | null>(null)
   const [composeNewTaskMode, setComposeNewTaskMode] = useState(false)
 
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(null)
@@ -230,7 +207,6 @@ function WarRoomApp({
   const [busy, setBusy] = useState(false)
   const { toast, notify, dismiss } = useToast()
 
-  const snapshotRequestRef = useRef(0)
   const refreshPromiseRef = useRef<Promise<void> | null>(null)
   const lastAlertSignatureRef = useRef('')
 
@@ -302,51 +278,8 @@ function WarRoomApp({
   const selectedMission =
     scopedMissions.find((m) => m.id === selectedMissionId) ?? scopedMissions[0]
 
-  const loadSnapshot = useCallback(async (missionId: string | undefined) => {
-    if (!missionId) {
-      snapshotRequestRef.current += 1
-      setSnapshot(null)
-      return
-    }
-    const requestId = ++snapshotRequestRef.current
-    try {
-      const data = normalizeSnapshot(await getCollaboration(missionId))
-      if (requestId === snapshotRequestRef.current) setSnapshot(data)
-    } catch {
-      // ignore transient fetch errors
-    }
-  }, [])
+  const { snapshot, setSnapshot, reload: loadSnapshot } = useMissionSnapshot(selectedMission?.id)
 
-  const loadMissionProgressive = useCallback(async (missionId: string | undefined) => {
-    if (!missionId) {
-      snapshotRequestRef.current += 1
-      setSnapshot(null)
-      return
-    }
-    const requestId = ++snapshotRequestRef.current
-    try {
-      const summary = normalizeSnapshot(await getCollaborationSummary(missionId))
-      if (requestId !== snapshotRequestRef.current) return
-      setSnapshot(summary)
-      await new Promise<void>((resolve) => {
-        window.requestAnimationFrame(() => resolve())
-      })
-      const full = normalizeSnapshot(await getCollaboration(missionId))
-      if (requestId === snapshotRequestRef.current) setSnapshot(full)
-    } catch {
-      // Summary is an optimization; fall back to the full snapshot.
-      try {
-        const full = normalizeSnapshot(await getCollaboration(missionId))
-        if (requestId === snapshotRequestRef.current) setSnapshot(full)
-      } catch {
-        // ignore transient fetch errors
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadMissionProgressive(selectedMission?.id)
-  }, [loadMissionProgressive, selectedMission?.id])
 
   useEffect(() => {
     if (!selectedMission?.id) return
