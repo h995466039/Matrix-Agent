@@ -55,3 +55,33 @@ npm --prefix frontend run build
 - `plans.ts` 的步骤生命周期（retry/accept/rework/skip/advance）仍与计划版本同文件，可迁往 `steps.ts`，并把 `interfaces`/`verification` 的 `invalidateDependentSteps` 端口改指向它。
 - 各子域仍共享 `CollaborationContext`（11 个依赖），可逐步替换为各自的 `XxxDeps`。
 - `WarRoomCanvas.tsx` 的交互层尚未拆出子组件与 hook。
+
+
+## 扩展点（2026-12 追加）
+
+### 新增一种回合类型
+
+1. 在 `backend/src/types/domain.ts` 的 `TurnKind` 联合里加成员；
+2. 在 `backend/src/collaboration/turn-protocols.ts` 的 `TURN_PROTOCOLS` 加一条协议块（或新建文件后并入注册表）。
+
+`prepareTurn` 不需要改动——它只做共享装配，然后 `sections.push(...turnProtocol(run.turn_kind))`。
+
+### 新增或收紧一个运行状态
+
+只改 `backend/src/run-state.ts` 的 `RUN_TRANSITIONS` 表。断言挂在 `RunManager.updateRun`（唯一状态写入口），任何越权转移会直接抛错；终端态集合在 `TERMINAL_RUN_STATES`。
+
+### 前端状态
+
+按域放 `frontend/src/state/`，每个域一个 hook，App 只做装配：
+
+| 域 | 文件 |
+|---|---|
+| 运行事件归并（纯函数） | `runUpdates.ts` |
+| SSE 订阅与防抖 | `useEventStream.ts` |
+| 反馈提示 | `useToast.ts` |
+| 任务快照与请求竞态 | `missionSnapshot.ts` |
+| 空间/任务选择 | `useMissionSelection.ts` |
+| 浮层与抽屉 | `useOverlayState.ts` |
+| 主题/缩放/侧栏 | `usePreferences.ts` |
+
+新增界面的临时状态时，先判断属于哪个域；不属于任何域再新建 `useXxx.ts`，不要塞回 App。服务端数据缓存（spaces/missions/runs/...）仍留在 App，属于数据层而非 UI 状态。
