@@ -2,10 +2,7 @@ import {
   AlertTriangle,
   ArrowUp,
   AtSign,
-  CheckCircle2,
   ChevronDown,
-  Copy,
-  Download,
   FolderGit2,
   Loader2,
   MessageSquare,
@@ -19,7 +16,6 @@ import {
   Rewind,
   ScanEye,
   Send,
-  ShieldCheck,
   Snowflake,
   Sparkles,
   Users,
@@ -50,8 +46,9 @@ import {
 } from './orbitLayout'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, KeyboardEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { copyText, saveTextFile } from '../../desktop'
+import { saveTextFile } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
+import { CanvasBanners } from './CanvasBanners'
 import type {
   Approval,
   CollaborationSnapshot,
@@ -1504,93 +1501,26 @@ export function WarRoomCanvas({
         </div>
       ) : null}
 
-      {mission && !composeNewTaskMode && replaying ? null : mission &&
-        !composeNewTaskMode &&
-        canApprovePlan &&
-        snapshot?.plan &&
-        coordinatorActions.length === 0 ? (
-        <div className="wr-float-banner">
-          <div className="wr-float-banner__copy">
-            <strong>{t('方案已生成，确认后将同时通知各仓库开工', 'Plan ready to start')}</strong>
-            <p>{snapshot.plan.summary}</p>
-          </div>
-          <button
-            type="button"
-            className="button button--primary button--sm"
-            disabled={busy}
-            onClick={onPrimaryAction}
-          >
-            <ShieldCheck size={14} />
-            {t('确认并立即开工', 'Approve & start')}
-          </button>
-        </div>
-      ) : null}
-
-      {mission && !composeNewTaskMode && activePhase === 'completed' && !replaying && coordinatorActions.length === 0 ? (
-        <div className="wr-float-banner is-done">
-          <div className="wr-float-banner__copy">
-            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <CheckCircle2 size={15} style={{ color: 'var(--accent-emerald)' }} />
-              {t('需求已交付完成', 'Mission delivered')}
-            </strong>
-            <p>
-              {[
-                t(`共涉及 ${nodes.length} 个仓库`, `${nodes.length} repos`),
-                t(
-                  `修改 ${totalFiles} 个文件 (+${totalIns}/-${totalDel})`,
-                  `${totalFiles} files (+${totalIns}/-${totalDel})`,
-                ),
-                totalPassed > 0
-                  ? t(`通过 ${totalPassed} 项测试`, `${totalPassed} tests passed`)
-                  : t('未解析到测试摘要', 'no test summary parsed'),
-                t('点击任意节点可看代码差异', 'click any node for the diff'),
-              ].join(' · ')}
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
-            {nodes.some((n) => n.run?.branch) ? (
-              <button
-                type="button"
-                className="button button--ghost button--sm"
-                onClick={() => {
-                  const branches = nodes
-                    .map((n) => (n.run?.branch ? `${n.code}: ${n.run.branch}` : ''))
-                    .filter(Boolean)
-                    .join('\n')
-                  void copyText(branches).then(() =>
-                    onNotify(t('分支名已复制', 'Branches copied')),
-                  )
-                }}
-              >
-                <Copy size={12} />
-                {t('复制分支', 'Copy branches')}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="button button--ghost button--sm"
-              onClick={() => void exportDeliveryBrief()}
-            >
-              <Download size={12} />
-              {t('导出简报', 'Export MD')}
-            </button>
-            {replayable ? (
-              <button type="button" className="button button--secondary button--sm" onClick={startReplay}>
-                <Rewind size={12} />
-                {t('回放协作', 'Replay')}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="button button--secondary button--sm"
-              onClick={() => onSetComposeNewTaskMode(true)}
-            >
-              <Plus size={13} />
-              {t('发起新需求', 'New task')}
-            </button>
-          </div>
-        </div>
-      ) : null}
+      <CanvasBanners
+        missionActive={Boolean(mission) && !composeNewTaskMode}
+        replaying={replaying}
+        plan={snapshot?.plan ?? null}
+        canApprovePlan={canApprovePlan}
+        hasCoordinatorActions={coordinatorActions.length > 0}
+        busy={busy}
+        activePhase={activePhase}
+        nodes={nodes}
+        totalFiles={totalFiles}
+        totalIns={totalIns}
+        totalDel={totalDel}
+        totalPassed={totalPassed}
+        replayable={replayable}
+        onPrimaryAction={onPrimaryAction}
+        onNotify={onNotify}
+        onExportBrief={exportDeliveryBrief}
+        onStartReplay={startReplay}
+        onComposeNewTask={() => onSetComposeNewTaskMode(true)}
+      />
 
       {mission &&
       !composeNewTaskMode &&
