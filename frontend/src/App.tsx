@@ -70,6 +70,7 @@ import {
 } from './desktop'
 import { getCopy } from './i18n'
 import { useEventStream } from './state/useEventStream'
+import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
@@ -86,7 +87,6 @@ import type {
   Runner,
   Space,
   ThemeMode,
-  ToastMessage,
 } from './types'
 
 const ACTIVE_RUN_STATES = new Set<RunState>([
@@ -228,15 +228,11 @@ function WarRoomApp({
   const [portfolioOpen, setPortfolioOpen] = useState(false)
 
   const [busy, setBusy] = useState(false)
-  const [toast, setToast] = useState<ToastMessage | null>(null)
+  const { toast, notify, dismiss } = useToast()
 
   const snapshotRequestRef = useRef(0)
   const refreshPromiseRef = useRef<Promise<void> | null>(null)
   const lastAlertSignatureRef = useRef('')
-
-  const notify = useCallback((title: string, detail?: string) => {
-    setToast({ title, detail })
-  }, [])
 
   const applyBootstrap = useCallback(
     (data: Awaited<ReturnType<typeof getBootstrap>>) => {
@@ -388,9 +384,9 @@ function WarRoomApp({
 
   useEffect(() => {
     if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 4200)
+    const timer = window.setTimeout(() => dismiss(), 4200)
     return () => window.clearTimeout(timer)
-  }, [toast])
+  }, [toast, dismiss])
 
   useEffect(
     () =>
@@ -1065,7 +1061,7 @@ function WarRoomApp({
         <Toast
           title={toast.title}
           detail={toast.detail}
-          onClose={() => setToast(null)}
+          onClose={dismiss}
         />
       ) : null}
     </div>
