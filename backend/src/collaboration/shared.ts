@@ -1,5 +1,6 @@
 // Row shapes, mappers and enums shared by the collaboration domains.
 import type {
+  TurnKind,
   EdgeState,
   Harness,
   MessageAuthorType,
@@ -340,4 +341,79 @@ export function mapRelation(row: RelationRow): MissionRelation {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
+}
+
+export const MESSAGE_TYPES: MessageType[] = ['handoff', 'question', 'answer', 'decision', 'note', 'escalation']
+
+export function normalizeMessageBody(
+  value: string,
+  maxChars: number,
+): { body: string; truncated: boolean } {
+  const cleaned = value
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (cleaned.length <= maxChars) return { body: cleaned, truncated: false }
+
+  const head = cleaned.slice(0, maxChars)
+  const boundary = Math.max(
+    head.lastIndexOf('\n\n'),
+    head.lastIndexOf('\n'),
+    head.lastIndexOf('. '),
+    head.lastIndexOf('。'),
+    head.lastIndexOf('！'),
+    head.lastIndexOf('？'),
+  )
+  const cut = boundary >= Math.floor(maxChars * 0.6) ? boundary + 1 : maxChars
+  return {
+    body: `${cleaned.slice(0, cut).trimEnd()}\n\n……（详细技术内容已收进交接记录，点击节点可查看）`,
+    truncated: true,
+  }
+}
+
+export const MAX_AGENT_MESSAGE_CHARS = 1_200
+
+export function messageTopic(value: string | undefined, body: string): string {
+  const explicit = (value ?? '').replace(/\s+/g, ' ').trim()
+  const firstLine = body
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) ?? ''
+  const candidate =
+    explicit ||
+    firstLine
+      .replace(/^[#>*\-\d.)\s]+/, '')
+      .trim()
+  const sentence = (candidate.split(/(?<=[.!?。！？])\s/)[0] ?? candidate).replace(
+    /[.!?。！？]+$/,
+    '',
+  )
+  const topic = sentence.trim() || body.replace(/\s+/g, ' ').trim()
+  return topic.length > MAX_MESSAGE_TOPIC_CHARS
+    ? `${topic.slice(0, MAX_MESSAGE_TOPIC_CHARS - 1)}…`
+    : topic
+}
+
+export const MAX_QUESTION_ROUNDS = 4
+
+export const MAX_MESSAGE_TOPIC_CHARS = 96
+
+export const MESSAGE_STYLE_GUIDE = [
+  '你的消息会直接展示在作战空间给用户看，请像同事在群里正常沟通一样说话，简单直白、人人秒懂。',
+  '每条消息只说一件事：第一句直接说结论、结果，或希望对方配合做什么；最多再补 1~2 句原因或下一步。',
+  '严禁堆砌晦涩术语或内部系统词（如 handoff、worktree、thread、runId、artifact、checksum、DAG、upstream/downstream、payload、schema）。',
+  '如果必须提到接口名或文件路径，先用大白话说明是什么功能，再把具体名称放在括号里；详细技术细节放进交接文档，不要塞在消息里。',
+  '标题（topic）控制在 20 字以内，正文控制在 240 字以内，不要贴日志、堆栈、大段代码块或内心思考过程。',
+  '始终使用与任务需求相同的语言回复。',
+].join('\n')
+
+export interface RunRowLike {
+  id: string
+  mission_id: string
+  thread_id?: string | null
+  prompt: string
+  harness: Harness
+  turn_index?: number | null
+  turn_kind?: TurnKind | null
 }
