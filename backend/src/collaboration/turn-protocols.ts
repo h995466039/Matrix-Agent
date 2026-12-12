@@ -124,5 +124,5 @@ const TURN_PROTOCOLS: Readonly<Record<string, readonly string[]>> = {
 
 /** Fall back to the work protocol for kinds that need no special contract. */
 export function turnProtocol(kind: TurnKind | null | undefined): readonly string[] {
-  return TURN_PROTOCOLS[kind ?? 'work'] ?? TURN_PROTOCOLS.work
+  return (kind ? TURN_PROTOCOLS[kind] : undefined) ?? WORK_PROTOCOL
 }
