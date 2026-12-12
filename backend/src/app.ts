@@ -22,7 +22,7 @@ import {
   MissionService,
   ProjectService,
 } from './services.js'
-import { registerRoutes, type RelayServices } from './routes.js'
+import { registerRoutes, type RelayServices } from './routes/index.js'
 import { RelayMcpServer } from './mcp/server.js'
 import { registerMcpHttp } from './mcp/http.js'
 import { ApiError, sendError } from './errors.js'

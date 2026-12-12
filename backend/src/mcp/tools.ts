@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import type { ZodType } from 'zod'
-import type { RelayServices } from '../routes.js'
-import { configView, effectiveHarness, routeSchemas } from '../routes.js'
+import type { RelayServices } from '../routes/index.js'
+import { configView, effectiveHarness, routeSchemas } from '../routes/index.js'
 import type {
   ArtifactKind,
   CoordinatorConfig,

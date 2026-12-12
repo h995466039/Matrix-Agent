@@ -2,7 +2,7 @@ import type { RelayToolContext } from './tools.js'
 import { createRelayTools } from './tools.js'
 import { McpToolError, type JsonObject, type PromptDefinition, type ResourceDefinition, type ResourceTemplateDefinition, type ToolDefinition } from './types.js'
 import { buildControlPlaneSkillMarkdown, controlPlaneAddress } from '../control-plane-skill.js'
-import { configView } from '../routes.js'
+import { configView } from '../routes/index.js'
 
 const SERVER_NAME = 'relay-control-plane'
 const SERVER_VERSION = '1.0.0'
