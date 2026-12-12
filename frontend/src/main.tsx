@@ -6,6 +6,7 @@ import '@fontsource/ibm-plex-mono/500.css'
 import './styles/warroom.css'
 import './styles/nexus.css'
 import App from './App'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
 
 try {
   const storedTheme = window.localStorage.getItem('relay.theme')
@@ -16,6 +17,8 @@ try {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <PageErrorBoundary resetKey="root">
+      <App />
+    </PageErrorBoundary>
   </StrictMode>,
 )

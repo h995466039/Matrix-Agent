@@ -4159,3 +4159,76 @@ summary:focus-visible {
   .wr-hub-pill.is-faded,
   .wr-edge-pill.is-faded { opacity: 1; }
 }
+
+/* ---- Render error boundary (App root + war-room canvas) ---------------- */
+.page-error {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  overflow: auto;
+}
+
+.page-error__card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  width: min(560px, 100%);
+  padding: 28px 30px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.page-error__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-rose-soft);
+  color: var(--accent-rose);
+}
+
+.page-error__card h1 {
+  margin: 4px 0 0;
+  font-size: calc(20px * var(--ui-scale));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.page-error__card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: 1.6;
+}
+
+.page-error__card pre {
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--accent-amber);
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.page-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}

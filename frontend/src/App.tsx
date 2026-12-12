@@ -5,6 +5,7 @@ import { NewSpaceDialog } from './components/NewSpaceDialog'
 import { RegisterProjectDialog } from './components/RegisterProjectDialog'
 import { Toast } from './components/Toast'
 import { ManageModals, type ManageModalKind } from './components/warroom/ManageModals'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { PortfolioGraph } from './components/warroom/PortfolioGraph'
 import { WarRoomCanvas } from './components/warroom/WarRoomCanvas'
 import { WarRoomDrawer, type DrawerMode } from './components/warroom/WarRoomDrawer'
@@ -759,121 +760,123 @@ function WarRoomApp({
           onToggleLocale={() => onLocaleChange(locale === 'zh' ? 'en' : 'zh')}
         />
 
-        <WarRoomCanvas
-          sidebarCollapsed={sidebarCollapsed}
-          streamConnected={streamConnected}
-          space={selectedSpace}
-          mission={selectedMission}
-          snapshot={snapshot}
-          projects={projects}
-          runs={runs}
-          agents={agents}
-          pendingApprovals={pendingApprovals}
-          selectedNodeCode={drawerMode === 'node' ? selectedNodeCode : null}
-          busy={busy}
-          composeNewTaskMode={composeNewTaskMode}
-          onExpandSidebar={() => setSidebarCollapsed(false)}
-          onSelectNode={(code) => {
-            setSelectedNodeCode(code)
-            setDrawerMode('node')
-          }}
-          onOpenCoordinator={() => {
-            setSelectedNodeCode(null)
-            setDrawerMode('coordinator')
-          }}
-          onOpenMessages={() => {
-            setSelectedNodeCode(null)
-            setDrawerMode('messages')
-          }}
-          onOpenRepoChat={(code) => {
-            setSelectedNodeCode(code)
-            setDrawerMode('chat')
-          }}
-          onOpenDecisions={() => {
-            setSelectedNodeCode(null)
-            setDrawerMode('decisions')
-          }}
-          onCreateSpace={() => {
-            setEditingSpace(null)
-            setSpaceDialogOpen(true)
-          }}
-          onRegisterRepo={() => setRegisterRepoOpen(true)}
-          onPrimaryAction={handlePrimaryAction}
-          onFreezeInterface={(interfaceId) => {
-            if (!selectedMission) return
-            void runAction(
-              () => freezeMissionInterface(selectedMission.id, interfaceId),
-              t('接口契约已冻结', 'Interface frozen'),
-            )
-          }}
-          onCreateRelation={(from, to, type) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () =>
-                apiCreateMissionRelation(selectedMission.id, {
-                  fromProjectCode: from,
-                  toProjectCode: to,
-                  type,
-                  topic: t('人工关联', 'Manual relation'),
-                }),
-              t('仓库关联已建立', 'Relation created'),
-            )
-          }}
-          onDeleteRelation={(relationId) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiDeleteMissionRelation(selectedMission.id, relationId),
-              t('仓库关联已移除', 'Relation removed'),
-            )
-          }}
-          onCreateScheduleEdge={(fromThreadId, toThreadId) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiCreateEdge(selectedMission.id, fromThreadId, toThreadId),
-              t('排程门禁已建立', 'Schedule gate created'),
-            )
-          }}
-          onDeleteScheduleEdge={(edgeId) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiDeleteEdge(selectedMission.id, edgeId),
-              t('排程门禁已移除', 'Schedule gate removed'),
-            )
-          }}
-          onCreateMemory={(payload) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiCreateMissionMemory(selectedMission.id, payload),
-              t('已写入任务记忆', 'Memory added'),
-            )
-          }}
-          onUpdateMemory={(memoryId, patch) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiUpdateMissionMemory(selectedMission.id, memoryId, patch),
-              t('任务记忆已更新', 'Memory updated'),
-            )
-          }}
-          onDeleteMemory={(memoryId) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiDeleteMissionMemory(selectedMission.id, memoryId),
-              t('任务记忆已删除', 'Memory deleted'),
-            )
-          }}
-          onRequestReview={(runId) => {
-            if (!selectedMission) return Promise.resolve()
-            return runAction(
-              () => apiRequestAdversarialReview(selectedMission.id, runId),
-              t('对抗审查已入队', 'Adversarial review queued'),
-            )
-          }}
-          onSubmitCommand={handleSubmitCommand}
-          onExecuteMissionAction={handleExecuteMissionAction}
-          onLogMissionAction={handleLogMissionAction}
-          onSetComposeNewTaskMode={setComposeNewTaskMode}
-          onNotify={notify}
-        />
+        <PageErrorBoundary resetKey={`canvas:${selectedMission?.id ?? 'none'}`}>
+          <WarRoomCanvas
+            sidebarCollapsed={sidebarCollapsed}
+            streamConnected={streamConnected}
+            space={selectedSpace}
+            mission={selectedMission}
+            snapshot={snapshot}
+            projects={projects}
+            runs={runs}
+            agents={agents}
+            pendingApprovals={pendingApprovals}
+            selectedNodeCode={drawerMode === 'node' ? selectedNodeCode : null}
+            busy={busy}
+            composeNewTaskMode={composeNewTaskMode}
+            onExpandSidebar={() => setSidebarCollapsed(false)}
+            onSelectNode={(code) => {
+              setSelectedNodeCode(code)
+              setDrawerMode('node')
+            }}
+            onOpenCoordinator={() => {
+              setSelectedNodeCode(null)
+              setDrawerMode('coordinator')
+            }}
+            onOpenMessages={() => {
+              setSelectedNodeCode(null)
+              setDrawerMode('messages')
+            }}
+            onOpenRepoChat={(code) => {
+              setSelectedNodeCode(code)
+              setDrawerMode('chat')
+            }}
+            onOpenDecisions={() => {
+              setSelectedNodeCode(null)
+              setDrawerMode('decisions')
+            }}
+            onCreateSpace={() => {
+              setEditingSpace(null)
+              setSpaceDialogOpen(true)
+            }}
+            onRegisterRepo={() => setRegisterRepoOpen(true)}
+            onPrimaryAction={handlePrimaryAction}
+            onFreezeInterface={(interfaceId) => {
+              if (!selectedMission) return
+              void runAction(
+                () => freezeMissionInterface(selectedMission.id, interfaceId),
+                t('接口契约已冻结', 'Interface frozen'),
+              )
+            }}
+            onCreateRelation={(from, to, type) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () =>
+                  apiCreateMissionRelation(selectedMission.id, {
+                    fromProjectCode: from,
+                    toProjectCode: to,
+                    type,
+                    topic: t('人工关联', 'Manual relation'),
+                  }),
+                t('仓库关联已建立', 'Relation created'),
+              )
+            }}
+            onDeleteRelation={(relationId) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiDeleteMissionRelation(selectedMission.id, relationId),
+                t('仓库关联已移除', 'Relation removed'),
+              )
+            }}
+            onCreateScheduleEdge={(fromThreadId, toThreadId) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiCreateEdge(selectedMission.id, fromThreadId, toThreadId),
+                t('排程门禁已建立', 'Schedule gate created'),
+              )
+            }}
+            onDeleteScheduleEdge={(edgeId) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiDeleteEdge(selectedMission.id, edgeId),
+                t('排程门禁已移除', 'Schedule gate removed'),
+              )
+            }}
+            onCreateMemory={(payload) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiCreateMissionMemory(selectedMission.id, payload),
+                t('已写入任务记忆', 'Memory added'),
+              )
+            }}
+            onUpdateMemory={(memoryId, patch) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiUpdateMissionMemory(selectedMission.id, memoryId, patch),
+                t('任务记忆已更新', 'Memory updated'),
+              )
+            }}
+            onDeleteMemory={(memoryId) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiDeleteMissionMemory(selectedMission.id, memoryId),
+                t('任务记忆已删除', 'Memory deleted'),
+              )
+            }}
+            onRequestReview={(runId) => {
+              if (!selectedMission) return Promise.resolve()
+              return runAction(
+                () => apiRequestAdversarialReview(selectedMission.id, runId),
+                t('对抗审查已入队', 'Adversarial review queued'),
+              )
+            }}
+            onSubmitCommand={handleSubmitCommand}
+            onExecuteMissionAction={handleExecuteMissionAction}
+            onLogMissionAction={handleLogMissionAction}
+            onSetComposeNewTaskMode={setComposeNewTaskMode}
+            onNotify={notify}
+          />
+        </PageErrorBoundary>
       </div>
 
       <WarRoomDrawer
