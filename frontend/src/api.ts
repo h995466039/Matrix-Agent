@@ -1,4 +1,6 @@
 import type {
+  ApiFailure,
+  ApiSuccess,
   Approval,
   ArtifactItem,
   CollaborationSnapshot,
@@ -54,23 +56,6 @@ export function setAuthToken(token: string): void {
   } catch {
     // Storage may be unavailable; the token then only lives for this call.
   }
-}
-
-interface ApiSuccess<T> {
-  ok: true
-  data: T
-  serverTime: string
-}
-
-interface ApiFailure {
-  ok: false
-  error: {
-    code: string
-    message: string
-    messageEn?: string
-    details?: unknown
-  }
-  serverTime: string
 }
 
 export class ApiClientError extends Error {
