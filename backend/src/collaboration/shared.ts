@@ -196,6 +196,8 @@ export function clampText(value: string, maxBytes: number): string {
   return `${buffer.subarray(0, maxBytes).toString('utf8')}\n\n[truncated]`
 }
 
+export const MAX_HANDOFF_BYTES = 1024 * 1024
+
 export const MAX_MESSAGE_BYTES = 16 * 1024
 
 export function stepIsSettled(

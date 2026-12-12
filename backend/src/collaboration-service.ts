@@ -1,9 +1,12 @@
 import { CollaborationDomain, type CollaborationContext, type CollaborationLogger } from './collaboration/domain.js'
 import { MissionMemoryService } from './collaboration/memory.js'
 import { MissionPlanService } from './collaboration/plans.js'
+import { buildAnalysisPrompt, buildAnswerPrompt, evaluateStepAcceptance } from './collaboration/prompts.js'
+import { readOutbox } from './collaboration/outbox.js'
 import {
   ACTIVE_TURN_STATES,
   DEFAULT_TURN_BUDGET,
+  MAX_HANDOFF_BYTES,
   MEMORY_KINDS,
   MEMORY_STATES,
   ACCEPTANCE_CHECK_KINDS,
@@ -94,9 +97,6 @@ import { makeId, nowIso, parseJson, sha256 } from './util.js'
 const MAX_AGENT_MESSAGE_CHARS = 1_200
 const MAX_HUMAN_MESSAGE_CHARS = 4_000
 const MAX_MESSAGE_TOPIC_CHARS = 96
-const MAX_HANDOFF_BYTES = 1024 * 1024
-const MAX_OUTBOX_BYTES = 256 * 1024
-const MAX_OUTBOX_MESSAGES = 20
 const MAX_QUESTION_ROUNDS = 4
 
 /**
@@ -307,12 +307,6 @@ function messageTopic(value: string | undefined, body: string): string {
   return topic.length > MAX_MESSAGE_TOPIC_CHARS
     ? `${topic.slice(0, MAX_MESSAGE_TOPIC_CHARS - 1)}…`
     : topic
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
 }
 
 const MESSAGE_TYPES: MessageType[] = ['handoff', 'question', 'answer', 'decision', 'note', 'escalation']
@@ -1538,7 +1532,7 @@ export class CollaborationService extends CollaborationDomain {
       kind: 'answer',
       task: `回答：${question.slice(0, 32)}`,
       taskEn: 'Quick answer',
-      prompt: this.buildAnswerPrompt(mission, thread, question),
+      prompt: buildAnswerPrompt(mission, thread, question),
       skipCoordinator: true,
     })
   }
@@ -1560,7 +1554,7 @@ export class CollaborationService extends CollaborationDomain {
       projectId: thread.projectId,
       task: `回答：${question.slice(0, 32)}`,
       taskEn: 'Quick answer',
-      prompt: this.buildAnswerPrompt(mission, thread, question),
+      prompt: buildAnswerPrompt(mission, thread, question),
       threadId: thread.id,
       turnIndex,
       turnKind: 'answer',
@@ -1610,28 +1604,6 @@ export class CollaborationService extends CollaborationDomain {
     return zh
       ? `收到：「${preview}」。我是 ${thread.projectCode} 仓库的 ${thread.role}，本轮使用本地快速回复，未读取代码。需要代码证据时请转为调研或开发。`
       : `Got it: "${preview}". I am ${thread.projectCode} (${thread.role}) replying locally without reading code. Switch to research or build when evidence is needed.`
-  }
-
-  private buildAnswerPrompt(
-    mission: MissionRowLite,
-    thread: MissionThread,
-    question: string,
-  ): string {
-    return [
-      '## 快速问答模式',
-      `你是 ${thread.projectCode}（${thread.projectName}）的仓库智能体。`,
-      '本轮只回答用户的问题。禁止读取仓库文件、运行命令、修改文件、生成实现计划或写交接包。',
-      '如果这个问题必须查看代码才能准确回答，请直接说明，并建议用户转为“调研”或“开发”任务。',
-      '',
-      '## 任务背景',
-      mission.brief,
-      '',
-      '## 用户问题',
-      question,
-      '',
-      '## 输出要求',
-      '用用户使用的语言直接回答，保持简短。不要输出工具调用或文件操作。',
-    ].join('\n')
   }
 
   /**
@@ -1823,7 +1795,7 @@ export class CollaborationService extends CollaborationDomain {
         const run = await this.createTurn(missionId, thread.id, {
           kind: 'analysis',
           task: `Analyze impact: ${mission.name}`.slice(0, 200),
-          prompt: this.buildAnalysisPrompt(mission, thread, candidates, candidate.focus),
+          prompt: buildAnalysisPrompt(mission, thread, candidates, candidate.focus),
           skipCoordinator: true,
         })
         dispatched.push(run)
@@ -1849,93 +1821,6 @@ export class CollaborationService extends CollaborationDomain {
       return
     }
     await this.maybeFinalizeAnalysis(missionId)
-  }
-
-  private buildAnalysisPrompt(
-    mission: MissionRowLite,
-    thread: MissionThread,
-    candidates: Array<{ projectCode: string; focus: string }>,
-    focus: string,
-  ): string {
-    const roster = candidates
-      .map((candidate) => `- ${candidate.projectCode}${candidate.focus ? `: ${candidate.focus}` : ''}`)
-      .join('\n')
-    return [
-      '## Repository analysis round',
-      'Do not modify code in this turn. Read the repository and return evidence-based findings.',
-      `Mission: ${mission.name}`,
-      `Mission brief: ${mission.brief}`,
-      `Your repository: ${thread.projectCode} (${thread.projectName}) — role: ${thread.role}`,
-      focus ? `Coordinator focus: ${focus}` : '',
-      '',
-      'Repositories in this collaboration space:',
-      roster || '- (none listed)',
-      '',
-      'Decide for yourself:',
-      '1. Is your repository actually involved in this task?',
-      '2. If yes, what scope would you implement and what would you explicitly not touch?',
-      '3. Which other repositories do you need to interface with, on which topic, and what do you expect from them?',
-      '4. What is the relationship between your repository and the other repositories: is one a parent/child layer, a superior/subordinate, or a build/runtime dependency?',
-      '5. Which questions or risks require a human decision before implementation?',
-      '',
-      'Write `.relay/outbox.json` before finishing with this shape:',
-      '```json',
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          status: 'completed',
-          summary: 'one-paragraph analysis result',
-          analysis: {
-            involved: true,
-            confidence: 'high | medium | low',
-            summary: 'why your repository is or is not involved',
-            scope: ['concrete implementation scope'],
-            steps: [
-              {
-                title: 'one executable milestone',
-                description: 'what this step delivers',
-                dependsOn: ['OTHER_PROJECT_CODE'],
-                acceptance: ['concrete acceptance criterion'],
-                acceptanceChecks: [
-                  {
-                    label: 'concrete acceptance criterion',
-                    kind: 'test | artifact | manual',
-                    required: true,
-                  },
-                ],
-              },
-            ],
-            interfaces: [
-              {
-                project: 'OTHER_PROJECT_CODE',
-                topic: 'interface topic',
-                expectation: 'what you need from that repository',
-                direction: 'provides | consumes | both',
-              },
-            ],
-            relations: [
-              {
-                project: 'OTHER_PROJECT_CODE',
-                type: 'depends_on | parent_of | child_of | reports_to | supervises | interface',
-                topic: 'short relationship topic',
-                detail: 'evidence from this repository that explains the relationship',
-                confidence: 0.8,
-              },
-            ],
-            questions: ['question for the coordinator or a human'],
-            risks: ['risk worth tracking'],
-          },
-        },
-        null,
-        2,
-      ),
-      '```',
-      'Relationship semantics: depends_on = this repository needs the target; parent_of = the target is a lower layer contained by this repository; child_of = this repository is a lower layer of the target; reports_to = this repository is subordinate to the target; supervises = the target is subordinate to this repository; interface = peers exchange a contract.',
-      '`acceptanceChecks` is optional: use `required: false` for advisory criteria; required checks must be reported by the work turn before the step can be auto-accepted.',
-      'If your repository is not involved, set `analysis.involved` to false and explain why. Do not invent interfaces or relationships.',
-    ]
-      .filter((line) => line !== '')
-      .join('\n')
   }
 
   private buildImplementationPrompt(
@@ -1980,7 +1865,7 @@ export class CollaborationService extends CollaborationDomain {
   ): Promise<void> {
     const mission = this.missionRow(run.missionId)
     const analysis = this.readAnalysis(mission)
-    const outbox = this.readOutbox(run)
+    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
     const failed = run.state === 'failed' || run.state === 'canceled'
     const raw = outbox?.analysis ?? null
     const previous = analysis.reports.find(
@@ -2576,7 +2461,7 @@ export class CollaborationService extends CollaborationDomain {
       await this.runs.completeRun(run.id, 'Plan alignment superseded by a newer plan.')
       return
     }
-    const outbox = this.readOutbox(run)
+    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
     const ack = outbox?.planAck
     const failed = run.state === 'failed' || run.state === 'canceled'
     const state: MissionPlanAck['state'] = failed
@@ -2730,7 +2615,7 @@ export class CollaborationService extends CollaborationDomain {
       await this.runs.completeRun(run.id, 'No plan to verify.')
       return
     }
-    const outbox = this.readOutbox(run)
+    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
     const reported = outbox?.verification
     const checks: MissionVerification['checks'] =
       reported?.checks?.length
@@ -3953,7 +3838,7 @@ export class CollaborationService extends CollaborationDomain {
       return
     }
 
-    const outbox = this.readOutbox(run)
+    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
     if (run.turnKind === 'review' && run.parentRunId) {
       this.applyCrossReview(run, outbox)
     }
@@ -4177,8 +4062,8 @@ export class CollaborationService extends CollaborationDomain {
       filesTouched: evidence.filesTouched,
       hasHandoff,
     })
-    const outbox = this.readOutbox(run)
-    const evaluation = this.evaluateStepAcceptance(step, run, decision, outbox)
+    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
+    const evaluation = evaluateStepAcceptance(step, run, decision, outbox)
     const needsRework = decision.decision === 'rework' || evaluation.failed
     this.sqlUpdateStep(step.id, {
       acceptance_checks_json: JSON.stringify(evaluation.checks),
@@ -4234,88 +4119,6 @@ export class CollaborationService extends CollaborationDomain {
         {},
       ).autoAccept !== false
     )
-  }
-
-  private evaluateStepAcceptance(
-    step: MissionStep,
-    run: Run,
-    decision: MissionDecision,
-    outbox: OutboxDocument | null,
-  ): { checks: StepAcceptanceCheck[]; passed: boolean; failed: boolean; note: string } {
-    const checks: StepAcceptanceCheck[] = (
-      step.acceptanceChecks.length > 0
-        ? step.acceptanceChecks
-        : acceptanceChecksFromStep({ acceptance: step.acceptance })
-    ).map((check) => ({ ...check }))
-    const evidenceCheck =
-      checks.find((check) => check.kind === 'evidence') ??
-      (() => {
-        const created: StepAcceptanceCheck = {
-          label: '测试或交接证据',
-          kind: 'evidence',
-          required: true,
-          state: 'pending',
-          detail: '',
-        }
-        checks.push(created)
-        return created
-      })()
-    const evidence = run.evidence
-    evidenceCheck.state = decision.decision === 'accept' ? 'passed' : 'failed'
-    evidenceCheck.detail = [
-      `tests ${evidence.testsPassed} passed / ${evidence.testsFailed} failed`,
-      `${evidence.filesTouched} files touched`,
-      run.handoffArtifactId ? 'handoff attached' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
-    for (const report of outbox?.selfCheck ?? []) {
-      const label = String(report.label ?? '').trim()
-      if (!label) continue
-      const state: StepAcceptanceCheck['state'] =
-        report.state === 'failed'
-          ? 'failed'
-          : report.state === 'passed'
-            ? 'passed'
-            : 'pending'
-      const detail = String(report.detail ?? '').trim()
-      const match = checks.find(
-        (check) => acceptanceKey(check.label) === acceptanceKey(label),
-      )
-      if (match) {
-        match.state = state
-        if (detail) match.detail = detail
-      } else {
-        checks.push({
-          label,
-          kind: 'manual',
-          required: false,
-          state,
-          detail,
-        })
-      }
-    }
-    const failed = checks.filter((check) => check.state === 'failed')
-    const unreported = checks.filter(
-      (check) =>
-        check.required &&
-        check.kind !== 'evidence' &&
-        check.state === 'pending',
-    )
-    const passed =
-      decision.decision === 'accept' &&
-      failed.length === 0 &&
-      unreported.length === 0
-    const note = passed
-      ? decision.reason || '证据与自检满足接受条件。'
-      : failed.length > 0
-        ? `${decision.reason} 未通过：${failed.map((check) => check.label).join('、')}`
-        : unreported.length > 0
-          ? `等待人工验收：以下验收项没有自检结果：${unreported
-              .map((check) => check.label)
-              .join('、')}`
-          : decision.reason || '证据不足，等待人工验收。'
-    return { checks, passed, failed: failed.length > 0, note }
   }
 
   private applyRiskGates(run: Run, thread: MissionThread): void {
@@ -4393,284 +4196,6 @@ export class CollaborationService extends CollaborationDomain {
   // -------------------------------------------------------------------------
   // Outbox and routing
   // -------------------------------------------------------------------------
-
-  private readOutbox(run: Run): OutboxDocument | null {
-    if (!run.worktree) return null
-    try {
-      const worktree = fs.realpathSync.native(run.worktree)
-      const outboxPath = path.resolve(worktree, '.relay', 'outbox.json')
-      if (!outboxPath.startsWith(`${worktree}${path.sep}`)) return null
-      if (!fs.existsSync(outboxPath)) return null
-      const stat = fs.statSync(outboxPath)
-      if (stat.size > MAX_OUTBOX_BYTES) {
-        this.recordProtocolWarning(run, `outbox.json is ${stat.size} bytes; limit is ${MAX_OUTBOX_BYTES}.`)
-        return null
-      }
-      const raw = fs.readFileSync(outboxPath, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
-      const record = asRecord(parsed)
-      if (!record) {
-        this.recordProtocolWarning(run, 'outbox.json is not a JSON object.')
-        return null
-      }
-      const messages = Array.isArray(record.messages)
-        ? record.messages.slice(0, MAX_OUTBOX_MESSAGES).map((item) => {
-            const message = asRecord(item) ?? {}
-            return {
-              to: text(message.to, '*'),
-              type: text(message.type, 'note') as MessageType,
-              ...(typeof message.topic === 'string' ? { topic: message.topic } : {}),
-              body: clampText(text(message.body), MAX_MESSAGE_BYTES),
-              ...(message.requiresHuman === true ? { requiresHuman: true } : {}),
-              ...(typeof message.parentId === 'string' ? { parentId: message.parentId } : {}),
-            }
-          })
-        : []
-      const handoff = asRecord(record.handoff)
-      const analysis = asRecord(record.analysis)
-      return {
-        ...(typeof record.schemaVersion === 'number' ? { schemaVersion: record.schemaVersion } : {}),
-        ...(typeof record.status === 'string'
-          ? { status: record.status as OutboxDocument['status'] }
-          : {}),
-        ...(typeof record.summary === 'string' ? { summary: record.summary } : {}),
-        handoff: handoff
-          ? {
-              title: text(handoff.title, 'Handoff'),
-              kind: text(handoff.kind, 'note'),
-              summary: text(handoff.summary),
-              content: clampText(text(handoff.content), MAX_HANDOFF_BYTES),
-            }
-          : null,
-        analysis: analysis
-          ? {
-              involved: analysis.involved === true || analysis.involved === false
-                ? analysis.involved
-                : undefined,
-              confidence: text(analysis.confidence),
-              summary: text(analysis.summary),
-              scope: Array.isArray(analysis.scope)
-                ? analysis.scope.filter((item): item is string => typeof item === 'string')
-                : [],
-              steps: Array.isArray(analysis.steps)
-                ? analysis.steps
-                    .map((item) => {
-                      const entry = asRecord(item)
-                      if (!entry) return undefined
-                      return {
-                        title: text(entry.title),
-                        description: text(entry.description),
-                        dependsOn: Array.isArray(entry.dependsOn)
-                          ? entry.dependsOn.filter(
-                              (value): value is string => typeof value === 'string',
-                            )
-                          : [],
-                        acceptance: Array.isArray(entry.acceptance)
-                          ? entry.acceptance.filter(
-                              (value): value is string => typeof value === 'string',
-                            )
-                          : [],
-                        acceptanceChecks: Array.isArray(entry.acceptanceChecks)
-                          ? entry.acceptanceChecks
-                              .map((value) => {
-                                const check = asRecord(value)
-                                if (!check) return undefined
-                                return {
-                                  label: text(check.label),
-                                  kind: text(check.kind) || 'manual',
-                                  required: check.required !== false,
-                                }
-                              })
-                              .filter(
-                                (value): value is NonNullable<typeof value> =>
-                                  Boolean(value),
-                              )
-                          : [],
-                      }
-                    })
-                    .filter((item): item is NonNullable<typeof item> => Boolean(item))
-                : [],
-              interfaces: Array.isArray(analysis.interfaces)
-                ? analysis.interfaces
-                    .map(
-                      (
-                        item,
-                      ): NonNullable<OutboxAnalysis['interfaces']>[number] | undefined => {
-                      const entry = asRecord(item)
-                      if (!entry) return undefined
-                      const direction =
-                        entry.direction === 'provides' ||
-                        entry.direction === 'consumes' ||
-                        entry.direction === 'both'
-                          ? entry.direction
-                          : 'both'
-                      return {
-                        project: text(entry.project),
-                        topic: text(entry.topic),
-                        expectation: text(entry.expectation),
-                        direction,
-                        contract: clampText(text(entry.contract), MAX_HANDOFF_BYTES),
-                        version:
-                          typeof entry.version === 'number' && entry.version > 0
-                            ? Math.floor(entry.version)
-                            : 1,
-                      }
-                    })
-                    .filter(
-                      (item): item is NonNullable<typeof item> => Boolean(item),
-                    )
-                : [],
-              relations: Array.isArray(analysis.relations)
-                ? analysis.relations
-                    .map(
-                      (
-                        item,
-                      ): NonNullable<OutboxAnalysis['relations']>[number] | undefined => {
-                        const entry = asRecord(item)
-                        if (!entry) return undefined
-                        return {
-                          project: text(entry.project),
-                          type: text(entry.type),
-                          topic: text(entry.topic),
-                          detail: text(entry.detail),
-                          ...(typeof entry.confidence === 'number'
-                            ? { confidence: entry.confidence }
-                            : {}),
-                        }
-                      },
-                    )
-                    .filter(
-                      (item): item is NonNullable<typeof item> => Boolean(item),
-                    )
-                : [],
-              questions: Array.isArray(analysis.questions)
-                ? analysis.questions.filter(
-                    (item): item is string => typeof item === 'string',
-                  )
-                : [],
-              risks: Array.isArray(analysis.risks)
-                ? analysis.risks.filter(
-                    (item): item is string => typeof item === 'string',
-                  )
-                : [],
-            }
-          : null,
-        verification: asRecord(record.verification)
-          ? {
-              passed:
-                asRecord(record.verification)?.passed === true
-                  ? true
-                  : asRecord(record.verification)?.passed === false
-                    ? false
-                    : undefined,
-              summary: text(asRecord(record.verification)?.summary),
-              checks: Array.isArray(asRecord(record.verification)?.checks)
-                ? ((asRecord(record.verification)!.checks as unknown[])
-                    .map((item) => {
-                      const entry = asRecord(item)
-                      if (!entry) return undefined
-                      const state =
-                        entry.state === 'failed' ||
-                        entry.state === 'pending' ||
-                        entry.state === 'blocked'
-                          ? entry.state
-                          : 'passed'
-                      return {
-                        label: text(entry.label, 'check'),
-                        state,
-                        detail: text(entry.detail),
-                      }
-                    })
-                    .filter(
-                      (item): item is NonNullable<typeof item> => Boolean(item),
-                    ) as NonNullable<OutboxVerification['checks']>)
-                : [],
-            }
-          : null,
-        planAck: asRecord(record.planAck)
-          ? {
-              state:
-                asRecord(record.planAck)?.state === 'changes_requested'
-                  ? 'changes_requested'
-                  : 'accepted',
-              note: text(asRecord(record.planAck)?.note),
-              ...(Array.isArray(asRecord(record.planAck)?.steps)
-                ? {
-                    steps: (asRecord(record.planAck)!.steps as unknown[])
-                      .map((item) => {
-                        const entry = asRecord(item)
-                        if (!entry) return undefined
-                        return {
-                          title: text(entry.title),
-                          description: text(entry.description),
-                          dependsOn: Array.isArray(entry.dependsOn)
-                            ? entry.dependsOn.filter(
-                                (value): value is string => typeof value === 'string',
-                              )
-                            : [],
-                          acceptance: Array.isArray(entry.acceptance)
-                            ? entry.acceptance.filter(
-                                (value): value is string => typeof value === 'string',
-                              )
-                            : [],
-                          acceptanceChecks: Array.isArray(entry.acceptanceChecks)
-                            ? entry.acceptanceChecks
-                                .map((value) => {
-                                  const check = asRecord(value)
-                                  if (!check) return undefined
-                                  return {
-                                    label: text(check.label),
-                                    kind: text(check.kind) || 'manual',
-                                    required: check.required !== false,
-                                  }
-                                })
-                                .filter(
-                                  (value): value is NonNullable<typeof value> =>
-                                    Boolean(value),
-                                )
-                            : [],
-                        }
-                      })
-                      .filter(
-                        (item): item is NonNullable<typeof item> => Boolean(item),
-                      ),
-                  }
-                : {}),
-            }
-          : null,
-        selfCheck: Array.isArray(record.selfCheck)
-          ? record.selfCheck
-              .map((item) => {
-                const entry = asRecord(item)
-                if (!entry) return undefined
-                const state: 'passed' | 'failed' | 'pending' | undefined =
-                  entry.state === 'failed'
-                    ? 'failed'
-                    : entry.state === 'passed'
-                      ? 'passed'
-                      : entry.state === 'pending'
-                        ? 'pending'
-                        : undefined
-                return {
-                  label: text(entry.label),
-                  ...(state ? { state } : {}),
-                  detail: text(entry.detail),
-                }
-              })
-              .filter(
-                (item): item is NonNullable<typeof item> => Boolean(item),
-              )
-          : null,
-        messages,
-      }
-    } catch (error) {
-      this.recordProtocolWarning(
-        run,
-        `Unable to parse outbox.json: ${error instanceof Error ? error.message : String(error)}`,
-      )
-      return null
-    }
-  }
 
   private handoffFromOutbox(run: Run, outbox: OutboxDocument): HandoffDraft | null {
     if (!outbox.handoff || !outbox.handoff.content?.trim()) return null
