@@ -53,7 +53,12 @@ jobs:
       - run: npm --prefix frontend run build
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      - run: node tests/ui/run-all.mjs
+      # The browser cases in tests/ui/cases.mjs still target the legacy
+      # multi-page console (.app-shell / .primary-nav), which no longer exists.
+      # Run the API scenarios (24) here; the current war-room UI is covered by
+      # scripts/e2e-warroom.mjs, which is Windows/local-only for now because it
+      # hardcodes an F:\ temp root.
+      - run: node tests/ui/run-all.mjs --api-only
         env:
           RELAY_REPORT_DIR: ${{ runner.temp }}/relay-ui-reports
           RELAY_TEST_ROOT: ${{ runner.temp }}/relay-acceptance
