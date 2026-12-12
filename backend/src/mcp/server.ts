@@ -1,5 +1,5 @@
-import type { RelayToolContext } from './tools.js'
-import { createRelayTools } from './tools.js'
+import type { RelayToolContext } from './tools/index.js'
+import { createRelayTools } from './tools/index.js'
 import { McpToolError, type JsonObject, type PromptDefinition, type ResourceDefinition, type ResourceTemplateDefinition, type ToolDefinition } from './types.js'
 import { buildControlPlaneSkillMarkdown, controlPlaneAddress } from '../control-plane-skill.js'
 import { configView } from '../routes/index.js'
