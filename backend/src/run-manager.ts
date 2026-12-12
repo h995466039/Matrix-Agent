@@ -37,6 +37,7 @@ import { nativeDefaults } from './engine-config.js'
 import { classifyFailure } from './failure-classifier.js'
 import { StepTracker } from './step-tracker.js'
 import { RunLogWriter, readLogPage } from './logs.js'
+import { assertRunTransition } from './run-state.js'
 import { makeId, nowIso, parseJson, truncateText } from './util.js'
 import { RunReader } from './runs/reader.js'
 import { getSteps, projectRow, rawRun } from './runs/store.js'
@@ -2418,6 +2419,12 @@ export class RunManager {
 
 
   private updateRun(runId: string, fields: Record<string, string | number | null>): void {
+    if (typeof fields.state === 'string') {
+      const current = rawRun(this.db, runId)
+      if (current && current.state !== fields.state) {
+        assertRunTransition(current.state, fields.state as RunState, runId)
+      }
+    }
     const entries = Object.entries(fields)
     if (!entries.length) return
     const sets = entries.map(([key]) => `${key} = ?`).join(', ')
