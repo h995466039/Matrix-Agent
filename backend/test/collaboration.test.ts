@@ -744,9 +744,40 @@ test('Agent messages get a plain headline and long details are moved to the hand
   }
 })
 
+test('Long discussions show latest messages, page backwards and retain unresolved escalations', async () => {
+  const root = makeTempDir('relay-message-pages-')
+  const instance = await createTestApp(root)
+  const { app, services: { collaboration } } = instance
+  try {
+    const repo = await createProject(app, root, 'WEB')
+    const created = await app.inject({ method: 'POST', url: '/api/v1/missions', payload: {
+      name: 'History', owner: 'Ada', projectIds: [repo.id], brief: 'Review a long discussion.',
+    } })
+    assert.equal(created.statusCode, 201, created.body)
+    const { mission } = created.json().data
+    const escalation = collaboration.createHumanEscalation(mission.id, mission.threads[0].id, 'Outstanding decision')
+    for (let i = 1; i <= 205; i++) collaboration.sendHumanMessage(mission.id, { body: `Note ${i}` })
+    const snapshot = collaboration.getSnapshot(mission.id)
+    assert.equal(snapshot.hasEarlierMessages, true)
+    assert.equal(snapshot.messages.length, 200)
+    assert.equal(snapshot.messages[0].body, 'Note 6')
+    assert.equal(snapshot.messages.at(-1)?.body, 'Note 205')
+    assert.ok(snapshot.escalations.some(item => item.id === escalation.id))
+    const url = `/api/v1/missions/${mission.id}/messages`
+    const cursor = snapshot.messages[0].seq
+    const older = (await app.inject({ method: 'GET', url: `${url}?before=${cursor}&limit=2` })).json().data.items
+    assert.deepEqual(older.map((item: { body: string }) => item.body), ['Note 4', 'Note 5'])
+    const newer = (await app.inject({ method: 'GET', url: `${url}?after=${cursor}&limit=1` })).json().data.items
+    assert.equal(newer[0].body, 'Note 7')
+  } finally {
+    await instance.close()
+  }
+})
+
 test('Auth token protects the API while health stays public', async () => {
   const root = makeTempDir('relay-auth-')
   const app = await createRelayApp({
+    env: {},
     dataDir: `${root}/data`,
     host: '127.0.0.1',
     port: 0,

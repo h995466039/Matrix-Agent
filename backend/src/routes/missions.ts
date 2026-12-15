@@ -4,6 +4,8 @@ import type { MissionService } from '../services.js'
 import { ok, okCompressed, parseWith, parseOptionalEnum, withIdempotency } from './helpers.js'
 import { missionStatusSchema, createMissionSchema, dispatchProjectsSchema, patchMissionSchema, dispatchRunSchema, cancelMissionSchema } from './schemas.js'
 import type { RelayServices } from './types.js'
+import { JointTests } from '../collaboration/joint-tests.js'
+import { z } from 'zod'
 
 export function registerMissionsRoutes(
   app: FastifyInstance,
@@ -11,6 +13,18 @@ export function registerMissionsRoutes(
   prefix: string,
 ): void {
 
+
+  const joint = new JointTests(services)
+  const jointRoute = `${prefix}/missions/:missionId/joint-tests`
+  app.get(jointRoute, async request => {
+    const { missionId } = request.params as { missionId: string }
+    return ok(joint.status(missionId))
+  })
+  app.post(jointRoute, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const body = parseWith(z.object({ revision: z.string().regex(/^[a-f0-9]{64}$/) }).strict(), request.body)
+    return withIdempotency(request, reply, services.idempotency, 200, () => joint.start(missionId, body.revision))
+  })
 
   app.get(`${prefix}/missions`, async (request, reply) => {
     const query = request.query as { status?: string; q?: string; spaceId?: string }

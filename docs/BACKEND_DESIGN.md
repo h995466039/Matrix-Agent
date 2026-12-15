@@ -228,7 +228,8 @@ export interface HarnessAdapter {
 | 方法 | 路径 | 说明 | 请求参数 / Body | 返回数据结构 |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | 控制平面存活与版本探测 | 无 | `{ status: "nominal" \| "degraded", uptimeSec, activeRuns, dbOk }` |
-| `GET` | `/bootstrap` | 前端首屏全量初始化快照（替代静态 mock 数据） | 无 | `{ missions: Mission[], runs: Run[], approvals: Approval[], projects: Project[], config: PlatformConfig, ticker: TickerEvent[] }` |
+| `GET` | `/bootstrap` | 前端初始化，`runs` 仅包含最近 120 个摘要，不能据此统计全局在途回合 | 无 | `{ missions: Mission[], runs: Run[], approvals: Approval[], projects: Project[], config: PlatformConfig, ticker: TickerEvent[], ... }` |
+| `GET` | `/cockpit` | 只读调度快照；运行与排队分计，跨空间持锁者单列，引擎和去重待办保持全局 | `spaceId?` | [`CockpitSnapshot`](../backend/src/cockpit-types.ts)，含 `snapshotSeq`、`coverage`、`runs`、`externalHolders`、`requests`、`resources`、`agents` |
 | `GET` | `/ticker` | 获取最近控制平面事件播报 | `?limit=30` | `{ items: TickerEvent[] }` |
 
 ---
@@ -294,7 +295,7 @@ export interface HarnessAdapter {
 | `GET` | `/projects` | 获取纳管仓库列表（含实时写锁与分支状态） | 无 | `{ items: Project[] }` |
 | `POST` | `/projects` | 注册新的本机 Git 仓库 | `{ code, name, nameEn?, path, allowedHarnesses, worktreeRoot?, autoCrossReview?, policy? }` | `201 { project: Project }` |
 | `PATCH` | `/projects/:projectId` | 更新仓库允许引擎、自动交叉审查或策略 | `{ allowedHarnesses?, autoCrossReview?, worktreeRoot?, policy? }` | `{ project: Project }` |
-| `POST` | `/projects/:projectId/unlock` | 申请或强制释放仓库写锁（遵循审批策略） | `{ force?: boolean, reason?: string }` | `{ project: Project, approvalCreated?: Approval }` |
+| `POST` | `/projects/:projectId/unlock` | 申请或强制释放仓库写锁（遵循审批策略） | `{ force?: boolean, reason?: string, expectedHolderRunId?: string, expectedAttempt?: number, expectedApprovalRequired?: boolean }` | `{ project: Project, approvalCreated?: Approval }` |
 
 ---
 
@@ -404,7 +405,8 @@ export interface HarnessAdapter {
   - Windows 安全的进程与协议层：`cross-spawn`（`shell: false`、`windowsHide: true`）、Windows `taskkill /PID <pid> /T /F` 进程树终止、严格 LF/CRLF JSONL 帧解码与单行上限保护。
   - 真实 Git Worktree 生命周期、单写者互斥锁与排队调度、真实 `git diff` 采集、可解释测试摘要解析、产物落盘与 SHA-256 校验下载、上下文胶囊导出、崩溃重启 `recoverStaleRuns()` 与优雅停机清理。
   - `PI`、`DSH`（headless JSON + stdin）、`OPENCODE`（CLI JSON）三适配器与 `--version` 探针。
-  - 写锁强制释放审批（`POST /projects/:projectId/unlock` + `POST /approvals/:approvalId/decide` 事务联动）。
+  - 写锁强制释放审批：驾驶舱提交 `POST /projects/:projectId/unlock` 时成对传入确认过的 `expectedHolderRunId` 和 `expectedAttempt`，同时传入 `expectedApprovalRequired`。持有者、尝试或策略变化返回 `409 WRITER_LOCK_CONFLICT`，不停止新回合。旧调用方仍可省略这三项。
+  - `approvalCreated.state=pending` 表示原回合已停止、仓库仍持锁。待审期间不能重复申请或直接取消回合。`POST /approvals/:approvalId/decide` 在同一事务内复核持锁人及 `approval.holderAttempt`，批准才取消回合并释放写锁；驳回仍持锁且不会自动恢复。后续补位以调度结果为准。
 - **能力边界与待后续 M4 补齐**：
   - `DSH` 首版使用 `headless --json`（未启用 `node-pty`），`OPENCODE` 首版使用 `run --format json`（未接入 `local-api`）；三者运行中 `guide`/`pause`/`resume` 均如实声明为不支持并返回 `422 CAPABILITY_UNSUPPORTED`。
   - `contractChange` / `stagePromote` / `externalPush` 自动策略拦截与自动异构交叉审查已在第 10 节完成（M4），`PlatformConfigRuntime.approvalInterceptionSupport` 四项均为 `true`。
@@ -446,8 +448,6 @@ export interface HarnessAdapter {
 - **Agent API**：`GET/POST /agents`、`GET/PATCH/DELETE /agents/:id`；`bootstrap` 返回 `agents`；`agent.updated` 通过 SSE 推送；删除被线程或运行引用的档案时清空引用而不破坏历史。
 - **调度集成**：`POST /missions/:id/runs` 和 `POST /threads/:id/turns` 接受 `agentId`；Run 写入 `agent_id/agent_name/agent_name_en/agent_accent/agent_icon` 快照，RunManager 将人设前置到 prompt；显式 `harness` 优先于 Agent 默认引擎；停用 Agent 返回 `409 AGENT_DISABLED`。
 - **线程绑定**：`mission_threads.agent_id` 持久化 Agent 绑定，`PATCH /threads/:id` 可切换；协作房间展示 Agent 徽标与选择器。
-- **主题**：深色（默认）/浅色双主题，CSS 变量统一到 `tokens.css`，主题写入 `document.documentElement.dataset.theme` 与 `.app-shell[data-theme]`，门户弹窗与抽屉同步继承。
-- **视觉素材**：`frontend/public/art/` 存放生成的指挥台/档案库主视觉（中继门场景与蓝图版本，1920×1080）与 4 个内置 Agent 徽章（256px）；`AgentBadge` 对内置档案显示徽章，自定义档案继续使用可选的 Lucide 图标，避免把演示素材绑死到用户数据。指挥台以生成主视觉为舞台，叠加交付率仪表、计数 KPI、信号条与卡片徽章水印。
-- **动效**：舞台缓慢漂移、扫描线、粒子、仪表绘制、KPI 计数、看板/档案卡错峰入场与实时波形均由 CSS/轻量 hook 实现，无动画库依赖；`frontend/src/useCountUp.ts` 负责数字缓动。所有动效同时遵循系统 `prefers-reduced-motion` 与设置中的 `motionMode: reduced`。
-- **静态托管**：`@fastify/static` 使用通配路由而不是启动时快照文件列表，`npm run build` 替换的新 hash 资源无需重启即可访问；`assets/` 返回一年 immutable 缓存，`index.html` 返回 `no-cache`。
-- **验证**：后端 35 个测试、前端 typecheck/lint/build、API 24 + Playwright 12 个验收场景全部通过；新增 `ui/agent-profiles` 覆盖创建、线程绑定、派发选择与停用/删除生命周期。
+- **主题与视觉**：由 `frontend/src/styles/workspace.css` 定义双主题，`control.css` 组织全局驾驶舱，`progress.css` 组织交付卡和回合记录。主视觉、透明中枢与内置 Agent 头像由本机托管，动效遵循系统和平台减弱动效偏好。
+- **静态托管**：`@fastify/static` 使用通配路由；`assets/` 返回一年 immutable 缓存，`index.html` 返回 `no-cache`。`npm start` 检查前端 `src`、`public`、构建配置和后端源码变化。
+- **当前验收**：见[测试计划](../tests/TEST_PLAN.md)和[驾驶舱改造记录](COCKPIT_REVIEW.md)。

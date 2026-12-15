@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { mergeMissionRuns, pendingDecisions } from './state/workspace'
 import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
 import { DesktopTitleBar } from './components/DesktopTitleBar'
 import { NewSpaceDialog } from './components/NewSpaceDialog'
@@ -6,8 +7,7 @@ import { RegisterProjectDialog } from './components/RegisterProjectDialog'
 import { Toast } from './components/Toast'
 import { ManageModals } from './components/warroom/ManageModals'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
-import { PortfolioGraph } from './components/warroom/PortfolioGraph'
-import { WarRoomCanvas } from './components/warroom/WarRoomCanvas'
+import { WorkspaceHeader, WorkspaceHome } from './components/warroom/WorkspaceHome'
 import { WarRoomDrawer } from './components/warroom/WarRoomDrawer'
 import { WarRoomSidebar } from './components/warroom/WarRoomSidebar'
 import {
@@ -17,6 +17,8 @@ import {
   approveMissionPlan,
   askRepoThread as apiAskRepoThread,
   cancelMission,
+  controlMission,
+  replyToMessage,
   cancelRun as apiCancelRun,
   createAgent as apiCreateAgent,
   createEdge as apiCreateEdge,
@@ -33,6 +35,7 @@ import {
   executeMissionAction as apiExecuteMissionAction,
   freezeMissionInterface,
   getBootstrap,
+  getCockpit,
   guideRun as apiGuideRun,
   pauseRun as apiPauseRun,
   probeHarnesses,
@@ -46,6 +49,7 @@ import {
   reworkMissionStep,
   saveConfig as apiSaveConfig,
   sendMessage,
+  skipMissionStep,
   startMissionAnalysis,
   startMissionImplementation,
   unlockProject as apiUnlockProject,
@@ -53,6 +57,7 @@ import {
   updateMissionMemory as apiUpdateMissionMemory,
   updateProject as apiUpdateProject,
   updateSpace as apiUpdateSpace,
+  type EngineCapacity,
   type CreateAgentPayload,
   type CreateSpacePayload,
   type RegisterProjectPayload,
@@ -66,34 +71,33 @@ import {
 } from './desktop'
 import { getCopy } from './i18n'
 import { useEventStream } from './state/useEventStream'
+import { useCockpitView } from './state/useCockpitView'
 import { useMissionSnapshot } from './state/missionSnapshot'
-import { useMissionSelection } from './state/useMissionSelection'
+import { readNavigation, useMissionSelection } from './state/useMissionSelection'
 import { useOverlayState } from './state/useOverlayState'
 import { usePreferences } from './state/usePreferences'
 import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
+  CockpitSnapshot,
   CustomAgent,
   Locale,
   Mission,
   MissionAction,
   MissionIntent,
+  MissionMessage,
   PlatformConfig,
   Project,
   Run,
-  RunState,
-  Runner,
+  InboxItem,
   Space,
+  ThreadHealth,
 } from './types'
 
-const ACTIVE_RUN_STATES = new Set<RunState>([
-  'running',
-  'paused',
-  'waiting',
-  'blocked',
-  'queued',
-])
+const PortfolioGraph = lazy(() => import('./components/warroom/PortfolioGraph').then(module => ({ default: module.PortfolioGraph })))
+
+const WarRoomCanvas = lazy(() => import('./components/warroom/WarRoomCanvas').then(module => ({ default: module.WarRoomCanvas })))
 
 const EMPTY_CONFIG: PlatformConfig = {
   autonomyLevel: 'approve-critical',
@@ -166,6 +170,16 @@ function WarRoomApp({
   const [missions, setMissions] = useState<Mission[]>([])
   const [runs, setRuns] = useState<Run[]>([])
   const [approvals, setApprovals] = useState<Approval[]>([])
+  const [focusedApprovalId, setFocusedApprovalId] = useState('')
+  const [capacity, setCapacity] = useState<EngineCapacity[]>([])
+  const [cockpit, setCockpit] = useState<CockpitSnapshot | null>(null)
+  const [syncFailed, setSyncFailed] = useState(false)
+  const [expired, setExpired] = useState(false)
+  const cockpitStale = !cockpit || cockpit.coverage !== 'complete' || expired || syncFailed
+  const cockpitView = useCockpitView(cockpit, spaces)
+  const [threadHealth, setThreadHealth] = useState<ThreadHealth[]>([])
+  const [inbox, setInbox] = useState<InboxItem[]>([])
+  const [globalInbox, setGlobalInbox] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [agents, setAgents] = useState<CustomAgent[]>([])
   const [config, setConfig] = useState<PlatformConfig>(EMPTY_CONFIG)
@@ -191,45 +205,88 @@ function WarRoomApp({
     setPortfolioOpen,
   } = useOverlayState()
 
+  const [inspectRun, setInspectRun] = useState<Pick<Run, 'id' | 'attempt' | 'missionId' | 'projectId'>>()
+  const [returnToHome, setReturnToHome] = useState(false)
+  const [home, setHome] = useState(() => readNavigation('relay.page') !== 'task')
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [busy, setBusy] = useState(false)
+  const showHome = home || (!selectedMission && !selectedSpace)
+  useEffect(() => {
+    if (loadState !== 'ready') return
+    try {
+      sessionStorage.setItem('relay.page', showHome ? 'home' : 'task')
+      sessionStorage.setItem('relay.missionId', composeNewTaskMode ? '' : selectedMission?.id ?? '')
+      sessionStorage.setItem('relay.spaceId', selectedSpace?.id ?? '')
+    } catch { /* optional preference */ }
+  }, [showHome, loadState, composeNewTaskMode, selectedMission?.id, selectedSpace?.id])
   const { toast, notify, dismiss } = useToast()
+  const lastCockpit = useRef<CockpitSnapshot | null>(null)
+  useEffect(() => {
+    const previous = lastCockpit.current
+    lastCockpit.current = cockpit
+    if (!cockpit || cockpit.coverage !== 'complete' || previous?.coverage !== 'complete' || !showHome) return
+    const waiting = new Map(previous.runs.filter(run => run.state === 'queued' && run.gate?.kind === 'writer_lock').map(run => [run.id, run]))
+    if (!waiting.size) return
+    const changed = cockpit.runs.find(run => {
+      const original = waiting.get(run.id)
+      return original && run.attempt === original.attempt && run.projectId === original.projectId &&
+        (!cockpitView.spaceId || run.spaceId === cockpitView.spaceId) && (run.state === 'running' ||
+          (run.state === 'queued' && !cockpit.resources.locks.some(lock => lock.projectId === run.projectId &&
+            lock.holderRunId === original.gate?.holderRunId && lock.holderAttempt === original.gate?.holderAttempt)))
+    })
+    if (changed) notify(changed.state === 'running' ? t('原回合已补位', 'Queued turn is running')
+      : t('原锁已释放，等待重新调度', 'Previous lock released. Awaiting dispatch.'),
+      `${t(changed.missionName, changed.missionNameEn || changed.missionName)} · ${changed.id}`)
+  }, [cockpit, cockpitView.spaceId, notify, showHome, t])
 
   const refreshPromiseRef = useRef<Promise<void> | null>(null)
   const lastAlertSignatureRef = useRef('')
 
   const applyBootstrap = useCallback(
     (data: Awaited<ReturnType<typeof getBootstrap>>) => {
-      const sortedMissions = [...data.missions].sort((a, b) =>
+      const sortedMissions = data.missions.toSorted((a, b) =>
         (b.updated ?? '').localeCompare(a.updated ?? ''),
       )
+      setLoadState('ready')
       setMissions(sortedMissions)
       setRuns(data.runs)
       setApprovals(data.approvals)
+      setInbox(data.inbox ?? [])
+      setCapacity(data.capacity ?? [])
+      setThreadHealth(data.threadHealth ?? [])
       setProjects(data.projects)
       setConfig(data.config)
       if (data.agents) setAgents(data.agents)
-      if (data.spaces) {
-        setSpaces(data.spaces)
-        setSelectedSpaceId((curr) =>
-          data.spaces!.some((s) => s.id === curr) ? curr : data.spaces![0]?.id ?? '',
-        )
-      }
-      setSelectedMissionId((curr) => {
-        if (sortedMissions.some((m) => m.id === curr)) return curr
-        return sortedMissions[0]?.id ?? ''
-      })
+      // Selection resolves stale IDs against the current list. Do not clear a new
+      // space just because an older bootstrap response was still in flight.
+      if (data.spaces) setSpaces(data.spaces)
     },
     [],
   )
 
   const refreshAll = useCallback(
     async (quiet = false): Promise<void> => {
-      if (refreshPromiseRef.current) return refreshPromiseRef.current
+      // A mutation may finish during an SSE refresh that still holds old data.
+      // Queue one trailing read instead of silently acknowledging the old response.
+      if (refreshPromiseRef.current) {
+        await refreshPromiseRef.current
+        if (refreshPromiseRef.current) return refreshPromiseRef.current
+      }
       const task = (async () => {
         try {
           const data = await getBootstrap()
           applyBootstrap(data)
+          try {
+            const next = data.missions.length ? await getCockpit() : null
+            setCockpit(next)
+            setExpired(false)
+            setSyncFailed(false)
+          } catch {
+            setSyncFailed(true)
+          }
         } catch (error) {
+          setSyncFailed(true)
+          setLoadState(previous => previous === 'ready' ? previous : 'failed')
           if (!quiet) {
             notify(
               t('控制平面连接失败', 'Control-plane connection failed'),
@@ -250,27 +307,27 @@ function WarRoomApp({
     void refreshAll()
   }, [refreshAll])
 
-
-  const { snapshot, setSnapshot, reload: loadSnapshot } = useMissionSnapshot(selectedMission?.id)
-
-
   useEffect(() => {
-    if (!selectedMission?.id) return
-    try {
-      window.localStorage.setItem('relay.missionId', selectedMission.id)
-    } catch {
-      // ignore
-    }
-  }, [selectedMission?.id])
+    if (!cockpit) return
+    const timer = window.setTimeout(() => setExpired(true), 30_000)
+    return () => window.clearTimeout(timer)
+  }, [cockpit])
+
+
+  const viewMissionId = !showHome && !composeNewTaskMode ? selectedMission?.id : undefined
+  const { snapshot: latest, setSnapshot, reload: loadSnapshot, failed: snapshotFailed } = useMissionSnapshot(viewMissionId)
+  const snapshot = latest?.mission.id === viewMissionId ? latest : null
+  const missionRuns = useMemo(() => mergeMissionRuns(snapshot, runs), [snapshot, runs])
+  const activeMission = useRef(selectedMission?.id)
+  useEffect(() => { activeMission.current = selectedMission?.id }, [selectedMission?.id])
+
 
   useEffect(() => {
     // The fixed sidebar would eat the whole canvas on a phone-sized window, so
     // narrow viewports start collapsed and reopen only on explicit request.
     if (typeof window.matchMedia !== 'function') return
     const query = window.matchMedia('(max-width: 900px)')
-    const handleChange = (event: MediaQueryListEvent) => {
-      if (event.matches) setSidebarCollapsed(true)
-    }
+    const handleChange = (event: MediaQueryListEvent) => setSidebarCollapsed(event.matches)
     query.addEventListener('change', handleChange)
     return () => query.removeEventListener('change', handleChange)
   }, [])
@@ -292,48 +349,76 @@ function WarRoomApp({
     [],
   )
 
-  const hasActiveRuns = runs.some((r) => ACTIVE_RUN_STATES.has(r.state))
+  const hasActiveRuns = missions.some(m => m.activeRuns > 0) || !!cockpit?.runs.length
+  const hasMissions = missions.length > 0
   useEffect(() => {
-    if (!hasActiveRuns) return
-    const timer = window.setInterval(() => {
+    if (!hasMissions) return
+    const sync = () => {
       void refreshAll(true)
-      if (selectedMission?.id) void loadSnapshot(selectedMission.id)
-    }, 6_000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveRuns, loadSnapshot, refreshAll, selectedMission?.id])
+      if (viewMissionId) void loadSnapshot(viewMissionId)
+    }
+    const timer = window.setInterval(sync, hasActiveRuns || syncFailed ? 6_000 : 20_000)
+    const onVisible = () => { if (!document.hidden) sync() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [hasActiveRuns, hasMissions, syncFailed, loadSnapshot, refreshAll, viewMissionId])
 
   const streamConnected = useEventStream({
-    missionId: selectedMission?.id,
+    missionId: viewMissionId,
+    snapshotSeq: cockpit?.snapshotSeq,
     refreshAll,
     loadSnapshot,
     setRuns,
   })
 
-  const runAction = async (fn: () => Promise<unknown>, successTitle?: string) => {
+  const submitForm = async (fn: () => Promise<unknown>, successTitle?: string) => {
     setBusy(true)
     try {
       await fn()
       if (successTitle) notify(successTitle)
       await refreshAll(true)
-      if (selectedMission?.id) await loadSnapshot(selectedMission.id)
-    } catch (error) {
-      notify(t('操作失败', 'Action failed'), apiErrorMessage(error, locale))
+      if (activeMission.current) await loadSnapshot(activeMission.current)
     } finally {
       setBusy(false)
     }
   }
 
-  const pendingApprovals = approvals.filter((a) => a.state === 'pending')
-  const pendingEscalationsCount = (snapshot?.escalations ?? []).filter(
-    (e) => e.state === 'pending',
-  ).length
-  const openDecisionsCount = (snapshot?.decisions ?? []).filter(
-    (d) => d.state === 'needs_human',
-  ).length
-  const pendingDecisionsCount =
-    pendingApprovals.length + pendingEscalationsCount + openDecisionsCount
+  // Forms handle a rejected request inline, so they retain the user's text.
+  // One-click actions have no local error area and use the workspace toast.
+  const runAction = async (fn: () => Promise<unknown>, successTitle?: string) => {
+    try {
+      await submitForm(fn, successTitle)
+    } catch (error) {
+      notify(t('操作失败', 'Action failed'), apiErrorMessage(error, locale))
+    }
+  }
 
-  const activeRunCount = runs.filter((r) => ACTIVE_RUN_STATES.has(r.state)).length
+  const submit = async (send: () => Promise<unknown>, title: string) => {
+    try {
+      await submitForm(send, title)
+      return true
+    } catch (error) {
+      notify(t('操作失败', 'Action failed'), apiErrorMessage(error, locale))
+      return false
+    }
+  }
+
+  const pendingApprovals = approvals.filter(item => item.state === 'pending')
+  if (focusedApprovalId) {
+    pendingApprovals.sort((left, right) => Number(right.id === focusedApprovalId) - Number(left.id === focusedApprovalId))
+  }
+  const inboxMessages = useMemo(() => {
+    const merged = new Map<string, MissionMessage>(inbox.map(item => [item.id, item]))
+    for (const item of snapshot?.escalations ?? []) if (item.state === 'pending') merged.set(item.id, item)
+    return [...merged.values()]
+  }, [inbox, snapshot])
+  const pendingDecisionsCount = cockpit?.summary.pendingActions ?? (pendingApprovals.length + inboxMessages.length +
+    pendingDecisions(snapshot, inboxMessages).length + missions.filter(m => m.deliveryState === 'pending').length)
+
+  const activeRunCount = missions.reduce((total, m) => total + m.activeRuns, 0)
 
   useEffect(() => {
     const sig = `${selectedMission?.id ?? ''}:${selectedMission?.phase ?? ''}:${pendingDecisionsCount}`
@@ -345,55 +430,23 @@ function WarRoomApp({
     if (pendingDecisionsCount > 0) {
       bridge?.notify?.(
         t('有事项等你拍板', 'Decision needed'),
-        `${selectedMission.name} · ${t(`${pendingDecisionsCount} 项待处理`, `${pendingDecisionsCount} pending`)}`,
+        t(`全部空间 · ${pendingDecisionsCount} 项待处理`, `All spaces · ${pendingDecisionsCount} pending`),
       )
     } else if (selectedMission.phase === 'completed') {
-      bridge?.notify?.(t('需求已交付完成', 'Mission completed'), selectedMission.name)
+      bridge?.notify?.(t('任务执行完成', 'Mission completed'), selectedMission.name)
     }
   }, [pendingDecisionsCount, selectedMission, t])
 
-  const runners: Runner[] = config.harnesses.map((h) => ({
-    harness: h.harness,
-    status: h.enabled ? h.status : 'offline',
-    latency: `${h.latencyMs} ms`,
-    queue: h.queue,
-  }))
-
-  const handlePrimaryAction = () => {
-    if (!selectedMission) return
-    const activePhase = snapshot?.mission.phase ?? selectedMission.phase ?? 'draft'
-    const planState = snapshot?.plan?.state
-    if (
-      planState === 'aligned' &&
-      !['implementing', 'verifying', 'completed', 'canceled'].includes(activePhase)
-    ) {
-      void runAction(
-        () => startMissionImplementation(selectedMission.id),
-        t('已启动并发实现', 'Implementation started'),
-      )
-      return
-    }
-    if (snapshot?.plan && planState !== 'aligned' && planState !== 'superseded') {
-      void runAction(async () => {
-        await approveMissionPlan(selectedMission.id)
-        await startMissionImplementation(selectedMission.id)
-      }, t('方案已确认，各仓库开始并发干活', 'Plan approved & started'))
-      return
-    }
-    if (activePhase === 'draft') {
-      void runAction(
-        () => startMissionAnalysis(selectedMission.id),
-        t('已启动仓库分析', 'Repository analysis started'),
-      )
-    }
-  }
-
-  const handleExecuteMissionAction = async (action: MissionAction) => {
-    if (!selectedMission) return
-    await runAction(
-      () => apiExecuteMissionAction(selectedMission.id, action.id, action.kind),
-      action.label,
+  const handleExecuteMissionAction = async (action: MissionAction, rework?: { stepId: string; reason: string }) => {
+    if (!selectedMission) return false
+    const ok = await submit(
+      () => apiExecuteMissionAction(selectedMission.id, action.id, action.kind, rework),
+      action.kind === 'approve_plan' || action.kind === 'start_implementation'
+        ? t('已提交执行，请查看各回合的调度状态', 'Execution requested. Check each turn for dispatch status.')
+        : t(action.label, action.labelEn),
     )
+    if (!ok && activeMission.current === selectedMission.id) void loadSnapshot(selectedMission.id)
+    return ok
   }
 
   const handleLogMissionAction = (action: MissionAction) => {
@@ -401,7 +454,7 @@ function WarRoomApp({
     void apiExecuteMissionAction(selectedMission.id, action.id, action.kind)
       .then((result) => {
         setSnapshot((current) =>
-          current
+          current?.mission.id === selectedMission.id
             ? {
                 ...current,
                 actionLog: [result.log, ...(current.actionLog ?? [])].slice(0, 30),
@@ -419,8 +472,8 @@ function WarRoomApp({
     intent: MissionIntent = 'build',
   ) => {
     if (asNewTask || !selectedMission) {
-      if (!selectedSpace) return
-      await runAction(async () => {
+      if (!selectedSpace) return false
+      return submit(async () => {
         const title = text.length > 36 ? `${text.slice(0, 35).trimEnd()}…` : text
         const created = await apiCreateSpaceTask(selectedSpace.id, {
           name: title,
@@ -428,58 +481,54 @@ function WarRoomApp({
           intent,
         })
         setSelectedMissionId(created.id)
-        await loadSnapshot(created.id)
+        setSelectedSpaceId(selectedSpace.id)
+        setComposeNewTaskMode(false)
       }, intent === 'ask'
-        ? t('新问题已创建，正在收齐仓库回复', 'Question created; collecting repo replies')
-        : t('新需求已创建并启动分析', 'Task created & analyzing'))
-      return
+        ? t('问题已发送', 'Question sent')
+        : t('任务已创建', 'Task created'))
     }
 
     if (targetCode !== 'ALL') {
-      const targetRun = runs.find(
-        (r) =>
-          r.missionId === selectedMission.id &&
-          r.projectCode.toUpperCase() === targetCode.toUpperCase() &&
-          ACTIVE_RUN_STATES.has(r.state),
-      )
-      if (targetRun) {
-        await runAction(
-          () => apiGuideRun(targetRun.id, text),
-          t(`已发送引导至 ${targetCode}`, `Guided ${targetCode}`),
-        )
-        return
-      }
       const targetThread = (snapshot?.threads ?? []).find(
         (th) => th.projectCode.toUpperCase() === targetCode.toUpperCase(),
       )
-      await runAction(
+      if (!targetThread) {
+        notify(t('仓库线程不可用，请重新选择接收方', 'Thread unavailable. Choose another recipient.'))
+        return false
+      }
+      return submit(
         () =>
           sendMessage(selectedMission.id, {
-            ...(targetThread ? { toThreadId: targetThread.id } : {}),
+            toThreadId: targetThread.id,
             type: 'note',
             body: text,
           }),
-        t(`消息已发送至 ${targetCode}`, `Sent to ${targetCode}`),
+        t(`已记录给 ${targetCode} 的留言，不会打断当前回合`, `Note saved for ${targetCode}. No turn was interrupted.`),
       )
-      return
     }
 
-    await runAction(
+    return submit(
       () => sendMessage(selectedMission.id, { type: 'note', body: text }),
-      t('已广播至作战室', 'Broadcast sent'),
+      t('已广播留言，不会强制中断执行', 'Broadcast recorded without interrupting turns'),
     )
   }
 
   const handleSaveSpace = async (payload: CreateSpacePayload) => {
     if (editingSpace) {
       const updated = await apiUpdateSpace(editingSpace.id, payload)
-      setSelectedSpaceId(updated.id)
+      if (selectedSpace?.id !== updated.id) {
+        setSelectedSpaceId(updated.id)
+        setSelectedMissionId('')
+      }
       setSpaceDialogOpen(false)
       setEditingSpace(null)
       await refreshAll(true)
       notify(t(`空间「${updated.name}」已更新`, 'Space updated'))
     } else {
       const created = await apiCreateSpace(payload)
+      setReturnToHome(true)
+      setHome(false)
+      setComposeNewTaskMode(true)
       setSelectedSpaceId(created.id)
       setSelectedMissionId('')
       setSpaceDialogOpen(false)
@@ -492,7 +541,7 @@ function WarRoomApp({
     const project = await apiRegisterProject(payload)
     setRegisterRepoOpen(false)
     await refreshAll(true)
-    notify(t('仓库已注册', 'Repository registered'), `${project.code} · ${project.path}`)
+    if (!spaceDialogOpen && !manageModal) notify(t('仓库已注册', 'Repository registered'), project.code)
   }
 
   const requestDesktopClose = async () => {
@@ -516,11 +565,40 @@ function WarRoomApp({
     bridge.close()
   }
 
+  const navigate = (spaceId: string, missionId: string, compose = false) => {
+    setInspectRun(undefined)
+    setSelectedSpaceId(spaceId)
+    setSelectedMissionId(missionId)
+    setComposeNewTaskMode(compose)
+    setHome(false)
+    setDrawerMode(null)
+    setSelectedNodeCode(null)
+    setPortfolioOpen(false)
+  }
+  const openMission = (id: string) => navigate(missions.find(m => m.id === id)?.spaceId ?? '', id)
+  const openSpace = (id: string) => navigate(id, missions.find(m => m.spaceId === id)?.id ?? '')
+  const openHome = () => { setHome(true); setDrawerMode(null); setComposeNewTaskMode(false) }
+  const newSpace = () => { setEditingSpace(null); setSpaceDialogOpen(true) }
+  const newTask = (spaceId: string) => {
+    if (!spaceId) return newSpace()
+    setReturnToHome(showHome)
+    navigate(spaceId, selectedSpace?.id === spaceId ? selectedMission?.id ?? '' : '', true)
+  }
+  const editSpace = (space: Space) => { setEditingSpace(space); setSpaceDialogOpen(true) }
+  const openDecisions = (global: boolean, approvalId = '') => {
+    setFocusedApprovalId(approvalId)
+    setGlobalInbox(global)
+    setSelectedNodeCode(null)
+    setDrawerMode('decisions')
+  }
+  const openSettings = () => setManageModal('settings')
+
   return (
     <div
       className="wr-root"
       data-theme={theme}
       data-motion={config.motionMode}
+      data-density={config.density}
       data-drawer={drawerMode ? 'true' : undefined}
     >
       <DesktopTitleBar
@@ -531,72 +609,123 @@ function WarRoomApp({
       <div className="wr-shell">
         <WarRoomSidebar
           collapsed={sidebarCollapsed}
+          cockpit={cockpit}
           spaces={spaces}
           missions={missions}
           selectedSpaceId={selectedSpace?.id ?? ''}
-          selectedMissionId={selectedMission?.id ?? ''}
+          selectedMissionId={composeNewTaskMode ? '' : selectedMission?.id ?? ''}
           pendingDecisionsCount={pendingDecisionsCount}
-          runners={runners}
+          home={showHome}
           theme={theme}
-          locale={locale}
           onToggleCollapse={() => setSidebarCollapsed(true)}
-          onSelectSpace={(spaceId) => {
-            setSelectedSpaceId(spaceId)
-            const first = missions.find((m) => m.spaceId === spaceId)
-            setSelectedMissionId(first?.id ?? '')
-            setComposeNewTaskMode(false)
-            setDrawerMode(null)
-            setSelectedNodeCode(null)
-          }}
-          onSelectMission={(missionId) => {
-            const target = missions.find((m) => m.id === missionId)
-            setSelectedSpaceId(target?.spaceId ?? '')
-            setSelectedMissionId(missionId)
-            setComposeNewTaskMode(false)
-            setDrawerMode(null)
-            setSelectedNodeCode(null)
-          }}
-          onCreateSpace={() => {
-            setEditingSpace(null)
-            setSpaceDialogOpen(true)
-          }}
-          onEditSpace={(space) => {
-            setEditingSpace(space)
-            setSpaceDialogOpen(true)
-          }}
-          onQuickNewTask={(spaceId) => {
-            setSelectedSpaceId(spaceId)
-            setComposeNewTaskMode(true)
-            setDrawerMode(null)
-          }}
-          onOpenDecisions={() => {
-            setSelectedNodeCode(null)
-            setDrawerMode('decisions')
-          }}
+          onHome={openHome}
+          onSelectSpace={openSpace}
+          onSelectMission={openMission}
+          onCreateSpace={newSpace}
+          onEditSpace={editSpace}
+          onQuickNewTask={newTask}
+          onOpenDecisions={() => openDecisions(true)}
           onOpenRepos={() => setManageModal('repos')}
           onOpenAgents={() => setManageModal('agents')}
-          onOpenSettings={() => setManageModal('settings')}
+          onOpenSettings={openSettings}
           onOpenPortfolio={() => setPortfolioOpen(true)}
           onToggleTheme={() => setTheme((c) => (c === 'dark' ? 'light' : 'dark'))}
           onToggleLocale={() => onLocaleChange(locale === 'zh' ? 'en' : 'zh')}
         />
 
-        <PageErrorBoundary resetKey={`canvas:${selectedMission?.id ?? 'none'}`}>
-          <WarRoomCanvas
+        <main className="workspace">
+          <WorkspaceHeader
+            home={showHome}
+            cockpit={cockpit}
+            view={cockpitView}
+            spaces={spaces}
+            hasMissions={hasMissions}
+            space={selectedSpace}
+            composing={composeNewTaskMode || !selectedMission}
+            connected={streamConnected}
+            collapsed={sidebarCollapsed}
+            onExpand={() => setSidebarCollapsed(false)}
+            onHome={openHome}
+            onEditSpace={editSpace}
+            onOpenDecisions={() => openDecisions(true)}
+            pending={pendingDecisionsCount}
+            onNewTask={() => newTask(selectedSpace?.id ?? spaces[0]?.id ?? '')}
+          />
+          {hasMissions && (syncFailed || expired || (cockpit && cockpit.coverage !== 'complete')) && <div className="cockpit-warning" role="alert">
+            {expired || cockpit?.coverage === 'stale' ? t('调度快照已过期', 'Dispatch snapshot expired')
+              : syncFailed ? t('调度同步失败', 'Dispatch sync failed') : t('调度记录不完整', 'Incomplete dispatch data')}
+            {t('，写锁操作已暂停。', '. Lock changes are disabled.')}
+            <button className="desk-link" onClick={() => void refreshAll(true)}>{t('重新同步', 'Sync again')}</button>
+          </div>}
+          <PageErrorBoundary resetKey={`workspace:${showHome}:${selectedMission?.id ?? 'none'}`}>
+          {snapshotFailed && <div role="alert" className="inline-alert is-danger">
+            {t('任务详情同步失败，当前记录可能不完整。', 'Task sync failed. History may be incomplete.')}
+            <button className="desk-link" onClick={() => void loadSnapshot(viewMissionId)}>{t('重试', 'Retry')}</button>
+          </div>}
+          <Suspense fallback={<div className="desk-fallback" role="status">{t('正在加载任务…', 'Loading task…')}</div>}>
+          {showHome ? <WorkspaceHome
+            loadState={loadState}
+            onRetry={() => { setLoadState('loading'); void refreshAll() }}
+            projects={projects}
+            spaces={spaces}
+            missions={missions}
+            engines={config.harnesses}
+            capacity={capacity}
+            threadHealth={threadHealth}
+            cockpit={cockpit}
+            stale={cockpitStale}
+            view={cockpitView}
+            onOpenRun={run => {
+              openMission(run.missionId)
+              setInspectRun({ id: run.id, attempt: run.attempt, missionId: run.missionId, projectId: run.projectId })
+              setSelectedNodeCode(run.projectCode)
+              setDrawerMode('node')
+            }}
+            pending={pendingDecisionsCount}
+            onOpenDecisions={() => openDecisions(true)}
+            onOpenPortfolio={() => setPortfolioOpen(true)}
+            onProbe={() => runAction(() => probeHarnesses(), t('引擎探测完成', 'Probe complete'))}
+            onEditSpace={editSpace}
+            onOpenSettings={openSettings}
+            onRegisterRepo={() => setRegisterRepoOpen(true)}
+            onCreateSpace={newSpace}
+            onSelectMission={openMission}
+            onNewTask={newTask}
+            onOpenRepos={() => setManageModal('repos')}
+          /> : <WarRoomCanvas
+            key={composeNewTaskMode || !selectedMission ? `space:${selectedSpace?.id}` : selectedMission.id}
             sidebarCollapsed={sidebarCollapsed}
-            streamConnected={streamConnected}
             space={selectedSpace}
             mission={selectedMission}
             snapshot={snapshot}
             projects={projects}
-            runs={runs}
+            runs={missionRuns}
             agents={agents}
-            pendingApprovals={pendingApprovals}
+            pendingApprovals={pendingApprovals.filter(item => item.missionId === selectedMission?.id)}
             selectedNodeCode={drawerMode === 'node' ? selectedNodeCode : null}
             busy={busy}
             composeNewTaskMode={composeNewTaskMode}
-            onExpandSidebar={() => setSidebarCollapsed(false)}
-            onSelectNode={(code) => {
+            onControl={async input => {
+              if (!selectedMission) return false
+              const ok = await submit(() => controlMission(selectedMission.id, input), input.action === 'hold'
+                ? t('已暂缓新的执行与验证', 'New work and verification are on hold')
+                : input.action === 'resume' ? t('已解除暂缓，未开工的计划仍需确认', 'Hold lifted. New plans still need confirmation.') : t('已同步方向并置顶到任务记忆', 'Direction shared and pinned'))
+              if (!ok) void loadSnapshot(selectedMission.id)
+              return ok
+            }}
+            onReply={async (messageId, text) => {
+              const ok = await submit(() => replyToMessage(messageId, text), t('已答复原问题', 'Reply recorded'))
+              if (!ok && viewMissionId && activeMission.current === viewMissionId) await loadSnapshot(viewMissionId)
+              return ok
+            }}
+            onEditSpace={editSpace}
+            onBack={selectedMission && !returnToHome ? () => setComposeNewTaskMode(false) : openHome}
+            onSelectNode={(code, runId) => {
+              const latestRun = cockpit?.runs.find(item => item.id === runId) ?? missionRuns.find(item => item.id === runId)
+              setInspectRun(runId ? {
+                id: runId, attempt: latestRun?.attempt, missionId: selectedMission?.id ?? '',
+                projectId: projects.find(item => item.code.toUpperCase() === code.toUpperCase())?.id ?? '',
+              } : undefined)
               setSelectedNodeCode(code)
               setDrawerMode('node')
             }}
@@ -612,16 +741,7 @@ function WarRoomApp({
               setSelectedNodeCode(code)
               setDrawerMode('chat')
             }}
-            onOpenDecisions={() => {
-              setSelectedNodeCode(null)
-              setDrawerMode('decisions')
-            }}
-            onCreateSpace={() => {
-              setEditingSpace(null)
-              setSpaceDialogOpen(true)
-            }}
-            onRegisterRepo={() => setRegisterRepoOpen(true)}
-            onPrimaryAction={handlePrimaryAction}
+            onOpenDecisions={() => openDecisions(false)}
             onFreezeInterface={(interfaceId) => {
               if (!selectedMission) return
               void runAction(
@@ -696,18 +816,31 @@ function WarRoomApp({
             onLogMissionAction={handleLogMissionAction}
             onSetComposeNewTaskMode={setComposeNewTaskMode}
             onNotify={notify}
-          />
-        </PageErrorBoundary>
+          />}
+          </Suspense>
+          </PageErrorBoundary>
+        </main>
       </div>
 
       <WarRoomDrawer
         mode={drawerMode}
         nodeCode={selectedNodeCode}
-        mission={selectedMission}
+        inspectRun={inspectRun}
+        currentRun={inspectRun && cockpit?.runs.find(item => item.id === inspectRun.id)}
+        onChangeRun={setInspectRun}
+        mission={snapshot?.mission ?? selectedMission}
         snapshot={snapshot}
         projects={projects}
-        runs={runs}
+        runs={missionRuns}
         pendingApprovals={pendingApprovals}
+        inbox={inboxMessages}
+        missions={missions}
+        globalInbox={globalInbox}
+        globalRequests={cockpit?.requests}
+        focusedApprovalId={focusedApprovalId}
+        onRefreshRequests={() => void refreshAll(true)}
+        lockActionsDisabled={cockpitStale}
+        onOpenMission={openMission}
         busy={busy}
         onClose={() => {
           setDrawerMode(null)
@@ -718,11 +851,11 @@ function WarRoomApp({
           setDrawerMode('chat')
         }}
         onGuideRun={(runId, msg) =>
-          runAction(() => apiGuideRun(runId, msg), t('引导已发送', 'Guidance sent'))
+          submitForm(() => apiGuideRun(runId, msg), t('引导已发送', 'Guidance sent'))
         }
         onSendMessage={(toThreadId, body) =>
           selectedMission
-            ? runAction(
+            ? submitForm(
                 () =>
                   sendMessage(selectedMission.id, {
                     ...(toThreadId ? { toThreadId } : {}),
@@ -735,21 +868,19 @@ function WarRoomApp({
         }
         onAskRepo={(threadId, body) =>
           selectedMission
-            ? runAction(
+            ? submitForm(
                 () => apiAskRepoThread(selectedMission.id, threadId, body),
                 t('已发送，等待仓库回答', 'Sent; waiting for the repository'),
               )
             : Promise.resolve()
         }
-        onTogglePause={async (runId) => {
-          const target = runs.find((r) => r.id === runId)
-          if (!target) return
+        onTogglePause={async (runId, state) => {
           await runAction(
             () =>
-              target.state === 'paused'
+              state === 'paused'
                 ? apiResumeRun(runId)
                 : apiPauseRun(runId, '操作员暂停'),
-            target.state === 'paused' ? t('已恢复', 'Resumed') : t('已暂停', 'Paused'),
+            state === 'paused' ? t('已恢复', 'Resumed') : t('已暂停', 'Paused'),
           )
         }}
         onCancelRun={(runId) =>
@@ -775,7 +906,7 @@ function WarRoomApp({
           selectedMission
             ? runAction(
                 () => startMissionImplementation(selectedMission.id),
-                t('并发实现已启动', 'Implementation started'),
+                t('已提交执行，请查看各回合的调度状态', 'Execution requested. Check each turn for dispatch status.'),
               )
             : Promise.resolve()
         }
@@ -794,7 +925,7 @@ function WarRoomApp({
         }
         onReworkStep={(stepId, reason) =>
           selectedMission
-            ? runAction(
+            ? submitForm(
                 () => reworkMissionStep(selectedMission.id, stepId, reason),
                 t('已退回返工', 'Returned for rework'),
               )
@@ -803,6 +934,11 @@ function WarRoomApp({
         onRetryStep={(stepId) =>
           selectedMission
             ? runAction(() => retryMissionStep(selectedMission.id, stepId), t('已重试步骤', 'Step retried'))
+            : Promise.resolve()
+        }
+        onSkipStep={(stepId) =>
+          selectedMission
+            ? runAction(() => skipMissionStep(selectedMission.id, stepId), t('已记录步骤豁免', 'Step waiver recorded'))
             : Promise.resolve()
         }
         onReanalyze={() =>
@@ -818,50 +954,77 @@ function WarRoomApp({
             ? runAction(() => freezeMissionInterface(selectedMission.id, interfaceId), t('接口已冻结', 'Interface frozen'))
             : Promise.resolve()
         }
-        onResolveDecision={(decisionId) =>
-          selectedMission
-            ? runAction(() => resolveDecision(selectedMission.id, decisionId, '已处理'), t('决策已处理', 'Decision resolved'))
-            : Promise.resolve()
+        onResolveDecision={(missionId, decisionId) =>
+          runAction(() => resolveDecision(missionId, decisionId, '已处理'), t('决策已处理', 'Decision resolved'))
         }
-        onDecideApproval={(approvalId, decision) =>
-          runAction(
-            () => apiDecideApproval(approvalId, decision),
-            decision === 'approved' ? t('已批准', 'Approved') : t('已驳回', 'Rejected'),
-          )
-        }
+        onDecideApproval={async (approvalId, decision) => {
+          const approval = pendingApprovals.find(item => item.id === approvalId)
+          if (!approval) return
+          const approve = decision === 'approved'
+          if (approval.triggerType !== 'lockRelease') {
+            return runAction(
+              () => apiDecideApproval(approvalId, decision),
+              approve ? t('已批准', 'Approved') : t('已驳回', 'Rejected'),
+            )
+          }
+          const matchesApproval = (projection: CockpitSnapshot | null) => {
+            const lock = projection?.resources.locks.find(item => item.projectCode === approval.projectCode)
+            return projection?.coverage === 'complete' && approval.holderAttempt && lock?.holderRunId === approval.runId
+              && lock.holderAttempt === approval.holderAttempt
+              && projection.requests.some(item => item.kind === 'approval' && item.id === approvalId && item.runId === approval.runId)
+          }
+          const unavailable = t('无法核对持锁回合，请刷新后重试', 'Cannot verify lock holder. Refresh and retry.')
+          if (cockpitStale || !matchesApproval(cockpit)) {
+            notify(unavailable)
+            await refreshAll(true)
+            return
+          }
+          const confirmed = await confirm({
+            title: approve ? t('核对并批准解锁', 'Review and approve unlock') : t('驳回解锁申请？', 'Reject unlock request?'),
+            body: `${approval.projectCode} · ${approval.runId} #${approval.holderAttempt} · ${approve
+              ? t('回合将被取消，写锁将释放。等待者是否开始运行以调度结果为准。', 'Cancel this run and release the lock. The scheduler decides when waiters can start.')
+              : t('持锁回合将保持停止，仓库写锁不会释放。', 'The holder will remain stopped and retain the lock.')}`,
+            confirmLabel: approve ? t('批准解锁', 'Approve unlock') : t('驳回并保持写锁', 'Reject and keep lock'),
+            cancelLabel: t('取消', 'Cancel'),
+            danger: true,
+          })
+          if (!confirmed) return
+          await runAction(async () => {
+            try {
+              if (!matchesApproval(await getCockpit())) throw new Error(unavailable)
+              const result = await apiDecideApproval(approvalId, decision)
+              if (result.approval.state === 'approved' && result.project?.writerLock === null) {
+                notify(t('审批已批准，写锁已释放', 'Approved. Lock released.'))
+              } else if (result.approval.state === 'rejected' && result.project?.writerLock === approval.runId) {
+                notify(t('已驳回，仍持锁，回合未恢复', 'Rejected. Run remains stopped and locked.'))
+              } else {
+                notify(t('审批已处理，正在更新写锁状态', 'Decision recorded. Updating lock status.'))
+              }
+            } catch (error) {
+              await refreshAll(true)
+              throw error
+            }
+          })
+        }}
         onDecideEscalation={(messageId, decision, body) =>
-          runAction(() => decideInbox(messageId, { decision, body }), t('已答复升级请求', 'Escalation answered'))
+          submitForm(() => decideInbox(messageId, { decision, body }), t('已答复升级请求', 'Escalation answered'))
         }
       />
 
       {portfolioOpen ? (
+        <Suspense fallback={<div className="desk-fallback" role="status">{t('正在加载全景…', 'Loading map…')}</div>}>
         <PortfolioGraph
           spaces={spaces}
           missions={missions}
           projects={projects}
           agents={agents}
-          runs={runs}
+          runs={cockpit?.runs ?? runs}
           approvals={approvals}
           onClose={() => setPortfolioOpen(false)}
-          onSelectMission={(missionId) => {
-            const target = missions.find((mission) => mission.id === missionId)
-            setSelectedSpaceId(target?.spaceId ?? '')
-            setSelectedMissionId(missionId)
-            setComposeNewTaskMode(false)
-            setDrawerMode(null)
-            setSelectedNodeCode(null)
-            setPortfolioOpen(false)
-          }}
-          onSelectSpace={(spaceId) => {
-            setSelectedSpaceId(spaceId)
-            const first = missions.find((mission) => mission.spaceId === spaceId)
-            setSelectedMissionId(first?.id ?? '')
-            setComposeNewTaskMode(false)
-            setDrawerMode(null)
-            setSelectedNodeCode(null)
-            setPortfolioOpen(false)
-          }}
+          onSelectMission={openMission}
+          onSelectSpace={openSpace}
         />
+        </Suspense>
       ) : null}
 
       <ManageModals
@@ -872,20 +1035,40 @@ function WarRoomApp({
         theme={theme}
         onClose={() => setManageModal(null)}
         onOpenRegisterRepo={() => setRegisterRepoOpen(true)}
-        onUnlockRepo={(projectId) =>
-          runAction(() => apiUnlockProject(projectId, { force: true }), t('写锁已释放', 'Lock released'))
-        }
+        approvals={pendingApprovals}
+        cockpit={cockpit}
+        cockpitStale={cockpitStale}
+        onOpenApproval={(approvalId) => {
+          setManageModal(null)
+          openDecisions(true, approvalId)
+        }}
+        onUnlockRepo={(projectId, target) => submitForm(async () => {
+          try {
+            const { project, approvalCreated } = await apiUnlockProject(projectId, { force: true, ...target })
+            if (approvalCreated) {
+              setApprovals(current => [approvalCreated, ...current.filter(item => item.id !== approvalCreated.id)])
+              notify(t('已申请解锁，仍持锁，等待审批。', 'Unlock requested. Lock retained pending approval.'), approvalCreated.id)
+            } else if (project.writerLock === null) {
+              notify(t('写锁已释放', 'Lock released'), project.code)
+            } else {
+              notify(t('写锁持有者已变化，请重新核对', 'Lock holder changed. Verify again.'), project.writerLock)
+            }
+          } catch (error) {
+            await refreshAll(true)
+            throw error
+          }
+        })}
         onBindRepoAgent={(projectId, agentId) =>
-          runAction(() => apiUpdateProject(projectId, { agentId }), t('默认 Agent 已更新', 'Agent updated'))
+          submitForm(() => apiUpdateProject(projectId, { agentId }), t('默认 Agent 已更新', 'Agent updated'))
         }
         onCreateAgent={(payload: CreateAgentPayload) =>
-          runAction(() => apiCreateAgent(payload), t('Agent 已创建', 'Agent created'))
+          submitForm(() => apiCreateAgent(payload), t('Agent 已创建', 'Agent created'))
         }
         onUpdateAgent={(agentId: string, patch: UpdateAgentPayload) =>
-          runAction(() => apiUpdateAgent(agentId, patch), t('Agent 已更新', 'Agent updated'))
+          submitForm(() => apiUpdateAgent(agentId, patch), t('Agent 已更新', 'Agent updated'))
         }
         onDeleteAgent={(agentId: string) =>
-          runAction(() => apiDeleteAgent(agentId), t('Agent 已删除', 'Agent deleted'))
+          submitForm(() => apiDeleteAgent(agentId), t('Agent 已删除', 'Agent deleted'))
         }
         onSaveConfig={async (nextConfig) => {
           try {
@@ -911,7 +1094,7 @@ function WarRoomApp({
           }
         }}
         onUpdateProject={(projectId, patch) =>
-          runAction(
+          submitForm(
             () => apiUpdateProject(projectId, patch),
             t('项目路由已更新', 'Project routing updated'),
           )

@@ -238,6 +238,8 @@ export type MissionActionKind =
   | 'start_research'
   | 'approve_plan'
   | 'start_implementation'
+  | 'accept_delivery'
+  | 'rework_delivery'
   | 'run_verification'
   | 'request_review'
   | 'export_brief'
@@ -491,6 +493,39 @@ export interface VerificationCheck {
   detail: string
 }
 
+export interface JointTestReport {
+  revision: string
+  state: 'passed' | 'failed'
+  startedAt: string
+  finishedAt: string
+  summary: string
+  checks: Array<{ name: string; passed: boolean; detail?: string }>
+  projects: Array<{ code: string; commit: string; runId: string }>
+}
+
+export interface JointTestStatus {
+  revision: string
+  ready: boolean
+  running: boolean
+  reason?: 'unconfigured' | 'invalid_runner' | 'not_ready' | 'missing_commit' | 'single_repo'
+  projects: JointTestReport['projects']
+  report?: JointTestReport
+  stale: boolean
+}
+
+export interface ThreadHealth {
+  missionId: string
+  projectCode: string
+  used: number
+  limit: number
+  elapsedSeconds: number
+  idleSeconds: number
+  waitingSeconds: number
+  queueSeconds: number
+  repeatedQuestions: number
+  signals: Array<'quiet' | 'queue' | 'question' | 'repeat' | 'budget'>
+}
+
 export interface MissionVerification {
   id: string
   missionId: string
@@ -535,6 +570,16 @@ export interface MissionMemoryEntry {
   resolvedAt?: string
 }
 
+export interface SpaceExchangeFile {
+  missionId: string
+  projectId: string
+  projectCode: string
+  runId: string
+  name: string
+  sizeBytes: number
+  updatedAt: string
+}
+
 export interface Space {
   id: string
   code: string
@@ -543,6 +588,10 @@ export interface Space {
   brief: string
   briefEn: string
   projectIds: string[]
+  /** Absolute Relay-managed archive; never the agent's working directory. */
+  exchangeDir?: string
+  /** User-selected parent only; omitted for the default archive. */
+  exchangeParentDir?: string
   coordinator: CoordinatorConfig
   taskCount: number
   activeTaskCount: number
@@ -558,6 +607,11 @@ export interface Mission {
   status: MissionStatus
   phase: MissionPhase
   intent: MissionIntent
+  deliveryState?: MissionDelivery['state']
+  dispatchHold?: { id: string; reason: string; createdAt: string }
+  runningTurns?: number
+  queuedTurns?: number
+  openQuestions?: number
   summary: string
   summaryEn: string
   brief: string
@@ -681,6 +735,7 @@ export interface RunResult {
 }
 
 export interface Run {
+  attempt?: number
   id: string
   taskId: string
   task: string
@@ -741,6 +796,7 @@ export interface Run {
 }
 
 export interface Approval {
+  holderAttempt?: number
   id: string
   title: string
   titleEn: string
@@ -1012,11 +1068,22 @@ export interface HandoffDraft {
   checksum?: string
 }
 
+export interface MissionDelivery {
+  state: 'pending' | 'accepted' | 'reworking'
+  decidedAt?: string
+  stepId?: string
+  reason?: string
+}
+
 export interface CollaborationSnapshot {
   mission: Mission
+  directions?: import('../collaboration/direction-types.js').MissionDirection[]
+  delivery?: MissionDelivery
   threads: MissionThread[]
   edges: MissionEdge[]
   messages: MissionMessage[]
+  hasEarlierMessages?: boolean
+  pendingQuestions?: MissionMessage[]
   turns: Run[]
   escalations: MissionMessage[]
   plan?: MissionPlan

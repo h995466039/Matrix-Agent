@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { clampInt } from '../util.js'
+import { directionPreviewSchema, dispatchControlSchema } from '../collaboration/dispatch-control.js'
 import { ok, okCompressed, parseWith, withIdempotency } from './helpers.js'
 import { updateThreadSchema, createEdgeSchema, createRelationSchema, createMemorySchema, patchMemorySchema, createTurnSchema, sendMessageSchema, askThreadSchema, executeMissionActionSchema, decideInboxSchema, replyMessageSchema, createEscalationSchema } from './schemas.js'
 import type { RelayServices } from './types.js'
@@ -29,6 +30,18 @@ export function registerCollaborationRoutes(
 
 
 
+  app.post(`${prefix}/missions/:missionId/control/preview`, async (request) => {
+    const { missionId } = request.params as { missionId: string }
+    return ok(services.collaboration.previewDirection(missionId, parseWith(directionPreviewSchema, request.body)))
+  })
+
+  app.post(`${prefix}/missions/:missionId/control`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const input = parseWith(dispatchControlSchema, request.body)
+    return withIdempotency(request, reply, services.idempotency, 200, () =>
+      services.collaboration.controlMission(missionId, input))
+  })
+
   app.post(
     `${prefix}/missions/:missionId/actions/:actionId`,
     async (request, reply) => {
@@ -37,8 +50,8 @@ export function registerCollaborationRoutes(
         actionId: string
       }
       const body = parseWith(executeMissionActionSchema, request.body ?? {})
-      return ok(
-        await services.collaboration.executeMissionAction(missionId, actionId, body),
+      return withIdempotency(request, reply, services.idempotency, 200, () =>
+        services.collaboration.executeMissionAction(missionId, actionId, body),
       )
     },
   )
@@ -196,12 +209,13 @@ export function registerCollaborationRoutes(
 
   app.get(`${prefix}/missions/:missionId/messages`, async (request) => {
     const { missionId } = request.params as { missionId: string }
-    const query = request.query as { after?: string; limit?: string }
+    const query = request.query as { after?: string; before?: string; limit?: string }
     return ok({
       items: services.collaboration.listMessages(
         missionId,
         clampInt(query.after, 0, 0, Number.MAX_SAFE_INTEGER),
         clampInt(query.limit, 200, 1, 500),
+        query.before === undefined ? undefined : clampInt(query.before, 0, 0, Number.MAX_SAFE_INTEGER),
       ),
     })
   })

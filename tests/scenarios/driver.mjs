@@ -1,16 +1,14 @@
 // Scenario driver.
 //
-//   node tests/scenarios/driver.mjs --http <base-url> <scenario-dir>
+//   node tests/scenarios/driver.mjs --http <base-url> [scenario-dir]
 //
-// Loads every case from `cases.mjs`, runs it step by step and reports each
-// result as a JSON line (`PASS …` / `FAIL …`). Every platform call becomes a
-// plain `fetch` against a running RELAY backend.
-import { createRequire } from 'node:module'
-import { existsSync } from 'node:fs'
+// The acceptance runner supplies an isolated server and test root. Run the
+// selected steps over HTTP and write a machine-readable report alongside logs.
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { makeRepo, makeRoot } from '../ui/lib/harness.mjs'
 
-const require = createRequire(import.meta.url)
 const here = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
 const mode = args[0]
@@ -22,7 +20,8 @@ if (mode !== '--http' || !target) {
   process.exit(2)
 }
 
-const { cases } = await import(new URL('./cases.mjs', `file:///${join(scenarioDir, 'cases.mjs').replace(/\\/g, '/')}`))
+const { cases } = await import(pathToFileURL(join(scenarioDir, 'cases.mjs')))
+const root = process.env.RELAY_TEST_ROOT || makeRoot()
 
 // ------------------------------------------------------------------ transport
 
@@ -194,15 +193,7 @@ const seeds = {
 
 const ctx = {
   api,
-  harness: {
-    async repo(name) {
-      const { makeRepo } = await httpHarness()
-      return makeRepo(name)
-    },
-    get root() {
-      return process.env.RELAY_TEST_ROOT ?? '(external harness)'
-    },
-  },
+  harness: { root, repo: name => makeRepo(root, name) },
   async thread(missionId, threadId) {
     const reply = await api('GET', `/missions/${missionId}/collaboration`)
     if (!reply.ok) throw new Error(`snapshot: ${JSON.stringify(reply.error)}`)
@@ -212,40 +203,16 @@ const ctx = {
   collectStream,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   outsideWorktreeRoot() {
-    return require('node:path').join(require('node:os').tmpdir(), 'relay-outside-worktrees')
+    return join(root, 'outside-worktrees')
   },
   seed: seeds,
-}
-
-async function httpHarness() {
-  // The driver owns the Git repositories; the backend only records their paths.
-  const fs = require('node:fs')
-  const path = require('node:path')
-  const { execFileSync } = require('node:child_process')
-  const root = process.env.RELAY_TEST_ROOT ?? fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'relay-ui-'))
-  return {
-    makeRepo(name) {
-      const repo = path.join(root, 'repos', name)
-      fs.mkdirSync(repo, { recursive: true })
-      if (!existsSync(path.join(repo, '.git'))) {
-        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
-        fs.writeFileSync(path.join(repo, 'README.md'), `# ${name}\n`)
-        execFileSync('git', ['add', '.'], { cwd: repo })
-        execFileSync('git', ['-c', 'user.name=Relay Test', '-c', 'user.email=relay-test@local', 'commit', '-q', '-m', 'initial'], { cwd: repo })
-      }
-      return repo
-    },
-  }
 }
 
 // --------------------------------------------------------------------- runner
 
 const only = process.env.RELAY_CASES ? new RegExp(process.env.RELAY_CASES) : null
 const outDir = process.env.RELAY_REPORT_DIR
-const fs = require('node:fs')
-const path = require('node:path')
-
-let passed = 0
+const passed = []
 const failures = []
 for (const testCase of cases) {
   if (only && !only.test(testCase.id) && !only.test(testCase.capability)) continue
@@ -255,8 +222,9 @@ for (const testCase of cases) {
     const started = Date.now()
     try {
       await step.fn(ctx, state)
-      passed += 1
-      console.log(`PASS ${label} (${Date.now() - started}ms)`)
+      const durationMs = Date.now() - started
+      passed.push({ caseId: testCase.id, step: step.id, durationMs })
+      console.log(`PASS ${label} (${durationMs}ms)`)
     } catch (error) {
       const message = String(error?.stack ?? error).split('\n').slice(0, 6).join('\n    ')
       failures.push({ caseId: testCase.id, capability: testCase.capability, step: step.id, error: message })
@@ -266,14 +234,10 @@ for (const testCase of cases) {
   }
 }
 
-const report = {
-  file: `driver-${mode.replace(/^-+/, '')}`,
-  passed: Array.from({ length: passed }, (_, index) => ({ index })),
-  failures,
-}
 if (outDir) {
-  fs.mkdirSync(outDir, { recursive: true })
-  fs.writeFileSync(path.join(outDir, `${Date.now()}-driver.json`), JSON.stringify(report, null, 2))
+  mkdirSync(outDir, { recursive: true })
+  const report = { passed, failures }
+  writeFileSync(join(outDir, `${Date.now()}-driver.json`), JSON.stringify(report, null, 2))
 }
-console.log(`SUMMARY ${passed} passed, ${failures.length} failed`)
-process.exit(failures.length === 0 ? 0 : 1)
+console.log(`SUMMARY ${passed.length} passed, ${failures.length} failed`)
+process.exitCode = passed.length > 0 && failures.length === 0 ? 0 : 1

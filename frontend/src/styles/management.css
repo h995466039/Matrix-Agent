@@ -1,0 +1,291 @@
+/* These overrides belong only to the management and intake dialogs. */
+dialog.mg-dialog {
+  --mg-gutter: 20px;
+  --mg-hairline: 1px solid var(--border-subtle);
+  --mg-accent-text: var(--on-accent, white);
+  height: 100dvh;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+
+dialog.mg-dialog::backdrop { background: var(--bg-scrim); backdrop-filter: none; }
+.mg-dialog .new-mission__backdrop { padding: 0; }
+.mg-dialog .new-mission__panel {
+  width: min(580px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  border-radius: 8px;
+  background: var(--bg-surface-strong);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  animation: none;
+}
+.mg-dialog .new-mission__header {
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 13px var(--mg-gutter);
+  border-bottom: var(--mg-hairline);
+}
+.mg-dialog .new-mission__header > svg { color: var(--text-secondary); }
+.mg-dialog .new-mission__header h2 { font-size: 16px; font-weight: 650; letter-spacing: 0; margin: 0; }
+.mg-dialog .new-mission__header > .icon-button { margin-left: auto; margin-right: -5px; }
+.mg-dialog .new-mission__form { min-height: 0; gap: 0; }
+.mg-dialog :is(.mg-fields, .mg-group) { margin: 0; padding: 0; min-width: 0; border: 0; }
+.mg-dialog .mg-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 17px var(--mg-gutter) 20px;
+}
+.mg-dialog .mg-fields > * { flex: none; min-width: 0; }
+.mg-dialog .new-mission__actions {
+  flex: none;
+  border-top: var(--mg-hairline);
+  background: var(--bg-app);
+  padding: 12px var(--mg-gutter);
+  flex-wrap: wrap;
+}
+.mg-dialog :is(.input, .textarea, .button, .chip, .icon-button, .pill, .inline-alert, .project-code) { border-radius: 6px; }
+.mg-dialog :is(.button, .icon-button, .text-button, svg) { flex-shrink: 0; }
+.mg-dialog .button { min-height: 34px; height: auto; padding: 6px 12px; line-height: 1.35; }
+.mg-dialog .button--sm { min-height: 30px; padding: 5px 9px; }
+.mg-dialog .button--primary { background: var(--accent-cyan); color: var(--mg-accent-text); border-color: transparent; }
+.mg-dialog .button--secondary { background: var(--bg-surface-strong); color: var(--text-primary); border-color: var(--border-medium); }
+.mg-dialog .button--ghost { border-color: transparent; }
+.mg-dialog .button:active:not(:disabled) { transform: none; }
+.mg-dialog :is(.input, .textarea) { padding: 7px 10px; min-width: 0; background: var(--bg-input); font-size: 13px; }
+.mg-dialog .input { height: 36px; }
+.mg-dialog :is(.input, .textarea)[aria-invalid='true'] { border-color: var(--accent-rose); }
+.mg-dialog :is(.input, .textarea):focus { border-color: var(--accent-cyan); box-shadow: 0 0 0 2px var(--accent-cyan-soft); }
+.mg-dialog :is(button, summary, input[type='checkbox'], select):focus-visible,
+.mg-dialog .wr-switch:focus-within { outline: 2px solid var(--accent-cyan); outline-offset: 2px; }
+.mg-dialog .field-hint { color: var(--text-secondary); font-size: 11.5px; font-weight: 400; }
+.mg-dialog .mg-error { color: var(--accent-rose); font-size: 12px; }
+.mg-dialog .inline-alert { overflow-wrap: anywhere; }
+.mg-dialog .mg-count { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mg-dialog .mg-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; min-width: 0; }
+.mg-dialog .mg-push { margin-left: auto; }
+.mg-dialog .mg-empty { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 24px 12px; color: var(--text-secondary); font-size: 12.5px; flex-wrap: wrap; }
+.mg-dialog input[type='checkbox'] { accent-color: var(--accent-cyan); cursor: pointer; margin: 0; width: 16px; height: 16px; flex: none; }
+.mg-dialog :is(.mg-choice, .mg-repo-option, .directory-picker__list li):hover { background: var(--bg-app); }
+.mg-dialog :is(.mg-choice, .mg-repo-option):has(:checked) { border-color: var(--accent-cyan); background: var(--accent-cyan-soft); }
+.mg-dialog :is(.mg-choice, .mg-repo-option):has(:focus-visible) { outline: 2px solid var(--accent-cyan); outline-offset: -2px; }
+
+/* Path-first intake */
+.mg-presets { display: flex; justify-content: flex-end; gap: 4px; margin-top: -19px; }
+.mg-routing { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text-secondary); font-size: 12px; }
+.mg-routing button { padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border-medium); font: 500 .8rem var(--font-mono); }
+.mg-routing button[aria-pressed='true'] { background: var(--accent-cyan-soft); color: var(--accent-cyan); border-color: var(--border-strong); opacity: 1; }
+@media (max-width: 420px) { .mg-presets { margin: 4px 0; justify-content: start; } }
+.mg-dialog .mg-group legend { padding: 0; font-size: 12.5px; font-weight: 600; }
+.mg-dialog .mg-harnesses { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.mg-dialog .mg-choice {
+  flex: 1 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  border: 1px solid var(--border-medium);
+  border-radius: 6px;
+  min-height: 38px;
+  padding: 6px 10px;
+  font-weight: 500;
+  font-size: 12px;
+}
+.mg-dialog .mg-restore { margin: -10px 0 -6px; align-self: flex-start; }
+.mg-dialog .mg-worktree { border-top: var(--mg-hairline); padding-top: 13px; }
+.mg-dialog .mg-worktree summary { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; cursor: pointer; list-style: none; }
+.mg-dialog .mg-worktree summary::-webkit-details-marker { display: none; }
+.mg-dialog .mg-worktree[open] summary > svg { transform: rotate(90deg); }
+.mg-dialog .mg-worktree summary .field-hint { margin-left: auto; }
+.mg-dialog .mg-worktree .path-field-row { margin-top: 9px; }
+
+/* Filtered repository and directory lists */
+.mg-dialog .mg-roster { display: grid; gap: 7px; grid-template-columns: minmax(0, 1fr); }
+.mg-dialog .mg-roster__box { border: 1px solid var(--border-medium); border-radius: 7px; overflow: hidden; }
+.mg-dialog .mg-search { min-width: 0; display: flex; gap: 8px; align-items: center; padding: 0 11px; color: var(--text-secondary); background: var(--bg-app); border-bottom: var(--mg-hairline); }
+.mg-dialog .mg-search:focus-within { box-shadow: inset 0 0 0 2px var(--accent-cyan); }
+.mg-dialog .mg-search input { flex: 1; min-width: 0; height: 36px; color: var(--text-primary); background: transparent; border: none; outline: none; padding: 0; font-size: 12.5px; }
+.mg-dialog .mg-roster__list { max-height: min(250px, 32dvh); overflow-y: auto; }
+.mg-dialog .mg-repo-option { display: flex; align-items: center; gap: 11px; border-left: 3px solid transparent; padding: 9px 12px 9px 9px; cursor: pointer; }
+.mg-dialog .mg-repo-option + .mg-repo-option { box-shadow: inset 0 1px var(--border-subtle); }
+.mg-dialog .mg-repo-copy { min-width: 0; flex: 1; display: grid; }
+.mg-dialog .mg-repo-copy .mono { font-size: 11.5px; color: var(--text-secondary); }
+.mg-dialog .mg-repo-copy > *, .mg-dialog .project-code, .mg-dialog .directory-picker__name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.mg-dialog .project-code { max-width: 34%; font-weight: 600; color: var(--text-secondary); background: var(--bg-app); }
+.mg-dialog .mg-repo-option:has(:checked) .project-code { color: var(--mg-accent-text); background: var(--accent-cyan); }
+.mg-dialog .directory-picker__body { overflow-y: auto; padding: 14px var(--mg-gutter) 16px; }
+.mg-dialog .directory-picker__body > * { flex-shrink: 0; }
+.mg-dialog .directory-picker__nav { flex-wrap: nowrap; }
+.mg-dialog .directory-picker__nav .input { flex: 1; }
+.mg-dialog .directory-picker__root { min-width: 0; min-height: 29px; border-radius: 6px; overflow-wrap: anywhere; }
+.mg-dialog .directory-picker__root.is-active { background: var(--accent-cyan-soft); }
+.mg-dialog .directory-picker__list { border: 0; border-radius: 0; height: clamp(140px, 36dvh, 340px); max-height: none; }
+.mg-dialog .directory-picker__list li { gap: 6px; padding: 3px 7px 3px 5px; }
+.mg-dialog .directory-picker__list li.mg-empty { padding: 18px; justify-content: center; }
+.mg-dialog .directory-picker__list li:last-child { border: 0; }
+.mg-dialog .directory-picker__entry { min-height: 34px; border-radius: 5px; }
+.mg-dialog .directory-picker__entry > svg { color: var(--text-secondary); }
+.mg-dialog .directory-picker__list .text-button { min-height: 30px; }
+.mg-dialog .directory-picker__selection { flex: 1; min-width: 0; color: var(--text-secondary); }
+
+/* Repositories and shared agents */
+.mg-dialog .mg-library { width: min(690px, calc(100vw - 32px)); height: min(620px, calc(100dvh - 40px)); }
+.mg-dialog .mg-tabs { display: flex; align-items: stretch; gap: 4px; }
+.mg-dialog .mg-tabs button, .mg-dialog .mg-engines button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.mg-dialog .mg-tabs button span { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.mg-dialog :is(.mg-tabs, .mg-engines) button:hover { background: var(--bg-pill); }
+.mg-dialog :is(.mg-tabs, .mg-engines) button[aria-pressed='true'] { background: var(--accent-cyan); color: var(--mg-accent-text); }
+.mg-dialog .mg-tools { display: flex; align-items: center; padding: 12px var(--mg-gutter); background: var(--bg-app); gap: 12px; border-bottom: var(--mg-hairline); }
+.mg-dialog .mg-tools .mg-search { flex: 1; border-radius: 6px; background: var(--bg-input); border: 1px solid var(--border-medium); }
+.mg-dialog .mg-tools .mg-search input { height: 32px; }
+.mg-dialog .mg-collection { overflow-y: auto; overscroll-behavior: contain; flex: 1; }
+.mg-dialog .mg-record { display: flex; flex-direction: column; gap: 5px; padding: 14px var(--mg-gutter); border-bottom: var(--mg-hairline); overflow-wrap: anywhere; }
+.mg-dialog .mg-record strong { font-size: 14px; }
+.mg-dialog .mg-record .muted { font-size: 12px; }
+.mg-dialog :is(.mg-agent-state, .mg-branch, .mg-assignment) { display: flex; gap: 7px; align-items: center; font-size: 12px; color: var(--text-secondary); }
+.mg-dialog .mg-agent-state { cursor: pointer; min-height: 30px; }
+.mg-dialog .mg-branch { font: 11.5px var(--font-mono); }
+.mg-dialog .mg-assignment { flex-wrap: wrap; margin-top: 3px; }
+.mg-dialog .mg-assignment .input { max-width: min(270px, 100%); height: 32px; padding: 4px 7px; font-size: 12px; width: auto; }
+.mg-dialog .mg-agent-form { gap: 10px; background: var(--bg-app); }
+.mg-dialog .mg-danger { color: var(--accent-rose); }
+.mg-dialog .mg-confirm { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: 12.5px; }
+.mg-dialog .mg-confirm > span { margin-right: auto; }
+.mg-dialog .wr-switch.is-on { background: var(--accent-cyan); border-color: var(--accent-cyan); }
+.mg-dialog .wr-switch.is-on i { background: var(--mg-accent-text); }
+
+/* Settings: persistent navigation and actions, one scrollable working area. */
+.mg-dialog .mg-settings {
+  width: min(1000px, calc(100vw - 36px));
+  height: min(730px, calc(100dvh - 40px));
+  display: grid;
+  grid-template-columns: 206px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.mg-dialog .wr-settings-nav { min-width: 0; padding: 16px 10px; background: var(--bg-app); }
+.mg-dialog .wr-settings-nav__head { padding: 3px 9px 11px; gap: 8px; align-items: center; justify-content: flex-start; font-size: 15px; }
+.mg-dialog .wr-settings-nav__list { padding: 5px 3px; gap: 4px; }
+.mg-dialog .wr-settings-nav__item { flex-shrink: 0; border-radius: 6px; font-weight: 500; gap: 9px; padding: 9px 10px; }
+.mg-dialog .wr-settings-nav__item svg:last-child { opacity: 1; color: currentColor; }
+.mg-dialog .wr-settings-nav__item.is-active { color: var(--mg-accent-text); box-shadow: none; background: var(--accent-cyan); }
+.mg-dialog .wr-settings-nav__meta { color: inherit; font-size: 11px; margin-left: auto; }
+.mg-dialog .mg-runtime-count { display: grid; gap: 8px; padding: 12px 9px 0; border-top: var(--mg-hairline); font-size: 12px; color: var(--text-secondary); }
+.mg-dialog .mg-runtime-count span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mg-dialog .mg-runtime-count strong { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.mg-dialog .mg-mobile-section { display: none; }
+.mg-dialog .wr-settings-main__head { align-items: center; padding: 13px var(--mg-gutter); }
+.mg-dialog .wr-settings-main__head h2 { letter-spacing: 0; font-size: 16px; margin: 0; }
+.mg-dialog .wr-settings-scroll { padding: 16px var(--mg-gutter) 22px; gap: 18px; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.mg-dialog .wr-settings-scroll > * { flex: none; min-width: 0; }
+.mg-dialog :is(.wr-engine-card, .wr-settings-card) { padding: 0; gap: 12px; border-radius: 0; border: 0; background: transparent; }
+.mg-dialog .wr-settings-card__head { flex-wrap: wrap; }
+.mg-dialog .wr-settings-card__head strong { font-size: 13px; }
+.mg-dialog .wr-settings-stack { gap: 16px; }
+.mg-dialog .wr-settings-stack .wr-settings-card + .wr-settings-card { border-top: var(--mg-hairline); padding-top: 16px; }
+.mg-dialog .wr-settings-toggle, .mg-dialog .wr-settings-row { padding: 9px 0; border: 0; border-radius: 0; background: transparent; }
+.mg-dialog .wr-settings-toggle + .wr-settings-toggle, .mg-dialog .wr-settings-row + .wr-settings-row { border-top: var(--mg-hairline); margin-top: -9px; padding-top: 12px; }
+.mg-dialog :is(.wr-settings-toggle__copy, .wr-settings-row__copy) strong { font-size: 13px; font-weight: 550; }
+.mg-dialog :is(.wr-settings-toggle__copy, .wr-settings-row__copy) span,
+.mg-dialog :is(.wr-engine-field > span, .wr-engine-notes, .wr-settings-note, .wr-autonomy-card > span:last-child, .wr-project-row, .wr-about-grid span) {
+  font-size: 12px;
+  color: var(--text-secondary);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.mg-dialog .wr-settings-row__control { min-width: 0; }
+.mg-dialog .wr-settings-row__control select { max-width: 220px; }
+.mg-dialog .wr-settings-note, .mg-dialog .wr-engine-card__native, .mg-dialog .wr-about-grid > div { border-radius: 6px; background: var(--bg-app); }
+.mg-dialog .wr-settings-note { padding: 10px; align-items: center; }
+.mg-dialog .mg-engine-tools, .mg-dialog .mg-engines { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.mg-dialog .mg-engines { margin-right: auto; }
+.mg-dialog .mg-engines button { font-size: 12px; padding: 7px 10px; }
+.mg-dialog .wr-engine-card__id { flex-wrap: wrap; }
+.mg-dialog .wr-engine-card__led { box-shadow: none; }
+.mg-dialog .wr-engine-field { gap: 5px; }
+.mg-dialog .wr-engine-field > strong { font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.mg-dialog .wr-engine-card__native { grid-template-columns: 1fr 1fr; border: none; gap: 10px; padding: 10px 12px; }
+.mg-dialog .wr-engine-config-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.mg-dialog .wr-engine-field .input { height: 34px; font-size: 12px; padding: 5px 7px; }
+.mg-dialog .wr-engine-card__warnings span { font-size: 12px; }
+.mg-dialog .wr-engine-advanced { grid-template-columns: 1fr; }
+.mg-dialog .wr-engine-advanced > .wr-settings-toggle { padding: 0; }
+.mg-dialog .wr-engine-notes { font-size: 11.5px; }
+.mg-dialog .wr-engine-caps .chip, .mg-dialog .wr-project-engine { font-size: 11.5px; opacity: 1; min-height: 29px; color: var(--text-secondary); }
+.mg-dialog :is(.wr-engine-caps .chip, .wr-project-engine).is-on { background: var(--accent-cyan-soft); color: var(--accent-cyan); border-color: var(--border-strong); }
+.mg-dialog .wr-autonomy-card { border-radius: 7px; background: var(--bg-surface-strong); }
+.mg-dialog .wr-autonomy-card.is-active { background: var(--accent-cyan-soft); border-color: var(--accent-cyan); box-shadow: none; }
+.mg-dialog .wr-project-row .mono:first-child { white-space: normal; }
+.mg-dialog .wr-settings-footer { background: var(--bg-app); padding: 12px var(--mg-gutter); flex-wrap: wrap; gap: 8px; }
+.mg-dialog .wr-settings-footer > span { color: var(--text-secondary); font-size: 12px; display: inline-flex; }
+.mg-dialog .wr-settings-footer > span.is-dirty { color: var(--accent-amber); }
+.mg-dialog .wr-settings-footer > .mg-confirm { width: 100%; }
+
+@media (max-width: 840px) {
+  .mg-dialog .mg-settings { grid-template-columns: minmax(0, 1fr); }
+  .mg-dialog .wr-settings-nav, .mg-dialog .wr-settings-main__head h2 { display: none; }
+  .mg-dialog .mg-mobile-section { display: block; max-width: 75%; }
+  .mg-dialog .wr-settings-main__head { padding-block: 10px; }
+}
+@media (max-width: 540px) {
+  dialog.mg-dialog { --mg-gutter: 14px; }
+  .mg-dialog .new-mission__panel { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .mg-dialog :is(.mg-library, .mg-settings) { height: calc(100dvh - 16px); }
+  .mg-dialog .new-mission__header { padding-block: 10px; gap: 6px; }
+  .mg-dialog .new-mission__header h2 { font-size: 15px; }
+  .mg-dialog .new-mission__field-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .mg-dialog .mg-fields { gap: 13px; padding-block: 14px; }
+  .mg-dialog .mg-harnesses { display: grid; }
+  .mg-dialog .mg-choice { justify-content: flex-start; }
+  .mg-dialog .mg-tabs { gap: 2px; }
+  .mg-dialog .mg-tabs button { padding: 8px; font-size: 12px; gap: 5px; }
+  .mg-dialog .mg-tabs button span { display: none; }
+  .mg-dialog .mg-tools { gap: 7px; }
+  .mg-dialog .mg-tools .button { padding-inline: 8px; }
+  .mg-dialog .mg-search { gap: 5px; padding-inline: 8px; }
+  .mg-dialog .directory-picker__selection { flex-basis: 100%; max-width: 100%; }
+  .mg-dialog .directory-picker__action-buttons { margin-left: auto; }
+  .mg-dialog .directory-picker__nav { gap: 3px; }
+  .mg-dialog .directory-picker__nav .button { padding-inline: 9px; }
+  .mg-dialog .mg-engines { flex-basis: 100%; }
+  .mg-dialog .mg-engines button { flex: 1; }
+  .mg-dialog :is(.wr-engine-card__native, .wr-engine-config-grid, .wr-autonomy-grid, .wr-settings-row, .wr-about-grid) { grid-template-columns: minmax(0, 1fr); }
+  .mg-dialog .wr-engine-mini-grid { grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); }
+  .mg-dialog .wr-settings-footer > span { flex-basis: 100%; }
+  .mg-dialog .wr-settings-footer > div { flex-wrap: wrap; }
+  .mg-dialog .mg-confirm > span { flex-basis: 100%; }
+}
+@media (max-width: 370px) {
+  .mg-dialog .mg-tabs button svg { display: none; }
+  .mg-dialog .mg-tools { flex-wrap: wrap; }
+  .mg-dialog .mg-tools .mg-search { flex-basis: 100%; }
+  .mg-dialog .mg-roster .mg-push { margin-left: 0; }
+  .mg-dialog .mg-record .mg-assignment { max-width: 100%; }
+}
+@media (max-height: 440px) {
+  .mg-dialog :is(.new-mission__header, .new-mission__actions, .wr-settings-footer, .wr-settings-main__head) { padding-block: 6px; }
+  .mg-dialog .new-mission__panel { max-height: calc(100dvh - 12px); }
+  .mg-dialog .mg-roster__list { max-height: 145px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mg-dialog *, .mg-dialog *::before, .mg-dialog *::after { transition: none !important; animation: none !important; }
+}
+[data-motion='reduced'] .mg-dialog * { transition: none !important; }

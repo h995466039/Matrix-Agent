@@ -1,5 +1,7 @@
 # RELAY 真实试用问题说明（2026-12-12）
 
+> 历史记录：下文端口、目录和截图只对应当次试用，不代表当前运行状态。现行复跑命令为 `npm run build` 和 `npm run test:acceptance`，处理结果见[驾驶舱改造记录](COCKPIT_REVIEW.md)。
+
 ## 环境
 
 | 项 | 值 |
@@ -68,9 +70,10 @@
 ## 复跑方式
 
 ```powershell
-# 已运行中：服务 4098 + Chrome(CDP 9223)，未关闭
-# 重新拉起：
-node F:\tmp\测试项目群\demo-scenarios.mjs   # 有头、约 30 秒，自动建仓/起服务/截图
+# 现行复跑方式（仓库根目录，使用已安装的系统 Chrome）
+$env:PLAYWRIGHT_CHANNEL = 'chrome'
+npm run build
+npm run test:warroom -- --headed
 ```
 
 真实 PI 已验证可用；如需跑真实推理任务：
@@ -91,7 +94,7 @@ $env:RELAY_PI_COMMAND = 'pi'
 | 仓库 | web-console（项目代码 PIREAL，允许引擎仅 PI） |
 | 任务 | 单仓运行：写 pi-smoke.txt |
 | 运行 | RUN-2PNR2D → **passed**，耗时 **30s**，状态流 running → waiting → passed |
-| 产出 | 分支 elay/MSN-H9PSAN/PIREAL/TSK-V6W38F/RUN-2PNR2D，提交 3ed5807，pi-smoke.txt +1 行，内容为 hello from real pi |
+| 产出 | 分支 relay/MSN-H9PSAN/PIREAL/TSK-V6W38F/RUN-2PNR2D，提交 3ed5807，pi-smoke.txt +1 行，内容为 hello from real pi |
 | 用量 | 日志 usage：input 11678 / output 98 tokens，cost ≈ \.0018 |
 | 模型 | opencode-go/deepseek-v4.1-flash（RELAY 读取 PI 原生配置） |
 | 结论 | 平台调用真实 PI 可正常执行、流式输出、写入隔离工作区并提交检查点 |

@@ -1,8 +1,11 @@
 import type { FastifyInstance } from 'fastify'
+import { z } from 'zod'
+import { cockpitSnapshot } from '../cockpit.js'
 import { clampInt } from '../util.js'
-import { ok, okCompressed, writeSseFrame, matchesSseScope } from './helpers.js'
+import { ok, okCompressed, parseWith, writeSseFrame, matchesSseScope } from './helpers.js'
 import { configView } from './types.js'
 import type { RelayServices } from './types.js'
+import { threadHealth } from '../collaboration/thread-health.js'
 
 export function registerSystemRoutes(
   app: FastifyInstance,
@@ -55,6 +58,12 @@ export function registerSystemRoutes(
 
 
 
+  app.get(`${prefix}/cockpit`, async (request, reply) => {
+    const { spaceId } = parseWith(z.object({ spaceId: z.string().trim().min(1).max(128).optional() }), request.query)
+    reply.header('Cache-Control', 'no-store')
+    return okCompressed(request, reply, cockpitSnapshot(services.db, services.config.get(), spaceId))
+  })
+
   app.get(`${prefix}/bootstrap`, async (request, reply) => {
     // Bootstrap feeds the shell on every reconnect. It must stay cheap: use the
     // registered Git snapshot instead of spawning git per repository, and send
@@ -64,6 +73,11 @@ export function registerSystemRoutes(
     const runs = services.runs.listRuns({ limit: 120, detail: false }).items
     const approvals = services.approvals.list({ state: 'all' }).items
     const config = configView(services.config.get())
+    // The global run list is capped. Count occupied slots and queued work in
+    // SQLite, not from recent runs or the historical combined `queue` field.
+    const capacity = services.db.prepare(`SELECT harness,
+      SUM(state = 'running') AS running, SUM(state = 'queued') AS queued
+      FROM runs WHERE state IN ('running','queued') GROUP BY harness`).all()
     const ticker = services.events.listTicker(30)
     const inbox = services.collaboration.getInbox('pending')
     const agents = services.agents.list()
@@ -73,6 +87,8 @@ export function registerSystemRoutes(
       runs,
       approvals,
       projects,
+      capacity,
+      threadHealth: threadHealth(services.db),
       config,
       ticker,
       inbox,

@@ -102,7 +102,7 @@ export function buildContractFieldImpacts(
   }
 
   const rank: Record<FieldImpactSeverity, number> = { high: 0, medium: 1, low: 2 }
-  return impacts.sort(
+  return impacts.toSorted(
     (left, right) =>
       rank[left.severity] - rank[right.severity] || left.topic.localeCompare(right.topic),
   )

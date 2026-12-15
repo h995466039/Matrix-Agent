@@ -1,6 +1,7 @@
 import type { JsonObject, ToolDefinition } from '../types.js'
-import { booleanField, enumField, integerField, numberField, objectField, stringField } from '../schema.js'
+import { arrayField, booleanField, enumField, integerField, numberField, objectField, stringField } from '../schema.js'
 import { routeSchemas } from '../../routes/index.js'
+import { directionPreviewSchema, dispatchControlSchema } from '../../collaboration/dispatch-control.js'
 import type { RelayToolContext } from './shared.js'
 import { parseInput, requireString, optionalInteger, optionalEnum, HARNESSES, RELATION_TYPES, MEMORY_KINDS, MEMORY_STATES } from './shared.js'
 
@@ -246,12 +247,43 @@ export function collaborationTools(context: RelayToolContext): ToolDefinition[] 
 
 
     {
+      name: 'preview_mission_direction',
+      title: 'Preview a direction change',
+      description: 'Inspect affected steps, repository scope and blockers before asking the operator to confirm revalidation.',
+      inputSchema: objectField({
+        missionId: stringField('Mission id.'),
+        text: stringField('Proposed direction.'),
+        messageId: stringField('Optional mission message being discussed.'),
+        projectCodes: arrayField(stringField('Project code.'), 'Target repositories. Defaults to all.'),
+      }, { required: ['missionId', 'text'] }),
+      annotations: { readOnlyHint: true },
+      run: args => services.collaboration.previewDirection(requireString(args, 'missionId'), parseInput(directionPreviewSchema, args)),
+    },
+    {
+      name: 'control_mission_dispatch',
+      title: 'Steer a development mission',
+      description: 'Notify by default, hold dispatch or resume. Revalidation reruns affected steps, including a pending delivery, and requires an explicit operator decision after preview. Never interrupts a running CLI.',
+      inputSchema: objectField({
+        missionId: stringField('Mission id.'),
+        action: enumField(['direct', 'hold', 'resume'], 'Dispatch action.'),
+        text: stringField('Direction (required for direct) or reason for holding.'),
+        messageId: stringField('Optional mission message being discussed.'),
+        projectCodes: arrayField(stringField('Project code.'), 'Target repositories for direct. Defaults to all.'),
+        mode: enumField(['notify', 'revalidate'], 'Direction mode for direct. Defaults to notify.'),
+        revision: stringField('Revision from preview_mission_direction with identical inputs. Required for revalidate.'),
+        holdId: stringField('Required for resume: current mission.dispatchHold.id.'),
+      }, { required: ['missionId', 'action'] }),
+      annotations: { destructiveHint: true },
+      run: args => services.collaboration.controlMission(requireString(args, 'missionId'), parseInput(dispatchControlSchema, args)),
+    },
+    {
       name: 'list_messages',
       title: 'List collaboration messages',
-      description: 'Read mission messages after a sequence cursor.',
+      description: 'Read mission messages after or before a sequence cursor.',
       inputSchema: objectField({
         missionId: stringField('Mission id.'),
         after: integerField('Only messages with seq greater than this.'),
+        before: integerField('Most recent page strictly before this seq, in chronological order.'),
         limit: integerField('Maximum messages (default 200, max 500).'),
       }),
       annotations: { readOnlyHint: true },
@@ -260,6 +292,7 @@ export function collaborationTools(context: RelayToolContext): ToolDefinition[] 
           requireString(args, 'missionId'),
           optionalInteger(args, 'after', 0) ?? 0,
           Math.min(optionalInteger(args, 'limit', 200) ?? 200, 500),
+          optionalInteger(args, 'before'),
         ),
       }),
     },

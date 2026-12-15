@@ -1,0 +1,54 @@
+.task-stages strong { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
+.task-stages small { color: var(--text-muted); font: .75rem var(--font-mono); margin-top: 3px; }
+.task-summary .plan-reason { margin: -13px 0 22px; font-size: .92rem; }
+.delivery-panel { padding: 17px 20px; margin-bottom: 20px; background: linear-gradient(110deg, var(--accent-cyan-soft), transparent 65%), var(--bg-surface); border-color: color-mix(in srgb, var(--accent-cyan) 30%,var(--border-subtle)); }
+.delivery-panel[data-state='accepted'] { background: linear-gradient(110deg,var(--accent-emerald-soft),transparent 65%),var(--bg-surface); border-color: color-mix(in srgb, var(--accent-emerald) 35%, var(--border-subtle)); }
+.delivery-panel[data-state='reworking'] { background: var(--accent-amber-soft); border-color: var(--accent-amber); }
+.delivery-panel header, .delivery-actions, .delivery-note summary, .turn-line summary { display: flex; align-items: center; gap: 9px; }
+.delivery-panel header, .delivery-actions { flex-wrap: wrap; }
+.delivery-panel header { color: var(--accent-cyan); }
+.delivery-panel header h2 { font-size: 1.04rem; }
+.delivery-panel header button { margin-left: auto; }
+.delivery-panel header time { color: var(--text-muted); font: .8rem var(--font-mono); }
+.delivery-panel[data-state='accepted'] header { color: var(--accent-emerald); }
+.delivery-panel[data-state='reworking'] header { color: var(--accent-amber); margin-bottom: 7px; }
+.delivery-panel dl { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 16px; margin: 15px 0 12px; }
+.delivery-panel dt, .delivery-actions span, .delivery-return label { font-size: .89rem; color: var(--text-secondary); }
+.delivery-panel dd { font-size: 1.45rem; font-weight: 600; margin: 1px 0; }
+.delivery-panel .delivery-note { color: var(--accent-amber); font-size: .9rem; margin-block: 7px; overflow-wrap: anywhere; }
+.delivery-note summary { cursor: pointer; }
+.delivery-note p { margin: 4px 0 0 22px; }
+.delivery-actions { justify-content: flex-end; }
+.delivery-actions span { flex: 1 1 240px; margin-right: auto; }
+.delivery-return { display: grid; gap: 12px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border-medium); }
+.delivery-return label { display: grid; gap: 5px; min-width: 0; }
+.delivery-return select { text-overflow: ellipsis; }
+.turn-line summary { padding-block: 12px; cursor: pointer; list-style: none; font-size: .91rem; }
+.turn-line summary::-webkit-details-marker { display: none; }
+.turn-line summary:hover, .turn-line[open] summary { color: var(--accent-cyan); }
+.turn-line summary svg { color: var(--text-muted); transition: transform .16s; }
+.turn-line[open] summary svg { transform: rotate(180deg); }
+.turn-line code { max-width: 25%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.turn-line time, .turn-line small, .turn-line > div > span { color: var(--text-muted); font: .78rem var(--font-mono); }
+.turn-line small { min-width: 8ch; text-align: right; }
+.turn-line + .turn-line { border-top: 1px solid var(--border-subtle); }
+.turn-line > div { padding: 10px 13px; margin-bottom: 10px; background: var(--bg-sidebar); border-radius: 8px; overflow-wrap: anywhere; }
+.turn-line p { font-size: .92rem; margin-block: 6px; }
+.turn-picker { background: var(--bg-pill); border-radius: 6px; border: 1px solid var(--border-medium); padding: 4px 6px; max-width: 46%; font-size: .88rem; text-overflow: ellipsis; }
+@media (max-width: 700px) {
+  .delivery-panel, .wr-root .task-grid .desk-panel { padding-inline: 13px; }
+  .delivery-actions span { flex-basis: 100%; }
+  .delivery-panel dl { gap: 8px; }
+  .delivery-panel dt { font-size: .8rem; }
+  .task-stages small { font-size: .64rem; }
+  .turn-line summary { gap: 6px; font-size: .84rem; }
+  .turn-line time, .turn-line small { font-size: .7rem; }
+  .turn-line code { max-width: 19%; font-size: .73rem; }
+  .turn-line .desk-state i { display: none; }
+  .turn-line .desk-state { font-size: .8rem; }
+}
+@media (max-width: 420px) {
+  .turn-line summary { flex-wrap: wrap; }
+  .task-stages { overflow-x: auto; padding: 3px 0; }
+  .delivery-panel dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

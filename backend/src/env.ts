@@ -14,6 +14,8 @@ export interface RuntimeEnvironment {
   artifactsDir: string
   logsDir: string
   tempDir: string
+  integrationRunner?: string
+  mediatorCommand?: string
   webDir: string
   requestBodyLimitBytes: number
   artifactPreviewBytes: number
@@ -92,6 +94,8 @@ export function loadEnvironment(
     ),
     logsDir: path.resolve(overrides.logsDir ?? source.RELAY_LOGS_DIR ?? path.join(dataDir, 'logs')),
     tempDir: path.resolve(overrides.tempDir ?? source.RELAY_TMP_DIR ?? path.join(dataDir, 'tmp')),
+    integrationRunner: overrides.integrationRunner ?? source.RELAY_INTEGRATION_RUNNER?.trim(),
+    mediatorCommand: overrides.mediatorCommand ?? source.RELAY_MEDIATOR_COMMAND?.trim(),
     webDir: path.resolve(
       overrides.webDir ??
         source.RELAY_WEB_DIR ??

@@ -143,6 +143,170 @@ async function createSequencedTask(
   }
 }
 
+test('Delivery decisions are scoped to a verified build round, audited and durable across restart', async () => {
+  const root = makeTempDir('relay-delivery-')
+  const { instance, missionId, apiStepId, webStepId } = await createSequencedTask(root, 'STEP_SEQUENCE delivery checkout')
+  const { app, services } = instance
+  const base = `/api/v1/missions/${missionId}`
+  const action = (id: string, payload: Record<string, string>, key?: string) => app.inject({
+    method: 'POST', url: `${base}/actions/${id}`, payload,
+    ...(key ? { headers: { 'Idempotency-Key': key } } : {}),
+  })
+  const deliveryActions = (snapshot: any) => snapshot.actions.filter((item: any) => item.kind.endsWith('_delivery'))
+  const completed = (snapshot: any) => snapshot.mission.phase === 'completed'
+  try {
+    const aligned = await getSnapshot(app, missionId)
+    assert.equal(aligned.delivery, undefined)
+    const start = aligned.actions.find((item: any) => item.kind === 'start_implementation')
+    assert.equal(start.label, '确认计划并开始执行')
+    assert.match(start.reason, /API/)
+    assert.match(start.reason, /WEB/)
+    assert.equal((await action('invalid', { kind: 'accept_delivery' })).statusCode, 409)
+    const launched = await action(start.id, { kind: start.kind })
+    assert.equal(launched.statusCode, 200, launched.body)
+    const first = await waitForSnapshot(app, missionId, completed)
+    assert.deepEqual(first.delivery, { state: 'pending' })
+    assert.equal(first.mission.deliveryState, 'pending')
+    assert.equal(first.mission.activeRuns, 0)
+    assert.equal(services.spaces.get(first.mission.spaceId).activeTaskCount, 0)
+    const [accept, rework] = deliveryActions(first)
+    assert.equal(accept.kind, 'accept_delivery')
+    assert.equal(rework.kind, 'rework_delivery')
+    const summary = (await app.inject({ method: 'GET', url: `${base}/collaboration?view=summary` })).json().data
+    assert.deepEqual(summary.delivery, first.delivery)
+    assert.deepEqual(deliveryActions(summary), [accept, rework])
+    assert.equal((await action(accept.id, {})).statusCode, 400)
+    for (const payload of [{ stepId: apiStepId }, { reason: 'redo' }, { stepId: apiStepId, reason: '   ' },
+      { stepId: apiStepId, reason: 'a'.repeat(2001) }]) {
+      assert.equal((await action(rework.id, { kind: rework.kind, ...payload })).statusCode, 400)
+    }
+    assert.equal((await action(rework.id, { kind: rework.kind, stepId: 'foreign', reason: 'redo' })).statusCode, 409)
+    assert.equal((await action(rework.id, { kind: accept.kind })).statusCode, 409)
+    assert.equal((await getSnapshot(app, missionId)).turns.length, first.turns.length)
+
+    const reason = '请补充订单号缺失时的错误处理'
+    const payload = { kind: rework.kind, stepId: apiStepId, reason: `  ${reason}  ` }
+    const [returned, duplicate] = await Promise.all([action(rework.id, payload), action(rework.id, payload)])
+    assert.deepEqual([returned.statusCode, duplicate.statusCode].sort(), [200, 409])
+    const result = (returned.statusCode === 200 ? returned : duplicate).json().data
+    assert.equal(result.log.reason, reason)
+    assert.equal(result.runs.length, 1)
+    assert.equal(result.runs[0].stepId, apiStepId)
+    const newRun = services.db.prepare('SELECT prompt FROM runs WHERE id = ?').get(result.runs[0].id) as { prompt: string }
+    assert.ok(newRun.prompt.includes(reason), 'replacement turn receives the feedback')
+    const reopened = await getSnapshot(app, missionId)
+    assert.equal(reopened.delivery.state, 'reworking')
+    assert.equal(reopened.delivery.reason, reason)
+    assert.equal(reopened.delivery.stepId, apiStepId)
+    assert.equal(reopened.mission.deliveryState, 'reworking')
+    assert.equal(services.spaces.get(first.mission.spaceId).activeTaskCount, 1)
+    assert.deepEqual(deliveryActions(reopened), [])
+    assert.deepEqual(reopened.verifications, [])
+    assert.equal(reopened.steps.find((step: any) => step.id === webStepId).state, 'review')
+    assert.equal((await action(accept.id, { kind: accept.kind })).statusCode, 409)
+    const ready = await waitForSnapshot(app, missionId, (snapshot) =>
+      snapshot.steps.some((step: any) => step.id === apiStepId && step.state === 'done'))
+    assert.equal(ready.steps.find((step: any) => step.id === apiStepId).runId, result.runs[0].id)
+    const confirmDependent = await app.inject({ method: 'POST', url: `${base}/steps/${webStepId}/accept` })
+    assert.equal(confirmDependent.statusCode, 200, confirmDependent.body)
+    const second = await waitForSnapshot(app, missionId, completed)
+    assert.deepEqual(second.delivery, { state: 'pending' })
+    assert.ok(second.verifications.every((item: any) => !first.verifications.some((old: any) => old.id === item.id)))
+    const [freshAccept, freshRework] = deliveryActions(second)
+    assert.notEqual(freshAccept.id, accept.id)
+    assert.equal((await action(accept.id, { kind: accept.kind })).statusCode, 409)
+    assert.equal((await action(rework.id, payload)).statusCode, 409)
+    const accepted = await action(freshAccept.id, { kind: freshAccept.kind }, 'delivery-confirmation')
+    assert.equal(accepted.statusCode, 200, accepted.body)
+    assert.deepEqual(accepted.json().data.runs, [])
+    const replay = await action(freshAccept.id, { kind: freshAccept.kind }, 'delivery-confirmation')
+    assert.equal(replay.json().data.log.id, accepted.json().data.log.id)
+    assert.equal((await action(freshAccept.id, { kind: freshAccept.kind })).statusCode, 409)
+    assert.equal((await action(freshRework.id, payload)).statusCode, 409)
+    for (const suffix of ['/implement', '/plan/approve', `/steps/${apiStepId}/retry`, `/steps/${apiStepId}/skip`, '/cancel']) {
+      assert.equal((await app.inject({ method: 'POST', url: base + suffix })).statusCode, 409, suffix)
+    }
+    const final = await getSnapshot(app, missionId)
+    assert.equal(final.delivery.state, 'accepted')
+    assert.ok(final.delivery.decidedAt)
+    assert.deepEqual(deliveryActions(final), [])
+    assert.equal(final.turns.length, second.turns.length)
+    const decisions = final.decisions.filter((item: any) => item.subjectType === 'delivery')
+    assert.equal(decisions.length, 2)
+    assert.equal(decisions.find((item: any) => item.decision === 'rework').evidence.stepId, apiStepId)
+    assert.ok(decisions.every((item: any) => item.source === 'human' && item.state === 'resolved'))
+    const updates = services.events.replay(0, { missionId }).filter((event) => event.type === 'decision.updated')
+    assert.ok(decisions.every((item: any) => updates.some((event) => (event.payload as any).decisionId === item.id)))
+    assert.equal(final.actionLog.filter((item: any) => item.kind.endsWith('_delivery')).length, 2)
+  } finally {
+    await instance.close()
+  }
+  const restarted = await createTestApp(root)
+  try {
+    const restored = await getSnapshot(restarted.app, missionId)
+    assert.equal(restored.delivery.state, 'accepted')
+    assert.deepEqual(deliveryActions(restored), [])
+    for (const url of ['/api/v1/missions', '/api/v1/bootstrap']) {
+      const data = (await restarted.app.inject({ method: 'GET', url })).json().data
+      assert.equal((data.items ?? data.missions).find((item: any) => item.id === missionId).deliveryState, 'accepted')
+    }
+  } finally {
+    await restarted.close()
+  }
+})
+
+test('Standalone planned builds verify and can redeliver one step without a second implementation request', async () => {
+  const root = makeTempDir('relay-standalone-delivery-')
+  const instance = await createTestApp(root)
+  const { app, services } = instance
+  try {
+    const repo = await registerProject(app, root, 'SOLO')
+    const mission = services.missions.create({ name: 'Single repo', owner: 'Ada', projectIds: [repo.id], brief: 'checkout' })
+    await services.collaboration.startAnalysis(mission.id)
+    const aligned = await waitForPlanAligned(app, mission.id)
+    assert.equal(aligned.mission.phase, 'planned')
+    await services.collaboration.startImplementation(mission.id)
+    const first = await waitForSnapshot(app, mission.id, (snapshot) => snapshot.mission.phase === 'completed')
+    assert.equal(first.delivery?.state, 'pending')
+    const rework = first.actions.find((item: any) => item.kind === 'rework_delivery')
+    const { runs } = await services.collaboration.executeMissionAction(mission.id, rework.id, {
+      kind: rework.kind, stepId: first.steps[0].id, reason: 'add null checks',
+    })
+    assert.equal(runs.length, 1)
+    const second = await waitForSnapshot(app, mission.id, (snapshot) => snapshot.mission.phase === 'completed')
+    assert.equal(second.delivery?.state, 'pending')
+    assert.equal(second.steps[0].runId, runs[0]!.id)
+    assert.notEqual(second.verifications[0].id, first.verifications[0].id)
+    assert.equal(second.mission.activeRuns, 0)
+  } finally {
+    await instance.close()
+  }
+})
+
+test('Canceled plans stay terminal and never offer implementation or delivery', async () => {
+  const root = makeTempDir('relay-delivery-cancel-')
+  const { instance, missionId, apiStepId } = await createSequencedTask(root, 'STEP_SEQUENCE cancel checkout')
+  const { app } = instance
+  const base = `/api/v1/missions/${missionId}`
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal((await app.inject({ method: 'POST', url: `${base}/cancel` })).statusCode, 200)
+    }
+    const canceled = await getSnapshot(app, missionId)
+    assert.equal(canceled.delivery, undefined)
+    assert.equal(canceled.mission.phase, 'canceled')
+    assert.equal(canceled.mission.activeRuns, 0)
+    assert.deepEqual(canceled.actions, [])
+    assert.equal(canceled.decisions.filter((item: any) => item.decision === 'canceled_by_human').length, 1)
+    for (const suffix of ['/analysis', '/implement', '/plan/approve', `/steps/${apiStepId}/retry`]) {
+      assert.equal((await app.inject({ method: 'POST', url: base + suffix })).statusCode, 409, suffix)
+    }
+    assert.equal((await getSnapshot(app, missionId)).mission.status, 'canceled')
+  } finally {
+    await instance.close()
+  }
+})
+
 test('Completed step result stays in review until accepted and gates dependents', async () => {
   const root = makeTempDir('relay-step-acceptance-')
   const { instance, missionId, apiStepId, webStepId } = await createSequencedTask(

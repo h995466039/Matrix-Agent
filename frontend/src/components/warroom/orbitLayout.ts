@@ -28,23 +28,8 @@ export const PHASES = [
   { key: 'completed', zh: '交付', en: 'Deliver' },
 ] as const
 
-export const ACTIVE_RUN_STATES = new Set(['running', 'queued', 'waiting', 'paused', 'blocked'])
-
 export const REPLAY_DURATION_MS = 26_000
-
-export const VIEW_MODE_KEY = 'relay.viewMode'
-
 export const CINEMATIC_KEY = 'relay.cinematic'
-
-export type CanvasViewMode = 'orbit' | 'nexus'
-
-export function readViewMode(): CanvasViewMode {
-  try {
-    return window.localStorage.getItem(VIEW_MODE_KEY) === 'orbit' ? 'orbit' : 'nexus'
-  } catch {
-    return 'nexus'
-  }
-}
 
 export function readCinematic(): boolean {
   try {
@@ -160,9 +145,14 @@ export function clampPct(val: number, min: number, max: number) {
   return Math.max(min, Math.min(max, val))
 }
 
-export function pickLatestRun(runs: Run[]): Run | undefined {
-  const active = runs.find((run) => ACTIVE_RUN_STATES.has(run.state))
-  return active ?? runs[runs.length - 1]
+/** Input sorted oldest first. A verification/answer turn must not hide a delivered diff. */
+export function pickLatestRun(runs: Run[], delivered = false): Run | undefined {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]
+    if (delivered ? run.turnKind === 'work' && ['passed', 'completed'].includes(run.state)
+      : ['running', 'queued', 'paused'].includes(run.state)) return run
+  }
+  return runs.at(-1)
 }
 
 export function nodeToneFromState(state: string): PositionedNode['tone'] {

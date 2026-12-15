@@ -15,12 +15,13 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ArtifactItem, ArtifactKind, Run } from '../types'
 import { useLocale } from '../LocaleContext'
-import { copyText, saveTextFile } from '../desktop'
+import { copyText, saveBlob } from '../desktop'
+import { downloadArtifact, type ArtifactDetail } from '../api'
 import { formatTimestamp, getArtifactKindLabel } from '../utils'
 import { HarnessTag } from './HarnessTag'
 
 export interface ArtifactPreviewProps {
-  artifact: ArtifactItem | null
+  artifact: ArtifactDetail | null
   run?: Run
   compact?: boolean
   onOpenRun?: (runId: string) => void
@@ -331,7 +332,7 @@ export function ArtifactPreview({
 
   const handleDownload = async () => {
     try {
-      const saved = await saveTextFile(artifact.name, artifact.content)
+      const saved = saveBlob(artifact.name, await downloadArtifact(artifact.id))
       showFeedback(saved ? 'downloaded' : 'download-error')
     } catch {
       showFeedback('download-error')
@@ -374,6 +375,7 @@ export function ArtifactPreview({
           <button
             type="button"
             className="button button--secondary button--sm"
+            disabled={artifact.binary}
             onClick={handleCopy}
           >
             {feedback === 'copied' ? (
@@ -453,7 +455,9 @@ export function ArtifactPreview({
         <p>{summary}</p>
       </div>
 
-      <ArtifactBody artifact={artifact} />
+      {artifact.binary && <p>{t('二进制产物，请导出原件查看。', 'Binary file. Export the original to inspect it.')}</p>}
+      {artifact.previewTruncated && <p className="ins-warn">{t('仅显示和复制部分内容。导出可获得完整文件。', 'Preview and copy are truncated. Export for the complete file.')}</p>}
+      {!artifact.binary && <ArtifactBody artifact={artifact} />}
     </article>
   )
 }

@@ -53,19 +53,11 @@ jobs:
       - run: npm --prefix frontend run build
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      # The browser cases in tests/ui/cases.mjs still target the legacy
-      # multi-page console (.app-shell / .primary-nav), which no longer exists.
-      # Run the API scenarios (24) here; the current war-room UI is covered by
-      # scripts/e2e-warroom.mjs, which is Windows/local-only for now because it
-      # hardcodes an F:\ temp root.
-      - run: node tests/ui/run-all.mjs --api-only
+      - name: HTTP and Playwright acceptance (isolated Git repos and fake CLIs)
+        run: npm run test:acceptance
         env:
           RELAY_REPORT_DIR: ${{ runner.temp }}/relay-ui-reports
           RELAY_TEST_ROOT: ${{ runner.temp }}/relay-acceptance
-      - run: npm run test:console
-        env:
-          RELAY_REPORT_DIR: ${{ runner.temp }}/relay-ui-reports
-          RELAY_E2E_PORT: '4097'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

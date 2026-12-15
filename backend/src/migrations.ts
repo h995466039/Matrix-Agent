@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 15
 
 interface MissionRow {
   id: string
@@ -718,6 +718,27 @@ CREATE INDEX IF NOT EXISTS idx_action_log_mission ON mission_action_log(mission_
 `)
 }
 
+function migrateV14(db: RelayDatabase): void {
+  // RuntimeEnvironment, not the database filename, determines the initial
+  // archive location. Legacy spaces acquire it lazily on first use.
+  addColumn(db, 'spaces', 'exchange_dir', "TEXT NOT NULL DEFAULT ''")
+  // A repository thread can reuse its worktree across failed/retried turns.
+  // Only changes since this run's preparation are eligible for publication.
+  addColumn(db, 'runs', 'exchange_baseline_json', 'TEXT')
+  db.exec(`
+CREATE TABLE IF NOT EXISTS space_exchange_files (
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL COLLATE NOCASE,
+  run_id TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  checksum TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (mission_id, project_id, name)
+);
+`)
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -794,6 +815,27 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV13(db)
       db.exec('PRAGMA user_version = 13')
+    })
+  }
+  if (version < 14) {
+    db.transaction(() => {
+      migrateV14(db)
+      db.exec('PRAGMA user_version = 14')
+    })
+  }
+  if (version < 15) {
+    db.transaction(() => {
+      addColumn(db, 'approvals', 'holder_attempt', 'INTEGER')
+      db.exec(`UPDATE approvals SET holder_attempt = (
+        SELECT runs.attempt FROM runs JOIN projects ON projects.id = runs.project_id
+        WHERE runs.id = approvals.run_id AND projects.code = approvals.project_code
+          AND projects.writer_lock = runs.id AND runs.state = 'blocked'
+          AND runs.started_at <= approvals.requested_at
+      ) WHERE trigger_type = 'lockRelease' AND state = 'pending'`)
+      db.exec(`UPDATE approvals SET state = 'rejected', decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        decision_note = '原持锁回合或尝试不可验证，旧解锁申请已失效。'
+        WHERE trigger_type = 'lockRelease' AND state = 'pending' AND holder_attempt IS NULL`)
+      db.exec('PRAGMA user_version = 15')
     })
   }
   db.prepare(

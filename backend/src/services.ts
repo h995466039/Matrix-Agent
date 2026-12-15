@@ -6,6 +6,7 @@ import type {
   Harness,
   Mission,
   MissionAnalysis,
+  MissionDelivery,
   MissionDependency,
   MissionIntent,
   MissionPhase,
@@ -17,11 +18,14 @@ import type {
   Run,
 } from './types.js'
 import type { RelayDatabase } from './db.js'
+import { isTerminalRunState } from './run-state.js'
 import type { RuntimeEnvironment } from './env.js'
 import type { ConfigService } from './config-service.js'
 import type { EventBus } from './events.js'
 import type { RunManager, RunView } from './run-manager.js'
 import { defaultCoordinator } from './coordinator-defaults.js'
+import { loadDeliveries } from './collaboration/delivery.js'
+import { loadDispatchHolds } from './collaboration/dispatch-control.js'
 import { ApiError, notFound } from './errors.js'
 import { inspectProjectRepository, readProjectGitState } from './git.js'
 import { validateAndCreateWorktreeRoot } from './safety.js'
@@ -88,6 +92,7 @@ interface ApprovalRow {
   evidence_json: string
   evidence_en_json: string
   trigger_type: string
+  holder_attempt: number | null
   requested_at: string
   decided_at: string | null
   decision_note: string | null
@@ -123,6 +128,7 @@ function rowToApproval(row: ApprovalRow): Approval {
     projectCode: row.project_code,
     requestedBy: row.requested_by,
     triggerType: row.trigger_type,
+    ...(row.holder_attempt != null ? { holderAttempt: Number(row.holder_attempt) } : {}),
     risk: row.risk,
     state: row.state,
     requestedAction: row.requested_action,
@@ -148,7 +154,27 @@ function dedupeHarnesses(harnesses: Harness[]): Harness[] {
   return unique
 }
 
+function lockConflict(projectId: string, runId: string | null): ApiError {
+  return new ApiError(
+    409,
+    'WRITER_LOCK_CONFLICT',
+    '持锁回合、尝试或审批策略已变化，请刷新后重新核对。',
+    'The lock holder, attempt or approval policy changed. Refresh and verify again.',
+    { projectId, runId },
+  )
+}
+
+function checkedHolder(db: RelayDatabase, projectId: string, runId: string, attempt?: number | null) {
+  const holder = db.prepare(
+    `SELECT runs.attempt, runs.state FROM runs JOIN projects ON projects.id = runs.project_id
+     WHERE projects.id = ? AND projects.writer_lock = runs.id AND runs.id = ?`,
+  ).get(projectId, runId) as { attempt: number; state: Run['state'] } | undefined
+  if (!holder || (attempt !== undefined && holder.attempt !== attempt)) throw lockConflict(projectId, runId)
+  return holder
+}
+
 export class ProjectService {
+  private readonly unlocking = new Set<string>()
   private readonly gitStateCache = new Map<
     string,
     { at: number; branch: string; commit: string }
@@ -381,24 +407,38 @@ export class ProjectService {
 
   async requestUnlock(
     projectId: string,
-    input: { force?: boolean; reason?: string },
+    input: {
+      force?: boolean
+      reason?: string
+      expectedHolderRunId?: string
+      expectedAttempt?: number
+      expectedApprovalRequired?: boolean
+    },
     approvals: ApprovalService,
   ): Promise<{ project: Project; approvalCreated?: Approval }> {
     const row = this.raw(projectId)
     if (!row) throw notFound('仓库', projectId)
+    if (input.expectedHolderRunId !== undefined && input.expectedHolderRunId !== row.writer_lock) {
+      throw lockConflict(projectId, row.writer_lock)
+    }
     if (!row.writer_lock) {
       return { project: rowToProject(row) }
     }
     const holderRunId = row.writer_lock
+    const holder = checkedHolder(this.db, projectId, holderRunId, input.expectedAttempt)
     const reason = input.reason?.trim() || '人工申请释放仓库写锁。'
     const force = input.force === true
+    const approvalRequired = this.config.approvalRequired('lockRelease')
+    if (this.unlocking.has(projectId) || (force && input.expectedApprovalRequired !== undefined && input.expectedApprovalRequired !== approvalRequired)) {
+      throw lockConflict(projectId, holderRunId)
+    }
 
-    if (force && this.config.approvalRequired('lockRelease')) {
+    if (force) {
       const existingPending = this.db
         .prepare(
-          `SELECT id FROM approvals WHERE run_id = ? AND trigger_type = 'lockRelease' AND state = 'pending'`,
+          `SELECT id FROM approvals WHERE run_id = ? AND holder_attempt = ? AND trigger_type = 'lockRelease' AND state = 'pending'`,
         )
-        .get(holderRunId) as { id: string } | undefined
+        .get(holderRunId, holder.attempt) as { id: string } | undefined
       if (existingPending) {
         throw new ApiError(
           409,
@@ -408,27 +448,29 @@ export class ProjectService {
           { projectId, runId: holderRunId, approvalId: existingPending.id },
         )
       }
-      const holderRun = this.runs.suspendForApproval(
-        holderRunId,
-        `等待写锁强制释放审批：${reason}`,
-      )
-      const resolvedHolder = await holderRun
-      const approval = approvals.createLockReleaseApproval({
-        project: this.get(projectId),
-        run: resolvedHolder,
-        reason,
-      })
-      return { project: this.get(projectId), approvalCreated: approval }
+      this.unlocking.add(projectId)
+      try {
+        if (approvalRequired) {
+          const run = await this.runs.suspendForApproval(holderRunId, `等待写锁强制释放审批：${reason}`)
+          if (run.attempt !== holder.attempt) throw lockConflict(projectId, holderRunId)
+          const approval = approvals.createLockReleaseApproval({ project: this.get(projectId), run, reason })
+          return { project: this.get(projectId), approvalCreated: approval }
+        }
+        if (!isTerminalRunState(holder.state)) {
+          await this.runs.cancelRun(holderRunId, `强制释放写锁：${reason}`)
+        }
+        if (this.raw(projectId)?.writer_lock === holderRunId) {
+          const stopped = checkedHolder(this.db, projectId, holderRunId, holder.attempt)
+          if (!isTerminalRunState(stopped.state)) throw lockConflict(projectId, holderRunId)
+          this.runs.releaseWriterLock(holderRunId, projectId, `force unlock: ${reason}`)
+        }
+        return { project: this.get(projectId) }
+      } finally {
+        this.unlocking.delete(projectId)
+      }
     }
 
-    if (force) {
-      await this.runs.cancelRun(holderRunId, `强制释放写锁：${reason}`).catch(() => undefined)
-      this.runs.releaseWriterLock(holderRunId, projectId, `force unlock: ${reason}`)
-      return { project: this.get(projectId) }
-    }
-
-    const holderRun = this.runs.getRunView(holderRunId)
-    if (['passed', 'failed', 'canceled'].includes(holderRun.state)) {
+    if (isTerminalRunState(holder.state)) {
       this.runs.releaseWriterLock(holderRunId, projectId, reason)
       return { project: this.get(projectId) }
     }
@@ -437,7 +479,7 @@ export class ProjectService {
       'WRITER_LOCK_CONFLICT',
       `仓库写锁由活跃运行 ${holderRunId} 持有；如需强制解锁请传入 force=true。`,
       `Writer lock is held by active run ${holderRunId}; pass force=true to request a forced unlock.`,
-      { projectId, writerLock: holderRunId, runState: holderRun.state },
+      { projectId, writerLock: holderRunId, runState: holder.state },
     )
   }
 
@@ -487,6 +529,11 @@ interface RelationHydrationRow {
 }
 
 interface MissionHydrationContext {
+  holds: ReturnType<typeof loadDispatchHolds>
+  running: Map<string, number>
+  queued: Map<string, number>
+  questions: Map<string, number>
+  deliveries: Map<string, MissionDelivery>
   activeRuns: Map<string, number>
   blockedRuns: Map<string, number>
   pendingApprovals: Map<string, number>
@@ -620,9 +667,14 @@ export class MissionService {
   }
 
   getMissionOnly(missionId: string): Mission {
+    return this.getMissionWithDelivery(missionId).mission
+  }
+
+  getMissionWithDelivery(missionId: string): { mission: Mission; delivery?: MissionDelivery } {
     const row = this.raw(missionId)
     if (!row) throw notFound('任务', missionId)
-    return this.hydrateMission(row)
+    const context = this.loadHydrationContext([missionId])
+    return { mission: this.hydrateMission(row, context), delivery: context.deliveries.get(missionId) }
   }
 
   create(input: {
@@ -780,6 +832,8 @@ export class MissionService {
 
   private loadHydrationContext(missionIds: string[]): MissionHydrationContext {
     const context: MissionHydrationContext = {
+      holds: new Map(), running: new Map(), queued: new Map(), questions: new Map(),
+      deliveries: new Map(),
       activeRuns: new Map(),
       blockedRuns: new Map(),
       pendingApprovals: new Map(),
@@ -790,15 +844,22 @@ export class MissionService {
 
     for (const ids of chunkIds(missionIds)) {
       const placeholders = ids.map(() => '?').join(',')
+      for (const [id, hold] of loadDispatchHolds(this.db, ids)) context.holds.set(id, hold)
+      const questions = this.db.prepare(`SELECT mission_id, COUNT(*) AS count FROM mission_messages
+        WHERE mission_id IN (${placeholders}) AND type = 'question' AND state = 'pending' GROUP BY mission_id`)
+        .all(...ids) as Array<{ mission_id: string; count: number }>
+      for (const row of questions) context.questions.set(row.mission_id, Number(row.count))
       const activeRows = this.db
         .prepare(
-          `SELECT mission_id, COUNT(*) AS count FROM runs
+          `SELECT mission_id, COUNT(*) AS count, SUM(state = 'running') AS running, SUM(state = 'queued') AS queued FROM runs
            WHERE mission_id IN (${placeholders})
              AND state IN ('running','queued','waiting','paused')
            GROUP BY mission_id`,
         )
-        .all(...ids) as Array<{ mission_id: string; count: number }>
+        .all(...ids) as Array<{ mission_id: string; count: number; running: number; queued: number }>
       for (const row of activeRows) {
+        context.running.set(row.mission_id, Number(row.running))
+        context.queued.set(row.mission_id, Number(row.queued))
         context.activeRuns.set(row.mission_id, Number(row.count))
       }
 
@@ -836,6 +897,16 @@ export class MissionService {
         const list = context.threads.get(row.mission_id) ?? []
         list.push(mapHydrationThread(row))
         context.threads.set(row.mission_id, list)
+      }
+
+      for (const [id, delivery] of loadDeliveries(this.db, ids)) {
+        if (delivery.state === 'pending' && (
+          context.activeRuns.has(id) || context.pendingApprovals.has(id) ||
+          context.threads.get(id)?.some((thread) =>
+            ['active', 'waiting_dependency', 'waiting_reply', 'escalated', 'review'].includes(thread.state),
+          )
+        )) continue
+        context.deliveries.set(id, delivery)
       }
 
       const relationRows = this.db
@@ -895,9 +966,14 @@ export class MissionService {
       updated: row.updated_at,
       ...(row.space_id ? { spaceId: row.space_id } : {}),
       projectIds: parseJson<string[]>(row.project_ids_json, []),
+      deliveryState: hydrated.deliveries.get(row.id)?.state,
+      dispatchHold: row.phase === 'completed' || row.phase === 'canceled' ? undefined : hydrated.holds.get(row.id),
+      runningTurns: hydrated.running.get(row.id) ?? 0,
+      queuedTurns: hydrated.queued.get(row.id) ?? 0,
+      openQuestions: hydrated.questions.get(row.id) ?? 0,
       activeRuns: hydrated.activeRuns.get(row.id) ?? 0,
       blockedItems:
-        (hydrated.blockedRuns.get(row.id) ?? 0) +
+        (row.phase === 'completed' || row.phase === 'canceled' ? 0 : hydrated.blockedRuns.get(row.id) ?? 0) +
         (hydrated.pendingApprovals.get(row.id) ?? 0),
       dependencies: parseJson<MissionDependency[]>(row.dependencies_json, []),
       coordinator,
@@ -1056,28 +1132,34 @@ export class ApprovalService {
     const requestedAt = nowIso()
     const title = `释放 ${input.project.code} 写锁`
     const titleEn = `Release writer lock on ${input.project.code}`
-    const action = `强制释放仓库 ${input.project.code} 上由 ${input.run.id} 持有的写锁`
-    const actionEn = `Force release writer lock held by ${input.run.id} on ${input.project.code}`
+    const agent = input.run.agentName || input.run.agentId || input.run.harness
+    const target = `${input.project.code} · ${agent} · ${input.run.id} #${input.run.attempt}`
+    const action = `${target} 已停止。批准将取消回合并释放写锁；驳回仍持锁，不自动恢复。`
+    const actionEn = `${target} stopped. Approve to cancel the run and release the lock; reject to keep it stopped and locked.`
     const evidence = [
       `仓库: ${input.project.code} (${input.project.path})`,
       `持锁运行: ${input.run.id} (${input.run.harness})`,
+      `任务: ${input.run.missionName} · ${input.run.task}`,
       `工作树: ${input.run.worktree || '未创建'}`,
       `原因: ${input.reason}`,
     ]
     const evidenceEn = [
       `Project: ${input.project.code} (${input.project.path})`,
       `Lock holder: ${input.run.id} (${input.run.harness})`,
+      `Task: ${input.run.missionNameEn || input.run.missionName} · ${input.run.taskEn || input.run.task}`,
       `Worktree: ${input.run.worktree || 'not created'}`,
       `Reason: ${input.reason}`,
     ]
     this.db.transaction(() => {
+      const holder = checkedHolder(this.db, input.project.id, input.run.id, input.run.attempt)
+      if (holder.state !== 'blocked') throw lockConflict(input.project.id, input.run.id)
       this.db
         .prepare(
           `INSERT INTO approvals(
             id, run_id, mission_id, project_code, requested_by, risk, state,
             title, title_en, requested_action, requested_action_en, rationale, rationale_en,
-            evidence_json, evidence_en_json, trigger_type, requested_at
-          ) VALUES (?, ?, ?, ?, ?, 'high', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'lockRelease', ?)`,
+            evidence_json, evidence_en_json, trigger_type, requested_at, holder_attempt
+          ) VALUES (?, ?, ?, ?, ?, 'high', 'pending', ?, ?, ?, ?, ?, ?, ?, ?, 'lockRelease', ?, ?)`,
         )
         .run(
           id,
@@ -1094,6 +1176,7 @@ export class ApprovalService {
           JSON.stringify(evidence),
           JSON.stringify(evidenceEn),
           requestedAt,
+          holder.attempt,
         )
       this.updateMissionBlockedState(input.run.missionId, true, input.project.code)
     })
@@ -1184,22 +1267,24 @@ export class ApprovalService {
     }
 
     this.db.transaction(() => {
-      this.db
-        .prepare('UPDATE approvals SET state = ?, decided_at = ?, decision_note = ? WHERE id = ?')
+      if (!projectRow) throw notFound('仓库', row.project_code)
+      const holder = checkedHolder(this.db, projectRow.id, row.run_id, row.holder_attempt)
+      if (holder.state !== 'blocked') throw lockConflict(projectRow.id, row.run_id)
+      const decision = this.db
+        .prepare("UPDATE approvals SET state = ?, decided_at = ?, decision_note = ? WHERE id = ? AND state = 'pending'")
         .run(input.decision, decidedAt, note || null, approvalId)
+      if (!decision.changes) throw lockConflict(projectRow.id, row.run_id)
 
       if (input.decision === 'approved') {
-        if (row.trigger_type === 'lockRelease' && projectRow && projectRow.writer_lock === row.run_id) {
-          this.db
-            .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ?')
-            .run(decidedAt, decidedAt, projectRow.id)
-          lockReleased = true
-        }
+        const released = this.db
+          .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ? AND writer_lock = ?')
+          .run(decidedAt, decidedAt, projectRow.id, row.run_id)
+        if (!released.changes) throw lockConflict(projectRow.id, row.run_id)
+        lockReleased = true
         this.db
           .prepare(
-            `UPDATE runs SET state = CASE WHEN state = 'blocked' THEN 'canceled' ELSE state END,
-             phase = CASE WHEN state = 'blocked' THEN '审批已释放' ELSE phase END,
-             phase_en = CASE WHEN state = 'blocked' THEN 'Released by approval' ELSE phase_en END,
+            `UPDATE runs SET state = 'canceled', phase = '审批已释放', phase_en = 'Released by approval',
+             turn_state = CASE WHEN thread_id IS NULL THEN turn_state ELSE 'canceled' END,
              blocked_reason = NULL, blocked_reason_en = NULL,
              current_activity = ?, current_activity_en = ?, ended_at = COALESCE(ended_at, ?),
              updated_at = ? WHERE id = ?`,

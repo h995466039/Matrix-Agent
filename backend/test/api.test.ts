@@ -670,6 +670,7 @@ test('Restart recovery marks orphaned running/waiting runs and clears stale writ
   }
 
   const second = await createRelayApp({
+    env: {},
     dataDir,
     host: '127.0.0.1',
     port: 0,

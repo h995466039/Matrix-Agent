@@ -141,7 +141,7 @@ export function buildMergeTrain(snapshot: CollaborationSnapshot, runs: Run[]): M
   }
   const stepById = new Map(snapshot.steps.map((step) => [step.id, step]))
 
-  const codesOrdered = [...codes].sort((left, right) => {
+  const codesOrdered = [...codes].toSorted((left, right) => {
     const leftStep = stepsByCode.get(left)?.[0]
     const rightStep = stepsByCode.get(right)?.[0]
     return (leftStep?.orderIndex ?? 999) - (rightStep?.orderIndex ?? 999) || left.localeCompare(right)
@@ -166,7 +166,7 @@ export function buildMergeTrain(snapshot: CollaborationSnapshot, runs: Run[]): M
   }
 
   const cars: MergeCar[] = codesOrdered.map((code) => {
-    const steps = [...(stepsByCode.get(code) ?? [])].sort(
+    const steps = (stepsByCode.get(code) ?? []).toSorted(
       (left, right) => right.orderIndex - left.orderIndex,
     )
     const step = steps[0]
@@ -212,7 +212,7 @@ export function buildMergeTrain(snapshot: CollaborationSnapshot, runs: Run[]): M
       .map((file) => {
         const owners = fileOwners.get(file.path)
         const otherRepos: string[] = owners
-          ? [...owners].filter((owner) => owner !== code).sort()
+          ? [...owners].filter((owner) => owner !== code).toSorted()
           : []
         return {
           path: file.path,
@@ -222,7 +222,7 @@ export function buildMergeTrain(snapshot: CollaborationSnapshot, runs: Run[]): M
           otherRepos,
         }
       })
-      .sort((left, right) => {
+      .toSorted((left, right) => {
         const leftConflict = left.otherRepos.length > 0 ? 1 : 0
         const rightConflict = right.otherRepos.length > 0 ? 1 : 0
         return rightConflict - leftConflict || left.path.localeCompare(right.path)
@@ -278,10 +278,7 @@ export function buildMergeTrain(snapshot: CollaborationSnapshot, runs: Run[]): M
     running: cars.filter((car) => car.status === 'running').length,
     blocked: cars.filter((car) => car.status === 'blocked').length,
     idle: cars.filter((car) => car.status === 'idle').length,
-    conflicts: cars.reduce(
-      (sum, car) => sum + car.files.filter((file) => file.otherRepos.length > 0).length,
-      0,
-    ),
+    conflicts: new Set(cars.flatMap(car => car.files.filter(file => file.otherRepos.length).map(file => file.path))).size,
     contractGates: cars.reduce(
       (sum, car) =>
         sum +

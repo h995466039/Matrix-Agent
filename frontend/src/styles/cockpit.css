@@ -1,0 +1,200 @@
+.wr-root:has(.cockpit-stage) { --gutter: clamp(16px, 1.8vw, 32px); --sidebar-width: clamp(202px, 16vw, 246px); }
+.wr-root[data-theme='dark']:has(.cockpit-stage) {
+  --bg-app: #0c0f14; --bg-sidebar: #10141c; --bg-surface: #141922; --bg-input: #10151e;
+  --bg-pill: #202735; --bg-surface-hover: #1c2330; --border-subtle: #262e3b; --border-medium: #344052;
+  --text-primary: #edf2fc; --text-secondary: #bdc8db; --text-muted: #99a8bf;
+  --accent-emerald: #5be1bd; --accent-amber: #ffbf70; --accent-violet: #bdabff; --accent-cyan: #8eafff;
+}
+.wr-root:has(.cockpit-stage) .relay-rail button[aria-current='page'] { color: var(--accent-emerald); background: var(--accent-emerald-soft); }
+.rail-capacity { display: grid; gap: 12px; font-size: .88rem; padding: 15px 10px; margin: 0 13px; text-align: left; }
+.rail-capacity:hover { background: var(--bg-surface-hover); border-radius: 8px; }
+.rail-capacity strong { color: var(--text-muted); font-size: .85rem; }
+.rail-capacity span { display: grid; align-items: center; gap: 7px; grid-template-columns: 1fr 48px 32px; }
+.rail-capacity meter { width: 100%; height: 12px; }
+.rail-capacity meter::-webkit-meter-bar { background: var(--border-medium); border: 0; }
+.rail-capacity meter::-webkit-meter-optimum-value { background: var(--accent-emerald); }
+.rail-capacity small { font: .85rem var(--font-mono); text-align: right; }
+@media (max-height: 725px) { .rail-capacity { display: none; } }
+.cockpit-warning { display: flex; flex: none; align-items: center; justify-content: center; background: var(--accent-amber-soft); color: var(--accent-amber); padding: 4px 12px; gap: 4px; font-size: .91rem; }
+.desk-header[data-hud=true] { flex: none; column-gap: 15px; }
+.cockpit-scope.board-select { border-color: transparent; background: transparent; max-width: 190px; min-width: 90px; font-weight: 600; color: var(--text-primary); }
+.cockpit-scope.board-select:hover { background: var(--bg-pill); }
+.cockpit-scope.board-select svg:first-child { left: 2px; }
+.cockpit-scope.board-select select { padding-left: 26px; font-size: .95rem; }
+.cockpit-hud, .cockpit-hud button, .cockpit-heading, .cockpit-modes, .cockpit-modes button,
+.turn-graph header, .turn-graph footer, .turn-card-title, .turn-card-meta, .turn-state,
+.turn-edge, .turn-edge span, .turn-list header, .turn-identity, .turn-empty,
+.turn-diagnosis strong, .turn-diagnosis button, .turn-inspector h2, .cockpit-request strong,
+.turn-graph header small, .turn-graph footer button { display: flex; align-items: center; gap: 8px; }
+.cockpit-hud { flex: none; gap: 3px; }
+.cockpit-hud button, .cockpit-modes button, .turn-list header button { color: var(--text-secondary); padding: 8px 9px; font-size: .91rem; border-radius: 6px; white-space: nowrap; }
+.cockpit-hud button { --dot: var(--accent-violet); min-height: 35px; font-size: .96rem; }
+.cockpit-hud button[data-state=running] { --dot: var(--accent-emerald); }
+.cockpit-hud button[data-state=queued] { --dot: var(--accent-amber); }
+.cockpit-hud button i, .turn-state i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, currentColor); }
+.cockpit-hud button b { font: 600 .98rem var(--font-mono); color: var(--text-primary); }
+.cockpit-hud button:is(:hover,[aria-pressed=true]) { background: color-mix(in srgb, var(--dot) 11%, transparent); color: var(--dot); }
+.cockpit-sync { font: .85rem var(--font-mono); color: var(--text-muted); }
+.desk-header[data-hud=true] .desk-signal { border: none; padding: 0; }
+.cockpit-stage { --panel-gap: 18px; --side: clamp(304px, 25vw, 398px); display: grid; grid-template-columns: minmax(0,1fr) var(--side); grid-template-rows: auto 1fr; max-width: 1780px; min-height: 100%; margin: auto; }
+.cockpit-heading { margin: 20px var(--gutter) 17px; gap: 14px; }
+.cockpit-heading h1 { font-size: 1.6rem; font-weight: 680; letter-spacing: -.02em; margin-right: auto; }
+.cockpit-modes { border: 1px solid var(--border-subtle); border-radius: 9px; gap: 1px; padding: 3px; background: var(--bg-sidebar); }
+.cockpit-modes button { gap: 5px; padding-block: 6px; }
+.cockpit-modes button:is([aria-pressed=true],:hover), .turn-list header button:is([aria-pressed=true],:hover) { color: var(--text-primary); background: var(--bg-pill); }
+[data-theme=dark] .cockpit-heading .desk-primary { background: var(--accent-emerald); color: #0b211e; box-shadow: none; }
+[data-theme=dark] .cockpit-heading .desk-primary:hover { background: #88f1d6; }
+.cockpit-main, .cockpit-side, .cockpit-tasks, .turn-focus { display: grid; gap: var(--panel-gap); min-width: 0; align-content: start; grid-template-columns: minmax(0,1fr); }
+.cockpit-main { padding: 0 var(--gutter) 36px; gap: 22px; }
+.cockpit-side { grid-column: 2; grid-row: 1 / 3; border-left: 1px solid var(--border-subtle); background: var(--bg-sidebar); padding: 22px clamp(13px, 1.4vw, 24px) 36px; }
+.cockpit-tasks .board-filters { grid-template-columns: minmax(0,1fr) minmax(110px,30%); }
+.cockpit-tasks .board-search { grid-column: 1; }
+.cockpit-tasks .board-note, .cockpit-tasks .ops-watch { margin: 0; }
+.cockpit-side .control-panel { padding-inline: 13px; }
+.cockpit-side .control-panel h2 { font-size: 1rem; }
+.cockpit-side .engine-line { gap: 7px; }
+.cockpit-side .engine-mark { width: 27px; height: 27px; }
+.cockpit-side .slot-hint { font-size: .82rem; }
+.cockpit-side .control-panel .line-title { font-size: .9rem; }
+.turn-empty { padding: 13px 16px; color: var(--text-secondary); border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--bg-surface); flex-wrap: wrap; }
+.turn-empty svg { color: var(--accent-emerald); }
+.turn-focus:empty { display: none; }
+.turn-graph, .turn-table { border: 1px solid var(--border-subtle); border-radius: 13px; overflow: hidden; background: var(--bg-sidebar); }
+.turn-graph {
+  padding: 16px 18px; display: grid; gap: 22px; grid-template-columns: minmax(0,1fr);
+  background: radial-gradient(circle, color-mix(in srgb, var(--text-muted) 24%, transparent) 1px, transparent 1px) 0 0/18px 18px,
+    linear-gradient(135deg, var(--bg-sidebar), var(--bg-surface));
+}
+.turn-graph header, .turn-graph footer { font-size: .86rem; color: var(--text-muted); }
+.turn-graph h2, .turn-inspector h2 { font-size: .96rem; color: var(--text-primary); font-weight: 600; }
+.turn-graph header small, .turn-inspector h2 small { margin-left: auto; font-size: .85rem; color: var(--text-muted); font-weight: 450; }
+.turn-graph footer button { margin-left: auto; color: var(--accent-emerald); }
+.turn-pair, .turn-nodes { display: grid; margin-inline: 2%; align-items: center; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 10%; row-gap: 15px; }
+.turn-pair { grid-template-columns: minmax(0,1fr) minmax(103px,24%) minmax(0,1fr); column-gap: 0; }
+.turn-nodes:has(> :only-child) { grid-template-columns: minmax(0, 340px); justify-content: center; }
+.turn-node, .turn-row { --tint: var(--accent-violet); text-align: left; }
+:is(.turn-node,.turn-row)[data-state=running], .turn-state[data-state=running] { --tint: var(--accent-emerald); }
+:is(.turn-node,.turn-row,.turn-state):is([data-state=queued],[data-state=waiting],[data-state=paused],[data-state=blocked]) { --tint: var(--accent-amber); }
+.turn-node { border: 1px solid var(--border-medium); border-radius: 11px; padding: 15px; display: grid; gap: 12px; background: var(--bg-surface-hover); grid-template-columns: minmax(0,1fr); }
+.turn-node:hover { border-color: var(--tint); }
+.turn-node[aria-pressed=true] { border-color: var(--tint); box-shadow: 0 0 0 3px color-mix(in srgb,var(--tint) 12%,transparent); background: linear-gradient(125deg,color-mix(in srgb,var(--tint) 10%,var(--bg-surface)),var(--bg-surface-hover)); }
+.turn-card-title { gap: 10px; min-width: 0; }
+.cockpit-stage .agent-badge { flex: none; padding: 0; width: 34px; min-width: 0; --badge-color: var(--accent-amber); }
+.cockpit-stage .agent-badge--lg { width: 40px; }
+.cockpit-stage .agent-accent--sky { --badge-color: var(--accent-cyan); }
+.cockpit-stage .agent-accent--violet { --badge-color: var(--accent-violet); }
+.cockpit-stage .agent-accent--coral { --badge-color: var(--accent-rose); }
+.cockpit-stage .agent-accent--mint { --badge-color: var(--accent-emerald); }
+.cockpit-stage .agent-badge__mark { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: 11px; overflow: hidden; color: var(--badge-color); background: color-mix(in srgb,currentColor 12%,transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb,currentColor 17%,transparent); }
+.cockpit-stage .agent-badge__portrait { width: 100%; height: 100%; object-fit: cover; }
+.turn-card-meta { border-top: 1px solid color-mix(in srgb, var(--border-medium) 60%, transparent); padding-top: 10px; justify-content: space-between; flex-wrap: wrap; }
+.turn-card-meta small { font: .84rem var(--font-mono); color: var(--text-secondary); overflow-wrap: anywhere; }
+.turn-node > small { color: var(--text-muted); overflow-wrap: anywhere; }
+.turn-state { color: var(--tint, var(--text-secondary)); background: color-mix(in srgb,currentColor 10%,transparent); font-size: .85rem; font-weight: 520; padding: 4px 7px; border-radius: 5px; gap: 5px; justify-self: start; white-space: nowrap; }
+.turn-state i { width: 6px; height: 6px; }
+.turn-edge { position: relative; justify-content: center; min-height: 44px; color: var(--accent-amber); }
+.turn-edge::before { content: ''; position: absolute; width: 100%; height: 1px; background: currentColor; }
+.turn-edge > svg { position: absolute; left: -3px; }
+.turn-edge span { position: relative; padding: 5px 7px; gap: 4px; border-radius: 5px; background: color-mix(in srgb, currentColor 13%, var(--bg-sidebar)); border: 1px solid color-mix(in srgb, currentColor 31%, transparent); font-size: .84rem; overflow-wrap: anywhere; max-width: 90%; }
+.turn-edge:hover span { border-color: currentColor; }
+.turn-list header { justify-content: space-between; margin-bottom: 10px; flex-wrap: wrap; }
+.turn-list h2 { font-size: 1.18rem; }
+.turn-list h2 small { color: var(--text-muted); font: .9rem var(--font-mono); }
+.turn-list header button { font-size: .85rem; padding: 6px 8px; }
+.turn-labels, .turn-row { display: grid; width: 100%; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1.23fr) minmax(90px, .65fr) 58px; gap: 12px; align-items: center; padding: 10px 16px; }
+.turn-labels { font-size: .86rem; background: var(--bg-surface); color: var(--text-muted); }
+.turn-row { border-top: 1px solid var(--border-subtle); font-size: .97rem; min-height: var(--row); }
+.turn-row:hover { background: var(--bg-surface-hover); }
+.turn-row[aria-pressed=true] { background: color-mix(in srgb,var(--tint) 9%,transparent); box-shadow: inset 3px 0 var(--tint); }
+.turn-row:focus-visible { outline-offset: -3px; }
+.turn-labels span:last-child, .turn-row time { text-align: right; }
+.turn-row time { font: .86rem var(--font-mono); color: var(--text-secondary); }
+.turn-inspector { min-width: 0; }
+.turn-inspector h2 { color: var(--text-muted); margin-bottom: 23px; }
+.turn-identity { gap: 10px; }
+.turn-identity strong { font-size: 1.25rem; }
+.turn-inspector dl { margin: 21px 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px 14px; font-size: .92rem; }
+.turn-inspector dt, .turn-facts, .turn-inspector small { color: var(--text-muted); }
+.turn-inspector dd { text-align: right; font: .9rem var(--font-mono); margin: 0; overflow-wrap: anywhere; }
+.turn-inspector dd button { text-align: right; font: 500 .95rem var(--font-sans); color: var(--text-primary); }
+.turn-inspector dd button:hover { color: var(--accent-emerald); }
+.turn-diagnosis, .cockpit-request { --signal: var(--accent-emerald); padding: 15px; color: var(--signal); border: 1px solid color-mix(in srgb,currentColor 23%,transparent); border-radius: 10px; background: color-mix(in srgb,currentColor 8%,transparent); overflow-wrap: anywhere; }
+.turn-diagnosis[data-wait=true] { --signal: var(--accent-amber); }
+.turn-diagnosis strong, .cockpit-request strong { font-size: .98rem; }
+.turn-diagnosis p { font-size: .92rem; line-height: 1.8; color: var(--text-secondary); margin-top: 10px; white-space: pre-wrap; max-height: 135px; overflow: auto; }
+.turn-diagnosis button { width: 100%; justify-content: center; min-height: 38px; margin-top: 12px; font-weight: 580; font-size: .93rem; border-radius: 7px; border: 1px solid color-mix(in srgb,currentColor 18%,transparent); background: color-mix(in srgb,currentColor 8%,transparent); }
+.turn-diagnosis button:hover, .cockpit-request:hover { background: color-mix(in srgb,currentColor 16%,transparent); }
+.turn-facts { display: grid; gap: 10px; font-size: .9rem; margin-block: 20px; overflow-wrap: anywhere; }
+.turn-facts strong { border-bottom: 1px solid var(--border-subtle); padding-bottom: 10px; color: var(--text-secondary); }
+.turn-inspector .desk-outlined { width: 100%; color: var(--text-secondary); }
+.cockpit-request { --signal: var(--accent-violet); text-align: left; display: grid; gap: 8px; }
+.cockpit-request strong svg:last-child { margin-left: auto; }
+.cockpit-request span { color: var(--text-primary); }
+.cockpit-request small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: .92rem; line-height: 1.6; color: var(--text-secondary); }
+@media (max-width: 1200px) {
+  .desk-header[data-hud=true] { column-gap: 9px; }
+  .desk-header[data-hud=true] .desk-signal[data-connected=true] span { display: none; }
+  .cockpit-hud button { padding-inline: 6px; }
+}
+@media (max-width: 1070px) {
+  .cockpit-sync { display: none; }
+  .desk-header[data-hud=true] .desk-crumbs:has(.desk-context) button:first-child span { display: none; }
+}
+@container control (max-width: 1030px) {
+  .turn-pair, .turn-nodes { margin-inline: 0; }
+  .turn-node { padding: 12px; }
+  .turn-graph { padding: 14px; }
+  .turn-node .turn-card-title { gap: 6px; }
+}
+@container control (max-width: 864px) {
+  .cockpit-stage { display: flex; flex-direction: column; padding: 0 var(--gutter) 30px; gap: 16px; }
+  .cockpit-heading { margin: 15px 0 0; order: 0; }
+  .cockpit-main, .cockpit-side { display: contents; }
+  .turn-graph, .turn-empty { order: 1; }
+  .turn-focus { order: 2; }
+  .turn-inspector { background: var(--bg-sidebar); padding: 16px; border-radius: 11px; border: 1px solid var(--border-subtle); }
+  .turn-inspector h2 { margin-bottom: 14px; }
+  .turn-inspector dl { margin: 14px 0; gap: 9px 14px; }
+  .turn-facts { margin: 13px 0; }
+  .turn-list { order: 3; }
+  .cockpit-stage[data-graph=false] .turn-list { order: 1; }
+  .cockpit-tasks { order: 4; }
+  .cockpit-side > .control-panel { order: 5; }
+}
+@media (max-width: 760px) {
+  .desk-header[data-hud=true] { flex-wrap: wrap; row-gap: 0; padding-block: 4px 0; }
+  .desk-header[data-hud=true] .desk-crumbs { flex: 1; overflow: hidden; }
+  .cockpit-hud { order: 4; flex-basis: 100%; justify-content: space-between; }
+  .cockpit-hud button { min-height: 44px; font-size: .92rem; gap: 5px; }
+  .desk-header[data-hud=true] .desk-icon, .desk-header[data-hud=true] .desk-primary, .cockpit-scope.board-select { min-height: 44px; }
+  .cockpit-scope.board-select { flex: 1; }
+  .desk-header[data-hud=true]:has(.cockpit-scope) .cockpit-sync { display: block; }
+  .cockpit-stage :is(.desk-primary,.desk-outlined,.turn-diagnosis button,.turn-list header button,.cockpit-modes button) { min-height: 44px; }
+}
+@container control (max-width: 610px) {
+  .cockpit-heading { gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .cockpit-heading h1 { font-size: 1.35rem; }
+  .cockpit-heading .desk-primary { padding-inline: 9px; gap: 3px; }
+  .cockpit-modes { padding: 1px; }
+  .cockpit-modes button { padding-inline: 8px; }
+  .cockpit-modes svg { display: none; }
+  .turn-pair, .turn-nodes { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  .turn-nodes, .turn-graph { gap: 12px; }
+  .turn-edge::before { height: 100%; width: 1px; }
+  .turn-edge > svg { transform: rotate(90deg); top: -3px; left: calc(50% - 9.5px); }
+  .turn-edge { min-height: 54px; }
+  .turn-node { grid-template-columns: minmax(0,1fr) auto; gap: 6px; padding: 10px; }
+  .turn-card-meta { display: grid; gap: 4px; padding: 0; border: none; justify-items: end; }
+  .turn-node > small { grid-column: 1 / -1; }
+  .turn-graph footer { display: none; }
+  .turn-labels { display: none; }
+  .turn-row { grid-template-columns: minmax(0,1fr) auto; gap: 6px; }
+  .turn-row .turn-state { grid-column: 2; grid-row: 1; justify-self: end; }
+  .turn-row > .line-title { display: flex; gap: 8px; align-items: center; }
+  .turn-row > .line-title small { margin: 0; }
+  .turn-row > .line-title strong { font-size: .9rem; }
+  .turn-facts { grid-template-columns: 1fr 1fr; }
+  .turn-facts strong { grid-column: 1 / -1; }
+  .cockpit-tasks .board-filters { grid-template-columns: minmax(0,1fr) minmax(96px,30%); }
+  .cockpit-tasks .board-search kbd { display: none; }
+}

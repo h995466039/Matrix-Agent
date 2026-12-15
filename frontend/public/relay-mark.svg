@@ -1,6 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="8" fill="#0B0B0A"/>
-  <rect x="5.5" y="5.5" width="21" height="21" rx="5" stroke="#F1EEE6" stroke-width="1.5"/>
-  <rect x="10.5" y="10.5" width="11" height="11" rx="2.75" stroke="#F1EEE6" stroke-opacity="0.55" stroke-width="1.5"/>
-  <circle cx="16" cy="16" r="1.4" fill="#F1EEE6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <defs>
+    <linearGradient id="wing" x1="30" y1="3" x2="7" y2="35" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9EEBFF"/><stop offset=".38" stop-color="#629AFF"/><stop offset="1" stop-color="#5D4BFF"/>
+    </linearGradient>
+  </defs>
+  <path d="M3 23 31 4c2.2-1.5 4.8.1 4.3 2.6l-6.1 27.7c-.4 2-3 2.6-4.3 1l-7-8.8 10.6-14.3-15 12.6-9.6 1.4C2.1 26.5 1.4 24 3 23Z" fill="url(#wing)"/>
+  <path d="m13.6 28.4 1.6 7.3 4.9-5.2-2.5-3.1z" fill="#94ADFF"/>
+  <circle cx="10" cy="10" r="3.3" fill="#5ACDFF"/>
 </svg>

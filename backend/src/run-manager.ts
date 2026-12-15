@@ -39,8 +39,10 @@ import { StepTracker } from './step-tracker.js'
 import { RunLogWriter, readLogPage } from './logs.js'
 import { assertRunTransition } from './run-state.js'
 import { makeId, nowIso, parseJson, truncateText } from './util.js'
+import { getDispatchHold } from './collaboration/dispatch-control.js'
+import { dispatchBlocker } from './cockpit-gates.js'
 import { RunReader } from './runs/reader.js'
-import { getSteps, projectRow, rawRun } from './runs/store.js'
+import { assertNoPendingUnlock, getSteps, projectRow, rawRun } from './runs/store.js'
 import {
   readProjectGitState,
   renderBranch,
@@ -195,7 +197,13 @@ const CANCELABLE_STATES: RunState[] = ['queued', 'running', 'waiting', 'blocked'
 
 interface ActiveRun {
   handle: AdapterRunHandle
-  startedAt: number
+  pipeline: Promise<RunView | null>
+}
+
+interface StartResult {
+  started: boolean
+  lockAcquired: boolean
+  reason: string
 }
 
 export interface StopRequest {
@@ -299,14 +307,13 @@ export class RunManager {
   private readonly logWriters = new Map<string, RunLogWriter>()
   private readonly stopRequests = new Map<string, StopRequest>()
   private readonly finalizers = new Map<string, Promise<RunView | null>>()
-  private readonly starting = new Set<string>()
+  private readonly starting = new Map<string, Promise<StartResult>>()
   private readonly activePipelines = new Set<Promise<unknown>>()
   private readonly protocolLines = new Map<string, string[]>()
   private readonly stepTrackers = new Map<string, StepTracker>()
   private readonly answerDirs = new Map<string, string>()
   private readonly lastOutputWrites = new Map<string, number>()
-  private queueSweepRunning = false
-  private queueSweepAgain = false
+  private queueSweepScheduled = false
   private shuttingDown = false
   private hooks: CollaborationHooks = {}
 
@@ -502,6 +509,11 @@ export class RunManager {
       }
     }
     this.db.transaction(() => {
+      // Cancellation can arrive while the engine probe or Git inspection is in flight.
+      if (this.db.prepare("SELECT 1 FROM missions WHERE id = ? AND (phase = 'canceled' OR status = 'canceled')").get(mission.id)) {
+        throw new ApiError(409, 'INVALID_STATE_TRANSITION', '任务已取消，不能派发新回合。',
+          'Cannot dispatch a turn for a canceled mission.', { missionId: mission.id })
+      }
       this.db
         .prepare(
           `INSERT INTO runs(
@@ -525,15 +537,15 @@ export class RunManager {
           provider,
           model,
           reasoningEffort,
-          '等待写入许可',
-          'Waiting for write permission',
+          '排队中',
+          'Queued',
           branch,
           startedAt,
           startedAt,
           baseCommit,
           JSON.stringify(capabilities),
-          '等待仓库写锁。',
-          'Waiting for the repository writer lock.',
+          '等待调度。',
+          'Waiting for scheduling.',
           'Run queued',
           'Run queued',
           JSON.stringify(initialEvidence),
@@ -582,8 +594,8 @@ export class RunManager {
 
     const queuedEvent = this.events.appendRunEvent(runId, {
       kind: 'state',
-      text: '运行已排队，等待隔离工作区与仓库写锁。',
-      textEn: 'Run queued for an isolated worktree and repository writer lock.',
+      text: '运行已排队，等待调度。',
+      textEn: 'Run queued for scheduling.',
     })
     this.updateRun(runId, {
       last_event: queuedEvent.text,
@@ -598,21 +610,12 @@ export class RunManager {
       projectId: project.id,
     })
 
-    if (input.deferStart) {
-      await this.markQueued(runId, 'Waiting for upstream dependencies.')
-    } else {
-      // Return the queued view immediately, then let the scheduler start the
-      // engine on the next turn. This matches the API contract where dispatch
-      // observes a queued turn and live progress arrives through SSE.
-      setImmediate(() => {
-        void this.tryStart(runId)
-          .then(async (started) => {
-            if (!started.started) await this.markQueued(runId, started.reason)
-          })
-          .catch((error) => {
-            this.logger.error({ err: error, runId }, 'Unable to start queued run')
-          })
-      })
+    this.syncHarnessQueues()
+    if (input.turnState === 'pending_dependency') {
+      this.markQueued(runId, '等待上游依赖完成。', 'Waiting for upstream dependencies.')
+    } else if (!input.deferStart) {
+      // Dispatch returns a queued view; the next sweep reserves available slots.
+      this.scheduleQueued()
     }
     return {
       run: this.getRunView(runId),
@@ -620,89 +623,83 @@ export class RunManager {
     }
   }
 
-  async tryStart(runId: string): Promise<{
-    started: boolean
-    lockAcquired: boolean
-    reason: string
-  }> {
+  async tryStart(runId: string): Promise<StartResult> {
     if (this.shuttingDown) return { started: false, lockAcquired: false, reason: 'Server shutting down.' }
-    const row = rawRun(this.db, runId)
-    if (!row || row.state !== 'queued' || this.starting.has(runId)) {
-      return { started: false, lockAcquired: false, reason: 'Run is not queued.' }
-    }
-    if (row.turn_state === 'pending_dependency' || row.turn_state === 'escalated') {
-      return {
-        started: false,
-        lockAcquired: false,
-        reason:
-          row.turn_state === 'pending_dependency'
-            ? 'Waiting for upstream dependencies.'
-            : 'Turn is escalated and needs a human decision.',
+    // Reserve both the engine slot and the writer lock before any async work.
+    // A slow worktree still counts against its engine but cannot stall other starts.
+    const reservation = this.db.transaction(() => {
+      const current = rawRun(this.db, runId)
+      if (!current || current.state !== 'queued' || this.starting.has(runId)) return null
+      const db = this.db
+      const oneWriterPerRepo = this.config.get().oneWriterPerRepo
+      const harnessConfig = this.config.harness(current.harness)
+      const blocker = dispatchBlocker({
+        id: current.id, projectId: current.project_id, harness: current.harness,
+        turnState: current.turn_state, turnKind: current.turn_kind, oneWriterPerRepo,
+        enabled: harnessConfig.enabled, maxConcurrency: harnessConfig.maxConcurrency,
+        get canceled() {
+          return !!db.prepare("SELECT 1 FROM missions WHERE id = ? AND (phase = 'canceled' OR status = 'canceled')").get(current.mission_id)
+        },
+        get holdId() { return getDispatchHold(db, current.mission_id)?.id },
+        get running() {
+          return Number(db.prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state = 'running'").get(current.harness)?.count)
+        },
+        get holderRunId() {
+          return db.prepare('SELECT writer_lock FROM projects WHERE id = ?').get(current.project_id)?.writer_lock as string | null
+        },
+        get holderBlocked() {
+          return !!db.prepare(`SELECT 1 FROM projects JOIN runs ON runs.id = projects.writer_lock
+            WHERE projects.id = ? AND runs.state = 'blocked'`).get(current.project_id)
+        },
+      }, nowIso())
+      if (blocker) return blocker
+      const lightweight = current.turn_kind === 'answer'
+      if (!lightweight && !this.acquireWriterLock(current, oneWriterPerRepo)) {
+        return { ok: false as const, message: '等待仓库写锁释放。', reason: 'Repository writer lock is held.' }
       }
-    }
-    const config = this.config.get()
-    const lightweight = row.turn_kind === 'answer'
-
-    this.starting.add(runId)
-    let lockAcquired = false
-    try {
-      const reservation = this.db.transaction(() => {
-        const current = rawRun(this.db, runId)
-        if (!current || current.state !== 'queued') {
-          return { ok: false as const, reason: 'Run is not queued.' }
-        }
-        if (
-          current.turn_state === 'pending_dependency' ||
-          current.turn_state === 'escalated'
-        ) {
-          return {
-            ok: false as const,
-            reason:
-              current.turn_state === 'pending_dependency'
-                ? 'Waiting for upstream dependencies.'
-                : 'Turn is escalated and needs a human decision.',
-          }
-        }
-        const harnessConfig = this.config.harness(current.harness)
-        if (!harnessConfig.enabled) {
-          return { ok: false as const, reason: `${current.harness} is disabled.` }
-        }
-        const running = this.db
-          .prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state = 'running'")
-          .get(current.harness) as { count: number }
-        if (Number(running.count) >= harnessConfig.maxConcurrency) {
-          return {
-            ok: false as const,
-            reason: `${current.harness} concurrency limit reached.`,
-          }
-        }
-        if (!lightweight && !this.acquireWriterLock(current, config.oneWriterPerRepo)) {
-          return { ok: false as const, reason: 'Repository writer lock is held.' }
-        }
-        const startedAt = nowIso()
-        this.updateRun(runId, {
-          state: 'running',
-          phase: lightweight ? '快速问答中' : '准备隔离工作区',
-          phase_en: lightweight ? 'Answering' : 'Preparing isolated worktree',
-          started_at: startedAt,
-          started_at_en: startedAt,
-          ended_at: null,
-          elapsed_seconds: 0,
-          pid: null,
-          current_activity: lightweight ? '只回答消息，不读取仓库。' : '创建 Git Worktree。',
-          current_activity_en: lightweight
-            ? 'Answering the message without reading the repository.'
-            : 'Creating a Git worktree.',
-          blocked_reason: null,
-          blocked_reason_en: null,
-          updated_at: startedAt,
-        })
-        return { ok: true as const }
+      const startedAt = nowIso()
+      this.updateRun(runId, {
+        state: 'running',
+        phase: lightweight ? '快速问答中' : '准备隔离工作区',
+        phase_en: lightweight ? 'Answering' : 'Preparing isolated worktree',
+        started_at: startedAt,
+        started_at_en: startedAt,
+        ended_at: null,
+        elapsed_seconds: 0,
+        pid: null,
+        current_activity: lightweight ? '只回答消息，不读取仓库。' : '创建 Git Worktree。',
+        current_activity_en: lightweight
+          ? 'Answering the message without reading the repository.'
+          : 'Creating a Git worktree.',
+        blocked_reason: null,
+        blocked_reason_en: null,
+        updated_at: startedAt,
       })
-      if (!reservation.ok) {
-        return { started: false, lockAcquired: false, reason: reservation.reason }
-      }
-      lockAcquired = !lightweight
+      return { ok: true as const, row: current }
+    })
+    if (!reservation) return { started: false, lockAcquired: false, reason: 'Run is not queued.' }
+    if (!reservation.ok) {
+      this.markQueued(runId, reservation.message, reservation.reason)
+      return { started: false, lockAcquired: false, reason: reservation.reason }
+    }
+    // Publish the in-flight start before callbacks can ask to cancel it.
+    const start = Promise.resolve().then(() => this.launchReserved(reservation.row))
+    this.starting.set(runId, start)
+    try {
+      return await start
+    } finally {
+      this.starting.delete(runId)
+    }
+  }
+
+  private async launchReserved(row: RunRow): Promise<StartResult> {
+    const runId = row.id
+    const lightweight = row.turn_kind === 'answer'
+    const lockAcquired = !lightweight
+    const stopping = () => this.shuttingDown || this.stopRequests.has(runId)
+    const stopped = { started: false, lockAcquired, reason: 'Run stopped during startup.' }
+    try {
+      if (stopping()) return stopped
       this.recalculateMissionStatus(row.mission_id)
       this.emitRunUpdated(runId)
       this.events.emitTicker({
@@ -750,6 +747,7 @@ export class RunManager {
           detail: worktree,
         })
       }
+      if (stopping()) return stopped
       const cwd = lightweight ? answerDir : worktree
       const current = rawRun(this.db, runId)!
       let prompt = current.prompt
@@ -757,6 +755,7 @@ export class RunManager {
         await this.workspace.ensureRelayExcluded(worktree)
         if (current.thread_id) {
           const head = await this.workspace.headCommit(worktree)
+          if (stopping()) return stopped
           if (head) this.updateRun(runId, { base_commit: head })
           this.db
             .prepare(
@@ -772,6 +771,9 @@ export class RunManager {
       } else if (current.thread_id) {
         this.setTurnState(runId, 'running')
       }
+      // Cancel/approval may have arrived during Git or the prepare hook. The
+      // stopper waits for this start to settle before it can free either slot.
+      if (stopping() || rawRun(this.db, runId)?.state !== 'running') return stopped
       // Keep the exact prompt handed to the engine in the worktree so the run
       // drawer can inspect it, including collaboration context added above.
       const relayDir = path.join(cwd, '.relay')
@@ -812,16 +814,6 @@ export class RunManager {
           this.updateRun(runId, { pid })
         },
       })
-      this.activeHandles.set(runId, { handle, startedAt: Date.now() })
-      if (handle.sessionId) this.updateRun(runId, { session_id: handle.sessionId })
-      this.recordSystemEvent(runId, {
-        kind: 'tool',
-        text: `${current.harness} CLI 已启动。`,
-        textEn: `${current.harness} CLI started.`,
-        tool: current.harness,
-        ...(handle.pid ? { detail: `PID ${handle.pid}` } : {}),
-      })
-      this.syncHarnessQueues()
       const pipeline = handle.completion
         .then((completion) => this.ensureFinalized(runId, completion))
         .catch((error) => {
@@ -834,22 +826,53 @@ export class RunManager {
             protocolFinal: false,
           })
         })
+      this.activeHandles.set(runId, { handle, pipeline })
       this.trackPipeline(pipeline)
-      return { started: true, lockAcquired: true, reason: 'Run started.' }
+      if (handle.sessionId) this.updateRun(runId, { session_id: handle.sessionId })
+      this.recordSystemEvent(runId, {
+        kind: 'tool',
+        text: `${current.harness} CLI 已启动。`,
+        textEn: `${current.harness} CLI started.`,
+        tool: current.harness,
+        ...(handle.pid ? { detail: `PID ${handle.pid}` } : {}),
+      })
+      return { started: true, lockAcquired, reason: 'Run started.' }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       this.logger.error({ err: error, runId }, 'Unable to start run')
-      await this.ensureFinalized(runId, {
-        exitCode: null,
-        signal: null,
-        outcome: 'failure',
-        reason: `启动失败：${reason}`,
-        protocolFinal: false,
-      })
+      const active = this.activeHandles.get(runId)
+      if (active) {
+        await active.handle.cancel()
+        await active.pipeline
+      } else {
+        await this.ensureFinalized(runId, {
+          exitCode: null,
+          signal: null,
+          outcome: 'failure',
+          reason: `启动失败：${reason}`,
+          protocolFinal: false,
+        })
+      }
       return { started: false, lockAcquired, reason }
-    } finally {
-      this.starting.delete(runId)
-      this.syncHarnessQueues()
+    }
+  }
+
+  private async stopRunning(runId: string, request: StopRequest): Promise<void> {
+    this.stopRequests.set(runId, request)
+    const start = this.starting.get(runId)
+    if (start) await start
+    const finishing = this.finalizers.get(runId)
+    if (finishing) {
+      await finishing
+      return
+    }
+    const active = this.activeHandles.get(runId)
+    if (active) {
+      await active.handle.cancel()
+      await active.pipeline
+    } else if (rawRun(this.db, runId)?.state === 'running') {
+      // Preparation stopped before there was a child process to reap.
+      await this.ensureFinalized(runId)
     }
   }
 
@@ -860,6 +883,7 @@ export class RunManager {
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     const hadLock = projectRow(this.db, row.project_id).writer_lock === runId
+    if (hadLock) assertNoPendingUnlock(this.db, row.mission_id, runId)
     if (isTerminal(row.state)) {
       throw new ApiError(
         409,
@@ -876,20 +900,8 @@ export class RunManager {
       })
     }
 
-    this.stopRequests.set(runId, { state: 'canceled', reason, holdLock: false })
-    const active = this.activeHandles.get(runId)
-    if (active) {
-      await active.handle.cancel()
-      const completion = await active.handle.completion
-      await this.ensureFinalized(runId, completion)
-    } else if (row.state === 'running') {
-      await this.ensureFinalized(runId, {
-        exitCode: null,
-        signal: null,
-        outcome: 'failure',
-        reason,
-        protocolFinal: false,
-      })
+    if (row.state === 'running') {
+      await this.stopRunning(runId, { state: 'canceled', reason, holdLock: false })
     } else {
       await this.transitionNonRunningToCanceled(runId, reason)
     }
@@ -917,27 +929,9 @@ export class RunManager {
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (isTerminal(row.state)) return this.getRunView(runId)
-    const project = projectRow(this.db, row.project_id)
-    if (project.writer_lock !== runId) {
-      this.updateRun(runId, {
-        state: 'blocked',
-        blocked_reason: reason,
-        blocked_reason_en: reason,
-        current_activity: reason,
-        current_activity_en: reason,
-        phase: '等待审批',
-        phase_en: 'Waiting for approval',
-      })
-      this.recordSystemEvent(runId, { kind: 'approval', text: reason, textEn: reason })
-      this.recalculateMissionStatus(row.mission_id)
-      return this.getRunView(runId)
-    }
-    this.stopRequests.set(runId, { state: 'blocked', reason, holdLock: true })
-    const active = this.activeHandles.get(runId)
-    if (active) {
-      await active.handle.cancel()
-      const completion = await active.handle.completion
-      await this.ensureFinalized(runId, completion)
+    if (row.state === 'running') {
+      const holdLock = projectRow(this.db, row.project_id).writer_lock === runId
+      await this.stopRunning(runId, { state: 'blocked', reason, holdLock })
     } else {
       this.updateRun(runId, {
         state: 'blocked',
@@ -951,6 +945,7 @@ export class RunManager {
       })
       this.recordSystemEvent(runId, { kind: 'approval', text: reason, textEn: reason })
       this.recalculateMissionStatus(row.mission_id)
+      this.syncHarnessQueues()
     }
     return this.getRunView(runId)
   }
@@ -959,6 +954,10 @@ export class RunManager {
     runId: string,
     preserveHistory: boolean,
   ): Promise<{ run: RunView; event: RunEvent }> {
+    // Retries reuse the same run ID. Finish the previous attempt's hooks before
+    // a new child can complete into its still-registered finalizer.
+    const finishing = this.finalizers.get(runId)
+    if (finishing) await (this.starting.get(runId) ?? finishing)
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (!['blocked', 'failed', 'canceled'].includes(row.state)) {
@@ -971,12 +970,12 @@ export class RunManager {
       )
     }
     const project = projectRow(this.db, row.project_id)
-    if (project.writer_lock && project.writer_lock !== runId) {
+    if (project.writer_lock && (project.writer_lock !== runId || row.state === 'blocked')) {
       throw new ApiError(
         409,
         'WRITER_LOCK_CONFLICT',
-        '仓库写锁仍被其他运行占用。',
-        'The repository writer lock is held by another run.',
+        '仓库写锁仍被占用，请等待运行结束或解锁审批。',
+        'The repository writer lock is held by a run or pending unlock approval.',
         { projectId: project.id, writerLock: project.writer_lock },
       )
     }
@@ -1029,8 +1028,8 @@ export class RunManager {
       missionId: row.mission_id,
       projectId: row.project_id,
     })
-    const result = await this.tryStart(runId)
-    if (!result.started) await this.markQueued(runId, result.reason)
+    this.syncHarnessQueues()
+    await this.tryStart(runId)
     return { run: this.getRunView(runId), event }
   }
 
@@ -1039,6 +1038,8 @@ export class RunManager {
     harness: Harness,
     generateCapsule: boolean,
   ): Promise<{ run: RunView; event: RunEvent; capsuleArtifact?: ArtifactItem }> {
+    const finishing = this.finalizers.get(runId)
+    if (finishing) await (this.starting.get(runId) ?? finishing)
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (!['queued', 'waiting', 'blocked', 'failed', 'canceled'].includes(row.state)) {
@@ -1080,6 +1081,13 @@ export class RunManager {
       )
     }
     await this.probes.ensureAvailable(harness)
+    // A queued run can start or be canceled while the target CLI is probed.
+    // Never move the new state (or a later attempt) back into the queue.
+    const latest = rawRun(this.db, runId)
+    if (!latest || latest.state !== row.state || latest.attempt !== row.attempt || latest.harness !== row.harness) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '探测引擎期间运行状态已变化，请刷新后重试。',
+        'Run changed during the harness probe; refresh before reassigning.', { runId })
+    }
     let capsule: ArtifactView | undefined
     if (generateCapsule) {
       capsule = this.createCapsuleWork(runId, `切换到 ${harness}`)
@@ -1124,8 +1132,8 @@ export class RunManager {
       missionId: row.mission_id,
       projectId: row.project_id,
     })
-    const result = await this.tryStart(runId)
-    if (!result.started) await this.markQueued(runId, result.reason)
+    this.syncHarnessQueues()
+    await this.tryStart(runId)
     return {
       run: this.getRunView(runId),
       event,
@@ -1295,7 +1303,7 @@ export class RunManager {
     if (!row || row.state !== 'queued' || row.turn_state !== 'pending_dependency') return false
     this.updateRun(runId, { turn_state: 'queued' })
     this.emitRunUpdated(runId)
-    void this.tryStart(runId)
+    this.scheduleQueued()
     return true
   }
 
@@ -1547,6 +1555,8 @@ export class RunManager {
   }
 
   notifyCapacityReleased(): void {
+    // A configuration reset can replace the cached queue counts with zeros.
+    this.syncHarnessQueues()
     this.scheduleQueued()
   }
 
@@ -1845,7 +1855,6 @@ export class RunManager {
     if (!['running', 'queued', 'waiting', 'paused'].includes(row.state)) {
       return this.getRunView(runId)
     }
-    const stop = this.stopRequests.get(runId)
     const writer = this.logWriters.get(runId)
     if (writer) await writer.flush()
     // Analysis, plan-alignment and quick-answer turns are read-only
@@ -1856,7 +1865,7 @@ export class RunManager {
       row.turn_kind === 'align' ||
       row.turn_kind === 'answer'
     ) {
-      return this.finalizeLightRun(runId, row, stop, completion)
+      return this.finalizeLightRun(runId, row, this.stopRequests.get(runId), completion)
     }
     const diff = row.worktree
       ? await this.workspace.collectDiff(row.worktree)
@@ -1872,15 +1881,11 @@ export class RunManager {
       Number(row.elapsed_seconds),
       Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000)),
     )
-    const cancelRequested = stop?.state === 'canceled'
-    const blockedRequested = stop?.state === 'blocked'
+    let stop = this.stopRequests.get(runId)
     let state: RunState
     let reason: string
-    if (blockedRequested) {
-      state = 'blocked'
-      reason = stop.reason
-    } else if (cancelRequested) {
-      state = 'canceled'
+    if (stop) {
+      state = stop.state
       reason = stop.reason
     } else if (this.shuttingDown) {
       state = 'failed'
@@ -1906,30 +1911,6 @@ export class RunManager {
       )
       if (commit.sha) {
         this.updateRun(runId, { checkpoint_commit: commit.sha })
-      }
-    }
-    if (row.thread_id) {
-      const turnState: TurnState =
-        state === 'waiting'
-          ? row.turn_kind === 'reply'
-            ? 'waiting_reply'
-            : 'review'
-          : (state as TurnState)
-      this.setTurnState(runId, turnState)
-    }
-    if (state !== 'blocked' && !stop?.holdLock) {
-      // Release after evidence collection below; the flag only controls a
-      // writer-lock approval waiting state.
-    }
-    const tracker = this.stepTrackers.get(runId)
-    if (tracker) {
-      tracker.finish(
-        ['failed', 'canceled', 'blocked'].includes(state) ? 'failed' : 'done',
-      )
-      this.persistTrackedSteps(runId, true)
-      const engineResult = tracker.finalText()
-      if (engineResult) {
-        this.updateRun(runId, { engine_result: engineResult })
       }
     }
     const evidence = emptyEvidence()
@@ -1960,6 +1941,33 @@ export class RunManager {
       summaryEn: 'Raw CLI stdout/stderr log.',
     })
     artifactsBefore.push(artifactMetadata(logArtifact))
+    // The process may already have exited when cancellation or an unlock
+    // approval arrives. Honor it after the last asynchronous archive operation.
+    stop = this.stopRequests.get(runId)
+    if (stop) {
+      state = stop.state
+      reason = stop.reason
+    }
+    if (row.thread_id) {
+      const turnState: TurnState =
+        state === 'waiting'
+          ? row.turn_kind === 'reply'
+            ? 'waiting_reply'
+            : 'review'
+          : (state as TurnState)
+      this.setTurnState(runId, turnState)
+    }
+    const tracker = this.stepTrackers.get(runId)
+    if (tracker) {
+      tracker.finish(
+        ['failed', 'canceled', 'blocked'].includes(state) ? 'failed' : 'done',
+      )
+      this.persistTrackedSteps(runId, true)
+      const engineResult = tracker.finalText()
+      if (engineResult) {
+        this.updateRun(runId, { engine_result: engineResult })
+      }
+    }
     const testReport = {
       runId,
       attempt: row.attempt,
@@ -2194,6 +2202,7 @@ export class RunManager {
       projectId: row.project_id,
     })
     this.cleanupRunRuntime(runId)
+    this.syncHarnessQueues()
   }
 
   private createCapsuleWork(runId: string, assignmentNote?: string): ArtifactView {
@@ -2250,15 +2259,10 @@ export class RunManager {
   private acquireWriterLock(row: RunRow, oneWriterPerRepo: boolean): boolean {
     const now = nowIso()
     const acquired = this.db.transaction(() => {
-      const project = this.db
-        .prepare('SELECT writer_lock FROM projects WHERE id = ?')
-        .get(row.project_id) as { writer_lock: string | null } | undefined
-      if (!project) return false
-      if (oneWriterPerRepo && project.writer_lock && project.writer_lock !== row.id) return false
-      this.db
-        .prepare('UPDATE projects SET writer_lock = ?, last_activity = ?, updated_at = ? WHERE id = ?')
-        .run(row.id, now, now, row.project_id)
-      return true
+      return this.db.prepare(`UPDATE projects SET writer_lock = ?, last_activity = ?, updated_at = ?
+        WHERE id = ? AND (writer_lock IS NULL OR writer_lock = '' OR writer_lock = ? OR
+          (? = 0 AND NOT EXISTS (SELECT 1 FROM runs WHERE id = projects.writer_lock AND state = 'blocked')))`)
+        .run(row.id, now, now, row.project_id, row.id, Number(oneWriterPerRepo)).changes === 1
     })
     if (acquired) {
       const project = projectRow(this.db, row.project_id)
@@ -2276,48 +2280,41 @@ export class RunManager {
     return acquired
   }
 
-  private async markQueued(runId: string, reason: string): Promise<void> {
-    const row = rawRun(this.db, runId)
-    if (!row || row.state !== 'queued') return
-    if (row.current_activity === reason) return
-    this.updateRun(runId, {
-      current_activity: reason,
-      current_activity_en: reason,
-      phase: '排队中',
-      phase_en: 'Queued',
-      last_event: reason,
-      last_event_en: reason,
-    })
-    this.emitRunUpdated(runId, { currentActivity: reason, currentActivityEn: reason })
+  private markQueued(runId: string, reason: string, reasonEn: string): void {
+    const updated = this.db
+      .prepare(`UPDATE runs SET current_activity = ?, current_activity_en = ?,
+        phase = '排队中', phase_en = 'Queued', last_event = ?, last_event_en = ?, updated_at = ?
+        WHERE id = ? AND state = 'queued' AND (current_activity <> ? OR current_activity_en <> ?)`)
+      .run(reason, reasonEn, reason, reasonEn, nowIso(), runId, reason, reasonEn)
+    if (updated.changes) this.emitRunUpdated(runId)
   }
 
   private scheduleQueued(): void {
-    if (this.shuttingDown) return
-    if (this.queueSweepRunning) {
-      this.queueSweepAgain = true
-      return
-    }
-    this.queueSweepRunning = true
-    const sweep = (async () => {
-      const rows = this.db
-        .prepare(
-          "SELECT id FROM runs WHERE state = 'queued' AND (turn_state IS NULL OR turn_state <> 'pending_dependency') ORDER BY created_at ASC LIMIT 100",
-        )
-        .all() as Array<{ id: string }>
-      for (const row of rows) {
-        if (this.shuttingDown) break
-        await this.tryStart(row.id)
-      }
-    })()
-      .catch((error) => this.logger.error({ err: error }, 'Queue sweep failed'))
-      .finally(() => {
-        this.queueSweepRunning = false
-        if (this.queueSweepAgain) {
-          this.queueSweepAgain = false
-          this.scheduleQueued()
+    if (this.shuttingDown || this.queueSweepScheduled) return
+    this.queueSweepScheduled = true
+    setImmediate(() => {
+      this.queueSweepScheduled = false
+      if (this.shuttingDown) return
+      try {
+        // A blocked prefix (busy repository, disabled engine, hold) must not
+        // hide eligible runs. SQLite reservations are synchronous and ordered;
+        // do not await Git/CLI startup before offering the next free slot.
+        const rows = this.db
+          .prepare(
+            `SELECT id FROM runs WHERE state = 'queued'
+             AND (turn_state IS NULL OR turn_state <> 'pending_dependency')
+             ORDER BY created_at, rowid`,
+          )
+          .all() as Array<{ id: string }>
+        for (const { id } of rows) {
+          void this.tryStart(id).catch((error) => {
+            this.logger.error({ err: error, runId: id }, 'Unable to start queued run')
+          })
         }
-      })
-    this.trackPipeline(sweep)
+      } catch (error) {
+        this.logger.error({ err: error }, 'Queue sweep failed')
+      }
+    })
   }
 
   private trackPipeline(promise: Promise<unknown>): void {
@@ -2347,8 +2344,8 @@ export class RunManager {
       .prepare('SELECT state FROM mission_threads WHERE mission_id = ?')
       .all(missionId) as Array<{ state: string }>
     const missionState = this.db
-      .prepare('SELECT phase, space_id FROM missions WHERE id = ?')
-      .get(missionId) as { phase: string; space_id: string | null } | undefined
+      .prepare('SELECT phase, space_id, plan_id FROM missions WHERE id = ?')
+      .get(missionId) as { phase: string; space_id: string | null; plan_id: string | null } | undefined
     const missionPhase = missionState?.phase
     let status: MissionStatus = 'planned'
     if (threads.length > 0) {
@@ -2383,16 +2380,16 @@ export class RunManager {
     else if (missionPhase === 'verifying') status = 'watching'
     else if (missionPhase === 'completed') status = 'completed'
     else if (missionPhase === 'canceled') status = 'canceled'
-    else if (missionState?.space_id && missionPhase === 'implementing' && status === 'completed') {
-      // Space tasks only become completed after the collaborative verification
-      // phase, not merely because all step runs are terminal.
+    else if ((missionState?.space_id || missionState?.plan_id) && missionPhase === 'implementing' && status === 'completed') {
+      // Planned tasks (including standalone builds) only finish after collective
+      // verification, not merely because a step run has become terminal.
       status = 'watching'
     }
     this.db
       .prepare(
         `UPDATE missions SET status = ?,
          phase = CASE
-           WHEN ? = 'completed' AND phase IN ('planned','implementing') AND space_id IS NULL
+           WHEN ? = 'completed' AND phase IN ('planned','implementing') AND space_id IS NULL AND plan_id IS NULL
              THEN 'completed'
            ELSE phase
          END,
@@ -2516,11 +2513,12 @@ export class RunManager {
     const row = rawRun(this.db, runId)
     if (!row) return null
     const reason = error instanceof Error ? error.message : String(error)
+    const holdLock = this.stopRequests.get(runId)?.holdLock
     const now = nowIso()
     this.updateRun(runId, {
-      state: 'failed',
-      phase: '运行失败',
-      phase_en: 'Failed',
+      state: holdLock ? 'blocked' : 'failed',
+      phase: holdLock ? '等待审批' : '运行失败',
+      phase_en: holdLock ? 'Waiting for approval' : 'Failed',
       ended_at: now,
       pid: null,
       blocked_reason: `Evidence finalization failed: ${reason}`,
@@ -2529,9 +2527,13 @@ export class RunManager {
       current_activity_en: 'Artifact archival failed.',
       updated_at: now,
     })
-    this.releaseWriterLock(runId, row.project_id, 'finalization error')
+    if (!holdLock) this.releaseWriterLock(runId, row.project_id, 'finalization error')
     this.recalculateMissionStatus(row.mission_id)
     this.cleanupRunRuntime(runId)
+    this.stopRequests.delete(runId)
+    this.protocolLines.delete(runId)
+    this.syncHarnessQueues()
+    this.scheduleQueued()
     try {
       this.events.appendRunEvent(runId, {
         kind: 'signal',
@@ -2615,39 +2617,47 @@ export class RunManager {
         )
       })
     }
-    // Waiting runs are legitimate pending human decisions and have no live
-    // process, so they must survive restarts. Only locks left by dead runs are
-    // cleared here; queued runs are kicked once probes have started.
+    this.clearStaleWriterLocks()
+    this.syncHarnessQueues()
+  }
+
+  private clearStaleWriterLocks(): void {
+    // A blocked writer waiting for human unlock approval is not a dead process
+    // lock. Restarting the service must not silently approve it.
     const locked = this.db
-      .prepare('SELECT id, code, writer_lock FROM projects WHERE writer_lock IS NOT NULL')
+      .prepare(`SELECT id, code, writer_lock FROM projects WHERE writer_lock IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM runs WHERE id = projects.writer_lock AND state = 'blocked')`)
       .all() as Array<{ id: string; code: string; writer_lock: string }>
     for (const project of locked) {
-      this.db
-        .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ?')
-        .run(nowIso(), nowIso(), project.id)
+      const cleared = this.db
+        .prepare('UPDATE projects SET writer_lock = NULL, last_activity = ?, updated_at = ? WHERE id = ? AND writer_lock = ?')
+        .run(nowIso(), nowIso(), project.id, project.writer_lock)
+      if (!cleared.changes) continue
       this.events.emit(
         'project.lock.changed',
         { projectId: project.id, code: project.code, writerLock: null, lastActivity: nowIso() },
         { projectId: project.id },
       )
     }
-    this.syncHarnessQueues()
   }
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true
+    // A start may be inside adapter.startRun and not have a handle yet.
+    await Promise.allSettled(this.starting.values())
     const handles = [...this.activeHandles.entries()]
-    for (const [runId, active] of handles) {
+    await Promise.allSettled(handles.map(async ([runId, active]) => {
+      if (this.stopRequests.has(runId)) return
       this.stopRequests.set(runId, {
         state: 'canceled',
         reason: '服务关闭，子进程已终止。',
         holdLock: false,
       })
-      await active.handle.cancel().catch(() => undefined)
-    }
+      if (!this.finalizers.has(runId)) await active.handle.cancel()
+    }))
     await Promise.allSettled(handles.map(([, active]) => active.handle.completion))
-    const timeout = new Promise((resolve) => setTimeout(resolve, 5000))
-    await Promise.race([Promise.allSettled([...this.activePipelines]), timeout])
+    const timeout = new Promise((resolve) => setTimeout(resolve, 5000).unref())
+    await Promise.race([Promise.allSettled([...this.activePipelines, ...this.finalizers.values()]), timeout])
     const running = this.db
       .prepare("SELECT id, project_id, mission_id FROM runs WHERE state = 'running'")
       .all() as Array<{ id: string; project_id: string; mission_id: string }>
@@ -2667,28 +2677,7 @@ export class RunManager {
       this.releaseWriterLock(row.id, row.project_id, 'shutdown')
       this.recalculateMissionStatus(row.mission_id)
     }
-    const projects = this.db
-      .prepare('SELECT id FROM projects WHERE writer_lock IS NOT NULL')
-      .all() as Array<{ id: string }>
-    this.db.exec('BEGIN IMMEDIATE;')
-    try {
-      this.db.prepare('UPDATE projects SET writer_lock = NULL').run()
-      this.db.exec('COMMIT;')
-    } catch {
-      try {
-        this.db.exec('ROLLBACK;')
-      } catch {
-        // Ignore.
-      }
-    }
-    for (const project of projects) {
-      const row = projectRow(this.db, project.id)
-      this.events.emit(
-        'project.lock.changed',
-        { projectId: row.id, code: row.code, writerLock: null, lastActivity: nowIso() },
-        { projectId: row.id },
-      )
-    }
+    this.clearStaleWriterLocks()
     for (const writer of this.logWriters.values()) await writer.close().catch(() => undefined)
     this.logWriters.clear()
   }

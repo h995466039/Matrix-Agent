@@ -1,8 +1,10 @@
 // Pure model layer for the Nexus star map: domain types, layout math and the
 // snapshot -> nodes/edges projection. No React, no DOM, no i18n hooks.
 import type { Approval, CollaborationSnapshot, CustomAgent, Mission, MissionDecision, MissionEdge, MissionInterface, MissionMemoryEntry, MissionMessage, MissionRelation, MissionStep, MissionThread, MissionVerification, Project, RelationType, RepoAnalysis, Run } from '../../types'
-import { plainDecisionCategory, plainInterfaceState, plainMessageType, plainState } from './plainLanguage'
+import { plainDecisionCategory, plainInterfaceState, plainMessageType, plainState, runSummary } from './plainLanguage'
 import type { MergeCar, MergeCarStatus } from './mergeTrain'
+import { pickLatestRun } from './orbitLayout'
+import { pendingDecisions } from '../../state/workspace'
 
 export type NexusTone = 'live' | 'warn' | 'danger' | 'done' | 'idle'
 
@@ -148,10 +150,10 @@ export const DEFAULT_LAYERS: NexusLayers = {
   execution: true,
   contracts: true,
   risks: true,
-  recon: true,
-  verify: true,
-  tests: true,
-  evidence: true,
+  recon: false,
+  verify: false,
+  tests: false,
+  evidence: false,
   memory: true,
   flow: false,
 }
@@ -255,21 +257,23 @@ export function buildLayout(nodes: NexusNode[]): Record<string, Point> {
 
   const repos = nodes.filter((node) => node.kind === 'repo')
   const repoAngles = new Map<string, number>()
-  const ringX = repos.length > 7 ? 560 : 500
-  const ringY = repos.length > 7 ? 390 : 350
-
+  // Keep the default map legible without zooming out for hidden evidence.
+  const compact = repos.length <= 4
+  const anchors = [
+    [], [[310, 0]], [[-320, 0], [320, 0]],
+    [[0, -205], [342, 56], [-342, 56]],
+    [[-320, -120], [320, -120], [320, 120], [-320, 120]],
+  ]
   repos.forEach((repo, index) => {
-    const angle = -Math.PI / 2 + (index / Math.max(1, repos.length)) * Math.PI * 2
-    repoAngles.set(repo.id, angle)
-    out[repo.id] = {
-      x: core.x + Math.cos(angle) * ringX,
-      y: core.y + Math.sin(angle) * ringY,
-    }
+    const angle = -Math.PI / 2 + (index / repos.length) * Math.PI * 2
+    const [dx, dy] = compact ? anchors[repos.length][index] : [Math.cos(angle) * 500, Math.sin(angle) * 335]
+    repoAngles.set(repo.id, Math.atan2(dy, dx))
+    out[repo.id] = { x: core.x + dx, y: core.y + dy }
   })
 
   const satellites = new Map<string, NexusNode[]>()
   for (const node of nodes) {
-    if (!['step', 'analysis', 'verification', 'evidence'].includes(node.kind)) continue
+    if (!['step', 'analysis', 'verification', 'evidence', 'tests'].includes(node.kind)) continue
     const repoId = node.projectCode ? `repo:${node.projectCode}` : ''
     if (!repoId) continue
     const list = satellites.get(repoId) ?? []
@@ -279,6 +283,7 @@ export function buildLayout(nodes: NexusNode[]): Record<string, Point> {
 
   for (const [repoId, list] of satellites) {
     const base = out[repoId]
+    if (!base) continue
     const angle0 = repoAngles.get(repoId) ?? 0
     list.sort((left, right) => {
       const order = KIND_ORDER[left.kind] - KIND_ORDER[right.kind]
@@ -286,6 +291,16 @@ export function buildLayout(nodes: NexusNode[]): Record<string, Point> {
       return left.id.localeCompare(right.id)
     })
     list.forEach((node, index) => {
+      if (compact) {
+        // Stack each project's supporting documents near its own card. A top
+        // project gets a lateral lane instead, so steps do not extend the map.
+        const top = repos.length === 3 && base.x === core.x
+        const sign = base.y < core.y ? -1 : 1
+        out[node.id] = top
+          ? { x: base.x + (index % 2 ? -226 : 226), y: base.y - Math.floor(index / 2) * 78 }
+          : { x: base.x, y: base.y + sign * (130 + index * 78) }
+        return
+      }
       const total = list.length
       const spread = Math.min(2.65, 0.5 + total * 0.26)
       const offset = total === 1 ? 0 : (index / (total - 1) - 0.5) * spread
@@ -355,7 +370,39 @@ export function buildLayout(nodes: NexusNode[]): Record<string, Point> {
     }
   })
 
-  return out
+  return separateCards(nodes, out)
+}
+
+// Reserve footprints in display order. Prefer the anchor, then the closest
+// free slot on a compact grid. This also handles several contracts per pair.
+function separateCards(nodes: NexusNode[], layout: Record<string, Point>) {
+  const occupied: Array<Point & { w: number; h: number }> = []
+  const ordered = nodes.toSorted((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind])
+  for (const node of ordered) {
+    const anchor = layout[node.id]
+    const w = node.kind === 'core' ? 112 : 102
+    const h = node.kind === 'core' ? 112 : node.kind === 'repo' ? 72 : 32
+    const x = clamp(anchor.x, w + 14, WORLD.width - w - 14)
+    const y = clamp(anchor.y, h + 14, WORLD.height - h - 14)
+    const free = (cx: number, cy: number) => !occupied.some(card =>
+      Math.abs(cx - card.x) < w + card.w + 12 && Math.abs(cy - card.y) < h + card.h + 10)
+    let point = { x, y }
+    if (!free(x, y)) {
+      let best = Infinity
+      for (let cy = 52; cy < WORLD.height - h; cy += 76) {
+        if (cy < h || (y - cy) ** 2 > best) continue
+        for (let cx = 120; cx < WORLD.width - w; cx += 110) {
+          const distance = (cx - x) ** 2 + (cy - y) ** 2
+          if (distance >= best || !free(cx, cy)) continue
+          point = { x: cx, y: cy }
+          best = distance
+        }
+      }
+    }
+    layout[node.id] = point
+    occupied.push({ ...point, w, h })
+  }
+  return layout
 }
 
 export function nodeKindLabel(kind: NexusKind, locale: 'zh' | 'en'): string {
@@ -487,17 +534,14 @@ export function buildModel(
     badges: [mission.code],
   })
 
-  const sortedCodes = [...allCodes].sort()
+  const sortedCodes = [...allCodes].toSorted()
   for (const code of sortedCodes) {
     const project = projectByCode.get(code)
     const thread = threadByCode.get(code)
     const repoRuns = missionRuns
       .filter((run) => run.projectCode.toUpperCase() === code)
-      .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
-    const activeRun = repoRuns.find((run) =>
-      ['running', 'queued', 'waiting', 'paused', 'blocked'].includes(run.state),
-    )
-    const run = activeRun ?? repoRuns[repoRuns.length - 1]
+      .toSorted((left, right) => left.startedAt.localeCompare(right.startedAt))
+    const run = pickLatestRun(repoRuns, snapshot.mission.phase === 'completed')
     const agent = agents.find(
       (candidate) =>
         candidate.id === (run?.agentId ?? thread?.agentId ?? project?.agentId),
@@ -510,9 +554,7 @@ export function buildModel(
     const alertCount =
       (approvalsByCode.get(code)?.length ?? 0) + (escalationsByCode.get(code)?.length ?? 0)
     const activity =
-      (locale === 'zh'
-        ? run?.currentActivity || run?.lastEvent || run?.result.summary
-        : run?.currentActivityEn || run?.lastEventEn || run?.result.summaryEn) ||
+      (run && runSummary(run, locale)) ||
       thread?.currentGoal ||
       thread?.initialTask ||
       (locale === 'zh' ? '等待协调中枢安排工作' : 'Waiting for the coordinator')
@@ -662,7 +704,9 @@ export function buildModel(
       to: `repo:${to}`,
       kind: 'schedule',
       tone: edge.state === 'completed' ? 'done' : edge.state === 'blocked' ? 'warn' : 'live',
-      label: edge.gate === 'interface' ? 'interface gate' : 'upstream gate',
+      label: edge.gate === 'interface'
+        ? locale === 'zh' ? '接口门禁' : 'Interface gate'
+        : locale === 'zh' ? '上游门禁' : 'Upstream gate',
       schedule: edge,
     })
   }
@@ -718,7 +762,8 @@ export function buildModel(
       })
     }
 
-    const repoRuns = missionRuns.filter((run) => run.projectCode.toUpperCase() === code)
+    const current = new Set(snapshot.steps.filter(step => step.projectCode.toUpperCase() === code).map(step => step.runId))
+    const repoRuns = missionRuns.filter(run => run.projectCode.toUpperCase() === code && (!current.size || current.has(run.id)))
     if (repoRuns.length > 0) {
       const evidence = repoRuns.reduce<EvidenceSummary>(
         (summary, run) => ({
@@ -806,7 +851,7 @@ export function buildModel(
     const testMap = new Map<string, TestCaseSummary>()
     const repoRuns = missionRuns
       .filter((run) => run.projectCode.toUpperCase() === code)
-      .sort((left, right) => left.startedAt.localeCompare(right.startedAt))
+      .toSorted((left, right) => left.startedAt.localeCompare(right.startedAt))
     for (const run of repoRuns) {
       for (const test of run.result.testCases) {
         const key = `${test.suite}::${test.name}`
@@ -953,8 +998,7 @@ export function buildModel(
   }
 
   const decisionNodes: NexusNode[] = []
-  for (const decision of snapshot.decisions) {
-    if (decision.state !== 'needs_human') continue
+  for (const decision of pendingDecisions(snapshot, [...escalationsByCode.values()].flat())) {
     let code: string | undefined
     if (decision.subjectType === 'thread' && decision.subjectId) {
       code = snapshot.threads

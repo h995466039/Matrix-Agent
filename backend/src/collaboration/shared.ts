@@ -28,6 +28,7 @@ export interface MissionRowLite {
   brief: string
   brief_en: string
   space_id?: string | null
+  status?: string
   phase?: string | null
   intent?: MissionIntent | null
   analysis_json?: string | null
@@ -406,6 +407,8 @@ export const MESSAGE_STYLE_GUIDE = [
   '如果必须提到接口名或文件路径，先用大白话说明是什么功能，再把具体名称放在括号里；详细技术细节放进交接文档，不要塞在消息里。',
   '标题（topic）控制在 20 字以内，正文控制在 240 字以内，不要贴日志、堆栈、大段代码块或内心思考过程。',
   '始终使用与任务需求相同的语言回复。',
+  '向具体仓库提问时写明对方需要确认的结果和原因，to 填该仓库代码，不要只写在总结里。收到问题后在 messages 中以 answer 答复，to 填提问仓库代码，parentId 填原问题 id。',
+  '接口变更要说明对谁有影响、对方下一步做什么；遇到必须由人决定的分歧，列出选项和利弊，请求人工裁决。没有实际交流就不要编造对话、进展或对方回复。',
 ].join('\n')
 
 export interface RunRowLike {

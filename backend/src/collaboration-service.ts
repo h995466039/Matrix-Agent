@@ -1,5 +1,10 @@
 import { CollaborationDomain, type CollaborationContext, type CollaborationLogger } from './collaboration/domain.js'
 import { MissionMemoryService } from './collaboration/memory.js'
+import { deliveryRevision } from './collaboration/delivery.js'
+import { getDispatchHold, type DispatchControl } from './collaboration/dispatch-control.js'
+import { DirectionService } from './collaboration/direction-service.js'
+import type { DirectionInput } from './collaboration/direction-types.js'
+import { listDirections } from './collaboration/direction-receipts.js'
 import { MissionPlanService } from './collaboration/plans.js'
 import { MissionAnalysisService } from './collaboration/analysis.js'
 import { MissionThreadService } from './collaboration/threads.js'
@@ -83,6 +88,7 @@ import type {
 } from './types.js'
 import { buildMissionActions } from './mission-actions.js'
 import type { RelayDatabase } from './db.js'
+import { assertNoPendingUnlock } from './runs/store.js'
 import type { RuntimeEnvironment } from './env.js'
 import type { ConfigService } from './config-service.js'
 import type { EventBus } from './events.js'
@@ -182,6 +188,7 @@ export class CollaborationService extends CollaborationDomain {
     super({ db, env, config, events, artifacts, runs, missions, approvals, workspace, coordinator, logger })
     this.memory = new MissionMemoryService(this.ctx)
     this.plans = new MissionPlanService(this.ctx)
+    this.directions = new DirectionService(this.ctx, this.plans, this.memory)
     this.analysis = new MissionAnalysisService(this.ctx, this.plans, this.memory, this)
     this.interfaces = new MissionInterfaceService(this.ctx, this.plans)
     this.verification = new MissionVerificationService(this.ctx, this.plans)
@@ -191,12 +198,57 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   private readonly memory: MissionMemoryService
+  private readonly directions: DirectionService
   private readonly plans: MissionPlanService
   private readonly analysis: MissionAnalysisService
   private readonly interfaces: MissionInterfaceService
   private readonly verification: MissionVerificationService
   private readonly threads: MissionThreadService
   private readonly turns: MissionTurnService
+
+  close(): void {
+    this.turns.close()
+  }
+
+  previewDirection(missionId: string, input: DirectionInput) {
+    return this.directions.preview(missionId, input)
+  }
+
+  // Pausing dispatch is a durable scheduling decision, not a claim that an
+  // already running CLI has paused. Resume must name the current hold.
+  controlMission(missionId: string, input: DispatchControl) {
+    if (input.action === 'direct') return this.directions.submit(missionId, input)
+    const result = this.db.transaction(() => {
+      const mission = this.missionRow(missionId)
+      if (mission.intent !== 'build' || mission.phase === 'completed' || mission.phase === 'canceled' ||
+          mission.status === 'completed' || mission.status === 'canceled') {
+        throw new ApiError(409, 'INVALID_STATE_TRANSITION', '仅未结束的开发任务支持调整方向和调度。',
+          'Only an open build mission can be steered.')
+      }
+      const hold = getDispatchHold(this.db, missionId)
+      if ((input.action === 'hold' && hold) || (input.action === 'resume' && input.holdId !== hold?.id)) {
+        throw new ApiError(409, 'INVALID_STATE_TRANSITION', '调度状态已变化，请刷新后再操作。',
+          'Dispatch state changed. Refresh this mission before acting.')
+      }
+      const body = input.action === 'hold'
+        ? input.text ?? '暂缓启动新的执行与验证回合，已运行的回合继续。' : '恢复执行与验证，按原有依赖、审批和仓库写锁继续。'
+      const decision = this.kernel.recordDecision({
+        missionId, category: 'progress_drift', subjectType: 'dispatch_control',
+        decision: input.action, reason: body, source: 'human', confidence: 1,
+        evidence: { holdId: hold?.id },
+      })
+      const message = this.plans.createMessage({
+        missionId, authorType: 'human', authorName: 'Operator', type: 'note',
+        topic: input.action === 'hold' ? '暂缓执行与验证' : '恢复调度',
+        body, round: 0, requiresHuman: false, sourceKey: `control:${decision.id}`,
+        context: { origin: input.action, decisionId: decision.id },
+      })
+      this.db.prepare('UPDATE missions SET updated_at = ? WHERE id = ?').run(nowIso(), missionId)
+      return { message, decision, memory: undefined, direction: undefined }
+    })
+    this.runs.notifyCapacityReleased()
+    return result
+  }
 
   async afterAccept(run: Run): Promise<void> {
     return await this.turns.afterAccept(run)
@@ -254,7 +306,7 @@ export class CollaborationService extends CollaborationDomain {
     return await this.turns.prepareTurn(input)
   }
 
-  recordOutboxMessages(run: Run, thread: MissionThread, mission: MissionRowLite, outbox: OutboxDocument): void {
+  recordOutboxMessages(run: Run, thread: MissionThread, mission: MissionRowLite, outbox: OutboxDocument): Promise<void> {
     return this.turns.recordOutboxMessages(run, thread, mission, outbox)
   }
 
@@ -697,16 +749,19 @@ export class CollaborationService extends CollaborationDomain {
 
 
 
-  listMessages(missionId: string, afterSeq = 0, limit = 200): MissionMessage[] {
+  listMessages(missionId: string, afterSeq = 0, limit = 200, beforeSeq?: number): MissionMessage[] {
+    const descending = beforeSeq !== undefined
     const rows = this.db
       .prepare(
         `SELECT m.*, pt.code AS to_project_code
          FROM mission_messages m
          LEFT JOIN mission_threads tt ON tt.id = m.to_thread_id
          LEFT JOIN projects pt ON pt.id = tt.project_id
-         WHERE m.mission_id = ? AND m.seq > ? ORDER BY m.seq ASC LIMIT ?`,
+         WHERE m.mission_id = ? AND m.seq > ? AND m.seq < ?
+         ORDER BY m.seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`,
       )
-      .all(missionId, afterSeq, Math.max(1, Math.min(limit, 500))) as unknown as MessageRow[]
+      .all(missionId, afterSeq, beforeSeq ?? Number.MAX_SAFE_INTEGER, Math.max(1, Math.min(limit, 500))) as unknown as MessageRow[]
+    if (descending) rows.reverse()
     return rows.map(mapMessage)
   }
 
@@ -720,14 +775,22 @@ export class CollaborationService extends CollaborationDomain {
   ): CollaborationSnapshot {
     this.ensureThreadsForMission(missionId)
     this.ensurePlan(missionId)
-    const mission = this.missions.getMissionOnly(missionId)
+    const { mission, delivery } = this.missions.getMissionWithDelivery(missionId)
     const threads = this.listThreads(missionId)
     const edges = this.listEdges(missionId)
-    const messages = this.listMessages(missionId)
+    // A forward cursor starting at zero would permanently hide new replies after
+    // the first page. Keep snapshots bounded and retain older pending decisions.
+    const page = this.listMessages(missionId, 0, 201, Number.MAX_SAFE_INTEGER)
+    const messages = page.slice(-200)
     const turns = this.listTurns(missionId)
-    const escalations = messages.filter(
-      (message) => message.type === 'escalation' && message.state === 'pending',
-    )
+    const pending = !options.summary && page.length > 200
+      ? (this.db.prepare(`SELECT m.*, p.code AS to_project_code FROM mission_messages m
+          LEFT JOIN mission_threads t ON t.id = m.to_thread_id LEFT JOIN projects p ON p.id = t.project_id
+          WHERE m.mission_id = ? AND m.type IN ('escalation','question') AND m.state = 'pending'
+          ORDER BY m.seq ASC`).all(missionId) as unknown as MessageRow[]).map(mapMessage)
+      : messages.filter(message => message.state === 'pending')
+    const escalations = pending.filter(message => message.type === 'escalation')
+    const pendingQuestions = pending.filter(message => message.type === 'question')
     const relations = this.listRelations(missionId)
     const plan = this.currentPlan(missionId)
     const allSteps = this.listSteps(missionId)
@@ -739,6 +802,7 @@ export class CollaborationService extends CollaborationDomain {
     const verifications = this.listVerifications(missionId).filter(
       (item) => !plan || item.planId === plan.id,
     )
+    const directions = listDirections(this.db, missionId)
     const budget = {
       maxTurnsPerThread: DEFAULT_TURN_BUDGET,
       defaultRoundBudget: MAX_QUESTION_ROUNDS,
@@ -748,6 +812,8 @@ export class CollaborationService extends CollaborationDomain {
       threads,
       turns,
       messages,
+      pendingDeliveryRevision: delivery?.state === 'pending' && plan
+        ? deliveryRevision(plan, steps, verifications) : undefined,
       ...(plan ? { plan } : {}),
     })
     if (options.summary) {
@@ -756,6 +822,8 @@ export class CollaborationService extends CollaborationDomain {
       // full snapshot request that follows.
       return {
         mission,
+        delivery,
+        directions,
         threads,
         edges: [],
         messages: [],
@@ -777,9 +845,13 @@ export class CollaborationService extends CollaborationDomain {
     }
     return {
       mission,
+      delivery,
+      directions,
       threads,
       edges,
       messages,
+      hasEarlierMessages: page.length > messages.length,
+      pendingQuestions,
       turns,
       escalations,
       ...(plan ? { plan } : {}),
@@ -801,6 +873,8 @@ export class CollaborationService extends CollaborationDomain {
     if (this.currentPlan(missionId)) return
     const mission = this.missionRow(missionId)
     if (
+      mission.phase === 'completed' || mission.status === 'completed' ||
+      mission.phase === 'canceled' || mission.status === 'canceled' ||
       mission.intent === 'ask' ||
       mission.intent === 'research' ||
       mission.intent === 'test' ||
@@ -909,28 +983,93 @@ export class CollaborationService extends CollaborationDomain {
    * code. No diff, writer lock or delivery acceptance is produced.
    */
 
-  /**
-   * Direct repository chat. Records the human question against the repository
-   * thread and starts a lightweight answer turn when the thread is idle.
-   */
+  /** Commit an operator's decision against the exact verified delivery on screen. */
+  private recordDeliveryAction(
+    missionId: string,
+    actionId: string,
+    kind: 'accept_delivery' | 'rework_delivery',
+    input: { stepId?: string; reason?: string },
+  ): { action: MissionAction; log: MissionActionLogEntry } {
+    const rework = kind === 'rework_delivery'
+    const stepId = input.stepId?.trim()
+    const reason = rework ? input.reason?.trim() : '人工确认本轮整体交付，不自动合并分支。'
+    if (!reason || reason.length > 2000 || (rework && !stepId) || (!rework && (stepId || input.reason))) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '仅退回返工时需指定步骤并填写原因（最多 2000 字）。',
+        'Only rework requires a step and a reason (up to 2000 characters).')
+    }
+    // Resolve the round under the same write lock as the audit and invalidations.
+    // A stale tab cannot accept a newer round, or dispatch the same rework twice.
+    return this.db.transaction(() => {
+      const snapshot = this.getSnapshot(missionId)
+      const { plan, steps, verifications } = snapshot
+      const action = snapshot.actions.find((item) => item.id === actionId && item.kind === kind)
+      if (!plan || snapshot.delivery?.state !== 'pending' || !action?.enabled) {
+        throw new ApiError(409, 'ACTION_NOT_AVAILABLE', '本轮交付已处理或尚不可确认，请刷新任务。',
+          'This delivery is no longer pending. Refresh the mission.', { missionId, actionId })
+      }
+      const step = steps.find((item) => item.id === stepId)
+      if (rework && (!step || step.state !== 'done' || step.acceptanceState !== 'accepted' ||
+          !step.threadId || !snapshot.threads.some((t) => t.id === step.threadId && t.projectId === step.projectId) ||
+          this.hasUnfinishedTurn(step.threadId))) {
+        throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请选择本轮交付中已验收且空闲的步骤。',
+          'Select an accepted, idle step in the current delivery.', { missionId, stepId })
+      }
+      const log = this.createActionLog(missionId, { ...action, reason })
+      if (step) {
+        this.plans.resetStepForRework(step, reason)
+      } else {
+        this.db.prepare('UPDATE missions SET updated_at = ? WHERE id = ?').run(nowIso(), missionId)
+      }
+      const decision = this.kernel.recordDecision({
+        missionId,
+        category: 'verification',
+        subjectType: 'delivery',
+        subjectId: plan.id,
+        decision: rework ? 'rework' : 'accepted',
+        confidence: 1,
+        reason,
+        evidence: {
+          actionId, logId: log.id, planId: plan.id, planVersion: plan.version,
+          ...(step ? { stepId, projectCode: step.projectCode, title: step.title, runId: step.runId } : {}),
+          steps: steps.map(({ id, runId, acceptanceState }) => ({ id, runId, acceptanceState })),
+          verifications: verifications.map(({ id, scope, subject, state }) => ({ id, scope, subject, state })),
+        },
+        source: 'human',
+        state: 'resolved',
+      })
+      const completed = this.finishActionLog(log.id, 'completed', { kind, decisionId: decision.id, stepId })
+      this.events.emit('verification.updated', { missionId, planId: plan.id, allPassed: !rework }, { missionId })
+      return { action, log: completed }
+    })
+  }
 
   async executeMissionAction(
     missionId: string,
     actionId: string,
-    input: { kind?: MissionActionKind } = {},
+    input: { kind?: MissionActionKind; stepId?: string; reason?: string } = {},
   ): Promise<{
     action: MissionAction
     log: MissionActionLogEntry
     runs: Run[]
   }> {
+    if (input.kind === 'accept_delivery' || input.kind === 'rework_delivery') {
+      const result = this.recordDeliveryAction(missionId, actionId, input.kind, input)
+      // No scheduling or Git operations inside the decision transaction.
+      const runs = input.kind === 'rework_delivery' ? await this.advanceSteps(missionId) : []
+      return { ...result, runs }
+    }
     const snapshot = this.getSnapshot(missionId)
     const action = snapshot.actions.find(
       (candidate) =>
         candidate.id === actionId && (!input.kind || candidate.kind === input.kind),
     )
+    if (action?.kind === 'accept_delivery' || action?.kind === 'rework_delivery') {
+      throw new ApiError(400, 'VALIDATION_ERROR', '请明确指定交付动作。', 'An explicit delivery action kind is required.')
+    }
     if (!action) {
       const logged = this.getActionLogById(missionId, actionId)
-      if (logged) {
+      if (logged && logged.kind !== 'accept_delivery' && logged.kind !== 'rework_delivery' &&
+          (!input.kind || logged.kind === input.kind) && snapshot.mission.phase !== 'canceled' && snapshot.mission.status !== 'canceled') {
         return {
           action: this.actionFromLog(logged),
           log: logged,
@@ -1178,7 +1317,18 @@ export class CollaborationService extends CollaborationDomain {
 
 
   async cancelMission(missionId: string, reason: string): Promise<void> {
-    this.missionRow(missionId)
+    const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled') return
+    if (mission.phase === 'completed') {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '已完成的任务不能取消。',
+        'A completed mission cannot be canceled.', { missionId })
+    }
+    // Stop asynchronous dispatch/finalization before awaiting individual runs.
+    this.db.transaction(() => {
+      assertNoPendingUnlock(this.db, missionId)
+      this.db.prepare("UPDATE missions SET phase = 'canceled', status = 'canceled', updated_at = ? WHERE id = ?")
+        .run(nowIso(), missionId)
+    })
     const runs = this.db
       .prepare(
         `SELECT id FROM runs WHERE mission_id = ?
@@ -1197,11 +1347,6 @@ export class CollaborationService extends CollaborationDomain {
     this.db
       .prepare(
         "UPDATE mission_threads SET state = 'canceled', updated_at = ? WHERE mission_id = ?",
-      )
-      .run(nowIso(), missionId)
-    this.db
-      .prepare(
-        "UPDATE missions SET phase = 'canceled', status = 'canceled', updated_at = ? WHERE id = ?",
       )
       .run(nowIso(), missionId)
     this.kernel.recordDecision({
@@ -1299,17 +1444,17 @@ export class CollaborationService extends CollaborationDomain {
       requiresHuman: false,
       round: 1,
     })
-    if (message.toThreadId) this.maybeDispatchReply(message.toThreadId, message.id)
+    if (message.toThreadId && type !== 'note') this.maybeDispatchReply(message.toThreadId, message.id)
     return message
   }
 
   replyToMessage(messageId: string, bodyValue: string): MissionMessage {
     const row = this.db
       .prepare(
-        'SELECT id, mission_id, thread_id, to_thread_id FROM mission_messages WHERE id = ?',
+        'SELECT id, mission_id, thread_id, to_thread_id, type, state, topic, requires_human FROM mission_messages WHERE id = ?',
       )
       .get(messageId) as
-      | { id: string; mission_id: string; thread_id: string | null; to_thread_id: string | null }
+      | Pick<MessageRow, 'id' | 'mission_id' | 'thread_id' | 'to_thread_id' | 'type' | 'state' | 'topic' | 'requires_human'>
       | undefined
     if (!row) {
       throw new ApiError(
@@ -1319,6 +1464,12 @@ export class CollaborationService extends CollaborationDomain {
         'Message was not found.',
         { messageId },
       )
+    }
+    if (row.type === 'escalation' || (row.type === 'question' && row.requires_human)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请从待处理事项答复该升级。', 'Resolve this escalation in the inbox.')
+    }
+    if (row.type === 'question' && row.state !== 'pending') {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '问题已有答复，请刷新查看。', 'This question has already been answered.')
     }
     const body = bodyValue.trim()
     if (!body) {
@@ -1336,6 +1487,7 @@ export class CollaborationService extends CollaborationDomain {
       body: prepared.body,
       requiresHuman: false,
       round: 1,
+      topic: row.topic ?? undefined,
       sourceKey: `reply:${messageId}`,
     })
   }

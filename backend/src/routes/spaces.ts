@@ -53,6 +53,19 @@ export function registerSpacesRoutes(
 
 
 
+  const exchange = `${prefix}/spaces/:spaceId/tasks/:missionId/exchange`
+  app.get(exchange, async (request) => {
+    const { spaceId, missionId } = request.params as { spaceId: string; missionId: string }
+    return ok({ items: services.spaces.listExchangeFiles(spaceId, missionId) })
+  })
+
+  app.get(`${exchange}/:projectId/:name`, async (request) => {
+    const { spaceId, missionId, projectId, name } = request.params as {
+      spaceId: string; missionId: string; projectId: string; name: string
+    }
+    return ok(services.spaces.readExchangeFile(spaceId, missionId, projectId, name))
+  })
+
   app.post(`${prefix}/spaces/:spaceId/tasks`, async (request, reply) => {
     const { spaceId } = request.params as { spaceId: string }
     const body = parseWith(createSpaceTaskSchema, request.body)

@@ -1,5 +1,13 @@
 import type { CoordinatorConfig, Mission, MissionIntent, Project, Space } from './types.js'
 import type { RelayDatabase } from './db.js'
+import type { RuntimeEnvironment } from './env.js'
+import {
+  configureSpaceExchange,
+  ensureSpaceExchange,
+  listSpaceExchange,
+  readSpaceExchange,
+  spaceExchangeLocation,
+} from './space-exchange.js'
 import type { EventBus } from './events.js'
 import type { MissionService } from './services.js'
 import { defaultCoordinator } from './coordinator-defaults.js'
@@ -19,6 +27,7 @@ interface SpaceRow {
   brief: string
   brief_en: string
   project_ids_json: string
+  exchange_dir: string
   coordinator_json: string
   created_at: string
   updated_at: string
@@ -44,6 +53,7 @@ export class SpaceService {
     private readonly db: RelayDatabase,
     private readonly events: EventBus,
     private readonly missions: MissionService,
+    private readonly env: RuntimeEnvironment,
   ) {}
 
   list(): Space[] {
@@ -65,11 +75,20 @@ export class SpaceService {
     return this.missions.list({ spaceId })
   }
 
+  listExchangeFiles(spaceId: string, missionId: string) {
+    return listSpaceExchange(this.db, this.env, spaceId, missionId)
+  }
+
+  readExchangeFile(spaceId: string, missionId: string, projectId: string, name: string) {
+    return readSpaceExchange(this.db, this.env, spaceId, missionId, projectId, name)
+  }
+
   create(input: {
     name: string
     nameEn?: string
     brief?: string
     briefEn?: string
+    exchangeParentDir?: string
     projectIds: string[]
     coordinator?: Partial<CoordinatorConfig>
   }): Space {
@@ -84,6 +103,7 @@ export class SpaceService {
       )
     }
     const id = makeId('SPC')
+    const exchangeDir = configureSpaceExchange(this.db, this.env, id, input.exchangeParentDir)
     const now = nowIso()
     const coordinator = {
       ...defaultCoordinator(),
@@ -95,8 +115,8 @@ export class SpaceService {
       .prepare(
         `INSERT INTO spaces(
           id, code, name, name_en, brief, brief_en, project_ids_json,
-          coordinator_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          exchange_dir, coordinator_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -106,6 +126,7 @@ export class SpaceService {
         input.brief?.trim() || '',
         input.briefEn?.trim() || input.brief?.trim() || '',
         JSON.stringify(projectIds),
+        exchangeDir,
         JSON.stringify(coordinator),
         now,
         now,
@@ -122,6 +143,7 @@ export class SpaceService {
       nameEn?: string
       brief?: string
       briefEn?: string
+      exchangeParentDir?: string
       projectIds?: string[]
       coordinator?: Partial<CoordinatorConfig>
     },
@@ -145,26 +167,36 @@ export class SpaceService {
       patch.coordinator !== undefined
         ? { ...parseCoordinator(row.coordinator_json), ...patch.coordinator }
         : parseCoordinator(row.coordinator_json)
-    const updatedAt = nowIso()
-    this.db
-      .prepare(
-        `UPDATE spaces SET name = ?, name_en = ?, brief = ?, brief_en = ?,
-         project_ids_json = ?, coordinator_json = ?, updated_at = ? WHERE id = ?`,
-      )
-      .run(
-        name,
-        patch.nameEn?.trim() || row.name_en,
-        patch.brief !== undefined ? patch.brief.trim() : row.brief,
-        patch.briefEn !== undefined
-          ? patch.briefEn.trim()
-          : patch.brief !== undefined
-            ? patch.brief.trim()
-            : row.brief_en,
-        JSON.stringify(projectIds),
-        JSON.stringify(coordinator),
-        updatedAt,
-        spaceId,
-      )
+    this.db.transaction(() => {
+      let exchangeDir: string | null = null
+      if (patch.exchangeParentDir !== undefined) {
+        const previous = this.raw(spaceId)!.exchange_dir
+        exchangeDir = configureSpaceExchange(this.db, this.env, spaceId, patch.exchangeParentDir, previous)
+      } else if (patch.projectIds && row.exchange_dir) {
+        ensureSpaceExchange(this.db, this.env, spaceId, row.exchange_dir)
+      }
+      this.db
+        .prepare(
+          `UPDATE spaces SET name = ?, name_en = ?, brief = ?, brief_en = ?,
+           project_ids_json = ?, coordinator_json = ?, exchange_dir = COALESCE(?, exchange_dir),
+           updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          name,
+          patch.nameEn?.trim() || row.name_en,
+          patch.brief !== undefined ? patch.brief.trim() : row.brief,
+          patch.briefEn !== undefined
+            ? patch.briefEn.trim()
+            : patch.brief !== undefined
+              ? patch.brief.trim()
+              : row.brief_en,
+          JSON.stringify(projectIds),
+          JSON.stringify(coordinator),
+          exchangeDir,
+          nowIso(),
+          spaceId,
+        )
+    })
     const space = this.get(spaceId)
     this.events.emit('space.updated', { space }, {})
     return space
@@ -190,6 +222,9 @@ export class SpaceService {
         'The collaboration space has no repositories and cannot create a task.',
         { spaceId },
       )
+    }
+    if (input.intent !== 'ask' && space.exchangeDir) {
+      ensureSpaceExchange(this.db, this.env, spaceId, space.exchangeDir)
     }
     const mission = this.missions.create({
       name: input.name,
@@ -287,7 +322,8 @@ export class SpaceService {
         .prepare(
           `SELECT space_id, COUNT(*) AS count FROM missions
            WHERE space_id IN (${placeholders})
-             AND phase IN ('analyzing','planned','implementing')
+             AND status NOT IN ('completed','canceled')
+             AND phase IN ('analyzing','aligning','planned','implementing','verifying','reworking')
            GROUP BY space_id`,
         )
         .all(...ids) as Array<{ space_id: string; count: number }>
@@ -313,6 +349,7 @@ export class SpaceService {
       brief: row.brief,
       briefEn: row.brief_en,
       projectIds: parseJson<string[]>(row.project_ids_json, []),
+      ...spaceExchangeLocation(this.db, this.env, row.id, row.exchange_dir),
       coordinator: parseCoordinator(row.coordinator_json),
       taskCount: taskCounts.taskCount,
       activeTaskCount: taskCounts.activeTaskCount,

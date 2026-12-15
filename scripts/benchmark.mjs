@@ -6,7 +6,7 @@
 //
 // The script creates a throwaway data directory, seeds SQLite directly, and
 // measures the routes that feed the shell. It never touches backend/data.
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -21,10 +21,12 @@ const missionCount = value('--missions', 240)
 const spaceCount = value('--spaces', 36)
 const runsPerMission = value('--runs', 2)
 const iterations = value('--iterations', 30)
-const root = mkdtempSync(path.join(os.tmpdir(), 'relay-benchmark-'))
+const tempRoot = realpathSync.native(os.tmpdir())
+const root = mkdtempSync(path.join(tempRoot, 'relay-benchmark-'))
 const now = new Date('2026-12-09T09:00:00.000Z').toISOString()
 
 const instance = await createRelayApp({
+  env: {},
   dataDir: root,
   host: '127.0.0.1',
   port: 0,
@@ -342,5 +344,9 @@ try {
   }
 } finally {
   await instance.close()
-  rmSync(root, { recursive: true, force: true })
+  if (path.dirname(root) !== tempRoot || realpathSync.native(root) !== root ||
+      !/^relay-benchmark-[a-zA-Z0-9]{6}$/.test(path.basename(root))) {
+    throw new Error(`Unexpected benchmark directory: ${root}`)
+  }
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 })
 }

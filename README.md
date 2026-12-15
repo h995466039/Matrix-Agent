@@ -1,8 +1,29 @@
-# RELAY — 本地多仓库协作控制平面
+# Relay — 本地多项目协作驾驶舱
 
 RELAY 是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。
 
 运行时不依赖 Rust、Tauri 或桌面可执行文件。生产模式下 Node 进程同时提供 REST API、SSE 和构建后的 React 控制台。
+
+### 从工作台到交付
+
+1. 在「工作台」接入已有 Git 仓库，确认每个仓库允许的引擎。没有探测记录时会显示「未探测」，可以点击「探测全部引擎」。
+2. 创建协作空间，或从仓库列表继续添加。工作台默认显示所有空间；任务中心支持按空间、仓库、状态及关键字筛选。`Ctrl/⌘ + K` 在任务中心聚焦搜索，在任务页聚焦指令输入框。
+3. 选择目标空间发起任务。问答、调研等不会进入实现；开发任务在计划就绪后点击「确认计划并开始执行」。在「执行时间线」逐轮检查日志、Diff、产物和消息。
+4. 协同验证通过后，在全局待处理或任务概览核对证据。接受交付只记录本轮决定，**不合并代码**。也可以指定步骤、填写原因后退回返工；受影响的下游步骤需要重新验收。
+5. 需要纠偏时打开「协作现场」：引用消息「调整方向」，先「预览影响」确认哪些仓库和步骤会受影响，再选择「仅同步」或「确认并重验」。回执按仓库区分已通知、明确确认、执行和测试，不会把收到消息当作采纳。
+6. 多仓任务可另配受信联调程序（`RELAY_INTEGRATION_RUNNER`），对每个仓库的当轮提交单独检出后跑端到端检查。首页「线程健康」显示长时间无输出、排队、待答问题、重复提问和回合额度。
+7. 跨仓消息的可读性由四层保障：提示词引导、长度与标题硬限制、入库前删除代码块/堆栈/日志、技术词检测与界面提示并把风格反馈注入该仓库下一轮。平台不改写原句含义，术语替换需要本人判断。
+
+### 从全局定位一次等待
+
+有任务后，工作台直接打开「协作总览」。顶栏可按空间、运行中或排队中筛选回合；待办与引擎占用始终是全局口径。点关系节点或列表行，在右侧核对执行者、当前尝试和调度条件。只有确认写锁是当前门槛时才显示「查看持锁回合」。跨空间持有者不计入当前范围的运行数。
+
+需要人工释放时，从仓库管理核对持有者和等待者。**申请解锁可能先停止持锁回合；未批准前仍持锁。** 审批被驳回不会自动恢复原回合，释放后也不保证等待者马上执行。同步失败时可浏览上次快照，但不能确认解锁。协作现场的留言、代答和方向草稿按标签页与目标分开保存；代答不解除暂缓，恢复调度不替代首次开工。
+
+详见[本次审视记录与边界](docs/COCKPIT_REVIEW.md)，其中包含联调程序格式和回执协议。
+前端改版请先看[驾驶舱实际使用审视](docs/COCKPIT_USAGE_AUDIT.md)：包含跨空间写锁争用、审批误报、协作现场与手机首屏的实测截图、复跑步骤和验收标准。
+
+V2 设计与后续开发：[产品规格](spec.md) · [可点击设计稿](docs/design/index.html) · [Blueprint 与 Agent HUD 调研](docs/design/research.md) · [接口与状态边界](docs/design/contracts.md)。设计稿可在本地浏览器直接打开，仅使用模拟数据。
 
 ## 快速开始
 
@@ -42,7 +63,8 @@ npm run dev
 | `npm test` | 后端测试 + 前端类型检查与 lint |
 | `npm run typecheck` | 前后端类型检查 |
 | `npm run test:acceptance` | API + Playwright 验收套件 |
-| `npm run test:warroom` | 临时 fake CLI 后端 + Playwright：问答 / 调研 / 开发 / 单仓对话 / 沉浸模式 |
+| `npm run test:console` | 接入、定向草稿、引擎设置、智能体、Web 与嵌入式快捷键 |
+| `npm run test:warroom` | 跨空间筛选、消息翻页、问答/调研/开发、产物下载、返工与交付 |
 | `npm run benchmark` | 合成数据压测 bootstrap / 空间 / 任务驾驶舱 |
 | `npm run mcp` | 以 stdio 桥接运行中的 RELAY MCP 控制面 |
 
@@ -113,13 +135,13 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 
 ### 界面素材与动效
 
-界面是暖石墨（浅色为雾白）的双栏作战室：左侧按会话方式组织「空间 → 任务」，右侧是轨道画布——协调中枢居中，仓库智能体分布在轨道上，消息沿贝塞尔光束流动。
+首页采用轨道中继站主视觉，默认深色，保留浅色和中英文切换。左侧按「空间 → 任务」组织，右侧默认是全局任务中心；进入任务后可在概览、星图和轨道之间切换。图像和字体均由本机服务提供，运行时无需连接生图服务。
 
 - **身份可读**：每个仓库节点显示公共 Agent 徽章、执行引擎、当前活动、代码增删和步骤进度；运行中的活动行带光标，等待人工处理的节点带脉冲与角标。
 - **事件驱动动效**：新消息到达时，协调中枢扩散一次脉冲，对应光束与连线加亮，节点短暂闪光；空闲时只保留极轻的雷达扫描和呼吸光。动效用于表达状态变化，而不是装饰页面。
-- **协作回放**：已完成的任务可一键回放。回放按消息时间轴重建当时的节点状态、活动文本与连线，支持拖动进度、1×/2×/4× 速度和空格暂停；回放期间命令栏让位给回放控制条。
+- **协作回放**：有足够消息的任务可以一键回放。回放基于已载入消息与回合的时间戳展示节点、活动文本与连线，并非逐帧录屏，支持拖动进度、1×/2×/4× 速度和空格暂停；回放期间命令栏让位给回放控制条。
 - **直接下达指令**：底部命令栏提供受众选择器（全体 / 单个仓库）和 `@仓库` 提及补全；`Ctrl/⌘ + K` 聚焦命令栏，`Enter` 发送、`Shift + Enter` 换行。
-- **渐进披露**：节点抽屉分「实时流 / 代码变更 / 消息」；实时流逐行高亮并自动滚动，消息流带时间轴、身份徽章、正文折叠与「展开全文」。
+- **渐进披露**：节点抽屉分「实时流 / 代码变更 / 产物 / 消息」，可选择历史回合；实时流逐行高亮并自动滚动，消息流带时间轴、身份徽章、正文折叠与「展开全文」。
 - **Nexus 星图**：顶部可一键在轨道视图与星图之间切换。星图把协调中枢、仓库、步骤、接口、侦察报告、验证、证据和待裁决放在同一张可拖拽画布上，支持平移缩放、节点持久化、邻域聚焦、手工建立仓库关系 / 排程门禁、连线检查和小地图。
 - **信息层与剧本**：星图可按结构、执行、接口、侦察、验证、证据、风险、消息独立开关，并提供「开发 / 调查 / 测试 / 全景」预设，方便从同一张图切换协作视角。
 - **任务意图与动作栏**：新建任务时选择问答 / 调研 / 开发 / 测试 / 审查；顶部动作由协调员生成的 `actions[]` 驱动，按钮带原因，不再写死。
@@ -130,7 +152,7 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 - **Flaky 分诊**：测试矩阵会显示不稳定测试数量，按失败日志给出时序、环境、数据或断言分诊，并可把分诊结果写成任务记忆发现项。
 - **图内指令与对抗审查**：`/` 打开指令条执行定位、影响面、What-if、建立关系等动作；仓库检查器和运行抽屉都可把已结束的执行回合交给另一个引擎做对抗审查。
 - **设置控制台**：恢复完整的本地设置，包括 PI / DSH / OpenCode 原生配置识别、provider / model / reasoning 选择、探测与写回、自治护栏、worktree 与分支、审批触发、项目引擎路由、主题语言和本机 MCP 运行信息。
-- **窄屏适配**：≤900px 自动收起侧栏；≤560px 画布切换为纵向仓库卡片栈，避免轨道布局在手机上被压缩。
+- **窄屏适配**：≤900px 自动收起侧栏；画布可用宽度不足 740px 时切换为纵向仓库卡片栈，避免轨道布局在手机上被压缩。
 - **无障碍与降级**：所有动效遵循系统 `prefers-reduced-motion` 与设置中的「减少动效」；状态同时用颜色、文本和位置表达，键盘焦点有明确描边。
 
 静态资源与 API 同源托管：`assets/` 使用一年 immutable 缓存，`index.html` 使用 `no-cache`；重新构建后新的 hash 文件无需重启服务即可访问。
@@ -166,7 +188,7 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 
 ## API
 
-`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/missions/:id/memory`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept、memory、`/missions/:id/runs/:runId/review`（手动异构对抗审查）；`PATCH` 用于 config、space、mission、thread、handoff、project agent binding、memory；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations`、`verifications` 与 `memory` 供星图渲染。
+`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/missions/:id/memory`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept、memory、`/missions/:id/runs/:runId/review`（手动异构对抗审查）；`PUT /config` 保存平台设置；`PATCH` 用于 space、mission、thread、handoff、project agent binding、memory；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations`、`verifications` 与 `memory` 供星图渲染。
 
 `guide` / `pause` / `resume` 对 CLI 流式适配器返回 `422 CAPABILITY_UNSUPPORTED`，这是明确的能力边界，不是占位实现。
 
@@ -185,10 +207,12 @@ npm --prefix frontend run build
 验收套件（需要 Playwright Chromium）：
 
 ```bash
-npm --prefix frontend install
-npx playwright install chromium
+npm run build
+npm --prefix frontend exec -- playwright install chromium
 npm run test:acceptance
 ```
+
+已有 Chrome 时可设置 `PLAYWRIGHT_CHANNEL=chrome` 代替下载 Chromium。验收使用临时 Git 仓库和模拟 CLI；[运行方法及隔离范围](tests/ui/README.md)。
 
 可选参数：
 
@@ -211,7 +235,7 @@ RELAY_REAL_ENGINES=1 node tests/e2e/real-engine-smoke.mjs
 - **空间计数批量化**：空间列表的任务数与进行中任务数改为 GROUP BY 汇总。
 - **列表摘要**：`/bootstrap` 与 `/missions` 保留分析统计和计划参与方，但不携带完整仓库报告；任务驾驶舱打开时从协作快照读取完整分析。
 - **大响应压缩**：`/bootstrap`、`/missions` 和协作快照在请求声明 `Accept-Encoding: gzip` 时压缩；合成数据下 bootstrap 从约 1.4 MB 降到约 32 KB。
-- **前端按路由拆包**：页面通过 `React.lazy` 按需加载；主包从约 648 KB 降到约 419 KB（gzip 约 130 KB）。
+- **前端按路由拆包**：任务画布、空间全景和星图通过 `React.lazy` 按需加载；旧主视觉原画保存在 `docs/archive/art`，不再打入生产包。
 - **查询索引**：schema v10 增加 steps 接受状态字段，v9 已包含 missions、runs、approvals、mission_relations 的列表/聚合索引。
 
 `npm run benchmark` 默认创建 36 个空间、240 个任务、720 个线程、1440 个运行和 720 条关系的临时数据库，不会触碰 `backend/data`。
@@ -223,4 +247,4 @@ RELAY_REAL_ENGINES=1 node tests/e2e/real-engine-smoke.mjs
 - 项目路径、Worktree、Artifact 预览/下载均校验真实路径包含关系；项目路径禁止符号链接。
 - 异常退出后重启会清理孤儿运行、写锁与伪造的历史测试计数。
 
-产品重设计见 [`docs/PRODUCT_REDESIGN.md`](docs/PRODUCT_REDESIGN.md)；协作模型见 [`docs/COLLABORATION_SPACES.md`](docs/COLLABORATION_SPACES.md)；星图与多项目 Agent 协作能力见 [`docs/COLLABORATION_NEXUS.md`](docs/COLLABORATION_NEXUS.md)；下一阶段设计与待办存档见 [`docs/DESIGN_ARCHIVE.md`](docs/DESIGN_ARCHIVE.md)；AI 控制面见 [`docs/MCP_CONTROL_PLANE.md`](docs/MCP_CONTROL_PLANE.md)；后端设计见 [`docs/BACKEND_DESIGN.md`](docs/BACKEND_DESIGN.md) 与 [`docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md`](docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md)。
+产品重设计见 [`docs/PRODUCT_REDESIGN.md`](docs/PRODUCT_REDESIGN.md)；当前差距见 [`docs/COCKPIT_GAPS.md`](docs/COCKPIT_GAPS.md)；驾驶舱演进蓝图见 [`docs/COCKPIT_EVOLUTION_BLUEPRINT.md`](docs/COCKPIT_EVOLUTION_BLUEPRINT.md)；协作模型见 [`docs/COLLABORATION_SPACES.md`](docs/COLLABORATION_SPACES.md)；星图与多项目 Agent 协作能力见 [`docs/COLLABORATION_NEXUS.md`](docs/COLLABORATION_NEXUS.md)；下一阶段设计与待办存档见 [`docs/DESIGN_ARCHIVE.md`](docs/DESIGN_ARCHIVE.md)；AI 控制面见 [`docs/MCP_CONTROL_PLANE.md`](docs/MCP_CONTROL_PLANE.md)；后端设计见 [`docs/BACKEND_DESIGN.md`](docs/BACKEND_DESIGN.md) 与 [`docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md`](docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md)。

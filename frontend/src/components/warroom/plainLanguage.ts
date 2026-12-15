@@ -1,24 +1,82 @@
-import type { MissionMessage } from '../../types'
+import type { Locale, MissionMessage, Project, Run, TurnKind } from '../../types'
+
+// Translate only known protocol text, not free-form output from a repository.
+const PROTOCOL: Record<string, string> = {
+  'Plan alignment superseded by a newer plan.': '已由新版计划替代。',
+  'Plan alignment recorded.': '已记录方案对齐结果。',
+  'Repository analysis recorded.': '已记录仓库分析结果。',
+  'Local quick answer': '本地快速回答',
+  'Answers received; waiting turn closed.': '已收到答复，等待回合已结束。',
+  'Turn completed without review obligations.': '本轮已结束，无需验收。',
+  'No plan to verify.': '没有待验证的计划。',
+  'Collaborative verification recorded.': '已记录协同验证结果。',
+  'Adversarial review queued.': '对抗审查已排队。',
+  'Heterogeneous cross-review queued.': '异构审查已排队。',
+}
+
+export function runSummary(run: Run, locale: Locale) {
+  // A completed CLI turn may still have its pre-acceptance summary on disk.
+  const settled = run.state === 'completed' || run.state === 'passed'
+  const zh = run.blockedReason || (settled && run.currentActivity) || run.result.summary || run.currentActivity || run.lastEvent
+  const en = run.blockedReasonEn || (settled && run.currentActivityEn) || run.result.summaryEn || run.currentActivityEn || run.lastEventEn
+  return locale === 'zh' ? PROTOCOL[zh] ?? zh : en || zh
+}
+
+export function messageTopic(topic: string | undefined, locale: Locale) {
+  if (!topic) return ''
+  if (topic.startsWith('plan-ack:')) return locale === 'zh' ? '方案对齐' : 'Plan alignment'
+  if (topic.startsWith('analysis:')) return locale === 'zh' ? '仓库分析' : 'Repository analysis'
+  return topic
+}
+
+export function reviewInfo(run: Run, project: Project | undefined, turns: Run[], locale: Locale) {
+  const zh = locale === 'zh'
+  const review = run.result.crossReview
+  const child = turns.find(item => item.turnKind === 'review' && item.parentRunId === run.id)
+  const available = !!project?.allowedHarnesses.some(engine => engine !== run.harness)
+  const manual = child?.task.startsWith('Adversarial review ')
+  const reviewer = child?.harness ?? (review.reviewer !== run.harness ? review.reviewer : undefined)
+  const label = child ? (manual ? (zh ? '手动发起' : 'Manual review') : (zh ? '验收后自动发起' : 'Automatic after acceptance'))
+    : available ? (zh ? '平台与仓库都启用交叉审查时，验收带改动或交接的回合后可自动发起。' : 'Automatic after accepting changes or a handoff when both review policies are enabled.')
+    : (zh ? '仓库未允许第二种执行引擎，无法发起异构审查。' : 'Allow another engine for this repository to request a cross-review.')
+  return { available, label, reviewer, note: zh ? PROTOCOL[review.note] ?? review.note : review.noteEn || review.note }
+}
+
+const TURNS: Record<TurnKind, [string, string]> = {
+  analysis: ['需求分析', 'Analyze'], align: ['方案对齐', 'Align'], work: ['执行步骤', 'Work'],
+  review: ['审查', 'Review'], verify: ['协同验证', 'Verify'], answer: ['问答', 'Answer'], reply: ['回复', 'Reply'],
+}
+
+export function plainTurn(kind: TurnKind | undefined, locale: 'zh' | 'en') {
+  return TURNS[kind ?? 'work'][locale === 'zh' ? 0 : 1]
+}
 
 const RUN_STATE_PLAIN: Record<string, [string, string]> = {
-  running: ['正在干活', 'Working'],
-  active: ['正在干活', 'Working'],
-  queued: ['排队等着', 'Queued'],
-  waiting: ['做完了，等你确认', 'Ready to check'],
-  review: ['做完了，等你确认', 'Ready to check'],
-  blocked: ['卡住了', 'Stuck'],
-  escalated: ['需要你拍板', 'Needs your call'],
-  waiting_reply: ['等对方回复', 'Waiting for reply'],
-  waiting_dependency: ['等前置仓库做完', 'Waiting on another repo'],
+  draft: ['草稿', 'Draft'],
+  analyzing: ['分析中', 'Analyzing'],
+  aligning: ['对齐中', 'Aligning'],
+  planned: ['计划已就绪', 'Planned'],
+  implementing: ['执行中', 'Implementing'],
+  verifying: ['验证中', 'Verifying'],
+  reworking: ['返工中', 'Reworking'],
+  running: ['执行中', 'Working'],
+  active: ['执行中', 'Working'],
+  queued: ['排队中', 'Queued'],
+  waiting: ['待验收', 'Ready to check'],
+  review: ['待验收', 'Ready to check'],
+  blocked: ['已阻塞', 'Stuck'],
+  escalated: ['待决策', 'Needs your call'],
+  waiting_reply: ['等待回复', 'Waiting for reply'],
+  waiting_dependency: ['等待前置任务', 'Waiting on another repo'],
   paused: ['已暂停', 'Paused'],
   passed: ['已通过', 'Passed'],
   completed: ['已完成', 'Done'],
   done: ['已完成', 'Done'],
-  failed: ['出错了', 'Failed'],
+  failed: ['失败', 'Failed'],
   canceled: ['已取消', 'Canceled'],
-  idle: ['待命中', 'Standby'],
-  ready: ['准备开工', 'Ready'],
-  pending: ['还没开始', 'Not started'],
+  idle: ['待命', 'Standby'],
+  ready: ['已就绪', 'Ready'],
+  pending: ['未开始', 'Not started'],
 }
 
 const MSG_TYPE_PLAIN: Record<MissionMessage['type'], [string, string]> = {
@@ -27,14 +85,14 @@ const MSG_TYPE_PLAIN: Record<MissionMessage['type'], [string, string]> = {
   answer: ['回复确认', 'Answer'],
   decision: ['敲定方案', 'Decision'],
   note: ['同步进展', 'Update'],
-  escalation: ['请你拍板', 'Needs you'],
+  escalation: ['请求决策', 'Needs you'],
 }
 
 const INTERFACE_STATE_PLAIN: Record<string, [string, string]> = {
   proposed: ['刚提出，待确认', 'Proposed'],
   aligned: ['双方已同意', 'Agreed'],
   frozen: ['已锁定，按此开发', 'Locked in'],
-  conflict: ['两边没谈拢', 'Conflict'],
+  conflict: ['存在分歧', 'Conflict'],
 }
 
 const PLAN_STATE_PLAIN: Record<string, [string, string]> = {
@@ -65,7 +123,7 @@ const EVENT_KIND_PLAIN: Record<string, [string, string]> = {
 }
 
 export function plainState(state: string | undefined, locale: 'zh' | 'en'): string {
-  if (!state) return locale === 'zh' ? '待命中' : 'Standby'
+  if (!state) return locale === 'zh' ? '待命' : 'Standby'
   const pair = RUN_STATE_PLAIN[state]
   return pair ? (locale === 'zh' ? pair[0] : pair[1]) : state
 }

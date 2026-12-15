@@ -1,7 +1,6 @@
 import {
   Activity,
   AlertTriangle,
-  Bot,
   Boxes,
   ChevronRight,
   CircleDot,
@@ -26,10 +25,20 @@ import type {
   Run,
   Space,
 } from '../../types'
-import { agentPortrait } from '../AgentBadge'
+import { plainState } from './plainLanguage'
+import { useFocusTrap } from '../../hooks'
 
 type PfKind = 'space' | 'mission' | 'repo'
 type PfTone = 'live' | 'warn' | 'danger' | 'done' | 'idle'
+type PortfolioRun = Pick<Run, 'id' | 'attempt' | 'missionId' | 'projectId' | 'projectCode' | 'state' | 'agentId' | 'agentName' | 'harness'>
+
+interface ActivitySummary {
+  turns: PortfolioRun[]
+  running: number
+  queued: number
+  label: string
+  risk: boolean
+}
 
 interface PfNode {
   id: string
@@ -43,10 +52,9 @@ interface PfNode {
   space?: Space
   mission?: Mission
   project?: Project
-  run?: Run
+  activity: ActivitySummary
   missionCount?: number
   projectCount?: number
-  activeRuns?: number
   pendingApprovals?: number
 }
 
@@ -73,34 +81,46 @@ const ROW_HEIGHT = 132
 const MIN_SCALE = 0.25
 const MAX_SCALE = 1.8
 
-function missionTone(mission: Mission): PfTone {
-  if (mission.status === 'blocked' || mission.phase === 'reworking') return 'warn'
-  if (mission.status === 'completed' || mission.phase === 'completed') return 'done'
-  if (mission.status === 'canceled' || mission.phase === 'canceled') return 'idle'
-  if (
-    mission.activeRuns > 0 ||
-    mission.status === 'live' ||
-    ['analyzing', 'aligning', 'implementing', 'verifying'].includes(mission.phase)
-  ) {
-    return 'live'
-  }
+function missionPhase(mission: Mission, locale: 'zh' | 'en') {
+  if (mission.deliveryState === 'pending') return locale === 'zh' ? '待确认交付' : 'Awaiting sign-off'
+  if (mission.deliveryState === 'accepted') return locale === 'zh' ? '已接受交付' : 'Accepted'
+  if (mission.phase === 'implementing') return locale === 'zh' ? '实施阶段' : 'Implementation phase'
+  if (mission.phase === 'analyzing') return locale === 'zh' ? '分析阶段' : 'Analysis phase'
+  if (mission.phase === 'aligning') return locale === 'zh' ? '对齐阶段' : 'Alignment phase'
+  if (mission.phase === 'verifying') return locale === 'zh' ? '验证阶段' : 'Verification phase'
+  if (mission.phase === 'reworking') return locale === 'zh' ? '返工阶段' : 'Rework phase'
+  return plainState(mission.phase, locale)
+}
+
+function summarize(turns: PortfolioRun[], locale: 'zh' | 'en', risk = false): ActivitySummary {
+  const running = turns.filter(turn => turn.state === 'running').length
+  const queued = turns.filter(turn => turn.state === 'queued').length
+  const label = locale === 'zh' ? `运行 ${running} · 排队 ${queued}` : `${running} running · ${queued} queued`
+  return { turns, running, queued, label, risk: risk || running + queued < turns.length }
+}
+
+function activityTone(activity: ActivitySummary, mission?: Mission): PfTone {
+  if (activity.risk) return 'warn'
+  if (activity.running) return 'live'
+  if (activity.queued) return 'warn'
+  if (mission?.status === 'completed' || mission?.phase === 'completed') return 'done'
   return 'idle'
 }
 
-function runTone(run: Run | undefined): PfTone {
-  if (!run) return 'idle'
-  if (run.state === 'running' || run.state === 'queued') return 'live'
-  if (['waiting', 'blocked', 'paused'].includes(run.state)) return 'warn'
-  if (run.state === 'failed') return 'danger'
-  if (run.state === 'passed' || run.state === 'completed') return 'done'
-  return 'idle'
+function needsAttention(mission: Mission) {
+  return mission.deliveryState === 'pending' || mission.status === 'blocked' || mission.phase === 'reworking' || !!mission.dispatchHold
+}
+
+function runIdentity(turn: PortfolioRun, agents: CustomAgent[]) {
+  const agent = turn.agentName || (turn.agentId && (agents.find(candidate => candidate.id === turn.agentId)?.name || turn.agentId))
+  return agent ? `${agent} · ${turn.harness}` : turn.harness
 }
 
 function buildModel(
   spaces: Space[],
   missions: Mission[],
   projects: Project[],
-  runs: Run[],
+  runs: PortfolioRun[],
   approvals: Approval[],
   locale: 'zh' | 'en',
 ) {
@@ -130,11 +150,15 @@ function buildModel(
     } as unknown as Space)
   }
 
-  const activeRunByProject = new Map<string, Run>()
-  for (const run of runs) {
-    if (['running', 'queued', 'waiting', 'paused', 'blocked'].includes(run.state)) {
-      activeRunByProject.set(run.projectCode.toUpperCase(), run)
-    }
+  const current = [...new Map(runs.map(turn => [turn.id, turn])).values()]
+    .filter(turn => ['running', 'queued', 'waiting', 'paused', 'blocked'].includes(turn.state))
+  const byMission = new Map<string, PortfolioRun[]>()
+  const byProject = new Map<string, PortfolioRun[]>()
+  for (const turn of current) {
+    if (!byMission.has(turn.missionId)) byMission.set(turn.missionId, [])
+    if (!byProject.has(turn.projectId)) byProject.set(turn.projectId, [])
+    byMission.get(turn.missionId)!.push(turn)
+    byProject.get(turn.projectId)!.push(turn)
   }
 
   const missionCodes = new Map<string, Set<string>>()
@@ -144,6 +168,7 @@ function buildModel(
       const project = projectById.get(projectId)
       if (project) codes.add(project.code.toUpperCase())
     }
+    for (const turn of byMission.get(mission.id) ?? []) codes.add(turn.projectCode.toUpperCase())
     missionCodes.set(mission.id, codes)
   }
 
@@ -162,12 +187,13 @@ function buildModel(
     const spaceMissions = missions.filter((mission) =>
       space.id === '__orphan__' ? !mission.spaceId : mission.spaceId === space.id,
     )
-    const activeRuns = spaceMissions.reduce((sum, mission) => sum + mission.activeRuns, 0)
     const pending = approvals.filter(
       (approval) =>
         approval.state === 'pending' &&
         spaceMissions.some((mission) => mission.id === approval.missionId),
     ).length
+    const activity = summarize(spaceMissions.flatMap(mission => byMission.get(mission.id) ?? []), locale,
+      pending > 0 || spaceMissions.some(needsAttention))
     nodes.push({
       id: `space:${space.id}`,
       kind: 'space',
@@ -176,19 +202,12 @@ function buildModel(
         locale === 'zh'
           ? `${spaceMissions.length} 个任务 · ${space.projectIds.length} 个仓库`
           : `${spaceMissions.length} tasks · ${space.projectIds.length} repos`,
-      stateLabel:
-        activeRuns > 0
-          ? locale === 'zh'
-            ? `${activeRuns} 个运行中`
-            : `${activeRuns} active`
-          : locale === 'zh'
-            ? '空闲'
-            : 'Idle',
-      tone: activeRuns > 0 ? 'live' : pending > 0 ? 'warn' : 'idle',
+      stateLabel: activity.label,
+      tone: activityTone(activity),
       space,
       missionCount: spaceMissions.length,
       projectCount: space.projectIds.length,
-      activeRuns,
+      activity,
       pendingApprovals: pending,
     })
     for (const mission of spaceMissions) {
@@ -206,23 +225,24 @@ function buildModel(
     const pending = approvals.filter(
       (approval) => approval.state === 'pending' && approval.missionId === mission.id,
     ).length
+    const activity = summarize(byMission.get(mission.id) ?? [], locale, pending > 0 || needsAttention(mission))
     nodes.push({
       id: `mission:${mission.id}`,
       kind: 'mission',
       title: locale === 'zh' ? mission.name : mission.nameEn || mission.name,
       subtitle:
         locale === 'zh'
-          ? `${projectCodesForMission.size} 个仓库 · ${mission.phase}`
-          : `${projectCodesForMission.size} repos · ${mission.phase}`,
+          ? `${projectCodesForMission.size} 个仓库 · ${missionPhase(mission, locale)}`
+          : `${projectCodesForMission.size} repos · ${missionPhase(mission, locale)}`,
       stateLabel:
         pending > 0
           ? locale === 'zh'
             ? `${pending} 个审批`
             : `${pending} approvals`
-          : mission.phase,
-      tone: pending > 0 ? 'warn' : missionTone(mission),
+          : missionPhase(mission, locale),
+      tone: activityTone(activity, mission),
       mission,
-      activeRuns: mission.activeRuns,
+      activity,
       pendingApprovals: pending,
       code: mission.code,
       meta: [...projectCodesForMission],
@@ -252,12 +272,10 @@ function buildModel(
     }
   }
 
-  const sortedCodes = [...projectCodes].sort()
+  const sortedCodes = [...projectCodes].toSorted()
   for (const code of sortedCodes) {
     const project = projects.find((item) => item.code.toUpperCase() === code)
-    const run = activeRunByProject.get(code) ?? runs.find(
-      (item) => item.projectCode.toUpperCase() === code,
-    )
+    const activity = summarize(project ? byProject.get(project.id) ?? [] : current.filter(turn => turn.projectCode.toUpperCase() === code), locale)
     const relatedMissions = missions.filter((mission) =>
       (missionCodes.get(mission.id) ?? new Set()).has(code),
     )
@@ -273,15 +291,11 @@ function buildModel(
         locale === 'zh'
           ? `${relatedMissions.length} 个任务`
           : `${relatedMissions.length} tasks`,
-      stateLabel: run
-        ? run.state
-        : locale === 'zh'
-          ? '待命'
-          : 'Standby',
-      tone: runTone(run),
+      stateLabel: activity.label,
+      tone: activityTone(activity),
       code,
       project,
-      run,
+      activity,
       missionCount: relatedMissions.length,
       meta: relatedMissions.slice(0, 4).map((mission) => mission.code),
     })
@@ -295,7 +309,7 @@ function buildModel(
     seen.add(edge.id)
     return true
   })
-  return { nodes, edges: dedupedEdges, missionById }
+  return { nodes, edges: dedupedEdges, missionById, activity: summarize(current, locale) }
 }
 
 export interface PortfolioGraphProps {
@@ -303,7 +317,7 @@ export interface PortfolioGraphProps {
   missions: Mission[]
   projects: Project[]
   agents: CustomAgent[]
-  runs: Run[]
+  runs: PortfolioRun[]
   approvals: Approval[]
   onClose: () => void
   onSelectMission: (missionId: string) => void
@@ -323,7 +337,10 @@ export function PortfolioGraph({
 }: PortfolioGraphProps) {
   const { locale, t } = useLocale()
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [filter, setFilter] = useState<'all' | 'active' | 'blocked'>('all')
+  const [listMode, setListMode] = useState(false)
+  const modalRef = useRef<HTMLElement>(null)
+  useFocusTrap(true, modalRef, () => selectedId ? setSelectedId(null) : onClose())
+  const [filter, setFilter] = useState<'all' | 'running' | 'queued' | 'blocked'>('all')
   const [viewport, setViewport] = useState<PfViewport>({ scale: 0.55, tx: 0, ty: 0 })
   const [stageSize, setStageSize] = useState({ width: 1200, height: 800 })
   const [positions, setPositions] = useState<Record<string, Point>>({})
@@ -360,34 +377,20 @@ export function PortfolioGraph({
 
   const layout = useMemo(() => {
     const out: Record<string, Point> = {}
-    const rows = Math.max(
-      model.nodes.filter((node) => node.kind === 'mission').length,
-      model.nodes.filter((node) => node.kind === 'repo').length,
-      model.nodes.filter((node) => node.kind === 'space').length,
-      4,
-    )
     const top = 150
-    const worldHeight = rows * ROW_HEIGHT + 220
-    const spaceNodes = model.nodes.filter((node) => node.kind === 'space')
-    const missionNodes = model.nodes.filter((node) => node.kind === 'mission')
-    const repoNodes = model.nodes.filter((node) => node.kind === 'repo')
-    missionNodes.forEach((node, index) => {
-      out[node.id] = { x: 1120, y: top + index * ROW_HEIGHT }
-    })
-    repoNodes.forEach((node, index) => {
-      out[node.id] = { x: 2000, y: top + index * ROW_HEIGHT }
-    })
-    spaceNodes.forEach((node, index) => {
-      const relatedMissions = missionNodes.filter(
-        (mission) => mission.space?.id === node.space?.id,
-      )
-      const y =
-        relatedMissions.length > 0
-          ? relatedMissions.reduce((sum, mission) => sum + (out[mission.id]?.y ?? top), 0) /
-            relatedMissions.length
-          : top + index * ROW_HEIGHT
-      out[node.id] = { x: 320, y }
-    })
+    const spaceNodes = model.nodes.filter(node => node.kind === 'space')
+    const missionNodes = model.nodes.filter(node => node.kind === 'mission')
+    const repoNodes = model.nodes.filter(node => node.kind === 'repo')
+    const rows = Math.max(1, spaceNodes.length, missionNodes.length, repoNodes.length)
+    const worldHeight = rows * ROW_HEIGHT + 2 * top
+    // Center the three columns independently. Spaces with overlapping task
+    // ranges must never land on the same coordinate.
+    for (const [column, nodes] of [spaceNodes, missionNodes, repoNodes].entries()) {
+      const offset = (rows - nodes.length) * ROW_HEIGHT / 2
+      nodes.forEach((node, index) => {
+        out[node.id] = { x: 320 + column * 410, y: top + offset + index * ROW_HEIGHT }
+      })
+    }
     return { positions: out, height: worldHeight }
   }, [model.nodes, nodeSignature])
 
@@ -395,7 +398,7 @@ export function PortfolioGraph({
     setPositions(layout.positions)
     positionsRef.current = layout.positions
     didFitRef.current = false
-  }, [layout])
+  }, [nodeSignature])
 
   useEffect(() => {
     const element = stageRef.current
@@ -435,7 +438,7 @@ export function PortfolioGraph({
       maxX = Math.max(maxX, point.x)
       maxY = Math.max(maxY, point.y)
     }
-    const pad = 180
+    const pad = 154
     const width = Math.max(400, maxX - minX + pad * 2)
     const height = Math.max(400, maxY - minY + pad * 2)
     const size = stageSizeRef.current
@@ -480,10 +483,6 @@ export function PortfolioGraph({
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (selectedId) setSelectedId(null)
-        else onClose()
-      }
       if (event.key === '0') {
         event.preventDefault()
         fitView()
@@ -589,17 +588,7 @@ export function PortfolioGraph({
 
   const visibleNodes = useMemo(() => {
     if (filter === 'all') return model.nodes
-    return model.nodes.filter((node) => {
-      if (node.kind === 'space') {
-        return node.activeRuns ? filter === 'active' : filter === 'blocked'
-      }
-      if (node.kind === 'repo') {
-        return filter === 'active' ? node.tone === 'live' || node.tone === 'warn' : node.tone === 'danger' || node.tone === 'warn'
-      }
-      return filter === 'active'
-        ? node.tone === 'live' || node.tone === 'warn'
-        : node.tone === 'danger' || node.tone === 'warn'
-    })
+    return model.nodes.filter(node => filter === 'blocked' ? node.activity.risk : node.activity[filter] > 0)
   }, [filter, model.nodes])
   const visibleIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes])
   const visibleEdges = useMemo(
@@ -617,11 +606,10 @@ export function PortfolioGraph({
     return out
   }, [selectedId, visibleEdges])
 
-  const selectedNode = selectedId ? nodeById.get(selectedId) ?? null : null
+  const selectedNode = selectedId && visibleIds.has(selectedId) ? nodeById.get(selectedId) ?? null : null
   const relatedNodes = selectedId
     ? visibleNodes.filter((node) => node.id !== selectedId && related.has(node.id))
     : []
-  const activeRuns = missions.reduce((sum, mission) => sum + mission.activeRuns, 0)
   const pendingApprovals = approvals.filter((approval) => approval.state === 'pending').length
 
   const mobileGroups = useMemo(() => {
@@ -664,20 +652,26 @@ export function PortfolioGraph({
   return (
     <div className="wr-pf-backdrop" onClick={onClose}>
       <section
+        ref={modalRef}
         className="wr-pf-modal"
+        data-list={listMode}
+        aria-label={t('空间全景', 'Space map')}
         role="dialog"
         aria-modal="true"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="wr-pf-header">
           <div>
-            <span className="mono-label">{t('舰队总览', 'Fleet overview')}</span>
-            <h2>{t('空间 · 任务 · 仓库全景', 'Spaces, tasks and repositories')}</h2>
+            <h2>{t('空间全景', 'Space map')}</h2>
+          </div>
+          <div className="pf-mode">
+            <button aria-pressed={!listMode} onClick={() => setListMode(false)}>{t('关系图', 'Graph')}</button>
+            <button aria-pressed={listMode} onClick={() => { setSelectedId(null); setListMode(true) }}>{t('列表', 'List')}</button>
           </div>
           <div className="wr-pf-header__stats">
             <span><Boxes size={13} />{spaces.length} {t('空间', 'spaces')}</span>
             <span><Network size={13} />{missions.length} {t('任务', 'tasks')}</span>
-            <span><Activity size={13} />{activeRuns} {t('活跃', 'active')}</span>
+            <span><Activity size={13} />{model.activity.label}</span>
             <span><AlertTriangle size={13} />{pendingApprovals} {t('待审批', 'approvals')}</span>
             <button type="button" className="wr-icon-btn" onClick={onClose} aria-label={t('关闭', 'Close')}>
               <X size={16} />
@@ -686,6 +680,7 @@ export function PortfolioGraph({
         </header>
 
         <div className="wr-pf-body">
+          {!model.nodes.length && <div className="pf-empty">{t('创建空间后，即可在这里查看任务和仓库之间的关系。', 'Create a space to see its tasks and repositories here.')}</div>}
           <div className="wr-pf-mobile-list">
             {mobileGroups.map((group) => (
               <section key={group.id} className="wr-pf-mobile-group">
@@ -694,7 +689,7 @@ export function PortfolioGraph({
                     <span className="mono">{group.code}</span>
                     <strong>{group.title}</strong>
                   </div>
-                  <span>{group.missions.length} {t('任务', 'tasks')}</span>
+                  <span>{nodeById.get(`space:${group.id}`)?.activity.label}</span>
                 </header>
                 {group.missions.length === 0 ? (
                   <p>{t('这个空间还没有任务。', 'No tasks in this space yet.')}</p>
@@ -703,17 +698,17 @@ export function PortfolioGraph({
                   <button
                     key={mission.id}
                     type="button"
-                    className={`wr-pf-mobile-mission is-${missionTone(mission)}`}
+                    className={`wr-pf-mobile-mission is-${nodeById.get(`mission:${mission.id}`)?.tone}`}
                     onClick={() => onSelectMission(mission.id)}
                   >
-                    <span className={`wr-dot wr-dot--${missionTone(mission)}`} />
+                    <span className={`wr-dot wr-dot--${nodeById.get(`mission:${mission.id}`)?.tone}`} />
                     <span className="wr-pf-mobile-mission__copy">
                       <em className="mono">{mission.code}</em>
                       <strong>
                         {locale === 'zh' ? mission.name : mission.nameEn || mission.name}
                       </strong>
                       <small>
-                        {mission.phase} · {mission.activeRuns} {t('活跃', 'active')}
+                        {missionPhase(mission, locale)} · <span>{nodeById.get(`mission:${mission.id}`)?.activity.label}</span>
                       </small>
                     </span>
                     <ChevronRight size={13} />
@@ -799,12 +794,13 @@ export function PortfolioGraph({
                       }
                     }}
                   >
-                    {renderPortfolioNode(node, agents, t)}
+                    {renderPortfolioNode(node, agents)}
                   </div>
                 )
               })}
             </div>
 
+            {model.nodes.length > 0 && visibleNodes.length === 0 && <div className="pf-empty">{t('没有符合条件的节点', 'No matching nodes')}</div>}
             <div className="wr-pf-toolbar">
               <button type="button" onClick={() => zoomBy(1.18)} title={t('放大', 'Zoom in')}>
                 <ZoomIn size={14} />
@@ -832,7 +828,8 @@ export function PortfolioGraph({
               {(
                 [
                   ['all', t('全部', 'All')],
-                  ['active', t('活跃', 'Active')],
+                  ['running', t('运行', 'Running')],
+                  ['queued', t('排队', 'Queued')],
                   ['blocked', t('风险', 'At risk')],
                 ] as const
               ).map(([value, label]) => (
@@ -840,7 +837,8 @@ export function PortfolioGraph({
                   key={value}
                   type="button"
                   className={filter === value ? 'is-active' : ''}
-                  onClick={() => setFilter(value)}
+                  aria-pressed={filter === value}
+                  onClick={() => { setFilter(value); setSelectedId(null) }}
                 >
                   {label}
                 </button>
@@ -873,16 +871,14 @@ export function PortfolioGraph({
                 <div className="wr-pf-inspector__body">
                   <div className="wr-pf-inspector__status">
                     <span className={`wr-dot wr-dot--${selectedNode.tone}`} />
-                    <span>{selectedNode.stateLabel}</span>
+                    <span>{selectedNode.activity.label}</span>
                   </div>
                   <p>{selectedNode.subtitle}</p>
                   {selectedNode.kind === 'mission' && selectedNode.mission ? (
                     <>
                       <div className="wr-pf-facts">
                         <span>{t('阶段', 'Phase')}</span>
-                        <strong>{selectedNode.mission.phase}</strong>
-                        <span>{t('活跃运行', 'Active runs')}</span>
-                        <strong>{selectedNode.mission.activeRuns}</strong>
+                        <strong>{missionPhase(selectedNode.mission, locale)}</strong>
                         <span>{t('阻塞项', 'Blocked')}</span>
                         <strong>{selectedNode.mission.blockedItems}</strong>
                         <span>{t('待审批', 'Approvals')}</span>
@@ -894,7 +890,7 @@ export function PortfolioGraph({
                         onClick={() => onSelectMission(selectedNode.mission!.id)}
                       >
                         <ChevronRight size={13} />
-                        {t('打开任务星图', 'Open mission graph')}
+                        {t('查看任务概览', 'Open task overview')}
                       </button>
                     </>
                   ) : null}
@@ -905,8 +901,6 @@ export function PortfolioGraph({
                         <strong>{selectedNode.missionCount ?? 0}</strong>
                         <span>{t('仓库', 'Repos')}</span>
                         <strong>{selectedNode.projectCount ?? 0}</strong>
-                        <span>{t('活跃运行', 'Active')}</span>
-                        <strong>{selectedNode.activeRuns ?? 0}</strong>
                         <span>{t('待审批', 'Approvals')}</span>
                         <strong>{selectedNode.pendingApprovals ?? 0}</strong>
                       </div>
@@ -925,20 +919,28 @@ export function PortfolioGraph({
                   {selectedNode.kind === 'repo' && selectedNode.project ? (
                     <>
                       <div className="wr-pf-facts">
-                        <span>{t('引擎', 'Engines')}</span>
+                        <span>{t('允许的引擎', 'Allowed engines')}</span>
                         <strong className="mono">
                           {selectedNode.project.allowedHarnesses.join(' · ')}
-                        </strong>
-                        <span>{t('默认 Agent', 'Default agent')}</span>
-                        <strong>
-                          {agents.find((agent) => agent.id === selectedNode.project?.agentId)
-                            ?.name ?? t('仓库自行执行', 'Repository default')}
                         </strong>
                         <span>{t('任务数', 'Tasks')}</span>
                         <strong>{selectedNode.missionCount ?? 0}</strong>
                       </div>
                     </>
                   ) : null}
+
+                  {selectedNode.activity.turns.length > 0 && <section className="pf-current-turns">
+                    <h4>{t('当前回合', 'Current turns')}</h4>
+                    {selectedNode.activity.turns.map(turn => {
+                      const owner = model.missionById.get(turn.missionId)
+                      return <button type="button" key={turn.id} disabled={!owner} onClick={() => onSelectMission(turn.missionId)}>
+                        <strong>{turn.projectCode} · {plainState(turn.state, locale)}</strong>
+                        <span>{owner ? t(owner.name, owner.nameEn || owner.name) : turn.missionId}</span>
+                        <span>{runIdentity(turn, agents)}</span>
+                        <code>{turn.id}{turn.attempt !== undefined && ` #${turn.attempt}`}</code>
+                      </button>
+                    })}
+                  </section>}
 
                   {relatedNodes.length ? (
                     <div className="wr-pf-related">
@@ -951,7 +953,7 @@ export function PortfolioGraph({
                         >
                           <span className={`wr-dot wr-dot--${node.tone}`} />
                           <span>{node.title}</span>
-                          <em>{node.kind}</em>
+                          <em>{node.kind === 'repo' ? t('仓库', 'Repo') : node.kind === 'space' ? t('空间', 'Space') : t('任务', 'Task')}</em>
                         </button>
                       ))}
                     </div>
@@ -962,7 +964,7 @@ export function PortfolioGraph({
 
             <div className="wr-pf-hint">
               <MousePointer2 size={12} />
-              {t('拖动节点或画布 · 滚轮缩放 · 点任务进入星图', 'Drag nodes or canvas · wheel to zoom · click a task to open')}
+              {t('拖动节点或画布 · 滚轮缩放 · 选择节点查看详情', 'Drag to move · Scroll to zoom · Select for details')}
             </div>
           </div>
         </div>
@@ -974,7 +976,6 @@ export function PortfolioGraph({
 function renderPortfolioNode(
   node: PfNode,
   agents: CustomAgent[],
-  t: (zh: string, en: string) => string,
 ) {
   if (node.kind === 'space') {
     return (
@@ -982,13 +983,11 @@ function renderPortfolioNode(
         <div className="wr-pf-space__head">
           <span className="wr-pf-space__icon"><Layers size={14} /></span>
           <span className="mono">{node.space?.code}</span>
-          {node.activeRuns ? <span className="pill pill--cyan">{node.activeRuns} live</span> : null}
         </div>
         <strong>{node.title}</strong>
         <span className="wr-pf-node__sub">{node.subtitle}</span>
         <div className="wr-pf-space__foot">
-          <span>{t('任务', 'tasks')} {node.missionCount ?? 0}</span>
-          <span>{t('仓库', 'repos')} {node.projectCount ?? 0}</span>
+          <span>{node.activity.label}</span>
         </div>
       </>
     )
@@ -1005,7 +1004,7 @@ function renderPortfolioNode(
         <strong>{node.title}</strong>
         <span className="wr-pf-node__sub">{node.subtitle}</span>
         <div className="wr-pf-mission__foot">
-          <span><Activity size={10} /> {node.activeRuns ?? 0}</span>
+          <span>{node.activity.label}</span>
           {node.pendingApprovals ? (
             <span className="is-warn"><AlertTriangle size={10} /> {node.pendingApprovals}</span>
           ) : null}
@@ -1013,21 +1012,19 @@ function renderPortfolioNode(
       </>
     )
   }
-  const agent = agents.find((candidate) => candidate.id === node.project?.agentId)
-  const portrait = agentPortrait(agent?.id)
+  const onlyTurn = node.activity.turns.length === 1 ? node.activity.turns[0] : undefined
   return (
     <>
       <div className="wr-pf-repo__head">
         <span className="wr-pf-repo__avatar">
-          {portrait ? <img src={portrait} alt="" loading="lazy" /> : <Bot size={14} />}
+          <FolderGit2 size={14} />
         </span>
         <span className="mono">{node.code}</span>
-        {agent ? <span className="wr-pf-repo__agent">{agent.name}</span> : null}
       </div>
       <strong>{node.title}</strong>
+      <span className="wr-pf-node__sub">{onlyTurn ? runIdentity(onlyTurn, agents) : node.subtitle}</span>
       <div className="wr-pf-repo__foot">
-        <span><CircleDot size={10} /> {node.stateLabel}</span>
-        <span>{node.missionCount ?? 0} {t('任务', 'tasks')}</span>
+        <span><CircleDot size={10} />{node.activity.label}</span>
       </div>
     </>
   )

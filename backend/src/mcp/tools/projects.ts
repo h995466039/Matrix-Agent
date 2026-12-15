@@ -1,5 +1,5 @@
 import type { JsonObject, ToolDefinition } from '../types.js'
-import { arrayField, booleanField, enumField, objectField, stringField } from '../schema.js'
+import { arrayField, booleanField, enumField, integerField, objectField, stringField } from '../schema.js'
 import { routeSchemas } from '../../routes/index.js'
 import type { RelayToolContext } from './shared.js'
 import { parseInput, requireString, optionalBoolean, optionalEnum, HARNESSES } from './shared.js'
@@ -101,6 +101,9 @@ export function projectsTools(context: RelayToolContext): ToolDefinition[] {
           projectId: stringField('Project id.'),
           force: booleanField('Force release even if the holder is active.'),
           reason: stringField('Reason recorded in the audit trail.'),
+          expectedHolderRunId: stringField('Confirmed lock holder. Supply together with expectedAttempt.'),
+          expectedAttempt: integerField('Confirmed attempt of the lock holder.', { minimum: 1 }),
+          expectedApprovalRequired: booleanField('Reject if the force-release approval policy has changed.'),
         },
         { required: ['projectId'] },
       ),

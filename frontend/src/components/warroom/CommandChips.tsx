@@ -1,156 +1,30 @@
-import { AlertTriangle, Plus, Rewind, Sparkles } from 'lucide-react'
-import type { RefObject } from 'react'
+import { Code2, Files, FlaskConical, MessageCircleQuestion, ScanSearch, type LucideIcon } from 'lucide-react'
 import { useLocale } from '../../LocaleContext'
 import type { MissionIntent } from '../../types'
 
-interface CommandChipsProps {
-  missionActive: boolean
-  composeNewTaskMode: boolean
-  isNewTaskMode: boolean
-  replayable: boolean
-  activePhase: string | undefined
-  newTaskIntent: MissionIntent
-  command: string
-  attentionCount: number
-  textareaRef: RefObject<HTMLTextAreaElement | null>
-  onSetComposeNewTaskMode: (next: boolean) => void
-  onStartReplay: () => void
-  onSetNewTaskIntent: (intent: MissionIntent) => void
-  onSetCommand: (command: string) => void
-  onOpenDecisions: () => void
+interface Choice {
+  value: MissionIntent
+  icon: LucideIcon
+  title: string
+  hint: string
+  example: string
 }
 
-/**
- * Quick-action row above the command bar: new task / replay, the intent
- * selector, starter prompts and the pending-decision warning. Presentational -
- * the composer state lives with the caller.
- */
-export function CommandChips({
-  missionActive,
-  composeNewTaskMode,
-  isNewTaskMode,
-  replayable,
-  activePhase,
-  newTaskIntent,
-  command,
-  attentionCount,
-  textareaRef,
-  onSetComposeNewTaskMode,
-  onStartReplay,
-  onSetNewTaskIntent,
-  onSetCommand,
-  onOpenDecisions,
-}: CommandChipsProps) {
+export function useTaskChoices(): Choice[] {
   const { t } = useLocale()
+  return [
+    { value: 'ask', icon: MessageCircleQuestion, title: t('问答', 'Ask'), hint: t('直接回答，不读取仓库代码。', 'Answer without inspecting repository code.'), example: t('这些仓库分别负责哪些模块？', 'Which modules does each repository own?') },
+    { value: 'research', icon: ScanSearch, title: t('调研', 'Research'), hint: t('只读分析代码，不修改文件。', 'Investigate the code without editing files.'), example: t('梳理从页面提交到后端写入的数据链路', 'Trace a form submission from the UI to storage') },
+    { value: 'build', icon: Code2, title: t('开发', 'Build'), hint: t('分析需求、制定计划，再执行和验证改动。', 'Analyze, plan, implement and verify changes.'), example: t('为列表增加分页，同步更新接口和测试', 'Add pagination to the list, its API and tests') },
+    { value: 'test', icon: FlaskConical, title: t('测试', 'Test'), hint: t('分析复现步骤与验证方法。', 'Analyze reproduction steps and verification options.'), example: t('检查登录过期场景，列出缺少的测试用例', 'Identify missing tests for session expiry') },
+    { value: 'review', icon: Files, title: t('审查', 'Review'), hint: t('检查代码变更和跨仓库风险。', 'Check changes and cross-repository risks.'), example: t('检查最近的接口改动是否向后兼容', 'Review recent API changes for backward compatibility') },
+  ]
+}
 
-  return (
-    <div className="wr-command-chips">
-      {missionActive && !composeNewTaskMode ? (
-        <button type="button" className="wr-quick-chip" onClick={() => onSetComposeNewTaskMode(true)}>
-          <Plus size={12} />
-          {t('发新需求', 'New task')}
-        </button>
-      ) : missionActive && composeNewTaskMode ? (
-        <button
-          type="button"
-          className="wr-quick-chip wr-quick-chip--accent"
-          onClick={() => onSetComposeNewTaskMode(false)}
-        >
-          <Sparkles size={12} />
-          {t('正在发起新需求 · 点此回到当前任务', 'New task mode · Back to current')}
-        </button>
-      ) : null}
-
-      {missionActive && !composeNewTaskMode && replayable && activePhase !== 'completed' ? (
-        <button type="button" className="wr-quick-chip" onClick={onStartReplay}>
-          <Rewind size={12} />
-          {t('回放这次协作', 'Replay collaboration')}
-        </button>
-      ) : null}
-
-      {isNewTaskMode ? (
-        <div className="wr-intent-chips">
-          <span className="mono-label">{t('任务意图', 'Intent')}</span>
-          {(
-            [
-              ['ask', t('问答', 'Ask'), t('只回复，不读代码', 'Reply only; no code scan')],
-              ['research', t('调研', 'Research'), t('只读代码，不改文件', 'Read-only investigation')],
-              ['build', t('开发', 'Build'), t('分析、实现、验证', 'Analyze, implement, verify')],
-              ['test', t('测试', 'Test'), t('复现与验证', 'Reproduce and verify')],
-              ['review', t('审查', 'Review'), t('检查改动与风险', 'Review changes and risk')],
-            ] as Array<[MissionIntent, string, string]>
-          ).map(([value, label, hint]) => (
-            <button
-              key={value}
-              type="button"
-              className={`wr-intent-chip ${newTaskIntent === value ? 'is-active' : ''}`}
-              onClick={() => onSetNewTaskIntent(value)}
-              title={hint}
-            >
-              <strong>{label}</strong>
-              <small>{hint}</small>
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      {isNewTaskMode && !command.trim() ? (
-        <>
-          {[
-            t('前后端联调新增接口并补齐单测', 'Add API endpoint and frontend integration with tests'),
-            t('跨仓库排查并修复当前链路报错', 'Trace and fix cross-repo error'),
-            t('重构核心模块并补充边界测试', 'Refactor core module and add edge-case tests'),
-          ].map((tpl) => (
-            <button
-              key={tpl}
-              type="button"
-              className="wr-quick-chip"
-              onClick={() => {
-                onSetCommand(tpl)
-                textareaRef.current?.focus()
-              }}
-            >
-              <Sparkles size={11} />
-              {tpl}
-            </button>
-          ))}
-        </>
-      ) : null}
-
-      {!isNewTaskMode && activePhase === 'completed' ? (
-        <>
-          {[
-            t('请补充更多边界测试用例', 'Add more edge-case tests'),
-            t(
-              '再检查一遍各仓库接口兼容与报错处理',
-              'Double-check interface compatibility and error handling',
-            ),
-          ].map((followUp) => (
-            <button
-              key={followUp}
-              type="button"
-              className="wr-quick-chip"
-              onClick={() => {
-                onSetCommand(followUp)
-                textareaRef.current?.focus()
-              }}
-            >
-              {followUp}
-            </button>
-          ))}
-        </>
-      ) : null}
-
-      {attentionCount > 0 && !composeNewTaskMode ? (
-        <button
-          type="button"
-          className="wr-quick-chip wr-quick-chip--warn"
-          onClick={onOpenDecisions}
-        >
-          <AlertTriangle size={12} />
-          {t(`${attentionCount} 件事等你拍板 · 点此处理`, `${attentionCount} decisions waiting`)}
-        </button>
-      ) : null}
-    </div>
-  )
+export function CommandChips({ choices, intent, onSelect }: { choices: Choice[]; intent: MissionIntent; onSelect: (value: MissionIntent) => void }) {
+  const { t } = useLocale()
+  return <div className="task-choices" role="group" aria-label={t('任务类型', 'Task type')}>
+    {choices.map(({ value, icon: Icon, title, hint }) => <button key={value} type="button" title={hint}
+      aria-pressed={intent === value} onClick={() => onSelect(value)}><Icon size={16} />{title}</button>)}
+  </div>
 }

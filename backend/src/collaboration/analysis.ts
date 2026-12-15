@@ -8,6 +8,7 @@ import { isContractFile } from '../contracts.js'
 import { nowIso, parseJson } from '../util.js'
 import { buildAnalysisPrompt, buildAnswerPrompt } from './prompts.js'
 import { readOutbox } from './outbox.js'
+import { getDispatchHold } from './dispatch-control.js'
 import { listInterfaces } from './steps-store.js'
 import { MAX_MESSAGE_BYTES, MissionRowLite, TurnRowLite, canonicalPair, clampText, normalizeRelationType, relationTypeLabel, text } from './shared.js'
 
@@ -310,6 +311,7 @@ async dispatchAnalysisRound(
     initial: MissionAnalysis,
   ): Promise<void> {
     const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled') return
     const threads = this.listThreads(missionId)
     const byCode = new Map(
       threads.map((thread) => [thread.projectCode.toUpperCase(), thread]),
@@ -348,6 +350,7 @@ async dispatchAnalysisRound(
         )
       }
     }
+    if (this.missionRow(missionId).phase === 'canceled') return
     if (dispatched.length === 0) {
       const blocked: MissionAnalysis = {
         ...running,
@@ -365,31 +368,26 @@ async dispatchAnalysisRound(
     await this.maybeFinalizeAnalysis(missionId)
   }
 
-dispatchPendingReplies(missionId: string): void {
-    const threads = this.listThreads(missionId)
-    for (const thread of threads) {
+private nextPendingReply(thread: MissionThread): string | undefined {
+    // A broadcast is local to its mission. Operator directions are durable
+    // context for subsequent turns, never a reason to spawn paid work.
+    const row = this.db.prepare(`SELECT id FROM mission_messages
+      WHERE mission_id = ? AND (to_thread_id = ? OR to_thread_id IS NULL)
+        AND seq > ? AND (thread_id IS NULL OR thread_id <> ?)
+        AND requires_human = 0 AND (source_key IS NULL OR source_key NOT LIKE 'control:%')
+        AND ((type = 'question' AND state = 'pending') OR (type IN ('answer','decision') AND state = 'resolved'))
+      ORDER BY seq ASC LIMIT 1`).get(thread.missionId, thread.id, thread.lastSeenSeq, thread.id) as { id: string } | undefined
+    return row?.id
+  }
+
+  dispatchPendingReplies(missionId: string): void {
+    const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled' || mission.phase === 'completed' || mission.intent !== 'build') return
+    for (const thread of this.listThreads(missionId)) {
       if (!['idle', 'completed', 'waiting_reply'].includes(thread.state)) continue
       if (this.hasUnfinishedTurn(thread.id)) continue
-      const pending = Number(
-        (
-          this.db
-            .prepare(
-              `SELECT COUNT(*) AS count FROM mission_messages
-               WHERE (to_thread_id = ? OR to_thread_id IS NULL)
-                 AND seq > ?
-                 AND (thread_id IS NULL OR thread_id <> ?)
-                 AND type IN ('question','answer','decision')
-                 AND state IN ('pending','resolved')`,
-            )
-            .get(thread.id, Number(thread.lastSeenSeq), thread.id) as { count: number }
-        ).count,
-      )
-      if (pending > 0) {
-        const last = this.db
-          .prepare('SELECT id FROM mission_messages WHERE (to_thread_id = ? OR to_thread_id IS NULL) ORDER BY seq DESC LIMIT 1')
-          .get(thread.id) as { id: string } | undefined
-        if (last) this.maybeDispatchReply(thread.id, last.id)
-      }
+      const pending = this.nextPendingReply(thread)
+      if (pending) this.maybeDispatchReply(thread.id, pending)
     }
   }
 
@@ -608,6 +606,22 @@ async finalizeAnalysisTurn(
       report.relations,
     )
     this.captureReconMemory(run.missionId, thread.projectCode, report)
+    // Route actual proposals, never fabricate a reply on behalf of the peer.
+    // Explicit outbox messages on the same subject take precedence.
+    if (!failed && report.interfaces.length) {
+      const peers = this.listThreads(mission.id)
+      report.interfaces.forEach((item, index) => {
+        const peer = peers.find(candidate => candidate.projectCode.toUpperCase() === item.projectCode.toUpperCase())
+        if (!peer || !item.expectation.trim() || outbox?.messages?.some(m =>
+          m.to.toUpperCase() === item.projectCode.toUpperCase() && (m.topic === item.topic || m.body === item.expectation))) return
+        this.plans.createMessage({
+          missionId: mission.id, threadId: thread.id, toThreadId: peer.id, authorType: 'system', authorName: 'Relay',
+          type: 'note', topic: item.topic || '接口对接', body: clampText(item.expectation, MAX_MESSAGE_BYTES),
+          round: 0, requiresHuman: false, sourceKey: `proposal:${run.id}:${index}`,
+          context: { origin: 'proposal', direction: item.direction, runId: run.id },
+        })
+      })
+    }
     if (failed || report.involved) {
       this.db
         .prepare("UPDATE mission_threads SET state = ?, updated_at = ? WHERE id = ?")
@@ -667,6 +681,10 @@ async finalizeAnalysisTurn(
 
 async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
     const reply = (run.result.summary || run.lastEvent || '').trim()
+    const question = this.db.prepare(`SELECT id, source_key FROM mission_messages
+      WHERE mission_id = ? AND author_type = 'human' AND type = 'question' AND state = 'pending'
+      AND (to_thread_id = ? OR source_key = ?) ORDER BY seq DESC LIMIT 1`)
+      .get(run.missionId, thread.id, `${run.missionId}:ask-round`) as { id: string; source_key: string | null } | undefined
     if (reply) {
       this.plans.createMessage({
         missionId: run.missionId,
@@ -677,15 +695,14 @@ async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
         body: clampText(reply, MAX_MESSAGE_BYTES),
         requiresHuman: false,
         round: 0,
+        parentId: question?.id,
         sourceKey: `${run.id}:answer`,
       })
     }
     const now = nowIso()
-    this.db
-      .prepare(
-        "UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE thread_id = ? AND type = 'question' AND state = 'pending'",
-      )
-      .run(now, thread.id)
+    if (question && !question.source_key && reply && run.state !== 'failed') {
+      this.db.prepare("UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE id = ?").run(now, question.id)
+    }
     this.runs.setTurnState(run.id, 'completed')
     this.db
       .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
@@ -717,6 +734,8 @@ async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
       Number(answerCount.count) >= targetCount
     ) {
       if (mission.intent === 'ask') {
+        this.db.prepare("UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE source_key = ? AND state = 'pending'")
+          .run(now, `${mission.id}:ask-round`)
         this.db
           .prepare(
             "UPDATE missions SET phase = 'completed', status = 'completed', updated_at = ? WHERE id = ?",
@@ -810,21 +829,9 @@ maybeDispatchReply(threadId: string, triggerMessageId: string): void {
     const thread = this.getThread(threadId)
     if (['active', 'escalated', 'review'].includes(thread.state)) return
     if (this.hasUnfinishedTurn(threadId)) return
-    const pending = Number(
-      (
-        this.db
-          .prepare(
-            `SELECT COUNT(*) AS count FROM mission_messages
-             WHERE (to_thread_id = ? OR to_thread_id IS NULL)
-               AND seq > ?
-               AND (thread_id IS NULL OR thread_id <> ?)
-               AND type IN ('question','answer','decision')
-               AND state IN ('pending','resolved')`,
-          )
-          .get(threadId, Number(thread.lastSeenSeq), threadId) as { count: number }
-      ).count,
-    )
-    if (pending === 0) return
+    const mission = this.missionRow(thread.missionId)
+    if (mission.phase === 'canceled' || mission.phase === 'completed' || mission.intent !== 'build') return
+    if (!this.nextPendingReply(thread)) return
     const turnCount = Number(
       (
         this.db.prepare('SELECT COUNT(*) AS count FROM runs WHERE thread_id = ?').get(threadId) as {
@@ -844,7 +851,7 @@ maybeDispatchReply(threadId: string, triggerMessageId: string): void {
     void this.plans.createTurn(thread.missionId, threadId, {
       kind: 'reply',
       task: '回答协作消息',
-      prompt: 'Read the unread collaboration messages and answer or decide as needed.',
+      prompt: 'Read the unread collaboration messages. Respond to questions using an answer with the original parentId. Do not modify product code. Do not send acknowledgement loops.',
       triggerMessageId,
       skipCoordinator: true,
     }).catch((error) => {
@@ -854,6 +861,7 @@ maybeDispatchReply(threadId: string, triggerMessageId: string): void {
 
 async maybeFinalizeAnalysis(missionId: string): Promise<void> {
     const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled') return
     const analysis = this.readAnalysis(mission)
     if (analysis.state !== 'running' || analysis.candidates.length === 0) return
     const byCode = new Map(
@@ -982,22 +990,8 @@ async maybeFinalizeAnalysis(missionId: string): Promise<void> {
           topic: item.topic,
         })),
       })
-      if (!blocked) {
-        void this.requestPlanAlignment(missionId, createdPlan.id).catch((error) => {
-          this.logger.warn(
-            { err: error, missionId, planId: createdPlan.id },
-            'Unable to start plan alignment',
-          )
-        })
-      }
     }
-    const nextPhase = readOnlyIntent
-      ? 'completed'
-      : participants.size && !blocked
-        ? 'aligning'
-        : participants.size
-          ? 'aligning'
-          : 'completed'
+    const nextPhase = createdPlan ? 'aligning' : 'completed'
     const nextStatus = readOnlyIntent
       ? 'completed'
       : participants.size
@@ -1010,6 +1004,16 @@ async maybeFinalizeAnalysis(missionId: string): Promise<void> {
         `UPDATE missions SET phase = ?, status = ?, updated_at = ? WHERE id = ?`,
       )
       .run(nextPhase, nextStatus, now, missionId)
+    // A single repository may align synchronously. Never overwrite its planned
+    // phase with the earlier aligning phase after that has happened.
+    if (createdPlan && !blocked) {
+      void this.requestPlanAlignment(missionId, createdPlan.id).catch((error) => {
+        this.logger.warn(
+          { err: error, missionId, planId: createdPlan.id },
+          'Unable to start plan alignment',
+        )
+      })
+    }
     this.plans.createMessage({
       missionId,
       threadId: undefined,
@@ -1307,6 +1311,11 @@ async startAnalysis(missionId: string): Promise<{
     dispatched: Run[]
   }> {
     const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled' || mission.status === 'canceled' ||
+        (mission.intent === 'build' && mission.phase === 'completed')) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '已结束的任务不能重新开始分析。',
+        'This terminal mission cannot start analysis.', { missionId })
+    }
     const existing = this.readAnalysis(mission)
     if (existing.state === 'planning' || existing.state === 'running') {
       return { analysis: existing, dispatched: [] }
@@ -1371,6 +1380,7 @@ async startAnalysis(missionId: string): Promise<{
 
 async startAnswerRound(missionId: string): Promise<Run[]> {
     const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled' || mission.status === 'canceled') return []
     const threads = this.ensureThreadsForMission(missionId)
     const projectIds = new Set(parseJson<string[]>(mission.project_ids_json, []))
     const targets = threads.filter((thread) => projectIds.has(thread.projectId))
@@ -1424,6 +1434,9 @@ async startAnswerTurn(
   }
 
 async startImplementation(missionId: string): Promise<Run[]> {
+    if (getDispatchHold(this.db, missionId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '此任务已暂缓，请先恢复调度。', 'Resume dispatch before starting implementation.')
+    }
     const plan = this.plans.currentPlan(missionId)
     if (!plan || plan.state !== 'aligned') {
       throw new ApiError(
@@ -1433,6 +1446,12 @@ async startImplementation(missionId: string): Promise<Run[]> {
         'The collaboration plan is not aligned; implementation cannot start.',
         { missionId, planState: plan?.state ?? 'missing' },
       )
+    }
+    const mission = this.missionRow(missionId)
+    if (mission.intent !== 'build' || mission.status === 'completed' || mission.status === 'canceled' ||
+        !['planned', 'aligning', 'reworking'].includes(mission.phase ?? '')) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '当前阶段不能开始执行计划。',
+        'Implementation cannot start in the current phase.', { missionId, phase: mission.phase })
     }
     const steps = this.plans.listSteps(missionId).filter((step) => step.planId === plan.id)
     if (steps.length === 0) {
@@ -1459,13 +1478,17 @@ async startImplementation(missionId: string): Promise<Run[]> {
         { missionId, runId: activeWork.id },
       )
     }
-    if (this.missionRow(missionId).phase === 'reworking') {
-      this.db
+    if (mission.phase === 'reworking') {
+      const reset = this.db
         .prepare(
           `UPDATE mission_steps SET state = 'pending', progress = 0, run_id = NULL, updated_at = ?
-           WHERE mission_id = ? AND plan_id = ? AND state IN ('failed','blocked','canceled')`,
+           WHERE mission_id = ? AND plan_id = ? AND state IN ('failed','blocked','canceled') AND acceptance_state != 'waived'`,
         )
         .run(nowIso(), missionId, plan.id)
+      if (!reset.changes) {
+        throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请先处理需要重新验收的步骤。',
+          'Resolve the steps awaiting review first.', { missionId })
+      }
       this.db
         .prepare('DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ?')
         .run(missionId, plan.id)

@@ -40,6 +40,7 @@ export const HARD_CAPABILITIES: Record<Harness, HarnessCapabilities> = {
 }
 
 export const HARNESS_NAMES: Harness[] = ['DSH', 'OPENCODE', 'PI']
+const DEFAULT_MAX_CONCURRENCY = 3
 
 function applyCapabilityCeiling(
   harness: Harness,
@@ -83,7 +84,7 @@ function defaultHarness(
     provider: '',
     defaultModel: '',
     reasoningEffort: '',
-    maxConcurrency: 1,
+    maxConcurrency: DEFAULT_MAX_CONCURRENCY,
     stallTimeoutSec: 900,
     heartbeatSec: 15,
     capabilities: HARD_CAPABILITIES[harness],
@@ -162,13 +163,17 @@ function sanitizeConfig(
 
   const harnesses = HARNESS_NAMES.map((harness) => {
     const next = incoming.harnesses.find((item) => item.harness === harness)!
-    const previous = current.harnesses.find((item) => item.harness === harness)
+    const previous = current.harnesses?.find((item) => item.harness === harness)
     const command = env.commandOverrides[harness] ?? next.endpoint
     const endpointChanged = !previous || previous.endpoint !== next.endpoint || previous.mode !== next.mode
     return {
       ...next,
       harness,
       endpoint: next.endpoint,
+      // Older snapshots store the old default and an explicit 1 identically.
+      // Only fill in missing/invalid limits; never raise a saved 1 on upgrade.
+      maxConcurrency: Number.isInteger(next.maxConcurrency) && next.maxConcurrency > 0
+        ? next.maxConcurrency : DEFAULT_MAX_CONCURRENCY,
       provider: typeof next.provider === 'string' ? next.provider : '',
       defaultModel: typeof next.defaultModel === 'string' ? next.defaultModel : '',
       reasoningEffort:

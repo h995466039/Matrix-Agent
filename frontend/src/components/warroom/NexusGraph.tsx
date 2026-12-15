@@ -60,11 +60,9 @@ import type {
   RelationType,
   Run,
 } from '../../types'
-import { formatClock } from '../../utils'
+import { formatClock, formatTimestamp, getCrossReviewLabel } from '../../utils'
 import { agentPortrait } from '../AgentBadge'
-import {
-  plainState,
-} from './plainLanguage'
+import { reviewInfo } from './plainLanguage'
 import { buildContractTestPlan } from './contractTests'
 import { buildMergeTrain } from './mergeTrain'
 import {
@@ -174,7 +172,12 @@ export function NexusGraph({
   onNotify,
 }: NexusGraphProps) {
   const { locale, t } = useLocale()
-  const [layers, setLayers] = useState<NexusLayers>(DEFAULT_LAYERS)
+  const [layersOpen, setLayersOpen] = useState(false)
+  const [layers, setLayers] = useState<NexusLayers>(() => ({
+    ...DEFAULT_LAYERS,
+    recon: mission.intent !== 'build' && mission.intent !== 'ask',
+    flow: mission.intent === 'ask',
+  }))
   const [positions, setPositions] = useState<Record<string, Point>>({})
   const [viewport, setViewport] = useState<Viewport>({ scale: 0.68, tx: 0, ty: 0 })
   const [stageSize, setStageSize] = useState({ width: 1100, height: 700 })
@@ -242,7 +245,7 @@ export function NexusGraph({
       snapshot.messages
         .map((message) => Date.parse(message.createdAt))
         .filter((value) => Number.isFinite(value))
-        .sort((left, right) => left - right),
+        .toSorted((left, right) => left - right),
     [snapshot.messages],
   )
   const timelineStart = timelinePoints[0] ?? 0
@@ -313,35 +316,56 @@ export function NexusGraph({
     [scopedRuns, scopedSnapshot],
   )
 
-  const baseLayout = useMemo(() => buildLayout(model.nodes), [model.nodes])
-
+  const visibleNodes = useMemo(
+    () => model.nodes.filter((node) => nodeVisible(node, layers)),
+    [layers, model.nodes],
+  )
+  const renderedNodes = useMemo(() => {
+    const NODE_BUDGET = 72
+    const SATELLITE_BUDGET_PER_REPO = 8
+    if (visibleNodes.length <= NODE_BUDGET) return visibleNodes
+    const keep = new Set<string>()
+    const perRepo = new Map<string, number>()
+    for (const node of visibleNodes) {
+      if (node.kind === 'core' || node.kind === 'repo' || node.id === selectedId || node.id === hoverId) {
+        keep.add(node.id)
+        continue
+      }
+    }
+    for (const node of visibleNodes) {
+      if (keep.size >= NODE_BUDGET) break
+      if (keep.has(node.id)) continue
+      if (!node.projectCode) {
+        keep.add(node.id)
+        continue
+      }
+      const count = perRepo.get(node.projectCode) ?? 0
+      if (count >= SATELLITE_BUDGET_PER_REPO) continue
+      perRepo.set(node.projectCode, count + 1)
+      keep.add(node.id)
+    }
+    return visibleNodes.filter((node) => keep.has(node.id))
+  }, [hoverId, selectedId, visibleNodes])
+  const hiddenNodeCount = visibleNodes.length - renderedNodes.length
+  const visibleNodeIds = useMemo(
+    () => new Set(renderedNodes.map((node) => node.id)),
+    [renderedNodes],
+  )
+  const baseLayout = useMemo(() => buildLayout(renderedNodes), [renderedNodes])
+  const pinned = useRef<Record<string, Point>>({})
   useEffect(() => {
-    setPositions((current) => {
-      const sameMission = layoutKeyRef.current === storageKey
-      const saved = sameMission ? {} : readPositions(storageKey)
-      const next: Record<string, Point> = sameMission ? { ...current } : { ...saved }
-      const liveIds = new Set(model.nodes.map((node) => node.id))
-      let changed = !sameMission
-      for (const node of model.nodes) {
-        if (!next[node.id]) {
-          next[node.id] = baseLayout[node.id] ?? {
-            x: WORLD.width / 2,
-            y: WORLD.height / 2,
-          }
-          changed = true
-        }
-      }
-      for (const id of Object.keys(next)) {
-        if (!liveIds.has(id)) {
-          delete next[id]
-          changed = true
-        }
-      }
+    if (layoutKeyRef.current !== storageKey) {
       layoutKeyRef.current = storageKey
-      if (changed) shouldFitRef.current = true
-      return changed ? next : current
-    })
-  }, [baseLayout, model.nodes, storageKey])
+      pinned.current = readPositions(storageKey)
+    }
+    const next: Record<string, Point> = {}
+    for (const [id, point] of Object.entries(baseLayout)) next[id] = pinned.current[id] ?? point
+    const current = positionsRef.current
+    if (Object.keys(current).length === Object.keys(next).length && Object.entries(next).every(([id, point]) =>
+      point.x === current[id]?.x && point.y === current[id]?.y)) return
+    shouldFitRef.current = true
+    setPositions(next)
+  }, [baseLayout, storageKey])
 
   useEffect(() => {
     positionsRef.current = positions
@@ -387,16 +411,17 @@ export function NexusGraph({
       maxY = Math.max(maxY, point.y)
     }
     if (!Number.isFinite(minX)) return
-    const pad = 150
-    const width = Math.max(320, maxX - minX + pad * 2)
-    const height = Math.max(320, maxY - minY + pad * 2)
+    const padX = 122
+    const padY = 94
+    const width = Math.max(320, maxX - minX + padX * 2)
+    const height = Math.max(320, maxY - minY + padY * 2)
     const size = stageSizeRef.current
     const inspectorInset = selectedId ? Math.min(380, Math.max(0, size.width - 520)) : 0
-    // Keep nodes clear of the floating overlays: layers panel (left), top
-    // toggle bar, command dock and minimap (bottom).
-    const leftInset = 248
-    const topInset = 104
-    const bottomInset = 132
+    // The input dock is outside the measured stage. Reserve only the visible
+    // tools, inspector and the layer selector, not the old floating dock.
+    const leftInset = layersOpen ? 176 : 16
+    const topInset = 62
+    const bottomInset = 54
     const availableWidth = Math.max(240, size.width - inspectorInset - leftInset)
     const availableHeight = Math.max(240, size.height - topInset - bottomInset)
     const scale = clamp(
@@ -404,17 +429,23 @@ export function NexusGraph({
       MIN_SCALE,
       MAX_SCALE,
     )
-    const tx = leftInset + (availableWidth - width * scale) / 2 - (minX - pad) * scale
-    const ty = topInset + (availableHeight - height * scale) / 2 - (minY - pad) * scale
+    const tx = leftInset + (availableWidth - width * scale) / 2 - (minX - padX) * scale
+    const ty = topInset + (availableHeight - height * scale) / 2 - (minY - padY) * scale
     setViewport({ scale, tx, ty })
-  }, [selectedId])
+  }, [selectedId, layersOpen])
+
+  useEffect(() => {
+    shouldFitRef.current = true
+  }, [layersOpen, stageSize.width, stageSize.height])
 
   useEffect(() => {
     if (!shouldFitRef.current) return
-    shouldFitRef.current = false
-    const frame = requestAnimationFrame(() => fitView())
+    const frame = requestAnimationFrame(() => {
+      shouldFitRef.current = false
+      fitView()
+    })
     return () => cancelAnimationFrame(frame)
-  }, [fitView, positions])
+  }, [fitView, positions, stageSize.width, stageSize.height])
 
   useEffect(() => {
     setSelectedId(null)
@@ -514,40 +545,6 @@ export function NexusGraph({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitView])
 
-  const visibleNodes = useMemo(
-    () => model.nodes.filter((node) => nodeVisible(node, layers)),
-    [layers, model.nodes],
-  )
-  const renderedNodes = useMemo(() => {
-    const NODE_BUDGET = 72
-    const SATELLITE_BUDGET_PER_REPO = 8
-    if (visibleNodes.length <= NODE_BUDGET) return visibleNodes
-    const keep = new Set<string>()
-    const perRepo = new Map<string, number>()
-    for (const node of visibleNodes) {
-      if (node.kind === 'core' || node.kind === 'repo' || node.id === selectedId || node.id === hoverId) {
-        keep.add(node.id)
-        continue
-      }
-    }
-    for (const node of visibleNodes) {
-      if (keep.has(node.id)) continue
-      if (!node.projectCode) {
-        keep.add(node.id)
-        continue
-      }
-      const count = perRepo.get(node.projectCode) ?? 0
-      if (count >= SATELLITE_BUDGET_PER_REPO) continue
-      perRepo.set(node.projectCode, count + 1)
-      keep.add(node.id)
-    }
-    return visibleNodes.filter((node) => keep.has(node.id))
-  }, [hoverId, selectedId, visibleNodes])
-  const hiddenNodeCount = visibleNodes.length - renderedNodes.length
-  const visibleNodeIds = useMemo(
-    () => new Set(renderedNodes.map((node) => node.id)),
-    [renderedNodes],
-  )
   const visibleEdges = useMemo(
     () =>
       model.edges.filter(
@@ -623,10 +620,11 @@ export function NexusGraph({
             (!run.turnKind || run.turnKind === 'work') &&
             ['passed', 'completed', 'failed'].includes(run.state),
         )
-        .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0] ?? null
+        .toSorted((left, right) => right.startedAt.localeCompare(left.startedAt))[0] ?? null
     )
   }, [scopedRuns, selectedNode])
 
+  const policy = reviewTarget ? reviewInfo(reviewTarget, selectedNode?.project, scopedRuns, locale) : null
   const reviewInFlight = reviewTarget?.result.crossReview.state === 'reviewing'
 
   const diffTarget = useMemo(() => {
@@ -639,7 +637,7 @@ export function NexusGraph({
             run.projectCode.toUpperCase() === code &&
             (!run.turnKind || run.turnKind === 'work'),
         )
-        .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0] ?? null
+        .toSorted((left, right) => right.startedAt.localeCompare(left.startedAt))[0] ?? null
     )
   }, [scopedRuns, selectedNode])
 
@@ -829,7 +827,7 @@ export function NexusGraph({
             .filter((node) => node.kind === 'repo' && node.code)
             .map((node) => node.code!),
         ),
-      ].sort(),
+      ].toSorted(),
     [model.nodes],
   )
 
@@ -843,7 +841,7 @@ export function NexusGraph({
     )
     return {
       repos: repos.length,
-      active: repos.filter((node) => node.tone === 'live' || node.tone === 'warn').length,
+      active: repos.filter(node => node.run && ['running', 'queued'].includes(node.run.state)).length,
       stepsDone: steps.filter((node) => node.tone === 'done').length,
       stepsTotal: steps.length,
       decisions: decisions.length,
@@ -874,6 +872,7 @@ export function NexusGraph({
     } catch {
       // ignore
     }
+    pinned.current = {}
     setPositions(baseLayout)
     setSelectedId(null)
     setSelectedEdgeId(null)
@@ -896,18 +895,7 @@ export function NexusGraph({
         memory: true,
         flow: true,
       },
-      build: {
-        structure: true,
-        execution: true,
-        contracts: true,
-        risks: true,
-        recon: false,
-        verify: false,
-        tests: false,
-        evidence: false,
-        memory: true,
-        flow: false,
-      },
+      build: DEFAULT_LAYERS,
       recon: {
         structure: true,
         execution: false,
@@ -1218,7 +1206,10 @@ export function NexusGraph({
     dragRef.current = null
     suppressClickRef.current = drag.moved
     if (drag.moved) {
-      writePositions(storageKey, positionsRef.current)
+      const point = positionsRef.current[drag.id]
+      if (!point) return
+      pinned.current[drag.id] = point
+      writePositions(storageKey, pinned.current)
     }
   }
 
@@ -1396,7 +1387,7 @@ export function NexusGraph({
         <>
           <span className="wr-nx-core__halo" aria-hidden="true" />
           <span className="wr-nx-core__ring" aria-hidden="true" />
-          <img src="/art/coordinator-core.png" alt="" className="wr-nx-core__img" />
+          <img src="/art/relay-core.webp" alt="" className="wr-nx-core__img" />
           <span className="wr-nx-core__title">{node.title}</span>
           <span className="wr-nx-core__state">{node.subtitle}</span>
           {pulseKey ? <span key={pulseKey} className="wr-nx-core__pulse" aria-hidden="true" /> : null}
@@ -1625,8 +1616,8 @@ export function NexusGraph({
                         <li key={file.path} className={file.otherRepos.length > 0 ? 'is-conflict' : ''}>
                           <span className="mono">{file.path}</span>
                           {file.otherRepos.length > 0 ? (
-                            <em className="wr-nx-file-conflict mono">
-                              × {file.otherRepos.join('/')}
+                            <em className="wr-nx-file-conflict mono" title={t('多个仓库修改了同一路径，请核对内容；不一定是 Git 冲突。', 'Multiple repositories changed this path. Check the contents; this is not necessarily a Git conflict.')}>
+                              {t('同路径', 'Same path')} · {file.otherRepos.join('/')}
                             </em>
                           ) : (
                             <em className="mono">
@@ -1667,6 +1658,9 @@ export function NexusGraph({
                       <ChevronRight size={11} />
                     </button>
                   </div>
+                  {mergeCar.files.some(file => file.otherRepos.length) && <p className="wr-nx-inspector__copy">
+                    {t('受阻原因：多个仓库修改了同一路径。请对照文件内容，这不是 Git 冲突判定。', 'Blocked: the same path changed in multiple repos. Compare the changes; this is not a Git conflict check.')}
+                  </p>}
                   {mergeCar.blockers.length > 0 ? (
                     <ul className="wr-nx-merge-car__blockers">
                       {mergeCar.blockers.slice(0, 3).map((blocker, index) => (
@@ -1679,14 +1673,14 @@ export function NexusGraph({
                   ) : null}
                 </div>
               ) : null}
-              {reviewTarget ? (
+              {reviewTarget && policy ? (
                 <div className="wr-nx-inspector__block">
                   <span className="mono-label">{t('异构审查', 'Heterogeneous review')}</span>
                   <div className="wr-nx-inspector__actions">
                     <button
                       type="button"
                       className="button button--ghost button--sm"
-                      disabled={busy || reviewBusy || reviewInFlight}
+                      disabled={busy || reviewBusy || reviewInFlight || !policy.available}
                       onClick={() => void requestReview()}
                       title={t(
                         '交给另一个引擎做对抗式审查',
@@ -1708,9 +1702,13 @@ export function NexusGraph({
                             `由 ${reviewTarget.result.crossReview.reviewer} 审查中`,
                             `Reviewing with ${reviewTarget.result.crossReview.reviewer}`,
                           )
-                        : `${reviewTarget.harness} · ${plainState(reviewTarget.state, locale)}`}
+                        : `${policy.reviewer ?? '—'} · ${getCrossReviewLabel(reviewTarget.result.crossReview.state, locale)}`}
                     </span>
                   </div>
+                  <p className="wr-nx-inspector__copy">
+                    {policy.label} {reviewTarget.result.crossReview.updatedAt && formatTimestamp(reviewTarget.result.crossReview.updatedAt, locale)}
+                  </p>
+                  {reviewTarget.result.crossReview.note && <p className="wr-nx-inspector__copy">{policy.note}</p>}
                 </div>
               ) : null}
               {mergeCar && mergeCar.interfaces.length > 0 ? (
@@ -1825,7 +1823,7 @@ export function NexusGraph({
                     </ul>
                   ) : !fieldImpactLoading ? (
                     <p className="muted">
-                      {t('未发现可解析的契约字段。', 'No parseable contract fields found.')}
+                      {t('契约未提供可解析字段，无法判断本次改动的字段影响。', 'No parseable contract fields. The impact of this change is unknown.')}
                     </p>
                   ) : null}
                 </div>
@@ -2493,6 +2491,26 @@ export function NexusGraph({
     return classes.join(' ')
   }
 
+  // Group both directions together once, rather than scanning every edge for each path.
+  const parallelBends = useMemo(() => {
+    const groups = new Map<string, NexusEdge[]>()
+    for (const edge of visibleEdges) {
+      const key = edge.from < edge.to ? `${edge.from}|${edge.to}` : `${edge.to}|${edge.from}`
+      const group = groups.get(key) ?? []
+      group.push(edge)
+      groups.set(key, group)
+    }
+    const bends = new Map<string, number>()
+    for (const group of groups.values()) {
+      if (group.length < 2) continue
+      group.forEach((edge, i) => {
+        const lane = i - (group.length - 1) / 2
+        bends.set(edge.id, lane * Math.min(88, 360 / group.length) * (edge.from < edge.to ? 1 : -1))
+      })
+    }
+    return bends
+  }, [visibleEdges])
+
   const renderEdgePath = (edge: NexusEdge) => {
     const from = positions[edge.from]
     const to = positions[edge.to]
@@ -2502,7 +2520,7 @@ export function NexusGraph({
     const length = Math.hypot(dx, dy) || 1
     const nx = -dy / length
     const ny = dx / length
-    const bend = (hash(edge.id) % 2 === 0 ? 1 : -1) * Math.min(120, 28 + length * 0.08)
+    const bend = parallelBends.get(edge.id) ?? (hash(edge.id) % 2 === 0 ? 1 : -1) * Math.min(120, 28 + length * 0.08)
     const cx = (from.x + to.x) / 2 + nx * bend
     const cy = (from.y + to.y) / 2 + ny * bend
     const d = `M ${from.x} ${from.y} Q ${cx} ${cy} ${to.x} ${to.y}`
@@ -2627,6 +2645,7 @@ export function NexusGraph({
               <div
                 key={node.id}
                 className={nodeClass(node)}
+                title={`${node.title} · ${t('点击查看详情', 'Click for details')}`}
                 style={{ left: point.x, top: point.y }}
                 role="button"
                 tabIndex={0}
@@ -2667,7 +2686,7 @@ export function NexusGraph({
           </div>
           <div className="wr-nx-hud__stats">
             <span><strong>{stats.repos}</strong> {t('仓库', 'repos')}</span>
-            <span><strong>{stats.active}</strong> {t('活跃', 'active')}</span>
+            <span><strong>{stats.active}</strong> {t('执行或排队', 'running or queued')}</span>
             <span><strong>{stats.stepsDone}/{stats.stepsTotal}</strong> {t('步骤', 'steps')}</span>
             <span><strong>{stats.decisions}</strong> {t('待裁决', 'decisions')}</span>
             <span><strong>{openQuestionCount}</strong> {t('未知数', 'unknowns')}</span>
@@ -2716,89 +2735,38 @@ export function NexusGraph({
           </div>
         ) : null}
 
-        <div className="wr-nx-layers">
-          <span className="wr-nx-layers__title">
-            <Layers size={12} />
-            {t('信息层', 'Layers')}
-          </span>
+        <div className="wr-nx-layers" data-open={layersOpen}>
+          <button type="button" className="wr-nx-layers__title" aria-expanded={layersOpen} onClick={() => setLayersOpen(open => !open)}>
+            <Layers size={15} />{t('信息层', 'Layers')}
+            <span>{Object.values(layers).filter(Boolean).length}</span>
+          </button>
+          {layersOpen && <>
           <div className="wr-nx-presets">
             <button
               type="button"
               className="wr-nx-preset is-all"
-              onClick={() =>
-                setLayers({
-                  structure: true,
-                  execution: true,
-                  contracts: true,
-                  risks: true,
-                  recon: true,
-                  verify: true,
-                  tests: true,
-                  evidence: true,
-                  memory: true,
-                  flow: true,
-                })
-              }
+              onClick={() => applyPreset('all')}
             >
               {t('全景', 'All')}
             </button>
             <button
               type="button"
               className="wr-nx-preset"
-              onClick={() =>
-                setLayers({
-                  structure: true,
-                  execution: true,
-                  contracts: true,
-                  risks: true,
-                  recon: false,
-                  verify: false,
-                  tests: false,
-                  evidence: false,
-                  memory: true,
-                  flow: false,
-                })
-              }
+              onClick={() => applyPreset('build')}
             >
               {t('开发', 'Build')}
             </button>
             <button
               type="button"
               className="wr-nx-preset"
-              onClick={() =>
-                setLayers({
-                  structure: true,
-                  execution: false,
-                  contracts: false,
-                  risks: true,
-                  recon: true,
-                  verify: false,
-                  tests: false,
-                  evidence: false,
-                  memory: true,
-                  flow: true,
-                })
-              }
+              onClick={() => applyPreset('recon')}
             >
               {t('调查', 'Recon')}
             </button>
             <button
               type="button"
               className="wr-nx-preset"
-              onClick={() =>
-                setLayers({
-                  structure: true,
-                  execution: true,
-                  contracts: true,
-                  risks: true,
-                  recon: false,
-                  verify: true,
-                  tests: true,
-                  evidence: true,
-                  memory: false,
-                  flow: false,
-                })
-              }
+              onClick={() => applyPreset('test')}
             >
               {t('测试', 'Test')}
             </button>
@@ -2820,6 +2788,7 @@ export function NexusGraph({
             <button
               key={key}
               type="button"
+              aria-pressed={layers[key]}
               className={`wr-nx-layer ${layers[key] ? 'is-on' : ''}`}
               onClick={() => setLayers((current) => ({ ...current, [key]: !current[key] }))}
               title={`${label} · ${layerCounts[key]}`}
@@ -2829,6 +2798,7 @@ export function NexusGraph({
               <em className="mono">{layerCounts[key]}</em>
             </button>
           ))}
+          </>}
         </div>
 
         <div className="wr-nx-toolbar">
@@ -2997,7 +2967,7 @@ export function NexusGraph({
               <span><strong>{mergeTrain.ready}</strong> {t('可合并', 'ready')}</span>
               <span><strong>{mergeTrain.review}</strong> {t('待验收', 'review')}</span>
               <span><strong>{mergeTrain.blocked}</strong> {t('受阻', 'blocked')}</span>
-              <span><strong>{mergeTrain.conflicts}</strong> {t('文件冲突', 'conflicts')}</span>
+              <span><strong>{mergeTrain.conflicts}</strong> {t('跨仓同路径', 'shared paths')}</span>
               <span><strong>{mergeTrain.contractGates}</strong> {t('契约门禁', 'gates')}</span>
             </div>
             <div className="wr-nx-merge-panel__list">
@@ -3322,7 +3292,7 @@ export function NexusGraph({
                   key={node.id}
                   cx={point.x}
                   cy={point.y}
-                  r={node.kind === 'core' ? 34 : node.kind === 'repo' ? 24 : 14}
+                  r={node.kind === 'core' ? 46 : node.kind === 'repo' ? 36 : 25}
                   className={`wr-nx-minimap__dot is-${node.tone}`}
                 />
               )

@@ -25,6 +25,7 @@ routes/ (HTTP 边界)        mcp/tools/ (AI 边界)
 | `backend/src/routes/*.ts` | 91 条 REST 路由，按域拆分 | 新增域：加一个 `registerXxxRoutes` 并在 `routes/index.ts` 注册 |
 | `backend/src/mcp/tools/*.ts` | 78 个 MCP 工具，按域拆分 | 新增工具：在对应域文件追加，或新建域文件并在 `tools/index.ts` 汇总 |
 | `backend/src/types/domain.ts` | 前后端唯一线协议 | 改字段只改这里；前端 `types.ts` 通过 `export type *` 自动跟随，漂移会直接编译失败 |
+| `backend/src/collaboration/delivery.ts` | 交付轮次标识及批量状态投影 | 复用步骤、验证与决策，不另外保存可漂移的完成态 |
 | `backend/src/collaboration/steps-store.ts` | 计划/步骤/接口/验证的行级读写 | 新增查询：加一个显式接收 `db`（必要时 `events`）的函数 |
 | `backend/src/collaboration/{plans,analysis,turns,threads,verification,interfaces,memory,outbox,prompts}.ts` | 协作子域 | 新子域：新建文件，构造函数声明所需能力；通过窄端口（`Pick<Service, 'method'>`）引用其他域，不传整个服务 |
 | `backend/src/collaboration/domain.ts` | 子域内核：共享依赖、coordinator kernel、跨域小助手 | 只放「两个以上子域都要用」的能力 |
@@ -44,7 +45,7 @@ routes/ (HTTP 边界)        mcp/tools/ (AI 边界)
 
 ```bash
 npm --prefix backend run typecheck
-npm --prefix backend test          # 53 项
+npm --prefix backend test
 npm --prefix frontend run typecheck
 npm --prefix frontend run lint
 npm --prefix frontend run build
@@ -54,7 +55,14 @@ npm --prefix frontend run build
 
 - `plans.ts` 的步骤生命周期（retry/accept/rework/skip/advance）仍与计划版本同文件，可迁往 `steps.ts`，并把 `interfaces`/`verification` 的 `invalidateDependentSteps` 端口改指向它。
 - 各子域仍共享 `CollaborationContext`（11 个依赖），可逐步替换为各自的 `XxxDeps`。
-- `WarRoomCanvas.tsx` 的交互层尚未拆出子组件与 hook。
+- `WarRoomCanvas.tsx` 尚可继续拆分轨道手势与回放时钟。
+
+### 驾驶舱演进落点
+
+全局控制塔的事实模型、`CockpitSnapshot`、调度门槛和前端重构路线见
+[`COCKPIT_EVOLUTION_BLUEPRINT.md`](COCKPIT_EVOLUTION_BLUEPRINT.md)。新增全局驾驶舱能力时，
+先扩展后端只读投影和事件契约，再接入 `frontend/src/state/cockpit.ts` 与
+`frontend/src/components/cockpit/`，不要在 `App.tsx` 或现有任务画布中继续拼接跨任务状态。
 
 
 ## 扩展点（2026-12 追加）
@@ -91,10 +99,10 @@ npm --prefix frontend run build
 | 模块 | 职责 |
 |---|---|
 | `state/mentions.ts` | `@仓库` 匹配、候选过滤、插入文本与光标计算（纯函数） |
-| `state/useAudiencePicker.ts` | 受众下拉开关 + 点击外部关闭 + Escape 关闭 |
+| `state/workspace.ts` | 引擎探测语义、跨任务待办去重与近期/历史回合归并 |
 | `state/useCommandComposer.ts` | 草稿、受众目标、任务意图、发送态、光标追踪、`@` 键盘交互与提交 |
 | `components/warroom/CommandBar.tsx` | 表单标记：受众菜单、textarea、提及浮层、发送按钮 |
 
-`WarRoomCanvas` 现在只负责：订阅 composer/audience 的返回值、自动高度 effect、轨道渲染与手势。
+`WorkspaceHome` 通过 bootstrap 展示跨空间任务与待处理事项。`WarRoomCanvas` 负责视图切换、轨道和回放；`TaskOverview` 组合任务摘要、仓库状态、`MissionProgress` 时间线与交付卡。`CommandBar` 使用原生受众选择器和 `useCommandComposer`，`RunArtifacts` 按需读取本轮产物。任务页、星图和空间全景按需加载。
 
 **新增表单能力时**：输入/发送相关加在 `useCommandComposer`，纯文本运算加在 `mentions.ts`，新 UI 元素加在 `CommandBar`；不要再把状态塞回画布。

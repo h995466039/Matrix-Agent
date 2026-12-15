@@ -1,0 +1,31 @@
+.dir-targets, .dir-receipts header, .direction-editor footer, .dir-targets label, .dir-step, .dir-row > span { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dir-targets { margin: 2px 0 12px; padding: 0; border: none; min-width: 0; }
+.dir-targets legend { font-size: .88rem; margin-bottom: 7px; }
+.dir-targets label { font: .86rem var(--font-mono); padding: 7px 10px; border: 1px solid var(--border-medium); border-radius: 6px; cursor: pointer; }
+.dir-targets label:has(input:checked) { background: var(--accent-cyan-soft); border-color: var(--border-strong); color: var(--accent-cyan); }
+.dir-targets input { margin: 0; accent-color: var(--primary-fill); }
+.direction-editor footer small { margin-right: auto; flex: 1 1 240px; }
+.dir-impact, .dir-receipts { padding: 12px 0; border-block: 1px solid var(--border-subtle); margin: 0 0 16px; color: var(--text-secondary); }
+.dir-impact h3, .dir-receipts strong { font-size: .96rem; color: var(--text-primary); }
+.dir-step { font-size: .91rem; padding-block: 9px; border-bottom: 1px solid var(--border-subtle); }
+.dir-step div { flex: 1; min-width: 85px; }
+.dir-step small { display: block; line-height: 1.6; }
+.dir-impact p, .dir-receipts p { margin-block: 7px; line-height: 1.6; }
+.dir-receipts p { color: var(--text-primary); white-space: pre-wrap; }
+.dir-alert, .dir-row [data-warn='true'], .dir-step [data-warn='true'] { color: var(--accent-amber); }
+.dir-alert svg { margin-right: 5px; vertical-align: text-bottom; }
+.dir-receipts header { justify-content: space-between; }
+.dir-receipts select { width: min(100%,320px); background: var(--bg-input); border: 1px solid var(--border-medium); padding: 6px; font-size: .87rem; border-radius: 6px; }
+.dir-row { display: grid; grid-template-columns: minmax(66px,.65fr) repeat(2, minmax(86px,1fr)) repeat(2,minmax(110px,1.3fr)); align-items: center; font-size: .9rem; gap: 5px 12px; padding: 9px 0; }
+.dir-row + .dir-row { border-top: 1px solid var(--border-subtle); }
+.dir-row strong { font: 500 .9rem var(--font-mono); }
+.dir-row [data-done='true'] { color: var(--accent-emerald); }
+.dir-row [data-done='false'] { color: var(--accent-amber); }
+.dir-row button { justify-self: start; white-space: normal; text-align: left; }
+.dir-row small { grid-column: 2 / -1; }
+@container meeting (max-width: 735px) {
+  .dir-row { grid-template-columns: minmax(45px,.65fr) repeat(2,minmax(0,1fr)); }
+  .dir-row > :nth-child(4) { grid-column: 2; }
+  .dir-row button { padding: 0; font-size: .86rem; }
+  .dir-row small { grid-column: 1 / -1; }
+}

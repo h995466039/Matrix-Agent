@@ -1,14 +1,8 @@
 // Scenario specification for the RELAY control plane.
 //
-// Every file in `tests/scenarios/` is one automation case per product
-// capability. The same cases run against two surfaces:
-//
-//   * `npm --prefix backend test` — in-process server over a scratch SQLite DB,
-//                                   scratch Git repos and fake harness CLIs;
-//   * `node tests/ui/run-all.mjs` — a spawned backend over HTTP plus the real
-//                                   React console driven by Playwright.
-//
-// Pure JS so the API and UI runners can reuse the same cases unchanged.
+// tests/ui/run-all.mjs starts an isolated backend for each scenario and
+// tests/scenarios/driver.mjs executes its steps over HTTP. The browser phase
+// exercises the same built application with a separate set of UI cases.
 import { strict as assert } from 'node:assert'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -371,9 +365,12 @@ scenario(
         assert.equal(unlocked.approvalCreated.triggerType, 'lockRelease')
         assert.equal(unlocked.approvalCreated.state, 'pending')
         state.approvalId = unlocked.approvalCreated.id
-        await ctx.api('POST', `/runs/${state.sleepRun}/cancel`, {})
-        const run = await waitRun(ctx, state.sleepRun, ['canceled', 'failed', 'blocked'])
-        assert.ok(['canceled', 'failed', 'blocked'].includes(run.state))
+        const canceled = await ctx.api('POST', `/runs/${state.sleepRun}/cancel`, {})
+        assert.equal(canceled.status, 409)
+        assert.equal(canceled.body.error.code, 'APPROVAL_ALREADY_PENDING')
+        const run = await waitRun(ctx, state.sleepRun, ['blocked'])
+        assert.equal(run.attempt, unlocked.approvalCreated.holderAttempt)
+        assert.equal(unlocked.project.writerLock, state.sleepRun)
       },
     },
     {

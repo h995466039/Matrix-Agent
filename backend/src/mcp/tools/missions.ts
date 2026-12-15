@@ -282,23 +282,9 @@ export function missionsTools(context: RelayToolContext): ToolDefinition[] {
         {
           missionId: stringField('Mission id.'),
           actionId: stringField('Action id from the collaboration snapshot.'),
-          kind: enumField(
-            [
-              'wait',
-              'open_messages',
-              'open_repo_chat',
-              'start_analysis',
-              'start_research',
-              'approve_plan',
-              'start_implementation',
-              'run_verification',
-              'request_review',
-              'export_brief',
-              'replay',
-              'new_task',
-            ],
-            'Action kind.',
-          ),
+          kind: enumField(routeSchemas.executeMissionAction.shape.kind.unwrap().options, 'Action kind. Required for delivery decisions.'),
+          stepId: stringField('Accepted step to reopen for rework_delivery.'),
+          reason: stringField('Required rework_delivery reason (up to 2000 characters).'),
         },
         { required: ['missionId', 'actionId'] },
       ),
@@ -307,7 +293,7 @@ export function missionsTools(context: RelayToolContext): ToolDefinition[] {
         services.collaboration.executeMissionAction(
           requireString(args, 'missionId'),
           requireString(args, 'actionId'),
-          { kind: args.kind as any },
+          parseInput(routeSchemas.executeMissionAction, args),
         ),
     },
   ]

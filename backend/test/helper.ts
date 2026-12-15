@@ -3,16 +3,36 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { after } from 'node:test'
 import { createRelayApp, type RelayAppInstance } from '../src/app.js'
 import type { RuntimeEnvironment } from '../src/env.js'
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES_DIR = path.join(THIS_DIR, 'fixtures')
+const testRoots = new Set<string>()
+let wrapperRoot: string | undefined
+
+// Dispose only mkdtemp directories created by this test worker. Old directories
+// or directories supplied by callers are never discovered or swept by prefix.
+if (process.env.NODE_TEST_CONTEXT) {
+  after(() => {
+    const parent = fs.realpathSync.native(os.tmpdir())
+    for (const root of testRoots) {
+      if (!fs.existsSync(root)) continue
+      if (path.dirname(root) !== parent || fs.realpathSync.native(root) !== root ||
+          !path.basename(root).startsWith('relay-') || fs.lstatSync(root).isSymbolicLink()) {
+        throw new Error(`Unexpected test scratch path: ${root}`)
+      }
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 })
+    }
+  })
+}
 
 export function fixtureCommand(name: 'fake-pi' | 'fake-dsh' | 'fake-opencode'): string {
   const scriptPath = path.join(FIXTURES_DIR, `${name}.mjs`)
   if (process.platform === 'win32') {
-    const cmdPath = path.join(FIXTURES_DIR, `${name}.cmd`)
+    wrapperRoot ??= makeTempDir('relay-test-cli-')
+    const cmdPath = path.join(wrapperRoot, `${name}.cmd`)
     const content = `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`
     if (!fs.existsSync(cmdPath) || fs.readFileSync(cmdPath, 'utf8') !== content) {
       fs.writeFileSync(cmdPath, content, 'utf8')
@@ -24,7 +44,9 @@ export function fixtureCommand(name: 'fake-pi' | 'fake-dsh' | 'fake-opencode'): 
 }
 
 export function makeTempDir(prefix = 'relay-test-'): string {
-  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)))
+  if (process.env.NODE_TEST_CONTEXT) testRoots.add(root)
+  return root
 }
 
 export function createTempGitRepo(rootDir: string, name = 'sample-repo'): string {
@@ -45,6 +67,8 @@ export async function createTestApp(
 ): Promise<RelayAppInstance> {
   const dataDir = path.join(rootDir, 'data')
   return createRelayApp({
+    // Never allow a developer's RELAY_DB_PATH or CLI overrides into a test.
+    env: {},
     dataDir,
     host: '127.0.0.1',
     port: 0,

@@ -29,6 +29,8 @@
 | `RELAY_LOG_LEVEL` | `info` | Fastify 日志级别 |
 | `RELAY_AUTH_TOKEN` | 空（关闭） | 设置后除 `/api/v1/health` 外所有 API 需要 Bearer Token；SSE/下载支持 `?token=` |
 | `RELAY_ALLOWED_ORIGINS` | `http://127.0.0.1:5173,http://localhost:5173` | CORS 允许来源，逗号分隔 |
+| `RELAY_INTEGRATION_RUNNER` | 空（关闭） | 受信的跨仓联调程序绝对路径（`.js`/`.mjs`/`.cjs`）。启用后交付页可对当轮各仓提交运行联合检查；不配置时界面不会声称已做端到端联调。程序以本机账号权限运行，临时目录不是 OS 沙箱 |
+| `RELAY_MEDIATOR_COMMAND` | 空（关闭） | 协作核心程序绝对路径。跨仓消息投递前由它改写成白话，同时保留路径、状态码、常量等精确标识；改写丢失标识会被拒收并回退原文。不配置时只做确定性清洗 |
 
 ## 安装、构建与启动
 

@@ -5,6 +5,7 @@ import { applyRunEvent } from './runUpdates'
 
 interface EventStreamOptions {
   missionId: string | undefined
+  snapshotSeq?: number
   refreshAll: (quiet?: boolean) => Promise<void>
   loadSnapshot: (missionId: string) => Promise<void>
   setRuns: (updater: (runs: Run[]) => Run[]) => void
@@ -12,25 +13,31 @@ interface EventStreamOptions {
 
 /**
  * Owns the control-plane event stream: the SSE subscription, the connected
- * flag, and the two debounced refreshes it triggers.
+ * flag, and the two coalesced refreshes it triggers.
  *
- * The debounce timers live here instead of in App so components below never
+ * The throttling timers live here instead of in App so components below never
  * need to know how live updates are batched. Callbacks must be stable
  * (`useCallback`), otherwise the subscription is recreated on every render.
  */
 export function useEventStream({
   missionId,
+  snapshotSeq,
   refreshAll,
   loadSnapshot,
   setRuns,
 }: EventStreamOptions): boolean {
-  const [connected, setConnected] = useState(true)
+  const [connected, setConnected] = useState(false)
   const refreshTimer = useRef<number | null>(null)
   const snapshotTimer = useRef<number | null>(null)
+  const watermark = useRef(snapshotSeq)
+  const activeMission = useRef(missionId)
+  useEffect(() => { watermark.current = snapshotSeq }, [snapshotSeq])
+  useEffect(() => { activeMission.current = missionId }, [missionId])
 
   useEffect(() => {
+    let lastSeen = 0
     const scheduleRefresh = (delay: number) => {
-      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
+      if (refreshTimer.current !== null) return
       refreshTimer.current = window.setTimeout(() => {
         refreshTimer.current = null
         void refreshAll(true)
@@ -38,16 +45,17 @@ export function useEventStream({
     }
 
     const scheduleSnapshot = (delay: number) => {
-      if (!missionId) return
-      if (snapshotTimer.current !== null) window.clearTimeout(snapshotTimer.current)
+      if (!activeMission.current) return
+      if (snapshotTimer.current !== null) return
       snapshotTimer.current = window.setTimeout(() => {
         snapshotTimer.current = null
-        void loadSnapshot(missionId)
+        if (activeMission.current) void loadSnapshot(activeMission.current)
       }, delay)
     }
 
     const unsubscribe = subscribeToEvents({
       onOpen: () => {
+        lastSeen = 0
         setConnected(true)
         scheduleRefresh(150)
         scheduleSnapshot(200)
@@ -55,12 +63,20 @@ export function useEventStream({
       onError: () => {
         setConnected(false)
       },
-      onEvent: (type, payload) => {
+      onEvent: (type, payload, seq) => {
         if (type === 'run.log.chunk') return
+        if (!seq || watermark.current === undefined) {
+          scheduleRefresh(350)
+          scheduleSnapshot(350)
+          return
+        }
+        if (seq <= lastSeen || seq <= watermark.current) return
+        lastSeen = seq
         if (type === 'run.updated' && payload && typeof payload === 'object') {
           const event = payload as { runId?: string; patch?: Partial<Run> }
           if (event.runId && event.patch) {
             setRuns((current) => applyRunEvent(current, type, payload))
+            if (event.patch.state) { scheduleRefresh(350); scheduleSnapshot(350) }
             return
           }
         }
@@ -71,8 +87,9 @@ export function useEventStream({
             return
           }
         }
-        scheduleRefresh(700)
-        scheduleSnapshot(700)
+        scheduleRefresh(500)
+        const sourceId = (payload as { missionId?: string } | null)?.missionId
+        if (!sourceId || sourceId === activeMission.current) scheduleSnapshot(type.startsWith('collaboration.') ? 110 : 400)
       },
     })
 
@@ -80,8 +97,10 @@ export function useEventStream({
       unsubscribe()
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
       if (snapshotTimer.current !== null) window.clearTimeout(snapshotTimer.current)
+      refreshTimer.current = null
+      snapshotTimer.current = null
     }
-  }, [missionId, refreshAll, loadSnapshot, setRuns])
+  }, [refreshAll, loadSnapshot, setRuns])
 
   return connected
 }

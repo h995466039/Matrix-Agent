@@ -189,6 +189,7 @@ export function systemTools(context: RelayToolContext): ToolDefinition[] {
       annotations: { destructiveHint: true, idempotentHint: true },
       run: () => {
         const config = services.config.reset()
+        services.runs.notifyCapacityReleased()
         return { config: configView(config) }
       },
     },

@@ -82,6 +82,9 @@ test('Research intent stops after read-only analysis without a plan', async () =
     const snapshot = res.json().data
     assert.equal(snapshot.plan, undefined)
     assert.equal(snapshot.mission.intent, 'research')
+    assert.equal(snapshot.delivery, undefined)
+    assert.equal(snapshot.mission.deliveryState, undefined)
+    assert.ok(!snapshot.actions.some((action: any) => action.kind.endsWith('_delivery')))
     assert.equal(
       snapshot.turns.filter((run: any) =>
         ['work', 'align', 'verify'].includes(run.turnKind),

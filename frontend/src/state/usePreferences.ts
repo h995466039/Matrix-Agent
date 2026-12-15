@@ -18,7 +18,7 @@ export function usePreferences() {
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
-      return window.innerWidth < 900
+      return window.innerWidth <= 900
     } catch {
       return false
     }

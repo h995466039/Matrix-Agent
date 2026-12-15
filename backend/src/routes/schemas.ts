@@ -84,6 +84,7 @@ export const createMissionSchema = z.object({
 })
 
 export const createSpaceSchema = z.object({
+  exchangeParentDir: z.string().trim().max(4096).optional(),
   name: z.string().trim().min(1),
   nameEn: z.string().trim().optional(),
   brief: z.string().trim().optional(),
@@ -92,6 +93,7 @@ export const createSpaceSchema = z.object({
 })
 
 export const patchSpaceSchema = z.object({
+  exchangeParentDir: z.string().trim().max(4096).optional(),
   name: z.string().trim().min(1).optional(),
   nameEn: z.string().trim().optional(),
   brief: z.string().trim().optional(),
@@ -249,7 +251,13 @@ export const patchProjectSchema = z.object({
 export const unlockProjectSchema = z.object({
   force: z.boolean().optional(),
   reason: z.string().trim().optional(),
-})
+  expectedHolderRunId: z.string().trim().min(1).optional(),
+  expectedAttempt: z.number().int().positive().optional(),
+  expectedApprovalRequired: z.boolean().optional(),
+}).refine(
+  (input) => (input.expectedHolderRunId === undefined) === (input.expectedAttempt === undefined),
+  'expectedHolderRunId and expectedAttempt must be supplied together',
+)
 
 export const harnessCapabilitiesSchema = z.object({
   structuredEvents: z.boolean(),
@@ -402,6 +410,8 @@ export const executeMissionActionSchema = z.object({
       'start_research',
       'approve_plan',
       'start_implementation',
+      'accept_delivery',
+      'rework_delivery',
       'run_verification',
       'request_review',
       'export_brief',
@@ -409,6 +419,8 @@ export const executeMissionActionSchema = z.object({
       'new_task',
     ])
     .optional(),
+  stepId: z.string().trim().min(1).optional(),
+  reason: z.string().trim().min(1).max(2000).optional(),
 })
 
 export const updateInterfaceSchema = z.object({
@@ -482,6 +494,7 @@ export const routeSchemas = {
   patchMemory: patchMemorySchema,
   createTurn: createTurnSchema,
   askThread: askThreadSchema,
+  executeMissionAction: executeMissionActionSchema,
   sendMessage: sendMessageSchema,
   updateInterface: updateInterfaceSchema,
   resolveDecision: resolveDecisionSchema,

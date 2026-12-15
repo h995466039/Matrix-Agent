@@ -7,6 +7,8 @@ import './styles/warroom.css'
 import './styles/nexus.css'
 import App from './App'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
+import './styles/workspace.css'
+import './styles/cockpit.css'
 
 try {
   const storedTheme = window.localStorage.getItem('relay.theme')

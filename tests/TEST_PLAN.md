@@ -1,71 +1,48 @@
 # Automated test plan
 
-The suite runs against a real SQLite database and real Git worktrees; there is no
-JSON snapshot fallback.
+The root `npm test` covers backend tests plus frontend typecheck and lint.
+`npm run test:acceptance` is the separate built-application gate used in CI.
+See [run instructions, filtering and isolation](ui/README.md). The HTTP and UI
+phases both use real SQLite, temporary Git repositories and fake CLI processes.
 
-| Layer | Command | Isolation |
-|---|---|---|
-| Backend unit/API | `npm --prefix backend test` | scratch SQLite, scratch Git repos, fake harness CLIs |
-| Typecheck/lint | `npm --prefix backend run typecheck`, `npm --prefix frontend run typecheck && npm --prefix frontend run lint` | — |
-| External API | `node tests/ui/run-all.mjs --api-only` | one fresh backend process + database per case |
-| UI (Playwright) | `node tests/ui/run-all.mjs --ui-only` | one fresh backend process + database and browser context per case |
-| Full acceptance | `node tests/ui/run-all.mjs` | API + UI phases |
+## HTTP gate
 
-## Feature coverage
+`tests/scenarios/cases.mjs` supplies 23 scenarios, executed by the HTTP driver
+against a fresh built backend for each. The runner adds `auth-token` for public
+health and protected bootstrap/SSE endpoints. These do not need a browser.
 
-| Feature | API cases | UI cases |
-|---|---|---|
-| Health, bootstrap contract, static console, typed 404 | `health-probe`, `bootstrap-shape`, `static-console`, `unknown-route-404` | `shell-navigation` |
-| SQLite durability, reload, event sequence ring | migration/restart tests, `state_file_is_a_real_sqlite_database` | — |
-| Config edit / persist / reset | `config-roundtrip` | `settings-persistence` |
-| Native engine config (PI/DSH/OpenCode) | backend `engine-config.test.ts`, `engines-config` | `settings-persistence/engine-config` |
-| Harness probe shape | `project-registry/probe` | `settings-persistence/probe-reset` |
-| Project registry, duplicates, path and worktree validation | `project-registry` | `register-project` |
-| Writer lock + force-unlock approval | `project-unlock` | `approval-decision` |
-| Mission creation, one thread per repo, thread lifecycle | `mission-lifecycle` | `create-mission` |
-| Edges, dependency projection, parked downstream turns | `mission-lifecycle/edges`, `mission-lifecycle/dependencies` | `collaboration-handoff` |
-| Human messages, questions, replies | `collaboration-messages` | — |
-| Run dispatch, worktree, diff, tests, artifacts, acceptance | `run-happy-path` | `runs-and-drawer` |
-| Live engine output chunks, derived steps and elapsed time | `run-live-stream`, `run-happy-path/evidence` | `collaboration-handoff/flow`, live run drawer |
-| Harness failure, retry, attempt counter | `run-failure` | — |
-| One unfinished turn per thread, escalation freeze | `turn-conflicts` | `inbox-escalation` |
-| Cancellation of running harness + artifact retention | `cancel-running` | — |
-| PI / DSH / OPENCODE argument protocols | `harness-protocols` | — |
-| Handoff draft, checksum, freeze, downstream release | `handoff-dependency` | `collaboration-handoff` |
-| Artifact list / filters / download / capsule | `artifacts` | `runs-and-drawer` |
-| Contract-change approval gate, reject / approve | `approval-gate`, `approval-approve` | `approval-decision` |
-| Escalation inbox, decision, thread release | `escalation-inbox` | `inbox-escalation` |
-| SSE replay + live events | `event-stream` | implicit via console refresh |
-| Mid-run guide / pause / resume unsupported | `unsupported-control` | drawer controls state |
-| Repository harness allowlist and reassignment guard | `harness-allowlist` | — |
-| Bearer-token API auth, public health, SSE auth | `auth-token` (spawned API phase) | `auth-token` |
-| Default coordinator dispatch/completion | backend `coordinator.test.ts` | collaboration coordinator panel |
-| Three-surface IA, page tabs, mission switcher, next-action strip | — | `shell-navigation`, `desktop-shell` |
-| Human three-repo TODO + Pomodoro collaboration, handoffs and delivered files | — | `todo-pomodoro-e2e` |
-| Real CLI invocation, live output and provider failures (opt-in) | — | `tests/e2e/real-engine-smoke.mjs` |
-| Browser-chrome shortcut suppression, hidden scrollbars, responsive layout | — | manual/visible audit report |
+| Area | Case IDs |
+|---|---|
+| Service status, bootstrap, web bundle and 404 errors | `health-probe`, `bootstrap-shape`, `static-console`, `unknown-route-404` |
+| Configuration, engine metadata, repository registration, probe, worktree validation and writer locks | `config-roundtrip`, `project-registry`, `project-unlock` |
+| Threads, dependency projection, messages and checksummed handoffs | `mission-lifecycle`, `collaboration-messages`, `handoff-dependency` |
+| Worktree, test/diff evidence, live output, failures, retries, cancellation and artifacts | `run-happy-path`, `run-live-stream`, `run-failure`, `turn-conflicts`, `cancel-running`, `artifacts` |
+| Harness protocols, allowlists and unsupported intervention | `harness-protocols`, `harness-allowlist`, `unsupported-control` |
+| Approval rejection/approval, escalation, SSE replay and authentication | `approval-gate`, `approval-approve`, `escalation-inbox`, `event-stream`, `auth-token` |
 
-## Assertions used
+## Browser gate
 
-- HTTP status and typed `error.code` (`VALIDATION_ERROR`, `TURN_CONFLICT`,
-  `COORDINATOR_BLOCKED`, `CAPABILITY_UNSUPPORTED`, `UNAUTHORIZED`, ...).
-- Persisted state read back from SQLite through the API after the action.
-- Git worktree isolation, real diff files and checkpoint commits.
-- Fake harness JSONL protocol, stdout/stderr, stdin/file prompt delivery.
-- Handoff SHA-256, edge freeze, downstream `pending_dependency` → `queued`.
-- The overview DAG's `dependencies` are derived from the live edge table, so a
-  `POST /missions/:id/edges` immediately produces a visible rail link.
-- Handoff title/summary survive the save and acceptance path, including the
-  title exposed on frozen edges.
-- The API thread contract stays in the documented state machine
-  (`waiting_dependency` while parked); the console must render that state,
-  including after a reload.
-- Browser-visible text, table rows, badges, drawer tabs, logs and validation
-  messages, plus a fail-fast on `pageerror`.
-- The desktop surface contains no native `<select>`, `<details>`,
-  `input[type="number"]`, `title` tooltip or `window.confirm`; filters and
-  forms use the in-app `Picker`, numeric config uses `NumberStepper`, and
-  destructive actions use the in-app `ConfirmDialog`.
-- Browser-chrome shortcuts are `defaultPrevented`, the native context menu is
-  suppressed, and the app renders with no horizontal overflow from 760px to
-  1440px.
+UI cases use Playwright roles, labels, named controls, network responses and
+persisted state rather than the retired page tabs or presentation classes.
+Fixture setup uses public APIs where there is no current UI for a manual turn.
+
+| Case ID | Assertions |
+|---|---|
+| `workspace` | Register two temporary repos (including nested registration), create a space, dispatch a question through fake CLI, use graph views, preserve a targeted draft through failure/navigation, search messages, exercise mobile layout, language and theme. |
+| `auth-token` | An unauthorized bootstrap shows an error, reconnect sends the bearer token and a reload succeeds. |
+| `settings-persistence` | Probe all fake engines, confirm the default three-slot limit, save four slots, verify after reload and confirm a reset. |
+| `agent-profiles` | Create, bind, unbind and delete a custom agent, checking persisted repository assignment. |
+| `desktop-shell` | Web mode preserves native shortcuts and the context menu; a simulated desktop bridge intercepts them and opens in-app message search. |
+| `live-collaboration` | See a live update, hold new work, confirm receipt of a direction and read a peer document. Broadcasting does not answer a peer question; a linked reply does not resume dispatch. Resume after reload, then explicitly start both repositories and reach pending delivery. |
+| `shared-repo-contention` | Bind two agents to different spaces sharing a repo. Verify one writer and one queued run with spare slots, then promotion of that same run without a reload. Request an unlock of the new holder; verify it is blocked and remains the owner pending approval, then canceled and unlocked after approval. Capture the space inspector and notification for review. |
+| `direction-joint` | Run a joint test over two independently committed fixture repos, preview a direction that pulls in an interface peer, revalidate, invalidate the previous report and expose per-repo receipts on desktop and phone. |
+| `joint-missing-field` | The same joint test must fail when the API fixture omits a field the web fixture requires; the failure survives reload and is never shown as a pass. |
+| `quick-answers` | Local answers do not create worktrees. A private follow-up reaches one repository only. Toggle cinema and return to overview. |
+| `portfolio-history` | Filter two spaces by repository, choose the correct roster, open an old escalation from the global inbox and page backwards through more than 200 messages. |
+| `space-analysis` | Research stays read-only. A build waits for confirmation, executes both repositories, verifies the interface and artifact checksum, reworks one step, records acceptance without merging and remains discoverable after reload. |
+| `approval-decision` | Approve a gated contract change, answer an escalation, inspect raw logs and code changes, accept the evidence and verify API state. |
+| `todo-pomodoro-e2e` | Seed AUTH → API → WEB from `tests/e2e/fixtures/todo-pomodoro`; check parked turns and revised handoff checksum, release downstream runs via UI evidence acceptance, compare delivered files in three isolated worktrees and check source repositories are untouched. |
+
+The TODO/Pomodoro fixtures exercise delivery and handoffs; the Python services
+and web sample themselves are not started or certified by this test. The
+real-engine smoke is deliberately outside all automatic gates.

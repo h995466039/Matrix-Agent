@@ -1,4 +1,4 @@
-import { Folder, FolderGit2, Plus, X } from 'lucide-react'
+import { ChevronRight, Folder, FolderGit2, RotateCcw, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { RegisterProjectPayload } from '../api'
@@ -14,144 +14,92 @@ interface RegisterProjectDialogProps {
   onRegister: (payload: RegisterProjectPayload) => Promise<void>
 }
 
-const harnesses: Array<{ id: Harness; label: string; detail: string; detailEn: string }> = [
-  {
-    id: 'DSH',
-    label: 'DeepSeek Harness',
-    detail: '结构化 JSONL 流式事件',
-    detailEn: 'Structured JSONL streaming events',
-  },
-  {
-    id: 'OPENCODE',
-    label: 'OpenCode',
-    detail: 'PTY 监督与本地服务',
-    detailEn: 'PTY supervision and local API',
-  },
-  {
-    id: 'PI',
-    label: 'PI Agent',
-    detail: '长任务与中途引导',
-    detailEn: 'Long-running tasks with mid-run guidance',
-  },
-]
+// Registration and the space form are sibling dialogs. Only signal successful
+// submissions, never infer them from unrelated project list refreshes.
+export const repositoryRegistrations = new EventTarget()
+
+const harnesses: Harness[] = ['DSH', 'OPENCODE', 'PI']
+const harnessNames = { DSH: 'DeepSeek Harness', OPENCODE: 'OpenCode', PI: 'PI Agent' }
 
 function isAbsoluteProjectPath(value: string) {
-  return (
-    value.startsWith('/') ||
-    /^[A-Za-z]:[\\/]/.test(value) ||
-    value.startsWith('\\\\')
-  )
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
 }
 
-export function RegisterProjectDialog({
-  open,
-  onClose,
-  onRegister,
-}: RegisterProjectDialogProps) {
+function suggestCode(name: string) {
+  if (!name) return ''
+  const code = name.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase()
+    .replace(/[^A-Z0-9_-]+/g, '-').replace(/^[^A-Z0-9]+/, '')
+    .slice(0, 32).replace(/[^A-Z0-9]+$/, '')
+  if (code) return code.length > 1 ? code : `${code}-REPO`
+  // Non-Latin folder names still need a stable, editable ASCII identifier.
+  let hash = 0
+  for (const char of name) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0
+  return `REPO-${hash.toString(36).toUpperCase()}`
+}
+
+export function RegisterProjectDialog({ open, onClose, onRegister }: RegisterProjectDialogProps) {
   const { locale, t } = useLocale()
-  const dialogRef = useDialog(open, onClose)
   const titleId = useId()
-  const descriptionId = useId()
-  const codeRef = useRef<HTMLInputElement>(null)
-  const [code, setCode] = useState('')
-  const [name, setName] = useState('')
+  const pathRef = useRef<HTMLInputElement>(null)
   const [path, setPath] = useState('')
+  const [codeOverride, setCodeOverride] = useState<string | null>(null)
+  const [nameOverride, setNameOverride] = useState<string | null>(null)
   const [worktreeRoot, setWorktreeRoot] = useState('')
-  const [allowedHarnesses, setAllowedHarnesses] = useState<Harness[]>([
-    'DSH',
-    'OPENCODE',
-    'PI',
-  ])
+  const [allowedHarnesses, setAllowedHarnesses] = useState<Harness[]>(harnesses)
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [browseTarget, setBrowseTarget] = useState<'path' | 'worktreeRoot' | null>(null)
   const [error, setError] = useState<{ zh: string; en: string } | null>(null)
+  const dialogRef = useDialog(open, () => { if (!submitting) onClose() })
 
   useEffect(() => {
-    if (!open) {
-      setBrowseTarget(null)
-      return
-    }
-    setCode('')
-    setName('')
+    setBrowseTarget(null)
+    if (!open) return
     setPath('')
+    setNameOverride(null)
+    setCodeOverride(null)
     setWorktreeRoot('')
-    setAllowedHarnesses(['DSH', 'OPENCODE', 'PI'])
+    setAllowedHarnesses(harnesses)
     setAttempted(false)
     setSubmitting(false)
-    setBrowseTarget(null)
     setError(null)
-    const frame = window.requestAnimationFrame(() => codeRef.current?.focus())
-    return () => window.cancelAnimationFrame(frame)
+    pathRef.current?.focus()
   }, [open])
 
-  const cleanCode = code.trim().toUpperCase()
-  const cleanName = name.trim()
   const cleanPath = path.trim()
+  const folder = cleanPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
+  const suggestedName = /^[A-Za-z]:$/.test(folder) ? '' : folder.replace(/\.git$/i, '').slice(0, 80)
+  const name = nameOverride ?? suggestedName
+  const code = codeOverride ?? suggestCode(suggestedName)
+  const cleanCode = code.trim().toUpperCase()
   const invalidCode = !/^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(cleanCode)
-  const invalidName = cleanName.length === 0
   const invalidPath = !isAbsoluteProjectPath(cleanPath)
-  const invalidHarnesses = allowedHarnesses.length === 0
-  const isValid = !invalidCode && !invalidName && !invalidPath && !invalidHarnesses
-
-  const toggleHarness = (harness: Harness) => {
-    setAllowedHarnesses((current) =>
-      current.includes(harness)
-        ? current.filter((candidate) => candidate !== harness)
-        : [...current, harness],
-    )
-  }
-
-  const handleDirectorySelected = (selected: string) => {
-    if (browseTarget === 'worktreeRoot') {
-      setWorktreeRoot(selected)
-      return
-    }
-    setPath(selected)
-    const base =
-      selected
-        .replace(/[\\/]+$/, '')
-        .split(/[\\/]/)
-        .pop() ?? ''
-    if (!name.trim() && base) setName(base.slice(0, 80))
-    if (!code.trim() && base) {
-      const derived = base
-        .toUpperCase()
-        .replace(/[^A-Z0-9_-]+/g, '-')
-        .replace(/^[^A-Z0-9]+/, '')
-        .replace(/[^A-Z0-9]+$/, '')
-        .slice(0, 32)
-      if (derived.length >= 2) setCode(derived)
-    }
-  }
-
-  const browseCandidate =
-    browseTarget === 'worktreeRoot' ? worktreeRoot.trim() : path.trim()
-  const browseInitialPath =
-    browseCandidate && isAbsoluteProjectPath(browseCandidate)
-      ? browseCandidate
-      : undefined
+  const invalidName = !name.trim()
+  const invalidHarnesses = !allowedHarnesses.length
+  const browsePath = browseTarget === 'worktreeRoot' ? worktreeRoot.trim() : cleanPath
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (submitting) return
     setAttempted(true)
-    if (!isValid || submitting) return
-
-    setSubmitting(true)
     setError(null)
+    if (invalidPath || invalidName || invalidCode || invalidHarnesses) {
+      const field = invalidPath ? 'path' : invalidName ? 'name' : invalidCode ? 'code' : 'harness'
+      event.currentTarget.querySelector<HTMLInputElement>(`[name="${field}"]`)?.focus()
+      return
+    }
+    setSubmitting(true)
     try {
       await onRegister({
         code: cleanCode,
-        name: cleanName,
+        name: name.trim(),
         path: cleanPath,
         allowedHarnesses,
         ...(worktreeRoot.trim() ? { worktreeRoot: worktreeRoot.trim() } : {}),
       })
+      repositoryRegistrations.dispatchEvent(new CustomEvent('registered', { detail: cleanCode }))
     } catch (submitError) {
-      setError({
-        zh: apiErrorMessage(submitError, 'zh'),
-        en: apiErrorMessage(submitError, 'en'),
-      })
+      setError({ zh: apiErrorMessage(submitError, 'zh'), en: apiErrorMessage(submitError, 'en') })
     } finally {
       setSubmitting(false)
     }
@@ -159,256 +107,118 @@ export function RegisterProjectDialog({
 
   return (
     <>
-      <dialog
-        ref={dialogRef}
-        className="new-mission"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        aria-modal="true"
-      >
-      <button
-        type="button"
-        className="new-mission__backdrop"
-        onClick={onClose}
-        aria-label={t('关闭注册仓库对话框', 'Close repository registration dialog')}
-        tabIndex={-1}
-      />
-
-      <section className="new-mission__panel">
-        <header className="new-mission__header">
-          <div>
-            <span className="mono-label">{t('仓库接入', 'Repository intake')}</span>
+      <dialog ref={dialogRef} className="new-mission mg-dialog" aria-labelledby={titleId} aria-modal="true"
+        onKeyDown={(event) => event.stopPropagation()}>
+        <button type="button" className="new-mission__backdrop" tabIndex={-1} disabled={submitting}
+          onClick={onClose} aria-label={t('关闭注册仓库对话框', 'Close repository registration dialog')} />
+        <section className="new-mission__panel mg-register">
+          <header className="new-mission__header">
+            <FolderGit2 size={19} aria-hidden="true" />
             <h2 id={titleId}>{t('注册本机仓库', 'Register a repository')}</h2>
-            <p id={descriptionId}>
-              {t(
-                '登记一个已存在的本机 Git 仓库，后端会校验路径、分支与写锁工作区。',
-                'Register an existing local Git repository. The backend validates the path, branch, and worktree root.',
-              )}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onClose}
-            aria-label={t('关闭注册仓库对话框', 'Close repository registration dialog')}
-          >
-            <X size={18} aria-hidden="true" />
-          </button>
-        </header>
-
-        <form className="new-mission__form" onSubmit={handleSubmit} noValidate>
-          <div className="new-mission__field-grid">
-            <label className="new-mission__field" htmlFor={`${titleId}-code`}>
-              <span>{t('仓库代码', 'Repository code')}</span>
-              <input
-                ref={codeRef}
-                id={`${titleId}-code`}
-                className="input mono"
-                value={code}
-                onChange={(event) => setCode(event.target.value.toUpperCase())}
-                placeholder="RELAY"
-                maxLength={32}
-                autoComplete="off"
-                aria-required="true"
-                aria-invalid={attempted && invalidCode}
-              />
-              <span className="field-hint">
-                {t(
-                  '2–32 位大写字母、数字、下划线或连字符。',
-                  '2–32 uppercase letters, digits, underscores, or hyphens.',
-                )}
-              </span>
-            </label>
-
-            <label className="new-mission__field" htmlFor={`${titleId}-name`}>
-              <span>{t('显示名称', 'Display name')}</span>
-              <input
-                id={`${titleId}-name`}
-                className="input"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder={t('矩阵中继', 'Matrix Relay')}
-                maxLength={80}
-                autoComplete="off"
-                aria-required="true"
-                aria-invalid={attempted && invalidName}
-              />
-              <span className="field-hint">
-                {t('控制平面内展示的仓库名称。', 'The repository name shown in the control plane.')}
-              </span>
-            </label>
-          </div>
-
-          <div className="new-mission__field">
-            <label htmlFor={`${titleId}-path`}>
-              {t('本机绝对路径', 'Local absolute path')}
-            </label>
-            <div className="path-field-row">
-              <input
-                id={`${titleId}-path`}
-                className="input mono"
-                value={path}
-                onChange={(event) => setPath(event.target.value)}
-                placeholder={t(
-                  '例如 /Users/you/repo 或 C:\\work\\repo',
-                  'e.g. /Users/you/repo or C:\\work\\repo',
-                )}
-                autoComplete="off"
-                aria-required="true"
-                aria-invalid={attempted && invalidPath}
-              />
-              <button
-                type="button"
-                className="button button--secondary button--sm path-field-row__browse"
-                onClick={() => setBrowseTarget('path')}
-              >
-                <Folder size={14} aria-hidden="true" />
-                {t('浏览…', 'Browse…')}
-              </button>
-            </div>
-            <span className="field-hint">
-              <FolderGit2 size={12} aria-hidden="true" />{' '}
-              {t(
-                '必须指向已初始化的 Git 仓库；不会复制或移动原仓库。',
-                'Must point to an initialized Git repository; the original repository is not copied or moved.',
-              )}
-            </span>
-          </div>
-
-          <div className="new-mission__field">
-            <label htmlFor={`${titleId}-worktree-root`}>
-              {t('隔离工作区根目录（可选）', 'Isolated worktree root (optional)')}
-            </label>
-            <div className="path-field-row">
-              <input
-                id={`${titleId}-worktree-root`}
-                className="input mono"
-                value={worktreeRoot}
-                onChange={(event) => setWorktreeRoot(event.target.value)}
-                placeholder={t(
-                  '留空则使用平台配置中的默认值',
-                  'Leave blank to use the platform default',
-                )}
-                autoComplete="off"
-              />
-              <button
-                type="button"
-                className="button button--secondary button--sm path-field-row__browse"
-                onClick={() => setBrowseTarget('worktreeRoot')}
-              >
-                <Folder size={14} aria-hidden="true" />
-                {t('浏览…', 'Browse…')}
-              </button>
-            </div>
-          </div>
-
-          <fieldset className="new-mission__projects">
-            <legend>{t('允许的执行引擎', 'Allowed harnesses')}</legend>
-            <p className="field-hint">
-              {t(
-                '至少选择一个。派发运行时只能路由到此处允许的引擎。',
-                'Select at least one. Runs can only be routed to the harnesses allowed here.',
-              )}
-            </p>
-            <div className="new-mission__project-grid">
-              {harnesses.map((harness) => {
-                const selected = allowedHarnesses.includes(harness.id)
-                return (
-                  <label
-                    className={`new-mission__project ${selected ? 'is-selected' : ''}`}
-                    key={harness.id}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selected}
-                      onChange={() => toggleHarness(harness.id)}
-                    />
-                    <span className="project-code">{harness.id}</span>
-                    <span className="new-mission__project-copy">
-                      <strong>{harness.label}</strong>
-                      <span className="mono">
-                        {locale === 'zh' ? harness.detail : harness.detailEn}
-                      </span>
-                    </span>
-                    <span className="new-mission__project-check" aria-hidden="true">
-                      {selected ? '✓' : ''}
-                    </span>
-                  </label>
-                )
-              })}
-            </div>
-          </fieldset>
-
-          <div
-            className={`new-mission__validity ${
-              error ? 'is-error' : isValid ? 'is-valid' : ''
-            }`}
-            aria-live="polite"
-          >
-            {error ? (
-              <span>{locale === 'zh' ? error.zh : error.en}</span>
-            ) : attempted && !isValid ? (
-              <ul>
-                {invalidCode ? (
-                  <li>
-                    {t(
-                      '仓库代码需为 2–32 位大写字母、数字、下划线或连字符。',
-                      'Repository code must be 2–32 uppercase letters, digits, underscores, or hyphens.',
-                    )}
-                  </li>
-                ) : null}
-                {invalidName ? <li>{t('请填写显示名称。', 'Enter a display name.')}</li> : null}
-                {invalidPath ? (
-                  <li>
-                    {t(
-                      '请填写本机绝对路径（macOS/Linux 以 / 开头，Windows 如 C:\\repo）。',
-                      'Enter an absolute local path (/ on macOS/Linux, or C:\\repo on Windows).',
-                    )}
-                  </li>
-                ) : null}
-                {invalidHarnesses ? (
-                  <li>{t('至少允许一个执行引擎。', 'Allow at least one harness.')}</li>
-                ) : null}
-              </ul>
-            ) : (
-              <span>
-                {isValid
-                  ? t(
-                      '路径与路由校验通过，可以注册仓库。',
-                      'Path and routing checks passed. Ready to register.',
-                    )
-                  : t(
-                      '填写仓库代码、名称、绝对路径并选择至少一个执行引擎。',
-                      'Enter a code, name, absolute path, and at least one harness.',
-                    )}
-              </span>
-            )}
-          </div>
-
-          <footer className="new-mission__actions">
-            <button type="button" className="button button--ghost" onClick={onClose}>
-              {t('取消', 'Cancel')}
+            <button type="button" className="icon-button" onClick={onClose} disabled={submitting} aria-label={t('关闭', 'Close')}>
+              <X size={17} aria-hidden="true" />
             </button>
-            <button
-              type="submit"
-              className="button button--primary"
-              disabled={submitting}
-            >
-              <Plus size={15} aria-hidden="true" />
-              {submitting
-                ? t('正在校验仓库…', 'Validating repository…')
-                : t('注册仓库', 'Register repository')}
-            </button>
-          </footer>
-        </form>
-      </section>
+          </header>
+          <form className="new-mission__form" onSubmit={handleSubmit} onChange={() => setError(null)} noValidate>
+            <fieldset className="mg-fields" disabled={submitting}>
+              <div className="new-mission__field">
+                <label htmlFor={`${titleId}-path`}>{t('本机 Git 仓库路径', 'Local Git repository path')}</label>
+                <div className="path-field-row">
+                  <input className="input mono" name="path" id={`${titleId}-path`} ref={pathRef}
+                    value={path} onChange={(event) => setPath(event.target.value)} required
+                    placeholder={t('绝对路径，例如 C:\\work\\relay', 'Absolute path, e.g. /work/relay')}
+                    autoComplete="off" spellCheck={false} aria-invalid={attempted && invalidPath}
+                    aria-describedby={`${titleId}-path-hint`} />
+                  <button type="button" className="button button--secondary path-field-row__browse" onClick={() => setBrowseTarget('path')}>
+                    <Folder size={15} aria-hidden="true" />{t('浏览…', 'Browse…')}
+                  </button>
+                </div>
+                <span id={`${titleId}-path-hint`} className={attempted && invalidPath ? 'mg-error' : 'field-hint'}>
+                  {attempted && invalidPath
+                    ? t('请输入绝对路径，例如 /work/relay 或 C:\\work\\relay。', 'Enter an absolute path, e.g. /work/relay or C:\\work\\relay.')
+                    : t('使用现有仓库，不会复制或移动文件。', 'Uses an existing repository without copying or moving files.')}
+                </span>
+              </div>
+              <div className="new-mission__field-grid mg-identity">
+                <div className="new-mission__field">
+                  <label htmlFor={`${titleId}-name`}>{t('显示名称', 'Display name')}</label>
+                  <input className="input" id={`${titleId}-name`} name="name" value={name} required
+                    placeholder={t('默认使用文件夹名', 'Folder name')} maxLength={80} autoComplete="off"
+                    onChange={(event) => setNameOverride(event.target.value)} aria-invalid={attempted && invalidName}
+                    aria-describedby={attempted && invalidName ? `${titleId}-name-error` : undefined} />
+                  {attempted && invalidName && <span id={`${titleId}-name-error`} className="mg-error">{t('请填写显示名称。', 'Enter a display name.')}</span>}
+                </div>
+                <div className="new-mission__field">
+                  <label htmlFor={`${titleId}-code`}>{t('仓库代码', 'Repository code')}</label>
+                  <input className="input mono" name="code" id={`${titleId}-code`} value={code} required
+                    onChange={(event) => setCodeOverride(event.target.value.toUpperCase())}
+                    placeholder="RELAY" maxLength={32} autoComplete="off" spellCheck={false}
+                    aria-invalid={attempted && invalidCode} aria-describedby={`${titleId}-code-hint`} />
+                  <span id={`${titleId}-code-hint`} className={attempted && invalidCode ? 'mg-error' : 'field-hint'}>
+                    {attempted && invalidCode
+                      ? t('2–32 位，仅限 A–Z、0–9、- 和 _，以字母或数字开头。', 'Use 2–32 characters from A–Z, 0–9, - and _. Start with a letter or digit.')
+                      : t('2–32 位，A–Z、0–9、- 或 _', '2–32 characters: A–Z, 0–9, - or _')}
+                  </span>
+                </div>
+              </div>
+              {(nameOverride !== null || codeOverride !== null) && (
+                <button type="button" className="text-button mg-restore" onClick={() => {
+                  setNameOverride(null)
+                  setCodeOverride(null)
+                  setError(null)
+                }}>
+                  <RotateCcw size={13} aria-hidden="true" />{t('从路径重新生成名称和代码', 'Restore name and code from path')}
+                </button>
+              )}
+              <fieldset className="mg-group" aria-describedby={attempted && invalidHarnesses ? `${titleId}-engines` : undefined}>
+                <legend>{t('允许的执行引擎', 'Allowed harnesses')}</legend>
+                <div className="mg-presets">
+                  <button type="button" className="text-button" onClick={() => setAllowedHarnesses(['PI'])}>{t('仅 PI', 'PI only')}</button>
+                  <button type="button" className="text-button" onClick={() => setAllowedHarnesses(harnesses)}>{t('全部允许', 'Allow all')}</button>
+                </div>
+                <div className="mg-harnesses">
+                  {harnesses.map((id) => (
+                    <label className="mg-choice" key={id}>
+                      <input name="harness" type="checkbox" checked={allowedHarnesses.includes(id)}
+                        onChange={() => setAllowedHarnesses((current) => current.includes(id)
+                          ? current.filter((item) => item !== id) : [...current, id])} />
+                      {harnessNames[id]}
+                    </label>
+                  ))}
+                </div>
+                {attempted && invalidHarnesses && <span role="alert" id={`${titleId}-engines`} className="mg-error">{t('至少允许一个执行引擎。', 'Allow at least one harness.')}</span>}
+              </fieldset>
+              <details key={String(open)} className="mg-worktree">
+                <summary><ChevronRight size={15} aria-hidden="true" />{t('隔离工作区根目录', 'Worktree root')}
+                  <span className="field-hint">{worktreeRoot.trim() ? t('自定义', 'Custom') : t('平台默认', 'Platform default')}</span>
+                </summary>
+                <div className="path-field-row">
+                  <input className="input mono" value={worktreeRoot} onChange={(event) => setWorktreeRoot(event.target.value)}
+                    aria-label={t('隔离工作区根目录', 'Worktree root')} autoComplete="off" spellCheck={false}
+                    placeholder={t('留空使用平台默认值', 'Leave blank for platform default')} />
+                  <button type="button" className="button button--secondary path-field-row__browse" onClick={() => setBrowseTarget('worktreeRoot')}>
+                    <Folder size={15} aria-hidden="true" />{t('浏览…', 'Browse…')}
+                  </button>
+                </div>
+              </details>
+              {error && <div role="alert" className="inline-alert is-danger">{error[locale]}</div>}
+            </fieldset>
+            <footer className="new-mission__actions">
+              <button type="button" className="button button--ghost" onClick={onClose} disabled={submitting}>{t('取消', 'Cancel')}</button>
+              <button type="submit" className="button button--primary" disabled={submitting}>
+                {submitting ? t('正在校验仓库…', 'Validating…') : t('注册仓库', 'Register repository')}
+              </button>
+            </footer>
+          </form>
+        </section>
       </dialog>
-      <DirectoryPickerDialog
-        open={browseTarget !== null}
-        initialPath={browseInitialPath || undefined}
-        onClose={() => setBrowseTarget(null)}
-        onSelect={handleDirectorySelected}
-      />
+      <DirectoryPickerDialog open={open && browseTarget !== null}
+        initialPath={isAbsoluteProjectPath(browsePath) ? browsePath : undefined}
+        onClose={() => setBrowseTarget(null)} onSelect={(selected) => {
+          if (browseTarget === 'worktreeRoot') setWorktreeRoot(selected)
+          else setPath(selected)
+          setError(null)
+        }} />
     </>
   )
 }

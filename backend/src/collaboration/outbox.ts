@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Run, OutboxDocument, MessageType, OutboxAnalysis, OutboxVerification } from '../types.js'
+import type { DirectionAck } from './direction-types.js'
 import { MAX_HANDOFF_BYTES, MAX_MESSAGE_BYTES, clampText, text } from './shared.js'
 
 const MAX_OUTBOX_BYTES = 256 * 1024
@@ -12,11 +13,23 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+function directionAcks(value: unknown): DirectionAck[] {
+  const entries = Array.isArray(value) ? value.slice(0, 32) : [value]
+  return entries.flatMap(item => {
+    const ack = asRecord(item)
+    if (!ack || typeof ack.id !== 'string' || !ack.id.trim() || ack.id.length > 128 ||
+        Object.keys(ack).some(key => key !== 'id' && key !== 'note') ||
+        (ack.note !== undefined && typeof ack.note !== 'string')) return []
+    const note = text(ack.note).trim().slice(0, 800)
+    return [{ id: ack.id.trim(), ...(note ? { note } : {}) }]
+  })
+}
+
 /** Parse the worktree outbox contract; oversized or malformed files degrade to null. */
 export function readOutbox(
   run: Run,
   warn: (run: Run, text: string) => void,
-): OutboxDocument | null {
+): (OutboxDocument & { directionAck?: DirectionAck[] }) | null {
     if (!run.worktree) return null
     try {
       const worktree = fs.realpathSync.native(run.worktree)
@@ -50,7 +63,9 @@ export function readOutbox(
         : []
       const handoff = asRecord(record.handoff)
       const analysis = asRecord(record.analysis)
+      const directionAck = directionAcks(record.directionAck)
       return {
+        ...(directionAck.length ? { directionAck } : {}),
         ...(typeof record.schemaVersion === 'number' ? { schemaVersion: record.schemaVersion } : {}),
         ...(typeof record.status === 'string'
           ? { status: record.status as OutboxDocument['status'] }
@@ -193,10 +208,10 @@ export function readOutbox(
                       if (!entry) return undefined
                       const state =
                         entry.state === 'failed' ||
-                        entry.state === 'pending' ||
+                        entry.state === 'passed' ||
                         entry.state === 'blocked'
                           ? entry.state
-                          : 'passed'
+                          : 'pending'
                       return {
                         label: text(entry.label, 'check'),
                         state,

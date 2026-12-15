@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Fake `DSH` CLI. The real DSH reads its prompt from stdin; this one does the
 // same so the runner's stdin wiring is exercised.
+import './watch-parent.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 

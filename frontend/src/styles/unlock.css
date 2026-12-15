@@ -1,0 +1,23 @@
+.mg-dialog :is(.mg-unlock, .mg-lock-pending) {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: var(--mg-hairline);
+  border-inline-start: 3px solid var(--accent-rose);
+  border-radius: 6px;
+  background: var(--bg-app);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.mg-dialog .mg-unlock { display: grid; gap: 8px; }
+.mg-dialog .mg-unlock dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 16px; }
+.mg-dialog .mg-unlock :is(dl, dd, p) { margin: 0; }
+.mg-dialog .mg-unlock :is(dt, span) { color: var(--text-secondary); }
+.mg-dialog .mg-unlock .mg-confirm { justify-content: flex-end; }
+.mg-dialog .mg-lock-pending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-inline-start-color: var(--accent-amber);
+}
+.mg-dialog .mg-lock-pending > svg { color: var(--accent-amber); }

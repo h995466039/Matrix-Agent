@@ -55,11 +55,9 @@ export function formatTimeOfDay(date: Date) {
   })
 }
 
-/**
- * Render backend RFC3339 timestamps as compact local date-time labels. Storage
- * keeps UTC; the desktop shell presents the operator's local clock instead of
- * leaking raw ISO strings into the UI.
- */
+const asRecord = (input: unknown) =>
+  input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+
 /**
  * Turn a raw engine JSON line into a short operator-readable preview. The
  * RunDrawer still shows the raw protocol lines for debugging; this helper is
@@ -72,13 +70,11 @@ export function formatEngineOutputLine(
   if (!value) return '—'
   let event: Record<string, unknown>
   try {
-    event = JSON.parse(value) as Record<string, unknown>
+    event = asRecord(JSON.parse(value)) ?? {}
   } catch {
     return value.slice(0, 220)
   }
   const type = String(event.type ?? event.event ?? event.kind ?? '')
-  const asRecord = (input: unknown) =>
-    input && typeof input === 'object' ? (input as Record<string, unknown>) : null
   if (type === 'message_update') {
     const assistant = asRecord(event.assistantMessageEvent)
     const delta = assistant?.delta

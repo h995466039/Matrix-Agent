@@ -1,32 +1,11 @@
 import {
-  FolderGit2,
-  Loader2,
-  MessageSquare,
-  Network,
-  Orbit,
-  PanelLeftOpen,
-  Play,
-  Plus,
-  Radio,
-  Rewind,
-  ScanEye,
-  Send,
-  Snowflake,
-  Sparkles,
-  WifiOff,
-  X,
+  LayoutList, MessageSquare, Radio, Network, Orbit, Rewind, ScanEye, Send, Snowflake, X,
 } from 'lucide-react'
 import {
   type PositionedNode,
-  PHASES,
-  ACTIVE_RUN_STATES,
   REPLAY_DURATION_MS,
-  VIEW_MODE_KEY,
   CINEMATIC_KEY,
-  type CanvasViewMode,
-  readViewMode,
   readCinematic,
-  phaseIndex,
   toMillis,
   computeOrbitPosition,
   computeBezierGeometry,
@@ -38,15 +17,19 @@ import {
   nodeHeightPx,
   placeLabel,
 } from './orbitLayout'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { saveTextFile } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
-import { CanvasBanners } from './CanvasBanners'
+import { TaskOverview } from './TaskOverview'
+import { stepLabel } from './MissionDispatch'
+import { CollaborationRoom, type InterventionProps } from './CollaborationRoom'
+import type { ExecuteAction } from './MissionProgress'
+import { pendingDecisions } from '../../state/workspace'
 import { CommandBar } from './CommandBar'
-import { useAudiencePicker } from '../../state/useAudiencePicker'
-import { useCommandComposer } from '../../state/useCommandComposer'
-import { CommandChips } from './CommandChips'
+import type { SendCommand } from '../../state/useCommandComposer'
+import { useIntervention } from '../../state/useIntervention'
+import { useTabState } from '../../state/useTabState'
 import { ReplayControls } from './ReplayControls'
 import type {
   Approval,
@@ -54,7 +37,6 @@ import type {
   CustomAgent,
   Mission,
   MissionAction,
-  MissionIntent,
   MissionInterface,
   MissionMemoryKind,
   MissionMemoryState,
@@ -66,17 +48,19 @@ import type {
 } from '../../types'
 import { formatClock } from '../../utils'
 import { agentPortrait } from '../AgentBadge'
-import { NexusGraph } from './NexusGraph'
 import {
   plainInterfaceState,
   plainMessageType,
   plainState,
+  messageTopic,
+  runSummary,
   summarizeForPill,
 } from './plainLanguage'
 
-interface WarRoomCanvasProps {
+const NexusGraph = lazy(() => import('./NexusGraph').then(module => ({ default: module.NexusGraph })))
+
+interface WarRoomCanvasProps extends InterventionProps {
   sidebarCollapsed: boolean
-  streamConnected: boolean
   space?: Space
   mission?: Mission
   snapshot: CollaborationSnapshot | null
@@ -87,15 +71,13 @@ interface WarRoomCanvasProps {
   selectedNodeCode: string | null
   busy: boolean
   composeNewTaskMode: boolean
-  onExpandSidebar: () => void
-  onSelectNode: (projectCode: string) => void
+  onEditSpace: (space: Space) => void
+  onBack: () => void
+  onSelectNode: (projectCode: string, runId?: string) => void
   onOpenCoordinator: () => void
   onOpenMessages: () => void
   onOpenRepoChat: (code: string) => void
   onOpenDecisions: () => void
-  onCreateSpace: () => void
-  onRegisterRepo: () => void
-  onPrimaryAction: () => void
   onFreezeInterface: (interfaceId: string) => void
   onCreateRelation: (from: string, to: string, type: RelationType) => Promise<void>
   onDeleteRelation: (relationId: string) => Promise<void>
@@ -114,8 +96,8 @@ interface WarRoomCanvasProps {
   ) => Promise<void>
   onDeleteMemory: (memoryId: string) => Promise<void>
   onRequestReview: (runId: string) => Promise<void>
-  onSubmitCommand: (text: string, targetCode: string, asNewTask: boolean, intent: MissionIntent) => Promise<void>
-  onExecuteMissionAction: (action: MissionAction) => Promise<void>
+  onSubmitCommand: SendCommand
+  onExecuteMissionAction: ExecuteAction
   onLogMissionAction: (action: MissionAction) => void
   onSetComposeNewTaskMode: (value: boolean) => void
   onNotify: (title: string, detail?: string) => void
@@ -141,22 +123,8 @@ interface EdgePopoverState {
   interfaceItem?: MissionInterface
 }
 
-interface TickerItem {
-  id: string
-  route: string
-  text: string
-  warn: boolean
-}
-
-/**
- * Pick a point on the curve for a floating label so it never lands on a repo
- * card, the coordinator core, or another label. Falls back to the candidate
- * with the largest clearance when every slot is tight.
- */
-
 export function WarRoomCanvas({
   sidebarCollapsed,
-  streamConnected,
   space,
   mission,
   snapshot,
@@ -167,15 +135,15 @@ export function WarRoomCanvas({
   selectedNodeCode,
   busy,
   composeNewTaskMode,
-  onExpandSidebar,
+  onEditSpace,
+  onBack,
   onSelectNode,
   onOpenCoordinator,
   onOpenMessages,
   onOpenRepoChat,
+  onControl,
+  onReply,
   onOpenDecisions,
-  onCreateSpace,
-  onRegisterRepo,
-  onPrimaryAction,
   onFreezeInterface,
   onCreateRelation,
   onDeleteRelation,
@@ -192,25 +160,19 @@ export function WarRoomCanvas({
   onNotify,
 }: WarRoomCanvasProps) {
   const { locale, t } = useLocale()
-  const [viewMode, setViewMode] = useState<CanvasViewMode>(readViewMode)
+  const [viewMode, setViewMode] = useTabState<'overview' | 'nexus' | 'orbit' | 'room'>(`mission:${mission?.id}:view`, 'overview')
+  const intervention = useIntervention(mission?.id ?? '')
   const [cinematic, setCinematic] = useState(readCinematic)
-  const [cinematicBoot, setCinematicBoot] = useState(false)
-  const [clockLabel, setClockLabel] = useState('')
   const [popover, setPopover] = useState<EdgePopoverState | null>(null)
   const [popoverReply, setPopoverReply] = useState('')
   const [showStandbyRepos, setShowStandbyRepos] = useState(false)
   const [hoverCode, setHoverCode] = useState<string | null>(null)
-  const { open: audienceOpen, setOpen: setAudienceOpen } = useAudiencePicker()
-  const [tickerIndex, setTickerIndex] = useState(0)
-  const [tickerHeld, setTickerHeld] = useState(false)
-
   const [replayAt, setReplayAt] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
   const [replaySpeed, setReplaySpeed] = useState(1)
   const replayAtRef = useRef<number | null>(null)
 
   const mapRef = useRef<HTMLDivElement>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [mapSize, setMapSize] = useState({ width: 1000, height: 620 })
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === 'undefined' ? 1440 : window.innerWidth,
@@ -235,7 +197,7 @@ export function WarRoomCanvas({
     const observer = new ResizeObserver(update)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [space?.id, mission?.id, composeNewTaskMode])
+  }, [space?.id, mission?.id, composeNewTaskMode, viewMode, replayAt !== null, viewportWidth, sidebarCollapsed, !!snapshot])
 
   useEffect(() => {
     setReplayAt(null)
@@ -244,42 +206,9 @@ export function WarRoomCanvas({
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(VIEW_MODE_KEY, viewMode)
-    } catch {
-      // Best-effort preference only.
-    }
-  }, [viewMode])
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(CINEMATIC_KEY, cinematic ? 'on' : 'off')
     } catch {
       // Best-effort preference only.
-    }
-  }, [cinematic])
-
-  useEffect(() => {
-    if (!cinematic) {
-      setClockLabel('')
-      setCinematicBoot(false)
-      return
-    }
-    setCinematicBoot(true)
-    const bootTimer = window.setTimeout(() => setCinematicBoot(false), 1300)
-    const tick = () =>
-      setClockLabel(
-        new Date().toLocaleTimeString([], {
-          hour12: false,
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        }),
-      )
-    tick()
-    const timer = window.setInterval(tick, 1000)
-    return () => {
-      window.clearInterval(timer)
-      window.clearTimeout(bootTimer)
     }
   }, [cinematic])
 
@@ -302,31 +231,20 @@ export function WarRoomCanvas({
   const interfaces = snapshot?.interfaces ?? []
   const escalations = snapshot?.escalations ?? []
   const steps = snapshot?.steps ?? []
-  const decisions = snapshot?.decisions ?? []
-  const openDecisions = decisions.filter((d) => d.state === 'needs_human')
+  const openDecisions = pendingDecisions(snapshot, escalations)
 
   const timeline = useMemo(
     () =>
       messages
         .map((message) => ({ id: message.id, at: toMillis(message.createdAt), message }))
         .filter((item) => Number.isFinite(item.at))
-        .sort((a, b) => a.at - b.at),
+        .toSorted((a, b) => a.at - b.at),
     [messages],
   )
   const replayStart = timeline[0]?.at ?? 0
   const replayEnd = timeline[timeline.length - 1]?.at ?? 0
   const replayable = timeline.length >= 2 && replayEnd > replayStart
   const replaying = replayAt !== null && replayable
-
-  useEffect(() => {
-    const handleKey = (event: globalThis.KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
-      event.preventDefault()
-      textareaRef.current?.focus()
-    }
-    document.addEventListener('keydown', handleKey)
-    return () => document.removeEventListener('keydown', handleKey)
-  }, [])
 
   useEffect(() => {
     if (!replaying) return
@@ -429,18 +347,22 @@ export function WarRoomCanvas({
   const replayPhase = useMemo(() => {
     if (!replaying) return livePhase
     if (visibleRuns.length === 0) return 'analyzing'
-    if (visibleRuns.some((run) => ACTIVE_RUN_STATES.has(run.state))) return 'implementing'
-    if (visibleRuns.some((run) => run.state === 'waiting')) return 'verifying'
-    return 'completed'
-  }, [livePhase, replaying, visibleRuns])
+    if (replayAt === replayEnd) return livePhase
+    if (visibleRuns.some(run => run.turnKind === 'verify')) return 'verifying'
+    if (visibleRuns.some(run => run.turnKind === 'work')) return 'implementing'
+    if (visibleRuns.some(run => run.turnKind === 'align')) return 'aligning'
+    return 'analyzing'
+  }, [livePhase, replayAt, replayEnd, replaying, visibleRuns])
 
   const activePhase = replayPhase
-  const activeIdx = phaseIndex(activePhase)
+  const room = viewMode === 'room' && !replaying
+  const overview = viewMode === 'overview' && !replaying
 
   const { nodes, hiddenStandbyCount } = useMemo(() => {
     const projectById = new Map(projects.map((p) => [p.id, p]))
     const projectByCode = new Map(projects.map((p) => [p.code.toUpperCase(), p]))
     const threadByCode = new Map(threads.map((th) => [th.projectCode.toUpperCase(), th]))
+    const threadById = new Map(threads.map(th => [th.id, th]))
     const reports = snapshot?.mission.analysis?.reports ?? []
     const notInvolvedSet = new Set(
       reports.filter((r) => r.involved === false).map((r) => r.projectCode.toUpperCase()),
@@ -460,7 +382,7 @@ export function WarRoomCanvas({
       }
     }
 
-    const sortedAll = [...allCodes].sort()
+    const sortedAll = [...allCodes].toSorted()
     const activeCodes = sortedAll.filter((code) => {
       if (showStandbyRepos || !mission || composeNewTaskMode || notInvolvedSet.size === 0) return true
       if (!notInvolvedSet.has(code)) return true
@@ -484,14 +406,14 @@ export function WarRoomCanvas({
                 (run) =>
                   run.missionId === mission.id && run.projectCode.toUpperCase() === code,
               )
-              .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+              .toSorted((a, b) => a.startedAt.localeCompare(b.startedAt))
           : []
-      const run = pickLatestRun(repoRuns)
+      const run = pickLatestRun(repoRuns, activePhase === 'completed')
       const agent = agents.find(
-        (candidate) => candidate.id === (run?.agentId ?? thread?.agentId ?? project?.agentId),
+        (candidate) => candidate.id === (composeNewTaskMode ? project?.agentId : run?.agentId),
       )
-      const state = run?.state ?? thread?.state ?? 'idle'
-      const tone = nodeToneFromState(state)
+      const state = thread?.state === 'waiting_reply' || thread?.state === 'escalated' ? thread.state : run?.state ?? thread?.state ?? 'idle'
+      const tone = state === 'queued' ? 'warn' : state === 'active' ? 'idle' : nodeToneFromState(state)
 
       const repoApprovals = composeNewTaskMode
         ? 0
@@ -506,14 +428,22 @@ export function WarRoomCanvas({
         ? []
         : visibleSteps.filter((s) => s.projectCode.toUpperCase() === code)
       const doneSteps = repoSteps.filter((s) => s.state === 'done').length
+      // A successful analysis run does not imply that implementation finished.
+      const unfinished = repoSteps.filter(s => s.state !== 'done')
+      const nextStep = unfinished.find(s => s.state === 'failed' || s.state === 'blocked')
+        ?? unfinished.find(s => s.state === 'running' || s.state === 'review')
+        ?? unfinished[0]
+      const awaitingWork = tone === 'done' && nextStep && activePhase !== 'canceled' && activePhase !== 'completed'
+      const displayState = awaitingWork ? nextStep.state : state
+      const displayTone = awaitingWork ? displayState === 'running' ? 'idle' : nodeToneFromState(displayState) : tone
+      const statusLabel = awaitingWork ? stepLabel(nextStep, replaying ? null : snapshot, locale)
+        : state === 'active' ? t('已分配', 'Assigned') : plainState(displayState, locale)
       const progressPct =
         repoSteps.length > 0
           ? Math.round((doneSteps / repoSteps.length) * 100)
           : tone === 'done'
             ? 100
-            : tone === 'live'
-              ? 45
-              : 0
+            : 0
 
       const ins = run?.evidence.insertions ?? 0
       const del = run?.evidence.deletions ?? 0
@@ -529,15 +459,15 @@ export function WarRoomCanvas({
       const repoMessages = composeNewTaskMode
         ? []
         : visibleMessages.filter((m) => {
-            const fromCode = m.threadId ? threadByCode.get(m.threadId)?.projectCode : undefined
+            const fromCode = m.threadId ? threadById.get(m.threadId)?.projectCode : undefined
             const toCode =
               m.toProjectCode?.toUpperCase() ??
-              (m.toThreadId ? threadByCode.get(m.toThreadId)?.projectCode : undefined)
+              (m.toThreadId ? threadById.get(m.toThreadId)?.projectCode : undefined)
             if (fromCode && toCode && fromCode.toUpperCase() !== toCode.toUpperCase()) {
               return false
             }
             return (
-              (m.threadId ? threadByCode.get(m.threadId)?.projectCode.toUpperCase() : '') === code ||
+              (m.threadId ? threadById.get(m.threadId)?.projectCode.toUpperCase() : '') === code ||
               toCode?.toUpperCase() === code
             )
           })
@@ -545,7 +475,7 @@ export function WarRoomCanvas({
       const replayMessage = replaying ? repoMessages[repoMessages.length - 1] : undefined
       const replaySummary = replayMessage
         ? summarizeForPill(
-            replayMessage.topic,
+            messageTopic(replayMessage.topic, locale),
             replayMessage.body,
             plainMessageType(replayMessage.type, locale),
             46,
@@ -554,13 +484,11 @@ export function WarRoomCanvas({
 
       const activity =
         replaySummary ||
-        (locale === 'zh'
-          ? run?.currentActivity || run?.lastEvent || run?.result.summary
-          : run?.currentActivityEn || run?.lastEventEn || run?.result.summaryEn) ||
+        (run && runSummary(run, locale)) ||
         thread?.currentGoal ||
         thread?.initialTask ||
         (mission && !composeNewTaskMode
-          ? t('等协调中枢安排活…', 'Waiting for coordinator…')
+          ? t('等待分配', 'Awaiting assignment')
           : t('已就绪，输入需求就能开工', 'Ready for your prompt'))
 
       return {
@@ -572,18 +500,19 @@ export function WarRoomCanvas({
         agent,
         xPct: pos.xPct,
         yPct: pos.yPct,
-        tone: alertCount > 0 ? 'warn' : tone,
-        statusLabel: plainState(state, locale),
-        activity,
+        tone: alertCount > 0 ? 'warn' : displayTone,
+        statusLabel,
+        activity: awaitingWork ? nextStep.title : activity,
         alertCount,
         progressPct,
         diffSummary,
-        arriving: repoMessages[repoMessages.length - 1]?.id === arrivingId,
+        arriving: !!arrivingId && repoMessages[repoMessages.length - 1]?.id === arrivingId,
       }
     })
 
     return { nodes: positioned, hiddenStandbyCount: standbyCount }
   }, [
+    activePhase,
     agents,
     composeNewTaskMode,
     locale,
@@ -591,7 +520,8 @@ export function WarRoomCanvas({
     pendingApprovals,
     projects,
     showStandbyRepos,
-    snapshot?.mission.analysis?.reports,
+    replaying,
+    snapshot,
     space,
     t,
     threads,
@@ -626,6 +556,7 @@ export function WarRoomCanvas({
   }, [mapSize.height, mapSize.width, nodes])
 
   const { hubLinks, peerLinks } = useMemo(() => {
+    if (overview || room || composeNewTaskMode) return { hubLinks: [], peerLinks: [] }
     const occupied: Rect[] = []
     const hubLabels = composeNewTaskMode
       ? []
@@ -651,7 +582,7 @@ export function WarRoomCanvas({
         const geom = computeBezierGeometry(50, 50, node.xPct, node.yPct, false)
         const label = latestMsg
           ? summarizeForPill(
-              latestMsg.topic,
+              messageTopic(latestMsg.topic, locale),
               latestMsg.body,
               plainMessageType(latestMsg.type, locale),
               18,
@@ -835,61 +766,12 @@ export function WarRoomCanvas({
     nodes,
     t,
     threadCodeById,
+    overview,
+    room,
     visibleInterfaces,
     visibleMessages,
     visibleSteps,
   ])
-
-  const tickerItems = useMemo<TickerItem[]>(() => {
-    const items = visibleMessages.slice(-6).map((message) => {
-      const fromCode = message.threadId ? threadCodeById.get(message.threadId) : undefined
-      const sender =
-        message.authorType === 'system' ? t('协调中枢', 'Coordinator') : fromCode || message.authorName
-      const toCode =
-        message.toProjectCode?.toUpperCase() ??
-        (message.toThreadId ? threadCodeById.get(message.toThreadId) : undefined)
-      return {
-        id: message.id,
-        route: toCode ? `${sender} → ${toCode}` : sender,
-        text: summarizeForPill(
-          message.topic,
-          message.body,
-          plainMessageType(message.type, locale),
-          72,
-        ),
-        warn: message.type === 'escalation' && message.state === 'pending',
-      }
-    })
-    items.reverse()
-    if (items.length > 0) return items
-    const latestDecision = decisions[0]
-    if (latestDecision) {
-      return [
-        {
-          id: latestDecision.id,
-          route: t('协调中枢', 'Coordinator'),
-          text: summarizeForPill(undefined, latestDecision.reason, latestDecision.decision, 72),
-          warn: latestDecision.state === 'needs_human',
-        },
-      ]
-    }
-    return []
-  }, [decisions, locale, t, threadCodeById, visibleMessages])
-
-  useEffect(() => {
-    setTickerIndex(0)
-  }, [tickerItems[0]?.id])
-
-  useEffect(() => {
-    if (replaying || tickerHeld || tickerItems.length < 2) return
-    const timer = window.setInterval(
-      () => setTickerIndex((index) => (index + 1) % tickerItems.length),
-      5400,
-    )
-    return () => window.clearInterval(timer)
-  }, [replaying, tickerHeld, tickerItems.length, tickerItems[0]?.id])
-
-  const ticker = tickerItems[tickerIndex] ?? null
 
   // New-message pulse for the coordinator core: a single expanding ring each
   // time a transmission lands, so the room visibly reacts to collaboration.
@@ -914,9 +796,9 @@ export function WarRoomCanvas({
     })
   }, [replaying, visibleMessages])
 
-  const activeRunsCount = nodes.filter((n) => n.tone === 'live').length
+  const runningCount = visibleRuns.filter(turn => turn.state === 'running').length
+  const queuedCount = visibleRuns.filter(turn => turn.state === 'queued').length
   const failedCount = nodes.filter((n) => n.tone === 'danger').length
-  const warnCount = nodes.filter((n) => n.tone === 'warn').length
   const attentionCount =
     pendingApprovals.length +
     visibleEscalations.filter((e) => e.state === 'pending').length +
@@ -924,26 +806,6 @@ export function WarRoomCanvas({
 
   const analysisState = snapshot?.mission.analysis?.state ?? mission?.analysis?.state ?? 'idle'
   const analysisRunning = analysisState === 'planning' || analysisState === 'running'
-  const planState = snapshot?.plan?.state
-  const canStartImplement =
-    Boolean(mission) &&
-    planState === 'aligned' &&
-    !['implementing', 'verifying', 'completed', 'canceled'].includes(activePhase)
-  const canApprovePlan =
-    Boolean(mission) &&
-    Boolean(snapshot?.plan) &&
-    planState !== 'aligned' &&
-    planState !== 'superseded'
-  const canStartAnalyze = Boolean(mission) && activePhase === 'draft' && !analysisRunning
-
-  const primaryActionLabel = canApprovePlan
-    ? t('确认并立即开工', 'Approve & start')
-    : canStartImplement
-      ? t('开始并发干活', 'Start implementation')
-      : canStartAnalyze
-        ? t('开始分析需求', 'Start analysis')
-        : null
-  const coordinatorActions = snapshot?.actions ?? []
   const intentLabel =
     mission?.intent === 'ask'
       ? t('问答', 'Ask')
@@ -958,40 +820,11 @@ export function WarRoomCanvas({
               : t('开发', 'Build')
 
   const isNewTaskMode = !mission || composeNewTaskMode
-  const {
-    command,
-    setCommand,
-    targetCode,
-    setTargetCode,
-    newTaskIntent,
-    setNewTaskIntent,
-    sending,
-    setCaretPos,
-    mentionIndex,
-    setMentionIndex,
-    mentionOptions,
-    applyMention,
-    handleFormSubmit,
-    handleKeyDown,
-  } = useCommandComposer({
-    nodes,
-    textareaRef,
-    isNewTaskMode,
-    composeNewTaskMode,
-    onSetComposeNewTaskMode,
-    onSubmitCommand,
-  })
-
-  useEffect(() => {
-    const ta = textareaRef.current
-    if (!ta) return
-    ta.style.height = 'auto'
-    ta.style.height = `${Math.min(120, Math.max(32, ta.scrollHeight))}px`
-  }, [command])
-
   const densityClass = nodes.length >= 7 ? 'is-dense' : nodes.length >= 5 ? 'is-compact' : ''
 
-  const missionRuns = mission ? visibleRuns.filter((r) => r.missionId === mission.id) : []
+  const currentRunIds = new Set(steps.map(step => step.runId).filter(Boolean))
+  const missionRuns = mission ? visibleRuns.filter(r => r.missionId === mission.id &&
+    (!steps.length || currentRunIds.has(r.id))) : []
   const totalFiles = missionRuns.reduce((sum, r) => sum + r.evidence.filesTouched, 0)
   const totalIns = missionRuns.reduce((sum, r) => sum + r.evidence.insertions, 0)
   const totalDel = missionRuns.reduce((sum, r) => sum + r.evidence.deletions, 0)
@@ -1008,7 +841,7 @@ export function WarRoomCanvas({
     event.preventDefault()
     const clean = popoverReply.trim()
     if (!clean || !popover?.replyTargetCode) return
-    await onSubmitCommand(clean, popover.replyTargetCode, false, 'build')
+    if (!await onSubmitCommand(clean, popover.replyTargetCode, false, 'build')) return
     setPopoverReply('')
     setPopover(null)
   }
@@ -1052,9 +885,13 @@ export function WarRoomCanvas({
     const lines = [
       `# ${mission.name}`,
       '',
+      `- ${t('任务编号', 'Task')}: ${mission.code}`,
+      `- ${t('阶段', 'Phase')}: ${plainState(livePhase, locale)}`,
+      ...(snapshot?.delivery ? [`- ${t('交付决定', 'Sign-off')}: ${snapshot.delivery.state} ${snapshot.delivery.decidedAt ?? ''}`] : []),
       `- ${t('涉及仓库', 'Repositories')}: ${nodes.map((n) => n.code).join(', ')}`,
       `- ${t('改动统计', 'Changes')}: ${totalFiles} ${t('个文件', 'files')} (+${totalIns} / -${totalDel})`,
-      `- ${t('测试通过', 'Tests passed')}: ${totalPassed}`,
+      `- ${t('测试通过 / 失败', 'Tests passed / failed')}: ${totalPassed} / ${missionRuns.reduce((sum, r) => sum + r.evidence.testsFailed, 0)}`,
+      ...(missionRuns.length < currentRunIds.size ? [t('> 部分步骤不在当前快照中，以上仅统计已载入的回合。', '> Totals cover only the loaded turns.')] : []),
       '',
       `## ${t('仓库分支与结果', 'Branches & outcomes')}`,
       ...nodes.map(
@@ -1062,6 +899,23 @@ export function WarRoomCanvas({
           `- **${n.code}** (${n.statusLabel})${n.run?.branch ? ` \`${n.run.branch}\`` : ''}: ${n.activity}`,
       ),
     ]
+    if (steps.length) {
+      lines.push('', `## ${t('执行证据', 'Evidence')}`)
+      for (const step of steps) {
+        const run = missionRuns.find(item => item.id === step.runId)
+        lines.push(`- **${step.projectCode}** · ${step.title} · ${plainState(step.state, locale)} · ${step.acceptanceState}`)
+        if (!run) continue
+        lines.push(`  - ${run.id} · ${run.branch} · ${run.checkpointCommit || run.evidence.commit.sha || '—'}`)
+        for (const item of run.evidence.artifacts) lines.push(`  - ${item.name} · SHA-256: ${item.checksum}`)
+      }
+    }
+    if (snapshot?.verifications.length) {
+      lines.push('', `## ${t('协同验证', 'Verification')}`)
+      for (const v of snapshot.verifications) lines.push(`- ${v.subject} · ${plainState(v.state, locale)}: ${v.summary}`)
+    }
+    const decisions = snapshot?.decisions.filter(d => d.subjectType === 'delivery') ?? []
+    if (decisions.length) lines.push('', `## ${t('交付记录', 'Delivery history')}`,
+      ...decisions.map(d => `- ${d.createdAt} · ${d.decision}: ${d.reason}`))
     const saved = await saveTextFile(`${mission.code || 'mission'}-brief.md`, lines.join('\n'))
     if (saved) onNotify(t('协作简报已导出', 'Brief exported'))
   }
@@ -1103,8 +957,8 @@ export function WarRoomCanvas({
       }`
     : t('协作开始', 'Collaboration starts')
   const replayText = replayMessage
-    ? summarizeForPill(replayMessage.topic, replayMessage.body, plainMessageType(replayMessage.type, locale), 96)
-    : t('各仓库陆续加入', 'Repositories are joining')
+    ? summarizeForPill(messageTopic(replayMessage.topic, locale), replayMessage.body, plainMessageType(replayMessage.type, locale), 96)
+    : t('正在连接仓库', 'Repositories are joining')
 
   const seekReplay = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!replayable) return
@@ -1119,33 +973,32 @@ export function WarRoomCanvas({
     ? t('待命中', 'Standby')
     : replaying
       ? t('正在回放这次协作', 'Replaying collaboration')
-      : analysisRunning
-        ? t('正在看各仓库代码…', 'Checking repos…')
+      : runningCount || queuedCount
+        ? t(`运行 ${runningCount} · 排队 ${queuedCount}`, `${runningCount} running · ${queuedCount} queued`)
         : failedCount > 0
           ? t(`${failedCount} 个仓库出错了`, `${failedCount} repo failed`)
-          : warnCount > 0
-            ? t(`${warnCount} 个仓库等你确认`, `${warnCount} waiting on you`)
-            : activeRunsCount > 0
-              ? t(`正在协调 ${activeRunsCount} 个仓库`, `Coordinating ${activeRunsCount}`)
+          : attentionCount > 0
+            ? t(`${attentionCount} 项待处理`, `${attentionCount} pending`)
+            : analysisRunning
+              ? t('分析阶段', 'Analysis phase')
               : activePhase === 'completed'
-                ? t('全部做完了', 'All done')
-                : t('点我查看整体方案', 'Click for plan')
+                ? t('已完成', 'All done')
+                : t('查看整体方案', 'Click for plan')
 
   const toPxX = (pct: number) => (pct / 100) * mapSize.width
   const toPxY = (pct: number) => (pct / 100) * mapSize.height
   const compactLayout =
-    !isNewTaskMode && viewportWidth - (sidebarCollapsed ? 0 : 256) < 560
+    viewportWidth - (sidebarCollapsed || viewportWidth <= 900 ? 0 : 236) < 740
 
   const renderNodeCard = (node: PositionedNode, stacked = false) => {
     const selected = selectedNodeCode === node.code
-    const engineLabel =
-      node.run?.harness ?? node.thread?.harness ?? node.project?.allowedHarnesses[0] ?? 'AI'
+    const engineLabel = node.run?.harness ?? '—'
     const portrait = agentPortrait(node.agent?.id)
-    const agentName = node.agent
+    const agentName = node.run?.agentName || (node.agent
       ? locale === 'zh'
         ? node.agent.name
         : node.agent.nameEn || node.agent.name
-      : undefined
+      : node.run?.agentId)
 
     return (
       <button
@@ -1167,7 +1020,7 @@ export function WarRoomCanvas({
           if (replaying) setReplayPlaying(false)
           onSelectNode(node.code)
         }}
-        title={`${node.code} · ${node.name}`}
+        title={`${node.code} · ${node.name} · ${t('点击查看详情', 'Open details')}`}
       >
         {node.alertCount > 0 ? (
           <span className="wr-node__alert">
@@ -1218,292 +1071,49 @@ export function WarRoomCanvas({
     )
   }
 
+  if (isNewTaskMode && space) {
+    return <CommandBar draftKey={`space:${space.id}`} nodes={nodes} busy={busy}
+      newIn={space} onSubmitCommand={onSubmitCommand} onEditSpace={onEditSpace} onBack={onBack} />
+  }
+  if (!mission) return null
+  const showGraph = viewMode === 'nexus' && !!snapshot && !compactLayout && !replaying
+  const goTo = (view: typeof viewMode) => {
+    setPopover(null)
+    setViewMode(view)
+  }
+  const showMessages = () => {
+    const action = snapshot?.actions?.find(a => a.kind === 'open_messages' && a.enabled)
+    if (action) onLogMissionAction(action)
+    onOpenMessages()
+  }
   return (
-    <section
-      className={`wr-stage ${replaying ? 'is-replaying' : ''} ${cinematic ? 'is-cinematic' : ''}`}
-      aria-label={t('作战空间画布', 'War room canvas')}
-    >
-      <div className="wr-stage__bg" aria-hidden="true" />
-      <div className="wr-stage__aurora" aria-hidden="true" />
-      <div className="wr-stage__grid" aria-hidden="true" />
-      <div className="wr-stage__scan" aria-hidden="true" />
-      <div className="wr-stage__vignette" aria-hidden="true" />
-      {cinematicBoot ? (
-        <div className="wr-cinema-boot" aria-hidden="true">
-          <div className="wr-cinema-boot__ring" />
-          <span className="mono-label">HOLOGRAPHIC LINK</span>
-          <strong>{mission?.code ?? 'RELAY'}</strong>
-          <div className="wr-cinema-boot__bar">
-            <i />
-          </div>
-          <small>同步拓扑 · 校准信号 · 建立链路</small>
-        </div>
-      ) : null}
-
-      <header className="wr-topbar">
-        <div className="wr-topbar__left">
-          {sidebarCollapsed ? (
-            <button
-              type="button"
-              className="wr-status-pill"
-              onClick={onExpandSidebar}
-              aria-label={t('展开侧边栏', 'Expand sidebar')}
-            >
-              <PanelLeftOpen size={15} />
-            </button>
-          ) : null}
-          {space || mission ? (
-            <div className="wr-mission-crumb">
-              <span>{space ? space.code : mission?.code}</span>
-              <strong>
-                {mission && !composeNewTaskMode
-                  ? locale === 'zh'
-                    ? mission.name
-                    : mission.nameEn || mission.name
-                  : locale === 'zh'
-                    ? space?.name
-                    : space?.nameEn || space?.name}
-              </strong>
-            </div>
-          ) : null}
-        </div>
-
-        {mission && !composeNewTaskMode && !replaying ? (
-          <button
-            type="button"
-            className="wr-phase-bar"
-            onClick={onOpenCoordinator}
-            title={t('点击查看整体方案和进度', 'Open plan & progress')}
-          >
-            {PHASES.map((phase, idx) => (
-              <span key={phase.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span
-                  className={`wr-phase-step ${
-                    idx < activeIdx ? 'is-done' : idx === activeIdx ? 'is-active' : ''
-                  }`}
-                >
-                  <span className="wr-phase-step__dot" aria-hidden="true" />
-                  {t(phase.zh, phase.en)}
-                </span>
-                {idx < PHASES.length - 1 ? <span className="wr-phase-sep" /> : null}
-              </span>
-            ))}
+    <section className="task-workspace" aria-label={t('任务工作区', 'Task workspace')}>
+      <div className="task-tabs" role="group" aria-label={t('任务视图', 'Task view')}>
+        {replaying ? <strong><Rewind size={15} />{t('回放中', 'Replaying')} · {formatClock(new Date(replayAt!))}</strong> : <>
+          <button aria-pressed={overview} onClick={() => goTo('overview')}><LayoutList size={16} />{t('概览', 'Overview')}</button>
+          <button aria-pressed={room} aria-label={t('协作现场', 'Live room')} onClick={() => goTo('room')}><Radio size={16} />{t('协作现场', 'Live room')}
+            {!!snapshot?.pendingQuestions?.length && <span className="room-count">{snapshot.pendingQuestions.length}</span>}
           </button>
-        ) : null}
-
-        <div className="wr-topbar__right">
-          {!streamConnected ? (
-            <span className="wr-status-pill" style={{ color: 'var(--accent-amber)' }}>
-              <WifiOff size={13} />
-              <span>{t('连接重连中…', 'Reconnecting…')}</span>
-            </span>
-          ) : null}
-
-          {replaying ? (
-            <span className="wr-status-pill wr-status-pill--replay">
-              <Rewind size={13} />
-              <span className="mono">{formatClock(new Date(replayAt!))}</span>
-              <span>{t('回放中', 'Replay')}</span>
-            </span>
-          ) : null}
-
-          {cinematic ? (
-            <span className="wr-hud-signal" aria-label={t('沉浸模式已开启', 'Cinema mode on')}>
-              <span className="wr-hud-signal__wave" aria-hidden="true" />
-              <span className="mono">{clockLabel}</span>
-              <span className="wr-hud-signal__label">LINK STABLE</span>
-            </span>
-          ) : null}
-
-          {mission && !composeNewTaskMode && !replaying && !compactLayout ? (
-            <div className="wr-view-switch" role="group" aria-label={t('画布视图', 'Canvas view')}>
-              <button
-                type="button"
-                className={viewMode === 'nexus' ? 'is-active' : ''}
-                onClick={() => setViewMode('nexus')}
-                title={t('星图：一个图查看所有协作信息', 'Nexus: one graph for all collaboration context')}
-              >
-                <Network size={12} />
-                <span>{t('星图', 'Nexus')}</span>
-              </button>
-              <button
-                type="button"
-                className={viewMode === 'orbit' ? 'is-active' : ''}
-                onClick={() => setViewMode('orbit')}
-                title={t('轨道视图：仓库节点环绕协调中枢', 'Orbit: repositories around the coordinator')}
-              >
-                <Orbit size={12} />
-                <span>{t('轨道', 'Orbit')}</span>
-              </button>
-            </div>
-          ) : null}
-
-          {!replaying ? (
-            <button
-              type="button"
-              className={`wr-status-pill wr-cinema-toggle ${cinematic ? 'is-active' : ''}`}
-              onClick={() => setCinematic((value) => !value)}
-              title={t(
-                '沉浸模式：强化星图光效、扫描线和节点层次',
-                'Cinema mode: stronger graph glow, scanlines and depth',
-              )}
-              aria-pressed={cinematic}
-            >
-              <ScanEye size={14} />
-              <span>{t('沉浸', 'Cinema')}</span>
-            </button>
-          ) : null}
-
-          {primaryActionLabel && coordinatorActions.length === 0 && !composeNewTaskMode && !replaying ? (
-            <button
-              type="button"
-              className="button button--primary button--sm"
-              disabled={busy}
-              onClick={onPrimaryAction}
-            >
-              {busy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
-              <span>{primaryActionLabel}</span>
-            </button>
-          ) : null}
-
-          {mission && !composeNewTaskMode ? (
-            <button
-              type="button"
-              className="wr-status-pill"
-              onClick={onOpenMessages}
-              title={t('查看全部沟通记录', 'Open message stream')}
-            >
-              <MessageSquare size={13} />
-              <span className="mono">{messages.length}</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            className="wr-status-pill"
-            onClick={attentionCount > 0 ? onOpenDecisions : onOpenCoordinator}
-          >
-            <span
-              className={`wr-dot ${
-                failedCount > 0
-                  ? 'wr-dot--danger'
-                  : attentionCount > 0
-                    ? 'wr-dot--warn'
-                    : activeRunsCount > 0
-                      ? 'wr-dot--live'
-                      : 'wr-dot--done'
-              }`}
-            />
-            <span>
-              {failedCount > 0
-                ? t(`${failedCount} 个仓库出错了`, `${failedCount} failed`)
-                : attentionCount > 0
-                  ? t(`${attentionCount} 件事等你拍板`, `${attentionCount} need you`)
-                  : activeRunsCount > 0
-                    ? t(`${activeRunsCount} 个仓库在干活`, `${activeRunsCount} active`)
-                    : t('全部就绪', 'Ready')}
-            </span>
-          </button>
-        </div>
-      </header>
-
-      {mission && !composeNewTaskMode && !replaying && coordinatorActions.length > 0 ? (
-        <div className="wr-action-bar">
-          <div className="wr-action-bar__title">
-            <Sparkles size={13} />
-            <span>{t('协调员下一步', 'Coordinator next')}</span>
-            <span className="pill">{intentLabel}</span>
-          </div>
-          <div className="wr-action-bar__items">
-            {coordinatorActions.map((action) => (
-              <button
-                key={action.id}
-                type="button"
-                className={`wr-action-btn is-${action.tone}`}
-                disabled={!action.enabled || busy}
-                title={locale === 'zh' ? action.reason : action.reasonEn}
-                onClick={() => runMissionAction(action)}
-              >
-                {locale === 'zh' ? action.label : action.labelEn}
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      <CanvasBanners
-        missionActive={Boolean(mission) && !composeNewTaskMode}
-        replaying={replaying}
-        plan={snapshot?.plan ?? null}
-        canApprovePlan={canApprovePlan}
-        hasCoordinatorActions={coordinatorActions.length > 0}
-        busy={busy}
-        activePhase={activePhase}
-        nodes={nodes}
-        totalFiles={totalFiles}
-        totalIns={totalIns}
-        totalDel={totalDel}
-        totalPassed={totalPassed}
-        replayable={replayable}
-        onPrimaryAction={onPrimaryAction}
-        onNotify={onNotify}
-        onExportBrief={exportDeliveryBrief}
-        onStartReplay={startReplay}
-        onComposeNewTask={() => onSetComposeNewTaskMode(true)}
-      />
-
-      {mission &&
-      !composeNewTaskMode &&
-      ticker &&
-      !canApprovePlan &&
-      activePhase !== 'completed' &&
-      !replaying ? (
-        <button
-          type="button"
-          className={`wr-live-ticker ${ticker.warn ? 'is-warn' : ''}`}
-          onClick={ticker.warn ? onOpenDecisions : onOpenMessages}
-          onMouseEnter={() => setTickerHeld(true)}
-          onMouseLeave={() => setTickerHeld(false)}
-          title={t('点击查看完整沟通记录', 'Click to view full conversation')}
-        >
-          <Radio
-            size={13}
-            style={{
-              color: ticker.warn ? 'var(--accent-amber)' : 'var(--accent-cyan)',
-              flexShrink: 0,
-            }}
-          />
-          <span className="wr-live-ticker__route">{ticker.route}</span>
-          <span className="wr-live-ticker__text" key={ticker.id} aria-live="polite">
-            {ticker.text}
-          </span>
-          {tickerItems.length > 1 ? (
-            <span className="wr-live-ticker__count mono">
-              {(tickerIndex % tickerItems.length) + 1}/{tickerItems.length}
-            </span>
-          ) : null}
-        </button>
-      ) : null}
-
-      <div
-        className={`wr-canvas-wrap ${
-          viewMode === 'nexus' &&
-          mission &&
-          snapshot &&
-          !composeNewTaskMode &&
-          !replaying &&
-          !compactLayout
-            ? 'is-nexus'
-            : ''
-        }`}
-        onClick={() => setPopover(null)}
-      >
-        {viewMode === 'nexus' &&
-        mission &&
-        snapshot &&
-        !composeNewTaskMode &&
-        !replaying &&
-        !compactLayout ? (
+          {!compactLayout && <button aria-pressed={showGraph} disabled={!snapshot} onClick={() => goTo('nexus')}><Network size={16} />{t('星图', 'Nexus')}</button>}
+          <button aria-pressed={!room && !overview && !showGraph} onClick={() => goTo('orbit')}><Orbit size={16} />{compactLayout ? t('仓库', 'Repos') : t('轨道', 'Orbit')}</button>
+          {!room && !overview && !compactLayout && <button aria-pressed={cinematic} onClick={() => setCinematic(v => !v)}><ScanEye size={16} />{t('沉浸', 'Cinema')}</button>}
+        </>}
+        <button className="task-history" onClick={showMessages}><MessageSquare size={15} />{t('消息', 'Messages')}<span>{messages.length}{snapshot?.hasEarlierMessages ? '+' : ''}</span></button>
+      </div>
+      {room ? <CollaborationRoom mission={snapshot?.mission ?? mission} space={space} snapshot={snapshot} projects={projects}
+        intervention={intervention} onAction={runMissionAction}
+        busy={busy} onControl={onControl} onReply={onReply} onOpenMessages={showMessages} onOpenDecisions={onOpenDecisions}
+        onSelectNode={onSelectNode} onOpenRepoChat={onOpenRepoChat} onNotify={onNotify} /> : overview ? <TaskOverview
+        mission={snapshot?.mission ?? mission} snapshot={snapshot} nodes={nodes} intentLabel={intentLabel}
+        busy={busy} onControl={onControl} attention={attentionCount} onOpenRoom={() => goTo('room')}
+        onAction={runMissionAction} execute={onExecuteMissionAction} onOpenCoordinator={onOpenCoordinator} onOpenMessages={onOpenMessages}
+        onOpenDecisions={onOpenDecisions} onOpenRepoChat={onOpenRepoChat} onSelectNode={onSelectNode}
+        onNotify={onNotify} onExport={exportDeliveryBrief} onReplay={replayable ? startReplay : undefined}
+      /> : <div className={`wr-stage task-map ${replaying ? 'is-replaying' : ''} ${cinematic ? 'is-cinematic' : ''}`}>
+        {cinematic && <div className="wr-stage__grid" aria-hidden="true" />}
+        <div className={`wr-canvas-wrap ${showGraph ? 'is-nexus' : ''}`} onClick={() => setPopover(null)}>
+        {showGraph && snapshot ? (
+          <Suspense fallback={<div className="desk-fallback" role="status">{t('加载星图…', 'Loading graph…')}</div>}>
           <NexusGraph
             mission={mission}
             snapshot={snapshot}
@@ -1529,51 +1139,11 @@ export function WarRoomCanvas({
             onRequestReview={onRequestReview}
             onNotify={onNotify}
           />
-        ) : !space && !mission ? (
-          <div className="wr-empty-hero">
-            <div className="wr-empty-hero__visual" aria-hidden="true">
-              <span className="wr-empty-hero__ring is-outer" />
-              <span className="wr-empty-hero__ring is-inner" />
-              <img src="/art/coordinator-core.png" alt="" />
-            </div>
-            <h2>{t('欢迎进入多智能体作战室', 'Welcome to the Agent War Room')}</h2>
-            <p>
-              {t(
-                '先建一个协作空间选好参与仓库，之后像聊天一样在底部说出你的需求，各仓库 Agent 会自动分工配合。',
-                'Create a space with your repositories, then describe your goal below and the agents will coordinate automatically.',
-              )}
-            </p>
-            <ol className="wr-empty-hero__steps">
-              <li>
-                <span className="mono">01</span>
-                {t('选一组需要协作的仓库', 'Pick the repos that collaborate')}
-              </li>
-              <li>
-                <span className="mono">02</span>
-                {t('说出目标，协调中枢拆解分发', 'Describe the goal, the coordinator dispatches')}
-              </li>
-              <li>
-                <span className="mono">03</span>
-                {t('看谁在做什么，只处理要你拍板的事', 'Watch the work and only handle decisions')}
-              </li>
-            </ol>
-            <div className="wr-empty-hero__actions">
-              <button type="button" className="button button--primary" onClick={onCreateSpace}>
-                <Plus size={15} />
-                {t('创建协作空间', 'Create space')}
-              </button>
-              {projects.length === 0 ? (
-                <button type="button" className="button button--ghost" onClick={onRegisterRepo}>
-                  <FolderGit2 size={15} />
-                  {t('添加本机仓库', 'Register repo')}
-                </button>
-              ) : null}
-            </div>
-          </div>
+          </Suspense>
         ) : compactLayout ? (
           <div className="wr-mobile-stack">
             <button type="button" className="wr-mobile-core" onClick={onOpenCoordinator}>
-              <img src="/art/coordinator-core.png" alt="" />
+              <img src="/art/relay-core.webp" alt="" />
               <span className="wr-mobile-core__copy">
                 <strong>{t('协调中枢', 'Coordinator')}</strong>
                 <span>{coreSubText}</span>
@@ -1718,7 +1288,7 @@ export function WarRoomCanvas({
 
             <button
               type="button"
-              className={`wr-core ${!isNewTaskMode && (activeRunsCount > 0 || analysisRunning) ? 'is-live' : ''} ${
+              className={`wr-core ${!isNewTaskMode && runningCount > 0 ? 'is-live' : ''} ${
                 !isNewTaskMode && attentionCount > 0 ? 'is-warn' : ''
               } ${replaying ? 'is-replay' : ''}`}
               onClick={(event) => {
@@ -1754,7 +1324,7 @@ export function WarRoomCanvas({
                   aria-hidden="true"
                 />
               ) : null}
-              <img src="/art/coordinator-core.png" alt="" className="wr-core__img" />
+              <img src="/art/relay-core.webp" alt="" className="wr-core__img" />
               <span className="wr-core__title">{t('协调中枢', 'Coordinator')}</span>
               <span className="wr-core__sub">{coreSubText}</span>
             </button>
@@ -1879,7 +1449,7 @@ export function WarRoomCanvas({
                   ))}
                 </div>
 
-                {popover.replyTargetCode ? (
+                {!replaying && popover.replyTargetCode ? (
                   <form className="wr-popover__reply" onSubmit={(e) => void handlePopoverReply(e)}>
                     <input
                       className="input"
@@ -1898,7 +1468,7 @@ export function WarRoomCanvas({
                 ) : null}
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                  {popover.interfaceItem &&
+                  {!replaying && popover.interfaceItem &&
                   popover.interfaceItem.state !== 'frozen' &&
                   popover.interfaceItem.contractChecksum ? (
                     <button
@@ -1933,6 +1503,7 @@ export function WarRoomCanvas({
           </div>
         )}
       </div>
+      </div>}
 
       {hiddenStandbyCount > 0 || showStandbyRepos ? (
         <div className="wr-standby-dock">
@@ -1986,48 +1557,7 @@ export function WarRoomCanvas({
           onCycleSpeed={() => setReplaySpeed((speed) => (speed === 1 ? 2 : speed === 2 ? 4 : 1))}
           onExit={exitReplay}
         />
-      ) : space || mission ? (
-        <div className="wr-command-dock">
-          <CommandChips
-            missionActive={Boolean(mission)}
-            composeNewTaskMode={composeNewTaskMode}
-            isNewTaskMode={isNewTaskMode}
-            replayable={replayable}
-            activePhase={activePhase}
-            newTaskIntent={newTaskIntent}
-            command={command}
-            attentionCount={attentionCount}
-            textareaRef={textareaRef}
-            onSetComposeNewTaskMode={onSetComposeNewTaskMode}
-            onStartReplay={startReplay}
-            onSetNewTaskIntent={setNewTaskIntent}
-            onSetCommand={setCommand}
-            onOpenDecisions={onOpenDecisions}
-          />
-
-          <CommandBar
-            command={command}
-            setCommand={setCommand}
-            setCaretPos={setCaretPos}
-            setMentionIndex={setMentionIndex}
-            sending={sending}
-            targetCode={targetCode}
-            setTargetCode={setTargetCode}
-            mentionIndex={mentionIndex}
-            mentionOptions={mentionOptions}
-            applyMention={applyMention}
-            handleFormSubmit={handleFormSubmit}
-            handleKeyDown={handleKeyDown}
-            audienceOpen={audienceOpen}
-            setAudienceOpen={setAudienceOpen}
-            nodes={nodes}
-            isNewTaskMode={isNewTaskMode}
-            compactLayout={compactLayout}
-            space={space}
-            textareaRef={textareaRef}
-          />
-        </div>
-      ) : null}
+      ) : room && intervention.active ? null : <CommandBar draftKey={`mission:${mission.id}`} nodes={nodes} busy={busy} onSubmitCommand={onSubmitCommand} />}
     </section>
   )
 }

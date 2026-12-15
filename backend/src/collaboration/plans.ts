@@ -440,42 +440,40 @@ async approvePlan(missionId: string): Promise<MissionPlan | undefined> {
         missionId,
       })
     }
-    this.markPlanAligned(missionId, plan.id)
+    const mission = this.missionRow(missionId)
+    if (mission.intent !== 'build' || mission.status === 'completed' || mission.status === 'canceled' ||
+        (mission.phase !== 'planned' && mission.phase !== 'aligning')) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '当前阶段不能确认计划。',
+        'The plan cannot be approved in this phase.', { missionId, phase: mission.phase })
+    }
+    if (plan.state !== 'aligned') this.markPlanAligned(missionId, plan.id)
     return this.currentPlan(missionId)
   }
 
-async retryStep(missionId: string, stepId: string): Promise<MissionStep> {
+  private editableStep(missionId: string, stepId: string): MissionStep {
     const step = this.listSteps(missionId).find((item) => item.id === stepId)
     if (!step) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '步骤不存在。', 'Step was not found.', {
-        missionId,
-        stepId,
-      })
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '步骤不存在。', 'Step was not found.', { missionId, stepId })
     }
+    const mission = this.missionRow(missionId)
+    if (mission.status === 'canceled' || mission.phase === 'canceled' || mission.phase === 'completed' ||
+        mission.status === 'completed' || this.currentPlan(missionId)?.id !== step.planId) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '不能直接修改已结束的任务或旧计划中的步骤。',
+        'Steps of terminal missions and superseded plans cannot be changed directly.', { missionId, stepId })
+    }
+    if (step.runId && this.db.prepare("SELECT 1 FROM approvals WHERE run_id = ? AND state = 'pending'").get(step.runId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请先处理该步骤的审批。',
+        'Resolve pending approvals before changing this step.', { missionId, stepId })
+    }
+    return step
+  }
+
+async retryStep(missionId: string, stepId: string): Promise<MissionStep> {
+    const step = this.editableStep(missionId, stepId)
     if (step.runId && step.threadId) {
       await this.releaseStepRun(step.runId, step.threadId, 'rework')
     }
-    this.sqlUpdateStep(stepId, {
-      state: 'pending',
-      progress: 0,
-      run_id: null,
-      acceptance_state: 'rework',
-      acceptance_note: '人工重试步骤。',
-      accepted_at: null,
-      accepted_by: null,
-    })
-    this.invalidateDependentSteps(
-      missionId,
-      step.planId,
-      [stepId],
-      `步骤「${step.title}」被人工重试`,
-    )
-    this.db
-      .prepare('DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ?')
-      .run(missionId, step.planId)
-    this.db
-      .prepare("UPDATE missions SET phase = 'implementing', status = 'watching', updated_at = ? WHERE id = ?")
-      .run(nowIso(), missionId)
+    this.resetStepForRework(step, '人工重试步骤。')
     void this.advanceSteps(missionId).catch((error) => {
       this.logger.error({ err: error, missionId }, 'Step retry failed')
     })
@@ -488,12 +486,10 @@ async acceptStep(
     note?: string,
     acceptedBy = 'human',
   ): Promise<MissionStep> {
-    const step = this.listSteps(missionId).find((item) => item.id === stepId)
-    if (!step) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '步骤不存在。', 'Step was not found.', {
-        missionId,
-        stepId,
-      })
+    const step = this.editableStep(missionId, stepId)
+    if (step.runId && this.db.prepare("SELECT 1 FROM approvals WHERE run_id = ? AND state = 'rejected'").get(step.runId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '该回合审批已驳回，请先返工。',
+        'This run was rejected and needs rework.', { missionId, stepId })
     }
     if (step.state !== 'review' && step.state !== 'blocked') {
       throw new ApiError(
@@ -503,6 +499,18 @@ async acceptStep(
         'Only a review or blocked step can be accepted manually.',
         { missionId, stepId, state: step.state },
       )
+    }
+    if (step.threadId && this.db.prepare(`SELECT id FROM mission_messages WHERE thread_id = ?
+      AND type IN ('question', 'escalation') AND state = 'pending' LIMIT 1`).get(step.threadId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '先处理该仓库的待答问题，再验收。', 'Resolve open questions before accepting this step.')
+    }
+    if (step.dependsOn.length) {
+      const settled = new Set(this.listSteps(missionId)
+        .filter((candidate) => candidate.planId === step.planId && stepIsSettled(candidate))
+        .map((candidate) => candidate.id))
+      if (!step.dependsOn.every((id) => settled.has(id))) {
+        throw new ApiError(409, 'INVALID_STATE_TRANSITION', '上游步骤尚未完成，不能验收。', 'Prerequisite steps are not settled.', { missionId, stepId })
+      }
     }
     if (step.runId && step.threadId) {
       await this.releaseStepRun(step.runId, step.threadId, 'accepted')
@@ -543,13 +551,7 @@ async reworkStep(
     stepId: string,
     note?: string,
   ): Promise<MissionStep> {
-    const step = this.listSteps(missionId).find((item) => item.id === stepId)
-    if (!step) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '步骤不存在。', 'Step was not found.', {
-        missionId,
-        stepId,
-      })
-    }
+    const step = this.editableStep(missionId, stepId)
     if (
       step.state !== 'review' &&
       step.state !== 'blocked' &&
@@ -567,28 +569,7 @@ async reworkStep(
       await this.releaseStepRun(step.runId, step.threadId, 'rework')
     }
     const reworkNote = note?.trim() || `人工要求步骤「${step.title}」返工。`
-    this.sqlUpdateStep(stepId, {
-      state: 'pending',
-      progress: 0,
-      run_id: null,
-      acceptance_state: 'rework',
-      acceptance_note: reworkNote,
-      accepted_at: null,
-      accepted_by: null,
-    })
-    this.upsertProgress(step, 'rework', 0, reworkNote)
-    this.invalidateDependentSteps(
-      missionId,
-      step.planId,
-      [stepId],
-      `步骤「${step.title}」被要求返工`,
-    )
-    this.db
-      .prepare('DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ?')
-      .run(missionId, step.planId)
-    this.db
-      .prepare("UPDATE missions SET phase = 'implementing', status = 'watching', updated_at = ? WHERE id = ?")
-      .run(nowIso(), missionId)
+    this.resetStepForRework(step, reworkNote)
     this.kernel.recordDecision({
       missionId,
       category: 'progress_drift',
@@ -611,14 +592,56 @@ async reworkStep(
     return this.listSteps(missionId).find((item) => item.id === stepId)!
   }
 
-async skipStep(missionId: string, stepId: string): Promise<MissionStep> {
-    const step = this.listSteps(missionId).find((item) => item.id === stepId)
-    if (!step) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '步骤不存在。', 'Step was not found.', {
-        missionId,
-        stepId,
-      })
+  // Shared by single-step review, delivery rework and direction changes.
+  private clearStepAcceptance(step: MissionStep, note: string): void {
+    const { missionId, id: stepId } = step
+    this.sqlUpdateStep(stepId, {
+      state: 'pending',
+      progress: 0,
+      run_id: null,
+      acceptance_state: 'rework',
+      acceptance_note: note,
+      acceptance_checks_json: JSON.stringify(
+        step.acceptanceChecks.map((check) => ({ ...check, state: 'pending', detail: '' })),
+      ),
+      accepted_at: null,
+      accepted_by: null,
+    })
+    this.upsertProgress(step, 'rework', 0, note)
+    this.events.emit('step.updated', { missionId, stepId, state: 'pending', progress: 0, acceptanceState: 'rework' }, { missionId })
+  }
+
+  resetStepForRework(step: MissionStep, note: string): void {
+    const { missionId, planId, id: stepId } = step
+    this.clearStepAcceptance(step, note)
+    this.invalidateDependentSteps(missionId, planId, [stepId], `步骤「${step.title}」被要求返工`)
+    this.restartImplementation(missionId, planId)
+  }
+
+  // The preview already includes the transitive closure and all steps sharing
+  // each affected worktree. No old candidate can be re-accepted in place.
+  resetDirectionSteps(missionId: string, planId: string, steps: MissionStep[], note: string): void {
+    for (const step of steps) this.clearStepAcceptance(step, note)
+    for (const threadId of new Set(steps.map(s => s.threadId!))) {
+      this.db.prepare("UPDATE mission_threads SET state = 'idle', goal_completed = 0, updated_at = ? WHERE mission_id = ? AND id = ?")
+        .run(nowIso(), missionId, threadId)
+      this.emitThreadUpdated(threadId)
     }
+    this.restartImplementation(missionId, planId)
+    this.events.emit('verification.updated', { missionId, planId, allPassed: false }, { missionId })
+  }
+
+  private restartImplementation(missionId: string, planId: string): void {
+    this.db
+      .prepare('DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ?')
+      .run(missionId, planId)
+    this.db
+      .prepare("UPDATE missions SET phase = 'implementing', status = 'watching', updated_at = ? WHERE id = ?")
+      .run(nowIso(), missionId)
+  }
+
+async skipStep(missionId: string, stepId: string): Promise<MissionStep> {
+    const step = this.editableStep(missionId, stepId)
     if (step.runId && step.threadId) {
       await this.releaseStepRun(step.runId, step.threadId, 'waived')
     }
@@ -725,6 +748,7 @@ async advanceSteps(missionId: string): Promise<Run[]> {
       const plan = this.currentPlan(missionId)
       if (!plan || plan.state !== 'aligned') return []
       const mission = this.missionRow(missionId)
+      if (mission.phase === 'canceled' || mission.phase === 'completed') return []
       let steps = this.listSteps(missionId).filter((step) => step.planId === plan.id)
       const byId = new Map(steps.map((step) => [step.id, step]))
       const done = new Set(
@@ -760,6 +784,7 @@ async advanceSteps(missionId: string): Promise<Run[]> {
           this.upsertProgress(step, 'running', 10, `已派发：${step.title}`, run.id)
           created.push(run)
         } catch (error) {
+          if (this.missionRow(missionId).phase === 'canceled') return created
           this.logger.warn({ err: error, missionId, stepId: step.id }, 'Unable to start step')
           this.sqlUpdateStep(step.id, { state: 'blocked' })
           this.kernel.classifyProgress({
@@ -1027,6 +1052,7 @@ createMessage(input: {
     parentId?: string
     sourceKey?: string
     artifactId?: string
+    context?: Record<string, unknown>
   }): MissionMessage {
     const now = nowIso()
     const state =
@@ -1073,7 +1099,7 @@ createMessage(input: {
         input.artifactId ?? null,
         input.parentId ?? null,
         input.sourceKey ?? null,
-        null,
+        input.context ? JSON.stringify(input.context) : null,
         state,
         input.requiresHuman ? 1 : 0,
         input.round,
@@ -1081,15 +1107,15 @@ createMessage(input: {
         state === 'resolved' ? now : null,
       )
     if (input.parentId && (input.type === 'answer' || input.type === 'decision')) {
-      this.db
-        .prepare("UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE id = ? AND state = 'pending'")
-        .run(now, input.parentId)
-      const parent = this.db
-        .prepare('SELECT thread_id FROM mission_messages WHERE id = ?')
-        .get(input.parentId) as { thread_id: string | null } | undefined
-      if (parent?.thread_id) {
-        void this.resumeAfterAnswers(parent.thread_id)
-      }
+      // A note, a stale answer or another mission's message must never reset an
+      // active thread. Escalations are resolved only by the dedicated inbox path.
+      const parent = this.db.prepare(`UPDATE mission_messages SET state = 'resolved', resolved_at = ?
+        WHERE id = ? AND mission_id = ? AND state = 'pending' AND type = 'question'
+        AND (to_thread_id IS NULL OR to_thread_id = ? OR ? = 'human')
+        AND (requires_human = 0 OR ? = 'human') RETURNING thread_id`)
+        .get(now, input.parentId, input.missionId, input.threadId ?? null, input.authorType, input.authorType) as
+        { thread_id: string | null } | undefined
+      if (parent?.thread_id) void this.resumeAfterAnswers(parent.thread_id)
     }
     const row = this.db
       .prepare(
@@ -1124,17 +1150,16 @@ async resumeAfterAnswers(threadId: string): Promise<void> {
         "SELECT id, state FROM runs WHERE thread_id = ? AND turn_state = 'waiting_reply' ORDER BY turn_index DESC LIMIT 1",
       )
       .get(threadId) as { id: string; state: string } | undefined
-    if (waiting) {
-      if (waiting.state === 'passed') {
-        this.runs.setTurnState(waiting.id, 'completed')
-      } else {
-        await this.runs.completeRun(waiting.id, 'Answers received; waiting turn closed.')
-      }
+    if (!waiting) return
+    if (waiting.state === 'passed') {
+      this.runs.setTurnState(waiting.id, 'completed')
+    } else {
+      await this.runs.completeRun(waiting.id, 'Answers received; waiting turn closed.')
     }
     this.db
       .prepare(
         `UPDATE mission_threads SET state = CASE WHEN goal_completed = 1 THEN 'completed' ELSE 'idle' END,
-         updated_at = ? WHERE id = ?`,
+         updated_at = ? WHERE id = ? AND state = 'waiting_reply'`,
       )
       .run(nowIso(), threadId)
     this.emitThreadUpdated(threadId)
@@ -1223,6 +1248,8 @@ markStepAccepted(
   }
 
 markPlanAligned(missionId: string, planId: string): void {
+    const mission = this.missionRow(missionId)
+    if (mission.phase === 'canceled' || mission.phase === 'completed') return
     const now = nowIso()
     this.db
       .prepare(

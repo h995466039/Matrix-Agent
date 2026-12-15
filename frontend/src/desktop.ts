@@ -76,7 +76,10 @@ export async function saveTextFile(
     return bridge.saveTextFile(name, content)
   }
 
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  return saveBlob(name, new Blob([content], { type: 'text/plain;charset=utf-8' }))
+}
+
+export function saveBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
@@ -147,10 +150,35 @@ export interface DesktopShellOptions {
   onZoomReset: () => void
 }
 
+const handleContextMenu = (event: MouseEvent) => {
+  // The in-app context menu renders in React; the native browser menu is
+  // always suppressed. Text fields still opt into copy/paste through it.
+  event.preventDefault()
+}
+
+const handleSelectStart = (event: Event) => {
+  if (!isSelectableTarget(event.target)) event.preventDefault()
+}
+
+const handleDragStart = (event: DragEvent) => {
+  if (!isSelectableTarget(event.target)) event.preventDefault()
+}
+
+const handleAuxClick = (event: MouseEvent) => {
+  // Mouse back/forward buttons are browser navigation, not product actions.
+  if (event.button === 3 || event.button === 4) event.preventDefault()
+}
+
+const handleWheel = (event: WheelEvent) => {
+  if (event.ctrlKey) event.preventDefault()
+}
+
 let shellInstalled = false
 
 export function installDesktopShell(options: DesktopShellOptions): () => void {
-  if (shellInstalled) return () => {}
+  // Browser users keep native refresh, find, zoom, text selection and context menus.
+  // Only an actual embedded host owns those shortcuts.
+  if (!isDesktopShell() || shellInstalled) return () => {}
   shellInstalled = true
 
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -186,29 +214,6 @@ export function installDesktopShell(options: DesktopShellOptions): () => void {
       else if (key === '-') options.onZoomOut()
       else options.onZoomIn()
     }
-  }
-
-  const handleContextMenu = (event: MouseEvent) => {
-    // The in-app context menu renders in React; the native browser menu is
-    // always suppressed. Text fields still opt into copy/paste through it.
-    event.preventDefault()
-  }
-
-  const handleSelectStart = (event: Event) => {
-    if (!isSelectableTarget(event.target)) event.preventDefault()
-  }
-
-  const handleDragStart = (event: DragEvent) => {
-    if (!isSelectableTarget(event.target)) event.preventDefault()
-  }
-
-  const handleAuxClick = (event: MouseEvent) => {
-    // Mouse back/forward buttons are browser navigation, not product actions.
-    if (event.button === 3 || event.button === 4) event.preventDefault()
-  }
-
-  const handleWheel = (event: WheelEvent) => {
-    if (event.ctrlKey) event.preventDefault()
   }
 
   document.addEventListener('keydown', handleKeyDown, true)

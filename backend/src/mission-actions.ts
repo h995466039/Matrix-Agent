@@ -18,8 +18,10 @@ export function buildMissionActions(input: {
   turns: Run[]
   messages: MissionMessage[]
   plan?: MissionPlan
+  pendingDeliveryRevision?: string
 }): MissionAction[] {
-  const { mission, threads, turns, messages, plan } = input
+  const { mission, threads, turns, messages, plan, pendingDeliveryRevision } = input
+  if (mission.phase === 'canceled' || mission.status === 'canceled') return []
   const actions: MissionAction[] = []
   const answerRuns = turns.filter((turn) => turn.turnKind === 'answer')
   const activeAnswers = answerRuns.filter((run) =>
@@ -92,16 +94,22 @@ export function buildMissionActions(input: {
     return actions
   }
 
-  const pendingPlan = plan && plan.state !== 'aligned' && plan.state !== 'superseded'
-  if (pendingPlan) {
+  const finished = mission.phase === 'completed' || mission.status === 'completed'
+  const canStartPlan = mission.intent === 'build' && !finished && !mission.dispatchHold && mission.activeRuns === 0 &&
+    (mission.phase === 'planned' || mission.phase === 'aligning')
+  const repositories = mission.analysis.plan?.participants?.join('、')
+  const planReason = repositories
+    ? `确认后，系统将按步骤依赖向 ${repositories} 派发执行任务。`
+    : '确认后，系统将按步骤依赖向参与仓库派发执行任务。'
+  if (canStartPlan && plan && plan.state !== 'aligned' && plan.state !== 'superseded') {
     actions.push({
       id: 'approve-plan',
       kind: 'approve_plan',
-      label: '确认方案并开工',
-      labelEn: 'Approve plan & start',
+      label: '确认计划并开始执行',
+      labelEn: 'Confirm plan and start',
       tone: 'primary',
       enabled: true,
-      reason: '协调员已汇总方案，确认后才会派发仓库执行。',
+      reason: planReason,
       reasonEn: 'The coordinator has a plan; work starts only after approval.',
       source: 'coordinator',
     })
@@ -119,7 +127,30 @@ export function buildMissionActions(input: {
     return actions
   }
 
-  if (mission.phase === 'completed' || mission.status === 'completed') {
+  if (finished) {
+    if (pendingDeliveryRevision) {
+      actions.push({
+        id: `accept-delivery-${pendingDeliveryRevision}`,
+        kind: 'accept_delivery',
+        label: '接受交付',
+        labelEn: 'Accept delivery',
+        tone: 'primary',
+        enabled: true,
+        reason: '记录对本轮整体交付的确认，不会合并任何分支。',
+        reasonEn: 'Confirm this delivery without merging any branches.',
+        source: 'coordinator',
+      }, {
+        id: `rework-delivery-${pendingDeliveryRevision}`,
+        kind: 'rework_delivery',
+        label: '退回返工',
+        labelEn: 'Request rework',
+        tone: 'danger',
+        enabled: true,
+        reason: '选择一个已验收步骤并填写原因。该步骤将重新执行，依赖它的步骤需重新验收。',
+        reasonEn: 'Choose an accepted step and explain why. It will run again and its dependents will need review.',
+        source: 'coordinator',
+      })
+    }
     actions.push({
       id: 'done-open-messages',
       kind: 'open_messages',
@@ -167,16 +198,16 @@ export function buildMissionActions(input: {
     return actions
   }
 
-  if (plan?.state === 'aligned' && mission.phase !== 'implementing' && mission.phase !== 'verifying') {
+  if (canStartPlan && plan?.state === 'aligned') {
     actions.push({
       id: 'start-implementation',
       kind: 'start_implementation',
-      label: '开始并发干活',
-      labelEn: 'Start implementation',
+      label: '确认计划并开始执行',
+      labelEn: 'Confirm plan and start',
       tone: 'primary',
       enabled: true,
-      reason: '方案已对齐，可以按仓库步骤并发执行。',
-      reasonEn: 'The plan is aligned; repository steps can run in parallel.',
+      reason: planReason,
+      reasonEn: 'Confirm to dispatch repository work in dependency order.',
       source: 'coordinator',
     })
   }

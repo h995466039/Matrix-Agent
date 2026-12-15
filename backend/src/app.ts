@@ -163,7 +163,7 @@ export async function createRelayApp(
   )
   const projects = new ProjectService(db, env, config, events, runs)
   const missions = new MissionService(db, events, runs)
-  const spaces = new SpaceService(db, events, missions)
+  const spaces = new SpaceService(db, events, missions, env)
   const approvals = new ApprovalService(db, events, runs, missions, projects)
   const agents = new AgentService(db, events)
   const idempotency = new IdempotencyStore(db)
@@ -334,6 +334,7 @@ export async function createRelayApp(
     clearInterval(maintenanceTimer)
     probes.stop()
     await runs.shutdown()
+    collaboration.close()
     await app.close()
     db.close()
   }

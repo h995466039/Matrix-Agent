@@ -62,6 +62,9 @@ const backendSources = [
 ]
 const frontendSources = [
   path.join(root, 'frontend', 'src'),
+  path.join(root, 'frontend', 'public'),
+  path.join(root, 'frontend', 'tsconfig.app.json'),
+  path.join(root, 'frontend', 'tsconfig.node.json'),
   path.join(root, 'frontend', 'index.html'),
   path.join(root, 'frontend', 'vite.config.ts'),
   path.join(root, 'frontend', 'package.json'),

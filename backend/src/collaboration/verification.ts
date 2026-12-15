@@ -1,4 +1,5 @@
 import { CollaborationDomain, type CollaborationContext } from './domain.js'
+import { revalidationForPlan } from './direction-receipts.js'
 import type { MissionPlanService } from './plans.js'
 import { currentPlan, insertVerification, listInterfaces, listSteps, listVerifications, sqlUpdateStep, upsertProgress } from './steps-store.js'
 import { nowIso, parseJson } from '../util.js'
@@ -24,7 +25,16 @@ export class MissionVerificationService extends CollaborationDomain {
     super(ctx)
   }
 
+  private hasActiveVerify(missionId: string) {
+    return this.verificationQueueRunning.has(missionId) || Boolean(this.db.prepare(
+      `SELECT 1 FROM runs WHERE mission_id = ? AND turn_kind = 'verify'
+       AND state NOT IN ('completed','passed','failed','canceled','blocked') LIMIT 1`,
+    ).get(missionId))
+  }
+
 startVerification(missionId: string): void {
+    const { phase } = this.missionRow(missionId)
+    if (phase === 'canceled' || phase === 'completed') return
     const plan = currentPlan(this.db, missionId)
     if (!plan || plan.state !== 'aligned') return
     const steps = listSteps(this.db, missionId).filter((step) => step.planId === plan.id)
@@ -37,14 +47,12 @@ startVerification(missionId: string): void {
     const existing = listVerifications(this.db, missionId).filter(
       (item) => item.planId === plan.id,
     )
-    if (existing.length > 0) return
-    const activeVerify = this.db
-      .prepare(
-        `SELECT id FROM runs WHERE mission_id = ? AND turn_kind = 'verify'
-         AND state NOT IN ('completed','passed','failed','canceled','blocked') LIMIT 1`,
-      )
-      .get(missionId) as { id: string } | undefined
-    if (activeVerify) return
+    if (this.hasActiveVerify(missionId)) return
+    if (existing.length > 0) {
+      // Restart after the last turn was recorded but before aggregation.
+      if (phase === 'verifying') this.finalizeVerification(missionId)
+      return
+    }
     this.db
       .prepare("UPDATE missions SET phase = 'verifying', updated_at = ? WHERE id = ?")
       .run(nowIso(), missionId)
@@ -64,8 +72,8 @@ async dispatchVerificationTurns(
       const mission = this.missionRow(missionId)
       const threads = this.listThreads(missionId)
       const participants = [...new Set(steps.map((step) => step.projectCode.toUpperCase()))]
-      let dispatched = 0
       for (const projectCode of participants) {
+        if (this.missionRow(missionId).phase !== 'verifying' || currentPlan(this.db, missionId)?.id !== plan.id) return
         const thread = threads.find(
           (item) => item.projectCode.toUpperCase() === projectCode,
         )
@@ -77,7 +85,6 @@ async dispatchVerificationTurns(
             prompt: this.buildVerificationPrompt(mission, plan, thread, steps),
             skipCoordinator: true,
           })
-          dispatched += 1
         } catch (error) {
           this.logger.warn(
             { err: error, missionId, projectCode },
@@ -85,12 +92,12 @@ async dispatchVerificationTurns(
           )
         }
       }
-      if (dispatched === 0) {
-        this.finalizeVerification(missionId)
-      }
     } finally {
       this.verificationQueueRunning.delete(missionId)
     }
+    // A fast participant can finish while another is still being created.
+    // Check again after releasing the dispatch guard, including zero starts.
+    this.finalizeVerification(missionId)
   }
 
 buildVerificationPrompt(
@@ -156,6 +163,7 @@ buildVerificationPrompt(
   }
 
 finalizeVerification(missionId: string): void {
+    if (this.hasActiveVerify(missionId)) return
     const plan = currentPlan(this.db, missionId)
     if (!plan || plan.state !== 'aligned') return
     const steps = listSteps(this.db, missionId).filter((step) => step.planId === plan.id)
@@ -163,10 +171,8 @@ finalizeVerification(missionId: string): void {
       return
     }
     const mission = this.missionRow(missionId)
-    if (mission.phase === 'completed' || mission.phase === 'reworking') return
-    this.db
-      .prepare("UPDATE missions SET phase = 'verifying', updated_at = ? WHERE id = ?")
-      .run(nowIso(), missionId)
+    if (mission.phase !== 'verifying') return
+    const revalidation = revalidationForPlan(this.db, missionId, plan.id)
     this.db
       .prepare(
         "DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ? AND scope IN ('interface','integration')",
@@ -175,6 +181,8 @@ finalizeVerification(missionId: string): void {
     const checksByRepo = new Map<string, MissionVerification['checks']>()
     for (const step of steps) {
       if (!checksByRepo.has(step.projectCode)) checksByRepo.set(step.projectCode, [])
+      // Revalidation requires a new verify report from every participant.
+      if (revalidation) continue
       const run = step.runId
         ? (this.db
             .prepare('SELECT state, evidence_json, handoff_artifact_id FROM runs WHERE id = ?')
@@ -213,24 +221,23 @@ finalizeVerification(missionId: string): void {
       const reported = existingRepo.find(
         (item) => item.subject.toUpperCase() === projectCode.toUpperCase(),
       )
-      const passed = reported
-        ? reported.state === 'passed'
-        : checks.every((check) => check.state === 'passed')
-      if (!reported) {
-        insertVerification(this.db, 
-          missionId,
-          plan.id,
-          'repo',
-          projectCode,
-          passed ? 'passed' : 'failed',
-          checks,
-          passed ? '仓库实现与证据通过。' : '仓库仍存在失败的验证项。',
-        )
+      let state = reported?.state
+      let detail = reported?.summary
+      if (!state) {
+        if (revalidation) {
+          state = 'needs_human'
+          detail = '缺少本轮仓库重验报告，不能沿用实现步骤或上轮证据。'
+          checks.push({ label: '本轮仓库重验', state: 'pending', detail })
+        } else {
+          state = checks.every(check => check.state === 'passed') ? 'passed' : 'failed'
+          detail = state === 'passed' ? '仓库实现与证据通过。' : '仓库仍存在失败的验证项。'
+        }
+        insertVerification(this.db, missionId, plan.id, 'repo', projectCode, state, checks, detail)
       }
       allChecks.push({
         label: `${projectCode} 仓库验证`,
-        state: passed ? 'passed' : reported?.state === 'needs_human' ? 'pending' : 'failed',
-        detail: reported?.summary ?? `${checks.filter((check) => check.state === 'passed').length}/${checks.length} checks`,
+        state: state === 'passed' ? 'passed' : state === 'needs_human' ? 'pending' : 'failed',
+        detail: detail ?? '',
       })
     }
     for (const item of listInterfaces(this.db, missionId).filter((edge) => edge.planId === plan.id)) {
@@ -275,12 +282,12 @@ finalizeVerification(missionId: string): void {
         missionId,
         plan.id,
         'integration',
-        'multi-repository integration',
+        '仓库检查汇总（非端到端联调）',
         integrationPassed ? 'passed' : 'needs_human',
         allChecks,
         integrationPassed
-          ? '所有参与仓库与接口验证通过。'
-          : '跨仓库验证仍有未通过项，需人工或返工。',
+          ? '各仓库检查和接口契约检查均通过，未执行端到端联调。'
+          : '仓库或接口契约检查仍有未通过项，未执行端到端联调。',
       )
     }
     const decision = this.kernel.classifyVerification({
@@ -371,13 +378,15 @@ reopenStepsAfterVerification(missionId: string, planId: string): void {
       reopenedIds,
       '协同验证失败后的返工',
     )
+    const revalidation = revalidationForPlan(this.db, missionId, planId)
     for (const repo of failedRepos) {
-      this.db
-        .prepare(
-          `DELETE FROM mission_verifications
-           WHERE mission_id = ? AND plan_id = ? AND scope = 'repo' AND UPPER(subject) = ?`,
-        )
-        .run(missionId, planId, repo)
+      // Keep missing/failed revalidation reports visible until a human starts
+      // a new round. Single-repository failures otherwise have no visible row.
+      if (!revalidation) {
+        this.db.prepare(`DELETE FROM mission_verifications
+          WHERE mission_id = ? AND plan_id = ? AND scope = 'repo' AND UPPER(subject) = ?`)
+          .run(missionId, planId, repo)
+      }
       this.kernel.recordDecision({
         missionId,
         category: 'verification',

@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import type { Mission, Space } from '../types'
 
-function readStoredMissionId(): string {
+export function readNavigation(key: 'relay.page' | 'relay.missionId' | 'relay.spaceId'): string {
   try {
-    return window.localStorage.getItem('relay.missionId') ?? ''
+    return window.sessionStorage.getItem(key) ?? (key === 'relay.spaceId' ? '' : window.localStorage.getItem(key) ?? '')
   } catch {
     return ''
   }
@@ -19,14 +19,12 @@ interface MissionSelectionOptions {
  * sidebar/canvas need. Kept together so App never recomputes them by hand.
  */
 export function useMissionSelection({ missions, spaces }: MissionSelectionOptions) {
-  const [selectedSpaceId, setSelectedSpaceId] = useState('')
-  const [selectedMissionId, setSelectedMissionId] = useState(readStoredMissionId)
+  const [selectedSpaceId, setSelectedSpaceId] = useState(() => readNavigation('relay.spaceId'))
+  const [selectedMissionId, setSelectedMissionId] = useState(() => readNavigation('relay.missionId'))
 
-  const selectedSpace = useMemo(() => {
-    const explicitlySelected = missions.find((m) => m.id === selectedMissionId)
-    if (explicitlySelected && !explicitlySelected.spaceId) return undefined
-    return spaces.find((s) => s.id === selectedSpaceId) ?? spaces[0]
-  }, [missions, selectedMissionId, selectedSpaceId, spaces])
+  const selectedMission = missions.find(mission => mission.id === selectedMissionId)
+  const spaceId = selectedMissionId ? selectedMission?.spaceId : selectedSpaceId
+  const selectedSpace = spaces.find(space => space.id === spaceId)
 
   const scopedMissions = useMemo(
     () =>
@@ -35,9 +33,6 @@ export function useMissionSelection({ missions, spaces }: MissionSelectionOption
         : missions,
     [missions, selectedSpace],
   )
-
-  const selectedMission =
-    scopedMissions.find((m) => m.id === selectedMissionId) ?? scopedMissions[0]
 
   return {
     selectedSpaceId,

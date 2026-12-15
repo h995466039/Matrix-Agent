@@ -82,7 +82,7 @@ protected missionRow(missionId: string): MissionRowLite {
     const row = this.db
       .prepare(
         `SELECT id, code, name, name_en, project_ids_json, brief, brief_en,
-                space_id, phase, intent, analysis_json FROM missions WHERE id = ?`,
+                space_id, status, phase, intent, analysis_json FROM missions WHERE id = ?`,
       )
       .get(missionId) as unknown as MissionRowLite | undefined
     if (!row) {

@@ -223,6 +223,9 @@ export function buildStepPrompt(
       `Plan: v${plan.version} — ${plan.summary}`,
       `Step: ${step.title}`,
       step.description ? `Description: ${step.description}` : '',
+      step.acceptanceState === 'rework' && step.acceptanceNote
+        ? `Rework feedback for this step (address within the agreed scope): ${JSON.stringify(step.acceptanceNote)}`
+        : '',
       criteria.length
         ? [
             'Acceptance criteria (report each result in outbox.selfCheck):',

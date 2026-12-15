@@ -30,57 +30,47 @@ export function normalizeSnapshot(raw: CollaborationSnapshot): CollaborationSnap
  * (summary first, full second) and the request sequence that drops stale
  * responses. Callers only pass the mission id.
  */
-export function useMissionSnapshot(missionId: string | undefined) {
+export function useMissionSnapshot(selectedId: string | undefined) {
   const [snapshot, setSnapshot] = useState<CollaborationSnapshot | null>(null)
+  const [failedId, setFailedId] = useState<string>()
   const requestRef = useRef(0)
+  const currentId = useRef(selectedId)
+  currentId.current = selectedId
 
-  const reload = useCallback(async (missionId: string | undefined) => {
+  const reload = useCallback(async (missionId: string | undefined, progressive = false) => {
+    if (missionId !== currentId.current) return
+    const requestId = ++requestRef.current
     if (!missionId) {
-      requestRef.current += 1
       setSnapshot(null)
+      setFailedId(undefined)
       return
     }
-    const requestId = ++requestRef.current
-    try {
-      const data = normalizeSnapshot(await getCollaboration(missionId))
-      if (requestId === requestRef.current) setSnapshot(data)
-    } catch {
-      // ignore transient fetch errors
-    }
-  }, [])
-
-  const loadProgressive = useCallback(async (missionId: string | undefined) => {
-    if (!missionId) {
-      requestRef.current += 1
-      setSnapshot(null)
-      return
-    }
-    const requestId = ++requestRef.current
-    try {
-      const summary = normalizeSnapshot(await getCollaborationSummary(missionId))
-      if (requestId !== requestRef.current) return
-      setSnapshot(summary)
-      await new Promise<void>((resolve) => {
-        window.requestAnimationFrame(() => resolve())
-      })
-      const full = normalizeSnapshot(await getCollaboration(missionId))
-      if (requestId === requestRef.current) setSnapshot(full)
-    } catch {
-      // Summary is an optimization; fall back to the full snapshot.
+    if (progressive) {
+      setFailedId(undefined)
       try {
-        const full = normalizeSnapshot(await getCollaboration(missionId))
-        if (requestId === requestRef.current) setSnapshot(full)
+        const summary = normalizeSnapshot(await getCollaborationSummary(missionId))
+        if (requestId !== requestRef.current) return
+        setSnapshot(summary)
       } catch {
-        // ignore transient fetch errors
+        // Summary is optional. Always attempt the full request on first load.
       }
     }
+    if (requestId !== requestRef.current) return
+    try {
+      const full = normalizeSnapshot(await getCollaboration(missionId))
+      if (requestId !== requestRef.current) return
+      setSnapshot(full)
+      setFailedId(undefined)
+    } catch {
+      // Retain any usable data, but never present an incomplete history as empty.
+      if (requestId === requestRef.current) setFailedId(missionId)
+    }
   }, [])
 
-
-
   useEffect(() => {
-    void loadProgressive(missionId)
-  }, [loadProgressive, missionId])
+    void reload(selectedId, true)
+    return () => { requestRef.current += 1 }
+  }, [reload, selectedId])
 
-  return { snapshot, setSnapshot, reload }
+  return { snapshot, setSnapshot, reload, failed: !!selectedId && failedId === selectedId }
 }

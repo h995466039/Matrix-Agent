@@ -4,3 +4,4 @@
  * UI-only types belong in the component that owns them.
  */
 export type * from '../../backend/src/types/domain.js'
+export type * from '../../backend/src/cockpit-types.js'

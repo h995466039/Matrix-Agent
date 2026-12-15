@@ -1,277 +1,191 @@
-// Shared harness for the browser and external-API suites.
-//
-// It starts the real Node backend over a scratch SQLite database, scratch Git
-// repositories and the fake harness CLIs. No in-process shortcuts are used
-// here: the UI runner talks to the same HTTP surface a human operator would.
-import { spawn, spawnSync, execFileSync } from 'node:child_process'
+// The HTTP and browser suites use the shipped server, not a developer's running app.
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, writeFileSync, chmodSync, readFileSync } from 'node:fs'
+import {
+  appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:net'
-import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const require = createRequire(import.meta.url)
-const here = dirname(fileURLToPath(import.meta.url))
-export const repoRoot = resolve(here, '../../..')
-
+export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const isWindows = process.platform === 'win32'
-
-export function fixture(relative) {
-  return join(repoRoot, relative)
-}
-
-/** Prefer an explicit browser, then a system Chrome/Edge, then Playwright's. */
-export function systemChromium() {
-  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE) {
-    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
-  }
-  const candidates = isWindows
-    ? [
-        process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, 'Google/Chrome/Application/chrome.exe'),
-        process.env['PROGRAMFILES(X86)'] &&
-          join(process.env['PROGRAMFILES(X86)'], 'Google/Chrome/Application/chrome.exe'),
-        process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, 'Microsoft/Edge/Application/msedge.exe'),
-        process.env['PROGRAMFILES(X86)'] &&
-          join(process.env['PROGRAMFILES(X86)'], 'Microsoft/Edge/Application/msedge.exe'),
-      ]
-    : process.platform === 'darwin'
-      ? [
-          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-          '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-          '/Applications/Chromium.app/Contents/MacOS/Chromium',
-        ]
-      : [
-          '/usr/bin/google-chrome',
-          '/usr/bin/google-chrome-stable',
-          '/usr/bin/chromium',
-          '/usr/bin/chromium-browser',
-          '/usr/bin/microsoft-edge',
-        ]
-  return candidates.filter(Boolean).find((path) => existsSync(path))
-}
-
-export function loadPlaywright() {
-  const candidates = [
-    process.env.PLAYWRIGHT_MODULE,
-    join(repoRoot, 'frontend/node_modules/playwright'),
-    'playwright',
-  ].filter(Boolean)
-  for (const candidate of candidates) {
-    try {
-      return require(candidate)
-    } catch {
-      // Try the next resolution path.
-    }
-  }
-  throw new Error(
-    'Playwright is not installed. Run `npm --prefix frontend install` and `npx playwright install chromium`.',
-  )
-}
+const webDir = join(repoRoot, 'frontend/dist')
 
 export function ensureBackend() {
-  const explicit = process.env.RELAY_SERVER_ENTRY
-  if (explicit) {
-    if (!existsSync(explicit)) {
-      throw new Error(`RELAY_SERVER_ENTRY does not exist: ${explicit}`)
-    }
-    return explicit
-  }
-  const entry = join(repoRoot, 'backend', 'dist', 'server.js')
-  const webDir = join(repoRoot, 'frontend', 'dist')
-  if (existsSync(entry) && existsSync(webDir)) return entry
-  if (!existsSync(webDir)) {
-    const webBuild = spawnSync('npm', ['--prefix', 'frontend', 'run', 'build'], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-      shell: isWindows,
-    })
-    if (webBuild.status !== 0) throw new Error('frontend build failed')
-  }
-  if (!existsSync(entry)) {
-    const build = spawnSync('npm', ['--prefix', 'backend', 'run', 'build'], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-      shell: isWindows,
-    })
-    if (build.status !== 0) throw new Error('backend build failed')
-  }
-  if (!existsSync(entry)) {
-    throw new Error(`backend build did not produce ${entry}`)
+  const entry = process.env.RELAY_SERVER_ENTRY
+    ? resolve(process.env.RELAY_SERVER_ENTRY)
+    : join(repoRoot, 'backend/dist/server.js')
+  for (const file of [entry, join(webDir, 'index.html')]) {
+    if (!existsSync(file)) throw new Error(`Missing ${file}. Run npm run build before acceptance.`)
   }
   return entry
 }
 
-export function freePort() {
-  return new Promise((resolvePort, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      server.close(() => resolvePort(address.port))
-    })
-  })
+export function launchBrowser(headed) {
+  const require = createRequire(new URL('../../../frontend/package.json', import.meta.url))
+  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright')
+  const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined
+  const channel = executablePath ? undefined : process.env.PLAYWRIGHT_CHANNEL || undefined
+  return chromium.launch({ headless: !headed, executablePath, channel })
+}
+
+// RELAY_TEST_ROOT is a parent, never a directory we reuse or recursively delete.
+function scratchParent() {
+  const parent = resolve(process.env.RELAY_TEST_ROOT || tmpdir())
+  mkdirSync(parent, { recursive: true })
+  return realpathSync.native(parent)
 }
 
 export function makeRoot(label = 'relay-ui') {
-  const base = process.env.RELAY_TEST_ROOT ?? join(process.env.TEMP ?? process.env.TMP ?? '/tmp', label)
-  mkdirSync(base, { recursive: true })
-  return base
+  return mkdtempSync(join(scratchParent(), `${label}-`))
 }
 
-function git(repo, args) {
-  execFileSync('git', ['-C', repo, ...args], {
-    stdio: 'ignore',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Relay UI Test',
-      GIT_AUTHOR_EMAIL: 'relay-ui@local',
-      GIT_COMMITTER_NAME: 'Relay UI Test',
-      GIT_COMMITTER_EMAIL: 'relay-ui@local',
-    },
-  })
-}
-
-/** Create a Git repository with one commit. Reuses an existing repo. */
-export function makeRepo(root, name) {
-  const repo = join(root, 'repos', name)
-  mkdirSync(repo, { recursive: true })
-  if (!existsSync(join(repo, '.git'))) {
-    git(repo, ['init', '-q', '-b', 'main'])
-    writeFileSync(join(repo, 'README.md'), `# ${name}\n`, 'utf8')
-    git(repo, ['add', '.'])
-    git(repo, ['commit', '-q', '-m', 'initial'])
+export function removeRoot(root) {
+  if (dirname(root) !== scratchParent() || !/^relay-ui-[A-Za-z0-9]{6}$/.test(basename(root)) ||
+      realpathSync.native(root) !== root) {
+    throw new Error(`Refusing to remove unexpected test root: ${root}`)
   }
-  return repo
+  rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 200 })
 }
 
-/** Write platform-specific CLI wrappers so the runtime can spawn the fakes. */
+// Do not inherit RELAY_DB_PATH, real engine profiles, Git hooks/signing config,
+// provider tokens, Git worktree overrides or command overrides from the caller.
+export function isolatedEnv(root) {
+  const home = join(root, 'home')
+  const temp = join(root, 'tmp')
+  mkdirSync(home, { recursive: true })
+  mkdirSync(temp, { recursive: true })
+  const osEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(PATH|PATHEXT|SystemRoot|SystemDrive|WINDIR|ComSpec|LANG|LC_ALL)$/i.test(key)))
+  return {
+    ...osEnv,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    XDG_CONFIG_HOME: join(home, '.config'),
+    TMPDIR: temp,
+    TMP: temp,
+    TEMP: temp,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_CEILING_DIRECTORIES: dirname(root),
+  }
+}
+
+/** Seed a fresh real repo, including local identity for backend checkpoint commits. */
+export function makeRepo(root, name, fixture) {
+  if (!/^[\w.-]+$/.test(name) || name === '.' || name === '..') throw new Error(`Invalid test repo: ${name}`)
+  const repo = join(root, 'repos', name)
+  if (existsSync(join(repo, '.git'))) return repo
+  mkdirSync(repo, { recursive: true })
+  const env = isolatedEnv(root)
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' })
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Relay Test')
+  git('config', 'user.email', 'relay-test@example.test')
+  if (fixture) cpSync(fixture, repo, { recursive: true })
+  else writeFileSync(join(repo, 'README.md'), `# ${name}\n`)
+  git('add', '.')
+  git('commit', '-q', '-m', 'initial')
+  return realpathSync.native(repo)
+}
+
+// Only write wrappers under this case's scratch root, never next to fixtures.
 function fakeCommands(root) {
-  const harnessDir = fixture('tests/harness')
   const binDir = join(root, 'bin')
   mkdirSync(binDir, { recursive: true })
   const commands = {}
-  for (const [harness, script] of [
-    ['PI', 'fake-pi.mjs'],
-    ['DSH', 'fake-dsh.mjs'],
-    ['OPENCODE', 'fake-opencode.mjs'],
-  ]) {
-    if (isWindows) {
-      const wrapper = join(binDir, `fake-${harness.toLowerCase()}.cmd`)
-      writeFileSync(
-        wrapper,
-        `@echo off\r\nnode "${join(harnessDir, script)}" %*\r\n`,
-        'utf8',
-      )
-      commands[`RELAY_${harness}_COMMAND`] = wrapper
-    } else {
-      const wrapper = join(binDir, `fake-${harness.toLowerCase()}.sh`)
-      writeFileSync(
-        wrapper,
-        `#!/bin/sh\nexec "${process.execPath}" "${join(harnessDir, script)}" "$@"\n`,
-        'utf8',
-      )
-      chmodSync(wrapper, 0o755)
-      commands[`RELAY_${harness}_COMMAND`] = wrapper
-    }
+  for (const harness of ['PI', 'DSH', 'OPENCODE']) {
+    const name = `fake-${harness.toLowerCase()}`
+    const script = join(repoRoot, 'tests/harness', `${name}.mjs`)
+    const wrapper = join(binDir, name + (isWindows ? '.cmd' : '.mjs'))
+    const contents = isWindows
+      ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+      : `#!/usr/bin/env node\nimport ${JSON.stringify(pathToFileURL(script).href)}\n`
+    writeFileSync(wrapper, contents, { mode: 0o755 })
+    commands[`RELAY_${harness}_COMMAND`] = wrapper
   }
   return commands
 }
 
-export async function startRelay({
-  root,
-  token = '',
-  dataDir,
-  port,
-  logFile,
-  fakeHarnesses = true,
-} = {}) {
+function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolvePort(port))
+    })
+  })
+}
+
+export async function startRelay({ root, token = '', logFile, coordinator = false, fakeHarnesses = true, jointRunner, mediator }) {
   const entry = ensureBackend()
-  const scratch = root ?? makeRoot()
-  const resolvedData = dataDir ?? join(scratch, `data-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-  const worktrees = join(resolvedData, 'worktrees')
-  mkdirSync(resolvedData, { recursive: true })
+  const dataDir = join(root, 'data')
+  const worktrees = join(dataDir, 'worktrees')
   mkdirSync(worktrees, { recursive: true })
-  const resolvedPort = port ?? (await freePort())
-  const logs = logFile ?? join(scratch, `relay-${resolvedPort}.log`)
-  const out = []
+  const port = await freePort()
+  const logs = logFile ?? join(root, 'relay.log')
+  writeFileSync(logs, '')
   const child = spawn(process.execPath, [entry], {
     cwd: repoRoot,
     detached: !isWindows,
     env: {
-      ...process.env,
+      ...(fakeHarnesses ? isolatedEnv(root) : process.env),
       RELAY_HOST: '127.0.0.1',
-      RELAY_PORT: String(resolvedPort),
-      RELAY_DATA_DIR: resolvedData,
+      RELAY_PORT: String(port),
+      RELAY_DATA_DIR: dataDir,
       RELAY_WORKTREES_ROOT: worktrees,
       RELAY_ALLOWED_WORKTREE_ROOTS: worktrees,
-      RELAY_WEB_DIR: fixture('frontend/dist'),
+      RELAY_WEB_DIR: webDir,
       RELAY_PROBE_ON_START: 'false',
-      RELAY_COORDINATOR: 'off',
+      ...(jointRunner ? { RELAY_INTEGRATION_RUNNER: jointRunner } : {}),
+      ...(mediator ? { RELAY_MEDIATOR_COMMAND: mediator } : {}),
+      RELAY_PROBE_INTERVAL_SEC: '0',
+      RELAY_COORDINATOR: coordinator ? 'on' : 'off',
       RELAY_AUTH_TOKEN: token,
-      ...(fakeHarnesses ? fakeCommands(scratch) : {}),
+      ...(fakeHarnesses ? fakeCommands(root) : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  const collect = (chunk) => {
-    out.push(String(chunk))
-    if (out.length > 4000) out.splice(0, out.length - 4000)
-    writeFileSync(logs, out.join(''), 'utf8')
-  }
+  const collect = chunk => appendFileSync(logs, chunk)
   child.stdout.on('data', collect)
   child.stderr.on('data', collect)
-  const baseUrl = `http://127.0.0.1:${resolvedPort}`
-  const deadline = Date.now() + 20_000
-  let lastError = null
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`${baseUrl}/api/v1/health`, {
-        headers: token ? { authorization: `Bearer ${token}` } : {},
-      })
-      if (response.ok) {
-        return {
-          child,
-          baseUrl,
-          apiUrl: `${baseUrl}/api/v1`,
-          dataDir: resolvedData,
-          worktrees,
-          logs,
-          token,
-          stop: () => stopRelay(child),
-        }
-      }
-      lastError = new Error(`health HTTP ${response.status}`)
-    } catch (error) {
-      lastError = error
-    }
-    await new Promise((resolveSleep) => setTimeout(resolveSleep, 150))
+  let spawnError
+  child.once('error', error => { spawnError = error })
+  const baseUrl = `http://127.0.0.1:${port}`
+  const server = { child, baseUrl, apiUrl: `${baseUrl}/api/v1`, dataDir, worktrees, logs, token }
+  const api = apiFactory(server)
+  try {
+    await waitFor(async () => {
+      if (spawnError) throw spawnError
+      if (child.exitCode !== null || child.signalCode) throw new Error(`Backend exited during startup: ${logs}`)
+      const reply = await api('GET', '/config').catch(() => null)
+      if (!reply) return false
+      // Even in a port race, never run mutations against someone else's server.
+      if (reply.data?.config?.worktreeRoot !== worktrees) throw new Error(`Unexpected backend at ${baseUrl}: ${logs}`)
+      return true
+    }, `isolated backend (${logs})`, 20_000)
+    return server
+  } catch (error) {
+    await stopRelay(child)
+    throw error
   }
-  await stopRelay(child)
-  throw new Error(`relay did not become healthy: ${lastError}\n${out.join('').slice(-4000)}`)
 }
 
-export function stopRelay(child) {
-  if (!child || child.exitCode !== null || child.killed) return Promise.resolve()
-  return new Promise((resolveStop) => {
-    const done = () => resolveStop()
-    child.once('exit', done)
-    if (isWindows) {
-      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    } else {
-      try {
-        process.kill(-child.pid, 'SIGTERM')
-      } catch {
-        child.kill('SIGTERM')
-      }
-    }
-    setTimeout(() => {
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // Already gone.
-      }
-      resolveStop()
-    }, 3000)
-  })
+export async function stopRelay(child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode || child.killed) return
+  const closed = new Promise(resolveClose => child.once('close', resolveClose))
+  if (isWindows) {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+  } else {
+    try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
+  }
+  const force = setTimeout(() => child.kill('SIGKILL'), 3_000)
+  try { await closed } finally { clearTimeout(force) }
 }
 
 export function apiFactory(server) {
@@ -286,12 +200,8 @@ export function apiFactory(server) {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     })
     const text = await response.text()
-    let payload = null
-    try {
-      payload = JSON.parse(text)
-    } catch {
-      payload = text
-    }
+    let payload
+    try { payload = JSON.parse(text) } catch { payload = text }
     return { status: response.status, ok: payload?.ok === true, body: payload, data: payload?.data }
   }
 }
@@ -303,33 +213,21 @@ export function ok(reply, what) {
 
 export async function waitFor(predicate, what, timeoutMs = 30_000, intervalMs = 150) {
   const deadline = Date.now() + timeoutMs
-  let last = null
   while (Date.now() < deadline) {
-    last = await predicate()
-    if (last) return last
-    await new Promise((resolveSleep) => setTimeout(resolveSleep, intervalMs))
+    const result = await predicate()
+    if (result) return result
+    await new Promise(resolveSleep => setTimeout(resolveSleep, intervalMs))
   }
-  throw new Error(`timed out waiting for ${what}`)
+  throw new Error(`Timed out waiting for ${what}`)
 }
 
-export async function waitRun(api, runId, states, timeoutMs = 30_000) {
-  const wanted = Array.isArray(states) ? states : [states]
-  return waitFor(
-    async () => {
-      const run = ok(await api('GET', `/runs/${runId}`), `run ${runId}`).run
-      return wanted.includes(run.state) ? run : null
-    },
-    `run ${runId} in ${wanted.join('|')}`,
-    timeoutMs,
-  )
+export async function waitRun(api, id, state) {
+  return waitFor(async () => {
+    const run = ok(await api('GET', `/runs/${id}`), `run ${id}`).run
+    if (run.state === state) return run
+    if (['failed', 'canceled'].includes(run.state)) {
+      throw new Error(`${id} ${run.state}: ${run.result?.summary}`)
+    }
+    return null
+  }, `run ${id} in ${state}`)
 }
-
-export function outbox(value) {
-  return `RELAY_OUTBOX_JSON: ${Buffer.from(JSON.stringify(value), 'utf8').toString('base64')}`
-}
-
-export function sleep(ms) {
-  return new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
-}
-
-export { existsSync, readFileSync, join, resolve, pathToFileURL }

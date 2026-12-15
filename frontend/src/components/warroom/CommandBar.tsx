@@ -1,218 +1,93 @@
-import { ArrowUp, AtSign, ChevronDown, Loader2, Sparkles, Users } from 'lucide-react'
-import type { Dispatch, RefObject, SetStateAction } from 'react'
+import { ArrowLeft, ArrowUp, ArrowUpRight, AtSign, ChevronDown, FolderGit2, Loader2, Pencil, Users } from 'lucide-react'
 import { useLocale } from '../../LocaleContext'
+import { useCommandComposer, type SendCommand } from '../../state/useCommandComposer'
 import type { Space } from '../../types'
-import { agentPortrait } from '../AgentBadge'
+import { CommandChips, useTaskChoices } from './CommandChips'
 import type { PositionedNode } from './orbitLayout'
 
-interface CommandBarProps {
-  command: string
-  setCommand: (value: string) => void
-  setCaretPos: Dispatch<SetStateAction<number>>
-  setMentionIndex: Dispatch<SetStateAction<number>>
-  sending: boolean
-  targetCode: string
-  setTargetCode: (code: string) => void
-  mentionIndex: number
-  mentionOptions: PositionedNode[]
-  applyMention: (code: string) => void
-  handleFormSubmit: (event: React.FormEvent<HTMLFormElement>) => void
-  handleKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void
-  audienceOpen: boolean
-  setAudienceOpen: Dispatch<SetStateAction<boolean>>
+interface Props {
+  draftKey: string
   nodes: PositionedNode[]
-  isNewTaskMode: boolean
-  compactLayout: boolean
-  space: Space | undefined
-  textareaRef: RefObject<HTMLTextAreaElement | null>
+  busy: boolean
+  onSubmitCommand: SendCommand
+  newIn?: Space
+  onEditSpace?: (space: Space) => void
+  onBack?: () => void
 }
 
-/**
- * The command bar markup: audience picker, textarea, @mention list and send
- * button. All behaviour comes from useCommandComposer + useAudiencePicker; this
- * component only renders and forwards events.
- */
-export function CommandBar({
-  command,
-  setCommand,
-  setCaretPos,
-  setMentionIndex,
-  sending,
-  targetCode,
-  setTargetCode,
-  mentionIndex,
-  mentionOptions,
-  applyMention,
-  handleFormSubmit,
-  handleKeyDown,
-  audienceOpen,
-  setAudienceOpen,
-  nodes,
-  isNewTaskMode,
-  compactLayout,
-  space,
-  textareaRef,
-}: CommandBarProps) {
+export function CommandBar({ newIn, onEditSpace, onBack, ...props }: Props) {
   const { t } = useLocale()
-
-  return (
-    <form className="wr-command-bar" onSubmit={handleFormSubmit}>
-      {!isNewTaskMode && nodes.length > 0 ? (
-        <div className="wr-audience">
-          <button
-            type="button"
-            className={`wr-audience__trigger ${audienceOpen ? 'is-open' : ''}`}
-            onClick={() => setAudienceOpen((open) => !open)}
-            aria-haspopup="listbox"
-            aria-expanded={audienceOpen}
-            aria-label={t('选择接收方', 'Choose audience')}
-          >
-            {targetCode === 'ALL' ? <Users size={13} /> : <AtSign size={13} />}
-            <span>{targetCode === 'ALL' ? t('全体', 'All') : `@${targetCode}`}</span>
-            <ChevronDown size={12} />
-          </button>
-          {audienceOpen ? (
-            <div className="wr-audience__menu" role="listbox">
-              <button
-                type="button"
-                role="option"
-                aria-selected={targetCode === 'ALL'}
-                className={`wr-audience__option ${targetCode === 'ALL' ? 'is-active' : ''}`}
-                onClick={() => {
-                  setTargetCode('ALL')
-                  setAudienceOpen(false)
-                  textareaRef.current?.focus()
-                }}
-              >
-                <span className="wr-audience__mark is-all">
-                  <Users size={13} />
-                </span>
-                <span className="wr-audience__copy">
-                  <strong>{t('全体仓库', 'Everyone')}</strong>
-                  <span>{t('广播给所有 Agent', 'Broadcast to all agents')}</span>
-                </span>
-              </button>
-              {nodes.map((node) => {
-                const portrait = agentPortrait(node.agent?.id)
-                return (
-                  <button
-                    key={node.code}
-                    type="button"
-                    role="option"
-                    aria-selected={targetCode === node.code}
-                    className={`wr-audience__option ${
-                      targetCode === node.code ? 'is-active' : ''
-                    }`}
-                    onClick={() => {
-                      setTargetCode(node.code)
-                      setAudienceOpen(false)
-                      textareaRef.current?.focus()
-                    }}
-                  >
-                    <span
-                      className={`wr-audience__mark ${
-                        node.agent ? `is-${node.agent.accent}` : 'is-all'
-                      }`}
-                    >
-                      {portrait ? <img src={portrait} alt="" /> : node.code.slice(0, 2)}
-                    </span>
-                    <span className="wr-audience__copy">
-                      <strong className="mono">@{node.code}</strong>
-                      <span>{node.statusLabel}</span>
-                    </span>
-                    <span className={`wr-dot wr-dot--${node.tone}`} aria-hidden="true" />
-                  </button>
-                )
-              })}
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <span className="pill pill--cyan wr-command-new" style={{ flexShrink: 0 }}>
-          <Sparkles size={11} />
-          {t('新需求', 'New')}
-        </span>
-      )}
-
-      <textarea
-        ref={textareaRef}
-        rows={1}
-        className="wr-command-textarea"
-        value={command}
-        onChange={(event) => {
-          setCommand(event.target.value)
-          setCaretPos(event.target.selectionStart ?? event.target.value.length)
-          setMentionIndex(0)
-        }}
-        onKeyUp={(event) =>
-          setCaretPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length)
-        }
-        onClick={(event) =>
-          setCaretPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length)
-        }
-        onKeyDown={handleKeyDown}
-        placeholder={
-          isNewTaskMode
-            ? compactLayout
-              ? t('描述新需求…', 'Describe a requirement…')
-              : t(
-                  `在「${space?.name ?? ''}」描述新需求（Enter 发送，Shift+Enter 换行）…`,
-                  `Describe a requirement in ${space?.nameEn || space?.name || ''}…`,
-                )
-            : targetCode === 'ALL'
-              ? compactLayout
-                ? t('说句话，或用 @ 指派仓库…', 'Message the room or @ a repo…')
-                : t(
-                    '跟大家说句话，@ 某个仓库可单独指派（Enter 发送）…',
-                    'Send guidance or broadcast, @ a repo to target it…',
-                  )
-              : t(`直接告诉 @${targetCode} 怎么调整…`, `Guide @${targetCode} directly…`)
-        }
-        disabled={sending}
-        aria-autocomplete="list"
-        aria-expanded={mentionOptions.length > 0}
-      />
-
-      {mentionOptions.length > 0 ? (
-        <div className="wr-mention" role="listbox">
-          <div className="wr-mention__hint mono-label">{t('指派给仓库', 'Mention a repo')}</div>
-          {mentionOptions.map((node, index) => {
-            const portrait = agentPortrait(node.agent?.id)
-            return (
-              <button
-                key={node.code}
-                type="button"
-                role="option"
-                aria-selected={index === mentionIndex}
-                className={`wr-mention__option ${index === mentionIndex ? 'is-active' : ''}`}
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  applyMention(node.code)
-                }}
-                onMouseEnter={() => setMentionIndex(index)}
-              >
-                <span
-                  className={`wr-audience__mark ${node.agent ? `is-${node.agent.accent}` : 'is-all'}`}
-                >
-                  {portrait ? <img src={portrait} alt="" /> : node.code.slice(0, 2)}
-                </span>
-                <strong className="mono">@{node.code}</strong>
-                <span className="wr-mention__state">{node.statusLabel}</span>
-                <span className={`wr-dot wr-dot--${node.tone}`} aria-hidden="true" />
-              </button>
-            )
-          })}
-        </div>
-      ) : null}
-
-      <button
-        type="submit"
-        className={`wr-send-btn ${command.trim() ? 'is-ready' : ''}`}
-        disabled={sending || !command.trim()}
-        aria-label={t('发送', 'Send')}
-      >
-        {sending ? <Loader2 size={15} className="spin" /> : <ArrowUp size={16} />}
+  const {
+    command, setCommand, targetCode, setTargetCode, intent, setIntent, sending, canSend,
+    textareaRef, invalidTarget, setCaretPos, mentionIndex, setMentionIndex, mentionOptions,
+    applyMention, handleFormSubmit, handleKeyDown,
+  } = useCommandComposer({ ...props, isNewTaskMode: !!newIn })
+  const choices = useTaskChoices()
+  const choice = choices.find(option => option.value === intent) ?? choices[2]!
+  const targetLabel = targetCode === 'ALL' ? t('全体仓库', 'Everyone') : `@${targetCode}`
+  const form = <form className="desk-composer" onSubmit={handleFormSubmit} aria-busy={sending}>
+    <textarea
+      ref={textareaRef} rows={newIn ? 4 : 1} value={command} readOnly={sending}
+      aria-label={newIn ? t('任务描述', 'Task description') : t('发送消息', 'Message')}
+      placeholder={newIn ? t('描述目标、限制条件和预期结果…', 'Describe your goal, constraints and expected outcome…')
+        : targetCode === 'ALL' ? t('留言不会关闭问题，输入 @ 指定仓库…', 'Leave a note, not an answer. Use @ for a repo…') : t(`给 @${targetCode} 留言，不关闭问题…`, `Note to @${targetCode}, not a reply…`)}
+      onChange={event => { setCommand(event.target.value); setCaretPos(event.target.selectionStart); setMentionIndex(0) }}
+      onClick={event => setCaretPos(event.currentTarget.selectionStart)}
+      onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) setCaretPos(event.currentTarget.selectionStart) }}
+      onKeyDown={handleKeyDown}
+      aria-autocomplete={newIn ? undefined : 'list'}
+      aria-controls={mentionOptions.length ? 'task-mentions' : undefined}
+      aria-activedescendant={mentionOptions.length ? `task-mention-${mentionIndex}` : undefined}
+    />
+    {mentionOptions.length > 0 && <div id="task-mentions" className="task-mentions" role="listbox" aria-label={t('指派给仓库', 'Mention repository')}>
+      {mentionOptions.map((node, index) => <button key={node.code} type="button" id={`task-mention-${index}`} role="option"
+        aria-selected={index === mentionIndex} onMouseDown={e => e.preventDefault()} onClick={() => applyMention(node.code)} onMouseEnter={() => setMentionIndex(index)}>
+        <AtSign size={14} /><strong>{node.code}</strong><span>{node.name}</span>
+      </button>)}
+    </div>}
+    <div className="desk-compose-tools">
+      {newIn ? <span className="compose-hint">{choice.hint}</span> : <label className="task-audience">
+        <Users size={15} /><span>{targetLabel}</span><ChevronDown size={13} />
+        <select aria-label={t('选择接收方', 'Choose audience')} value={targetCode} disabled={sending} onChange={e => {
+          setTargetCode(e.target.value); setCaretPos(-1); textareaRef.current?.focus()
+        }}>
+          <option value="ALL">{t('全体仓库', 'All repositories')}</option>
+          {invalidTarget && <option disabled value={targetCode}>{t('请重新选择', 'Select again')}</option>}
+          {props.nodes.map(n => <option value={n.code} key={n.code}>@{n.code} · {n.name}</option>)}
+        </select>
+      </label>}
+      {!newIn && <small className="note-delivery">{t('留言不关闭问题，不引导或启动回合', 'Notes do not answer questions, steer or start turns')}</small>}
+      <button type="submit" className="desk-primary" disabled={!canSend} aria-label={newIn ? t('发起任务', 'Start task') : t('发送', 'Send')}>
+        {newIn && t('发起任务', 'Start task')}{sending ? <Loader2 size={17} className="spin" /> : <ArrowUp size={17} />}
       </button>
-    </form>
-  )
+    </div>
+  </form>
+
+  if (!newIn) return <div className="desk-dock">{form}</div>
+  return <div className="desk-scroll">
+    <div className="desk-start desk-enter">
+      <button className="desk-quiet" onClick={onBack}><ArrowLeft size={15} />{t('返回', 'Back')}</button>
+      <div className="compose-lead">
+        <div><div className="desk-eyebrow">{newIn.code} · {t(newIn.name, newIn.nameEn || newIn.name)}</div>
+          <h1>{t('新建任务', 'New task')}</h1></div>
+        <img src="/art/relay-core.webp" width="114" height="114" alt="" />
+      </div>
+      <CommandChips choices={choices} intent={intent} onSelect={setIntent} />
+      {form}
+      <div className="task-example">
+        {!command.trim() && <button onClick={() => { setCommand(choice.example); textareaRef.current?.focus() }}>
+          <span>{t('试试', 'Try')}</span>{choice.example}<ArrowUpRight size={14} />
+        </button>}
+      </div>
+      <section className="task-roster">
+        <header><h2>{t('参与仓库', 'Repositories')}</h2><span className="desk-number">{props.nodes.length}</span>
+          <button className="desk-link" onClick={() => onEditSpace?.(newIn)}><Pencil size={13} />{t('编辑空间', 'Edit space')}</button>
+        </header>
+        {props.nodes.map((n, i) => <div className="task-member" key={n.code}>
+          <span className="repo-icon" data-tint={i % 4}><FolderGit2 size={17} /></span>
+          <strong>{n.name}</strong><code>{n.code}</code><span className="member-engine">{n.agent?.name ?? n.project?.allowedHarnesses.join(' / ')}</span>
+        </div>)}
+      </section>
+    </div>
+  </div>
 }

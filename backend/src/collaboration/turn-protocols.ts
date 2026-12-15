@@ -1,4 +1,15 @@
 import type { TurnKind } from '../types.js'
+import type { DirectionMode } from './direction-types.js'
+
+export function directionProtocol(directions: { id: string; text: string; mode: DirectionMode }[]): string[] {
+  return [
+    '', '### Operator directions',
+    ...directions.flatMap(item => [`DIRECTION_ID: ${item.id}`, `${item.mode}: ${JSON.stringify(item.text)}`]),
+    'Only if you explicitly adopt a direction shown here or with directionId in the live inbox, include a top-level directionAck in `.relay/outbox.json`.',
+    'Use {"id":"the exact direction ID","note":"how this affects your work"} or an array for multiple IDs. Omit when unsure or unable to adopt it.',
+    'Preserve required outbox fields and all turn restrictions. A direction does not authorize bypassing approvals or modifying code during a read-only turn.',
+  ]
+}
 
 /**
  * Per-turn-kind protocol blocks appended to every worktree prompt.
@@ -71,6 +82,7 @@ const ANALYSIS_PROTOCOL = [
           to: 'PROJECT_CODE or *',
           type: 'question | answer | decision | note',
           topic: 'short plain headline',
+          parentId: 'for answers only: id of the original question; omit otherwise',
           body: 'one point: result, decision, or request. No logs or code.',
           requiresHuman: false,
         },
@@ -104,6 +116,7 @@ const WORK_PROTOCOL = [
           to: 'PROJECT_CODE or *',
           type: 'question | answer | decision | note',
           topic: 'short plain headline',
+          parentId: 'for answers only: id of the original question; omit otherwise',
           body: 'one point: result, decision, or request. No logs or code.',
           requiresHuman: false,
         },

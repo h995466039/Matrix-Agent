@@ -3,6 +3,7 @@ import type {
   ApiSuccess,
   Approval,
   ArtifactItem,
+  CockpitSnapshot,
   CollaborationSnapshot,
   CustomAgent,
   DiffFile,
@@ -32,6 +33,9 @@ import type {
   Run,
   RunEvent,
   Space,
+  JointTestStatus,
+  ThreadHealth,
+  SpaceExchangeFile,
   TickerEvent,
   TurnKind,
 } from './types'
@@ -104,7 +108,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload.data
 }
 
+export interface EngineCapacity { harness: Harness; running: number; queued: number }
+
+export function getCockpit(spaceId?: string) {
+  return request<CockpitSnapshot>(`/cockpit${spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : ''}`, { signal: AbortSignal.timeout(8_000) })
+}
+
 export interface BootstrapPayload {
+  threadHealth?: ThreadHealth[]
+  capacity?: EngineCapacity[]
   missions: Mission[]
   runs: Run[]
   approvals: Approval[]
@@ -117,6 +129,7 @@ export interface BootstrapPayload {
 }
 
 export interface CreateSpacePayload {
+  exchangeParentDir?: string
   name: string
   nameEn?: string
   brief?: string
@@ -218,12 +231,58 @@ export interface SingleProbePayload {
   probedAt: string
 }
 
+export function jointTests(missionId: string, revision?: string) {
+  const path = `/missions/${encodeURIComponent(missionId)}/joint-tests`
+  return request<JointTestStatus>(path, revision
+    ? { method: 'POST', body: JSON.stringify({ revision }) }
+    : { method: 'GET' })
+}
+
 export function getBootstrap(): Promise<BootstrapPayload> {
-  return request('/bootstrap')
+  return request('/bootstrap', { signal: AbortSignal.timeout(15_000) })
 }
 
 export function getAgents(): Promise<{ items: CustomAgent[] }> {
   return request('/agents')
+}
+
+export type { DirectionPreview, MissionDirection } from '../../backend/src/collaboration/direction-types.js'
+import type { DirectionPreview } from '../../backend/src/collaboration/direction-types.js'
+
+export interface DirectionDraft {
+  text: string
+  messageId?: string
+  projectCodes?: string[]
+}
+
+export function previewDirection(missionId: string, input: DirectionDraft) {
+  return request<DirectionPreview>(`/missions/${encodeURIComponent(missionId)}/control/preview`, {
+    method: 'POST', body: JSON.stringify(input),
+  })
+}
+
+export type DispatchControl =
+  | ({ action: 'direct'; mode?: 'notify' | 'revalidate'; revision?: string } & DirectionDraft)
+  | { action: 'hold'; text?: string }
+  | { action: 'resume'; holdId: string }
+
+export function controlMission(missionId: string, input: DispatchControl) {
+  return request<{ message: MissionMessage; decision: MissionDecision; memory?: MissionMemoryEntry }>(
+    `/missions/${encodeURIComponent(missionId)}/control`, { method: 'POST', body: JSON.stringify(input) },
+  )
+}
+
+function exchangePath(spaceId: string, missionId: string) {
+  return `/spaces/${encodeURIComponent(spaceId)}/tasks/${encodeURIComponent(missionId)}/exchange`
+}
+
+export function getExchangeFiles(spaceId: string, missionId: string) {
+  return request<{ items: SpaceExchangeFile[] }>(exchangePath(spaceId, missionId))
+}
+
+export function readExchangeFile(spaceId: string, file: SpaceExchangeFile) {
+  const path = `${exchangePath(spaceId, file.missionId)}/${encodeURIComponent(file.projectId)}/${encodeURIComponent(file.name)}`
+  return request<{ file: SpaceExchangeFile; content: string }>(path)
 }
 
 export function getSpaces(): Promise<{ items: Space[] }> {
@@ -470,6 +529,10 @@ export function getInbox(
   return request(`/inbox?state=${encodeURIComponent(state)}`)
 }
 
+export function getEarlierMessages(missionId: string, before: number, limit: number): Promise<{ items: MissionMessage[] }> {
+  return request(`/missions/${encodeURIComponent(missionId)}/messages?before=${before}&limit=${limit}`)
+}
+
 export function getCollaboration(missionId: string): Promise<CollaborationSnapshot> {
   return request(`/missions/${encodeURIComponent(missionId)}/collaboration`)
 }
@@ -486,6 +549,7 @@ export function executeMissionAction(
   missionId: string,
   actionId: string,
   kind?: MissionActionKind,
+  rework?: { stepId: string; reason: string },
 ): Promise<{
   action: MissionAction
   log: MissionActionLogEntry
@@ -493,7 +557,7 @@ export function executeMissionAction(
 }> {
   return request(
     `/missions/${encodeURIComponent(missionId)}/actions/${encodeURIComponent(actionId)}`,
-    { method: 'POST', body: JSON.stringify(kind ? { kind } : {}) },
+    { method: 'POST', body: JSON.stringify(kind ? { kind, ...rework } : {}) },
   )
 }
 
@@ -797,8 +861,10 @@ export function updateRunHandoff(
   })
 }
 
-export function getArtifact(artifactId: string): Promise<ArtifactItem> {
-  return request<{ artifact: ArtifactItem }>(
+export type ArtifactDetail = ArtifactItem & { binary?: boolean; previewTruncated?: boolean }
+
+export function getArtifact(artifactId: string): Promise<ArtifactDetail> {
+  return request<{ artifact: ArtifactDetail }>(
     `/artifacts/${encodeURIComponent(artifactId)}`,
   ).then((data) => data.artifact)
 }
@@ -814,7 +880,7 @@ export async function decideApproval(
   approvalId: string,
   decision: 'approved' | 'rejected',
   note?: string,
-): Promise<unknown> {
+): Promise<{ approval: Approval; project?: Project; run?: Run; mission?: Mission }> {
   return request(`/approvals/${encodeURIComponent(approvalId)}/decide`, {
     method: 'POST',
     body: JSON.stringify({ decision, note }),
@@ -858,9 +924,15 @@ export interface UnlockProjectResult {
   approvalCreated?: Approval
 }
 
+export interface UnlockTarget {
+  expectedHolderRunId: string
+  expectedAttempt: number
+  expectedApprovalRequired: boolean
+}
+
 export function unlockProject(
   projectId: string,
-  options: { force?: boolean; reason?: string } = {},
+  options: { force?: boolean; reason?: string } & Partial<UnlockTarget> = {},
 ): Promise<UnlockProjectResult> {
   return request<UnlockProjectResult>(
     `/projects/${encodeURIComponent(projectId)}/unlock`,
@@ -942,7 +1014,7 @@ export function artifactDownloadUrl(artifactId: string): string {
 }
 
 export interface EventSubscriptionHandlers {
-  onEvent?: (type: string, data: unknown) => void
+  onEvent?: (type: string, data: unknown, seq?: number) => void
   onError?: (error: Event) => void
   onOpen?: () => void
 }
@@ -957,6 +1029,9 @@ const STREAM_EVENTS = [
   'approval.created',
   'approval.decided',
   'project.lock.changed',
+  'project.created',
+  'relation.updated',
+  'memory.updated',
   'harness.probed',
   'ticker.emitted',
   'thread.updated',
@@ -974,6 +1049,7 @@ const STREAM_EVENTS = [
   'step.updated',
   'progress.updated',
   'verification.updated',
+  'joint.updated',
   'decision.updated',
   'interface.updated',
   'mission.canceled',
@@ -992,8 +1068,8 @@ export function subscribeToEvents(
   const suffix = params.size > 0 ? `?${params.toString()}` : ''
   const source = new EventSource(`${API_BASE}/events/stream${suffix}`)
 
-  source.onopen = () => handlers.onOpen?.()
-  source.onerror = (error) => handlers.onError?.(error)
+  source.addEventListener('open', () => handlers.onOpen?.())
+  source.addEventListener('error', (error) => handlers.onError?.(error))
 
   for (const type of STREAM_EVENTS) {
     source.addEventListener(type, (event) => {
@@ -1003,7 +1079,9 @@ export function subscribeToEvents(
       } catch {
         payload = (event as MessageEvent<string>).data
       }
-      handlers.onEvent?.(type, payload)
+      const eventId = (event as MessageEvent<string>).lastEventId
+      const seq = Number(eventId)
+      handlers.onEvent?.(type, payload, Number.isSafeInteger(seq) && seq > 0 ? seq : undefined)
     })
   }
 

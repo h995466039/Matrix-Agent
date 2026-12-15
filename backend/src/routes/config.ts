@@ -34,9 +34,11 @@ export function registerConfigRoutes(
 
 
   app.post(`${prefix}/config/reset`, async (request, reply) => {
-    return withIdempotency(request, reply, services.idempotency, 200, () => ({
-      config: configView(services.config.reset()),
-    }))
+    return withIdempotency(request, reply, services.idempotency, 200, () => {
+      const config = configView(services.config.reset())
+      services.runs.notifyCapacityReleased()
+      return { config }
+    })
   })
 
 
