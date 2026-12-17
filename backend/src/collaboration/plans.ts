@@ -7,6 +7,8 @@ import {
   text,
 } from './shared.js'
 import { buildStepPrompt } from './prompts.js'
+import { assignmentBlocked, assertAssignmentEditable, assertAssignmentStarted } from '../assignment-gates.js'
+import { bindMatchingAssignment } from '../assignment-store.js'
 import { currentPlan, insertVerification, listInterfaces, listSteps, listVerifications, sqlUpdateStep, updateStep, upsertProgress } from './steps-store.js'
 import type { MissionVerificationPort } from './verification.js'
 import type { MissionInterface, MissionDecision, MissionPlan, MissionStep, MissionStepState, StepAcceptanceCheck, MissionAnalysis, Run, TurnKind, Harness, EdgeState, MissionVerification, MissionThread, MissionMessage, MessageAuthorType, MessageType } from '../types.js'
@@ -429,11 +431,12 @@ createPlanFromAnalysis(
         )
         .run(planId, thread.projectId, thread.id, now, now)
     }
+    bindMatchingAssignment(this.db, missionId)
     this.events.emit('plan.updated', { missionId, planId, version, state: 'proposed' }, { missionId })
     return this.currentPlan(missionId)
   }
 
-async approvePlan(missionId: string): Promise<MissionPlan | undefined> {
+  approvePlan(missionId: string): MissionPlan | undefined {
     const plan = this.currentPlan(missionId)
     if (!plan) {
       throw new ApiError(409, 'PLAN_NOT_READY', '还没有可批准的协作计划。', 'No plan is available to approve.', {
@@ -451,6 +454,7 @@ async approvePlan(missionId: string): Promise<MissionPlan | undefined> {
   }
 
   private editableStep(missionId: string, stepId: string): MissionStep {
+    assertAssignmentStarted(this.db, missionId)
     const step = this.listSteps(missionId).find((item) => item.id === stepId)
     if (!step) {
       throw new ApiError(404, 'RESOURCE_NOT_FOUND', '步骤不存在。', 'Step was not found.', { missionId, stepId })
@@ -738,6 +742,7 @@ async releaseStepRun(
   }
 
 async advanceSteps(missionId: string): Promise<Run[]> {
+    if (assignmentBlocked(this.db, missionId)) return []
     if (this.stepQueueRunning.has(missionId)) {
       this.stepQueueAgain.add(missionId)
       return []
@@ -850,6 +855,8 @@ async createTurn(
     }
     const kind = input.kind ?? 'work'
     const agentId = input.agentId ?? thread.agentId
+    if (agentId !== thread.agentId) assertAssignmentEditable(this.db, missionId)
+    assertAssignmentStarted(this.db, missionId, { projectId: thread.projectId, turnKind: kind, stepId: input.stepId, agentId })
     const agent = explicitAgent ?? (agentId ? this.requireAgent(agentId) : undefined)
     const harness = input.harness ?? (agent ? (agent.harness as Harness) : thread.harness)
     const project = this.db

@@ -8,6 +8,7 @@ import { apiErrorMessage, getExchangeFiles, readExchangeFile, type DispatchContr
 import { copyText } from '../../desktop'
 import { useLocale } from '../../LocaleContext'
 import { interventionKey, type Intervention, type InterventionState } from '../../state/useIntervention'
+import { useTabState } from '../../state/useTabState'
 import { isClosed } from '../../state/workspace'
 import type { CollaborationSnapshot, Mission, MissionAction, MissionMessage, MissionThread, Project, Space, SpaceExchangeFile } from '../../types'
 import { formatClock, formatTimestamp } from '../../utils'
@@ -132,9 +133,10 @@ function ExchangePanel({ space, mission, snapshot, onNotify, onSelectNode }: Pic
   </section>
 }
 
-function ConversationItem({ item, threads, parent, busy, editable, edit, onOpenDecisions, onSelectNode, showFiles }: {
+function ConversationItem({ item, threads, parent, busy, editable, edit, onOpenDecisions, onSelectNode, showFiles, onPreview, previewed }: {
   item: MissionMessage; threads: Map<string, MissionThread>; parent?: MissionMessage; busy: boolean; editable: boolean
   edit: (action: Intervention) => void; onOpenDecisions: Props['onOpenDecisions']; onSelectNode: Props['onSelectNode']; showFiles: () => void
+  onPreview: (id: string) => void; previewed: boolean
 }) {
   const { t, locale } = useLocale()
   const [expanded, setExpanded] = useState(false)
@@ -149,7 +151,9 @@ function ConversationItem({ item, threads, parent, busy, editable, edit, onOpenD
   const style = messageStyle(item)
   const mediation = messageMediation(item)
   const waiting = item.type === 'question' && pending && item.authorType === 'agent'
-  return <li className="room-event" data-tone={pending ? 'wait' : item.authorType === 'human' ? 'human' : peer ? 'peer' : 'normal'}>
+  return <li className="room-event" data-tone={pending ? 'wait' : item.authorType === 'human' ? 'human' : peer ? 'peer' : 'normal'}
+    data-preview={previewed} onPointerEnter={() => onPreview(item.id)} onPointerLeave={() => onPreview('')}
+    onFocus={() => onPreview(item.id)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onPreview('') }}>
     <span className="room-marker">{pending ? <CircleHelp size={16} /> : item.type === 'answer' ? <Check size={15} /> : <MessageCircle size={15} />}</span>
     <article>
       <header><strong>{author}</strong><ArrowRight size={13} /><strong>{target}</strong><span>{role}</span>
@@ -219,6 +223,8 @@ export function CollaborationRoom(props: Props) {
   const { t, locale } = useLocale()
   const [filter, setFilter] = useState<Filter>('all')
   const [selected, setSelected] = useState('')
+  const [preview, setPreview] = useState('')
+  const [recipient] = useTabState(`mission:${mission.id}:recipient`, 'ALL')
   const [limit, setLimit] = useState(25)
   const { active: edit, select: setEdit, others } = intervention
   const filterBar = useRef<HTMLDivElement>(null)
@@ -236,7 +242,11 @@ export function CollaborationRoom(props: Props) {
   const decisions = scoped.filter(m => m.type === 'decision' || m.type === 'escalation' || ['hold', 'resume'].includes(messageContext(m).origin ?? ''))
   const filters: [Filter, string, MissionMessage[]][] = [['all', t('全部', 'All'), scoped], ['peer', t('仓库对话', 'Peer chat'), peer], ['open', t('待答复', 'Open'), open], ['decision', t('决策', 'Decisions'), decisions]]
   const list = filters.find(([key]) => key === filter)?.[2] ?? []
+  const visible = list.slice(0, limit)
+  const highlighted = visible.find(item => item.id === preview)
+  const link = highlighted && route(highlighted, threads, locale)
   const showFilter = (key: Filter) => {
+    setPreview('')
     setFilter(key)
     setLimit(25)
     requestAnimationFrame(() => filterBar.current?.scrollIntoView({ block: 'start' }))
@@ -293,7 +303,8 @@ export function CollaborationRoom(props: Props) {
               </select>
             </div>
             {!list.length && <div className="room-empty">{filter === 'peer' ? t('当前范围还没有仓库直接发给另一个仓库的消息。接口提案和系统转发在「全部」中。', 'No direct agent messages here. System handoffs and proposed interfaces are under All.') : t('当前范围暂无消息。', 'No updates in this view.')}</div>}
-            <ol className="room-timeline">{list.slice(0, limit).map(item => <ConversationItem key={item.id} item={item} busy={busy}
+            <ol className="room-timeline">{visible.map(item => <ConversationItem key={item.id} item={item} busy={busy}
+              onPreview={setPreview} previewed={highlighted?.id === item.id}
               threads={threads} editable={steerable} edit={begin} parent={byId.get(item.parentId ?? messageContext(item).referenceId ?? '')}
               onOpenDecisions={onOpenDecisions} onSelectNode={onSelectNode} showFiles={showFiles} />)}</ol>
             {list.length > limit && <button className="desk-configure" onClick={() => setLimit(limit + 25)}>{t('显示更多', 'Show more')}</button>}
@@ -306,8 +317,11 @@ export function CollaborationRoom(props: Props) {
               const run = threadTurns.find(turn => turn.state === 'running') ?? threadTurns.find(turn => turn.state === 'queued') ?? threadTurns[0]
               const project = props.projects.find(p => p.id === thread.projectId)
               const unanswered = feed.filter(m => m.state === 'pending' && m.type === 'question' && m.threadId === thread.id && m.authorType === 'agent')
-              return <div key={thread.id} className="room-repo">
+              const role = !link?.peer ? undefined : link.from === thread.projectCode ? 'from' : link.to === thread.projectCode ? 'to' : undefined
+              return <div key={thread.id} className="room-repo" data-endpoint={role} data-scope={selected === thread.id}
+                data-recipient={!edit && recipient !== 'ALL' && recipient === thread.projectCode}>
                 <header><button onClick={() => onSelectNode(thread.projectCode)}><strong>{thread.projectCode}</strong><ArrowUpRight size={14} /></button>
+                  {role && <small className="room-endpoint">{role === 'from' ? t('发出', 'From') : t('发往', 'To')}</small>}
                   <span>{run ? `${plainTurn(run.turnKind, locale)} · ${plainState(run.state, locale)}` : thread.state === 'active' ? t('已分配', 'Assigned') : plainState(thread.state, locale)}</span></header>
                 {unanswered.length > 0 ? <button className="room-wait" onClick={() => { setSelected(thread.id); showFilter('open') }}>
                   {t(`等 ${route(unanswered[0], threads, locale).target} 答复`, `Waiting for ${route(unanswered[0], threads, locale).target}`)} · {shortBody(unanswered[0])}</button>

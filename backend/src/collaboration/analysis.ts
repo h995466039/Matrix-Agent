@@ -9,6 +9,8 @@ import { nowIso, parseJson } from '../util.js'
 import { buildAnalysisPrompt, buildAnswerPrompt } from './prompts.js'
 import { readOutbox } from './outbox.js'
 import { getDispatchHold } from './dispatch-control.js'
+import type { StartAuthorization } from '../assignment-types.js'
+import { assertAssignmentStarted, recordAuthorizedStart } from '../assignment-gates.js'
 import { listInterfaces } from './steps-store.js'
 import { MAX_MESSAGE_BYTES, MissionRowLite, TurnRowLite, canonicalPair, clampText, normalizeRelationType, relationTypeLabel, text } from './shared.js'
 
@@ -406,6 +408,7 @@ async dispatchProjects(
     runs: Run[]
     errors: Array<{ projectId: string; message: string }>
   }> {
+    if (input.mode !== 'analysis') assertAssignmentStarted(this.db, missionId, { projectId: input.projectIds[0] ?? '' })
     this.ensureThreadsForMission(missionId)
     const threads = this.listThreads(missionId)
     const projectIds = input.projectIds.length
@@ -1433,11 +1436,18 @@ async startAnswerTurn(
     })
   }
 
-async startImplementation(missionId: string): Promise<Run[]> {
+async startImplementation(missionId: string, authorization: StartAuthorization = {}, align = false): Promise<Run[]> {
+    const continuing = this.db.transaction(() => this.authorizeImplementation(missionId, authorization, align))
+    if (continuing) this.runs.notifyCapacityReleased()
+    return this.plans.advanceSteps(missionId)
+  }
+
+  private authorizeImplementation(missionId: string, authorization: StartAuthorization, align: boolean) {
     if (getDispatchHold(this.db, missionId)) {
       throw new ApiError(409, 'INVALID_STATE_TRANSITION', '此任务已暂缓，请先恢复调度。', 'Resume dispatch before starting implementation.')
     }
-    const plan = this.plans.currentPlan(missionId)
+    const reauthorized = recordAuthorizedStart(this.db, missionId, authorization)
+    const plan = align ? this.plans.approvePlan(missionId) : this.plans.currentPlan(missionId)
     if (!plan || plan.state !== 'aligned') {
       throw new ApiError(
         409,
@@ -1448,8 +1458,9 @@ async startImplementation(missionId: string): Promise<Run[]> {
       )
     }
     const mission = this.missionRow(missionId)
+    const continuing = reauthorized && (mission.phase === 'implementing' || mission.phase === 'verifying')
     if (mission.intent !== 'build' || mission.status === 'completed' || mission.status === 'canceled' ||
-        !['planned', 'aligning', 'reworking'].includes(mission.phase ?? '')) {
+        (!continuing && !['planned', 'aligning', 'reworking'].includes(mission.phase ?? ''))) {
       throw new ApiError(409, 'INVALID_STATE_TRANSITION', '当前阶段不能开始执行计划。',
         'Implementation cannot start in the current phase.', { missionId, phase: mission.phase })
     }
@@ -1463,13 +1474,14 @@ async startImplementation(missionId: string): Promise<Run[]> {
         { missionId, planId: plan.id },
       )
     }
+    if (reauthorized && mission.phase === 'reworking' && steps.some(step => step.state === 'review')) return true
     const activeWork = this.db
       .prepare(
         `SELECT id FROM runs WHERE mission_id = ? AND turn_kind = 'work'
          AND state NOT IN ('passed','completed','failed','canceled') LIMIT 1`,
       )
       .get(missionId) as { id: string } | undefined
-    if (activeWork) {
+    if (activeWork && !continuing) {
       throw new ApiError(
         409,
         'INVALID_STATE_TRANSITION',
@@ -1493,11 +1505,12 @@ async startImplementation(missionId: string): Promise<Run[]> {
         .prepare('DELETE FROM mission_verifications WHERE mission_id = ? AND plan_id = ?')
         .run(missionId, plan.id)
     }
+    if (continuing && mission.phase === 'verifying') return true
     this.db
       .prepare("UPDATE missions SET phase = 'implementing', updated_at = ? WHERE id = ?")
       .run(nowIso(), missionId)
     this.runs.refreshMissionStatus(missionId)
-    return this.plans.advanceSteps(missionId)
+    return continuing
   }
 
 async startLocalAnswer(

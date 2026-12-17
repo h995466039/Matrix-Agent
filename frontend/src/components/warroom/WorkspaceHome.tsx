@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import {
   Activity, ArrowDownUp, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, ChevronRight,
   CircleAlert, CircleCheckBig, Cpu, FolderGit2, GitBranch, Inbox, Layers, LayoutDashboard,
@@ -6,7 +6,7 @@ import {
   Search, Settings2, Terminal, WifiOff, X, type LucideIcon,
 } from 'lucide-react'
 import { useDialog } from '../../hooks'
-import type { CockpitRun, CockpitSnapshot, ThreadHealth } from '../../types'
+import type { CockpitRequest, CockpitRun, CockpitSnapshot, ThreadHealth } from '../../types'
 import type { CockpitView, TaskFilter } from '../../state/useCockpitView'
 import { CockpitStage } from './CockpitStage'
 import { OperationsWatch } from './OperationsWatch'
@@ -17,8 +17,12 @@ import type { HarnessConfig, Mission, Project, Space } from '../../types'
 import { formatClock, formatTimestamp } from '../../utils'
 import { plainState } from './plainLanguage'
 import { TaskIcon } from './WarRoomSidebar'
+import { EngineOrbit } from '../station/EngineOrbit'
+import type { FlightFrame } from '../../state/flightRecorder'
 
 interface HeaderProps {
+  shortcuts: ReactNode
+  station: boolean
   cockpit: CockpitSnapshot | null
   view: CockpitView
   spaces: Space[]
@@ -36,12 +40,12 @@ interface HeaderProps {
   onNewTask: () => void
 }
 
-export function WorkspaceHeader({ home, space, collapsed, connected, pending, composing, onExpand, onHome, onEditSpace, onOpenDecisions, onNewTask, cockpit, spaces, view, hasMissions }: HeaderProps) {
+export function WorkspaceHeader({ shortcuts, home, station, space, collapsed, connected, pending, composing, onExpand, onHome, onEditSpace, onOpenDecisions, onNewTask, cockpit, spaces, view, hasMissions }: HeaderProps) {
   const { t, locale } = useLocale()
   const expand = t('展开侧边栏', 'Expand sidebar')
   const inbox = t('查看待处理事项', 'Open inbox')
   const connection = connected ? t('服务已连接', 'Connected') : t('正在重新连接', 'Reconnecting')
-  const scope = home ? view.spaceId : space?.id ?? ''
+  const scope = home ? view.spaceId : station ? '' : space?.id ?? ''
   const counts = home ? view.summary : cockpit?.runs.filter(run => !scope || run.spaceId === scope)
     .reduce((totals, run) => {
       if (run.state === 'queued' || run.state === 'running') totals[run.state]++
@@ -56,7 +60,7 @@ export function WorkspaceHeader({ home, space, collapsed, connected, pending, co
       </select><ChevronDown size={14} />
     </label> : <div className="desk-crumbs">
       <button onClick={onHome} aria-label={t('工作台', 'Workspace')} disabled={home}><LayoutDashboard size={17} /><span>{t('工作台', 'Workspace')}</span></button>
-      {!home && <><ChevronRight size={14} />{space ? <button className="desk-context" onClick={() => onEditSpace(space)} title={t('编辑空间仓库', 'Edit space roster')}>
+      {!home && !station && <><ChevronRight size={14} />{space ? <button className="desk-context" onClick={() => onEditSpace(space)} title={t('编辑空间仓库', 'Edit space roster')}>
         <span>{locale === 'zh' ? space.name : space.nameEn || space.name}</span><Pencil size={12} />
       </button> : t('其他任务', 'Other tasks')}</>}
     </div>}
@@ -73,6 +77,7 @@ export function WorkspaceHeader({ home, space, collapsed, connected, pending, co
       </button>
     </div>}
     <div className="desk-tools">
+      {shortcuts}
       {home && hasMissions && <button className="desk-icon cockpit-find" aria-label={t('搜索任务', 'Find tasks')} title={t('搜索任务 Ctrl K', 'Find tasks Ctrl K')} onClick={() => view.search.current?.focus()}><Search size={17} /></button>}
       <span className="desk-signal" data-connected={connected} title={connection} aria-label={connection}>
         {connected ? <i /> : <WifiOff size={14} />}<span>{connection}</span>
@@ -81,12 +86,16 @@ export function WorkspaceHeader({ home, space, collapsed, connected, pending, co
       {!hasMissions && <button className="desk-icon" aria-label={inbox} title={t(`${pending} 项待处理 · 全部空间`, `${pending} pending across all spaces`)} onClick={onOpenDecisions}>
         <Bell size={18} />{pending > 0 && <b>{pending}</b>}
       </button>}
-      {!home && !composing && <button className="desk-primary" onClick={onNewTask}><Plus size={16} />{t('新建任务', 'New task')}</button>}
+      {!home && !station && !composing && <button className="desk-primary" onClick={onNewTask}><Plus size={16} />{t('新建任务', 'New task')}</button>}
     </div>
   </header>
 }
 
 interface HomeProps {
+  flightLog: FlightFrame[]
+  onBlueprint: () => void
+  onTeam: () => void
+  onOpenRequest: (item: CockpitRequest) => void
   loadState: 'loading' | 'ready' | 'failed'
   projects: Project[]
   spaces: Space[]
@@ -97,7 +106,7 @@ interface HomeProps {
   cockpit: CockpitSnapshot | null
   view: CockpitView
   stale: boolean
-  onOpenRun: (run: CockpitRun) => void
+  onOpenRun: (run: Pick<CockpitRun, 'id' | 'attempt' | 'missionId' | 'projectId' | 'projectCode'>) => void
   pending: number
   onRetry: () => void
   onOpenSettings: () => void
@@ -276,6 +285,11 @@ export function WorkspaceHome(props: HomeProps) {
   }, [loadState, scroll, surface])
   const running = missions.filter(isRunning).length
   const ready = spaces.length > 0
+  const orbit = <EngineOrbit history={props.flightLog} stale={!!missions.length && props.stale}
+    engines={props.cockpit?.resources.engines ?? props.engines.map(engine => {
+      const slots = props.capacity.find(entry => entry.harness === engine.harness)
+      return { harness: engine.harness, enabled: engine.enabled, maxConcurrency: engine.maxConcurrency, running: slots?.running ?? 0, queued: slots?.queued ?? 0 }
+    })} onOpenRun={missions.length ? props.onOpenRun : undefined} onSettings={props.onOpenSettings} />
   const launch = () => {
     if (!projects.length) return onRegisterRepo()
     if (!ready) return onCreateSpace()
@@ -298,6 +312,7 @@ export function WorkspaceHome(props: HomeProps) {
     const scope = new Set(missions.filter(mission => !spaceId || mission.spaceId === spaceId).map(mission => mission.id))
     return <div className="desk-scroll control-scroll cockpit-scroll" ref={surface} onScroll={event => { scroll.current = event.currentTarget.scrollTop }}>
       <CockpitStage {...props} launch={launch}
+        orbit={orbit}
         admin={<><EnginePanel {...props} capacity={props.cockpit?.resources.engines ?? props.capacity} /><ResourcePanel {...props} /></>}>
         <TaskBoard {...props} />
         <OperationsWatch rows={props.threadHealth.filter(row => scope.has(row.missionId))} missions={missions} onOpen={props.onSelectMission} />
@@ -309,18 +324,18 @@ export function WorkspaceHome(props: HomeProps) {
   return <div className="desk-scroll control-scroll">
     <div className="control-home desk-enter">
       <section className="orbit-hero">
-        <div className="orbit-art" aria-hidden="true"><i /><i /></div>
         <div className="orbit-copy">
-          <div className="orbit-kicker"><Radio size={15} />{t('MISSION CONTROL', 'RELAY  /  WORKSPACE')}</div>
+          <div className="orbit-kicker"><Radio size={15} />RELAY / ORBITAL CONTROL</div>
           <h1>{t('协作驾驶舱', 'Mission control')}</h1>
           <p>{!ready ? t('连接本地代码仓库，开启多项目协作。', 'Connect local Git repositories and coordinate work across projects.')
-            : t(`共 ${missions.length} 个任务，${missions.filter(needsAttention).length} 个需要关注。`, `${missions.length} tasks across all spaces · ${missions.filter(needsAttention).length} need attention.`)}</p>
+            : t('从交付目标拟定分工，或直接发起任务。', 'Plan a handoff or start a task directly.')}</p>
           <div className="hero-actions">
             <button className="desk-primary" onClick={launch}><Plus size={17} />{ready ? t('新建任务', 'New task') : projects.length ? t('创建协作空间', 'Create a space') : t('接入本机仓库', 'Connect a repository')}</button>
             {projects.length > 0 && !ready ? <button className="desk-quiet" onClick={onRegisterRepo}><FolderGit2 size={16} />{t('继续添加仓库', 'Add another repo')}</button>
-              : <button className="desk-quiet" onClick={ready ? onCreateSpace : onOpenPortfolio}>{ready ? <Layers size={16} /> : <Network size={16} />}{ready ? t('新建空间', 'New space') : t('查看空间全景', 'Space map')}</button>}
+              : <button className="desk-quiet" onClick={ready ? props.onBlueprint : onOpenPortfolio}>{ready ? <Layers size={16} /> : <Network size={16} />}{ready ? t('先拟分工', 'Draft a blueprint') : t('查看空间全景', 'Space map')}</button>}
           </div>
         </div>
+        {orbit}
       </section>
       <div className="telemetry">
         {metrics.map(({ title, count, Icon, action }, index) => <button key={title} onClick={action} data-index={index}>

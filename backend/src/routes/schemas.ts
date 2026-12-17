@@ -400,7 +400,13 @@ export const askThreadSchema = z.object({
   question: z.string().trim().min(1),
 })
 
-export const executeMissionActionSchema = z.object({
+export const implementationSchema = z.object({
+  expectedPlanId: z.string().trim().min(1).max(128).optional(),
+  expectedPlanVersion: z.number().int().positive().safe().optional(),
+  confirmationId: z.string().trim().min(1).max(128).optional(),
+})
+
+export const executeMissionActionSchema = implementationSchema.extend({
   kind: z
     .enum([
       'wait',
@@ -495,6 +501,7 @@ export const routeSchemas = {
   createTurn: createTurnSchema,
   askThread: askThreadSchema,
   executeMissionAction: executeMissionActionSchema,
+  implementation: implementationSchema,
   sendMessage: sendMessageSchema,
   updateInterface: updateInterfaceSchema,
   resolveDecision: resolveDecisionSchema,

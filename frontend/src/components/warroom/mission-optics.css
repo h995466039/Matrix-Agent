@@ -1,0 +1,161 @@
+.task-workspace .task-tabs > button[aria-pressed=true] {
+  background: linear-gradient(transparent 38%, var(--accent-cyan-soft));
+}
+.task-workspace .task-tabs > button[aria-pressed=true]::after {
+  background: linear-gradient(90deg, var(--accent-cyan), var(--accent-emerald));
+  box-shadow: 0 -2px 12px color-mix(in srgb, var(--accent-cyan) 35%, transparent);
+}
+.task-workspace .task-tabs > button:focus-visible { outline-offset: -3px; border-radius: 5px; }
+.task-workspace .task-tabs > button:not(.task-history) { padding-inline: 8px; }
+.task-workspace .task-tabs { gap: 10px; }
+.task-workspace > .desk-scroll {
+  background: radial-gradient(ellipse 82% 250px at 30% 0%, color-mix(in srgb, var(--accent-cyan) 7%, transparent), transparent);
+}
+.task-workspace .task-summary { padding-top: clamp(18px, 3vh, 32px); }
+.task-workspace .task-meta .mono { font-size: .88rem; color: var(--accent-cyan); letter-spacing: .055em; }
+.task-workspace .task-turn-counts { margin-left: auto; }
+.task-workspace .task-toolbar { margin-block: 16px 20px; }
+.task-workspace .mission-dispatch {
+  --rail: var(--accent-cyan);
+  border-left: 2px solid var(--rail);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--rail) 8%, transparent), transparent 65%), var(--bg-surface);
+}
+.task-workspace .mission-dispatch[data-held=true] { --rail: var(--accent-amber); }
+.task-workspace .mission-dispatch strong { color: var(--rail); }
+[data-theme=dark] :is(.mission-dispatch, .desk-compose-tools) button.desk-primary:enabled {
+  background: var(--accent-emerald);
+  color: var(--bg-app);
+  box-shadow: none;
+}
+[data-theme=dark] :is(.mission-dispatch, .desk-compose-tools) button.desk-primary:enabled:hover {
+  background: color-mix(in srgb, var(--accent-emerald), white 18%);
+}
+.mission-phases { container: phase / inline-size; margin-bottom: 16px; }
+.mission-phase-strip {
+  display: grid;
+  grid-template-columns: repeat(5,minmax(0,1fr));
+  border: 1px solid var(--border-medium);
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--bg-surface), var(--bg-sidebar));
+  overflow: hidden;
+}
+.mission-phase-strip button {
+  --phase-tone: var(--text-muted);
+  display: grid;
+  position: relative;
+  align-items: center;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  color: var(--phase-tone);
+  gap: 2px 10px;
+  min-height: 64px;
+  padding: 11px 14px 14px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.mission-phase-strip button + button { border-left: 1px solid var(--border-subtle); }
+.mission-phase-strip button::before, .mission-phase-strip button::after { content: ''; position: absolute; inset: auto 8px 5px; height: 4px; pointer-events: none; }
+.mission-phase-strip button::before {
+  opacity: .42;
+  background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 7px);
+}
+.mission-phase-strip button::after { height: 2px; transform: scaleX(0); transform-origin: left; background: currentColor; }
+.mission-phase-strip button[data-done=true] { --phase-tone: var(--accent-emerald); }
+.mission-phase-strip button[aria-current=step] { --phase-tone: var(--accent-cyan); background: color-mix(in srgb, currentColor 9%, transparent); }
+.mission-phase-strip button[data-wait=true] { --phase-tone: var(--accent-amber); }
+.mission-phase-strip button[aria-current=step]::after, .mission-phase-strip button[aria-expanded=true]::after { transform: none; box-shadow: 0 0 8px currentColor; }
+.mission-phase-strip button:is(:hover,:focus-visible,[aria-expanded=true]) { background-color: color-mix(in srgb, var(--phase-tone) 15%, transparent); outline-offset: -3px; }
+.mission-phase-strip button[aria-expanded=true] { box-shadow: inset 0 0 0 1px var(--phase-tone); }
+.mission-phase-strip button > span {
+  grid-row: 1/3;
+  display: grid;
+  place-items: center;
+  font: 500 .84rem var(--font-mono);
+  width: 29px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+}
+.mission-phase-strip button[aria-current=step] > span { outline: 1px dashed currentColor; outline-offset: 2px; }
+.mission-phase-strip button > svg { grid-column: 3; grid-row: 1/3; }
+.mission-phase-strip button[aria-expanded=true] > svg { transform: rotate(180deg); }
+.mission-phase-strip strong { font-size: .96rem; }
+.mission-phase-strip small { color: var(--text-secondary); font: .8rem var(--font-mono); }
+.mission-phase-detail { padding: 0 14px 6px; margin-top: 5px; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); max-height: 32dvh; overflow: auto; }
+.mission-phase-detail header, .mission-phase-run { display: flex; align-items: center; min-height: 44px; flex-wrap: wrap; gap: 6px 10px; }
+.mission-phase-detail small, .mission-phase-run code { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.mission-phase-detail .desk-link, .mission-phase-run .desk-state { margin-left: auto; }
+.mission-phase-run { width: 100%; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.mission-phase-run:is(:hover,:focus-visible) { color: var(--accent-cyan); background: var(--accent-cyan-soft); }
+.mission-phase-detail p { font-size: .9rem; margin: 0 0 6px; }
+.task-workspace :is(.task-step,.task-repo,.room-repo) { position: relative; }
+.task-workspace :is(.task-step,.task-repo,.room-repo)[data-recipient=true] { box-shadow: inset 0 -2px var(--accent-emerald); }
+.task-workspace :is(.task-step,.task-repo)[data-peer=true], .room-repo:is([data-scope=true],[data-endpoint]) {
+  --link: var(--accent-cyan);
+  background: linear-gradient(95deg, color-mix(in srgb, var(--link) 11%, transparent), transparent);
+}
+.task-workspace :is(.task-step,.task-repo)[data-peer=true]::before, .room-repo:is([data-scope=true],[data-endpoint])::before {
+  content: '';
+  position: absolute;
+  inset: 4px -6px;
+  pointer-events: none;
+  --corner: linear-gradient(var(--link) 0 0);
+  background: var(--corner) left top / 8px 2px, var(--corner) left top / 2px 8px,
+    var(--corner) right bottom / 8px 2px, var(--corner) right bottom / 2px 8px;
+  background-repeat: no-repeat;
+}
+.room-aside .room-repo[data-endpoint=from] { --link: var(--accent-emerald); }
+.room-repo .room-endpoint { position: absolute; right: 6px; bottom: 13px; color: var(--link); font-weight: 600; }
+.room-event .room-marker { border: 1px solid color-mix(in srgb, var(--thread-color) 31%, transparent); }
+.room-event[data-preview=true] .room-marker { color: var(--bg-surface); background: var(--thread-color); box-shadow: 0 0 0 4px color-mix(in srgb, var(--thread-color) 12%, transparent); }
+.room-event[data-preview=true] header svg { color: var(--thread-color); }
+.room-event[data-preview=true] article { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--thread-color) 6%, transparent)); }
+.task-workspace .room-filters button, .room-scope select { font-variant-numeric: tabular-nums; }
+.task-workspace .room-editor:focus-within { border-color: var(--accent-cyan); box-shadow: 0 0 0 3px var(--accent-cyan-soft); }
+.desk-composer { --channel: var(--accent-cyan); }
+.desk-composer[data-route=direct] { --channel: var(--accent-emerald); }
+.desk-composer[data-route=missing] { --channel: var(--accent-amber); }
+.wr-root .desk-composer:focus-within {
+  border-color: var(--channel);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--channel) 11%, transparent);
+}
+.command-path { position: absolute; top: -1px; height: 2px; inset-inline: 14px; color: var(--channel); overflow: hidden; pointer-events: none; }
+.command-path::before, .command-path::after { position: absolute; content: ''; inset: 0; background: currentColor; }
+.command-path::before { transform-origin: left; transform: scaleX(.05); }
+.command-path::after { opacity: 0; background: linear-gradient(90deg, transparent 0 32%, currentColor 50%, transparent 68%); }
+.desk-composer:focus-within .command-path::before { transform: scaleX(.18); }
+.desk-composer .task-audience { color: var(--channel); background: color-mix(in srgb, var(--channel) 9%, transparent); }
+.desk-composer .task-audience:focus-within { outline: 2px solid var(--channel); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion=full] .mission-phase-strip button::after, [data-motion=full] .command-path::before { transition: transform .22s var(--ease); }
+  [data-motion=full] .mission-phase-strip button > svg { transition: transform .18s var(--ease); }
+  [data-motion=full] .mission-phase-detail { animation: mission-reveal .21s var(--ease); }
+  [data-motion=full] .desk-composer:focus-within .command-path::after { animation: command-trace .44s ease-out; }
+  [data-motion=full] .room-event[data-preview=true] header svg { animation: sender-trace .22s var(--ease); }
+  @keyframes mission-reveal { from { opacity: .1; transform: translateY(-5px); } }
+  @keyframes command-trace { from { opacity: .1; transform: translateX(-60%); } 40% { opacity: 1; } to { opacity: 0; transform: translateX(60%); } }
+  @keyframes sender-trace { from { opacity: .1; transform: translateX(-5px); } }
+}
+@container phase (max-width: 745px) {
+  .mission-phase-strip button { grid-template-columns: minmax(0,1fr) auto; padding: 9px 7px 12px; gap: 4px; }
+  .mission-phase-strip button > span { display: none; }
+  .mission-phase-strip button > svg { grid-column: 2; grid-row: 1; }
+  .mission-phase-strip small { grid-column: 1/-1; }
+}
+@container phase (max-width: 460px) {
+  .mission-phase-strip button { grid-template-columns: minmax(0,1fr); justify-items: center; gap: 5px; align-content: start; padding: 9px 1px 12px; }
+  .mission-phase-strip button > span { display: grid; grid-row: auto; width: 20px; font-size: .72rem; }
+  .mission-phase-strip button > svg { display: none; }
+  .mission-phase-strip strong { font-size: .83rem; }
+  .mission-phase-strip small { font-size: .71rem; text-align: center; }
+  .mission-phase-detail { padding-inline: 9px; }
+  .mission-phase-run { gap: 4px; text-align: left; padding-block: 6px; }
+  .mission-phase-run code { width: 100%; order: 1; }
+}
+@media (max-width: 620px) {
+  .task-workspace .task-turn-counts { margin-left: 0; }
+  .task-workspace .task-tabs > button:not(.task-history) { padding-inline: 1px; }
+  .task-workspace .task-tabs { gap: 10px; }
+  .task-workspace .task-tabs button:focus-visible { outline-offset: -2px; }
+  .desk-composer .task-audience, .desk-compose-tools button.desk-primary, .mission-phase-detail .desk-link { min-height: 44px; }
+  .task-workspace .task-byline { flex-wrap: wrap; }
+}

@@ -25,6 +25,7 @@ import type { EventBus } from './events.js'
 import type { RunManager, RunView } from './run-manager.js'
 import { defaultCoordinator } from './coordinator-defaults.js'
 import { loadDeliveries } from './collaboration/delivery.js'
+import { assertAssignmentEditable } from './assignment-gates.js'
 import { loadDispatchHolds } from './collaboration/dispatch-control.js'
 import { ApiError, notFound } from './errors.js'
 import { inspectProjectRepository, readProjectGitState } from './git.js'
@@ -799,6 +800,7 @@ export class MissionService {
     const status = patch.status ?? row.status
     const intent = patch.intent ?? row.intent ?? 'build'
     const brief = patch.brief !== undefined ? patch.brief.trim() : row.brief
+    if (intent !== row.intent || brief !== row.brief) assertAssignmentEditable(this.db, missionId)
     const briefEn =
       patch.briefEn !== undefined
         ? patch.briefEn.trim()

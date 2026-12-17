@@ -1,0 +1,84 @@
+.orbit-console {
+  container: orbit / inline-size; position: relative; isolation: isolate; min-width: 0;
+  color: #dcedff; border-radius: 14px; border: 1px solid #30475c;
+  background: radial-gradient(ellipse at 35% 46%, #112e46, transparent 68%), #091522;
+  overflow: hidden; font-size: .91rem;
+}
+.orbit-console::before, .orbit-hero::before {
+  position: absolute; inset: 0; z-index: -1; content: ''; pointer-events: none;
+  background: linear-gradient(#78baff0d 1px, transparent 1px) 0 0/26px 26px,
+    linear-gradient(90deg,#78baff0d 1px, transparent 1px) 0 0/26px 26px;
+  mask-image: radial-gradient(ellipse at center, black 35%, transparent 95%);
+}
+.orbit-console header, .orbit-console header span, .orbit-console footer, .orbit-console button { display: flex; align-items: center; gap: 6px; }
+.orbit-console header, .orbit-console footer { justify-content: space-between; padding: 5px 13px; min-height: 44px; flex-wrap: wrap; }
+.orbit-console header span { font-weight: 580; color: #caf8ff; }
+.orbit-console header button, .orbit-console footer button { font-size: .87rem; padding: 7px; color: #a1cfef; border-radius: 6px; }
+.orbit-console header button:hover, .orbit-console footer button:hover, .orbit-console .orbit-calls button:hover:enabled { background: #92bfff1c; }
+.orbit-console footer { font-size: .85rem; color: #a7bfd6; border-top: 1px solid #aacfff29; justify-content: flex-start; }
+.orbit-console footer span { margin-left: auto; color: #cce1f0; }
+.orbit-screen { display: grid; align-items: center; min-width: 0; }
+.orbit-instrument { width: 100%; max-height: 246px; display: block; overflow: visible; }
+.orbit-band { pointer-events: stroke; cursor: pointer; transition: opacity .28s; }
+.orbit-band:hover, .orbit-occupied { filter: drop-shadow(0 0 5px currentColor); }
+.orbit-flight { animation: orbit-rotation 15s linear infinite; transform-origin: 50% 50%; transform-box: view-box; }
+@keyframes orbit-rotation { to { transform: rotate(360deg); } }
+.orbit-channels { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; padding: 0 10px 10px; }
+.orbit-channels button { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 2px 6px; padding: 6px 2px; border: 1px solid #8eafcb33; background: #0a192b9c; border-radius: 8px; font: 500 .84rem var(--font-mono); }
+.orbit-channels button:is(:hover,[aria-pressed=true]) { border-color: currentColor; background: color-mix(in srgb,currentColor 12%,#091522); }
+.orbit-channels button i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor; }
+.orbit-channels b { grid-column: 1/-1; color: #effaff; font-size: 1.08rem; font-weight: 500; }
+.orbit-tape { background: #fac47c14; display: grid; align-items: center; font-size: .84rem; grid-template-columns: auto auto minmax(0,1fr) auto; padding: 7px 10px; gap: 6px; }
+.orbit-tape input { width: 100%; min-width: 0; accent-color: #ffc183; cursor: pointer; }
+.orbit-tape button { height: 36px; padding-inline: 5px; color: #ffce9a; }
+.orbit-tape small { grid-column: 1/-1; color: #ebd6b9; font-size: .82rem; }
+.orbit-console[data-archive=true] { border-color: #ca9256; }
+.orbit-console[data-archive=true] :is(header button, .orbit-tape strong) { color: #ffd395; }
+.orbit-console[data-archive=true] .orbit-flight { animation-play-state: paused; }
+.orbit-calls { max-height: 184px; overflow-y: auto; border-top: 1px solid #30475c; }
+.orbit-calls button, .orbit-calls p { padding: 11px 13px; width: 100%; font-size: .87rem; overflow-wrap: anywhere; }
+.orbit-calls button { text-align: left; min-height: 44px; }
+.orbit-calls button span { margin-left: auto; flex: none; }
+.orbit-calls button:disabled { opacity: 1; color: #c1d4e3; cursor: default; }
+.orbit-calls code { color: #a4cee9; }
+.control-home .orbit-hero { display: grid; grid-template-columns: 1fr 1.12fr; align-items: center; background: radial-gradient(ellipse at 71% 56%, #123453, transparent 55%), radial-gradient(ellipse at 0 100%,#153550,transparent 60%), #081322; border-color: #30475c; }
+.orbit-hero .orbit-console { border: none; background: none; padding: 12px 18px 10px; }
+.orbit-hero .orbit-console::before { display: none; }
+.orbit-hero .orbit-console header { min-height: 25px; }
+.orbit-hero .orbit-console footer { border-top: 0; padding-block: 0; }
+.control-home .orbit-hero p { max-width: 100%; }
+.control-home .orbit-kicker { color: #6defd5; }
+.control-home .hero-actions .desk-primary, .control-home .hero-actions .desk-primary:hover { background: #68eace; color: #0b2533; box-shadow: 0 3px 20px #5affcf29; }
+.control-home .hero-actions .desk-primary:hover { background: #95ffe3; }
+.cockpit-stage .turn-graph { position: relative; isolation: isolate; }
+.turn-graph::before { position: absolute; content: ''; inset: 0; z-index: -1; background: radial-gradient(ellipse at 15% 40%,var(--accent-emerald-soft),transparent 58%),radial-gradient(ellipse at 89% 70%,var(--accent-cyan-soft), transparent 50%); }
+.turn-graph .turn-node { position: relative; border-radius: 10px; overflow: hidden; background: color-mix(in srgb,var(--bg-surface) 91%,transparent); }
+.turn-node::before { position: absolute; top: 0; left: 15px; background: var(--tint); width: 28px; height: 2px; content: ''; box-shadow: 0 0 12px var(--tint); }
+.turn-graph .turn-node:hover { transform: translateY(-2px); }
+.turn-node[data-state=running] .turn-state i { animation: wr-pulse-dot 2s ease-in-out infinite; }
+.turn-edge::after { position: absolute; content: ''; z-index: -1; right: 0; width: 6px; height: 6px; border-radius: 50%; background: currentColor; box-shadow: 0 0 9px currentColor; animation: transfer-light 3.8s linear infinite; }
+@keyframes transfer-light { to { right: 97%; } }
+.cockpit-heading h1 { display: grid; gap: 3px; }
+.cockpit-heading h1::before { content: '01 / FLIGHT DECK'; letter-spacing: .14em; color: var(--accent-emerald); font: 500 .76rem var(--font-mono); }
+.cockpit-stage .cockpit-heading { flex-wrap: wrap; }
+.cockpit-heading .stage-plan { color: var(--accent-cyan); }
+.cockpit-side:has(.turn-focus:empty) .orbit-console { margin-top: 0; }
+@container orbit (min-width: 412px) {
+  .orbit-screen { grid-template-columns: minmax(0,1fr) 112px; }
+  .orbit-channels { grid-template-columns: 1fr; padding: 0; gap: 8px; }
+  .orbit-channels button { min-height: 54px; }
+}
+@container control (max-width: 864px) {
+  .cockpit-stage .orbit-console { order: 4; }
+  .control-home .orbit-hero { grid-template-columns: 1fr 1fr; }
+  .orbit-hero .orbit-console { padding: 10px; }
+}
+@container control (max-width: 670px) {
+  .control-home .orbit-hero { grid-template-columns: minmax(0,1fr); }
+  .control-home .orbit-copy { min-height: 0; padding-block: 20px 10px; background: none; }
+  .orbit-hero .orbit-console { padding-top: 0; }
+  .orbit-hero .orbit-console header { display: none; }
+  .orbit-instrument { max-height: 165px; }
+  .orbit-console header button, .orbit-console footer button, .orbit-tape button { min-height: 44px; }
+  .cockpit-heading .stage-plan, .cockpit-heading h1::before, .turn-edge::after { display: none; }
+}

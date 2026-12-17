@@ -25,7 +25,9 @@ export function CommandBar({ newIn, onEditSpace, onBack, ...props }: Props) {
   const choices = useTaskChoices()
   const choice = choices.find(option => option.value === intent) ?? choices[2]!
   const targetLabel = targetCode === 'ALL' ? t('全体仓库', 'Everyone') : `@${targetCode}`
-  const form = <form className="desk-composer" onSubmit={handleFormSubmit} aria-busy={sending}>
+  const form = <form className="desk-composer" data-route={newIn ? 'create' : invalidTarget ? 'missing' : targetCode === 'ALL' ? 'all' : 'direct'}
+    onSubmit={handleFormSubmit} aria-busy={sending}>
+    <span key={newIn ? intent : targetCode} className="command-path" aria-hidden="true" />
     <textarea
       ref={textareaRef} rows={newIn ? 4 : 1} value={command} readOnly={sending}
       aria-label={newIn ? t('任务描述', 'Task description') : t('发送消息', 'Message')}
@@ -47,7 +49,7 @@ export function CommandBar({ newIn, onEditSpace, onBack, ...props }: Props) {
     </div>}
     <div className="desk-compose-tools">
       {newIn ? <span className="compose-hint">{choice.hint}</span> : <label className="task-audience">
-        <Users size={15} /><span>{targetLabel}</span><ChevronDown size={13} />
+        {targetCode === 'ALL' ? <Users size={15} /> : <FolderGit2 size={15} />}<span>{targetLabel}</span><ChevronDown size={13} />
         <select aria-label={t('选择接收方', 'Choose audience')} value={targetCode} disabled={sending} onChange={e => {
           setTargetCode(e.target.value); setCaretPos(-1); textareaRef.current?.focus()
         }}>

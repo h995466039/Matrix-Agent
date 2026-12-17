@@ -8,10 +8,15 @@ import type { ProjectRowLite, RunRow, StepRow } from '../run-manager.js'
  */
 
 export function getSteps(db: RelayDatabase, runId: string): StepRow[] {
-    return db
-      .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC')
-      .all(runId) as unknown as StepRow[]
-  }
+  return getStepsForRuns(db, [runId])
+}
+
+export function getStepsForRuns(db: RelayDatabase, runIds: readonly string[]): StepRow[] {
+  if (!runIds.length) return []
+  return db
+    .prepare(`SELECT * FROM run_steps WHERE run_id IN (${runIds.map(() => '?').join(',')}) ORDER BY run_id, step_index`)
+    .all(...runIds) as unknown as StepRow[]
+}
 
 export function rawRun(db: RelayDatabase, runId: string): RunRow | undefined {
     return db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as unknown as RunRow | undefined

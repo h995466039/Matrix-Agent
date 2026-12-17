@@ -31,6 +31,8 @@ import type { SendCommand } from '../../state/useCommandComposer'
 import { useIntervention } from '../../state/useIntervention'
 import { useTabState } from '../../state/useTabState'
 import { ReplayControls } from './ReplayControls'
+import './mission-optics.css'
+import './warroom-cinema.css'
 import type {
   Approval,
   CollaborationSnapshot,
@@ -1088,7 +1090,16 @@ export function WarRoomCanvas({
   }
   return (
     <section className="task-workspace" aria-label={t('任务工作区', 'Task workspace')}>
-      <div className="task-tabs" role="group" aria-label={t('任务视图', 'Task view')}>
+      <div className="task-tabs" role="group" aria-label={t('任务视图', 'Task view')} onKeyDown={event => {
+        const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled')]
+        const index = tabs.indexOf(event.target as HTMLButtonElement)
+        if (index < 0 || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+        const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          Home: 0, End: tabs.length - 1 }[event.key]
+        if (next === undefined) return
+        event.preventDefault()
+        tabs[next].focus()
+      }}>
         {replaying ? <strong><Rewind size={15} />{t('回放中', 'Replaying')} · {formatClock(new Date(replayAt!))}</strong> : <>
           <button aria-pressed={overview} onClick={() => goTo('overview')}><LayoutList size={16} />{t('概览', 'Overview')}</button>
           <button aria-pressed={room} aria-label={t('协作现场', 'Live room')} onClick={() => goTo('room')}><Radio size={16} />{t('协作现场', 'Live room')}

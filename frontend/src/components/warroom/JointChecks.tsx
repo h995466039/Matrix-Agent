@@ -14,6 +14,7 @@ export function JointChecks({ snapshot }: { snapshot: CollaborationSnapshot }) {
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const id = snapshot.mission.id
+  const policy = snapshot.deliveryEvidence?.joint.required
   const revision = snapshot.actions.find(a => a.kind === 'accept_delivery')?.id
   const latest = snapshot.decisions.find(d => d.subjectType === 'joint_test')?.id
   const generation = useRef(0)
@@ -51,14 +52,15 @@ export function JointChecks({ snapshot }: { snapshot: CollaborationSnapshot }) {
   }
   const running = busy || data?.running
   const report = data?.report
-  const label = running ? t('联调执行中', 'Testing') : !data ? t('读取中', 'Loading') : data.stale
+  const label = error ? t('状态待核对', 'Status unconfirmed') : running ? t('联调执行中', 'Testing') : !data ? t('读取中', 'Loading') : data.stale
     ? t('旧报告已失效', 'Previous report stale') : report ? report.state === 'passed' ? t('联调通过', 'Passed') : t('联调失败', 'Failed')
     : data.reason ? reasons[data.reason] : t('本轮尚未联调', 'Not tested yet')
   return <section className="joint-tests" aria-label={t('跨仓联调', 'Joint tests')}>
     <header><button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <FlaskConical size={16} /><strong>{t('跨仓联调', 'Joint tests')}</strong>
-      <span data-state={data?.stale || running ? '' : report?.state}>{label}</span><ChevronDown size={14} /></button>
-      {data?.ready && <button className="desk-link" disabled={running} onClick={() => void run()}>
+      {policy !== undefined && <small>{policy ? t('签收必需', 'Required') : t('可选', 'Optional')}</small>}
+      <span data-state={error || data?.stale || running ? '' : report?.state}>{label}</span><ChevronDown size={14} /></button>
+      {data?.ready && <button className="desk-link" disabled={running || !!error} onClick={() => void run()}>
         {running ? <LoaderCircle className="spin" size={14} /> : <Play size={14} />}{t('运行联调', 'Run joint tests')}</button>}
     </header>
     {error && <p role="alert">{error} <button className="desk-link" onClick={() => setRefresh(n => n + 1)}><RefreshCw size={14} />{t('刷新', 'Refresh')}</button></p>}
@@ -66,7 +68,7 @@ export function JointChecks({ snapshot }: { snapshot: CollaborationSnapshot }) {
       <p>{t('本轮提交', 'Current commits')} · {data.projects.map(p => `${p.code} ${p.commit.slice(0, 9) || '—'}`).join(' / ')}</p>
       {report && <><small>{data.stale && t('历史报告 · ', 'Previous report · ')}{formatTimestamp(report.finishedAt, locale)} · {report.summary}</small>
         {data.stale && <p>{report.projects.map(p => `${p.code} ${p.commit.slice(0, 9)}`).join(' / ')}</p>}
-        {report.checks.map((check, index) => <div key={index} className="joint-result" data-state={check.passed ? 'passed' : 'failed'}>
+        {report.checks.map((check, index) => <div key={index} className="joint-result" data-state={data.stale || running ? '' : check.passed ? 'passed' : 'failed'}>
           {check.passed ? <Check size={14} /> : <CircleAlert size={14} />} {check.name}{check.detail && <small>{check.detail}</small>}
         </div>)}
       </>}

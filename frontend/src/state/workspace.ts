@@ -1,5 +1,17 @@
 import type { CollaborationSnapshot, HarnessConfig, Locale, Mission, MissionMessage, Run } from '../types'
 
+export type RunTarget = Pick<Run, 'id' | 'missionId' | 'projectId' | 'attempt'>
+
+export function matchesRun(target: RunTarget, actual: RunTarget) {
+  return actual.id === target.id && actual.missionId === target.missionId && actual.projectId === target.projectId
+    && !!actual.attempt && (target.attempt === undefined || target.attempt === actual.attempt)
+}
+
+export function resolveRunTarget(link?: RunTarget, selected?: RunTarget) {
+  if (!link) return selected
+  return selected && matchesRun(link, selected) ? selected : link
+}
+
 export function engineStatus(engine: HarnessConfig) {
   if (!engine.enabled) return 'disabled'
   return engine.lastProbeAt ? engine.status : 'unknown'
@@ -34,6 +46,10 @@ export function mergeMissionRuns(snapshot: CollaborationSnapshot | null, recent:
   for (const run of recent) {
     if (run.missionId !== snapshot.mission.id) continue
     const turn = byId.get(run.id)
+    if (turn && (run.attempt ?? 1) !== (turn.attempt ?? 1)) {
+      if ((run.attempt ?? 1) > (turn.attempt ?? 1)) byId.set(run.id, run)
+      continue
+    }
     // SSE can carry fresher running output, but a stale global summary must not reopen a finished turn.
     if (!turn || turn.state === run.state || !['passed', 'failed', 'completed', 'canceled'].includes(turn.state)) byId.set(run.id, run)
   }

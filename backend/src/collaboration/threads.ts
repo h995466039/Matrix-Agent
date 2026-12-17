@@ -2,6 +2,7 @@ import { CollaborationDomain, type CollaborationContext } from './domain.js'
 import type { MissionPlanService } from './plans.js'
 import type { Harness, MissionThread, MissionEdge, RelationType, MissionRelation, AnalysisRelation, EdgeState } from '../types.js'
 import { ApiError } from '../errors.js'
+import { assertAssignmentEditable } from '../assignment-gates.js'
 import { parseJson, nowIso, makeId } from '../util.js'
 import type { ArtifactView } from '../artifact-service.js'
 import { EdgeRow, RelationRow, canonicalPair, mapEdge, mapRelation } from './shared.js'
@@ -27,7 +28,25 @@ updateThread(
     },
   ): MissionThread {
     const thread = this.requireThreadInMission(missionId, threadId)
+    const changingAgent = patch.agentId !== undefined && patch.agentId !== (thread.agentId ?? null)
+    if (changingAgent && this.db.prepare(`SELECT 1 FROM runs run
+      JOIN assignment_missions link ON link.mission_id = run.mission_id
+      WHERE run.mission_id = ? AND run.thread_id = ? AND run.turn_kind IN ('work','verify')
+        AND run.state NOT IN ('passed','completed','failed','canceled') LIMIT 1`).get(missionId, threadId)) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '请先结束或取消当前蓝图的执行或验证回合，再切换智能体。',
+        'Finish or cancel the current blueprint work or verification turn before changing agents.',
+        { threadId },
+      )
+    }
     const agent = patch.agentId ? this.requireAgent(patch.agentId) : undefined
+    const nextRole = patch.role ?? agent?.name ?? thread.role
+    if (changingAgent || nextRole !== thread.role || (patch.initialTask ?? thread.initialTask) !== thread.initialTask ||
+        (patch.currentGoal ?? thread.currentGoal) !== thread.currentGoal) {
+      assertAssignmentEditable(this.db, missionId)
+    }
     const nextHarness = patch.harness ?? (agent ? (agent.harness as Harness) : thread.harness)
     if (nextHarness !== thread.harness) {
       if (this.hasUnfinishedTurn(thread.id)) {
@@ -59,7 +78,7 @@ updateThread(
          current_goal = ?, agent_id = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
-        patch.role ?? (agent ? agent.name : thread.role),
+        nextRole,
         nextHarness,
         patch.initialTask ?? thread.initialTask,
         patch.currentGoal ?? thread.currentGoal,
@@ -135,6 +154,7 @@ createEdge(
       )
       .get(missionId, from.id, to.id) as { id: string } | undefined
     if (!existing) {
+      if (gate === 'upstream_passed') assertAssignmentEditable(this.db, missionId)
       this.db
         .prepare(
           `INSERT INTO mission_edges(
@@ -175,6 +195,7 @@ deleteEdge(missionId: string, edgeId: string): void {
         edgeId,
       })
     }
+    if (edge.gate === 'upstream_passed') assertAssignmentEditable(this.db, missionId)
     const downstream = this.db
       .prepare(
         `SELECT id FROM runs WHERE thread_id = ? AND turn_state IN ('queued','running','review','waiting_reply','escalated') LIMIT 1`,

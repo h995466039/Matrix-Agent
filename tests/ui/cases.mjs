@@ -4,6 +4,8 @@ import { ok, waitFor } from './lib/harness.mjs'
 import { button, main, register } from './lib/workspace.mjs'
 import { warroomCases } from './warroom.mjs'
 import { todoPomodoroCase } from './todo-pomodoro.mjs'
+import { blueprintCase } from './blueprint.mjs'
+import { stationCase } from './station.mjs'
 
 async function authToken({ page, server, step }) {
   step('unauthorized')
@@ -139,6 +141,8 @@ export const cases = [
   { id: 'settings-persistence', suite: 'console', run: settings },
   { id: 'agent-profiles', suite: 'console', run: agentProfiles },
   { id: 'desktop-shell', suite: 'console', run: desktopShell },
+  blueprintCase,
+  stationCase,
   ...warroomCases,
   todoPomodoroCase,
 ]

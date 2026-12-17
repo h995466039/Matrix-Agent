@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import type { JointTestReport, JointTestStatus } from '../types.js'
-import type { RelayServices } from '../routes/types.js'
+import type { JointTestReport, JointTestStatus, Mission, MissionPlan, MissionStep, MissionVerification } from '../types.js'
+import type { CollaborationContext } from './domain.js'
 import { ApiError } from '../errors.js'
 import { CoordinatorKernel } from '../coordinator-kernel.js'
 import { runCommandCapture } from '../process.js'
@@ -21,7 +21,7 @@ export class JointTests {
   private readonly runner?: string
   private readonly runnerDigest?: string
 
-  constructor(private readonly services: RelayServices) {
+  constructor(private readonly services: Pick<CollaborationContext, 'db' | 'missions' | 'env' | 'events'>) {
     const file = services.env.integrationRunner
     if (!file || !path.isAbsolute(file) || !/\.[cm]?js$/i.test(file)) return
     try {
@@ -32,11 +32,17 @@ export class JointTests {
   }
 
   status(missionId: string): JointTestStatus {
-    const { db, missions, env } = this.services
+    const { db, missions } = this.services
     const mission = missions.getMissionOnly(missionId)
     const plan = currentPlan(db, missionId)
     const steps = listSteps(db, missionId).filter(step => step.planId === plan?.id)
     const checks = listVerifications(db, missionId).filter(v => v.planId === plan?.id)
+    return this.project(mission, plan, steps, checks)
+  }
+
+  project(mission: Mission, plan: MissionPlan | undefined, steps: MissionStep[], checks: MissionVerification[]): JointTestStatus {
+    const { db, env } = this.services
+    const missionId = mission.id
     const rows = db.prepare(`SELECT p.code,r.id AS runId,r.state, r.checkpoint_commit AS checkpoint,
         json_extract(r.evidence_json,'$.commit.sha') AS sha, r.attempt
       FROM mission_steps s JOIN runs r ON r.id=s.run_id AND r.mission_id=s.mission_id AND r.project_id=s.project_id
@@ -53,19 +59,20 @@ export class JointTests {
     const revision = sha256(JSON.stringify({ missionId, plan: plan?.id, rows, runner: this.runnerDigest,
       steps: steps.map(s => [s.id, s.runId, s.acceptedAt, s.acceptanceState]), checks: checks.map(v => [v.id, v.state]).sort(),
     }))
-    const latest = db.prepare(`SELECT evidence_json FROM mission_decisions WHERE mission_id=?
-      AND subject_type='joint_test' AND source='rule' ORDER BY rowid DESC LIMIT 1`).get(missionId) as { evidence_json: string } | undefined
+    const latest = db.prepare(`SELECT id, evidence_json FROM mission_decisions WHERE mission_id=?
+      AND subject_type='joint_test' AND source='rule' ORDER BY rowid DESC LIMIT 1`).get(missionId) as { id: string; evidence_json: string } | undefined
     const report = latest ? parseJson<JointTestReport | undefined>(latest.evidence_json, undefined) : undefined
     let reason: JointTestStatus['reason']
     if (!env.integrationRunner) reason = 'unconfigured'
     else if (!this.runnerDigest) reason = 'invalid_runner'
     else if (mission.phase !== 'completed' || mission.deliveryState !== 'pending' || mission.activeRuns || mission.dispatchHold ||
         plan?.state !== 'aligned' || !checks.length || checks.some(c => c.state !== 'passed') ||
-        rows.length !== steps.length || rows.some(r => !['completed','passed'].includes(r.state))) reason = 'not_ready'
+        rows.length !== steps.filter(step => step.acceptanceState !== 'waived').length ||
+        rows.some(row => !['completed','passed'].includes(row.state))) reason = 'not_ready'
     else if (projects.length < 2) reason = 'single_repo'
     else if (projects.some(p => !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(p.commit))) reason = 'missing_commit'
     return { revision, ready: !reason, reason, running: this.active.has(missionId), projects,
-      ...(report ? { report } : {}), stale: !!report && report.revision !== revision }
+      ...(report ? { report, reportId: latest?.id } : {}), stale: !!report && report.revision !== revision }
   }
 
   async start(missionId: string, revision: string): Promise<JointTestStatus> {

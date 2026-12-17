@@ -293,6 +293,7 @@ export class CoordinatorKernel {
   classifyVerification(input: {
     missionId: string
     planId: string
+    verificationDigest: string
     checks: Array<{ label: string; state: string; detail: string }>
   }): MissionDecision {
     const failed = input.checks.filter((check) => check.state === 'failed')
@@ -311,7 +312,7 @@ export class CoordinatorKernel {
           : decision === 'failed'
             ? `联合检查有 ${failed.length} 项没通过：${failed.map((item) => item.label).join('、')}`
             : `联合检查还有 ${pending.length} 项等你处理。`,
-      evidence: { checks: input.checks },
+      evidence: { checks: input.checks, verificationDigest: input.verificationDigest },
       state: decision === 'passed' ? 'resolved' : 'needs_human',
     })
   }

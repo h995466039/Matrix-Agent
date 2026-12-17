@@ -3,6 +3,7 @@ import type { MissionPlanService } from './plans.js'
 import { listInterfaces } from './steps-store.js'
 import type { MissionInterface } from '../types.js'
 import { ApiError } from '../errors.js'
+import { assertAssignmentEditable } from '../assignment-gates.js'
 import { sha256, nowIso } from '../util.js'
 import { currentPlan, listSteps, sqlUpdateStep, upsertProgress } from './steps-store.js'
 
@@ -57,6 +58,11 @@ updateInterface(
     const contractContent =
       patch.contractContent !== undefined ? patch.contractContent : row.contract_content
     const contentChanged = contractContent !== row.contract_content
+    const owner = (patch.ownerProjectCode ?? row.owner_project_code).toUpperCase()
+    if (!contentChanged && ((patch.topic ?? row.topic) !== row.topic || owner !== row.owner_project_code ||
+        (patch.contractRef ?? row.contract_ref) !== row.contract_ref)) {
+      assertAssignmentEditable(this.db, missionId)
+    }
     const state =
       patch.state ??
       (contentChanged ? 'proposed' : row.state)
@@ -69,7 +75,7 @@ updateInterface(
       )
       .run(
         patch.topic ?? row.topic,
-        (patch.ownerProjectCode ?? row.owner_project_code).toUpperCase(),
+        owner,
         patch.contractRef !== undefined ? patch.contractRef : row.contract_ref,
         contractContent,
         contractContent ? sha256(contractContent) : '',
@@ -89,7 +95,7 @@ updateInterface(
         interfaceId,
         row.from_project_code,
         row.to_project_code,
-        (patch.ownerProjectCode ?? row.owner_project_code).toUpperCase(),
+        owner,
         row.topic,
       )
     }

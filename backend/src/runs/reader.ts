@@ -3,7 +3,7 @@ import type { RelayDatabase } from '../db.js'
 import type { EventBus } from '../events.js'
 import type { WorktreeManager } from '../git.js'
 import type { RunLogWriter } from '../logs.js'
-import type { ArtifactService } from '../artifact-service.js'
+import type { ArtifactService, ArtifactView } from '../artifact-service.js'
 import {
   artifactMetadata,
   capabilitiesFor,
@@ -11,7 +11,6 @@ import {
   emptyResult,
   rowToRunEvent,
   rowToStep,
-  type ProjectRowLite,
   type RunEventRow,
   type RunRow,
   type RunView,
@@ -33,7 +32,22 @@ import type {
 import { ApiError } from '../errors.js'
 import { readLogPage } from '../logs.js'
 import { parseJson } from '../util.js'
-import { getSteps, rawRun } from './store.js'
+import { getSteps, getStepsForRuns, rawRun } from './store.js'
+
+const RUN_VIEW_SQL = `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
+    projects.code AS project_code, projects.name AS project_name, projects.name_en AS project_name_en
+  FROM runs JOIN missions ON missions.id = runs.mission_id JOIN projects ON projects.id = runs.project_id`
+
+function groupByRun<Item>(items: Item[], runIdOf: (item: Item) => string): Map<string, Item[]> {
+  const grouped = new Map<string, Item[]>()
+  for (const item of items) {
+    const runId = runIdOf(item)
+    const group = grouped.get(runId)
+    if (group) group.push(item)
+    else grouped.set(runId, [item])
+  }
+  return grouped
+}
 
 /**
  * Read-side projection of a run: views, event pages, logs and diffs.
@@ -56,13 +70,7 @@ export class RunReader {
 
   getRunView(runId: string, options: { eventLimit?: number; detail?: boolean } = {}): RunView {
     const row = this.db
-      .prepare(
-        `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
-                projects.code AS project_code, projects.name AS project_name,
-                projects.name_en AS project_name_en
-         FROM runs JOIN missions ON missions.id = runs.mission_id
-         JOIN projects ON projects.id = runs.project_id WHERE runs.id = ?`,
-      )
+      .prepare(`${RUN_VIEW_SQL} WHERE runs.id = ?`)
       .get(runId) as unknown as RunRow | undefined
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     // List endpoints only need the operator-facing summary. Full event history,
@@ -73,7 +81,17 @@ export class RunReader {
       : options.eventLimit
         ? this.getRecentRunEvents(runId, options.eventLimit)
         : this.getRunEvents(runId)
-    const steps = getSteps(this.db, runId)
+    return this.projectView(row, summary, getSteps(this.db, runId), this.artifactService.listForRun(runId), events)
+  }
+
+  private projectView(
+    row: RunRow,
+    summary: boolean,
+    stepRows: StepRow[],
+    artifactViews: ArtifactView[],
+    events: RunEvent[],
+  ): RunView {
+    const steps = stepRows
       .map(rowToStep)
       .map((step) => {
         if (step.state !== 'active') return step
@@ -85,16 +103,14 @@ export class RunReader {
         }
         return step
       })
-    const evidenceBase = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
-    const artifactViews = this.artifactService.listForRun(runId)
     const evidence: RunEvidence = {
       ...emptyEvidence(),
-      ...evidenceBase,
+      ...parseJson<Partial<RunEvidence>>(row.evidence_json, {}),
       artifacts: artifactViews.map(artifactMetadata),
     }
     const result = {
       ...emptyResult(row.harness),
-      ...parseJson<RunResult>(row.result_json, emptyResult(row.harness)),
+      ...parseJson<Partial<RunResult>>(row.result_json, {}),
     }
     if (summary) result.rawLogs = []
     const capabilities = parseJson<Capability[]>(
@@ -162,7 +178,7 @@ export class RunReader {
       idleSeconds,
       stalled,
       ...(row.pid ? { pid: Number(row.pid) } : {}),
-      ...(this.stopRequests.get(runId)?.state === 'canceled'
+      ...(this.stopRequests.get(row.id)?.state === 'canceled'
         ? { cancelRequested: true }
         : {}),
       result,
@@ -248,20 +264,36 @@ export class RunReader {
     const limit = Math.max(1, Math.min(filters.limit ?? 500, 2000))
     const offset = Math.max(0, filters.offset ?? 0)
     const rows = this.db
-      .prepare(
-        `SELECT runs.id FROM runs JOIN projects ON projects.id = runs.project_id ${where}
-         ORDER BY ${order} ${direction} LIMIT ? OFFSET ?`,
-      )
-      .all(...parameters, limit, offset) as Array<{ id: string }>
+      .prepare(`${RUN_VIEW_SQL} ${where} ORDER BY ${order} ${direction} LIMIT ? OFFSET ?`)
+      .all(...parameters, limit, offset) as unknown as RunRow[]
+    const total = Number(totalRow?.count ?? rows.length)
+    if (!rows.length) return { items: [], total }
+
+    const runIds = rows.map((row) => row.id)
+    const summary = filters.detail === false
+    const steps = groupByRun(getStepsForRuns(this.db, runIds), (step) => step.run_id)
+    const artifacts = groupByRun(this.artifactService.listForRuns(runIds), (item) => item.runId)
+    const events = summary ? undefined : groupByRun(this.listEventRows(runIds, filters.eventLimit), (event) => event.run_id)
     return {
-      items: rows.map((row) =>
-        this.getRunView(row.id, {
-          detail: filters.detail !== false,
-          ...(filters.eventLimit ? { eventLimit: filters.eventLimit } : {}),
-        }),
-      ),
-      total: Number(totalRow?.count ?? rows.length),
+      items: rows.map((row) => this.projectView(
+        row, summary, steps.get(row.id) ?? [], artifacts.get(row.id) ?? [], events?.get(row.id)?.map(rowToRunEvent) ?? [],
+      )),
+      total,
     }
+  }
+
+  private listEventRows(runIds: string[], limit?: number): RunEventRow[] {
+    if (!limit) {
+      return this.db
+        .prepare(`SELECT * FROM run_events WHERE run_id IN (${runIds.map(() => '?').join(',')}) ORDER BY run_id, seq`)
+        .all(...runIds) as unknown as RunEventRow[]
+    }
+    return this.db
+      .prepare(`SELECT run_events.* FROM json_each(?) AS requested CROSS JOIN run_events
+        WHERE run_events.seq IN (SELECT recent.seq FROM run_events AS recent
+          WHERE recent.run_id = requested.value ORDER BY recent.seq DESC LIMIT ?)
+        ORDER BY run_events.run_id, run_events.seq`)
+      .all(JSON.stringify(runIds), Math.max(1, Math.min(limit, 500))) as unknown as RunEventRow[]
   }
 
 

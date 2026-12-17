@@ -2,7 +2,7 @@ import type { RelayDatabase } from './db.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 15
+export const SCHEMA_VERSION = 16
 
 interface MissionRow {
   id: string
@@ -739,6 +739,67 @@ CREATE TABLE IF NOT EXISTS space_exchange_files (
 `)
 }
 
+function migrateV16(db: RelayDatabase): void {
+  addColumn(db, 'artifacts', 'attempt', 'INTEGER')
+  db.exec(`
+UPDATE artifacts SET attempt = 1 WHERE attempt IS NULL AND run_id IN (SELECT id FROM runs WHERE attempt = 1);
+
+CREATE TABLE IF NOT EXISTS brief_revisions (
+  brief_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  space_id TEXT NOT NULL REFERENCES spaces(id),
+  content_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (brief_id, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_brief_space ON brief_revisions(space_id, brief_id, revision);
+
+CREATE TABLE IF NOT EXISTS assignment_proposals (
+  id TEXT PRIMARY KEY,
+  brief_id TEXT NOT NULL,
+  brief_revision INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  base_proposal_id TEXT REFERENCES assignment_proposals(id),
+  content_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (brief_id, revision),
+  FOREIGN KEY (brief_id, brief_revision) REFERENCES brief_revisions(brief_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS assignment_confirmations (
+  id TEXT PRIMARY KEY,
+  proposal_id TEXT NOT NULL REFERENCES assignment_proposals(id),
+  digest TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  confirmed_at TEXT NOT NULL,
+  confirmed_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assignment_confirmation ON assignment_confirmations(proposal_id);
+
+CREATE TABLE IF NOT EXISTS assignment_bindings (
+  confirmation_id TEXT PRIMARY KEY REFERENCES assignment_confirmations(id),
+  plan_id TEXT NOT NULL REFERENCES mission_plans(id),
+  plan_version INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  bound_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignment_missions (
+  mission_id TEXT PRIMARY KEY REFERENCES missions(id),
+  proposal_id TEXT NOT NULL UNIQUE REFERENCES assignment_proposals(id),
+  confirmation_id TEXT NOT NULL REFERENCES assignment_confirmations(id),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignment_starts (
+  confirmation_id TEXT PRIMARY KEY REFERENCES assignment_bindings(confirmation_id),
+  mission_id TEXT NOT NULL REFERENCES assignment_missions(mission_id),
+  started_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assignment_start ON assignment_starts(mission_id);
+`)
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -836,6 +897,12 @@ export function runMigrations(db: RelayDatabase): void {
         decision_note = '原持锁回合或尝试不可验证，旧解锁申请已失效。'
         WHERE trigger_type = 'lockRelease' AND state = 'pending' AND holder_attempt IS NULL`)
       db.exec('PRAGMA user_version = 15')
+    })
+  }
+  if (version < 16) {
+    db.transaction(() => {
+      migrateV16(db)
+      db.exec('PRAGMA user_version = 16')
     })
   }
   db.prepare(

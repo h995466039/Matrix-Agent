@@ -3,6 +3,8 @@ import type {
   ApiSuccess,
   Approval,
   ArtifactItem,
+  Brief,
+  BriefContent,
   CockpitSnapshot,
   CollaborationSnapshot,
   CustomAgent,
@@ -30,6 +32,8 @@ import type {
   MissionThread,
   PlatformConfig,
   Project,
+  Proposal,
+  ProposalInput,
   Run,
   RunEvent,
   Space,
@@ -329,9 +333,11 @@ export function startMissionAnalysis(
 
 export function startMissionImplementation(
   missionId: string,
+  assignment?: Proposal,
 ): Promise<{ runs: Run[] }> {
   return request(`/missions/${encodeURIComponent(missionId)}/implement`, {
     method: 'POST',
+    ...(assignment ? assignmentStart(assignment) : {}),
   })
 }
 
@@ -550,6 +556,7 @@ export function executeMissionAction(
   actionId: string,
   kind?: MissionActionKind,
   rework?: { stepId: string; reason: string },
+  assignment?: Proposal,
 ): Promise<{
   action: MissionAction
   log: MissionActionLogEntry
@@ -557,7 +564,69 @@ export function executeMissionAction(
 }> {
   return request(
     `/missions/${encodeURIComponent(missionId)}/actions/${encodeURIComponent(actionId)}`,
-    { method: 'POST', body: JSON.stringify(kind ? { kind, ...rework } : {}) },
+    assignment && (kind === 'approve_plan' || kind === 'start_implementation')
+      ? assignmentStart(assignment, kind)
+      : { method: 'POST', body: JSON.stringify(kind ? { kind, ...rework } : {}) },
+  )
+}
+
+function assignmentStart(assignment: Proposal, kind?: MissionActionKind): RequestInit {
+  return {
+    method: 'POST',
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({
+      kind,
+      expectedPlanId: assignment.planId,
+      expectedPlanVersion: assignment.planVersion,
+      confirmationId: assignment.confirmation?.confirmationId,
+    }),
+  }
+}
+
+export type ProposalContent = Pick<ProposalInput, 'workPackages' | 'contracts' | 'rationale'>
+
+function blueprintWrite<Result>(path: string, input: object, key: string) {
+  return request<Result>(path, {
+    method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input),
+    signal: AbortSignal.timeout(30_000),
+  })
+}
+
+export function getSpaceBriefs(spaceId: string) {
+  return request<{ items: Brief[] }>(`/spaces/${encodeURIComponent(spaceId)}/briefs`, { signal: AbortSignal.timeout(15_000) })
+}
+
+export function getBrief(id: string, revision?: number) {
+  return request<{ brief: Brief }>(`/briefs/${encodeURIComponent(id)}${revision ? `?revision=${revision}` : ''}`, { signal: AbortSignal.timeout(15_000) })
+}
+
+export function saveBrief(spaceId: string, content: BriefContent, key: string, base?: Brief) {
+  return base
+    ? blueprintWrite<{ brief: Brief }>(`/briefs/${encodeURIComponent(base.briefId)}/revisions`, { ...content, expectedRevision: base.revision }, key)
+    : blueprintWrite<{ brief: Brief }>(`/spaces/${encodeURIComponent(spaceId)}/briefs`, content, key)
+}
+
+export function getProposal(id: string, revision?: number) {
+  return request<{ proposal: Proposal }>(`/proposals/${encodeURIComponent(id)}${revision ? `?revision=${revision}` : ''}`, { signal: AbortSignal.timeout(15_000) })
+}
+
+export function saveProposal(brief: Brief, content: ProposalContent, key: string) {
+  return blueprintWrite<{ proposal: Proposal }>(`/briefs/${encodeURIComponent(brief.briefId)}/proposals`, {
+    ...content, briefRevision: brief.revision, baseProposalId: brief.proposalId,
+  }, key)
+}
+
+export function confirmProposal(proposal: Proposal, key: string) {
+  const { briefRevision, revision: proposalRevision, assignmentDigest, planId, planVersion } = proposal
+  return blueprintWrite<{ proposal: Proposal }>(`/proposals/${encodeURIComponent(proposal.proposalId)}/confirm`, {
+    briefRevision, proposalRevision, assignmentDigest, planId, planVersion,
+  }, key)
+}
+
+export function materializeProposal(proposal: Proposal, key: string) {
+  return blueprintWrite<{ missionId: string; mission: Mission; proposal: Proposal }>(
+    `/proposals/${encodeURIComponent(proposal.proposalId)}/materialize`,
+    { confirmationId: proposal.confirmation?.confirmationId, expectedRevision: proposal.revision }, key,
   )
 }
 

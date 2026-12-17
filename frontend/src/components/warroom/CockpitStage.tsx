@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown, CircleCheckBig, Clock3, GitFork, Inbox,
   Layers, List, LockKeyhole, Network, Plus, ScanLine, Split, SquareTerminal,
 } from 'lucide-react'
 import { useLocale } from '../../LocaleContext'
 import { turnKey, type CockpitView } from '../../state/useCockpitView'
-import type { CockpitRun, CockpitSnapshot, Mission } from '../../types'
+import type { CockpitRequest, CockpitRun, CockpitSnapshot, Mission } from '../../types'
 import { formatClock, formatElapsed, formatTimestamp } from '../../utils'
 import { AgentBadge } from '../AgentBadge'
+import { SignalLinks } from '../station/SignalLinks'
+import { TurnLocator } from '../station/TurnLocator'
 import { plainState, plainTurn } from './plainLanguage'
 
 interface StageProps {
@@ -17,16 +19,20 @@ interface StageProps {
   view: CockpitView
   launch: () => void
   onOpenRun: (run: CockpitRun) => void
-  onOpenDecisions: () => void
+  onOpenRequest: (item: CockpitRequest) => void
   onOpenRepos: () => void
   onSelectMission: (missionId: string) => void
   children: ReactNode
+  orbit: ReactNode
+  onBlueprint: () => void
+  onTeam: () => void
   admin: ReactNode
 }
 
 function useLabels() {
   const { locale, t } = useLocale()
   const gate = {
+    assignment: t('分工待确认', 'Confirm assignment'),
     writer_lock: t('等待写锁', 'Writer lock'), capacity: t('等待槽位', 'Engine full'),
     upstream: t('等待上游', 'Upstream'), dispatch_hold: t('调度暂缓', 'On hold'),
     engine_disabled: t('引擎停用', 'Engine off'), approval: t('等待审批', 'Approval'),
@@ -57,7 +63,39 @@ function TurnState({ run }: { run: CockpitRun }) {
   </span>
 }
 
-function RequestSummary({ cockpit, missions, onOpenDecisions }: Pick<StageProps, 'cockpit' | 'missions' | 'onOpenDecisions'>) {
+function TurnOptics({ targetKey, fallbackKey, layout, previewing }: { targetKey: string; fallbackKey: string; layout: string; previewing: boolean }) {
+  const frame = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const overlay = frame.current
+    const surface = overlay?.parentElement
+    const nodes = surface ? Array.from(surface.querySelectorAll<HTMLElement>('.turn-node')) : []
+    const node = nodes.find(item => item.dataset.turnKey === targetKey)
+      ?? nodes.find(item => item.dataset.turnKey === fallbackKey)
+      ?? surface?.querySelector<HTMLElement>('.turn-node[aria-pressed=true]')
+    if (!overlay || !surface || !node) return
+    const align = () => {
+      const surfaceRect = surface.getBoundingClientRect()
+      const nodeRect = node.getBoundingClientRect()
+      const left = nodeRect.left - surfaceRect.left - 5
+      const top = nodeRect.top - surfaceRect.top - 5
+      const width = nodeRect.width + 10
+      const height = nodeRect.height + 10
+      overlay.style.transform = `translate(${left}px, ${top}px)`
+      overlay.style.width = `${width}px`
+      overlay.style.height = `${height}px`
+    }
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(surface)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [fallbackKey, layout, targetKey])
+  return <div className="turn-optics" data-preview={previewing} ref={frame} aria-hidden="true" hidden={!targetKey}>
+    <i /><i /><i /><i />
+  </div>
+}
+
+function RequestSummary({ cockpit, missions, onOpenRequest }: Pick<StageProps, 'cockpit' | 'missions' | 'onOpenRequest'>) {
   const { t } = useLocale()
   const first = cockpit?.requests[0]
   if (!first) return null
@@ -66,20 +104,20 @@ function RequestSummary({ cockpit, missions, onOpenDecisions }: Pick<StageProps,
     approval: t('待审批', 'Approval'), escalation: t('待答复', 'Reply'),
     decision: t('待裁决', 'Decision'), delivery: t('待签收', 'Sign-off'),
   }
-  return <button className="cockpit-request" onClick={onOpenDecisions}>
+  return <button className="cockpit-request" onClick={() => onOpenRequest(first)}>
     <strong><Inbox size={16} />{t('全局待办', 'Global inbox')} · {cockpit.requests.length}<ArrowUpRight size={15} /></strong>
     <span>{kinds[first.kind]} · {source ? t(source.name, source.nameEn || source.name) : first.missionId}</span>
     {first.kind !== 'delivery' && <small>{t(first.title, first.titleEn || first.title)}</small>}
   </button>
 }
 
-interface InspectorProps extends Pick<StageProps, 'onOpenRun' | 'onOpenDecisions' | 'onOpenRepos' | 'onSelectMission' | 'stale'> {
+interface InspectorProps extends Pick<StageProps, 'onOpenRun' | 'onOpenRequest' | 'onOpenRepos' | 'onSelectMission' | 'stale'> {
   cockpit: CockpitSnapshot
   run: CockpitRun
   holder?: CockpitRun
 }
 
-function TurnInspector({ cockpit, stale, run, holder, onOpenRun, onOpenDecisions, onOpenRepos, onSelectMission }: InspectorProps) {
+function TurnInspector({ cockpit, stale, run, holder, onOpenRun, onOpenRequest, onOpenRepos, onSelectMission }: InspectorProps) {
   const { agent, mission, space, state, t, locale } = useLabels()
   const engine = cockpit.resources.engines.find(item => item.harness === run.harness)
   const lock = cockpit.resources.locks.find(item => item.holderRunId === run.id && item.holderAttempt === run.attempt)
@@ -89,8 +127,9 @@ function TurnInspector({ cockpit, stale, run, holder, onOpenRun, onOpenDecisions
   const activity = t(run.currentActivity, run.currentActivityEn || run.currentActivity)
   const title = holder ? t(`等待 ${run.projectCode} 写锁`, `Waiting for ${run.projectCode} lock`)
     : lock ? t(`持有 ${lock.projectCode} 写锁`, `Holds ${lock.projectCode} lock`) : state(run)
-  return <section className="turn-inspector" aria-label={t('回合详情', 'Turn details')}>
+  return <section className="turn-inspector" data-state={run.state} aria-label={t('回合详情', 'Turn details')}>
     <h2><ScanLine size={16} />{t('回合详情', 'Turn details')}<small>{plainTurn(run.turnKind, locale)}</small></h2>
+    <div className="turn-scan" key={turnKey(run)} aria-hidden="true" />
     <div className="turn-identity"><Portrait run={run} large />
       <span className="line-title"><strong title={agent(run)}>{agent(run)}</strong><small>{space(run)} · {run.harness}</small></span>
       <TurnState run={run} />
@@ -109,7 +148,7 @@ function TurnInspector({ cockpit, stale, run, holder, onOpenRun, onOpenDecisions
         : <p>{activity || t('暂无活动记录', 'No recorded activity')}</p>}
       {!stale && lock && lock.waitingRunIds.length > 0 && <p>{t(`${lock.waitingRunIds.length} 个回合正在等待此锁。`, `${lock.waitingRunIds.length} turns waiting for this lock.`)}</p>}
       {holder && <button onClick={() => onOpenRun(holder)}><ArrowRight size={15} />{t('查看持锁回合', 'Inspect lock holder')}</button>}
-      {!holder && request && <button onClick={onOpenDecisions}><Inbox size={15} />{t('查看待办', 'View request')}</button>}
+      {!holder && request && <button onClick={() => onOpenRequest(request)}><Inbox size={15} />{t('查看待办', 'View request')}</button>}
       {!holder && lock && !request && !stale && <button onClick={onOpenRepos}><Layers size={15} />{t('管理仓库写锁', 'Manage repository lock')}</button>}
     </div>
     <div className="turn-facts">
@@ -128,6 +167,8 @@ export function CockpitStage(props: StageProps) {
   const { turns, summary, filter, selection, setSelection, mode, setMode, limit, setLimit } = view
   const inspector = useRef<HTMLDivElement>(null)
   const [automatic, setAutomatic] = useState('')
+  const [candidate, setCandidate] = useState('')
+  const [hovered, setHovered] = useState('')
   const holders = useMemo(() => {
     const found = new Map<string, CockpitRun>()
     if (!cockpit || stale) return found
@@ -147,11 +188,22 @@ export function CockpitStage(props: StageProps) {
   const first = turns.find(run => holders.has(run.id)) ?? turns.find(run => run.gate?.kind === 'approval' || run.gate?.kind === 'escalation')
     ?? turns.find(run => run.state === 'running') ?? turns[0]
   const selected = turns.find(run => turnKey(run) === (selection || automatic)) ?? (selection ? undefined : first)
+  const preview = turns.find(run => turnKey(run) === (hovered || candidate))
+  const probe = (run?: CockpitRun) => {
+    setHovered('')
+    setCandidate(run ? turnKey(run) : '')
+  }
+  useEffect(() => {
+    setCandidate('')
+    setHovered('')
+  }, [filter, view.spaceId, selection, mode])
   useEffect(() => {
     if (!selection && selected && !stale) setAutomatic(turnKey(selected))
     if (!selected) setAutomatic('')
   }, [selected, selection, stale])
   const select = (run: CockpitRun) => {
+    setCandidate('')
+    setHovered('')
     setSelection(turnKey(run))
     if (view.surface.current && view.surface.current.clientWidth < 865) inspector.current?.scrollIntoView({ block: 'nearest' })
   }
@@ -162,21 +214,32 @@ export function CockpitStage(props: StageProps) {
   const graphLimit = owner ? 6 : 8
   const visible = rest.slice(0, graphLimit)
   if (selected && !owner && !visible.includes(selected)) visible[graphLimit - 1] = selected
+  const previewProps = (run: CockpitRun) => ({
+    'data-preview': preview === run && selected !== run,
+    onPointerEnter: (event: React.PointerEvent) => { if (event.pointerType === 'mouse') setHovered(turnKey(run)) },
+    onPointerLeave: () => setHovered(''),
+    onFocus: (event: React.FocusEvent) => { if (event.target.matches(':focus-visible')) setHovered(turnKey(run)) },
+    onBlur: () => setHovered(''),
+  })
   const node = (run: CockpitRun) => {
     const external = !turnIds.has(run.id)
-    return <button key={turnKey(run)} className="turn-node" data-turn={run.id} data-state={run.state}
-      aria-pressed={selected === run} onClick={() => external ? onOpenRun(run) : select(run)}>
+    return <button key={turnKey(run)} className="turn-node" data-turn={run.id} data-turn-key={turnKey(run)} data-state={run.state}
+      {...(!external && previewProps(run))} aria-pressed={selected === run} onClick={() => external ? onOpenRun(run) : select(run)}>
+      <span className="turn-reticle" aria-hidden="true" />
       <span className="turn-card-title"><Portrait run={run} />
         <span className="line-title"><strong>{agent(run)}</strong><small>{mission(run)}</small></span>
         {external && <ArrowUpRight size={14} />}
       </span>
       <span className="turn-card-meta"><TurnState run={run} /><small>{run.projectCode} · {run.harness}</small></span>
+      <span className="turn-code" aria-hidden="true">{run.id} / {run.attempt}</span>
       {external && <small>{t('筛选外持有者', 'Holder outside scope')} · {space(run)}</small>}
     </button>
   }
   const filtering = filter !== 'all' || !!view.spaceId
   const filters = { all: t('全部', 'All'), waiting: t('等待', 'Waiting'), paused: t('暂停', 'Paused'), blocked: t('阻塞', 'Blocked') }
   const hasGraph = mode === 'graph' && turns.length > 0
+  const locator = turns.length > 1 && <TurnLocator turns={turns} selected={selected} preview={preview} onPreview={probe} onSelect={select}
+    label={run => `${agent(run)} · ${mission(run)} · ${run.projectCode} · ${run.id} / ${run.attempt}`} />
   return <div className="cockpit-stage desk-enter" data-graph={hasGraph}>
     <div className="cockpit-heading">
       <h1>{t('协作总览', 'Mission control')}</h1>
@@ -184,10 +247,14 @@ export function CockpitStage(props: StageProps) {
         <button aria-pressed={mode === 'graph'} onClick={() => setMode('graph')}><GitFork size={15} />{t('关系图', 'Graph')}</button>
         <button aria-pressed={mode === 'list'} onClick={() => setMode('list')}><List size={15} />{t('列表', 'List')}</button>
       </div>}
+      <button className="desk-outlined stage-plan" onClick={props.onBlueprint}><Layers size={15} />{t('拟分工', 'Plan')}</button>
       <button className="desk-primary" onClick={launch}><Plus size={16} />{t('新建任务', 'New task')}</button>
     </div>
     <div className="cockpit-main">
       {hasGraph && <section className="turn-graph" aria-label={t('协作现场', 'Collaboration map')}>
+        <TurnOptics targetKey={preview ? turnKey(preview) : selected ? turnKey(selected) : ''}
+          fallbackKey={selected ? turnKey(selected) : ''} previewing={!!preview && preview !== selected}
+          layout={[owner?.id, waiter?.id, ...visible.map(run => run.id)].join(':')} />
         <header><Network size={16} /><h2>{t('协作现场', 'Collaboration map')}</h2>
           {cockpit && <small><Clock3 size={13} />{stale ? t('上次同步', 'Last synced') : t('快照', 'Snapshot')} {formatClock(new Date(cockpit.generatedAt))}</small>}
         </header>
@@ -199,8 +266,10 @@ export function CockpitStage(props: StageProps) {
           {node(waiter)}
         </div>}
         {!!visible.length && <div className="turn-nodes">{visible.map(node)}</div>}
+        {locator}
         <footer><Split size={14} />{owner ? t('等待方 → 持锁方', 'Waiter → holder') : t('按实际回合展示', 'Recorded turns')}
           {rest.length > graphLimit && <button onClick={() => setMode('list')}>{t(`另有 ${rest.length - graphLimit} 个回合`, `${rest.length - graphLimit} more turns`)}<ArrowRight size={14} /></button>}
+          {rest.length <= graphLimit && <button onClick={props.onTeam}>{t('查看团队', 'View team')}<ArrowRight size={14} /></button>}
         </footer>
       </section>}
       {(!selected && (selection || filtering || !turns.length)) && <div className="turn-empty">
@@ -216,9 +285,10 @@ export function CockpitStage(props: StageProps) {
           <div>{(['all', 'waiting', 'paused', 'blocked'] as const).map(key => (summary[key] > 0 || key === filter) &&
             <button key={key} aria-pressed={filter === key} onClick={() => view.chooseFilter(key === filter ? 'all' : key)}>{filters[key]} {summary[key]}</button>)}</div>
         </header>
+        {!hasGraph && locator}
         {!!turns.length && <div className="turn-table">
           <div className="turn-labels"><span>{t('执行者 / 仓库', 'Agent / repo')}</span><span>{t('任务 / 空间', 'Task / space')}</span><span>{t('回合状态', 'Status')}</span><span>{t('历时', 'Elapsed')}</span></div>
-          {turns.slice(0, limit).map(run => <button key={turnKey(run)} data-turn={run.id} className="turn-row" data-state={run.state} aria-pressed={selected === run} onClick={() => select(run)}>
+          {turns.slice(0, limit).map(run => <button key={turnKey(run)} data-turn={run.id} className="turn-row" data-state={run.state} {...previewProps(run)} aria-pressed={selected === run} onClick={() => select(run)}>
             <span className="turn-card-title"><Portrait run={run} /><span className="line-title"><strong>{agent(run)}</strong><small>{run.projectCode} · {run.harness}</small></span></span>
             <span className="line-title"><strong>{mission(run)}</strong><small>{space(run)}</small></span>
             <TurnState run={run} /><time>{elapsed(run, cockpit.generatedAt)}</time>
@@ -226,6 +296,7 @@ export function CockpitStage(props: StageProps) {
           {turns.length > limit && <button className="desk-configure" onClick={() => setLimit(limit + 24)}>{t('更多回合', 'More turns')}<ChevronDown size={14} /></button>}
         </div>}
       </section>}
+      {selected && !stale && <SignalLinks key={turnKey(selected)} run={selected} onOpenMission={props.onSelectMission} />}
       <div className="cockpit-tasks">{children}</div>
     </div>
     <div className="cockpit-side">
@@ -233,6 +304,7 @@ export function CockpitStage(props: StageProps) {
         {selected && cockpit && <TurnInspector {...props} cockpit={cockpit} run={selected} holder={holder} />}
         <RequestSummary {...props} />
       </div>
+      {props.orbit}
       {admin}
     </div>
   </div>

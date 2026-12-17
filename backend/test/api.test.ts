@@ -397,6 +397,10 @@ test('Core REST lifecycle: health, bootstrap, config, probe, project, mission, P
     const retriedRun = await waitForRunState(app, abortedId, ['failed', 'waiting'])
     assert.ok(retriedRun.attempt >= 2)
     assert.ok(retriedRun.events.length > beforeCount)
+    assert.ok(abortedRun.evidence.artifacts.length && abortedRun.evidence.artifacts.every((artifact: { attempt: number }) => artifact.attempt === 1))
+    assert.ok(retriedRun.evidence.artifacts.length && retriedRun.evidence.artifacts.every((artifact: { attempt: number }) => artifact.attempt === 2))
+    const archive = await app.inject({ method: 'GET', url: `/api/v1/artifacts?runId=${abortedId}` })
+    assert.deepEqual(new Set(archive.json().data.items.map((artifact: { attempt: number }) => artifact.attempt)), new Set([1, 2]))
   } finally {
     await instance.close()
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 })

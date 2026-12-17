@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { BASE_SCHEMA, RelayDatabase } from '../src/db.js'
 import { makeTempDir } from './helper.js'
 
-test('v1 database migrates to v15, backfills threads/edges/turn fields and seeds agents', () => {
+test('v1 database migrates to v16, backfills threads/edges/turn fields and seeds agents', () => {
   const root = makeTempDir('relay-migration-')
   const filename = path.join(root, 'relay.db')
   const now = '2026-12-04T00:00:00.000Z'
@@ -86,11 +86,13 @@ test('v1 database migrates to v15, backfills threads/edges/turn fields and seeds
   const db = new RelayDatabase(filename)
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 15)
+    assert.equal(Number(version.user_version), 16)
     const meta = db
       .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
       .get() as { value: string }
-    assert.equal(meta.value, '15')
+    assert.equal(meta.value, '16')
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'assignment_bindings'").get())
+    assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('artifacts') WHERE name = 'attempt'").get())
     assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('approvals') WHERE name = 'holder_attempt'").get())
     assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('spaces') WHERE name = 'exchange_dir'").get())
     assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'exchange_baseline_json'").get())

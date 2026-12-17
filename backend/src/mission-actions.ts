@@ -19,6 +19,7 @@ export function buildMissionActions(input: {
   messages: MissionMessage[]
   plan?: MissionPlan
   pendingDeliveryRevision?: string
+  deliveryBlocked?: 'stale' | 'joint' | 'running'
 }): MissionAction[] {
   const { mission, threads, turns, messages, plan, pendingDeliveryRevision } = input
   if (mission.phase === 'canceled' || mission.status === 'canceled') return []
@@ -129,15 +130,20 @@ export function buildMissionActions(input: {
 
   if (finished) {
     if (pendingDeliveryRevision) {
+      const blocked = input.deliveryBlocked
+      const reason = blocked === 'stale' ? ['证据已变化，请退回或重新验证。', 'Evidence changed. Rework or revalidate before signing.']
+        : blocked === 'joint' ? ['需本轮跨仓联调通过后才能签收。', 'A passing joint test for this revision is required.']
+        : blocked === 'running' ? ['联调正在执行，完成后请重新核对证据。', 'Joint tests in progress. Review the results before signing.']
+        : ['确认本轮整体交付，不会自动合并分支。', 'Confirm this delivery without merging any branches.']
       actions.push({
         id: `accept-delivery-${pendingDeliveryRevision}`,
         kind: 'accept_delivery',
         label: '接受交付',
         labelEn: 'Accept delivery',
         tone: 'primary',
-        enabled: true,
-        reason: '记录对本轮整体交付的确认，不会合并任何分支。',
-        reasonEn: 'Confirm this delivery without merging any branches.',
+        enabled: !blocked,
+        reason: reason[0]!,
+        reasonEn: reason[1]!,
         source: 'coordinator',
       }, {
         id: `rework-delivery-${pendingDeliveryRevision}`,

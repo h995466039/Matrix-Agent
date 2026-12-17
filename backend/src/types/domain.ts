@@ -510,6 +510,7 @@ export interface JointTestStatus {
   reason?: 'unconfigured' | 'invalid_runner' | 'not_ready' | 'missing_commit' | 'single_repo'
   projects: JointTestReport['projects']
   report?: JointTestReport
+  reportId?: string
   stale: boolean
 }
 
@@ -673,6 +674,7 @@ export interface CrossReview {
 export interface ArtifactItem {
   id: string
   runId: string
+  attempt?: number
   missionId: string
   projectCode: string
   harness: Harness
@@ -1075,10 +1077,54 @@ export interface MissionDelivery {
   reason?: string
 }
 
+export interface DeliveryStepEvidence {
+  id: string
+  packageId?: string
+  projectCode: string
+  title: string
+  acceptanceState: StepAcceptanceState
+  acceptedBy?: string
+  acceptedAt?: string
+  acceptanceNote: string
+  runId?: string
+  attempt?: number
+  commit?: string
+  checkpoint?: string
+  tests?: { passed: number; failed: number; skipped: number }
+  diff?: { files: number; additions: number; deletions: number }
+  artifacts: Array<Pick<ArtifactItem, 'id' | 'kind' | 'name' | 'checksum'>>
+}
+
+export interface DeliveryEvidence {
+  revision: string
+  planId: string
+  planVersion: number
+  assignment?: {
+    proposalId: string
+    proposalRevision: number
+    confirmationId: string
+    assignmentDigest: string
+  }
+  steps: DeliveryStepEvidence[]
+  contracts: Array<Pick<MissionInterface, 'id' | 'version' | 'contractChecksum' | 'state'>>
+  verifications: Array<Pick<MissionVerification, 'id' | 'scope' | 'subject' | 'state'> & { checksum: string }>
+  verification: 'current' | 'stale' | 'legacy'
+  joint: {
+    required: boolean
+    revision: string
+    reportId?: string
+    reportRevision?: string
+    reportChecksum?: string
+    state: 'passed' | 'failed' | 'running' | 'stale' | 'not_run' | NonNullable<JointTestStatus['reason']>
+  }
+}
+
 export interface CollaborationSnapshot {
+  assignment?: import('../assignment-types.js').Proposal
   mission: Mission
   directions?: import('../collaboration/direction-types.js').MissionDirection[]
   delivery?: MissionDelivery
+  deliveryEvidence?: DeliveryEvidence
   threads: MissionThread[]
   edges: MissionEdge[]
   messages: MissionMessage[]

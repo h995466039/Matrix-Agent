@@ -9,7 +9,6 @@ import type { ManageModalKind } from '../components/warroom/ManageModals'
  * useState pairs, and so the canvas only receives the fields it renders.
  */
 export function useOverlayState() {
-  const [composeNewTaskMode, setComposeNewTaskMode] = useState(false)
   const [drawerMode, setDrawerMode] = useState<DrawerMode>(null)
   const [selectedNodeCode, setSelectedNodeCode] = useState<string | null>(null)
   const [manageModal, setManageModal] = useState<ManageModalKind>(null)
@@ -19,8 +18,6 @@ export function useOverlayState() {
   const [portfolioOpen, setPortfolioOpen] = useState(false)
 
   return {
-    composeNewTaskMode,
-    setComposeNewTaskMode,
     drawerMode,
     setDrawerMode,
     selectedNodeCode,

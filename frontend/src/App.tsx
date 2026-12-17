@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { mergeMissionRuns, pendingDecisions } from './state/workspace'
+import { mergeMissionRuns, pendingDecisions, resolveRunTarget, type RunTarget } from './state/workspace'
 import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog'
 import { DesktopTitleBar } from './components/DesktopTitleBar'
 import { NewSpaceDialog } from './components/NewSpaceDialog'
@@ -10,6 +10,8 @@ import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { WorkspaceHeader, WorkspaceHome } from './components/warroom/WorkspaceHome'
 import { WarRoomDrawer } from './components/warroom/WarRoomDrawer'
 import { WarRoomSidebar } from './components/warroom/WarRoomSidebar'
+import { StationDock } from './components/station/StationDock'
+import { CommandRing } from './components/station/CommandRing'
 import {
   acceptEvidence as apiAcceptEvidence,
   acceptMissionStep,
@@ -72,14 +74,17 @@ import {
 import { getCopy } from './i18n'
 import { useEventStream } from './state/useEventStream'
 import { useCockpitView } from './state/useCockpitView'
+import { recordDispatch, type FlightFrame } from './state/flightRecorder'
 import { useMissionSnapshot } from './state/missionSnapshot'
-import { readNavigation, useMissionSelection } from './state/useMissionSelection'
+import { useMissionSelection } from './state/useMissionSelection'
+import type { RequestTarget, StationRoute } from './state/stationRoute'
 import { useOverlayState } from './state/useOverlayState'
 import { usePreferences } from './state/usePreferences'
 import { useToast } from './state/useToast'
 import { LocaleProvider, useLocale } from './LocaleContext'
 import type {
   Approval,
+  CockpitRun,
   CockpitSnapshot,
   CustomAgent,
   Locale,
@@ -98,6 +103,9 @@ import type {
 const PortfolioGraph = lazy(() => import('./components/warroom/PortfolioGraph').then(module => ({ default: module.PortfolioGraph })))
 
 const WarRoomCanvas = lazy(() => import('./components/warroom/WarRoomCanvas').then(module => ({ default: module.WarRoomCanvas })))
+const BlueprintStudio = lazy(() => import('./components/blueprint/BlueprintStudio').then(module => ({ default: module.BlueprintStudio })))
+const AgentTeam = lazy(() => import('./components/station/AgentTeam').then(module => ({ default: module.AgentTeam })))
+const DeliveryCenter = lazy(() => import('./components/station/DeliveryCenter').then(module => ({ default: module.DeliveryCenter })))
 
 const EMPTY_CONFIG: PlatformConfig = {
   autonomyLevel: 'approve-critical',
@@ -170,26 +178,22 @@ function WarRoomApp({
   const [missions, setMissions] = useState<Mission[]>([])
   const [runs, setRuns] = useState<Run[]>([])
   const [approvals, setApprovals] = useState<Approval[]>([])
-  const [focusedApprovalId, setFocusedApprovalId] = useState('')
   const [capacity, setCapacity] = useState<EngineCapacity[]>([])
   const [cockpit, setCockpit] = useState<CockpitSnapshot | null>(null)
+  const [flightLog, setFlightLog] = useState<FlightFrame[]>([])
   const [syncFailed, setSyncFailed] = useState(false)
   const [expired, setExpired] = useState(false)
   const cockpitStale = !cockpit || cockpit.coverage !== 'complete' || expired || syncFailed
-  const cockpitView = useCockpitView(cockpit, spaces)
   const [threadHealth, setThreadHealth] = useState<ThreadHealth[]>([])
   const [inbox, setInbox] = useState<InboxItem[]>([])
-  const [globalInbox, setGlobalInbox] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [agents, setAgents] = useState<CustomAgent[]>([])
   const [config, setConfig] = useState<PlatformConfig>(EMPTY_CONFIG)
 
-  const { setSelectedSpaceId, setSelectedMissionId, selectedSpace, selectedMission } =
-    useMissionSelection({ missions, spaces })
+  const { route, go, closeInbox, selectedSpace, selectedMission } = useMissionSelection({ missions, spaces })
+  const cockpitView = useCockpitView(cockpit, spaces, route, go)
   const {
-    composeNewTaskMode,
-    setComposeNewTaskMode,
-    drawerMode,
+    drawerMode: localDrawer,
     setDrawerMode,
     selectedNodeCode,
     setSelectedNodeCode,
@@ -205,20 +209,45 @@ function WarRoomApp({
     setPortfolioOpen,
   } = useOverlayState()
 
-  const [inspectRun, setInspectRun] = useState<Pick<Run, 'id' | 'attempt' | 'missionId' | 'projectId'>>()
+  const [inspectRun, setInspectRun] = useState<RunTarget>()
   const [returnToHome, setReturnToHome] = useState(false)
-  const [home, setHome] = useState(() => readNavigation('relay.page') !== 'task')
+  const composeNewTaskMode = route.page === 'compose'
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [busy, setBusy] = useState(false)
-  const showHome = home || (!selectedMission && !selectedSpace)
+  const showHome = route.page === 'now'
+  const inTask = route.page === 'missions' || composeNewTaskMode
+  const linkedRun = useMemo(() => route.page === 'missions' && route.run && route.attempt && route.mission && route.project
+    ? { id: route.run, attempt: route.attempt, missionId: route.mission, projectId: route.project } : undefined,
+  [route.page, route.run, route.attempt, route.mission, route.project])
+  const linkedProject = linkedRun && projects.find(project => project.id === linkedRun.projectId)
+  const invalidTarget = loadState === 'ready' && (route.invalid || (route.mission && !selectedMission) ||
+    (linkedRun && (!linkedProject || !selectedMission?.projectIds.includes(linkedRun.projectId))) ||
+    (route.space && selectedSpace?.id !== route.space) || (inTask && !selectedSpace && !selectedMission))
+  const globalInbox = loadState === 'ready' && !!route.inbox
+  const pinnedRun = loadState === 'ready' && !invalidTarget ? linkedRun : undefined
+  const drawerMode = globalInbox ? 'decisions' : pinnedRun ? 'node' : localDrawer
+  const targetRun = resolveRunTarget(pinnedRun, inspectRun)
+  const nodeCode = pinnedRun ? linkedProject?.code ?? null : selectedNodeCode
+  const changeRun = useCallback((run: RunTarget | undefined) => {
+    setInspectRun(run)
+    if (run?.attempt && route.page === 'missions') {
+      go({ page: 'missions', mission: run.missionId, project: run.projectId, run: run.id, attempt: run.attempt }, true)
+      return
+    }
+    if (pinnedRun) {
+      go({ page: 'missions', mission: pinnedRun.missionId }, true)
+      setSelectedNodeCode(nodeCode)
+      setDrawerMode('node')
+    }
+  }, [route.page, go, pinnedRun, nodeCode, setDrawerMode, setSelectedNodeCode])
   useEffect(() => {
     if (loadState !== 'ready') return
     try {
-      sessionStorage.setItem('relay.page', showHome ? 'home' : 'task')
+      sessionStorage.setItem('relay.page', inTask ? 'task' : 'home')
       sessionStorage.setItem('relay.missionId', composeNewTaskMode ? '' : selectedMission?.id ?? '')
       sessionStorage.setItem('relay.spaceId', selectedSpace?.id ?? '')
     } catch { /* optional preference */ }
-  }, [showHome, loadState, composeNewTaskMode, selectedMission?.id, selectedSpace?.id])
+  }, [inTask, loadState, composeNewTaskMode, selectedMission?.id, selectedSpace?.id])
   const { toast, notify, dismiss } = useToast()
   const lastCockpit = useRef<CockpitSnapshot | null>(null)
   useEffect(() => {
@@ -279,6 +308,7 @@ function WarRoomApp({
           try {
             const next = data.missions.length ? await getCockpit() : null
             setCockpit(next)
+            setFlightLog(previous => next ? recordDispatch(previous, next) : [])
             setExpired(false)
             setSyncFailed(false)
           } catch {
@@ -314,7 +344,7 @@ function WarRoomApp({
   }, [cockpit])
 
 
-  const viewMissionId = !showHome && !composeNewTaskMode ? selectedMission?.id : undefined
+  const viewMissionId = route.page === 'missions' || route.page === 'deliveries' ? selectedMission?.id : undefined
   const { snapshot: latest, setSnapshot, reload: loadSnapshot, failed: snapshotFailed } = useMissionSnapshot(viewMissionId)
   const snapshot = latest?.mission.id === viewMissionId ? latest : null
   const missionRuns = useMemo(() => mergeMissionRuns(snapshot, runs), [snapshot, runs])
@@ -407,9 +437,6 @@ function WarRoomApp({
   }
 
   const pendingApprovals = approvals.filter(item => item.state === 'pending')
-  if (focusedApprovalId) {
-    pendingApprovals.sort((left, right) => Number(right.id === focusedApprovalId) - Number(left.id === focusedApprovalId))
-  }
   const inboxMessages = useMemo(() => {
     const merged = new Map<string, MissionMessage>(inbox.map(item => [item.id, item]))
     for (const item of snapshot?.escalations ?? []) if (item.state === 'pending') merged.set(item.id, item)
@@ -440,7 +467,7 @@ function WarRoomApp({
   const handleExecuteMissionAction = async (action: MissionAction, rework?: { stepId: string; reason: string }) => {
     if (!selectedMission) return false
     const ok = await submit(
-      () => apiExecuteMissionAction(selectedMission.id, action.id, action.kind, rework),
+      () => apiExecuteMissionAction(selectedMission.id, action.id, action.kind, rework, snapshot?.assignment),
       action.kind === 'approve_plan' || action.kind === 'start_implementation'
         ? t('已提交执行，请查看各回合的调度状态', 'Execution requested. Check each turn for dispatch status.')
         : t(action.label, action.labelEn),
@@ -480,9 +507,7 @@ function WarRoomApp({
           brief: text,
           intent,
         })
-        setSelectedMissionId(created.id)
-        setSelectedSpaceId(selectedSpace.id)
-        setComposeNewTaskMode(false)
+        go({ page: 'missions', mission: created.id }, true)
       }, intent === 'ask'
         ? t('问题已发送', 'Question sent')
         : t('任务已创建', 'Task created'))
@@ -516,10 +541,6 @@ function WarRoomApp({
   const handleSaveSpace = async (payload: CreateSpacePayload) => {
     if (editingSpace) {
       const updated = await apiUpdateSpace(editingSpace.id, payload)
-      if (selectedSpace?.id !== updated.id) {
-        setSelectedSpaceId(updated.id)
-        setSelectedMissionId('')
-      }
       setSpaceDialogOpen(false)
       setEditingSpace(null)
       await refreshAll(true)
@@ -527,10 +548,7 @@ function WarRoomApp({
     } else {
       const created = await apiCreateSpace(payload)
       setReturnToHome(true)
-      setHome(false)
-      setComposeNewTaskMode(true)
-      setSelectedSpaceId(created.id)
-      setSelectedMissionId('')
+      go({ page: route.page === 'blueprint' ? 'blueprint' : 'compose', space: created.id })
       setSpaceDialogOpen(false)
       await refreshAll(true)
       notify(t(`空间「${created.name}」已创建`, 'Space created'))
@@ -565,33 +583,49 @@ function WarRoomApp({
     bridge.close()
   }
 
-  const navigate = (spaceId: string, missionId: string, compose = false) => {
+  const navigate = (target: StationRoute) => {
     setInspectRun(undefined)
-    setSelectedSpaceId(spaceId)
-    setSelectedMissionId(missionId)
-    setComposeNewTaskMode(compose)
-    setHome(false)
+    go(target)
     setDrawerMode(null)
     setSelectedNodeCode(null)
     setPortfolioOpen(false)
   }
-  const openMission = (id: string) => navigate(missions.find(m => m.id === id)?.spaceId ?? '', id)
-  const openSpace = (id: string) => navigate(id, missions.find(m => m.spaceId === id)?.id ?? '')
-  const openHome = () => { setHome(true); setDrawerMode(null); setComposeNewTaskMode(false) }
+  const openMission = (id: string) => navigate({ page: 'missions', mission: id })
+  const openSpace = (id: string) => {
+    const first = missions.find(mission => mission.spaceId === id)
+    if (first) openMission(first.id)
+    else navigate({ page: 'compose', space: id })
+  }
+  const openRun = (run: Pick<CockpitRun, 'id' | 'attempt' | 'missionId' | 'projectId' | 'projectCode'>) => {
+    navigate({ page: 'missions', mission: run.missionId, project: run.projectId, run: run.id, attempt: run.attempt })
+  }
+  const openHome = () => navigate({ page: 'now' })
+  const openBlueprint = () => navigate({ page: 'blueprint', space: inTask ? selectedSpace?.id : cockpitView.spaceId,
+    mission: snapshot?.assignment ? selectedMission?.id : undefined })
+  const openTeam = () => navigate({ page: 'team', space: cockpitView.spaceId })
+  const openDeliveries = () => navigate({ page: 'deliveries' })
   const newSpace = () => { setEditingSpace(null); setSpaceDialogOpen(true) }
   const newTask = (spaceId: string) => {
     if (!spaceId) return newSpace()
-    setReturnToHome(showHome)
-    navigate(spaceId, selectedSpace?.id === spaceId ? selectedMission?.id ?? '' : '', true)
+    setReturnToHome(!inTask)
+    navigate({ page: 'compose', space: spaceId, mission: inTask && selectedSpace?.id === spaceId ? selectedMission?.id : undefined })
   }
   const editSpace = (space: Space) => { setEditingSpace(space); setSpaceDialogOpen(true) }
-  const openDecisions = (global: boolean, approvalId = '') => {
-    setFocusedApprovalId(approvalId)
-    setGlobalInbox(global)
+  const openInbox = (target?: RequestTarget) => {
+    setDrawerMode(null)
     setSelectedNodeCode(null)
-    setDrawerMode('decisions')
+    const background: StationRoute = invalidTarget ? { page: 'now' } : route
+    go({ ...background, inbox: target ? { kind: target.kind, id: target.id } : 'all' }, !!route.inbox)
   }
+  const openDelivery = (mission: string) => navigate({ page: 'deliveries', mission })
   const openSettings = () => setManageModal('settings')
+  const stationNav = { page: route.page, onHome: openHome, onBlueprint: openBlueprint, onTeam: openTeam,
+    onDeliveries: openDeliveries, onOpenDecisions: () => openInbox(), pendingDecisionsCount }
+  useEffect(() => {
+    const closeOverlays = () => { setDrawerMode(null); setSelectedNodeCode(null); setPortfolioOpen(false); setInspectRun(undefined) }
+    window.addEventListener('hashchange', closeOverlays)
+    return () => window.removeEventListener('hashchange', closeOverlays)
+  }, [setDrawerMode, setSelectedNodeCode, setPortfolioOpen])
 
   return (
     <div
@@ -599,6 +633,7 @@ function WarRoomApp({
       data-theme={theme}
       data-motion={config.motionMode}
       data-density={config.density}
+      data-page={route.page}
       data-drawer={drawerMode ? 'true' : undefined}
     >
       <DesktopTitleBar
@@ -608,23 +643,21 @@ function WarRoomApp({
 
       <div className="wr-shell">
         <WarRoomSidebar
+          {...stationNav}
           collapsed={sidebarCollapsed}
           cockpit={cockpit}
           spaces={spaces}
           missions={missions}
           selectedSpaceId={selectedSpace?.id ?? ''}
-          selectedMissionId={composeNewTaskMode ? '' : selectedMission?.id ?? ''}
-          pendingDecisionsCount={pendingDecisionsCount}
+          selectedMissionId={route.page === 'missions' ? selectedMission?.id ?? '' : ''}
           home={showHome}
           theme={theme}
           onToggleCollapse={() => setSidebarCollapsed(true)}
-          onHome={openHome}
           onSelectSpace={openSpace}
           onSelectMission={openMission}
           onCreateSpace={newSpace}
           onEditSpace={editSpace}
           onQuickNewTask={newTask}
-          onOpenDecisions={() => openDecisions(true)}
           onOpenRepos={() => setManageModal('repos')}
           onOpenAgents={() => setManageModal('agents')}
           onOpenSettings={openSettings}
@@ -635,7 +668,11 @@ function WarRoomApp({
 
         <main className="workspace">
           <WorkspaceHeader
+            shortcuts={<CommandRing {...stationNav} onPortfolio={() => setPortfolioOpen(true)}
+              deliveries={cockpit?.requests.filter(request => request.kind === 'delivery').length ?? 0}
+              running={cockpit?.summary.running} queued={cockpit?.summary.queued} />}
             home={showHome}
+            station={!inTask && !showHome}
             cockpit={cockpit}
             view={cockpitView}
             spaces={spaces}
@@ -647,7 +684,7 @@ function WarRoomApp({
             onExpand={() => setSidebarCollapsed(false)}
             onHome={openHome}
             onEditSpace={editSpace}
-            onOpenDecisions={() => openDecisions(true)}
+            onOpenDecisions={() => openInbox()}
             pending={pendingDecisionsCount}
             onNewTask={() => newTask(selectedSpace?.id ?? spaces[0]?.id ?? '')}
           />
@@ -657,13 +694,16 @@ function WarRoomApp({
             {t('，写锁操作已暂停。', '. Lock changes are disabled.')}
             <button className="desk-link" onClick={() => void refreshAll(true)}>{t('重新同步', 'Sync again')}</button>
           </div>}
-          <PageErrorBoundary resetKey={`workspace:${showHome}:${selectedMission?.id ?? 'none'}`}>
+          <PageErrorBoundary resetKey={`workspace:${route.page}:${selectedMission?.id ?? 'none'}`}>
           {snapshotFailed && <div role="alert" className="inline-alert is-danger">
             {t('任务详情同步失败，当前记录可能不完整。', 'Task sync failed. History may be incomplete.')}
             <button className="desk-link" onClick={() => void loadSnapshot(viewMissionId)}>{t('重试', 'Retry')}</button>
           </div>}
           <Suspense fallback={<div className="desk-fallback" role="status">{t('正在加载任务…', 'Loading task…')}</div>}>
-          {showHome ? <WorkspaceHome
+          {invalidTarget ? <div className="desk-fallback" role="status">
+            <p>{t('链接中的对象已不可用。', 'The linked object is unavailable.')}</p>
+            <button className="desk-primary" onClick={openHome}>{t('返回工作台', 'Back to workspace')}</button>
+          </div> : showHome || loadState !== 'ready' ? <WorkspaceHome
             loadState={loadState}
             onRetry={() => { setLoadState('loading'); void refreshAll() }}
             projects={projects}
@@ -675,14 +715,13 @@ function WarRoomApp({
             cockpit={cockpit}
             stale={cockpitStale}
             view={cockpitView}
-            onOpenRun={run => {
-              openMission(run.missionId)
-              setInspectRun({ id: run.id, attempt: run.attempt, missionId: run.missionId, projectId: run.projectId })
-              setSelectedNodeCode(run.projectCode)
-              setDrawerMode('node')
-            }}
+            onOpenRun={openRun}
+            flightLog={flightLog}
+            onBlueprint={openBlueprint}
+            onTeam={openTeam}
+            onOpenRequest={item => item.kind === 'delivery' ? openDelivery(item.missionId) : openInbox(item)}
             pending={pendingDecisionsCount}
-            onOpenDecisions={() => openDecisions(true)}
+            onOpenDecisions={() => openInbox()}
             onOpenPortfolio={() => setPortfolioOpen(true)}
             onProbe={() => runAction(() => probeHarnesses(), t('引擎探测完成', 'Probe complete'))}
             onEditSpace={editSpace}
@@ -692,7 +731,22 @@ function WarRoomApp({
             onSelectMission={openMission}
             onNewTask={newTask}
             onOpenRepos={() => setManageModal('repos')}
-          /> : <WarRoomCanvas
+          /> : route.page === 'blueprint' ? <BlueprintStudio
+            route={route} onNavigate={go} spaces={spaces} projects={projects} missions={missions} agents={agents}
+            initialSpaceId={selectedSpace?.id} initialMissionId={route.mission} onOpenMission={openMission} onQuickTask={newTask}
+            onRefresh={refreshAll} onCreateSpace={newSpace} />
+          : route.page === 'team' ? <AgentTeam cockpit={cockpit} agents={agents} route={route} stale={cockpitStale}
+            projects={projects} onNavigate={navigate} onOpenRun={openRun} onManage={() => setManageModal('agents')} />
+          : route.page === 'deliveries' ? <DeliveryCenter missions={missions} route={route} snapshot={snapshot}
+            busy={busy || cockpitStale || snapshotFailed} execute={handleExecuteMissionAction} onNavigate={navigate}
+            onOpenMission={openMission} onOpenRun={openRun} />
+          : <>
+          {(snapshot?.assignment || composeNewTaskMode) && <div className="station-assignment">
+            {composeNewTaskMode ? t('快速建任务会直接开始分析或问答。', 'Quick tasks start analysis or Q&A immediately.')
+              : snapshot?.assignment?.confirmation?.state === 'bound' ? t('已确认分工', 'Assignment confirmed') : t('请核对分工与当前计划', 'Review the assignment against the current plan')}
+            <button className="desk-link" onClick={openBlueprint}>{composeNewTaskMode ? t('先拟分工', 'Draft a blueprint') : t('查看任务蓝图', 'Review blueprint')}</button>
+          </div>}
+          <WarRoomCanvas
             key={composeNewTaskMode || !selectedMission ? `space:${selectedSpace?.id}` : selectedMission.id}
             sidebarCollapsed={sidebarCollapsed}
             space={selectedSpace}
@@ -702,7 +756,7 @@ function WarRoomApp({
             runs={missionRuns}
             agents={agents}
             pendingApprovals={pendingApprovals.filter(item => item.missionId === selectedMission?.id)}
-            selectedNodeCode={drawerMode === 'node' ? selectedNodeCode : null}
+            selectedNodeCode={drawerMode === 'node' ? nodeCode : null}
             busy={busy}
             composeNewTaskMode={composeNewTaskMode}
             onControl={async input => {
@@ -719,10 +773,10 @@ function WarRoomApp({
               return ok
             }}
             onEditSpace={editSpace}
-            onBack={selectedMission && !returnToHome ? () => setComposeNewTaskMode(false) : openHome}
+            onBack={selectedMission && !returnToHome ? () => openMission(selectedMission.id) : openHome}
             onSelectNode={(code, runId) => {
               const latestRun = cockpit?.runs.find(item => item.id === runId) ?? missionRuns.find(item => item.id === runId)
-              setInspectRun(runId ? {
+              changeRun(runId ? {
                 id: runId, attempt: latestRun?.attempt, missionId: selectedMission?.id ?? '',
                 projectId: projects.find(item => item.code.toUpperCase() === code.toUpperCase())?.id ?? '',
               } : undefined)
@@ -741,7 +795,7 @@ function WarRoomApp({
               setSelectedNodeCode(code)
               setDrawerMode('chat')
             }}
-            onOpenDecisions={() => openDecisions(false)}
+            onOpenDecisions={() => { setSelectedNodeCode(null); setDrawerMode('decisions') }}
             onFreezeInterface={(interfaceId) => {
               if (!selectedMission) return
               void runAction(
@@ -814,20 +868,21 @@ function WarRoomApp({
             onSubmitCommand={handleSubmitCommand}
             onExecuteMissionAction={handleExecuteMissionAction}
             onLogMissionAction={handleLogMissionAction}
-            onSetComposeNewTaskMode={setComposeNewTaskMode}
+            onSetComposeNewTaskMode={() => newTask(selectedSpace?.id ?? '')}
             onNotify={notify}
-          />}
+          /></>}
           </Suspense>
           </PageErrorBoundary>
+          {!inTask && <StationDock {...stationNav} />}
         </main>
       </div>
 
       <WarRoomDrawer
         mode={drawerMode}
-        nodeCode={selectedNodeCode}
-        inspectRun={inspectRun}
-        currentRun={inspectRun && cockpit?.runs.find(item => item.id === inspectRun.id)}
-        onChangeRun={setInspectRun}
+        nodeCode={nodeCode}
+        inspectRun={targetRun}
+        currentRun={targetRun && cockpit?.runs.find(item => item.id === targetRun.id)}
+        onChangeRun={changeRun}
         mission={snapshot?.mission ?? selectedMission}
         snapshot={snapshot}
         projects={projects}
@@ -836,17 +891,23 @@ function WarRoomApp({
         inbox={inboxMessages}
         missions={missions}
         globalInbox={globalInbox}
-        globalRequests={cockpit?.requests}
-        focusedApprovalId={focusedApprovalId}
+        globalRequests={cockpit?.requests ?? (hasMissions ? undefined : [])}
+        requestTarget={route.inbox === 'all' ? undefined : route.inbox}
+        onFocusRequest={openInbox}
+        onDelivery={openDelivery}
         onRefreshRequests={() => void refreshAll(true)}
         lockActionsDisabled={cockpitStale}
         onOpenMission={openMission}
         busy={busy}
         onClose={() => {
+          if (globalInbox) closeInbox()
+          else if (pinnedRun) go({ page: 'missions', mission: pinnedRun.missionId }, true)
+          setInspectRun(undefined)
           setDrawerMode(null)
           setSelectedNodeCode(null)
         }}
         onOpenRepoChat={(code) => {
+          if (pinnedRun) go({ page: 'missions', mission: pinnedRun.missionId }, true)
           setSelectedNodeCode(code)
           setDrawerMode('chat')
         }}
@@ -905,7 +966,7 @@ function WarRoomApp({
         onStartImplementation={() =>
           selectedMission
             ? runAction(
-                () => startMissionImplementation(selectedMission.id),
+                () => startMissionImplementation(selectedMission.id, snapshot?.assignment),
                 t('已提交执行，请查看各回合的调度状态', 'Execution requested. Check each turn for dispatch status.'),
               )
             : Promise.resolve()
@@ -1040,7 +1101,7 @@ function WarRoomApp({
         cockpitStale={cockpitStale}
         onOpenApproval={(approvalId) => {
           setManageModal(null)
-          openDecisions(true, approvalId)
+          openInbox({ kind: 'approval', id: approvalId })
         }}
         onUnlockRepo={(projectId, target) => submitForm(async () => {
           try {

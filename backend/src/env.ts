@@ -15,6 +15,7 @@ export interface RuntimeEnvironment {
   logsDir: string
   tempDir: string
   integrationRunner?: string
+  integrationRequired: boolean
   mediatorCommand?: string
   webDir: string
   requestBodyLimitBytes: number
@@ -95,6 +96,7 @@ export function loadEnvironment(
     logsDir: path.resolve(overrides.logsDir ?? source.RELAY_LOGS_DIR ?? path.join(dataDir, 'logs')),
     tempDir: path.resolve(overrides.tempDir ?? source.RELAY_TMP_DIR ?? path.join(dataDir, 'tmp')),
     integrationRunner: overrides.integrationRunner ?? source.RELAY_INTEGRATION_RUNNER?.trim(),
+    integrationRequired: overrides.integrationRequired ?? envBoolean(source.RELAY_INTEGRATION_REQUIRED, false),
     mediatorCommand: overrides.mediatorCommand ?? source.RELAY_MEDIATOR_COMMAND?.trim(),
     webDir: path.resolve(
       overrides.webDir ??

@@ -1,4 +1,5 @@
 import { dispatchBlocker } from './cockpit-gates.js'
+import { assignmentBlocked } from './assignment-gates.js'
 import type { CockpitAgent, CockpitEngine, CockpitLock, CockpitRequest, CockpitRun, CockpitSnapshot } from './cockpit-types.js'
 import { loadDeliveries } from './collaboration/delivery.js'
 import { loadDispatchHolds } from './collaboration/dispatch-control.js'
@@ -143,6 +144,7 @@ function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: strin
       const blocker = dispatchBlocker({
         id: run.id, projectId: run.projectId, harness: run.harness, turnKind: run.turnKind, turnState: run.turnState,
         canceled: canceledMissions.has(run.missionId), holdId: holdIds.get(run.missionId),
+        get assignmentBlocked() { return assignmentBlocked(db, run.missionId, { ...run, runId: run.id }) },
         running: engine.running, enabled: engine.enabled, maxConcurrency: engine.maxConcurrency,
         oneWriterPerRepo: config.oneWriterPerRepo, holderRunId: lock?.holderRunId, holderAttempt: lock?.holderAttempt,
         holderBlocked: !!lock && allRuns.get(lock.holderRunId)?.state === 'blocked',

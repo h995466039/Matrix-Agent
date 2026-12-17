@@ -11,12 +11,13 @@ import type { Run } from '../types'
 export function applyRunEvent(runs: Run[], type: string, payload: unknown): Run[] {
   if (type === 'run.updated' && payload && typeof payload === 'object') {
     const event = payload as { runId?: string; patch?: Partial<Run> }
-    if (!event.runId || !event.patch) return runs
+    const { patch } = event
+    if (!event.runId || !patch) return runs
     let touched = false
     const next = runs.map((run) => {
-      if (run.id !== event.runId) return run
+      if (run.id !== event.runId || (patch.attempt !== undefined && patch.attempt !== (run.attempt ?? 1))) return run
       touched = true
-      return { ...run, ...event.patch }
+      return { ...run, ...patch }
     })
     return touched ? next : runs
   }

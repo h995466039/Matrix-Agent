@@ -1,0 +1,100 @@
+.optic-station {
+  --optic-grid: color-mix(in srgb, var(--accent-cyan) 7%, transparent);
+  --optic-wash: color-mix(in srgb, var(--accent-cyan) 8%, transparent);
+  background: radial-gradient(ellipse at 76% 0%, var(--optic-wash), transparent 58%);
+}
+.optic-station .station-title small { display: flex; align-items: center; gap: 12px; }
+.optic-station .station-title small::after {
+  content: ''; width: 48px; height: 6px; opacity: .66;
+  background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 5px);
+}
+.optic-station .station-picker button {
+  position: relative; min-width: 0; border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-surface) 64%, transparent);
+}
+.optic-station .station-picker button:focus-visible { outline-offset: -3px; }
+.optic-station .station-picker button:is(:hover, [data-preview=true]) {
+  border-color: color-mix(in srgb, var(--accent-cyan) 50%, var(--border-medium));
+  background: var(--optic-wash);
+}
+.optic-station .station-picker button[aria-pressed=true] {
+  background: linear-gradient(105deg, var(--accent-emerald-soft), transparent), var(--bg-surface);
+  border-color: color-mix(in srgb, var(--accent-emerald) 56%, var(--border-medium));
+}
+.optic-station .station-picker button[aria-pressed=true]::before {
+  content: ''; position: absolute; inset: 23% auto 23% -1px; width: 3px; border-radius: 2px;
+  background: var(--accent-emerald); box-shadow: 0 0 10px var(--accent-emerald-soft);
+}
+.crew-layout .station-picker b { font: 500 .96rem var(--font-mono); }
+.crew-layout .station-detail { container: dossier / inline-size; }
+.crew-overview, .crew-layout .station-profile {
+  --lens: var(--accent-emerald);
+  position: relative; isolation: isolate; display: grid; grid-template-columns: 104px minmax(0, 1fr);
+  align-items: center; gap: 16px 20px; padding: 24px; margin-bottom: 24px;
+  border: 1px solid var(--border-medium); border-radius: 12px;
+  background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--lens) 11%, transparent), transparent 70%), var(--bg-surface);
+}
+.crew-layout .station-profile[data-preview=true] { --lens: var(--accent-cyan); border-style: dashed; }
+.crew-overview::before, .crew-layout .station-profile::before {
+  content: ''; position: absolute; pointer-events: none; inset: 0; z-index: -1; border-radius: inherit;
+  background: linear-gradient(var(--optic-grid) 1px, transparent 1px) 0 0/24px 24px,
+    linear-gradient(90deg, var(--optic-grid) 1px, transparent 1px) 0 0/24px 24px;
+  mask-image: linear-gradient(140deg, black 30%, transparent 85%);
+}
+.crew-overview::after, .crew-layout .station-profile::after {
+  content: ''; pointer-events: none; position: absolute; inset: 10px; color: var(--lens);
+  background: linear-gradient(currentColor 0 0) left top/14px 1px, linear-gradient(currentColor 0 0) left top/1px 14px,
+    linear-gradient(currentColor 0 0) right bottom/14px 1px, linear-gradient(currentColor 0 0) right bottom/1px 14px;
+  background-repeat: no-repeat;
+}
+.crew-stack { display: grid; grid-template-columns: repeat(2, 40px); place-content: center; gap: 4px; }
+.crew-overview p, .crew-layout .station-profile dt { display: flex; align-items: center; gap: 6px; }
+.crew-overview p { margin-top: 6px; }
+.crew-overview p svg { flex: none; color: var(--lens); }
+.crew-lens { position: relative; width: 100%; aspect-ratio: 1; display: grid; place-items: center; }
+.crew-lens::before, .crew-lens::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: repeating-conic-gradient(var(--lens) 0 1deg, transparent 1deg 6deg);
+  mask-image: radial-gradient(closest-side, transparent 90%, black 91% 98%, transparent 99%);
+}
+.crew-lens::after {
+  inset: 7%; mask-image: none; background: none; rotate: -34deg;
+  border: 2px solid color-mix(in srgb, var(--lens) 25%, transparent); border-block-color: var(--lens);
+}
+.crew-lens .agent-badge { width: 70%; }
+.crew-lens .agent-badge__mark { color: var(--lens); border-radius: 50%; }
+.crew-identity { display: grid; justify-items: start; gap: 3px; }
+.crew-identity code { letter-spacing: .08em; }
+.crew-identity h2 { line-height: 1.3; font-size: 1.56rem; }
+.crew-identity span { font-size: .96rem; color: var(--text-secondary); }
+.crew-identity small { font-size: .89rem; color: var(--lens); }
+.crew-layout .station-profile dl { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.crew-layout .station-profile dl > div + div { padding-inline-start: 14px; border-inline-start: 1px solid var(--border-medium); }
+.crew-layout .station-profile dd { margin-top: 6px; font: .9rem/1.55 var(--font-mono); }
+.crew-layout .station-call:is(:hover,:focus-visible) > svg { color: var(--accent-cyan); }
+.delivery-layout .station-picker section { --status: var(--accent-amber); }
+.delivery-layout .station-picker [data-status=accepted] { --status: var(--accent-emerald); }
+.delivery-layout .station-picker [data-status=reworking] { --status: var(--accent-violet); }
+.delivery-layout .station-picker h2 { display: flex; align-items: center; gap: 10px; color: var(--text-secondary); }
+.delivery-layout .station-picker h2::after { content: ''; height: 1px; flex: 1; background: linear-gradient(90deg, var(--border-medium), transparent); }
+.delivery-layout .station-picker button > svg:first-child { color: var(--status); }
+.delivery-layout .station-picker button + button { margin-top: 4px; }
+.delivery-layout .delivery-panel { border-radius: 12px; background-image: linear-gradient(110deg, var(--optic-wash), transparent 62%); }
+.delivery-layout .delivery-panel[data-state=accepted] { background-image: linear-gradient(110deg, var(--accent-emerald-soft), transparent 62%); }
+.delivery-layout .delivery-panel dd { font-variant-numeric: tabular-nums; }
+@container dossier (max-width: 560px) {
+  .crew-overview, .crew-layout .station-profile { grid-template-columns: 76px minmax(0, 1fr); gap: 12px; padding: 18px 16px; }
+  .crew-stack { grid-template-columns: repeat(2, 34px); }
+  .crew-stack .agent-badge { width: 34px; }
+  .crew-identity h2, .crew-overview h2 { font-size: 1.2rem; }
+  .crew-layout .station-profile dl { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+  .crew-layout .station-profile dl > div { display: grid; grid-template-columns: 40% minmax(0, 1fr); gap: 6px; align-items: start; }
+  .crew-layout .station-profile dl > div + div { padding: 0; border: none; }
+  .crew-layout .station-profile dd { text-align: end; margin: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-motion=full] .crew-lens::after { animation: crew-acquire .32s var(--ease); }
+  [data-motion=full] :is(.crew-identity, .delivery-layout .station-detail) { animation: optics-focus .2s var(--ease); }
+  @keyframes crew-acquire { from { rotate: -118deg; scale: 1.1; } }
+  @keyframes optics-focus { from { opacity: .55; transform: translateY(4px); } }
+}

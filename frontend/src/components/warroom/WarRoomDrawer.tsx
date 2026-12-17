@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   ArrowDown,
   ArrowRight,
   Bot,
@@ -8,6 +9,7 @@ import {
   ChevronDown,
   CircleCheck,
   Clock3,
+  Crosshair,
   FileDiff,
   FileBox,
   GitBranch,
@@ -43,7 +45,9 @@ import {
 } from '../../api'
 import type { RunDiffPayload } from '../../api'
 import { useFocusTrap } from '../../hooks'
-import { pendingDecisions } from '../../state/workspace'
+import type { RequestTarget } from '../../state/stationRoute'
+import { useTabState } from '../../state/useTabState'
+import { matchesRun, pendingDecisions, type RunTarget } from '../../state/workspace'
 import { headline, messageContext, messageMediation, messageStyle } from './conversation'
 import { pickLatestRun } from './orbitLayout'
 import { useLocale } from '../../LocaleContext'
@@ -83,8 +87,6 @@ import '../../styles/inspector.css'
 
 export type DrawerMode = 'node' | 'coordinator' | 'messages' | 'chat' | 'decisions' | null
 
-type RunTarget = Pick<Run, 'id' | 'missionId' | 'projectId' | 'attempt'>
-
 interface WarRoomDrawerProps {
   mode: DrawerMode
   nodeCode: string | null
@@ -100,7 +102,9 @@ interface WarRoomDrawerProps {
   missions: Mission[]
   globalInbox: boolean
   globalRequests?: CockpitRequest[]
-  focusedApprovalId: string
+  requestTarget?: RequestTarget
+  onFocusRequest: (item?: RequestTarget) => void
+  onDelivery: (missionId: string) => void
   onRefreshRequests: () => void
   lockActionsDisabled: boolean
   onOpenMission: (missionId: string) => void
@@ -145,12 +149,20 @@ function Timestamp({ value }: { value: string }) {
 
 // Drafts survive dismissal, but must never travel from a private chat to a broadcast.
 function useDrafts() {
-  const [values, setValues] = useState<Record<string, string>>({})
-  return (key: string) => ({
-    value: values[key] ?? '',
-    update: (value: string) => setValues((prev) => ({ ...prev, [key]: value })),
-    clear: () => setValues((prev) => prev[key] === values[key] ? { ...prev, [key]: '' } : prev),
-  })
+  const [values, setValues] = useTabState<Record<string, { value: string; mission?: string }>>('drawer:drafts', {})
+  return (key: string, mission?: string) => {
+    const saved = values[key]
+    return {
+      value: !mission || saved?.mission === mission ? saved?.value ?? '' : '',
+      update: (value: string) => setValues(previous => ({ ...previous, [key]: { value, mission } })),
+      clear: () => setValues(previous => {
+        if (previous[key]?.value !== saved?.value || previous[key]?.mission !== saved?.mission) return previous
+        const next = { ...previous }
+        delete next[key]
+        return next
+      }),
+    }
+  }
 }
 
 type DraftFor = ReturnType<typeof useDrafts>
@@ -511,7 +523,7 @@ function DecisionItems({
           <p className="ins-copy">{esc.body}</p>
           <Composer
             inline
-            draft={draftFor(`reply:${esc.id}`)}
+            draft={draftFor(`reply:${esc.id}`, esc.missionId)}
             placeholder={t('输入答复或裁决意见…', 'Type your decision…')}
             label={t('回复', 'Reply')}
             busy={busy}
@@ -540,35 +552,61 @@ function DecisionItems({
   )
 }
 
-function GlobalRequests(props: WarRoomDrawerProps & { draftFor: DraftFor; items: CockpitRequest[] }) {
+function GlobalRequests(props: WarRoomDrawerProps & { draftFor: DraftFor }) {
   const { t } = useLocale()
+  const { requestTarget: target, globalRequests: items } = props
+  const selected = target && items?.find(item => item.kind === target.kind && item.id === target.id)
+  const unsent = target?.kind === 'escalation' ? props.draftFor(`reply:${target.id}`) : undefined
   const byMission = new Map(props.missions.map(item => [item.id, item]))
   const byApproval = new Map(props.pendingApprovals.map(item => [item.id, item]))
   const byMessage = new Map(props.inbox.map(item => [item.id, item]))
-  const focused = (item: CockpitRequest) => Number(item.kind === 'approval' && item.id === props.focusedApprovalId)
-  const ordered = props.focusedApprovalId ? props.items.toSorted((left, right) => focused(right) - focused(left)) : props.items
-  return ordered.map(item => {
-    const key = `${item.kind}:${item.missionId}:${item.id}`
+  const render = (item: CockpitRequest) => {
     const mission = byMission.get(item.missionId)
     const approval = item.kind === 'approval' ? byApproval.get(item.id) : undefined
     const message = item.kind === 'escalation' ? byMessage.get(item.id) : undefined
     if (item.kind === 'delivery' && mission?.deliveryState === 'pending') {
-      return <article className="ins-section" key={key}>
+      return <article className="ins-section">
         <div className="ins-meta"><ShieldCheck size={16} />{t('待确认交付', 'Ready for sign-off')}<Timestamp value={mission.updated} /></div>
         <h3>{t(mission.name, mission.nameEn || mission.name)}</h3>
-        <button className="ins-link" onClick={() => props.onOpenMission(mission.id)}>{t('核对交付结果', 'Review delivery')}<ArrowRight size={15} /></button>
+        <button className="ins-link" onClick={() => props.onDelivery(mission.id)}>{t('核对交付结果', 'Review delivery')}<ArrowRight size={15} /></button>
       </article>
     }
     if (mission && (approval?.missionId === item.missionId || message?.missionId === item.missionId || item.decision?.missionId === item.missionId)) {
-      return <DecisionItems key={key} {...props} approvals={approval ? [approval] : []} escalations={message ? [message] : []}
+      return <DecisionItems {...props} approvals={approval ? [approval] : []} escalations={message ? [message] : []}
         decisions={item.decision ? [item.decision] : []} />
     }
-    return <article className="ins-section" key={key}>
+    return <article className="ins-section">
       <h3>{t(item.title, item.titleEn || item.title)}</h3>
       <p className="ins-copy ins-subtle">{t('详情尚未同步，需核对后再处理。', 'Details unavailable. Sync before acting.')}</p>
       <button className="ins-link" onClick={props.onRefreshRequests}>{t('重新同步', 'Sync again')}</button>
     </article>
-  })
+  }
+  if (items === undefined) return <div className="ins-section" role="status">
+    {t('尚未同步全局待办。', 'Global inbox not synced yet.')}
+    <button className="ins-link" onClick={props.onRefreshRequests}>{t('重新同步', 'Sync again')}</button>
+  </div>
+  if (target) return <div className="ins-request" data-selected="true">
+    <div className="ins-request-bar">
+      <button className="ins-link" onClick={() => props.onFocusRequest()}><ArrowLeft size={15} />{t('全部待办', 'All requests')}</button>
+      <code>{target.id}</code>
+    </div>
+    {selected ? render(selected) : <div className="ins-section">
+      <p role="status">{t('这条待办已处理或不再可用。', 'This request has been handled or is no longer available.')}</p>
+      {unsent?.value && <>
+        <h3>{t('未发送的草稿 · 只读', 'Unsent draft · Read only')}</h3>
+        <p className="ins-copy">{unsent.value}</p>
+        <button className="ins-link" onClick={unsent.clear}>{t('丢弃草稿', 'Discard draft')}</button>
+      </>}
+    </div>}
+  </div>
+  if (!items.length) return <EmptyState icon={CircleCheck}>{t('当前没有待处理事项。', 'No pending decisions.')}</EmptyState>
+  return items.map(item => <div className="ins-request" key={`${item.kind}:${item.missionId}:${item.id}`}>
+    <div className="ins-request-bar">
+      <button className="ins-link" onClick={() => props.onFocusRequest(item)}><Crosshair size={15} />{t('聚焦此项', 'Focus request')}</button>
+      <code>{item.id}</code>
+    </div>
+    {render(item)}
+  </div>)
 }
 
 function Coordinator({
@@ -750,11 +788,6 @@ function Coordinator({
       )}
     </div>
   )
-}
-
-function matchesRun(target: RunTarget, actual: RunTarget) {
-  return actual.id === target.id && actual.missionId === target.missionId && actual.projectId === target.projectId
-    && !!actual.attempt && (target.attempt === undefined || target.attempt === actual.attempt)
 }
 
 function usePinnedRun(target: RunTarget | undefined, current: WarRoomDrawerProps['currentRun'], onChange: WarRoomDrawerProps['onChangeRun']) {
@@ -1148,7 +1181,7 @@ export function WarRoomDrawer(props: WarRoomDrawerProps) {
   useFocusTrap(!!mode, dialog, onClose)
   useEffect(() => {
     if (mode) closeButton.current?.focus({ preventScroll: true })
-  }, [mode, nodeCode])
+  }, [mode, nodeCode, props.requestTarget?.kind, props.requestTarget?.id])
 
   const code = nodeCode?.toUpperCase() ?? ''
   const project = projects.find((p) => p.code.toUpperCase() === code)
@@ -1264,14 +1297,9 @@ export function WarRoomDrawer(props: WarRoomDrawerProps) {
         </header>
         {mode === 'coordinator' && <Coordinator key={mission?.id} {...props} draftFor={draftFor} />}
         {mode === 'decisions' && (
-          <div className="wr-drawer__body" tabIndex={0}>
-            {pending ? index ? <GlobalRequests {...props} items={index} draftFor={draftFor} /> : requests
+          <div className="wr-drawer__body" tabIndex={0} key={props.requestTarget ? `${props.requestTarget.kind}:${props.requestTarget.id}` : 'all'}>
+            {global ? <GlobalRequests {...props} draftFor={draftFor} /> : pending ? requests
               : <EmptyState icon={CircleCheck}>{t('当前没有待处理事项。', 'No pending decisions.')}</EmptyState>}
-            {!index && deliveries.map(item => <article className="ins-section" key={item.id}>
-              <div className="ins-meta"><ShieldCheck size={16} />{t('待确认交付', 'Ready for sign-off')}<Timestamp value={item.updated} /></div>
-              <h3>{t(item.name, item.nameEn || item.name)}</h3>
-              <button className="ins-link" onClick={() => props.onOpenMission(item.id)}>{t('核对交付结果', 'Review delivery')}<ArrowRight size={15} /></button>
-            </article>)}
           </div>
         )}
         {mode === 'node' && (unavailable ? (

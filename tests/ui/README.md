@@ -24,7 +24,10 @@ uses a temporary browser profile, never an existing signed-in session.
 | Command | Cases |
 |---|---|
 | `npm run test:acceptance -- --api-only` | 23 shared HTTP scenarios plus bearer-token checks; no browser |
-| `npm run test:acceptance -- --ui-only` | All fourteen Playwright cases |
+| `npm run test:acceptance -- --ui-only` | All Playwright cases |
+| `node tests/ui/run-all.mjs --ui-only --filter blueprint-authorization` | Draft recovery, two-repository proposals, historical brief/proposal and work-package deep links, invalidation and explicit dispatch authorization |
+| `node tests/ui/run-all.mjs --ui-only --filter approval-decision` | Focus an escalation by type and ID, restore its reply on reload, reject mismatched or resolved links and handle a separate approval |
+| `node tests/ui/run-all.mjs --ui-only --filter station-navigation` | Command ring, team profiles, cross-space sign-off, attempt and artifact checksum tracing, pinned and stale delivery revisions, mobile navigation |
 | `node tests/ui/run-all.mjs --ui-only --filter live-collaboration` | In-flight updates, file handoff, isolated note/direction/reply drafts, refresh recovery, resume vs explicit start in the room |
 | `node tests/ui/run-all.mjs --ui-only --filter shared-repo-contention` | Scoped HUD, turn graph and inspector at desktop and mobile widths, external holder, stale-sync protection, queue promotion, unlock request and approval |
 | `node tests/ui/run-all.mjs --ui-only --filter 'direction-joint|joint-missing-field'` | Joint test over disposable commits, both the passing and the missing-field failure paths |
@@ -38,6 +41,30 @@ uses a temporary browser profile, never an existing signed-in session.
 Use `--headed` to show the browser or `--keep` to retain the run's scratch
 directory. `--filter` is a regular expression on case IDs. Incompatible modes,
 unknown options and a selection with no cases are errors, not successful skips.
+
+## D10 cockpit performance
+
+After building, run `npm run benchmark:cockpit` separately from acceptance.
+The default is 30 samples per metric. `npm run benchmark:cockpit -- --samples 3`
+is a smoke check only. The command prints the temporary `summary.json` path
+with raw samples, machine details and nearest-rank P95s. A full run exits
+nonzero if any P95 exceeds its budget.
+
+Local result (2026-12-16, 30 samples each): Windows 10.0.26300 x64, Intel
+Core i5-10600KF (12 logical cores), 32 GiB RAM, Node 25.8.0, headless Chrome
+158.0.8127.109 at 1440 × 900. Timing includes two animation frames after each
+DOM check.
+
+| Measurement | P95 | Budget |
+|---|---:|---:|
+| Warm reload to a visible, clickable turn card | 179.2 ms | 2,000 ms |
+| Cached card click to matching turn ID and attempt in the inspector | 60.7 ms | 150 ms |
+| Backend space rename via `space.updated` SSE to updated inspector | 620 ms | 1,000 ms |
+
+The isolated SQLite fixture contains 20 spaces, 200 in-flight turns and 1,000
+completed turns. The run also verified that turn details load on demand,
+including history outside the bootstrap window. These are synthetic localhost
+measurements, not real engine runtimes, remote latency or user testing.
 
 ## Isolation and diagnostics
 

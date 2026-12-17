@@ -1,5 +1,8 @@
 import { CollaborationDomain, type CollaborationContext } from './domain.js'
 import { revalidationForPlan } from './direction-receipts.js'
+import { assignmentBlocked, hasAssignmentStart } from '../assignment-gates.js'
+import { deliveryInputs, verificationDigest } from './delivery.js'
+import { missionAssignment } from '../assignment-store.js'
 import type { MissionPlanService } from './plans.js'
 import { currentPlan, insertVerification, listInterfaces, listSteps, listVerifications, sqlUpdateStep, upsertProgress } from './steps-store.js'
 import { nowIso, parseJson } from '../util.js'
@@ -33,6 +36,7 @@ export class MissionVerificationService extends CollaborationDomain {
   }
 
 startVerification(missionId: string): void {
+    if (assignmentBlocked(this.db, missionId)) return
     const { phase } = this.missionRow(missionId)
     if (phase === 'canceled' || phase === 'completed') return
     const plan = currentPlan(this.db, missionId)
@@ -172,6 +176,8 @@ finalizeVerification(missionId: string): void {
     }
     const mission = this.missionRow(missionId)
     if (mission.phase !== 'verifying') return
+    const assignment = missionAssignment(this.db, missionId)
+    if (assignment && !hasAssignmentStart(this.db, assignment)) return
     const revalidation = revalidationForPlan(this.db, missionId, plan.id)
     this.db
       .prepare(
@@ -240,7 +246,8 @@ finalizeVerification(missionId: string): void {
         detail: detail ?? '',
       })
     }
-    for (const item of listInterfaces(this.db, missionId).filter((edge) => edge.planId === plan.id)) {
+    const interfaces = listInterfaces(this.db, missionId).filter((edge) => edge.planId === plan.id)
+    for (const item of interfaces) {
       const contractReady = Boolean(item.contractChecksum.trim())
       const passed =
         contractReady && (item.state === 'aligned' || item.state === 'frozen')
@@ -290,12 +297,13 @@ finalizeVerification(missionId: string): void {
           : '仓库或接口契约检查仍有未通过项，未执行端到端联调。',
       )
     }
+    const verified = listVerifications(this.db, missionId).filter((item) => item.planId === plan.id)
     const decision = this.kernel.classifyVerification({
       missionId,
       planId: plan.id,
       checks: allChecks,
+      verificationDigest: verificationDigest(deliveryInputs(this.db, plan, steps, interfaces, verified, assignment)),
     })
-    const verified = listVerifications(this.db, missionId).filter((item) => item.planId === plan.id)
     const allPassed = verified.length > 0 && verified.every((item) => item.state === 'passed')
     const now = nowIso()
     if (allPassed && decision.decision === 'passed') {

@@ -43,6 +43,7 @@ import { getDispatchHold } from './collaboration/dispatch-control.js'
 import { dispatchBlocker } from './cockpit-gates.js'
 import { RunReader } from './runs/reader.js'
 import { assertNoPendingUnlock, getSteps, projectRow, rawRun } from './runs/store.js'
+import { assignmentBlocked, assertAssignmentStarted } from './assignment-gates.js'
 import {
   readProjectGitState,
   renderBranch,
@@ -509,6 +510,7 @@ export class RunManager {
       }
     }
     this.db.transaction(() => {
+      assertAssignmentStarted(this.db, mission.id, input)
       // Cancellation can arrive while the engine probe or Git inspection is in flight.
       if (this.db.prepare("SELECT 1 FROM missions WHERE id = ? AND (phase = 'canceled' OR status = 'canceled')").get(mission.id)) {
         throw new ApiError(409, 'INVALID_STATE_TRANSITION', '任务已取消，不能派发新回合。',
@@ -641,6 +643,12 @@ export class RunManager {
           return !!db.prepare("SELECT 1 FROM missions WHERE id = ? AND (phase = 'canceled' OR status = 'canceled')").get(current.mission_id)
         },
         get holdId() { return getDispatchHold(db, current.mission_id)?.id },
+        get assignmentBlocked() {
+          return assignmentBlocked(db, current.mission_id, {
+            runId: current.id, turnKind: current.turn_kind, projectId: current.project_id,
+            stepId: current.step_id, agentId: current.agent_id,
+          })
+        },
         get running() {
           return Number(db.prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state = 'running'").get(current.harness)?.count)
         },
@@ -969,6 +977,9 @@ export class RunManager {
         { runId, state: row.state },
       )
     }
+    assertAssignmentStarted(this.db, row.mission_id, {
+      projectId: row.project_id, turnKind: row.turn_kind, runId, stepId: row.step_id, agentId: row.agent_id,
+    })
     const project = projectRow(this.db, row.project_id)
     if (project.writer_lock && (project.writer_lock !== runId || row.state === 'blocked')) {
       throw new ApiError(
@@ -981,8 +992,6 @@ export class RunManager {
     }
     if (project.writer_lock === runId) this.releaseWriterLock(runId, project.id, 'retry')
     const startedAt = nowIso()
-    const worktreeReady = Boolean(row.worktree && fs.existsSync(path.join(row.worktree, '.git')))
-    const evidence = parseJson<RunEvidence>(row.evidence_json, emptyEvidence())
     this.db.transaction(() => {
       if (!preserveHistory) {
         this.db.prepare('DELETE FROM run_events WHERE run_id = ?').run(runId)
@@ -999,7 +1008,8 @@ export class RunManager {
            blocked_reason = NULL, blocked_reason_en = NULL, current_activity = '重试运行已排队。',
            current_activity_en = 'Retry queued.', attempt = attempt + 1, accepted_note = NULL,
            turn_state = CASE WHEN thread_id IS NULL THEN turn_state ELSE 'queued' END,
-           result_json = ?, evidence_json = ?, log_path = NULL,
+           result_json = ?, evidence_json = ?, log_path = NULL, checkpoint_commit = NULL,
+           handoff_artifact_id = NULL, outbox_json = NULL, review_required = 0,
            last_output_at = NULL, last_output = NULL, engine_result = NULL, coordinator_json = NULL,
            updated_at = ? WHERE id = ?`,
         )
@@ -1007,7 +1017,7 @@ export class RunManager {
           startedAt,
           startedAt,
           JSON.stringify(emptyResult(reviewerFor(row.harness, parseJson<Harness[]>(project.allowed_harnesses_json, [])))),
-          JSON.stringify(evidence),
+          JSON.stringify(emptyEvidence()),
           startedAt,
           runId,
         )
@@ -1088,6 +1098,9 @@ export class RunManager {
       throw new ApiError(409, 'INVALID_STATE_TRANSITION', '探测引擎期间运行状态已变化，请刷新后重试。',
         'Run changed during the harness probe; refresh before reassigning.', { runId })
     }
+    assertAssignmentStarted(this.db, row.mission_id, {
+      projectId: row.project_id, turnKind: row.turn_kind, runId, stepId: row.step_id, agentId: row.agent_id,
+    })
     let capsule: ArtifactView | undefined
     if (generateCapsule) {
       capsule = this.createCapsuleWork(runId, `切换到 ${harness}`)
@@ -1095,7 +1108,26 @@ export class RunManager {
     const caps = capabilitiesFor(this.config, harness)
     const targetConfig = this.config.harness(harness)
     const native = nativeDefaults(harness)
+    const replacesAttempt = row.state !== 'queued'
+    if (replacesAttempt) {
+      this.db.prepare('DELETE FROM run_steps WHERE run_id = ?').run(runId)
+      this.stepTrackers.delete(runId)
+      this.lastOutputWrites.delete(runId)
+    }
     this.updateRun(runId, {
+      ...(replacesAttempt ? {
+        attempt: row.attempt + 1,
+        accepted_note: null,
+        ...(row.thread_id ? { turn_state: 'queued' } : {}),
+        result_json: JSON.stringify(emptyResult(reviewerFor(harness, allowed))),
+        evidence_json: JSON.stringify(emptyEvidence()),
+        log_path: null,
+        checkpoint_commit: null,
+        handoff_artifact_id: null,
+        outbox_json: null,
+        coordinator_json: null,
+        review_required: 0,
+      } : {}),
       harness,
       provider: targetConfig.provider || native.provider,
       model: targetConfig.defaultModel || native.model,
@@ -2434,6 +2466,7 @@ export class RunManager {
     const row = rawRun(this.db, runId)
     if (!row) return
     const patch = {
+      attempt: row.attempt,
       state: row.state,
       phase: row.phase,
       phaseEn: row.phase_en,

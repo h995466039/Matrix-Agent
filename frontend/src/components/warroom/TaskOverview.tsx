@@ -1,14 +1,15 @@
 import {
-  ArrowUpRight, Check, ChevronRight, CircleCheck, CircleDashed, CirclePause, Copy, Download,
+  ArrowUpRight, Check, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CirclePause, Copy, Download,
   FolderGit2, ListChecks, MessageCircle, MessagesSquare, Rewind, UserRound,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useLocale } from '../../LocaleContext'
 import { copyText } from '../../desktop'
-import type { CollaborationSnapshot, Mission, MissionAction } from '../../types'
+import { useTabState } from '../../state/useTabState'
+import type { CollaborationSnapshot, Mission, MissionAction, Run } from '../../types'
 import { formatClock, formatElapsed } from '../../utils'
 import { DeliveryReview, TurnHistory, type ExecuteAction } from './MissionProgress'
-import { PHASES, phaseIndex, type PositionedNode } from './orbitLayout'
+import { PHASES, nodeToneFromState, phaseIndex, type PositionedNode } from './orbitLayout'
 import { plainState } from './plainLanguage'
 import { TaskIcon } from './WarRoomSidebar'
 import { RoomSummary, type InterventionProps } from './CollaborationRoom'
@@ -44,6 +45,85 @@ function MessageBody({ body }: { body: string }) {
   </>
 }
 
+const phaseTurns = { analyzing: 'analysis', aligning: 'align', implementing: 'work', verifying: 'verify', completed: undefined } as const
+
+function MissionPhases({ mission, turns, snapshot, onSelectNode, onOpenCoordinator }: Pick<Props, 'mission' | 'snapshot' | 'onSelectNode' | 'onOpenCoordinator'> & { turns: Run[] }) {
+  const { t: translate, locale } = useLocale()
+  const [expanded, setExpanded] = useState<number>()
+  const [previewed, setPreviewed] = useState<number>()
+  const detailId = useId()
+  const current = phaseIndex(mission.phase)
+  const delivery = snapshot?.delivery?.state ?? mission.deliveryState
+  const stages = PHASES.map((stage, index) => {
+    const kind = phaseTurns[stage.key]
+    const runs = kind ? turns.filter(turn => turn.turnKind === kind) : []
+    const elapsed = runs.reduce((sum, turn) => sum + turn.elapsedSeconds, 0)
+    const done = index < current || (stage.key === 'completed' && delivery === 'accepted')
+    const active = index === current && mission.phase !== 'draft' && !done
+    const name = mission.phase === 'planned' && stage.key === 'implementing' ? translate('待执行', 'Ready') : translate(stage.zh, stage.en)
+    const note = delivery === 'accepted' ? translate('已签收', 'Accepted') : delivery === 'pending' ? translate('待签收', 'Pending')
+      : delivery === 'reworking' ? translate('返工中', 'Rework') : translate('未签收', 'Unsigned')
+    const duration = elapsed ? formatElapsed(elapsed) : translate('<1 秒', '<1s')
+    const value = !kind ? note : runs.length ? duration : '—'
+    return { name, runs, done, active, value, key: stage.key }
+  })
+  const selectedIndex = previewed ?? expanded
+  const selected = selectedIndex === undefined ? undefined : stages[selectedIndex]
+  const activate = (index: number) => {
+    setPreviewed(undefined)
+    setExpanded(expanded === index ? undefined : index)
+  }
+  return <section className="mission-phases" aria-label={translate('任务阶段', 'Mission phases')} onKeyDown={event => {
+    if (event.key !== 'Escape' || !selected || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    const restoreIndex = expanded ?? previewed
+    setPreviewed(undefined)
+    setExpanded(undefined)
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('.mission-phase-strip button')[restoreIndex ?? current]?.focus({ preventScroll: true })
+  }}>
+    <div className="mission-phase-strip" onKeyDown={event => {
+      const buttons = [...event.currentTarget.querySelectorAll('button')]
+      const index = buttons.indexOf(event.target as HTMLButtonElement)
+      const next = { ArrowRight: (index + 1) % buttons.length, ArrowLeft: (index + buttons.length - 1) % buttons.length,
+        Home: 0, End: buttons.length - 1 }[event.key]
+      if (event.key === 'Enter' && index >= 0 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.nativeEvent.isComposing) {
+        event.preventDefault()
+        activate(index)
+        return
+      }
+      if (index < 0 || next === undefined || event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      buttons[next].focus()
+      setPreviewed(next)
+    }}>
+      {stages.map((stage, index) => <button key={stage.key} data-phase={stage.key} data-done={stage.done}
+        data-wait={stage.active && (mission.phase === 'planned' || !!mission.dispatchHold || delivery === 'pending')}
+        data-preview={previewed === index} aria-current={stage.active ? 'step' : undefined} aria-expanded={selectedIndex === index}
+        aria-controls={selectedIndex === index ? detailId : undefined} onClick={() => activate(index)}>
+        <span aria-hidden="true">{stage.done ? <Check size={14} /> : String(index + 1).padStart(2, '0')}</span>
+        <strong>{stage.name}</strong><ChevronDown size={14} />
+        <small title={stage.runs.length ? translate('本阶段所有仓库回合累计耗时', 'Combined duration across repositories') : undefined}>{stage.value}</small>
+      </button>)}
+    </div>
+    {selected && <div className="mission-phase-detail" data-preview={previewed !== undefined} key={selected.key} id={detailId}>
+      <header><strong>{selected.name}</strong>
+        <small>{selected.key === 'completed' ? selected.value : translate(`${selected.runs.length} 个回合`, `${selected.runs.length} turns`)}</small>
+        <button className="desk-link" onClick={onOpenCoordinator}>{translate('查看计划详情', 'Inspect plan')}<ArrowUpRight size={14} /></button>
+      </header>
+      {selected.key === 'completed' ? <p>{snapshot?.deliveryEvidence
+        ? `${translate('证据修订', 'Evidence revision')} · ${snapshot.deliveryEvidence.revision}`
+        : translate('暂无可核对的交付修订。', 'No evidence revision available.')}</p>
+        : !snapshot ? <p>{translate('正在同步任务…', 'Syncing task…')}</p> : !selected.runs.length
+          ? <p>{translate('当前记录中没有该阶段的回合。', 'No turns for this phase in the current snapshot.')}</p>
+          : selected.runs.map(turn => <button className="mission-phase-run" key={`${turn.id}:${turn.attempt}`} onClick={() => onSelectNode(turn.projectCode, turn.id)}>
+            <strong>{turn.projectCode}</strong><code>{turn.id} / {turn.attempt ?? '—'}</code>
+            <span className="desk-state" data-state={turn.state === 'queued' ? 'warn' : nodeToneFromState(turn.state)}><i />{plainState(turn.state, locale)}</span><ArrowUpRight size={14} />
+          </button>)}
+    </div>}
+  </section>
+}
+
 export function TaskOverview({
   mission, snapshot, nodes, intentLabel, busy, attention, onAction, onControl,
   onOpenRoom, onOpenCoordinator, onOpenMessages, onOpenDecisions, onOpenRepoChat, onSelectNode, onNotify,
@@ -65,18 +145,18 @@ export function TaskOverview({
   const branches = nodes.filter(n => n.run?.branch).map(n => `${n.code}: ${n.run!.branch}`)
   const status = (n: PositionedNode) => n.alertCount ? t(`${n.alertCount} 项待处理`, `${n.alertCount} pending`) : n.statusLabel
   const thread = new Map(nodes.map((n, i) => [n.thread?.id, { n, i }]))
-  const current = phaseIndex(phase)
+  const [preview, setPreview] = useState('')
+  const [recipient] = useTabState(`mission:${mission.id}:recipient`, 'ALL')
+  const highlight = (code: string) => ({
+    'data-peer': preview === code,
+    'data-recipient': recipient !== 'ALL' && recipient === code,
+    onPointerEnter: () => setPreview(code), onPointerLeave: () => setPreview(''),
+    onFocus: () => setPreview(code), onBlur: () => setPreview(''),
+  })
   const nextActions = actions.filter(action => !isStartAction(action) && !['new_task', 'open_messages', 'export_brief', 'replay', 'accept_delivery', 'rework_delivery'].includes(action.kind))
   const turns = (snapshot?.turns ?? []).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))
   const running = mission.runningTurns ?? turns.filter(turn => turn.state === 'running').length
   const queued = mission.queuedTurns ?? turns.filter(turn => turn.state === 'queued').length
-  const stages = ['analysis', 'align', 'work', 'verify']
-  const duration = (i: number) => {
-    const runs = turns.filter(run => run.turnKind && run.turnKind === stages[i])
-    if (!runs.length) return null
-    const total = runs.reduce((sum, run) => sum + run.elapsedSeconds, 0)
-    return <small title={t('本阶段所有仓库回合累计耗时', 'Combined duration across repositories')}>{total ? formatElapsed(total) : t('<1 秒', '<1s')}</small>
-  }
   const invoke = (kind: MissionAction['kind'], otherwise: () => void) => {
     const action = actions.find(a => a.kind === kind && a.enabled)
     if (action) onAction(action)
@@ -100,14 +180,10 @@ export function TaskOverview({
         {!ask && branches.length > 0 && <button className="desk-quiet" onClick={() => void copyText(branches.join('\n')).then(() => onNotify(t('分支已复制', 'Branches copied')))}><Copy size={14} />{t('复制分支', 'Copy branches')}</button>}
       </div>
       <MissionDispatch mission={mission} snapshot={snapshot} busy={busy} onControl={onControl} onAction={onAction} />
-      {!ask && phase !== 'canceled' && mission.intent === 'build' && <button className="task-stages" onClick={onOpenCoordinator}>
-        {PHASES.map((step, i) => <span key={step.key} data-done={i < current || phase === 'completed'} data-now={i === current && phase !== 'draft' && phase !== 'completed'}>
-          {i < current || phase === 'completed' ? <Check size={13} /> : <i />}
-          <strong>{phase === 'planned' && step.key === 'implementing' ? t('待执行', 'Ready') : t(step.zh, step.en)}{duration(i)}</strong>
-        </span>)}
-      </button>}
+      {phase !== 'canceled' && mission.intent === 'build' && <MissionPhases mission={mission} turns={turns} snapshot={snapshot}
+        onSelectNode={onSelectNode} onOpenCoordinator={onOpenCoordinator} />}
       {!ask && <RoomSummary snapshot={snapshot} open={onOpenRoom} />}
-      {snapshot?.delivery && <DeliveryReview key={actions.find(a => a.kind === 'rework_delivery')?.id ?? snapshot.delivery.state}
+      {snapshot?.delivery && <DeliveryReview
         snapshot={snapshot} busy={busy} execute={execute} onPlan={onOpenCoordinator} />}
       <div className="task-grid">
         <div className="task-stream">
@@ -116,7 +192,7 @@ export function TaskOverview({
               <button className="desk-link" onClick={onOpenCoordinator}>{t('详情', 'Details')}<ArrowUpRight size={14} /></button>
             </header>
             {snapshot?.plan?.summary && <MessageBody body={snapshot.plan.summary} />}
-            {steps.slice(0, 5).map(s => <button key={s.id} className="task-step" onClick={onOpenCoordinator}>
+            {steps.slice(0, 5).map(s => <button key={s.id} className="task-step" {...highlight(s.projectCode)} onClick={onOpenCoordinator}>
               {s.state === 'done' ? <CircleCheck size={15} className="is-good" /> : <CircleDashed size={15} />}<span>{s.title}</span><code>{s.projectCode}</code><small>{stepLabel(s, snapshot, locale)}</small>
             </button>)}
           </section>}
@@ -143,7 +219,7 @@ export function TaskOverview({
         </div>
         <section className="desk-panel task-agents" aria-label={t('仓库进度', 'Repository status')}>
           <header><h2>{t('仓库进度', 'Repository status')}</h2><span className="desk-number">{nodes.length}</span></header>
-          {nodes.map((n, i) => <button className="task-repo" key={n.code} title={t('点击查看仓库详情', 'Inspect repository')} onClick={() => onSelectNode(n.code)}>
+          {nodes.map((n, i) => <button className="task-repo" key={n.code} {...highlight(n.code)} title={t('点击查看仓库详情', 'Inspect repository')} onClick={() => onSelectNode(n.code)}>
             <span className="repo-icon" data-tint={i % 4}><FolderGit2 size={17} /></span>
             <span><strong>{n.name}</strong><code>{n.code}</code></span>
             <span className="desk-state" data-state={n.tone}><i />{status(n)}</span><ChevronRight size={14} />

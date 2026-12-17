@@ -5,3 +5,4 @@
  */
 export type * from '../../backend/src/types/domain.js'
 export type * from '../../backend/src/cockpit-types.js'
+export type * from '../../backend/src/assignment-types.js'

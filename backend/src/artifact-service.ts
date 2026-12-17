@@ -12,6 +12,7 @@ import { makeId, nowIso, safeFileName, sha256, sizeLabel } from './util.js'
 export interface ArtifactRow {
   id: string
   run_id: string
+  attempt: number | null
   mission_id: string
   project_code: string
   harness: Harness
@@ -35,6 +36,7 @@ export interface ArtifactView extends ArtifactItem {
 
 interface RunArtifactScope {
   runId: string
+  attempt: number
   missionId: string
   projectCode: string
   projectId: string
@@ -45,6 +47,7 @@ function rowToItem(row: ArtifactRow, content = ''): ArtifactView {
   return {
     id: row.id,
     runId: row.run_id,
+    ...(row.attempt != null ? { attempt: row.attempt } : {}),
     missionId: row.mission_id,
     projectCode: row.project_code,
     harness: row.harness,
@@ -161,8 +164,8 @@ export class ArtifactService {
       .prepare(
         `INSERT INTO artifacts(
           id, run_id, mission_id, project_code, harness, name, title, kind, size_bytes,
-          checksum_sha256, storage_path, summary, summary_en, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          checksum_sha256, storage_path, summary, summary_en, created_at, attempt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -179,6 +182,7 @@ export class ArtifactService {
         input.summary,
         input.summaryEn,
         createdAt,
+        input.scope.attempt,
       )
     const row = this.db
       .prepare('SELECT * FROM artifacts WHERE id = ?')
@@ -282,9 +286,16 @@ export class ArtifactService {
   }
 
   listForRun(runId: string): ArtifactView[] {
+    return this.listForRuns([runId])
+  }
+
+  listForRuns(runIds: readonly string[]): ArtifactView[] {
+    if (!runIds.length) return []
     const rows = this.db
-      .prepare('SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at ASC')
-      .all(runId) as unknown as ArtifactRow[]
+      .prepare(`SELECT artifacts.* FROM artifacts JOIN runs ON runs.id = artifacts.run_id AND runs.attempt = artifacts.attempt
+        WHERE artifacts.run_id IN (${runIds.map(() => '?').join(',')})
+        ORDER BY artifacts.run_id, artifacts.created_at, artifacts.rowid`)
+      .all(...runIds) as unknown as ArtifactRow[]
     return rows.map((row) => rowToItem(row, ''))
   }
 
@@ -368,7 +379,7 @@ export class ArtifactService {
   private getScope(runId: string): RunArtifactScope {
     const row = this.db
       .prepare(
-        `SELECT runs.id, runs.mission_id, runs.project_id, runs.harness, projects.code AS project_code
+        `SELECT runs.id, runs.mission_id, runs.project_id, runs.harness, runs.attempt, projects.code AS project_code
          FROM runs JOIN projects ON projects.id = runs.project_id WHERE runs.id = ?`,
       )
       .get(runId) as
@@ -376,6 +387,7 @@ export class ArtifactService {
           id: string
           mission_id: string
           project_id: string
+          attempt: number
           harness: Harness
           project_code: string
         }
@@ -385,6 +397,7 @@ export class ArtifactService {
     }
     return {
       runId,
+      attempt: row.attempt,
       missionId: row.mission_id,
       projectId: row.project_id,
       projectCode: row.project_code,

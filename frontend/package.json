@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "lint": "oxlint src",
+    "test": "node --test test/*.test.mjs",
     "test:e2e:demo": "node scripts/hp-smoke.mjs",
     "test:e2e:workspace": "npm run build && node ../tests/ui/run-all.mjs --ui-only --filter workspace"
   },

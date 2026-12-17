@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createTempGitRepo, createTestApp, makeTempDir, waitForRunState } from './helper.js'
 
 async function registerProject(
@@ -97,13 +98,14 @@ async function waitForPlanAligned(
 async function createSequencedTask(
   root: string,
   brief: string,
+  options: Parameters<typeof createTestApp>[1] = {},
 ): Promise<{
   instance: Awaited<ReturnType<typeof createTestApp>>
   missionId: string
   apiStepId: string
   webStepId: string
 }> {
-  const instance = await createTestApp(root)
+  const instance = await createTestApp(root, options)
   const { app } = instance
   const web = await registerProject(app, root, 'WEB')
   const api = await registerProject(app, root, 'API')
@@ -253,6 +255,79 @@ test('Delivery decisions are scoped to a verified build round, audited and durab
   } finally {
     await restarted.close()
   }
+})
+
+test('Delivery rejects changed attempts, commits and checksums and seals the evidence at sign-off', async context => {
+  const root = makeTempDir('relay-bound-evidence-')
+  const { instance, missionId, apiStepId } = await createSequencedTask(root, 'STEP_SEQUENCE evidence binding', {
+    integrationRunner: fileURLToPath(new URL('./fixtures/fake-joint.mjs', import.meta.url)),
+  })
+  context.after(() => instance.close())
+  const { app, services } = instance
+  const { db, collaboration } = services
+  const base = `/api/v1/missions/${missionId}`
+  const snapshot = () => collaboration.getSnapshot(missionId)
+  const accept = () => snapshot().actions.find(action => action.kind === 'accept_delivery')!
+  const submit = (actionId: string) => app.inject({ method: 'POST', url: `${base}/actions/${actionId}`, payload: { kind: 'accept_delivery' } })
+  await collaboration.startImplementation(missionId)
+  await waitForSnapshot(app, missionId, current => current.delivery?.state === 'pending')
+  const initial = accept()
+  const evidence = snapshot().deliveryEvidence!
+  assert.ok(initial.enabled)
+  assert.equal(evidence.verification, 'current')
+  assert.equal(evidence.joint.required, false)
+  assert.equal(evidence.joint.state, 'not_run')
+  const step = evidence.steps.find(item => item.id === apiStepId)!
+  assert.equal(step.attempt, 1)
+  assert.ok(step.commit && step.runId)
+  const artifact = step.artifacts.find(item => item.kind === 'patch')!
+  assert.ok(artifact.checksum)
+  const expectStale = async () => {
+    assert.equal(snapshot().deliveryEvidence?.verification, 'stale')
+    assert.notEqual(accept().id, initial.id)
+    assert.equal(accept().enabled, false)
+    assert.equal((await submit(initial.id)).statusCode, 409)
+    assert.equal((await submit(accept().id)).statusCode, 409)
+    assert.ok(snapshot().actions.find(action => action.kind === 'rework_delivery')?.enabled)
+  }
+  db.prepare('UPDATE runs SET attempt = 2 WHERE id = ?').run(step.runId)
+  await expectStale()
+  assert.deepEqual(snapshot().deliveryEvidence!.steps.find(item => item.id === apiStepId)?.artifacts, [])
+  db.prepare('UPDATE runs SET attempt = 1 WHERE id = ?').run(step.runId)
+  const updateCommit = db.prepare("UPDATE runs SET evidence_json = json_set(evidence_json, '$.commit.sha', ?) WHERE id = ?")
+  updateCommit.run('b'.repeat(40), step.runId)
+  await expectStale()
+  updateCommit.run(step.commit, step.runId)
+  const updateChecksum = db.prepare('UPDATE artifacts SET checksum_sha256 = ? WHERE id = ?')
+  updateChecksum.run('c'.repeat(64), artifact.id)
+  await expectStale()
+  updateChecksum.run(artifact.checksum, artifact.id)
+  assert.equal(accept().id, initial.id)
+  instance.env.integrationRequired = true
+  assert.equal(accept().enabled, false)
+  assert.equal((await submit(initial.id)).statusCode, 409)
+  const checking = collaboration.jointTests.start(missionId, snapshot().deliveryEvidence!.joint.revision)
+  assert.equal(snapshot().deliveryEvidence!.joint.state, 'running')
+  assert.equal(accept().enabled, false)
+  const report = await checking
+  assert.equal(report.report?.state, 'passed', JSON.stringify(report))
+  const firstApproval = accept()
+  assert.ok(firstApproval.enabled)
+  assert.equal((await submit(initial.id)).statusCode, 409)
+  const rerun = await collaboration.jointTests.start(missionId, report.revision)
+  assert.equal(rerun.report?.state, 'passed')
+  assert.notEqual(rerun.reportId, report.reportId)
+  assert.equal((await submit(firstApproval.id)).statusCode, 409)
+  const signed = snapshot().deliveryEvidence!
+  assert.equal(signed.joint.reportId, rerun.reportId)
+  assert.equal((await submit(accept().id)).statusCode, 200)
+  updateChecksum.run('d'.repeat(64), artifact.id)
+  const receipt = await getSnapshot(app, missionId)
+  assert.equal(receipt.delivery.state, 'accepted')
+  assert.deepEqual(receipt.deliveryEvidence, JSON.parse(JSON.stringify(signed)))
+  const decision = receipt.decisions.find((item: { subjectType: string }) => item.subjectType === 'delivery')
+  assert.equal(decision.evidence.deliveryRevision, signed.revision)
+  assert.deepEqual(decision.evidence.deliveryEvidence, receipt.deliveryEvidence)
 })
 
 test('Standalone planned builds verify and can redeliver one step without a second implementation request', async () => {

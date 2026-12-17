@@ -1,0 +1,377 @@
+/* Desktop-only cinematic optics. This layer decorates existing states; it never creates new state. */
+@media (min-width: 901px) {
+  .cockpit-stage .turn-graph,
+  .task-workspace .mission-phases,
+  .bp-studio .bp-panel,
+  .delivery-layout .station-detail {
+    position: relative;
+  }
+
+  .cockpit-stage .turn-graph::after,
+  .task-workspace .mission-phases::after,
+  .bp-studio .bp-panel::after,
+  .delivery-layout .station-detail::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--accent-cyan) 5%, transparent), transparent 22% 78%, color-mix(in srgb, var(--accent-emerald) 3%, transparent));
+    opacity: .7;
+    mix-blend-mode: screen;
+  }
+
+  .cockpit-stage .turn-graph > *,
+  .task-workspace .mission-phases > *,
+  .bp-studio .bp-panel > *,
+  .delivery-layout .station-detail > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  .bp-studio .bp-panel > .bp-scan {
+    position: absolute;
+    z-index: 1;
+  }
+
+  .cockpit-stage .turn-graph > .turn-optics {
+    position: absolute;
+    z-index: 4;
+  }
+
+  .cockpit-stage .turn-graph::before {
+    opacity: .72;
+    background:
+      linear-gradient(90deg, transparent 0 49.8%, color-mix(in srgb, var(--accent-cyan) 9%, transparent) 50%, transparent 50.2%),
+      linear-gradient(180deg, transparent 0 49.8%, color-mix(in srgb, var(--accent-cyan) 7%, transparent) 50%, transparent 50.2%),
+      radial-gradient(ellipse at 15% 40%, var(--accent-emerald-soft), transparent 58%),
+      radial-gradient(ellipse at 89% 70%, var(--accent-cyan-soft), transparent 50%);
+    background-size: 72px 72px, 72px 72px, auto, auto;
+  }
+
+  .cockpit-stage .turn-graph > header,
+  .cockpit-stage .turn-graph > footer {
+    padding-inline: 3px;
+    letter-spacing: .025em;
+  }
+
+  .cockpit-stage .turn-graph > header::after {
+    content: '';
+    width: 42px;
+    height: 6px;
+    margin-left: 4px;
+    opacity: .52;
+    background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 6px);
+  }
+
+  .cockpit-stage .turn-node {
+    isolation: isolate;
+    transition: transform .2s var(--ease), border-color .2s ease, box-shadow .2s ease, background-color .2s ease;
+  }
+
+  .cockpit-stage .turn-node::after {
+    content: '';
+    position: absolute;
+    inset: 4px;
+    z-index: 3;
+    pointer-events: none;
+    border-radius: 7px;
+    background:
+      linear-gradient(var(--tint) 0 0) left top/12px 1px,
+      linear-gradient(var(--tint) 0 0) left top/1px 12px,
+      linear-gradient(var(--tint) 0 0) right bottom/12px 1px,
+      linear-gradient(var(--tint) 0 0) right bottom/1px 12px;
+    background-repeat: no-repeat;
+    opacity: 0;
+  }
+
+  .cockpit-stage .turn-node:is(:hover, :focus-visible, [aria-pressed='true'], [data-preview='true'])::after {
+    opacity: .78;
+  }
+
+  .cockpit-stage .turn-node[aria-pressed='true'] {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tint) 30%, transparent), 0 9px 28px color-mix(in srgb, var(--tint) 12%, transparent);
+  }
+
+  .cockpit-stage .turn-node[data-preview='true'] {
+    transform: translateY(-2px);
+    border-style: dashed;
+  }
+
+  .cockpit-stage .turn-row {
+    position: relative;
+    transition: color .18s ease, background-color .18s ease, box-shadow .18s ease;
+  }
+
+  .cockpit-stage .turn-row[data-preview='true']::after,
+  .cockpit-stage .turn-row[aria-pressed='true']::after {
+    content: '';
+    position: absolute;
+    inset: 7px 8px;
+    pointer-events: none;
+    border: 1px solid color-mix(in srgb, var(--tint) 45%, transparent);
+    border-left-width: 2px;
+    border-radius: 5px;
+  }
+
+  .turn-locator {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    box-shadow: inset 0 1px color-mix(in srgb, var(--locator-signal) 24%, transparent), 0 8px 20px color-mix(in srgb, var(--locator-signal) 8%, transparent);
+  }
+
+  .turn-locator::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 2px;
+    background: var(--locator-signal);
+    box-shadow: 0 0 13px color-mix(in srgb, var(--locator-signal) 68%, transparent);
+  }
+
+  .turn-locator::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: 1px;
+    background: linear-gradient(90deg, var(--locator-signal), transparent 72%);
+    opacity: .55;
+    pointer-events: none;
+  }
+
+  .mission-phase-strip {
+    position: relative;
+    isolation: isolate;
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--accent-cyan) 7%, transparent);
+  }
+
+  .mission-phase-strip::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 1px solid color-mix(in srgb, var(--accent-cyan) 20%, transparent);
+    border-radius: inherit;
+    opacity: .8;
+  }
+
+  .mission-phase-strip button[aria-current='step'] {
+    box-shadow: inset 0 0 20px color-mix(in srgb, var(--phase-tone) 8%, transparent);
+  }
+
+  .mission-phase-strip button[aria-expanded='true'] > span,
+  .mission-phase-strip button[aria-current='step'] > span {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--phase-tone) 10%, transparent), 0 0 13px color-mix(in srgb, var(--phase-tone) 24%, transparent);
+  }
+
+  .bp-studio .bp-panel {
+    box-shadow: var(--shadow-card), 0 10px 26px color-mix(in srgb, var(--accent-cyan) 5%, transparent);
+  }
+
+  .bp-studio .bp-field:focus-within {
+    filter: drop-shadow(0 5px 13px color-mix(in srgb, var(--accent-cyan) 10%, transparent));
+  }
+
+  .bp-studio .bp-package:is(:hover, :focus-visible, [aria-pressed='true']) {
+    transform: translateX(2px);
+  }
+
+  .delivery-layout .station-detail {
+    isolation: isolate;
+    border-radius: 12px;
+  }
+
+  .delivery-layout .station-detail::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--accent-emerald) 10%, transparent), transparent 45%);
+    opacity: .45;
+  }
+
+  .delivery-layout .trace-lane:is(:hover, :focus-within, [data-open='true']) {
+    filter: drop-shadow(0 5px 14px color-mix(in srgb, var(--beam) 11%, transparent));
+  }
+
+  .delivery-layout .trace-stop:is(:hover, :focus-visible, [aria-expanded='true']) {
+    transform: translateY(-1px);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--beam) 11%, transparent);
+  }
+
+  .cockpit-stage .cockpit-heading {
+    position: relative;
+    isolation: isolate;
+    padding-bottom: 11px;
+  }
+
+  .cockpit-stage .cockpit-heading::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: 1px;
+    pointer-events: none;
+    background: linear-gradient(90deg, var(--accent-emerald), color-mix(in srgb, var(--accent-cyan) 62%, transparent) 42%, transparent 82%);
+    opacity: .5;
+  }
+
+  .cockpit-stage .cockpit-heading h1 {
+    position: relative;
+    text-shadow: 0 0 18px color-mix(in srgb, var(--accent-cyan) 17%, transparent);
+  }
+
+  .cockpit-stage .cockpit-heading h1::after {
+    content: 'LIVE OPERATIONS / CONTROL SURFACE';
+    color: var(--text-muted);
+    font: 500 .62rem var(--font-mono);
+    letter-spacing: .16em;
+    opacity: .72;
+  }
+
+  .cockpit-stage .cockpit-modes {
+    position: relative;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-cyan) 9%, transparent), 0 0 18px color-mix(in srgb, var(--accent-cyan) 7%, transparent);
+  }
+
+  .cockpit-stage .turn-graph > header {
+    position: relative;
+    min-height: 32px;
+    padding-block: 2px 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--accent-cyan) 16%, var(--border-subtle));
+  }
+
+  .cockpit-stage .turn-graph > header h2 {
+    letter-spacing: .035em;
+  }
+
+  .cockpit-stage .turn-graph > header small {
+    padding: 4px 7px;
+    border: 1px solid color-mix(in srgb, var(--accent-cyan) 20%, transparent);
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--accent-cyan) 6%, transparent);
+    font-size: .72rem;
+    letter-spacing: .03em;
+  }
+
+  .cockpit-stage .turn-graph > header small::before {
+    content: '';
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent-emerald);
+    box-shadow: 0 0 8px var(--accent-emerald);
+  }
+
+  .cockpit-stage .turn-edge {
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: 7px;
+  }
+
+  .cockpit-stage .turn-edge::before {
+    opacity: .7;
+    background: linear-gradient(90deg, transparent, currentColor 15% 85%, transparent);
+    box-shadow: 0 0 9px color-mix(in srgb, currentColor 56%, transparent);
+  }
+
+  .cockpit-stage .turn-edge span {
+    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 5%, transparent), 0 0 15px color-mix(in srgb, currentColor 13%, transparent);
+  }
+
+  .cockpit-stage .turn-inspector {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: 2px;
+    border: 1px solid color-mix(in srgb, var(--accent-cyan) 13%, var(--border-subtle));
+    border-radius: 12px;
+    background: linear-gradient(145deg, color-mix(in srgb, var(--accent-cyan) 5%, transparent), transparent 38%), var(--bg-sidebar);
+  }
+
+  .cockpit-stage .turn-inspector > :not(.turn-scan) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .cockpit-stage .turn-scan {
+    position: absolute;
+    z-index: 2;
+    inset: 0 0 auto;
+    height: 2px;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--accent-cyan), transparent);
+    box-shadow: 0 0 14px var(--accent-cyan);
+    opacity: 0;
+  }
+
+  .cockpit-stage .turn-diagnosis {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .cockpit-stage .turn-diagnosis::after,
+  .cockpit-stage .cockpit-request::after {
+    content: '';
+    position: absolute;
+    inset: 6px;
+    pointer-events: none;
+    border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    border-radius: 6px;
+    clip-path: polygon(0 0, 20px 0, 20px 1px, 0 1px, 0 20px, 1px 20px, 1px 0, 100% 0, 100% 20px, calc(100% - 1px) 20px, calc(100% - 1px) 0, 100% 0, 100% 100%, calc(100% - 20px) 100%, calc(100% - 20px) calc(100% - 1px), 100% calc(100% - 1px), 100% calc(100% - 20px), calc(100% - 1px) calc(100% - 20px), calc(100% - 1px) 100%, 0 100%, 0 calc(100% - 20px), 1px calc(100% - 20px), 1px 100%, 0 100%);
+    opacity: .6;
+  }
+
+  .cockpit-stage .turn-facts {
+    padding-inline: 8px;
+  }
+
+  .cockpit-stage .turn-facts time {
+    font-family: var(--font-mono);
+    letter-spacing: .02em;
+  }
+}
+
+@media (min-width: 901px) and (prefers-reduced-motion: no-preference) {
+  [data-motion='full'] .cockpit-stage .turn-graph::after,
+  [data-motion='full'] .task-workspace .mission-phases::after,
+  [data-motion='full'] .bp-studio .bp-panel::after,
+  [data-motion='full'] .delivery-layout .station-detail::after {
+    animation: pc-cinema-breathe 5.5s ease-in-out infinite alternate;
+  }
+
+  [data-motion='full'] .turn-locator::after {
+    animation: pc-cinema-sweep 3.8s linear infinite;
+    transform-origin: left;
+  }
+
+  [data-motion='full'] .cockpit-stage .turn-scan {
+    animation: pc-cinema-inspector-scan .72s ease-out;
+  }
+
+  @keyframes pc-cinema-breathe {
+    from { opacity: .42; }
+    to { opacity: .78; }
+  }
+
+  @keyframes pc-cinema-sweep {
+    0%, 20% { transform: scaleX(.12); opacity: .2; }
+    55% { transform: scaleX(.72); opacity: .65; }
+    100% { transform: scaleX(1); opacity: 0; }
+  }
+
+  @keyframes pc-cinema-inspector-scan {
+    from { opacity: .75; transform: translateY(0); }
+    to { opacity: 0; transform: translateY(290px); }
+  }
+}
+
+[data-motion='reduced'] .cockpit-stage .turn-graph::after,
+[data-motion='reduced'] .task-workspace .mission-phases::after,
+[data-motion='reduced'] .bp-studio .bp-panel::after,
+[data-motion='reduced'] .delivery-layout .station-detail::after,
+[data-motion='reduced'] .turn-locator::after {
+  animation: none !important;
+}

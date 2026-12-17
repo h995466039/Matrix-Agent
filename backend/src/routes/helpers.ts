@@ -47,7 +47,7 @@ export async function okCompressed<T>(
   return payload
 }
 
-export function parseWith<T>(schema: z.ZodType<T>, input: unknown): T {
+export function parseWith<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, input: unknown): Output {
   const parsed = schema.safeParse(input)
   if (!parsed.success) {
     throw new ApiError(

@@ -23,6 +23,23 @@
 .delivery-return { display: grid; gap: 12px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border-medium); }
 .delivery-return label { display: grid; gap: 5px; min-width: 0; }
 .delivery-return select { text-overflow: ellipsis; }
+.delivery-return output { color: var(--accent-amber); font-size: .89rem; overflow-wrap: anywhere; }
+.evidence-trail { border: 1px solid var(--border-subtle); background: var(--bg-surface); border-radius: 10px; margin: 10px 0; padding-inline: 12px; min-width: 0; overflow-wrap: anywhere; }
+.evidence-trail summary { list-style: none; display: flex; align-items: center; gap: 8px; min-height: 44px; flex-wrap: wrap; cursor: pointer; color: var(--accent-cyan); }
+.evidence-trail summary::-webkit-details-marker { display: none; }
+.evidence-trail summary code { margin-left: auto; }
+.evidence-trail[open] > summary svg:last-child { transform: rotate(180deg); }
+.evidence-trail code { font: .8rem/1.6 var(--font-mono); color: var(--text-secondary); white-space: normal; }
+.evidence-path { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin: 0 0 12px 7px; padding-left: 16px; border-left: 1px solid var(--border-medium); font-size: .9rem; color: var(--text-secondary); }
+.evidence-step { position: relative; border-bottom: 1px solid var(--border-subtle); }
+.evidence-step::before { position: absolute; top: 18px; left: -20px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-cyan); content: ''; }
+.evidence-step summary span { color: var(--text-primary); flex: 1 1 100px; }
+.evidence-step p, .evidence-step ul { margin: 8px 0; padding: 0; list-style: none; }
+.evidence-step li code { display: block; color: var(--text-muted); }
+.evidence-step button { display: inline-flex; gap: 6px; min-height: 44px; text-align: left; overflow-wrap: anywhere; align-items: center; color: var(--accent-cyan); }
+.evidence-step button svg { flex: none; }
+.evidence-step button:hover { text-decoration: underline; }
+.evidence-step [role='alert'] { color: var(--accent-rose); }
 .turn-line summary { padding-block: 12px; cursor: pointer; list-style: none; font-size: .91rem; }
 .turn-line summary::-webkit-details-marker { display: none; }
 .turn-line summary:hover, .turn-line[open] summary { color: var(--accent-cyan); }

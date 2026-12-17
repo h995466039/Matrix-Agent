@@ -4,7 +4,7 @@ import type { MissionService } from '../services.js'
 import { ok, okCompressed, parseWith, parseOptionalEnum, withIdempotency } from './helpers.js'
 import { missionStatusSchema, createMissionSchema, dispatchProjectsSchema, patchMissionSchema, dispatchRunSchema, cancelMissionSchema } from './schemas.js'
 import type { RelayServices } from './types.js'
-import { JointTests } from '../collaboration/joint-tests.js'
+import { implementationSchema } from './schemas.js'
 import { z } from 'zod'
 
 export function registerMissionsRoutes(
@@ -14,7 +14,7 @@ export function registerMissionsRoutes(
 ): void {
 
 
-  const joint = new JointTests(services)
+  const joint = services.collaboration.jointTests
   const jointRoute = `${prefix}/missions/:missionId/joint-tests`
   app.get(jointRoute, async request => {
     const { missionId } = request.params as { missionId: string }
@@ -79,8 +79,9 @@ export function registerMissionsRoutes(
 
   app.post(`${prefix}/missions/:missionId/implement`, async (request, reply) => {
     const { missionId } = request.params as { missionId: string }
+    const authorization = parseWith(implementationSchema, request.body ?? {})
     return withIdempotency(request, reply, services.idempotency, 200, async () => ({
-      runs: await services.collaboration.startImplementation(missionId),
+      runs: await services.collaboration.startImplementation(missionId, authorization),
     }))
   })
 

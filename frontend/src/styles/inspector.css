@@ -216,6 +216,12 @@ aside.wr-drawer.wr-inspector {
 }
 .wr-inspector .ins-section + .ins-section,
 .wr-inspector .ins-list > li + li { border-top: var(--ins-rule); }
+.ins-request + .ins-request { border-top: var(--ins-rule); }
+.ins-request-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px var(--ins-pad) 0; }
+.ins-request-bar .ins-link { flex: none; min-height: 44px; }
+.ins-request-bar code { font: 500 .8rem var(--font-mono); color: var(--text-muted); overflow-wrap: anywhere; }
+.ins-request .ins-section { padding-top: 4px; }
+.ins-request[data-selected] { background: linear-gradient(var(--accent-cyan-soft), transparent 128px); }
 .wr-inspector h3 {
   display: flex;
   align-items: center;

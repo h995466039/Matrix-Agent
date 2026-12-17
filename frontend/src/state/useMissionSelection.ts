@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { Mission, Space } from '../types'
+import { readStationRoute, stationHash, type StationRoute } from './stationRoute'
 
 export function readNavigation(key: 'relay.page' | 'relay.missionId' | 'relay.spaceId'): string {
   try {
@@ -14,33 +15,37 @@ interface MissionSelectionOptions {
   spaces: Space[]
 }
 
-/**
- * Selection domain: which space and mission are open, plus the derivations the
- * sidebar/canvas need. Kept together so App never recomputes them by hand.
- */
+function initialRoute(): StationRoute {
+  const link = readStationRoute(location.hash)
+  if (link) return link
+  if (readNavigation('relay.page') !== 'task') return { page: 'now' }
+  const mission = readNavigation('relay.missionId')
+  return { page: mission ? 'missions' : 'compose', mission, space: readNavigation('relay.spaceId') }
+}
+
 export function useMissionSelection({ missions, spaces }: MissionSelectionOptions) {
-  const [selectedSpaceId, setSelectedSpaceId] = useState(() => readNavigation('relay.spaceId'))
-  const [selectedMissionId, setSelectedMissionId] = useState(() => readNavigation('relay.missionId'))
-
-  const selectedMission = missions.find(mission => mission.id === selectedMissionId)
-  const spaceId = selectedMissionId ? selectedMission?.spaceId : selectedSpaceId
-  const selectedSpace = spaces.find(space => space.id === spaceId)
-
-  const scopedMissions = useMemo(
-    () =>
-      selectedSpace
-        ? missions.filter((m) => m.spaceId === selectedSpace.id)
-        : missions,
-    [missions, selectedSpace],
-  )
-
-  return {
-    selectedSpaceId,
-    setSelectedSpaceId,
-    selectedMissionId,
-    setSelectedMissionId,
-    selectedSpace,
-    scopedMissions,
-    selectedMission,
+  const [route, setRoute] = useState(initialRoute)
+  useEffect(() => {
+    const restore = () => setRoute(readStationRoute(location.hash) ?? { page: 'now' })
+    window.addEventListener('hashchange', restore)
+    return () => window.removeEventListener('hashchange', restore)
+  }, [])
+  const go = useCallback((next: StationRoute, replace = false) => {
+    const hash = stationHash(next)
+    if (hash !== location.hash) {
+      if (replace) history.replaceState(next.inbox ? history.state : null, '', hash)
+      else {
+        if (!location.hash) history.replaceState(null, '', stationHash(initialRoute()))
+        history.pushState(next.inbox ? { relayInbox: true } : null, '', hash)
+      }
+    }
+    setRoute(next)
+  }, [])
+  const closeInbox = () => {
+    if (history.state?.relayInbox) history.back()
+    else go({ ...route, inbox: undefined }, true)
   }
+  const selectedMission = missions.find(item => item.id === route.mission)
+  const selectedSpace = spaces.find(item => item.id === (selectedMission?.spaceId ?? route.space))
+  return { route, go, closeInbox, selectedMission, selectedSpace }
 }

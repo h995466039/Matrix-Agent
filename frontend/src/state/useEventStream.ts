@@ -76,7 +76,7 @@ export function useEventStream({
           const event = payload as { runId?: string; patch?: Partial<Run> }
           if (event.runId && event.patch) {
             setRuns((current) => applyRunEvent(current, type, payload))
-            if (event.patch.state) { scheduleRefresh(350); scheduleSnapshot(350) }
+            if (event.patch.state || event.patch.attempt !== undefined) { scheduleRefresh(350); scheduleSnapshot(350) }
             return
           }
         }

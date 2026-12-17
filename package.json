@@ -9,11 +9,12 @@
     "build": "npm --prefix backend run build && npm --prefix frontend run build",
     "start": "node scripts/launch.mjs",
     "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck",
-    "test": "npm --prefix backend test && npm --prefix frontend run typecheck && npm --prefix frontend run lint",
+    "test": "npm --prefix backend test && npm --prefix frontend test && npm --prefix frontend run typecheck && npm --prefix frontend run lint",
     "test:acceptance": "node tests/ui/run-all.mjs",
     "test:warroom": "node scripts/e2e-warroom.mjs",
     "test:console": "node tests/e2e/console-smoke.mjs",
     "benchmark": "node scripts/benchmark.mjs",
+    "benchmark:cockpit": "node scripts/benchmark-cockpit.mjs",
     "measure:mediation": "cd backend && node --import tsx ../scripts/measure-mediation.mjs",
     "mcp": "npm --prefix backend run mcp",
     "install:pi": "npm --prefix backend run build && node scripts/install-pi-control-plane.mjs"

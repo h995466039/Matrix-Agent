@@ -9,6 +9,8 @@ import App from './App'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
 import './styles/workspace.css'
 import './styles/cockpit.css'
+import './styles/station.css'
+import './styles/pc-cinema.css'
 
 try {
   const storedTheme = window.localStorage.getItem('relay.theme')

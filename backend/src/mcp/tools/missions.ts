@@ -1,5 +1,5 @@
 import type { JsonObject, ToolDefinition } from '../types.js'
-import { arrayField, booleanField, enumField, objectField, stringField } from '../schema.js'
+import { arrayField, booleanField, enumField, integerField, objectField, stringField } from '../schema.js'
 import { routeSchemas } from '../../routes/index.js'
 import type { MissionStatus } from '../../types.js'
 import type { RelayToolContext } from './shared.js'
@@ -7,6 +7,11 @@ import { parseInput, requireString, optionalString, optionalBoolean, optionalEnu
 
 export function missionsTools(context: RelayToolContext): ToolDefinition[] {
   const { services, app, authToken } = context
+  const startFields = {
+    expectedPlanId: stringField('Reviewed plan id, required for proposal missions.'),
+    expectedPlanVersion: integerField('Reviewed plan version, required for proposal missions.'),
+    confirmationId: stringField('Bound assignment confirmation id, required for proposal missions.'),
+  }
 
   return [
 
@@ -173,10 +178,10 @@ export function missionsTools(context: RelayToolContext): ToolDefinition[] {
       name: 'start_implementation',
       title: 'Start implementation',
       description: 'Start step-level implementation for an aligned plan.',
-      inputSchema: objectField({ missionId: stringField('Mission id.') }, { required: ['missionId'] }),
+      inputSchema: objectField({ missionId: stringField('Mission id.'), ...startFields }, { required: ['missionId'] }),
       annotations: { destructiveHint: true },
       run: async (args) => ({
-        runs: await services.collaboration.startImplementation(requireString(args, 'missionId')),
+        runs: await services.collaboration.startImplementation(requireString(args, 'missionId'), parseInput(routeSchemas.implementation, args)),
       }),
     },
 
@@ -282,6 +287,7 @@ export function missionsTools(context: RelayToolContext): ToolDefinition[] {
         {
           missionId: stringField('Mission id.'),
           actionId: stringField('Action id from the collaboration snapshot.'),
+          ...startFields,
           kind: enumField(routeSchemas.executeMissionAction.shape.kind.unwrap().options, 'Action kind. Required for delivery decisions.'),
           stepId: stringField('Accepted step to reopen for rework_delivery.'),
           reason: stringField('Required rework_delivery reason (up to 2000 characters).'),

@@ -1,7 +1,7 @@
 import type { Harness, MissionDecision, RiskLevel, Run } from './types/domain.js'
 
 export interface GateResult {
-  kind: 'writer_lock' | 'capacity' | 'upstream' | 'escalation' | 'mission_canceled' | 'dispatch_hold' | 'engine_disabled' | 'approval'
+  kind: 'writer_lock' | 'capacity' | 'upstream' | 'escalation' | 'mission_canceled' | 'dispatch_hold' | 'engine_disabled' | 'approval' | 'assignment'
   checkedAt: string
   hard: boolean
   holderRunId?: string

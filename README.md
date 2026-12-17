@@ -4,6 +4,16 @@ RELAY 是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `nod
 
 运行时不依赖 Rust、Tauri 或桌面可执行文件。生产模式下 Node 进程同时提供 REST API、SSE 和构建后的 React 控制台。
 
+### V2 指挥台
+
+- `Alt+J` 或右上方的指南针打开快捷指挥环；方向键选择，回车进入，Esc 关闭。指挥环只导航，不提交审批或启动执行。输入框和已有对话框保留自己的按键。
+- 工作台的「全局引擎轨道」按 PI、DSH、OpenCode 显示实际占用与上限。点击轨道或引擎按钮查看具体调用；「调度回溯」只在当前面板回看本次页面载入后最近 30 帧调度变化，刷新后清空，不是完整审计日志。选中在途回合可展开「协作链路」检查提问、交接与步骤前置的原始记录。
+- 「任务蓝图」可先保存需求或按仓库拟定分工。核对工作包与版本差异后确认分工，再单独生成任务、启动只读分析。计划与确认不一致时先核对实际计划、重新确认，再到任务页显式开工。未保存草稿只在本标签页恢复。快速建任务和旧任务保持原流程。
+- 「Agent 团队」区分档案、默认仓库和实际调用；「交付中心」按待签收、返工中、已签收查看任务，核对执行尝试、提交、产物校验和及联调修订。签收不合并分支。使用 `#/team`、`#/deliveries`、`#/blueprint`、`#/missions?mission=…` 和 `#/now?space=…&run=…&attempt=…` 可恢复相应工作区或对象。
+- 在「任务蓝图」选择工作包后点「复制版本链接」，或在全局待办点「聚焦此项」后复制地址栏。链接只携带定位信息，不带草稿正文。审批、升级和裁决按类型与 ID 核对，已处理项不会替换成下一条。
+- 「交付溯源」逐步展示工作包或计划步骤 → 执行回合与尝试 → 提交和产物。点「固定此修订」后复制地址栏；证据变化时，旧链接不显示签收操作。已签收的证据按当时保存的记录展示，旧任务不补造工作包。
+- 升级时首次启动自动迁移至 SQLite v16，建议先停服务备份本机数据目录。没有蓝图的旧任务不会补造分工确认或验证摘要。
+
 ### 从工作台到交付
 
 1. 在「工作台」接入已有 Git 仓库，确认每个仓库允许的引擎。没有探测记录时会显示「未探测」，可以点击「探测全部引擎」。
@@ -60,12 +70,13 @@ npm run dev
 | `npm run dev` | 同时启动后端与 Vite 开发服务器（前端热更新） |
 | `npm run build` | 构建后端与前端 |
 | `npm start` | 构建（如需）并启动单一服务，UI + API 同端口 |
-| `npm test` | 后端测试 + 前端类型检查与 lint |
+| `npm test` | 后端测试 + 前端单元测试、类型检查与 lint |
 | `npm run typecheck` | 前后端类型检查 |
 | `npm run test:acceptance` | API + Playwright 验收套件 |
 | `npm run test:console` | 接入、定向草稿、引擎设置、智能体、Web 与嵌入式快捷键 |
 | `npm run test:warroom` | 跨空间筛选、消息翻页、问答/调研/开发、产物下载、返工与交付 |
 | `npm run benchmark` | 合成数据压测 bootstrap / 空间 / 任务驾驶舱 |
+| `npm run benchmark:cockpit` | 构建后运行浏览器 D10：暖启动、回合切换、事件至界面及历史按需加载 |
 | `npm run mcp` | 以 stdio 桥接运行中的 RELAY MCP 控制面 |
 
 ## 架构
@@ -163,6 +174,7 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `RELAY_HOST` / `RELAY_PORT` | `127.0.0.1` / `4080` | 监听地址与端口 |
+| `RELAY_INTEGRATION_RUNNER` / `RELAY_INTEGRATION_REQUIRED` | 未配置 / `0` | 受信联调程序；设为 `1` 时多仓签收必须有本轮通过报告，请同时配置程序 |
 | `RELAY_DATA_DIR` | `backend/data` | SQLite、worktrees、artifacts、logs 的根目录 |
 | `RELAY_DB_PATH` | `<data>/relay.db` | SQLite 路径 |
 | `RELAY_WORKTREES_ROOT` | `<data>/worktrees` | Worktree 根目录；`npm start` 启动器会改为 `~/.relay-worktrees` |
@@ -239,6 +251,8 @@ RELAY_REAL_ENGINES=1 node tests/e2e/real-engine-smoke.mjs
 - **查询索引**：schema v10 增加 steps 接受状态字段，v9 已包含 missions、runs、approvals、mission_relations 的列表/聚合索引。
 
 `npm run benchmark` 默认创建 36 个空间、240 个任务、720 个线程、1440 个运行和 720 条关系的临时数据库，不会触碰 `backend/data`。
+
+`npm run benchmark:cockpit` 使用另一套隔离数据：20 个空间、200 个在途回合、1,000 条历史。默认每项 30 组，输出机器和浏览器版本、原始样本与 P95。运行摘要按批次加载步骤和本次尝试的产物，不预取全量事件。复跑和测量口径见 [D10 验收说明](tests/ui/README.md#d10-cockpit-performance)。
 
 ## 安全边界
 

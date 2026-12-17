@@ -1,14 +1,15 @@
 import {
   Bot, ChevronRight, CircleCheck, CircleDashed, CircleDot, CirclePause, FolderGit2,
-  FolderOpen, Inbox, LayoutDashboard, Moon, Network, PanelLeftClose, Pencil, Plus,
+  FolderOpen, Moon, Network, PanelLeftClose, Pencil, Plus,
   Search, Settings2, Sun, X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useLocale } from '../../LocaleContext'
 import type { CockpitSnapshot, Mission, Space, ThemeMode } from '../../types'
 import { BrandMark } from '../BrandMark'
+import { StationDock, type StationNavigation } from '../station/StationDock'
 
-interface WarRoomSidebarProps {
+interface WarRoomSidebarProps extends StationNavigation {
   cockpit: CockpitSnapshot | null
   collapsed: boolean
   home: boolean
@@ -16,16 +17,13 @@ interface WarRoomSidebarProps {
   missions: Mission[]
   selectedSpaceId: string
   selectedMissionId: string
-  pendingDecisionsCount: number
   theme: ThemeMode
   onToggleCollapse: () => void
-  onHome: () => void
   onSelectSpace: (spaceId: string) => void
   onSelectMission: (missionId: string) => void
   onCreateSpace: () => void
   onEditSpace: (space: Space) => void
   onQuickNewTask: (spaceId: string) => void
-  onOpenDecisions: () => void
   onOpenRepos: () => void
   onOpenAgents: () => void
   onOpenSettings: () => void
@@ -47,7 +45,7 @@ export function TaskIcon({ mission }: { mission: Mission }) {
 const mobile = () => window.matchMedia('(max-width: 900px)').matches
 
 export function WarRoomSidebar(props: WarRoomSidebarProps) {
-  const { home, collapsed, spaces, missions, selectedSpaceId, selectedMissionId, pendingDecisionsCount } = props
+  const { home, collapsed, spaces, missions, selectedSpaceId, selectedMissionId } = props
   const { t, locale } = useLocale()
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(() => new Set<string>())
@@ -107,14 +105,12 @@ export function WarRoomSidebar(props: WarRoomSidebarProps) {
       }}>
       <div className="rail-body">
         <div className="rail-brand">
-          <button className="relay-logo" onClick={closeAfter(props.onHome)}><BrandMark size={35} />Relay</button>
+          <button className="relay-logo" onClick={closeAfter(props.onHome)}><BrandMark size={31} />Relay<small>V2</small></button>
           <button ref={close} className="desk-icon" onClick={props.onToggleCollapse} title={collapse} aria-label={collapse}><PanelLeftClose size={17} /></button>
         </div>
-        <nav className="rail-links">
-          <button aria-current={home ? 'page' : undefined} onClick={closeAfter(props.onHome)}><LayoutDashboard />{t('工作台', 'Workspace')}</button>
-          <button onClick={closeAfter(props.onOpenDecisions)}><Inbox />{t('待处理', 'Inbox')}<span className={pendingDecisionsCount ? 'has-items' : ''}>{pendingDecisionsCount}</span></button>
-          <button onClick={closeAfter(props.onOpenPortfolio)}><Network />{t('空间全景', 'Space map')}</button>
-        </nav>
+        <StationDock rail page={props.page} pendingDecisionsCount={props.pendingDecisionsCount}
+          onHome={closeAfter(props.onHome)} onOpenDecisions={closeAfter(props.onOpenDecisions)}
+          onBlueprint={closeAfter(props.onBlueprint)} onTeam={closeAfter(props.onTeam)} onDeliveries={closeAfter(props.onDeliveries)} />
         <div className="rail-label">{t('协作空间', 'Spaces')}
           <button className="desk-icon" title={newSpace} aria-label={newSpace} onClick={closeAfter(props.onCreateSpace)}><Plus size={17} /></button>
         </div>
@@ -157,6 +153,7 @@ export function WarRoomSidebar(props: WarRoomSidebarProps) {
           </span>)}
         </button>}
         <div className="rail-links rail-resources">
+          <button onClick={closeAfter(props.onOpenPortfolio)}><Network />{t('空间全景', 'Space map')}</button>
           <button onClick={closeAfter(props.onOpenRepos)}><FolderGit2 />{t('仓库管理', 'Repositories')}</button>
           <button onClick={closeAfter(props.onOpenAgents)}><Bot />{t('公共智能体', 'Shared agents')}</button>
         </div>

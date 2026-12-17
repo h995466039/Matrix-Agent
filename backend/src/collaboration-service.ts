@@ -1,6 +1,9 @@
 import { CollaborationDomain, type CollaborationContext, type CollaborationLogger } from './collaboration/domain.js'
 import { MissionMemoryService } from './collaboration/memory.js'
-import { deliveryRevision } from './collaboration/delivery.js'
+import type { StartAuthorization } from './assignment-types.js'
+import { missionAssignment } from './assignment-store.js'
+import { deliveryEvidence, deliveryInputs, signedEvidence } from './collaboration/delivery.js'
+import { JointTests } from './collaboration/joint-tests.js'
 import { getDispatchHold, type DispatchControl } from './collaboration/dispatch-control.js'
 import { DirectionService } from './collaboration/direction-service.js'
 import type { DirectionInput } from './collaboration/direction-types.js'
@@ -187,6 +190,7 @@ export class CollaborationService extends CollaborationDomain {
   ) {
     super({ db, env, config, events, artifacts, runs, missions, approvals, workspace, coordinator, logger })
     this.memory = new MissionMemoryService(this.ctx)
+    this.jointTests = new JointTests(this.ctx)
     this.plans = new MissionPlanService(this.ctx)
     this.directions = new DirectionService(this.ctx, this.plans, this.memory)
     this.analysis = new MissionAnalysisService(this.ctx, this.plans, this.memory, this)
@@ -198,6 +202,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   private readonly memory: MissionMemoryService
+  readonly jointTests: JointTests
   private readonly directions: DirectionService
   private readonly plans: MissionPlanService
   private readonly analysis: MissionAnalysisService
@@ -510,8 +515,8 @@ export class CollaborationService extends CollaborationDomain {
     return await this.analysis.startAnswerTurn(mission, thread, question)
   }
 
-  async startImplementation(missionId: string): Promise<Run[]> {
-    return await this.analysis.startImplementation(missionId)
+  async startImplementation(missionId: string, authorization: StartAuthorization = {}): Promise<Run[]> {
+    return await this.analysis.startImplementation(missionId, authorization)
   }
 
   async startLocalAnswer(mission: MissionRowLite, thread: MissionThread, question: string): Promise<Run> {
@@ -803,25 +808,49 @@ export class CollaborationService extends CollaborationDomain {
       (item) => !plan || item.planId === plan.id,
     )
     const directions = listDirections(this.db, missionId)
+    const assignment = missionAssignment(this.db, missionId)
     const budget = {
       maxTurnsPerThread: DEFAULT_TURN_BUDGET,
       defaultRoundBudget: MAX_QUESTION_ROUNDS,
     }
+    const binding = plan && delivery?.state === 'pending'
+      ? deliveryEvidence(this.db, missionId, deliveryInputs(this.db, plan, steps, interfaces, verifications, assignment),
+          this.jointTests.project(mission, plan, steps, verifications), this.env.integrationRequired, !!assignment)
+      : plan && delivery?.state === 'accepted' && !options.summary ? signedEvidence(this.db, missionId, plan.id) : undefined
     const actions = buildMissionActions({
       mission,
       threads,
       turns,
       messages,
-      pendingDeliveryRevision: delivery?.state === 'pending' && plan
-        ? deliveryRevision(plan, steps, verifications) : undefined,
+      pendingDeliveryRevision: delivery?.state === 'pending' ? binding?.revision : undefined,
+      deliveryBlocked: binding?.verification === 'stale' ? 'stale' : binding?.joint.state === 'running' ? 'running'
+        : binding?.joint.required && binding.joint.state !== 'passed' ? 'joint' : undefined,
       ...(plan ? { plan } : {}),
     })
+    if (assignment?.current && !assignment.startedAt && !mission.dispatchHold && plan?.state === 'aligned' &&
+        ['implementing', 'verifying', 'reworking'].includes(mission.phase) && mission.status !== 'canceled' && mission.status !== 'completed') {
+      actions.unshift({
+        id: 'start-implementation', kind: 'start_implementation', tone: 'primary', source: 'coordinator', enabled: true,
+        label: '按新分工继续派发', labelEn: 'Continue with reviewed assignment',
+        reason: '继续派发已确认的计划，不中断正在运行的回合。',
+        reasonEn: 'Resume the reviewed assignment without interrupting active turns.',
+      })
+    }
+    if (assignment && assignment.confirmation?.state !== 'bound') {
+      for (const action of actions) {
+        if (action.kind !== 'approve_plan' && action.kind !== 'start_implementation') continue
+        action.enabled = false
+        action.reason = '请在任务蓝图中核对计划并确认分工。'
+        action.reasonEn = 'Review the plan and confirm its assignment in Blueprint.'
+      }
+    }
     if (options.summary) {
       // First paint keeps the mission shell, repository roster, contracts,
       // relationships and coordinator actions. Heavy history stays on the
       // full snapshot request that follows.
       return {
         mission,
+        assignment,
         delivery,
         directions,
         threads,
@@ -845,7 +874,9 @@ export class CollaborationService extends CollaborationDomain {
     }
     return {
       mission,
+      assignment,
       delivery,
+      deliveryEvidence: binding,
       directions,
       threads,
       edges,
@@ -1001,9 +1032,9 @@ export class CollaborationService extends CollaborationDomain {
     // A stale tab cannot accept a newer round, or dispatch the same rework twice.
     return this.db.transaction(() => {
       const snapshot = this.getSnapshot(missionId)
-      const { plan, steps, verifications } = snapshot
+      const { plan, steps, verifications, deliveryEvidence: binding } = snapshot
       const action = snapshot.actions.find((item) => item.id === actionId && item.kind === kind)
-      if (!plan || snapshot.delivery?.state !== 'pending' || !action?.enabled) {
+      if (!plan || !binding || snapshot.delivery?.state !== 'pending' || !action?.enabled) {
         throw new ApiError(409, 'ACTION_NOT_AVAILABLE', '本轮交付已处理或尚不可确认，请刷新任务。',
           'This delivery is no longer pending. Refresh the mission.', { missionId, actionId })
       }
@@ -1030,6 +1061,7 @@ export class CollaborationService extends CollaborationDomain {
         reason,
         evidence: {
           actionId, logId: log.id, planId: plan.id, planVersion: plan.version,
+          deliveryRevision: binding.revision, deliveryEvidence: binding,
           ...(step ? { stepId, projectCode: step.projectCode, title: step.title, runId: step.runId } : {}),
           steps: steps.map(({ id, runId, acceptanceState }) => ({ id, runId, acceptanceState })),
           verifications: verifications.map(({ id, scope, subject, state }) => ({ id, scope, subject, state })),
@@ -1046,7 +1078,7 @@ export class CollaborationService extends CollaborationDomain {
   async executeMissionAction(
     missionId: string,
     actionId: string,
-    input: { kind?: MissionActionKind; stepId?: string; reason?: string } = {},
+    input: StartAuthorization & { kind?: MissionActionKind; stepId?: string; reason?: string } = {},
   ): Promise<{
     action: MissionAction
     log: MissionActionLogEntry
@@ -1105,11 +1137,8 @@ export class CollaborationService extends CollaborationDomain {
           await this.startAnalysis(missionId)
           break
         case 'approve_plan':
-          await this.approvePlan(missionId)
-          runs = await this.startImplementation(missionId)
-          break
         case 'start_implementation':
-          runs = await this.startImplementation(missionId)
+          runs = await this.analysis.startImplementation(missionId, input, action.kind === 'approve_plan')
           break
         case 'wait':
           throw new ApiError(
