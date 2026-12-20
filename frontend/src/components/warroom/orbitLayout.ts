@@ -17,7 +17,6 @@ export interface PositionedNode {
   alertCount: number
   progressPct: number
   diffSummary: string
-  arriving: boolean
 }
 
 export const PHASES = [

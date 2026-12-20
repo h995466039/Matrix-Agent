@@ -312,17 +312,19 @@ export class AgentService {
     }
     this.db.transaction(() => {
       const active = this.db.prepare(`SELECT thread.mission_id AS missionId FROM mission_threads thread
-        JOIN assignment_missions link ON link.mission_id = thread.mission_id
         JOIN missions mission ON mission.id = thread.mission_id
-        WHERE thread.agent_id = ? AND mission.phase NOT IN ('completed','canceled') LIMIT 1`).get(agentId)
+        WHERE thread.agent_id = ? AND mission.phase NOT IN ('completed','canceled')
+          AND (EXISTS (SELECT 1 FROM assignment_missions WHERE mission_id = thread.mission_id)
+            OR EXISTS (SELECT 1 FROM coordinator_sessions WHERE mission_id = thread.mission_id)) LIMIT 1`).get(agentId)
       if (active) throw new ApiError(409, 'RESOURCE_IN_USE',
-        '未结束的蓝图任务仍在使用该 Agent，请先调整分工或结束任务。',
-        'An active blueprint still uses this agent. Reassign it or finish the mission before removal.', active)
+        '未结束的蓝图或托管任务仍在使用该 Agent，请先调整分工或结束任务。',
+        'An active blueprint or managed task uses this agent. Reassign it or finish the mission before removal.', active)
       // Runs keep their snapshotted agent name and accent so history stays
       // readable after a profile is retired.
       this.db
         .prepare(`UPDATE mission_threads SET agent_id = NULL, updated_at = ? WHERE agent_id = ?
-          AND NOT EXISTS (SELECT 1 FROM assignment_missions WHERE mission_id = mission_threads.mission_id)`)
+          AND NOT EXISTS (SELECT 1 FROM assignment_missions WHERE mission_id = mission_threads.mission_id)
+          AND NOT EXISTS (SELECT 1 FROM coordinator_sessions WHERE mission_id = mission_threads.mission_id)`)
         .run(nowIso(), agentId)
       this.db.prepare('DELETE FROM custom_agents WHERE id = ?').run(agentId)
     })

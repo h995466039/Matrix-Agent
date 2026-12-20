@@ -1,6 +1,6 @@
 import {
   Bot, ChevronRight, CircleCheck, CircleDashed, CircleDot, CirclePause, FolderGit2,
-  FolderOpen, Moon, Network, PanelLeftClose, Pencil, Plus,
+  FolderOpen, MessageSquare, Moon, Network, PanelLeftClose, Pencil, Plus,
   Search, Settings2, Sun, X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -20,6 +20,7 @@ interface WarRoomSidebarProps extends StationNavigation {
   theme: ThemeMode
   onToggleCollapse: () => void
   onSelectSpace: (spaceId: string) => void
+  onSpaceCoordinator: (spaceId: string) => void
   onSelectMission: (missionId: string) => void
   onCreateSpace: () => void
   onEditSpace: (space: Space) => void
@@ -105,7 +106,7 @@ export function WarRoomSidebar(props: WarRoomSidebarProps) {
       }}>
       <div className="rail-body">
         <div className="rail-brand">
-          <button className="relay-logo" onClick={closeAfter(props.onHome)}><BrandMark size={31} />Relay<small>V2</small></button>
+          <button className="relay-logo" onClick={closeAfter(props.onHome)}><BrandMark size={31} />Matrix Agent<small>{t('V4', 'V4')}</small></button>
           <button ref={close} className="desk-icon" onClick={props.onToggleCollapse} title={collapse} aria-label={collapse}><PanelLeftClose size={17} /></button>
         </div>
         <StationDock rail page={props.page} pendingDecisionsCount={props.pendingDecisionsCount}
@@ -137,7 +138,12 @@ export function WarRoomSidebar(props: WarRoomSidebarProps) {
                 <button title={edit} aria-label={edit} onClick={closeAfter(() => props.onEditSpace(space))}><Pencil size={13} /></button>
                 <button title={create} aria-label={create} onClick={closeAfter(() => props.onQuickNewTask(space.id))}><Plus size={15} /></button>
               </div>
-              {open && <div className="rail-children">{tasks.map(taskRow)}
+              {open && <div className="rail-children">
+                <button className="rail-task rail-coordinator" aria-current={current && props.page === 'coordinator' ? 'page' : undefined}
+                  onClick={closeAfter(() => props.onSpaceCoordinator(space.id))}>
+                  <Bot size={15} /><span>{t('空间协调员', 'Space coordinator')}</span>
+                </button>
+                {tasks.map(taskRow)}
                 {!tasks.length && <button className="rail-task" onClick={closeAfter(() => props.onQuickNewTask(space.id))}><Plus size={14} />{t('新建任务', 'New task')}</button>}
               </div>}
             </div>
@@ -153,6 +159,7 @@ export function WarRoomSidebar(props: WarRoomSidebarProps) {
           </span>)}
         </button>}
         <div className="rail-links rail-resources">
+          <button onClick={closeAfter(() => { window.location.hash = '#/' })}><MessageSquare />{t('会话', 'Conversations')}</button>
           <button onClick={closeAfter(props.onOpenPortfolio)}><Network />{t('空间全景', 'Space map')}</button>
           <button onClick={closeAfter(props.onOpenRepos)}><FolderGit2 />{t('仓库管理', 'Repositories')}</button>
           <button onClick={closeAfter(props.onOpenAgents)}><Bot />{t('公共智能体', 'Shared agents')}</button>

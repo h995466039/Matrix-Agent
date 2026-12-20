@@ -1,5 +1,5 @@
 import { memo, useId } from 'react'
-import { Crosshair, ScanLine } from 'lucide-react'
+import { Crosshair, Users } from 'lucide-react'
 import { useLocale } from '../../LocaleContext'
 import type { CockpitRun } from '../../types'
 import './turn-locator.css'
@@ -24,10 +24,10 @@ export function TurnLocator({ turns, selected, preview, onPreview, onSelect, lab
   const index = turns.indexOf(target)
   const pending = target !== selected
   const ratio = index / (turns.length - 1)
-  const hint = text('左右键或拖动预览，回车定位，Esc 取消。', 'Arrows or drag to preview, Enter to select, Esc to cancel.')
+  const hint = text('成员带：左右键或拖动预览，回车定位，Esc 取消。', 'Member band: arrows or drag to preview, Enter to select, Esc to cancel.')
   const name = label(target)
   return <div className="turn-locator" data-state={target.state} data-preview={pending} role="group"
-    aria-label={text('回合定位带', 'Turn locator')} onKeyDown={event => {
+    aria-label={text('成员带', 'Member band')} onKeyDown={event => {
       if (event.key === 'Escape' && pending) {
         event.preventDefault()
         event.stopPropagation()
@@ -35,7 +35,7 @@ export function TurnLocator({ turns, selected, preview, onPreview, onSelect, lab
       }
     }}>
     <span id={hintId} className="sr-only">{hint}</span>
-    <span className="locator-index"><ScanLine size={15} />{index + 1}<span>/{turns.length}</span></span>
+    <span className="locator-index"><Users size={15} />{index + 1}<span>/{turns.length}</span></span>
     <div className="locator-track">
       <div className="locator-scale" aria-hidden="true">
         <Positions turns={turns} selected={selected} />

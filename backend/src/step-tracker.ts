@@ -2,6 +2,7 @@ import type { NodeStep } from './types.js'
 
 const STEP_TEXT_LIMIT = 240
 const STEP_LABEL_LIMIT = 60
+const FINAL_TEXT_LIMIT = 32_000
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -9,11 +10,34 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function clip(value: string, limit: number): string {
+function clip(value: string, limit: number, keep: 'start' | 'both' = 'start'): string {
   const trimmed = value.trim()
-  const chars = [...trimmed]
+  if (trimmed.length <= limit) return trimmed
+  const chars = [...trimmed.slice(0, limit * 2 + 1)]
   if (chars.length <= limit) return trimmed
+  if (keep === 'both') {
+    const tailLength = Math.floor(limit / 2)
+    const tail = [...trimmed.slice(-tailLength * 2)].slice(-tailLength).join('')
+    return `${chars.slice(0, limit - tailLength - 1).join('')}…${tail}`
+  }
   return `${chars.slice(0, limit).join('')}…`
+}
+
+function replyText(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  const message = asRecord(value)
+  if (!message || (message.role && message.role !== 'assistant')) return ''
+  const content = message.text ?? message.content ?? message.delta
+  if (typeof content === 'string') return content.trim()
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((item) => {
+      const part = asRecord(item)
+      return part?.type === 'text' && typeof part.text === 'string' ? part.text : ''
+    })
+    .filter((text) => text.trim())
+    .join('\n')
+    .trim()
 }
 
 function valueText(value: unknown, depth = 0): string {
@@ -244,16 +268,16 @@ export class StepTracker {
     return index
   }
 
-  private textStep(text: string, fallback: [string, string]): number {
+  private textStep(text: string, fallback: [string, string], detail = ''): number {
     const trimmed = text.trim()
     let label = fallback[0]
     let labelEn = fallback[1]
-    if (trimmed && [...trimmed].length <= STEP_LABEL_LIMIT) {
+    if (trimmed && trimmed.length <= STEP_LABEL_LIMIT * 2 && [...trimmed].length <= STEP_LABEL_LIMIT) {
       label = trimmed
       labelEn = trimmed
     }
-    if (trimmed) this.finalTextValue = clip(trimmed, 2_000)
-    return this.pushText(text, label, labelEn)
+    if (trimmed) this.finalTextValue = clip(trimmed, FINAL_TEXT_LIMIT, 'both')
+    return this.pushText(trimmed || detail, label, labelEn)
   }
 
   apply(harness: string, event: Record<string, unknown>): boolean {
@@ -297,11 +321,12 @@ export class StepTracker {
       }
       case 'message_end': {
         const message = asRecord(event.message) ?? event
+        if ((message.role ?? event.role) !== 'assistant') return false
         const stopReason = fieldText(message, ['stopReason'])
         const errorMessage = fieldText(message, ['errorMessage'])
         if (stopReason === 'error' || errorMessage) {
           const summary = errorMessage || 'Engine request failed'
-          this.finalTextValue = clip(summary, 2_000)
+          if (errorMessage) this.finalTextValue = clip(errorMessage, FINAL_TEXT_LIMIT, 'both')
           const index = this.push('引擎失败', 'Engine failed', 'failed')
           const step = this.stepsList[index]
           if (step) {
@@ -316,9 +341,9 @@ export class StepTracker {
           const type = fieldText(asRecord(item) ?? {}, ['type'])
           return ['toolCall', 'tool_call', 'toolResult', 'tool_result'].includes(type)
         })
-        if (hasTool) return false
-        const text = valueText(message)
-        if (!text.trim()) return false
+        if (hasTool || ['toolUse', 'pending', 'deferred', 'aborted'].includes(stopReason)) return false
+        const text = replyText(message)
+        if (!text) return false
         this.textStep(text, ['助手回复', 'Assistant reply'])
         return true
       }
@@ -387,12 +412,13 @@ export class StepTracker {
         return true
       }
       case 'text': {
-        const text = valueText(event.part ?? event)
+        const text = replyText(event.part ?? event) || replyText(event.message)
+        if (!text) return false
         this.textStep(text, ['输出', 'Output'])
         return true
       }
       case 'final': {
-        const text = fieldText(event, ['text', 'message'])
+        const text = replyText(event) || replyText(event.message)
         const reasonValue = asRecord(event.reason)
         const reason = fieldText(event, ['reason'])
         const reasonKind = (typeof reasonValue?.kind === 'string'
@@ -408,10 +434,10 @@ export class StepTracker {
           ['aborted', 'abort', 'error', 'failed', 'cancel', 'canceled', 'timeout'].includes(
             reason.toLowerCase(),
           )
-        const summary = text || reason || reasonKind
         const index = this.textStep(
-          summary,
+          text,
           failed ? ['引擎失败', 'Engine failed'] : ['最终结果', 'Final result'],
+          reason || reasonKind,
         )
         if (failed) {
           const step = this.stepsList[index]
@@ -481,8 +507,8 @@ export class StepTracker {
         return true
       }
       case 'text': {
-        let text = valueText(part)
-        if (!text) text = valueText(event)
+        const text = replyText(part) || replyText(event)
+        if (!text) return false
         this.textStep(text, ['输出', 'Output'])
         return true
       }
@@ -491,7 +517,7 @@ export class StepTracker {
         const summary =
           (typeof record?.message === 'string' ? record.message : '') ||
           (typeof event.message === 'string' ? event.message : '')
-        if (summary) this.finalTextValue = clip(summary, 2_000)
+        if (summary) this.finalTextValue = clip(summary, FINAL_TEXT_LIMIT, 'both')
         const active = this.stepsList
           .map((step, index) => (step.state === 'active' ? index : -1))
           .filter((index) => index >= 0)
@@ -508,16 +534,13 @@ export class StepTracker {
       case 'final':
       case 'done':
       case 'result': {
-        const text = fieldText(event, ['text', 'message'])
+        const text = replyText(event) || replyText(part) || replyText(event.message)
         this.textStep(text, ['最终结果', 'Final result'])
         return true
       }
       default: {
         if (partType === 'tool') return this.applyOpenCode('tool', event)
-        if (partType === 'text') {
-          this.textStep(valueText(part), ['输出', 'Output'])
-          return true
-        }
+        if (partType === 'text') return this.applyOpenCode('text', event)
         return false
       }
     }

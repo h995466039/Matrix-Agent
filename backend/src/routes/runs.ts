@@ -149,6 +149,13 @@ export function registerRunsRoutes(
     )
   })
 
+  app.post(`${prefix}/runs/:runId/retry-finalization`, async (request, reply) => {
+    const { runId } = request.params as { runId: string }
+    return withIdempotency(request, reply, services.idempotency, 200, () =>
+      services.runs.retryRunFinalization(runId),
+    )
+  })
+
 
 
   app.post(`${prefix}/runs/:runId/reassign`, async (request, reply) => {

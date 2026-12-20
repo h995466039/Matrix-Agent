@@ -1,7 +1,16 @@
 import type { FastifyInstance } from 'fastify'
-import { ok, parseWith, withIdempotency } from './helpers.js'
+import { z } from 'zod'
+import { ok, okCompressed, parseWith, withIdempotency } from './helpers.js'
 import { createSpaceSchema, patchSpaceSchema, createSpaceTaskSchema } from './schemas.js'
 import type { RelayServices } from './types.js'
+import { createManagedTask } from '../coordinator-runtime/session.js'
+import { readSpaceSession, submitSpaceCommand } from '../coordinator-runtime/space.js'
+
+const spaceCommand = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('ask'), text: z.string().trim().min(1).max(4000) }).strict(),
+  z.object({ kind: z.literal('retry'), jobId: z.string().trim().min(1).max(100) }).strict(),
+])
+const spaceCursor = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative().safe())
 
 export function registerSpacesRoutes(
   app: FastifyInstance,
@@ -32,6 +41,30 @@ export function registerSpacesRoutes(
   app.get(`${prefix}/spaces/:spaceId`, async (request) => {
     const { spaceId } = request.params as { spaceId: string }
     return ok({ space: services.spaces.get(spaceId) })
+  })
+
+  app.get(`${prefix}/spaces/:spaceId/coordinator`, async (request, reply) => {
+    const { spaceId } = request.params as { spaceId: string }
+    const { before } = parseWith(z.object({ before: spaceCursor.optional() }), request.query)
+    reply.header('Cache-Control', 'no-store')
+    return okCompressed(request, reply, readSpaceSession(services, spaceId, before))
+  })
+
+  app.post(`${prefix}/spaces/:spaceId/coordinator/commands`, async (request, reply) => {
+    const { spaceId } = request.params as { spaceId: string }
+    const key = parseWith(z.string().trim().min(1).max(200), request.headers['idempotency-key'])
+    const command = parseWith(spaceCommand, request.body)
+    const route = `${prefix}/spaces/${spaceId}/coordinator/commands`
+    const result = services.db.transaction(() => {
+      const previous = services.idempotency.begin('POST', route, key, command)
+      if (previous.hit) return previous
+      const body = ok(submitSpaceCommand(services, spaceId, command))
+      services.idempotency.complete('POST', route, key, 200, body)
+      return { hit: false, body }
+    })
+    if (!result.hit) services.events.emitTransient('space.coordinator.changed', { spaceId })
+    reply.header('Cache-Control', 'no-store')
+    return result.body
   })
 
 
@@ -70,6 +103,7 @@ export function registerSpacesRoutes(
     const { spaceId } = request.params as { spaceId: string }
     const body = parseWith(createSpaceTaskSchema, request.body)
     return withIdempotency(request, reply, services.idempotency, 201, () => {
+      if (body.managed) return { mission: createManagedTask(services, spaceId, body) }
       const mission = services.spaces.createTask(spaceId, body)
       services.collaboration.ensureThreadsForMission(mission.id)
       // Quick questions use a lightweight answer round; development and

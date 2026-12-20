@@ -7,7 +7,7 @@
   background: radial-gradient(ellipse at 6% 100%, #142850, transparent 65%), #040b1b;
   color: #f7faff; border: 1px solid #31415e; box-shadow: 0 6px 28px #04143512;
 }
-.orbit-art { position: absolute; z-index: -2; inset: 0 0 0 auto; width: min(84%, 905px); background: url('/art/relay-orbit.webp') right 46% / 100% auto no-repeat; mask-image: linear-gradient(to right, transparent, #000 43%); }
+.orbit-art { display: none; }
 .orbit-art i { position: absolute; top: 50%; left: 71%; width: 9px; height: 9px; border-radius: 50%; background: #cefcff; filter: blur(3px); box-shadow: 0 0 16px 6px #569aff; animation: relay-ping 3.8s ease-in-out infinite; }
 .orbit-art i + i { left: 51%; top: 67%; width: 4px; height: 4px; filter: blur(2px); animation-delay: 1.5s; }
 @keyframes relay-ping { 0%, 20%, 100% { opacity: 0; transform: scale(.3); } 50% { opacity: .95; transform: scale(1.18); } }

@@ -1,0 +1,61 @@
+.replay-panel { background: radial-gradient(ellipse at top right, var(--accent-cyan-soft), transparent 60%) var(--bg-canvas); }
+.replay-toolbar, .replay-toolbar > :is(button,span) { display: flex; gap: 6px; align-items: center; }
+.replay-toolbar { flex-wrap: wrap; color: var(--accent-amber); gap: 6px 14px; }
+.replay-toolbar + .replay-toolbar { margin-top: 8px; }
+.replay-toolbar button, .replay-source { color: var(--accent-cyan); }
+.replay-toolbar button { padding-block: 6px; }
+.replay-toolbar button:disabled { color: var(--text-muted); }
+.replay-toolbar .desk-link { margin-left: auto; }
+.replay-toolbar time { color: var(--text-secondary); font: .88rem var(--font-mono); }
+.replay-panel h2 { margin: 18px 0 6px; font-size: 1rem; }
+.replay-panel .journal-scroll > p { color: var(--text-secondary); }
+.replay-panel .journal-scroll > .journal-notice { color: var(--accent-amber); }
+.replay-source { display: grid; justify-items: start; text-align: left; gap: 4px; padding: 10px 12px; width: 100%; min-width: 0; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.replay-source > * { max-width: 100%; }
+.replay-source > span { font: .9rem var(--font-mono); }
+.replay-source small { color: var(--text-muted); }
+.replay-source p { color: var(--text-primary); white-space: pre-wrap; margin: 0; line-height: 1.6; }
+.replay-source:disabled { opacity: 1; cursor: default; }
+.replay-source:hover:enabled { background: var(--accent-cyan-soft); }
+.replay-anchor, .replay-relation, .replay-turns { border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--bg-surface); overflow: hidden; }
+.replay-anchor { border-left: 3px solid var(--accent-amber); }
+.replay-anchor .replay-source > span { color: var(--accent-amber); }
+.replay-relation { margin-block: 8px; border-left: 3px solid var(--accent-cyan); }
+.replay-turns { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); }
+.replay-timeline { border-left: 1px solid var(--border-medium); }
+.journal-entry .journal-replay { margin-left: auto; }
+
+/* V4 · record strip and fixed historical timecode */
+.replay-panel {
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  min-height: 0;
+}
+.replay-panel .journal-head { padding: 14px 18px 10px; border-bottom: 1px solid var(--border-subtle); background: var(--surface); }
+.replay-toolbar { color: var(--waiting); }
+.replay-toolbar + .replay-toolbar { margin-top: 6px; }
+.replay-toolbar .desk-link { margin-left: 0; }
+.replay-toolbar > strong { font-size: 1rem; color: var(--ink); }
+.replay-toolbar > span { color: var(--waiting); font-size: .82rem; }
+.replay-strip {
+  display: grid; gap: 6px; margin-top: 10px; padding: 9px 11px;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--raised);
+}
+.replay-strip input[type='range'] { width: 100%; accent-color: var(--accent); }
+.replay-strip__readout { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: .8rem; }
+.replay-strip__readout strong { font: 600 .82rem var(--font-mono); color: var(--ink); }
+.replay-strip__readout time { font: .76rem var(--font-mono); color: var(--muted); margin-left: auto; }
+.replay-strip__readout .desk-outlined { min-height: 28px; font-size: .78rem; margin-left: 4px; }
+.replay-coverage { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: .76rem; }
+.replay-coverage span { font-family: var(--font-mono); }
+.replay-panel .journal-scroll { padding: 12px 18px 24px; overflow: auto; }
+.replay-panel h2 { color: var(--ink); font-size: .92rem; font-weight: 600; margin: 18px 0 7px; }
+.replay-anchor, .replay-relation, .replay-turns { border-color: var(--border-subtle); background: var(--surface); border-radius: var(--radius-md); }
+.replay-anchor { border-left: 3px solid var(--waiting); }
+.replay-anchor .replay-source > span { color: var(--waiting); }
+.replay-relation { border-left: 3px solid var(--border-strong); }
+.replay-source:hover:enabled { background: var(--raised); }
+.replay-source p { color: var(--ink); }
+.replay-panel .journal-head > .replay-toolbar:first-child > strong { font-family: var(--font-sans); }

@@ -1,12 +1,16 @@
 import type { RelayDatabase } from '../db.js'
 import type { Proposal } from '../assignment-types.js'
+import type { ManagedAcceptance } from '../delivery/types.js'
 import type {
   DeliveryEvidence, DeliveryStepEvidence, JointTestStatus, MissionDelivery, MissionInterface,
   MissionPlan, MissionStep, MissionVerification,
 } from '../types.js'
 import { parseJson, sha256 } from '../util.js'
+import { buildAcceptanceRequirements } from '../delivery/requirements.js'
 
-type DeliveryInputs = Pick<DeliveryEvidence, 'planId' | 'planVersion' | 'assignment' | 'steps' | 'contracts' | 'verifications'>
+type DeliveryInputs = Pick<DeliveryEvidence, 'planId' | 'planVersion' | 'assignment' | 'steps' | 'contracts' | 'verifications'> & {
+  managedAcceptance?: ManagedAcceptance
+}
 
 export function deliveryInputs(db: RelayDatabase, plan: MissionPlan, steps: MissionStep[],
   interfaces: MissionInterface[], verifications: MissionVerification[], proposal?: Proposal): DeliveryInputs {
@@ -42,10 +46,20 @@ export function deliveryInputs(db: RelayDatabase, plan: MissionPlan, steps: Miss
     files.set(stepId, list)
   }
   const byId = (left: { id: string }, right: { id: string }) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+  const managed = db.prepare(`SELECT mission.brief FROM coordinator_sessions session JOIN missions mission ON mission.id = session.mission_id
+    WHERE session.mission_id = ?`).get(plan.missionId)
+  const managedAcceptance = managed && {
+    goal: String(managed.brief), planSummary: plan.summary,
+    requirements: buildAcceptanceRequirements(db, plan.missionId, steps, proposal, String(managed.brief)),
+    matrix: steps.map(({ id, title, projectCode, description, acceptance, acceptanceChecks, acceptanceState, runId }) => ({
+      id, title, projectCode, description, acceptance, checks: acceptanceChecks, acceptanceState, runId,
+    })).sort(byId),
+  }
   return {
     planId: plan.id,
     planVersion: plan.version,
     assignment,
+    ...(managedAcceptance ? { managedAcceptance } : {}),
     steps: steps.map(step => {
       const run = byStep.get(step.id)
       return {

@@ -12,6 +12,7 @@ import { WarRoomDrawer } from './components/warroom/WarRoomDrawer'
 import { WarRoomSidebar } from './components/warroom/WarRoomSidebar'
 import { StationDock } from './components/station/StationDock'
 import { CommandRing } from './components/station/CommandRing'
+import { ConversationPage } from './features/conversations/ConversationPage'
 import {
   acceptEvidence as apiAcceptEvidence,
   acceptMissionStep,
@@ -48,6 +49,7 @@ import {
   resumeRun as apiResumeRun,
   retryMissionStep,
   retryRun as apiRetryRun,
+  retryRunFinalization as apiRetryRunFinalization,
   reworkMissionStep,
   saveConfig as apiSaveConfig,
   sendMessage,
@@ -103,6 +105,7 @@ import type {
 const PortfolioGraph = lazy(() => import('./components/warroom/PortfolioGraph').then(module => ({ default: module.PortfolioGraph })))
 
 const WarRoomCanvas = lazy(() => import('./components/warroom/WarRoomCanvas').then(module => ({ default: module.WarRoomCanvas })))
+const SpaceConversation = lazy(() => import('./components/warroom/SpaceConversation').then(module => ({ default: module.SpaceConversation })))
 const BlueprintStudio = lazy(() => import('./components/blueprint/BlueprintStudio').then(module => ({ default: module.BlueprintStudio })))
 const AgentTeam = lazy(() => import('./components/station/AgentTeam').then(module => ({ default: module.AgentTeam })))
 const DeliveryCenter = lazy(() => import('./components/station/DeliveryCenter').then(module => ({ default: module.DeliveryCenter })))
@@ -398,6 +401,7 @@ function WarRoomApp({
 
   const streamConnected = useEventStream({
     missionId: viewMissionId,
+    trackManagedDelivery: !!selectedMission?.managed && (selectedMission.deliveryState === 'pending' || snapshot?.delivery?.state === 'pending'),
     snapshotSeq: cockpit?.snapshotSeq,
     refreshAll,
     loadSnapshot,
@@ -497,6 +501,7 @@ function WarRoomApp({
     targetCode: string,
     asNewTask: boolean,
     intent: MissionIntent = 'build',
+    managedKey?: string,
   ) => {
     if (asNewTask || !selectedMission) {
       if (!selectedSpace) return false
@@ -506,7 +511,8 @@ function WarRoomApp({
           name: title,
           brief: text,
           intent,
-        })
+          ...(managedKey ? { managed: true } : {}),
+        }, managedKey)
         go({ page: 'missions', mission: created.id }, true)
       }, intent === 'ask'
         ? t('问题已发送', 'Question sent')
@@ -627,6 +633,47 @@ function WarRoomApp({
     return () => window.removeEventListener('hashchange', closeOverlays)
   }, [setDrawerMode, setSelectedNodeCode, setPortfolioOpen])
 
+  if (route.page === 'conversations') {
+    return (
+      <div
+        className="wr-root v5-root"
+        data-theme={theme}
+        data-motion={config.motionMode}
+        data-page="conversations"
+      >
+        <DesktopTitleBar
+          activeRuns={activeRunCount}
+          onRequestClose={() => void requestDesktopClose()}
+        />
+        <ConversationPage
+          locale={locale}
+          projects={projects}
+          conversationId={route.conversation}
+          route={route}
+          onNavigate={(id, next) => {
+            if (next) go(next, true)
+            else go(id ? { page: 'conversations', conversation: id } : { page: 'conversations' })
+          }}
+          onRegisterRepo={() => setRegisterRepoOpen(true)}
+          onRefreshProjects={() => void refreshAll(true)}
+          onOpenLegacy={() => navigate({ page: 'now' })}
+        />
+        <RegisterProjectDialog
+          open={registerRepoOpen}
+          onClose={() => setRegisterRepoOpen(false)}
+          onRegister={handleRegisterRepo}
+        />
+        {toast ? (
+          <Toast
+            title={toast.title}
+            detail={toast.detail}
+            onClose={dismiss}
+          />
+        ) : null}
+      </div>
+    )
+  }
+
   return (
     <div
       className="wr-root"
@@ -654,6 +701,7 @@ function WarRoomApp({
           theme={theme}
           onToggleCollapse={() => setSidebarCollapsed(true)}
           onSelectSpace={openSpace}
+          onSpaceCoordinator={space => navigate({ page: 'coordinator', space })}
           onSelectMission={openMission}
           onCreateSpace={newSpace}
           onEditSpace={editSpace}
@@ -672,7 +720,7 @@ function WarRoomApp({
               deliveries={cockpit?.requests.filter(request => request.kind === 'delivery').length ?? 0}
               running={cockpit?.summary.running} queued={cockpit?.summary.queued} />}
             home={showHome}
-            station={!inTask && !showHome}
+            station={!inTask && !showHome && route.page !== 'coordinator'}
             cockpit={cockpit}
             view={cockpitView}
             spaces={spaces}
@@ -731,7 +779,10 @@ function WarRoomApp({
             onSelectMission={openMission}
             onNewTask={newTask}
             onOpenRepos={() => setManageModal('repos')}
-          /> : route.page === 'blueprint' ? <BlueprintStudio
+          /> : route.page === 'coordinator' && selectedSpace ? <SpaceConversation key={selectedSpace.id}
+            space={selectedSpace} missions={missions.filter(item => item.spaceId === selectedSpace.id)} onOpenMission={openMission}
+            onEditSpace={() => editSpace(selectedSpace)} onNewTask={() => newTask(selectedSpace.id)} />
+          : route.page === 'blueprint' ? <BlueprintStudio
             route={route} onNavigate={go} spaces={spaces} projects={projects} missions={missions} agents={agents}
             initialSpaceId={selectedSpace?.id} initialMissionId={route.mission} onOpenMission={openMission} onQuickTask={newTask}
             onRefresh={refreshAll} onCreateSpace={newSpace} />
@@ -742,7 +793,7 @@ function WarRoomApp({
             onOpenMission={openMission} onOpenRun={openRun} />
           : <>
           {(snapshot?.assignment || composeNewTaskMode) && <div className="station-assignment">
-            {composeNewTaskMode ? t('快速建任务会直接开始分析或问答。', 'Quick tasks start analysis or Q&A immediately.')
+            {composeNewTaskMode ? t('发起任务会调用引擎。开发任务需确认后才会开工。', 'Starting a task may invoke engines. Development requires authorization.')
               : snapshot?.assignment?.confirmation?.state === 'bound' ? t('已确认分工', 'Assignment confirmed') : t('请核对分工与当前计划', 'Review the assignment against the current plan')}
             <button className="desk-link" onClick={openBlueprint}>{composeNewTaskMode ? t('先拟分工', 'Draft a blueprint') : t('查看任务蓝图', 'Review blueprint')}</button>
           </div>}
@@ -752,6 +803,7 @@ function WarRoomApp({
             space={selectedSpace}
             mission={selectedMission}
             snapshot={snapshot}
+            stale={snapshotFailed || cockpitStale || !streamConnected}
             projects={projects}
             runs={missionRuns}
             agents={agents}
@@ -774,10 +826,10 @@ function WarRoomApp({
             }}
             onEditSpace={editSpace}
             onBack={selectedMission && !returnToHome ? () => openMission(selectedMission.id) : openHome}
-            onSelectNode={(code, runId) => {
+            onSelectNode={(code, runId, attempt) => {
               const latestRun = cockpit?.runs.find(item => item.id === runId) ?? missionRuns.find(item => item.id === runId)
               changeRun(runId ? {
-                id: runId, attempt: latestRun?.attempt, missionId: selectedMission?.id ?? '',
+                id: runId, attempt: attempt ?? latestRun?.attempt, missionId: selectedMission?.id ?? '',
                 projectId: projects.find(item => item.code.toUpperCase() === code.toUpperCase())?.id ?? '',
               } : undefined)
               setSelectedNodeCode(code)
@@ -786,6 +838,10 @@ function WarRoomApp({
             onOpenCoordinator={() => {
               setSelectedNodeCode(null)
               setDrawerMode('coordinator')
+            }}
+            linkedView={route.page === 'missions' ? route.view : undefined}
+            onViewChange={(nextView) => {
+              if (selectedMission) navigate({ page: 'missions', mission: selectedMission.id, view: nextView })
             }}
             onOpenMessages={() => {
               setSelectedNodeCode(null)
@@ -950,6 +1006,32 @@ function WarRoomApp({
         onRetryRun={(runId) =>
           runAction(() => apiRetryRun(runId), t('已重新入队', 'Retry queued'))
         }
+        onRetryRunFinalization={async (runId) => {
+          setBusy(true)
+          try {
+            const { run } = await apiRetryRunFinalization(runId)
+            if (run.finalization?.state === 'completed') {
+              notify(t('结果归档已完成', 'Result finalized'), run.id)
+            } else if (run.finalization?.state === 'retrying') {
+              notify(
+                t('结果归档仍未完成', 'Result handoff still incomplete'),
+                run.finalization.lastError || t('系统会继续自动重试。', 'Matrix Agent will keep retrying automatically.'),
+              )
+            } else {
+              notify(
+                t('结果归档处理中', 'Result handoff is still processing'),
+                t('归档任务仍在执行，状态会自动更新。', 'The finalization job is still running; status will update automatically.'),
+              )
+            }
+            await refreshAll(true)
+            if (activeMission.current) await loadSnapshot(activeMission.current)
+          } catch (error) {
+            notify(t('重试结果归档失败', 'Unable to retry finalization'), apiErrorMessage(error, locale))
+            throw error
+          } finally {
+            setBusy(false)
+          }
+        }}
         onAcceptEvidence={(runId) =>
           runAction(() => apiAcceptEvidence(runId, '作战室验收'), t('证据已验收', 'Evidence accepted'))
         }

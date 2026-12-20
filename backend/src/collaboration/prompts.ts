@@ -65,6 +65,8 @@ export function buildAnalysisPrompt(
                 topic: 'interface topic',
                 expectation: 'what you need from that repository',
                 direction: 'provides | consumes | both',
+                contract: 'exact concrete interface contract (request/response shape, field names, errors) both sides must implement',
+                version: 1,
               },
             ],
             relations: [
@@ -85,6 +87,7 @@ export function buildAnalysisPrompt(
       ),
       '```',
       'Relationship semantics: depends_on = this repository needs the target; parent_of = the target is a lower layer contained by this repository; child_of = this repository is a lower layer of the target; reports_to = this repository is subordinate to the target; supervises = the target is subordinate to this repository; interface = peers exchange a contract.',
+      'Every cross-repository interface must include a concrete `contract` string; both sides must describe the same contract for the interface checksum to align.',
       '`acceptanceChecks` is optional: use `required: false` for advisory criteria; required checks must be reported by the work turn before the step can be auto-accepted.',
       'If your repository is not involved, set `analysis.involved` to false and explain why. Do not invent interfaces or relationships.',
     ]

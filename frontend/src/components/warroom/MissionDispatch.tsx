@@ -29,7 +29,7 @@ export function MissionDispatch({ mission, snapshot, busy, onControl, onAction }
   const { t } = useLocale()
   if (!snapshot || mission.intent !== 'build' || isClosed(mission)) return null
   const hold = mission.dispatchHold
-  const start = !hold && snapshot.actions.find(isStartAction)
+  const start = !mission.managed && !hold && snapshot.actions.find(isStartAction)
   const assignment = snapshot.assignment
   const needsBinding = assignment && (!assignment.current || assignment.confirmation?.state !== 'bound'
     || !snapshot.plan || assignment.confirmation.planId !== snapshot.plan.id || assignment.confirmation.planVersion !== snapshot.plan.version)

@@ -302,6 +302,7 @@ export function WorkspaceHome(props: HomeProps) {
     { title: t('运行中任务', 'Running tasks'), count: running, Icon: Activity, action: launch },
     { title: t('待处理事项', 'Inbox'), count: pending, Icon: Inbox, action: onOpenDecisions },
   ]
+  const step = !projects.length ? 1 : !ready ? 2 : 3
   if (loadState === 'failed') return <div className="desk-fallback" role="alert">
     <CircleAlert size={28} /><h2>{t('无法连接本机服务', 'Local service unavailable')}</h2>
     <p>{t('请检查后端服务是否已启动，再重新连接。', 'Check that the backend is running, then reconnect.')}</p>
@@ -325,7 +326,7 @@ export function WorkspaceHome(props: HomeProps) {
     <div className="control-home desk-enter">
       <section className="orbit-hero">
         <div className="orbit-copy">
-          <div className="orbit-kicker"><Radio size={15} />RELAY / ORBITAL CONTROL</div>
+          <div className="orbit-kicker"><Radio size={15} />MATRIX AGENT / RELAY CONTROL</div>
           <h1>{t('协作驾驶舱', 'Mission control')}</h1>
           <p>{!ready ? t('连接本地代码仓库，开启多项目协作。', 'Connect local Git repositories and coordinate work across projects.')
             : t('从交付目标拟定分工，或直接发起任务。', 'Plan a handoff or start a task directly.')}</p>
@@ -334,14 +335,28 @@ export function WorkspaceHome(props: HomeProps) {
             {projects.length > 0 && !ready ? <button className="desk-quiet" onClick={onRegisterRepo}><FolderGit2 size={16} />{t('继续添加仓库', 'Add another repo')}</button>
               : <button className="desk-quiet" onClick={ready ? props.onBlueprint : onOpenPortfolio}>{ready ? <Layers size={16} /> : <Network size={16} />}{ready ? t('先拟分工', 'Draft a blueprint') : t('查看空间全景', 'Space map')}</button>}
           </div>
+          <ol className="home-steps" aria-label={t('首次接入步骤', 'Getting started steps')}>
+            <li data-active={step === 1}><b>1</b><button type="button" onClick={onRegisterRepo} disabled={step !== 1}>{t('接入仓库', 'Connect repositories')}</button></li>
+            <li data-active={step === 2}><b>2</b><button type="button" onClick={onCreateSpace} disabled={step !== 2}>{t('创建协作空间', 'Create a space')}</button></li>
+            <li data-active={step === 3}><b>3</b><button type="button" onClick={launch} disabled={step !== 3}>{t('发起任务', 'Start a task')}</button></li>
+          </ol>
+          <div className="home-demo" aria-label={t('接力线示意', 'Relay line example')}>
+            <em>{t('示意', 'Example')}</em>
+            <span className="relay-tag relay-tag--demo">
+              <span className="relay-glyph is-hollow" aria-hidden="true"><i className="relay-glyph__from" /><span className="relay-glyph__wire" /><i className="relay-glyph__to" /></span>
+              <span className="relay-tag__route">WEB <b aria-hidden="true">→</b> API</span>
+              <span className="relay-tag__phrase">{t('确认续期方式', 'Confirm renewal')}</span>
+              <span className="relay-tag__status">{t('待答复', 'Awaiting reply')}</span>
+            </span>
+            <span className="home-demo__note">{t('真实项目中，只有实际发送才会出现定向信号。', 'In a real task, a directed signal appears only after an actual send.')}</span>
+          </div>
         </div>
-        {orbit}
       </section>
-      <div className="telemetry">
-        {metrics.map(({ title, count, Icon, action }, index) => <button key={title} onClick={action} data-index={index}>
+      {metrics.some(item => item.count > 0) && <div className="telemetry">
+        {metrics.filter(item => item.count > 0).map(({ title, count, Icon, action }, index) => <button key={title} onClick={action} data-index={index}>
           <span className="metric-glyph"><Icon size={20} /></span><span><small>{title}</small><strong>{count}</strong></span><ArrowUpRight size={15} />
         </button>)}
-      </div>
+      </div>}
       <div className="control-columns">
         <div>
           <OperationsWatch rows={props.threadHealth} missions={missions} onOpen={props.onSelectMission} />

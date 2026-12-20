@@ -235,8 +235,6 @@ export function NexusGraph({
   const suppressClickRef = useRef(false)
   const layoutKeyRef = useRef('')
   const shouldFitRef = useRef(true)
-  const prevMessageRef = useRef<string | null>(null)
-  const [pulseKey, setPulseKey] = useState(0)
 
   const storageKey = `relay.nexus.${mission.id}`
 
@@ -460,18 +458,6 @@ export function NexusGraph({
     setImpactIds(null)
     shouldFitRef.current = true
   }, [mission.id])
-
-  useEffect(() => {
-    const latest = snapshot.messages[snapshot.messages.length - 1]
-    if (!latest) return
-    if (prevMessageRef.current === null) {
-      prevMessageRef.current = latest.id
-      return
-    }
-    if (prevMessageRef.current === latest.id) return
-    prevMessageRef.current = latest.id
-    setPulseKey(Date.now())
-  }, [snapshot.messages])
 
   useEffect(() => {
     if (!commandOpen) return
@@ -1387,10 +1373,9 @@ export function NexusGraph({
         <>
           <span className="wr-nx-core__halo" aria-hidden="true" />
           <span className="wr-nx-core__ring" aria-hidden="true" />
-          <img src="/art/relay-core.webp" alt="" className="wr-nx-core__img" />
+          <img src="/matrix-agent-mark.svg" alt="" className="wr-nx-core__img" />
           <span className="wr-nx-core__title">{node.title}</span>
           <span className="wr-nx-core__state">{node.subtitle}</span>
-          {pulseKey ? <span key={pulseKey} className="wr-nx-core__pulse" aria-hidden="true" /> : null}
         </>
       )
     }
@@ -1898,14 +1883,14 @@ export function NexusGraph({
                   <ScanEye size={13} />
                   {t('打开节点详情', 'Open repo inspector')}
                 </button>
-                <button
+                {!snapshot.mission.managed && <button
                   type="button"
                   className="button button--ghost button--sm"
                   onClick={() => node.code && onOpenRepoChat(node.code)}
                 >
                   <MessageSquare size={13} />
                   {t('单独对话', 'Repo chat')}
-                </button>
+                </button>}
                 <button
                   type="button"
                   className="button button--ghost button--sm"

@@ -17,6 +17,7 @@ import type {
   ProjectService,
 } from '../services.js'
 import { nativeDefaults } from '../engine-config.js'
+import type { WorkConversationService } from '../work-conversation/service.js'
 
 export interface RelayServices {
   db: RelayDatabase
@@ -34,6 +35,7 @@ export interface RelayServices {
   idempotency: IdempotencyStore
   collaboration: CollaborationService
   coordinator: CoordinatorService
+  conversations: WorkConversationService
   startedAtMs: number
 }
 

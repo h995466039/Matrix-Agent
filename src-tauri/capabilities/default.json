@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Matrix Agent desktop window capability",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:4080", "http://localhost:4080"]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "allow-desktop-minimize",
+    "allow-desktop-toggle-maximize",
+    "allow-desktop-close",
+    "allow-desktop-shell-info",
+    "allow-desktop-save-text-file",
+    "allow-desktop-notify"
+  ]
+}

@@ -50,6 +50,13 @@ function fixture(context: TestContext) {
     INSERT INTO run_events(id, run_id, time, kind, text, text_en)
       SELECT runs.id || suffix, runs.id, '', 'signal', suffix, suffix FROM runs
       CROSS JOIN (SELECT '-start' AS suffix UNION ALL SELECT '-work' UNION ALL SELECT '-end');
+    INSERT INTO run_finalization_jobs(
+      run_id, attempt, state, attempts, last_error, next_retry_at, lease_until,
+      started_at, completed_at, updated_at
+    ) VALUES (
+      'run-001', 2, 'retrying', 2, 'summary store unavailable',
+      '2026-01-01T00:01:00.000Z', NULL, '2026-01-01', NULL, '2026-01-01T00:00:30.000Z'
+    );
   `)
   return reader
 }
@@ -82,6 +89,15 @@ test('120 run summaries use bounded SQL and preserve step order and current-atte
     assert.deepEqual(item.evidence.artifacts.map((artifact) => artifact.id),
       item.id === 'run-005' ? [] : [`${item.id}-first`, `${item.id}-also`])
   }
+  const retrying = reader.getRunView('run-001', { detail: false })
+  assert.deepEqual(retrying.finalization, {
+    state: 'retrying',
+    attempts: 2,
+    lastError: 'summary store unavailable',
+    nextRetryAt: '2026-01-01T00:01:00.000Z',
+    startedAt: '2026-01-01',
+    updatedAt: '2026-01-01T00:00:30.000Z',
+  })
 })
 
 test('detail pages limit recent events per run in chronological order and keep filtered totals', (context) => {

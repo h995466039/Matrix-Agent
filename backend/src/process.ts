@@ -184,6 +184,7 @@ export interface ManagedProcessOptions {
   command: string
   args: string[]
   cwd: string
+  env?: NodeJS.ProcessEnv
   stdin?: string
   stallTimeoutMs: number
   maxLineBytes: number
@@ -221,7 +222,7 @@ export class ManagedProcess {
 
     this.child = crossSpawn(options.command, options.args, {
       cwd: options.cwd,
-      env: process.env,
+      env: options.env ?? process.env,
       shell: false,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -356,6 +357,7 @@ export function runCommandCapture(
     timeoutMs?: number
     maxOutputBytes?: number
     env?: NodeJS.ProcessEnv
+    onSpawn?: (pid: number) => void
   } = {},
 ): Promise<CommandCaptureResult> {
   return new Promise((resolve) => {
@@ -377,6 +379,13 @@ export function runCommandCapture(
       windowsHide: true,
       stdio: 'pipe',
     })
+    if (child.pid) {
+      try {
+        options.onSpawn?.(child.pid)
+      } catch {
+        // Observability hooks must never prevent the child from running.
+      }
+    }
 
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return

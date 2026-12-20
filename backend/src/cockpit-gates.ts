@@ -9,6 +9,7 @@ interface DispatchFacts {
   turnKind?: TurnKind | null
   canceled: boolean
   holdId?: string
+  takeover?: boolean
   assignmentBlocked?: boolean
   enabled: boolean
   running: number
@@ -35,8 +36,11 @@ export function dispatchBlocker(facts: DispatchFacts, checkedAt: string) {
   if (!facts.turnKind || facts.turnKind === 'work' || facts.turnKind === 'verify') {
     const holdId = facts.holdId
     if (holdId) return blocked('dispatch_hold', '操作者已暂缓执行与验证，等待恢复。', 'Mission dispatch is on hold.', { holdId })
-    if (facts.assignmentBlocked) return blocked('assignment', '分工已变更，等待重新确认并开工。', 'Review and authorize the changed assignment.')
   }
+  if (facts.takeover) {
+    return blocked('takeover', '项目已由操作者接管，等待交还协调员。', 'Project is under operator takeover; waiting for handback.')
+  }
+  if (facts.assignmentBlocked) return blocked('assignment', '分工已变更，等待重新确认并开工。', 'Review and authorize the changed assignment.')
   if (!facts.enabled) {
     return blocked('engine_disabled', `${facts.harness} 已停用，等待启用。`, `${facts.harness} is disabled.`, { resourceId: facts.harness })
   }

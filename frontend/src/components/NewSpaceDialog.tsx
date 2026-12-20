@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { apiErrorMessage } from '../api'
 import type { CreateSpacePayload } from '../api'
-import type { Project, Space } from '../types'
+import type { Harness, Project, Space } from '../types'
 import { useDialog } from '../hooks'
 import { useLocale } from '../LocaleContext'
 import { repositoryRegistrations } from './RegisterProjectDialog'
@@ -43,6 +43,8 @@ function SpaceForm({ projects, space, onClose, onCreate, onOpenRegisterRepo, tit
   const registerRef = useRef<HTMLButtonElement>(null)
   const [name, setName] = useState(space?.name ?? '')
   const [brief, setBrief] = useState(space?.brief ?? '')
+  const [coordinator, setCoordinator] = useState<CreateSpacePayload['coordinator']>()
+  const engine = coordinator?.harness ?? space?.coordinator?.harness ?? 'PI'
   const [parentDir, setParentDir] = useState(space?.exchangeParentDir ?? '')
   const [browsing, setBrowsing] = useState(false)
   const locked = !!space?.taskCount
@@ -90,6 +92,7 @@ function SpaceForm({ projects, space, onClose, onCreate, onOpenRegisterRepo, tit
     setSubmitting(true)
     try {
       await onCreate({ name: cleanName, brief: brief.trim(), projectIds,
+        ...(coordinator ? { coordinator } : {}),
         ...(!locked && parentDir.trim() !== (space?.exchangeParentDir ?? '') ? { exchangeParentDir: parentDir.trim() } : {}),
       })
     } catch (submitError) {
@@ -184,7 +187,7 @@ function SpaceForm({ projects, space, onClose, onCreate, onOpenRegisterRepo, tit
                   <Folder size={15} />{t('选择父目录', 'Choose parent')}</button>}
               </div>
               <span className="field-hint">{locked ? t('已有任务，目录已固定。', 'Locked because this space has tasks.') :
-                t('可留空，或在选定的父目录下自动创建「空间编号 / exchange」。', 'Optional. Relay creates space ID / exchange under the selected parent.')}
+                t('可留空，或在选定的父目录下自动创建「空间编号 / exchange」。', 'Optional. Matrix Agent creates space ID / exchange under the selected parent.')}
                 {t('只交换资料，各项目仍在自己的 Git 工作区开发。', 'Only documents are shared. Each repo keeps its own Git worktree.')}</span>
             </div>
             <label className="new-mission__field">
@@ -192,6 +195,28 @@ function SpaceForm({ projects, space, onClose, onCreate, onOpenRegisterRepo, tit
               <textarea className="textarea" value={brief} onChange={(event) => setBrief(event.target.value)}
                 placeholder={t('这些仓库共同负责什么？', 'What do these repositories work on together?')} rows={2} maxLength={600} />
             </label>
+            <details className="mg-coordinator">
+              <summary>{t('协调员设置', 'Coordinator settings')} · {engine}</summary>
+              <span className="field-hint">{t('用于空间问答和新建托管任务，已有任务沿用原配置。', 'Used for space questions and new managed tasks. Existing tasks retain their settings.')}</span>
+              <label className="mg-row"><input type="checkbox" checked={coordinator?.enabled ?? space?.coordinator?.enabled ?? true}
+                onChange={event => setCoordinator({ ...coordinator, enabled: event.target.checked })} />{t('允许协调员托管', 'Allow coordinator management')}</label>
+              <label className="new-mission__field">{t('协调员引擎', 'Coordinator engine')}
+                <select className="input" value={engine} onChange={event => setCoordinator({ ...coordinator, harness: event.target.value as Harness, model: '', provider: '', reasoningEffort: '' })}>
+                  <option>PI</option><option>DSH</option><option>OPENCODE</option>
+                </select>
+              </label>
+              {engine === 'DSH' ? <span className="field-hint">{t('DSH 模型由本地配置指定。', 'DSH uses its local profile.')}</span>
+                : <div className="mg-coordinator-fields">{(['provider', 'model', 'reasoningEffort'] as const).map(field => <label key={field} className="new-mission__field">
+                  {field === 'model' ? t('模型', 'Model') : field === 'provider' ? t('提供方', 'Provider') : t('推理强度', 'Reasoning effort')}
+                  <input className="input" maxLength={field === 'provider' ? 128 : field === 'model' ? 256 : 48} value={coordinator?.[field] ?? space?.coordinator?.[field] ?? ''}
+                    placeholder={t('默认', 'Default')} onChange={event => setCoordinator({ ...coordinator, [field]: event.target.value.trim() })} />
+                </label>)}</div>}
+              <label className="new-mission__field">{t('协调员工作原则', 'Coordinator instructions')}
+                <textarea className="textarea" rows={3} maxLength={4000} value={coordinator?.instructions ?? space?.coordinator?.instructions ?? ''}
+                  placeholder={t('可选，留空沿用默认原则', 'Optional, leave blank for defaults')}
+                  onChange={event => setCoordinator({ ...coordinator, instructions: event.target.value })} />
+              </label>
+            </details>
             {error && <div role="alert" className="inline-alert is-danger">{error[locale]}</div>}
           </fieldset>
           <footer className="new-mission__actions">

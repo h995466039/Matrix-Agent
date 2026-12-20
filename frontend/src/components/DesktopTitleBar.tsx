@@ -1,6 +1,7 @@
 import { Minus, Square, X } from 'lucide-react'
 import { useLocale } from '../LocaleContext'
 import { desktopBridge } from '../desktop'
+import { BrandMark } from './BrandMark'
 
 interface DesktopTitleBarProps {
   activeRuns: number
@@ -15,11 +16,11 @@ export function DesktopTitleBar({ activeRuns, onRequestClose }: DesktopTitleBarP
   return (
     <div className="desktop-titlebar" data-tauri-drag-region>
       <span className="desktop-titlebar__brand" data-tauri-drag-region>
-        <span className="desktop-titlebar__mark" aria-hidden="true" />
-        RELAY
+        <BrandMark size={16} />
+        MATRIX AGENT
       </span>
       <span className="desktop-titlebar__title" data-tauri-drag-region>
-        {t('多智能体任务控制平面', 'Multi-agent mission control')}
+        {t('多项目 AI 协作工作台', 'Multi-project AI collaboration')}
       </span>
       <span className="desktop-titlebar__spacer" data-tauri-drag-region />
       {activeRuns > 0 ? (

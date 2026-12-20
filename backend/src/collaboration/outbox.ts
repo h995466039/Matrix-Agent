@@ -1,11 +1,32 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import type { RelayDatabase } from '../db.js'
 import type { Run, OutboxDocument, MessageType, OutboxAnalysis, OutboxVerification } from '../types.js'
 import type { DirectionAck } from './direction-types.js'
 import { MAX_HANDOFF_BYTES, MAX_MESSAGE_BYTES, clampText, text } from './shared.js'
 
 const MAX_OUTBOX_BYTES = 256 * 1024
 const MAX_OUTBOX_MESSAGES = 20
+
+export function turnSource(run: Run): string {
+  return (run.attempt ?? 1) === 1 ? run.id : `${run.id}:attempt-${run.attempt}`
+}
+
+export function snapshotOutbox(
+  db: RelayDatabase,
+  run: Run,
+  warn: (run: Run, text: string) => void,
+): ReturnType<typeof readOutbox> {
+  if (!run.threadId || run.turnKind === 'answer' || !['waiting', 'passed', 'completed'].includes(run.state)) return null
+  const attempt = run.attempt ?? 1
+  const row = db.prepare('SELECT outbox_json FROM runs WHERE id = ? AND attempt = ?').get(run.id, attempt)
+  if (!row) return null
+  if (typeof row.outbox_json === 'string') return JSON.parse(row.outbox_json) as ReturnType<typeof readOutbox>
+  const outbox = readOutbox(run, warn)
+  db.prepare('UPDATE runs SET outbox_json = ? WHERE id = ? AND attempt = ? AND outbox_json IS NULL')
+    .run(JSON.stringify(outbox), run.id, attempt)
+  return outbox
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -56,6 +77,9 @@ export function readOutbox(
               type: text(message.type, 'note') as MessageType,
               ...(typeof message.topic === 'string' ? { topic: message.topic } : {}),
               body: clampText(text(message.body), MAX_MESSAGE_BYTES),
+              ...(typeof message.reason === 'string' ? { reason: message.reason.trim().slice(0, 500) } : {}),
+              ...(typeof message.expectedResult === 'string' ? { expectedResult: message.expectedResult.trim().slice(0, 500) } : {}),
+              ...(typeof message.blocking === 'boolean' ? { blocking: message.blocking } : {}),
               ...(message.requiresHuman === true ? { requiresHuman: true } : {}),
               ...(typeof message.parentId === 'string' ? { parentId: message.parentId } : {}),
             }
@@ -64,7 +88,22 @@ export function readOutbox(
       const handoff = asRecord(record.handoff)
       const analysis = asRecord(record.analysis)
       const directionAck = directionAcks(record.directionAck)
+      const confirmations = Array.isArray(record.caseConfirm) ? record.caseConfirm : [record.caseConfirm]
+      const caseConfirm = confirmations.slice(0, MAX_OUTBOX_MESSAGES).flatMap(entry => {
+        const item = asRecord(entry)
+        if (!item || typeof item.caseId !== 'string' || !item.caseId.trim() || typeof item.resolution !== 'string' || !item.resolution.trim()) return []
+        const evidenceRefs = Array.isArray(item.evidenceRefs) ? item.evidenceRefs.slice(0, 16)
+          .filter((reference): reference is string => typeof reference === 'string' && !!reference.trim() && reference.length <= 128) : []
+        const optional = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 128) : undefined
+        const consumerStepId = optional(item.consumerStepId)
+        const checkId = optional(item.checkId)
+        const contractRevision = optional(item.contractRevision)
+        return [{ caseId: item.caseId.trim().slice(0, 128), resolution: item.resolution.trim().slice(0, 800), evidenceRefs,
+          ...(consumerStepId ? { consumerStepId } : {}), ...(checkId ? { checkId } : {}),
+          ...(contractRevision ? { contractRevision } : {}) }]
+      })
       return {
+        ...(caseConfirm.length ? { caseConfirm } : {}),
         ...(directionAck.length ? { directionAck } : {}),
         ...(typeof record.schemaVersion === 'number' ? { schemaVersion: record.schemaVersion } : {}),
         ...(typeof record.status === 'string'

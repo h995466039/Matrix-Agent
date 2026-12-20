@@ -64,6 +64,9 @@ const ANALYSIS_PROTOCOL = [
             description: 'what this step delivers',
             dependsOn: ['OTHER_REPO'],
             acceptance: ['concrete acceptance criterion'],
+            acceptanceChecks: [
+              { label: 'concrete acceptance criterion', kind: 'test | artifact | manual', required: true },
+            ],
           },
         ],
         interfaces: [
@@ -72,6 +75,8 @@ const ANALYSIS_PROTOCOL = [
             topic: 'interface topic',
             expectation: 'what you need from that repository',
             direction: 'provides | consumes | both',
+            contract: 'exact concrete interface contract (request/response shape, field names, errors) both sides must implement',
+            version: 1,
           },
         ],
         questions: ['question for a human'],
@@ -93,6 +98,8 @@ const ANALYSIS_PROTOCOL = [
   ),
   '```',
   'Do not modify code in an analysis turn. Only reference repositories listed in the roster.',
+  'Every cross-repository interface must include a concrete `contract` string (not an empty placeholder); both sides must describe the same contract for the interface checksum to align.',
+  'List each executable step with concrete `acceptance` criteria; work turns must report the same criteria labels in `selfCheck`.',
 ]
 
 const WORK_PROTOCOL = [
@@ -121,12 +128,20 @@ const WORK_PROTOCOL = [
           requiresHuman: false,
         },
       ],
+      selfCheck: [
+        {
+          label: 'exact acceptance criterion label copied from the step',
+          state: 'passed | failed | pending',
+          detail: 'evidence such as tests run, command result, or artifact reviewed',
+        },
+      ],
     },
     null,
     2,
   ),
   '```',
   'Rules: max 20 messages. Every message needs a short `topic` headline. Aim for <= 600 chars and never exceed 1,200 chars per body; handoff content <= 1 MB. Put logs and code in the handoff. Do not put secrets in messages.',
+  'For every acceptance criterion listed in this turn, include one `selfCheck` entry whose label matches the criterion exactly. Run the repository tests before reporting passed, and include a handoff when downstream repositories or reviewers need the result.',
 ]
 
 const TURN_PROTOCOLS: Readonly<Record<string, readonly string[]>> = {

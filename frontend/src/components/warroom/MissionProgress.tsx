@@ -5,11 +5,13 @@ import type { CollaborationSnapshot, MissionAction, Run } from '../../types'
 import { formatClock, formatElapsed, formatTimestamp } from '../../utils'
 import { nodeToneFromState } from './orbitLayout'
 import { plainState, plainTurn, runSummary } from './plainLanguage'
+import { RunFinalizationBadge, RunFinalizationNotice } from './RunFinalizationStatus'
 import { buildMergeTrain } from './mergeTrain'
 import '../../styles/progress.css'
 import { JointChecks } from './JointChecks'
 import { EvidenceTrail } from './EvidenceTrail'
 import { deliveryTotals, downstreamReviews } from './deliveryModel'
+import { ManagedDeliverySummary, useManagedReport } from './ManagedDeliverySummary'
 
 export type ExecuteAction = (action: MissionAction, rework?: { stepId: string; reason: string }) => Promise<boolean>
 
@@ -28,6 +30,7 @@ export function DeliveryReview(props: DeliveryProps) {
 
 function DeliveryPanel({ snapshot, busy, execute, onPlan }: DeliveryProps) {
   const { t, locale } = useLocale()
+  const report = useManagedReport(snapshot)
   const [returning, setReturning] = useState(false)
   const [stepId, setStepId] = useState('')
   const [reason, setReason] = useState('')
@@ -41,6 +44,7 @@ function DeliveryPanel({ snapshot, busy, execute, onPlan }: DeliveryProps) {
   const accept = actions.find(action => action.kind === 'accept_delivery')
   const rework = actions.find(a => a.kind === 'rework_delivery' && a.enabled)
   const accepted = delivery.state === 'accepted'
+  const reportMissing = snapshot.mission.managed && !report.current
   const reworking = delivery.state === 'reworking'
   const summary = accepted ? t('已接受交付', 'Delivery accepted') : reworking ? t('交付返工中', 'Rework in progress') : t('待确认交付', 'Delivery review')
   // Only count the current plan's work turns. Verification and earlier rework attempts
@@ -63,6 +67,7 @@ function DeliveryPanel({ snapshot, busy, execute, onPlan }: DeliveryProps) {
       {reworking && <button className="desk-link" onClick={onPlan}>{review.length ? t(`重新验收 ${review.length} 个步骤`, `Review ${review.length} steps`) : t('查看计划', 'View plan')}<ArrowUpRight size={14} /></button>}
     </header>
     {reworking ? <p>{target?.projectCode} · {target?.title} — {delivery.reason}</p> : <>
+      {snapshot.mission.managed && <ManagedDeliverySummary {...report} />}
       <dl>
         <div><dt>{t('已验收步骤', 'Steps accepted')}</dt><dd>{eligible.length}</dd></div>
         <div><dt>{t('测试通过', 'Tests passed')}</dt><dd>{passed + failed ? `${passed}/${passed + failed}` : '—'}</dd></div>
@@ -86,7 +91,7 @@ function DeliveryPanel({ snapshot, busy, execute, onPlan }: DeliveryProps) {
       <div className="delivery-actions">
         <span>{t(`涉及 ${interfaces.length} 个契约。接受交付只记录决定，不会合并分支。`, `${interfaces.length} contracts. Signing off does not merge any branches.`)}</span>
         {!returning && rework && <button className="desk-outlined" disabled={busy || revisionChanged} onClick={() => setReturning(true)}><RotateCcw size={15} />{t(rework.label, rework.labelEn)}</button>}
-        {!returning && accept && <button className="desk-primary" disabled={busy || revisionChanged || !accept.enabled} onClick={() => void execute(accept)}><CheckCheck size={16} />{t(accept.label, accept.labelEn)}</button>}
+        {!returning && accept && <button className="desk-primary" disabled={busy || reportMissing || revisionChanged || !accept.enabled} onClick={() => void execute(accept)}><CheckCheck size={16} />{t(accept.label, accept.labelEn)}</button>}
       </div>
       {returning && rework && <form className="delivery-return" onSubmit={e => { e.preventDefault(); void submitRework() }}>
         <label>{t('返工步骤', 'Step to rework')}<select className="input" value={stepId} required disabled={busy} onChange={e => setStepId(e.target.value)}>
@@ -120,9 +125,11 @@ export function TurnHistory({ runs, onInspect }: { runs: Run[]; onInspect: (code
         <summary><time dateTime={run.startedAt} title={formatTimestamp(run.startedAt, locale)}>{Number.isFinite(time.getTime()) ? formatClock(time) : '—'}</time>
           <code>{run.projectCode}</code><strong>{plainTurn(run.turnKind, locale)}</strong>
           <span className="desk-state" data-state={nodeToneFromState(run.state)}><i />{plainState(run.state, locale)}</span>
+          <RunFinalizationBadge run={run} />
           <small>{run.elapsedSeconds ? formatElapsed(run.elapsedSeconds) : t('<1 秒', '<1s')}</small><ChevronDown size={14} /></summary>
         <div><span>{run.harness} · {run.id} · {formatTimestamp(run.startedAt, locale)}</span>
           <p>{detail}</p>
+          <RunFinalizationNotice run={run} />
           <button className="desk-link" onClick={() => onInspect(run.projectCode, run.id)}>{t('查看本轮记录', 'Inspect this turn')}<ArrowUpRight size={14} /></button>
         </div>
       </details>

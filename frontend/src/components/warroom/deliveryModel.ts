@@ -1,4 +1,13 @@
-import type { DeliveryEvidence, MissionStep, Run } from '../../types'
+import type { CollaborationSnapshot, DeliveryEvidence, DeliveryReport, MissionStep, Run } from '../../types'
+
+export function matchesDeliveryReport(snapshot: CollaborationSnapshot, report: DeliveryReport) {
+  if (snapshot.mission.id !== report.missionId || !snapshot.mission.managed || snapshot.delivery?.state !== report.state
+    || snapshot.deliveryEvidence?.revision !== report.revision || report.evidence?.revision !== report.revision) return false
+  const action = snapshot.actions.find(item => item.kind === 'accept_delivery')
+  const reportAction = report.actions.find(item => item.kind === 'accept_delivery')
+  return action?.id === reportAction?.id && action?.enabled === reportAction?.enabled
+    && (!action?.enabled || !!report.report?.seq)
+}
 
 export function downstreamReviews(steps: MissionStep[], source: string) {
   if (!source) return []

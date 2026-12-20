@@ -83,7 +83,14 @@ export const createMissionSchema = z.object({
   intent: missionIntentSchema.optional(),
 })
 
+const coordinatorSettings = z.object({
+  enabled: z.boolean().optional(), harness: harnessSchema.optional(),
+  provider: z.string().trim().max(128).optional(), model: z.string().trim().max(256).optional(),
+  reasoningEffort: z.string().trim().max(48).optional(), instructions: z.string().trim().max(4000).optional(),
+}).strict()
+
 export const createSpaceSchema = z.object({
+  coordinator: coordinatorSettings.optional(),
   exchangeParentDir: z.string().trim().max(4096).optional(),
   name: z.string().trim().min(1),
   nameEn: z.string().trim().optional(),
@@ -93,6 +100,7 @@ export const createSpaceSchema = z.object({
 })
 
 export const patchSpaceSchema = z.object({
+  coordinator: coordinatorSettings.optional(),
   exchangeParentDir: z.string().trim().max(4096).optional(),
   name: z.string().trim().min(1).optional(),
   nameEn: z.string().trim().optional(),
@@ -112,6 +120,7 @@ export const dispatchProjectsSchema = z.object({
 })
 
 export const createSpaceTaskSchema = z.object({
+  managed: z.boolean().optional(),
   name: z.string().trim().min(1),
   nameEn: z.string().trim().optional(),
   owner: z.string().trim().optional(),
@@ -413,6 +422,9 @@ export const executeMissionActionSchema = implementationSchema.extend({
       'open_messages',
       'open_repo_chat',
       'start_analysis',
+      'resume_analysis',
+      'retry_answers',
+      'continue_mission',
       'start_research',
       'approve_plan',
       'start_implementation',

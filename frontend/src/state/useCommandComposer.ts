@@ -3,7 +3,7 @@ import type { MissionIntent } from '../types'
 import { filterMentionOptions, insertMention, matchMention } from './mentions'
 import { useTabState } from './useTabState'
 
-export type SendCommand = (text: string, target: string, newTask: boolean, intent: MissionIntent) => Promise<boolean>
+export type SendCommand = (text: string, target: string, newTask: boolean, intent: MissionIntent, managedKey?: string) => Promise<boolean>
 
 interface ComposerOptions<T> {
   draftKey: string

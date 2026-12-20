@@ -54,6 +54,7 @@ interface ProjectRow {
 
 interface MissionRow {
   id: string
+  managed: number
   code: string
   name: string
   name_en: string
@@ -620,7 +621,8 @@ export class MissionService {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
     const rows = this.db
-      .prepare(`SELECT * FROM missions ${where} ORDER BY updated_at DESC`)
+      .prepare(`SELECT *, EXISTS(SELECT 1 FROM coordinator_sessions WHERE mission_id = missions.id) AS managed
+        FROM missions ${where} ORDER BY updated_at DESC`)
       .all(...params) as unknown as MissionRow[]
     const context = this.loadHydrationContext(rows.map((row) => row.id))
     return rows.map((row) => this.summarizeMission(this.hydrateMission(row, context)))
@@ -796,6 +798,10 @@ export class MissionService {
   ): Mission {
     const row = this.raw(missionId)
     if (!row) throw notFound('任务', missionId)
+    if (row.managed && Object.keys(patch).length) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '托管任务不支持直接改写目标或状态，请通过主会话操作。',
+        'Managed missions cannot be patched directly. Use the coordinator conversation.')
+    }
     const now = nowIso()
     const status = patch.status ?? row.status
     const intent = patch.intent ?? row.intent ?? 'build'
@@ -828,7 +834,7 @@ export class MissionService {
 
   private raw(missionId: string): MissionRow | undefined {
     return this.db
-      .prepare('SELECT * FROM missions WHERE id = ?')
+      .prepare('SELECT *, EXISTS(SELECT 1 FROM coordinator_sessions WHERE mission_id = missions.id) AS managed FROM missions WHERE id = ?')
       .get(missionId) as unknown as MissionRow | undefined
   }
 
@@ -956,6 +962,7 @@ export class MissionService {
       code: row.code,
       name: row.name,
       nameEn: row.name_en,
+      ...(row.managed ? { managed: true } : {}),
       status: row.status,
       phase: (row.phase ?? 'draft') as MissionPhase,
       intent: (row.intent ?? 'build') as MissionIntent,

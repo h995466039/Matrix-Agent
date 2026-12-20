@@ -126,7 +126,7 @@ export function RegisterProjectDialog({ open, onClose, onRegister }: RegisterPro
                 <div className="path-field-row">
                   <input className="input mono" name="path" id={`${titleId}-path`} ref={pathRef}
                     value={path} onChange={(event) => setPath(event.target.value)} required
-                    placeholder={t('绝对路径，例如 C:\\work\\relay', 'Absolute path, e.g. /work/relay')}
+                    placeholder={t('绝对路径，例如 C:\\work\\project', 'Absolute path, e.g. /work/project')}
                     autoComplete="off" spellCheck={false} aria-invalid={attempted && invalidPath}
                     aria-describedby={`${titleId}-path-hint`} />
                   <button type="button" className="button button--secondary path-field-row__browse" onClick={() => setBrowseTarget('path')}>
@@ -135,7 +135,7 @@ export function RegisterProjectDialog({ open, onClose, onRegister }: RegisterPro
                 </div>
                 <span id={`${titleId}-path-hint`} className={attempted && invalidPath ? 'mg-error' : 'field-hint'}>
                   {attempted && invalidPath
-                    ? t('请输入绝对路径，例如 /work/relay 或 C:\\work\\relay。', 'Enter an absolute path, e.g. /work/relay or C:\\work\\relay.')
+                    ? t('请输入绝对路径，例如 /work/project 或 C:\\work\\project。', 'Enter an absolute path, e.g. /work/project or C:\\work\\project.')
                     : t('使用现有仓库，不会复制或移动文件。', 'Uses an existing repository without copying or moving files.')}
                 </span>
               </div>
@@ -152,7 +152,7 @@ export function RegisterProjectDialog({ open, onClose, onRegister }: RegisterPro
                   <label htmlFor={`${titleId}-code`}>{t('仓库代码', 'Repository code')}</label>
                   <input className="input mono" name="code" id={`${titleId}-code`} value={code} required
                     onChange={(event) => setCodeOverride(event.target.value.toUpperCase())}
-                    placeholder="RELAY" maxLength={32} autoComplete="off" spellCheck={false}
+                    placeholder="AGENT" maxLength={32} autoComplete="off" spellCheck={false}
                     aria-invalid={attempted && invalidCode} aria-describedby={`${titleId}-code-hint`} />
                   <span id={`${titleId}-code-hint`} className={attempted && invalidCode ? 'mg-error' : 'field-hint'}>
                     {attempted && invalidCode

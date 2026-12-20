@@ -90,6 +90,8 @@ import type {
   TurnKind,
 } from './types.js'
 import { buildMissionActions } from './mission-actions.js'
+import { buildRecoveryAction } from './collaboration/build-recovery.js'
+import { readAnswerRound } from './collaboration/answer-round.js'
 import type { RelayDatabase } from './db.js'
 import { assertNoPendingUnlock } from './runs/store.js'
 import type { RuntimeEnvironment } from './env.js'
@@ -99,6 +101,8 @@ import type { ArtifactService, ArtifactView } from './artifact-service.js'
 import type { ApprovalService, MissionService } from './services.js'
 import type { CoordinatorService } from './coordinator.js'
 import { CoordinatorKernel } from './coordinator-kernel.js'
+import { assertManualDispatch, planAuthorization } from './coordinator-runtime/authorization.js'
+import { applyManagedDeliveryGate, managedDeliveryGate } from './delivery/managed.js'
 import type {
   MissionDecision,
   MissionInterface,
@@ -222,6 +226,7 @@ export class CollaborationService extends CollaborationDomain {
   // Pausing dispatch is a durable scheduling decision, not a claim that an
   // already running CLI has paused. Resume must name the current hold.
   controlMission(missionId: string, input: DispatchControl) {
+    if (input.action === 'direct') assertManualDispatch(this.db, missionId)
     if (input.action === 'direct') return this.directions.submit(missionId, input)
     const result = this.db.transaction(() => {
       const mission = this.missionRow(missionId)
@@ -320,6 +325,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   async requestAdversarialReview(missionId: string, runId: string, input: { reviewer?: Harness } = {}): Promise<{ run: Run; review: Run; reviewer: Harness }> {
+    assertManualDispatch(this.db, missionId)
     return await this.turns.requestAdversarialReview(missionId, runId, input)
   }
 
@@ -334,10 +340,12 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   completeThread(missionId: string, threadId: string): MissionThread {
+    assertManualDispatch(this.db, missionId)
     return this.threads.completeThread(missionId, threadId)
   }
 
   reopenThread(missionId: string, threadId: string): MissionThread {
+    assertManualDispatch(this.db, missionId)
     return this.threads.reopenThread(missionId, threadId)
   }
 
@@ -402,6 +410,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   applyLegacyDependencies(missionId: string, dependencies: MissionDependency[]): void {
+    assertManualDispatch(this.db, missionId)
     return this.analysis.applyLegacyDependencies(missionId, dependencies)
   }
 
@@ -421,7 +430,7 @@ export class CollaborationService extends CollaborationDomain {
     return this.analysis.captureReconMemory(missionId, projectCode, report)
   }
 
-  async dispatchAnalysisRound(missionId: string, initial: MissionAnalysis): Promise<void> {
+  async dispatchAnalysisRound(missionId: string, initial: MissionAnalysis): Promise<Run[]> {
     return await this.analysis.dispatchAnalysisRound(missionId, initial)
   }
 
@@ -511,8 +520,16 @@ export class CollaborationService extends CollaborationDomain {
     return await this.analysis.startAnswerRound(missionId)
   }
 
-  async startAnswerTurn(mission: MissionRowLite, thread: MissionThread, question: string): Promise<Run> {
-    return await this.analysis.startAnswerTurn(mission, thread, question)
+  async startAnswerTurn(mission: MissionRowLite, thread: MissionThread, question: string, triggerMessageId?: string): Promise<Run> {
+    return await this.analysis.startAnswerTurn(mission, thread, question, triggerMessageId)
+  }
+
+  async retryAnswerRound(missionId: string): Promise<Run[]> {
+    return await this.analysis.retryAnswerRound(missionId)
+  }
+
+  async resumeAnalysis(missionId: string): Promise<{ analysis: MissionAnalysis; dispatched: Run[] }> {
+    return await this.analysis.resumeAnalysis(missionId)
   }
 
   async startImplementation(missionId: string, authorization: StartAuthorization = {}): Promise<Run[]> {
@@ -595,6 +612,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   async approvePlan(missionId: string): Promise<MissionPlan | undefined> {
+    assertManualDispatch(this.db, missionId)
     return await this.plans.approvePlan(missionId)
   }
 
@@ -603,6 +621,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   async acceptStep(missionId: string, stepId: string, note?: string, acceptedBy = 'human'): Promise<MissionStep> {
+    assertManualDispatch(this.db, missionId)
     return await this.plans.acceptStep(missionId, stepId, note, acceptedBy)
   }
 
@@ -611,6 +630,7 @@ export class CollaborationService extends CollaborationDomain {
   }
 
   async skipStep(missionId: string, stepId: string): Promise<MissionStep> {
+    assertManualDispatch(this.db, missionId)
     return await this.plans.skipStep(missionId, stepId)
   }
 
@@ -696,6 +716,7 @@ export class CollaborationService extends CollaborationDomain {
     parentId?: string
     sourceKey?: string
     artifactId?: string
+    context?: Record<string, unknown>
   }): MissionMessage {
     return this.plans.createMessage(input)
   }
@@ -817,8 +838,15 @@ export class CollaborationService extends CollaborationDomain {
       ? deliveryEvidence(this.db, missionId, deliveryInputs(this.db, plan, steps, interfaces, verifications, assignment),
           this.jointTests.project(mission, plan, steps, verifications), this.env.integrationRequired, !!assignment)
       : plan && delivery?.state === 'accepted' && !options.summary ? signedEvidence(this.db, missionId, plan.id) : undefined
+    const answerRound = mission.intent === 'ask' ? readAnswerRound(this.db, missionId) : undefined
+    const finalizing = Boolean(this.db.prepare(`SELECT 1 FROM runs run
+      JOIN run_finalization_jobs job ON job.run_id = run.id AND job.attempt = run.attempt
+      WHERE run.mission_id = ? AND job.state <> 'completed' LIMIT 1`).get(missionId))
     const actions = buildMissionActions({
       mission,
+      answerRound,
+      dispatching: this.analysis.isDispatching(missionId),
+      finalizing,
       threads,
       turns,
       messages,
@@ -827,7 +855,29 @@ export class CollaborationService extends CollaborationDomain {
         : binding?.joint.required && binding.joint.state !== 'passed' ? 'joint' : undefined,
       ...(plan ? { plan } : {}),
     })
-    if (assignment?.current && !assignment.startedAt && !mission.dispatchHold && plan?.state === 'aligned' &&
+    const decisions = options.summary ? [] : this.kernel.listDecisions(missionId)
+    if (mission.managed) {
+      if (delivery?.state === 'pending' && binding) applyManagedDeliveryGate(this.db, missionId, binding, actions)
+      for (const action of actions) {
+        if (!['start_implementation', 'approve_plan', 'start_analysis', 'start_research'].includes(action.kind)) continue
+        action.enabled = false
+        action.reason = '请在协调员主会话中核对参与范围和当前计划。'
+        action.reasonEn = 'Review the scope and current plan in the coordinator conversation.'
+      }
+    }
+    const recovery = !options.summary && !finalizing && !this.recoveryBlocked(mission) ? buildRecoveryAction({
+      mission,
+      steps,
+      ...(plan ? { plan } : {}),
+      turns,
+      escalations,
+      pendingQuestions,
+      assignment,
+      verifications,
+      decisions,
+    }) : undefined
+    if (recovery) actions.unshift(recovery)
+    if (assignment?.current && !assignment.startedAt && !mission.dispatchHold && !finalizing && plan?.state === 'aligned' &&
         ['implementing', 'verifying', 'reworking'].includes(mission.phase) && mission.status !== 'canceled' && mission.status !== 'completed') {
       actions.unshift({
         id: 'start-implementation', kind: 'start_implementation', tone: 'primary', source: 'coordinator', enabled: true,
@@ -850,6 +900,7 @@ export class CollaborationService extends CollaborationDomain {
       // full snapshot request that follows.
       return {
         mission,
+        answerRound,
         assignment,
         delivery,
         directions,
@@ -874,7 +925,9 @@ export class CollaborationService extends CollaborationDomain {
     }
     return {
       mission,
+      answerRound,
       assignment,
+      ...(mission.managed ? { managedDigest: planAuthorization(this.db, missionId)?.digest } : {}),
       delivery,
       deliveryEvidence: binding,
       directions,
@@ -890,7 +943,7 @@ export class CollaborationService extends CollaborationDomain {
       acks: plan ? this.listAcks(plan.id) : [],
       interfaces,
       relations,
-      decisions: this.kernel.listDecisions(missionId),
+      decisions,
       progress: this.listProgress(missionId).filter((item) => stepIds.has(item.stepId)),
       verifications,
       memory: this.listMemory(missionId),
@@ -898,6 +951,17 @@ export class CollaborationService extends CollaborationDomain {
       actionLog: this.listActionLog(missionId),
       budget,
     }
+  }
+
+  private recoveryBlocked(mission: Mission): boolean {
+    if (mission.intent !== 'build' || !['implementing', 'verifying'].includes(mission.phase)) return true
+    return Boolean(this.db.prepare(`SELECT 1 WHERE
+      EXISTS (SELECT 1 FROM approvals WHERE mission_id = ? AND state = 'pending') OR
+      EXISTS (SELECT 1 FROM mission_decisions WHERE mission_id = ? AND state = 'needs_human') OR
+      EXISTS (SELECT 1 FROM runs WHERE mission_id = ? AND state IN ('running','queued','paused','blocked','waiting')) OR
+      EXISTS (SELECT 1 FROM mission_threads thread JOIN projects project ON project.id = thread.project_id
+        WHERE thread.mission_id = ? AND (project.writer_lock IS NOT NULL OR thread.state = 'escalated'))`)
+      .get(mission.id, mission.id, mission.id, mission.id))
   }
 
   private ensurePlan(missionId: string): void {
@@ -972,6 +1036,7 @@ export class CollaborationService extends CollaborationDomain {
          JOIN missions mi ON mi.id = m.mission_id
          LEFT JOIN mission_threads t ON t.id = m.thread_id
          WHERE m.requires_human = 1 AND m.type = 'escalation' AND m.state = ?
+           AND NOT EXISTS (SELECT 1 FROM coordinator_sessions managed WHERE managed.mission_id = m.mission_id)
          ORDER BY m.seq ASC`,
       )
       .all(state) as unknown as Array<MessageRow & { mission_name: string; mission_code: string; thread_role: string | null }>
@@ -1062,6 +1127,7 @@ export class CollaborationService extends CollaborationDomain {
         evidence: {
           actionId, logId: log.id, planId: plan.id, planVersion: plan.version,
           deliveryRevision: binding.revision, deliveryEvidence: binding,
+          ...(snapshot.mission.managed && !rework ? { coordinatorReportSeq: managedDeliveryGate(this.db, missionId, binding)?.reportSeq } : {}),
           ...(step ? { stepId, projectCode: step.projectCode, title: step.title, runId: step.runId } : {}),
           steps: steps.map(({ id, runId, acceptanceState }) => ({ id, runId, acceptanceState })),
           verifications: verifications.map(({ id, scope, subject, state }) => ({ id, scope, subject, state })),
@@ -1136,6 +1202,15 @@ export class CollaborationService extends CollaborationDomain {
           this.missions.update(missionId, { intent: 'research' })
           await this.startAnalysis(missionId)
           break
+        case 'resume_analysis':
+          runs = (await this.resumeAnalysis(missionId)).dispatched
+          break
+        case 'retry_answers':
+          runs = await this.retryAnswerRound(missionId)
+          break
+        case 'continue_mission':
+          runs = await this.continueMission(missionId)
+          break
         case 'approve_plan':
         case 'start_implementation':
           runs = await this.analysis.startImplementation(missionId, input, action.kind === 'approve_plan')
@@ -1164,6 +1239,18 @@ export class CollaborationService extends CollaborationDomain {
       })
       throw error
     }
+  }
+
+  private async continueMission(missionId: string): Promise<Run[]> {
+    const snapshot = this.getSnapshot(missionId)
+    if (!snapshot.actions.some(action => action.kind === 'continue_mission' && action.enabled)) {
+      throw new ApiError(409, 'ACTION_NOT_READY', '当前没有可以安全继续的任务阶段。', 'There is no safe continuation for this mission.')
+    }
+    if (snapshot.mission.phase === 'verifying') {
+      this.startVerification(missionId)
+      return []
+    }
+    return await this.advanceSteps(missionId)
   }
 
   private actionFromLog(log: MissionActionLogEntry): MissionAction {
@@ -1263,39 +1350,45 @@ export class CollaborationService extends CollaborationDomain {
   async reconcileMissions(): Promise<void> {
     const rows = this.db
       .prepare(
-        `SELECT id, phase FROM missions
-         WHERE space_id IS NOT NULL AND phase IN ('analyzing','aligning','implementing','verifying')`,
+        `SELECT id, phase, intent FROM missions
+         WHERE (space_id IS NOT NULL OR (intent = 'ask' AND phase = 'analyzing'))
+           AND phase IN ('analyzing','aligning','implementing','verifying') AND status <> 'canceled'`,
       )
-      .all() as Array<{ id: string; phase: string }>
+      .all() as Array<{ id: string; phase: string; intent: MissionIntent }>
     for (const row of rows) {
       const active = this.db
         .prepare(
-          `SELECT id FROM runs WHERE mission_id = ?
-           AND turn_kind IN ('analysis','align','work')
-           AND state IN ('queued','running','waiting','blocked') LIMIT 1`,
+          `SELECT runs.id FROM runs
+           LEFT JOIN run_finalization_jobs finalization
+             ON finalization.run_id = runs.id AND finalization.attempt = runs.attempt
+           WHERE runs.mission_id = ?
+           AND runs.turn_kind IN ('answer','analysis','align','work','verify')
+           AND (runs.state IN ('queued','running','waiting','blocked','paused')
+             OR (finalization.state IS NOT NULL AND finalization.state <> 'completed')) LIMIT 1`,
         )
         .get(row.id) as { id: string } | undefined
       if (active) continue
       try {
         if (row.phase === 'analyzing') {
           const mission = this.missionRow(row.id)
-          const analysis = this.readAnalysis(mission)
-          if (analysis.state === 'planning' || analysis.state === 'running') {
-            this.writeAnalysis(row.id, { ...analysis, state: 'idle' })
+          if (row.intent === 'ask') {
+            await this.analysis.retryAnswerRound(row.id, true)
+          } else {
+            const analysis = this.readAnalysis(mission)
+            if ((analysis.state === 'running' || analysis.state === 'planning') && analysis.candidates.length > 0) {
+              await this.resumeAnalysis(row.id)
+            } else if (analysis.state === 'planning' || analysis.state === 'running') {
+              this.writeAnalysis(row.id, { ...analysis, state: 'idle' })
+              await this.startAnalysis(row.id)
+            }
           }
-          await this.startAnalysis(row.id)
         } else if (row.phase === 'aligning') {
           const plan = this.currentPlan(row.id)
           if (plan && plan.state !== 'aligned') {
             await this.requestPlanAlignment(row.id, plan.id)
           }
-        } else if (row.phase === 'implementing') {
-          const plan = this.currentPlan(row.id)
-          if (plan?.state === 'aligned') {
-            await this.advanceSteps(row.id)
-          }
-        } else if (row.phase === 'verifying') {
-          this.startVerification(row.id)
+        } else if (this.getSnapshot(row.id).actions.some(action => action.kind === 'continue_mission' && action.enabled)) {
+          await this.continueMission(row.id)
         }
       } catch (error) {
         this.logger.warn({ err: error, missionId: row.id, phase: row.phase }, 'Task reconciliation failed')
@@ -1445,6 +1538,7 @@ export class CollaborationService extends CollaborationDomain {
     },
   ): MissionMessage {
     this.missionRow(missionId)
+    assertManualDispatch(this.db, missionId)
     const body = input.body.trim()
     if (!body) {
       throw new ApiError(400, 'VALIDATION_ERROR', '消息正文不能为空。', 'Message body is required.')
@@ -1494,6 +1588,7 @@ export class CollaborationService extends CollaborationDomain {
         { messageId },
       )
     }
+    assertManualDispatch(this.db, row.mission_id)
     if (row.type === 'escalation' || (row.type === 'question' && row.requires_human)) {
       throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请从待处理事项答复该升级。', 'Resolve this escalation in the inbox.')
     }
@@ -1526,6 +1621,7 @@ export class CollaborationService extends CollaborationDomain {
     threadId: string,
     bodyValue: string,
   ): MissionMessage {
+    assertManualDispatch(this.db, missionId)
     const thread = this.requireThreadInMission(missionId, threadId)
     const body = bodyValue.trim()
     if (!body) {
@@ -1561,6 +1657,7 @@ export class CollaborationService extends CollaborationDomain {
         messageId,
       })
     }
+    assertManualDispatch(this.db, row.mission_id)
     if (row.state !== 'pending') {
       throw new ApiError(
         409,
@@ -1637,10 +1734,10 @@ export class CollaborationService extends CollaborationDomain {
     })
     for (const threadId of related) {
       const escalatedRuns = this.db
-        .prepare("SELECT id FROM runs WHERE thread_id = ? AND turn_state = 'escalated'")
-        .all(threadId) as Array<{ id: string }>
+        .prepare("SELECT id, attempt FROM runs WHERE thread_id = ? AND turn_state = 'escalated'")
+        .all(threadId) as Array<{ id: string; attempt: number }>
       for (const run of escalatedRuns) {
-        await this.runs.completeRun(run.id, 'Human resolved the collaboration escalation.')
+        await this.runs.completeRun(run.id, 'Human resolved the collaboration escalation.', run.attempt)
       }
       this.emitThreadUpdated(threadId)
       this.maybeDispatchReply(threadId, messageId)
@@ -1666,6 +1763,7 @@ export class CollaborationService extends CollaborationDomain {
     patch: { title?: string; summary?: string; content?: string },
   ): ArtifactView {
     const run = this.runs.getRunView(runId)
+    assertManualDispatch(this.db, run.missionId)
     if (run.state !== 'waiting') {
       throw new ApiError(
         409,

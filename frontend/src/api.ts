@@ -7,12 +7,17 @@ import type {
   BriefContent,
   CockpitSnapshot,
   CollaborationSnapshot,
+  ConversationPage,
+  MissionReplay,
+  DeliveryReport,
   CustomAgent,
   DiffFile,
   EngineConfigInfo,
   Harness,
   HarnessConfig,
   InboxItem,
+  ManagedCommand,
+  ManagedSession,
   MessageType,
   Mission,
   MissionAction,
@@ -37,11 +42,25 @@ import type {
   Run,
   RunEvent,
   Space,
+  SpaceCommand,
+  SpaceSession,
   JointTestStatus,
   ThreadHealth,
   SpaceExchangeFile,
   TickerEvent,
   TurnKind,
+  WorkConversation,
+  WorkConversationListItem,
+  ConversationProjection,
+  ConversationCollaborationView,
+  ConversationRecipient,
+  ContextRef,
+  AttachmentRecord,
+  HarnessDescriptor,
+  RequestedAction,
+  RequestedTiming,
+  UserInput,
+  WorkConversationItem,
 } from './types'
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? '/api/v1').replace(/\/+$/, '')
@@ -133,6 +152,7 @@ export interface BootstrapPayload {
 }
 
 export interface CreateSpacePayload {
+  coordinator?: Partial<Pick<Space['coordinator'], 'enabled' | 'harness' | 'model' | 'provider' | 'reasoningEffort' | 'instructions'>>
   exchangeParentDir?: string
   name: string
   nameEn?: string
@@ -142,6 +162,7 @@ export interface CreateSpacePayload {
 }
 
 export interface CreateSpaceTaskPayload {
+  managed?: boolean
   name: string
   nameEn?: string
   owner?: string
@@ -315,10 +336,11 @@ export async function updateSpace(
 export async function createSpaceTask(
   spaceId: string,
   payload: CreateSpaceTaskPayload,
+  key?: string,
 ): Promise<Mission> {
   const data = await request<{ mission: Mission }>(
     `/spaces/${encodeURIComponent(spaceId)}/tasks`,
-    { method: 'POST', body: JSON.stringify(payload) },
+    { method: 'POST', body: JSON.stringify(payload), ...(key ? { headers: { 'Idempotency-Key': key }, signal: AbortSignal.timeout(30_000) } : {}) },
   )
   return data.mission
 }
@@ -537,6 +559,53 @@ export function getInbox(
 
 export function getEarlierMessages(missionId: string, before: number, limit: number): Promise<{ items: MissionMessage[] }> {
   return request(`/missions/${encodeURIComponent(missionId)}/messages?before=${before}&limit=${limit}`)
+}
+
+export function getMissionConversation(missionId: string, cursor: { before: number } | { after: number } | undefined, signal: AbortSignal) {
+  const query = new URLSearchParams({ limit: '60' })
+  if (cursor && 'before' in cursor) query.set('before', String(cursor.before))
+  if (cursor && 'after' in cursor) query.set('after', String(cursor.after))
+  return request<ConversationPage>(`/missions/${encodeURIComponent(missionId)}/conversation?${query}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+  })
+}
+
+export function getMissionReplay(missionId: string, at: number, signal: AbortSignal) {
+  return request<MissionReplay>(`/missions/${encodeURIComponent(missionId)}/replay?at=${at}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), cache: 'no-store',
+  })
+}
+
+export function getManagedSession(missionId: string, before: number | undefined, signal: AbortSignal) {
+  const query = before === undefined ? '' : `?before=${before}`
+  return request<ManagedSession>(`/missions/${encodeURIComponent(missionId)}/coordinator${query}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), cache: 'no-store',
+  })
+}
+
+export function sendManagedCommand(missionId: string, command: ManagedCommand, key: string) {
+  return request<ManagedSession>(`/conversations/${encodeURIComponent(missionId)}/commands`, {
+    method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(command), signal: AbortSignal.timeout(30_000),
+  })
+}
+
+export function getSpaceSession(spaceId: string, before: number | undefined, signal: AbortSignal) {
+  const query = before === undefined ? '' : `?before=${before}`
+  return request<SpaceSession>(`/spaces/${encodeURIComponent(spaceId)}/coordinator${query}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), cache: 'no-store',
+  })
+}
+
+export function sendSpaceCommand(spaceId: string, command: SpaceCommand, key: string) {
+  return request<SpaceSession>(`/spaces/${encodeURIComponent(spaceId)}/coordinator/commands`, {
+    method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(command), signal: AbortSignal.timeout(30_000),
+  })
+}
+
+export function getManagedDeliveryReport(missionId: string, signal: AbortSignal) {
+  return request<DeliveryReport>(`/missions/${encodeURIComponent(missionId)}/delivery-report`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), cache: 'no-store',
+  })
 }
 
 export function getCollaboration(missionId: string): Promise<CollaborationSnapshot> {
@@ -902,6 +971,12 @@ export function retryRun(runId: string): Promise<unknown> {
   })
 }
 
+export function retryRunFinalization(runId: string): Promise<{ run: Run }> {
+  return request(`/runs/${encodeURIComponent(runId)}/retry-finalization`, {
+    method: 'POST',
+  })
+}
+
 export function reassignRun(
   runId: string,
   harness: Harness,
@@ -1051,6 +1126,10 @@ export function probeHarnesses(harness?: Harness): Promise<ProbePayload | Single
 }
 
 export async function downloadArtifact(artifactId: string): Promise<Blob> {
+  return (await downloadArtifactFile(artifactId)).blob
+}
+
+export async function downloadArtifactFile(artifactId: string) {
   const token = getAuthToken()
   const response = await fetch(
     `${API_BASE}/artifacts/${encodeURIComponent(artifactId)}/download`,
@@ -1073,7 +1152,8 @@ export async function downloadArtifact(artifactId: string): Promise<Blob> {
       },
     )
   }
-  return response.blob()
+  const name = response.headers.get('Content-Disposition')?.match(/filename="([^"\\/]+)"/i)?.[1]
+  return { name, blob: await response.blob() }
 }
 
 export function artifactDownloadUrl(artifactId: string): string {
@@ -1089,7 +1169,10 @@ export interface EventSubscriptionHandlers {
 }
 
 const STREAM_EVENTS = [
+  'coordinator.capacity',
+  'space.coordinator.changed',
   'run.updated',
+  'run.finalization.updated',
   'run.step.updated',
   'run.event.appended',
   'run.log.chunk',
@@ -1107,6 +1190,7 @@ const STREAM_EVENTS = [
   'edge.updated',
   'turn.updated',
   'collaboration.message',
+  'conversation.updated',
   'collaboration.escalation',
   'collaboration.escalation.resolved',
   'collaboration.handoff.frozen',
@@ -1125,13 +1209,28 @@ const STREAM_EVENTS = [
   'agent.updated',
 ]
 
+const V5_STREAM_EVENTS = [
+  'item.updated',
+  'input.updated',
+  'attempt.updated',
+  'activity.updated',
+  'dispatch.updated',
+  'recovery.updated',
+  'attachment.updated',
+  'authorization.updated',
+  'case.updated',
+  'joint.updated',
+  'delivery.updated',
+]
+
 export function subscribeToEvents(
   handlers: EventSubscriptionHandlers,
-  scope: { missionId?: string; runId?: string } = {},
+  scope: { missionId?: string; runId?: string; conversationId?: string } = {},
 ): () => void {
   const params = new URLSearchParams()
   if (scope.missionId) params.set('missionId', scope.missionId)
   if (scope.runId) params.set('runId', scope.runId)
+  if (scope.conversationId) params.set('conversationId', scope.conversationId)
   const token = getAuthToken()
   if (token) params.set('token', token)
   const suffix = params.size > 0 ? `?${params.toString()}` : ''
@@ -1140,7 +1239,7 @@ export function subscribeToEvents(
   source.addEventListener('open', () => handlers.onOpen?.())
   source.addEventListener('error', (error) => handlers.onError?.(error))
 
-  for (const type of STREAM_EVENTS) {
+  for (const type of [...STREAM_EVENTS, ...V5_STREAM_EVENTS]) {
     source.addEventListener(type, (event) => {
       let payload: unknown = event
       try {
@@ -1155,6 +1254,258 @@ export function subscribeToEvents(
   }
 
   return () => source.close()
+}
+
+// --------------------------------------------------------------------- V5
+
+export function newClientKey(prefix = 'v5'): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID()}`
+    }
+  } catch {
+    // ignore
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export interface ConversationInputPayload {
+  clientId: string
+  body: string
+  recipient?: ConversationRecipient
+  requestedAction?: RequestedAction
+  timing?: RequestedTiming
+  targetAttemptId?: string
+  contextRefs?: ContextRef[]
+  attachmentIds?: string[]
+  expectedRevision?: Record<string, unknown>
+}
+
+export function listConversations(params: {
+  projectId?: string
+  state?: string
+  q?: string
+  cursor?: string
+  limit?: number
+} = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') query.set(key, String(value))
+  }
+  const suffix = query.size ? `?${query.toString()}` : ''
+  return request<{ items: WorkConversationListItem[]; nextCursor: string | null }>(`/conversations${suffix}`)
+}
+
+export function createConversation(
+  payload: {
+    projectId?: string
+    projectIds?: string[]
+    title?: string
+    input?: ConversationInputPayload
+  },
+  idempotencyKey: string,
+) {
+  return request<{
+    conversation: WorkConversation
+    members: ConversationProjection['members']
+    input: UserInput | null
+    receipt: {
+      recipient: ConversationRecipient
+      requestedAction: RequestedAction
+      requestedTiming: RequestedTiming
+      effectiveTiming: string
+      state: string
+      effectiveAt: string
+    } | null
+  }>('/conversations', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function renameConversation(conversationId: string, payload: { title: string; revision: number }) {
+  return request<{ conversation: WorkConversation }>(`/conversations/${conversationId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getConversationProjection(conversationId: string, signal?: AbortSignal) {
+  return request<ConversationProjection>(`/conversations/${conversationId}`, { signal })
+}
+
+export function getConversationCollaboration(conversationId: string, at?: number) {
+  const suffix = at === undefined ? '' : `?at=${encodeURIComponent(String(at))}`
+  return request<ConversationCollaborationView>(`/conversations/${conversationId}/collaboration${suffix}`)
+}
+
+export function getConversationItems(
+  conversationId: string,
+  query: { before?: number; after?: number; limit?: number } = {},
+) {
+  const params = new URLSearchParams()
+  if (query.before !== undefined) params.set('before', String(query.before))
+  if (query.after !== undefined) params.set('after', String(query.after))
+  if (query.limit !== undefined) params.set('limit', String(query.limit))
+  const suffix = params.size ? `?${params.toString()}` : ''
+  return request<{
+    conversationId: string
+    items: WorkConversationItem[]
+    highWater: number
+    hasMore: boolean
+  }>(`/conversations/${conversationId}/items${suffix}`)
+}
+
+export function submitConversationInput(
+  conversationId: string,
+  payload: ConversationInputPayload,
+  idempotencyKey?: string,
+) {
+  return request<{
+    conversation: WorkConversation
+    input: UserInput
+    receipt: {
+      recipient: ConversationRecipient
+      requestedAction: RequestedAction
+      requestedTiming: RequestedTiming
+      effectiveTiming: string
+      state: string
+      effectiveAt: string
+      idempotentReplay: boolean
+    }
+  }>(`/conversations/${conversationId}/inputs`, {
+    method: 'POST',
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+    body: JSON.stringify(payload),
+  })
+}
+
+export function patchConversationInput(
+  inputId: string,
+  payload: {
+    revision: number
+    body?: string
+    recipient?: ConversationRecipient
+    requestedAction?: RequestedAction
+    timing?: RequestedTiming
+    targetAttemptId?: string
+    contextRefs?: ContextRef[]
+    attachmentIds?: string[]
+  },
+) {
+  return request<{ input: UserInput }>(`/inputs/${inputId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteConversationInput(inputId: string, revision: number) {
+  return request<{ input: UserInput }>(`/inputs/${inputId}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ revision }),
+  })
+}
+
+export function reconcileConversationInput(
+  inputId: string,
+  payload: {
+    revision: number
+    outcome: 'applied' | 'rejected' | 'canceled'
+    note?: string
+    evidenceRefs?: string[]
+  },
+) {
+  return request<{ input: UserInput; record: unknown; conversation: WorkConversation }>(
+    `/inputs/${inputId}/reconcile`,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}
+
+export function conversationAction(
+  conversationId: string,
+  payload: Record<string, unknown> & { action: string },
+  idempotencyKey?: string,
+) {
+  return request<Record<string, unknown>>(`/conversations/${conversationId}/actions`, {
+    method: 'POST',
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function uploadAttachment(
+  conversationId: string,
+  file: File,
+  idempotencyKey: string,
+): Promise<AttachmentRecord> {
+  const token = getAuthToken()
+  const form = new FormData()
+  form.set('conversationId', conversationId)
+  form.set('file', file, file.name)
+  const response = await fetch(`${API_BASE}/attachments`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'Idempotency-Key': idempotencyKey,
+    },
+    body: form,
+  })
+  const text = await response.text()
+  let payload: ApiSuccess<{ attachment: AttachmentRecord }> | ApiFailure
+  try {
+    payload = JSON.parse(text) as ApiSuccess<{ attachment: AttachmentRecord }> | ApiFailure
+  } catch {
+    throw new ApiClientError(response.status, {
+      code: 'INVALID_RESPONSE',
+      message: `后端返回了非 JSON 响应（HTTP ${response.status}）。`,
+      messageEn: `Backend returned a non-JSON response (HTTP ${response.status}).`,
+    })
+  }
+  if (!response.ok || !payload.ok) {
+    const failure = payload.ok
+      ? { code: 'UPLOAD_FAILED', message: `上传失败（HTTP ${response.status}）。`, messageEn: `Upload failed (HTTP ${response.status}).` }
+      : payload.error
+    throw new ApiClientError(response.status, failure)
+  }
+  return payload.data.attachment
+}
+
+export function deleteAttachment(attachmentId: string, idempotencyKey?: string) {
+  return request<{ attachment: AttachmentRecord }>(`/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: 'DELETE',
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+  })
+}
+
+export async function fetchAttachmentContent(attachmentId: string): Promise<Blob> {
+  const token = getAuthToken()
+  const response = await fetch(`${API_BASE}/attachments/${encodeURIComponent(attachmentId)}/content`, {
+    headers: {
+      Accept: '*/*',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+  if (!response.ok) {
+    let failure: ApiFailure['error'] = {
+      code: 'ATTACHMENT_READ_FAILED',
+      message: `附件读取失败（HTTP ${response.status}）。`,
+      messageEn: `Attachment read failed (HTTP ${response.status}).`,
+    }
+    try {
+      const payload = JSON.parse(await response.text()) as ApiFailure
+      if (!payload.ok && payload.error) failure = payload.error
+    } catch {
+      // Keep the HTTP fallback message when the error body is not JSON.
+    }
+    throw new ApiClientError(response.status, failure)
+  }
+  return response.blob()
+}
+
+export function getHarnessDescriptors(force = false) {
+  return request<{ items: HarnessDescriptor[] }>(`/harnesses${force ? '?force=1' : ''}`)
 }
 
 export function apiErrorMessage(error: unknown, locale: 'zh' | 'en'): string {

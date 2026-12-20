@@ -6,6 +6,29 @@ import { missionStatusSchema, createMissionSchema, dispatchProjectsSchema, patch
 import type { RelayServices } from './types.js'
 import { implementationSchema } from './schemas.js'
 import { z } from 'zod'
+import { readConversation } from '../conversation/reader.js'
+import { readMissionReplay } from '../conversation/replay.js'
+import { readManagedSession, submitManagedCommand } from '../coordinator-runtime/session.js'
+import { managedDeliveryReport } from '../delivery/managed.js'
+
+const cursor = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative().safe())
+const takeoverProject = z.string().trim().min(1).max(100)
+const revision = z.string().regex(/^[a-f0-9]{64}$/)
+const managedCommand = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('ask'), text: z.string().trim().min(1).max(4000) }).strict(),
+  z.object({ kind: z.literal('retry'), jobId: z.string().trim().min(1).max(100) }).strict(),
+  z.object({ kind: z.literal('authorize'), digest: z.string().trim().min(1).max(128) }).strict(),
+  z.object({ kind: z.literal('decide'), id: z.string().trim().length(64), decision: z.enum(['answer','approve','reject']),
+    text: z.string().trim().min(1).max(2000) }).strict(),
+  z.object({ kind: z.literal('takeover'), projectId: takeoverProject, revision }).strict(),
+  z.object({ kind: z.literal('project_note'), projectId: takeoverProject, token: z.string().uuid(), text: z.string().trim().min(1).max(2000) }).strict(),
+  z.object({ kind: z.literal('handback'), projectId: takeoverProject, token: z.string().uuid(), revision }).strict(),
+])
+const conversationQuery = z.object({
+  after: cursor.optional(),
+  before: cursor.optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(60),
+}).refine(query => query.before === undefined || query.after === undefined, 'Use before or after, not both.')
 
 export function registerMissionsRoutes(
   app: FastifyInstance,
@@ -15,7 +38,37 @@ export function registerMissionsRoutes(
 
 
   const joint = services.collaboration.jointTests
+  app.get(`${prefix}/missions/:missionId/delivery-report`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    reply.header('Cache-Control', 'no-store')
+    return okCompressed(request, reply, managedDeliveryReport(services, missionId))
+  })
+  app.get(`${prefix}/missions/:missionId/coordinator`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const { before } = parseWith(z.object({ before: cursor.optional() }), request.query)
+    reply.header('Cache-Control', 'no-store')
+    return okCompressed(request, reply, readManagedSession(services, missionId, before))
+  })
+  app.post(`${prefix}/conversations/:missionId/commands`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    parseWith(z.string().trim().min(1).max(200), request.headers['idempotency-key'])
+    const command = parseWith(managedCommand, request.body)
+    reply.header('Cache-Control', 'no-store')
+    return withIdempotency(request, reply, services.idempotency, 200, () => submitManagedCommand(services, missionId, command))
+  })
+  app.get(`${prefix}/missions/:missionId/conversation`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const query = parseWith(conversationQuery, request.query)
+    reply.header('Cache-Control', 'no-store')
+    return okCompressed(request, reply, readConversation(services.db, missionId, query, services.env.authToken))
+  })
   const jointRoute = `${prefix}/missions/:missionId/joint-tests`
+  app.get(`${prefix}/missions/:missionId/replay`, async (request, reply) => {
+    const { missionId } = request.params as { missionId: string }
+    const { at } = parseWith(z.object({ at: cursor.pipe(z.number().positive()) }).strict(), request.query)
+    reply.header('Cache-Control', 'no-store')
+    return okCompressed(request, reply, readMissionReplay(services.db, missionId, at, services.env.authToken))
+  })
   app.get(jointRoute, async request => {
     const { missionId } = request.params as { missionId: string }
     return ok(joint.status(missionId))

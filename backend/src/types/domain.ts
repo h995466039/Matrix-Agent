@@ -235,6 +235,9 @@ export type MissionActionKind =
   | 'open_messages'
   | 'open_repo_chat'
   | 'start_analysis'
+  | 'resume_analysis'
+  | 'retry_answers'
+  | 'continue_mission'
   | 'start_research'
   | 'approve_plan'
   | 'start_implementation'
@@ -370,6 +373,8 @@ export type InterfaceState =
   | 'aligned'
   | 'conflict'
   | 'frozen'
+  | 'delivered'
+  | 'verified'
   | 'changed'
   | 'deprecated'
 
@@ -449,6 +454,13 @@ export interface MissionInterface {
   contractRef?: string
   contractContent: string
   contractChecksum: string
+  providerStepId?: string
+  consumerStepId?: string
+  deliveredAttemptId?: string
+  deliveredAt?: string
+  deliveryEvidence?: string
+  verifiedAttemptId?: string
+  verifiedAt?: string
   state: InterfaceState
   version: number
   proposal: string
@@ -602,6 +614,7 @@ export interface Space {
 
 export interface Mission {
   id: string
+  managed?: boolean
   code: string
   name: string
   nameEn: string
@@ -736,6 +749,18 @@ export interface RunResult {
   rawLogs: string[]
 }
 
+export type RunFinalizationState = 'pending' | 'running' | 'completed' | 'retrying'
+
+export interface RunFinalization {
+  state: RunFinalizationState
+  attempts: number
+  lastError?: string
+  nextRetryAt?: string
+  startedAt: string
+  completedAt?: string
+  updatedAt: string
+}
+
 export interface Run {
   attempt?: number
   id: string
@@ -795,6 +820,7 @@ export interface Run {
   agentName?: string
   agentAccent?: AgentAccent
   agentIcon?: AgentIcon
+  finalization?: RunFinalization
 }
 
 export interface Approval {
@@ -1119,9 +1145,24 @@ export interface DeliveryEvidence {
   }
 }
 
+export interface AnswerRound {
+  questionId: string
+  targets: Array<{
+    projectId: string
+    threadId: string
+    projectCode: string
+    runId?: string
+    attempt?: number
+    state: 'answered' | 'failed' | 'empty' | 'active' | 'finalizing' | 'missing'
+    reason?: string
+  }>
+}
+
 export interface CollaborationSnapshot {
+  managedDigest?: string
   assignment?: import('../assignment-types.js').Proposal
   mission: Mission
+  answerRound?: AnswerRound
   directions?: import('../collaboration/direction-types.js').MissionDirection[]
   delivery?: MissionDelivery
   deliveryEvidence?: DeliveryEvidence
@@ -1154,6 +1195,9 @@ export interface OutboxMessage {
   type: MessageType
   topic?: string
   body: string
+  reason?: string
+  expectedResult?: string
+  blocking?: boolean
   requiresHuman?: boolean
   parentId?: string | null
 }
@@ -1212,6 +1256,10 @@ export interface OutboxVerification {
 }
 
 export interface OutboxDocument {
+  caseConfirm?: Array<{
+    caseId: string; resolution: string; evidenceRefs?: string[]
+    consumerStepId?: string; checkId?: string; contractRevision?: string
+  }>
   schemaVersion?: number
   status?: 'completed' | 'needs_reply' | 'escalate' | 'failed'
   summary?: string

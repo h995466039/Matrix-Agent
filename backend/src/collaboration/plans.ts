@@ -9,6 +9,9 @@ import {
 import { buildStepPrompt } from './prompts.js'
 import { assignmentBlocked, assertAssignmentEditable, assertAssignmentStarted } from '../assignment-gates.js'
 import { bindMatchingAssignment } from '../assignment-store.js'
+import { assertManualDispatch } from '../coordinator-runtime/authorization.js'
+import { takenOver } from '../coordinator-runtime/takeover.js'
+import { pendingCases } from '../collaboration-broker/confirmation.js'
 import { currentPlan, insertVerification, listInterfaces, listSteps, listVerifications, sqlUpdateStep, updateStep, upsertProgress } from './steps-store.js'
 import type { MissionVerificationPort } from './verification.js'
 import type { MissionInterface, MissionDecision, MissionPlan, MissionStep, MissionStepState, StepAcceptanceCheck, MissionAnalysis, Run, TurnKind, Harness, EdgeState, MissionVerification, MissionThread, MissionMessage, MessageAuthorType, MessageType } from '../types.js'
@@ -469,6 +472,11 @@ createPlanFromAnalysis(
       throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请先处理该步骤的审批。',
         'Resolve pending approvals before changing this step.', { missionId, stepId })
     }
+    if (step.runId && this.db.prepare(`SELECT 1 FROM runs run JOIN run_finalization_jobs job
+      ON job.run_id = run.id AND job.attempt = run.attempt WHERE run.id = ? AND job.state <> 'completed'`).get(step.runId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '此步骤的结果尚未归档，请先完成归档。',
+        'Wait for result finalization before changing this step.', { missionId, stepId })
+    }
     return step
   }
 
@@ -503,6 +511,9 @@ async acceptStep(
         'Only a review or blocked step can be accepted manually.',
         { missionId, stepId, state: step.state },
       )
+    }
+    if (pendingCases(this.db, missionId, step.projectId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请先核对并落实跨项目依赖。', 'Resolve outstanding collaboration dependencies before acceptance.')
     }
     if (step.threadId && this.db.prepare(`SELECT id FROM mission_messages WHERE thread_id = ?
       AND type IN ('question', 'escalation') AND state = 'pending' LIMIT 1`).get(step.threadId)) {
@@ -755,7 +766,6 @@ async advanceSteps(missionId: string): Promise<Run[]> {
       const mission = this.missionRow(missionId)
       if (mission.phase === 'canceled' || mission.phase === 'completed') return []
       let steps = this.listSteps(missionId).filter((step) => step.planId === plan.id)
-      const byId = new Map(steps.map((step) => [step.id, step]))
       const done = new Set(
         steps.filter((step) => stepIsSettled(step)).map((step) => step.id),
       )
@@ -771,12 +781,12 @@ async advanceSteps(missionId: string): Promise<Run[]> {
       const threads = this.listThreads(missionId)
       const threadById = new Map(threads.map((thread) => [thread.id, thread]))
       for (const step of steps) {
-        if (step.state !== 'ready') continue
+        if (step.state !== 'ready' || !step.dependsOn.every(dependency => done.has(dependency))) continue
         const thread = step.threadId ? threadById.get(step.threadId) : undefined
         if (!thread) continue
+        if (takenOver(this.db, missionId, thread.projectId)) continue
         if (this.hasUnfinishedTurn(thread.id)) continue
         const prompt = buildStepPrompt(this.db, mission, plan, step, steps)
-        this.sqlUpdateStep(step.id, { state: 'running', progress: 10, run_id: null })
         try {
           const run = await this.createTurn(missionId, thread.id, {
             kind: 'work',
@@ -785,13 +795,13 @@ async advanceSteps(missionId: string): Promise<Run[]> {
             stepId: step.id,
             skipCoordinator: true,
           })
-          this.sqlUpdateStep(step.id, { run_id: run.id })
           this.upsertProgress(step, 'running', 10, `已派发：${step.title}`, run.id)
           created.push(run)
         } catch (error) {
           if (this.missionRow(missionId).phase === 'canceled') return created
           this.logger.warn({ err: error, missionId, stepId: step.id }, 'Unable to start step')
-          this.sqlUpdateStep(step.id, { state: 'blocked' })
+          if (!this.db.prepare("UPDATE mission_steps SET state = 'blocked', updated_at = ? WHERE id = ? AND state = 'ready'")
+            .run(nowIso(), step.id).changes) continue
           this.kernel.classifyProgress({
             missionId,
             stepId: step.id,
@@ -832,6 +842,7 @@ async createTurn(
       skipCoordinator?: boolean
     },
   ): Promise<Run> {
+    if (!input.skipCoordinator) assertManualDispatch(this.db, missionId)
     const explicitAgent = input.agentId ? this.requireAgent(input.agentId) : undefined
     const mission = this.missionRow(missionId)
     const thread = this.requireThreadInMission(missionId, threadId)
@@ -855,6 +866,11 @@ async createTurn(
     }
     const kind = input.kind ?? 'work'
     const agentId = input.agentId ?? thread.agentId
+    if (takenOver(this.db, missionId, thread.projectId)) {
+      throw new ApiError(409, 'PROJECT_TAKEN_OVER', '该项目已由操作者接管，等待交还协调员后再派发新回合。',
+        'The project is under operator takeover; new turns are paused until handback.',
+        { missionId, projectId: thread.projectId })
+    }
     if (agentId !== thread.agentId) assertAssignmentEditable(this.db, missionId)
     assertAssignmentStarted(this.db, missionId, { projectId: thread.projectId, turnKind: kind, stepId: input.stepId, agentId })
     const agent = explicitAgent ?? (agentId ? this.requireAgent(agentId) : undefined)
@@ -985,7 +1001,9 @@ async createTurn(
     })
     this.db
       .prepare(
-        `UPDATE mission_threads SET state = ?, current_goal = CASE WHEN current_goal = '' THEN ? ELSE current_goal END,
+        `UPDATE mission_threads SET state = ?, current_goal = CASE WHEN current_goal = '' AND NOT EXISTS (
+          SELECT 1 FROM coordinator_sessions WHERE mission_id = mission_threads.mission_id
+        ) THEN ? ELSE current_goal END,
          updated_at = ? WHERE id = ?`,
       )
       .run(ready ? 'active' : 'waiting_dependency', task, nowIso(), thread.id)
@@ -1060,6 +1078,7 @@ createMessage(input: {
     sourceKey?: string
     artifactId?: string
     context?: Record<string, unknown>
+    deferResume?: boolean
   }): MissionMessage {
     const now = nowIso()
     const state =
@@ -1119,10 +1138,11 @@ createMessage(input: {
       const parent = this.db.prepare(`UPDATE mission_messages SET state = 'resolved', resolved_at = ?
         WHERE id = ? AND mission_id = ? AND state = 'pending' AND type = 'question'
         AND (to_thread_id IS NULL OR to_thread_id = ? OR ? = 'human')
-        AND (requires_human = 0 OR ? = 'human') RETURNING thread_id`)
-        .get(now, input.parentId, input.missionId, input.threadId ?? null, input.authorType, input.authorType) as
+        AND (requires_human = 0 OR ? = 'human')
+        AND (? = 1 OR NOT EXISTS (SELECT 1 FROM collaboration_cases WHERE question_message_id = mission_messages.id)) RETURNING thread_id`)
+        .get(now, input.parentId, input.missionId, input.threadId ?? null, input.authorType, input.authorType, input.deferResume ? 1 : 0) as
         { thread_id: string | null } | undefined
-      if (parent?.thread_id) void this.resumeAfterAnswers(parent.thread_id)
+      if (parent?.thread_id && !input.deferResume) void this.resumeAfterAnswers(parent.thread_id)
     }
     const row = this.db
       .prepare(

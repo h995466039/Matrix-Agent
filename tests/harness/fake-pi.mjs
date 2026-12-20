@@ -48,6 +48,26 @@ if (ctx?.mission?.name === '核对结算失败时的处理方式' && ['analysis'
   }
   writeFileSync('.relay/outbox.json', JSON.stringify(outbox))
   for (const event of [{ type: 'agent_start' }, { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '已同步结算方案。' }] } }, { type: 'agent_settled', aborted: false }]) console.log(JSON.stringify(event))
+} else if (ctx?.mission?.brief?.includes('CASE_REUSE')) {
+  if (ctx?.project?.code === 'WEB' && ctx?.turn?.kind === 'work') {
+    const outbox = {
+      schemaVersion: 1,
+      status: 'completed',
+      messages: [{
+        to: 'API', type: 'question', topic: 'checkout-api', body: 'checkout-api',
+        reason: 'The checkout response shape must follow the active contract.',
+        expectedResult: 'The existing contract already answers the field shape.',
+      }],
+    }
+    writeFileSync('.relay/outbox.json', JSON.stringify(outbox))
+    for (const event of [{ type: 'agent_start' },
+      { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '已按现有契约核对接口。' }] } },
+      { type: 'agent_settled', aborted: false }]) console.log(JSON.stringify(event))
+  } else {
+    await import('../../backend/test/fixtures/fake-pi.mjs')
+  }
+} else if (ctx?.mission?.brief?.includes('CASE_ESCALATE') || ctx?.mission?.brief?.includes('CASE_DIRECT')) {
+  await import('../../backend/test/fixtures/case-pi.mjs')
 } else {
   await import('../../backend/test/fixtures/fake-pi.mjs')
 }

@@ -30,14 +30,15 @@ updateThread(
     const thread = this.requireThreadInMission(missionId, threadId)
     const changingAgent = patch.agentId !== undefined && patch.agentId !== (thread.agentId ?? null)
     if (changingAgent && this.db.prepare(`SELECT 1 FROM runs run
-      JOIN assignment_missions link ON link.mission_id = run.mission_id
       WHERE run.mission_id = ? AND run.thread_id = ? AND run.turn_kind IN ('work','verify')
+        AND (EXISTS (SELECT 1 FROM assignment_missions WHERE mission_id = run.mission_id)
+          OR EXISTS (SELECT 1 FROM coordinator_sessions WHERE mission_id = run.mission_id))
         AND run.state NOT IN ('passed','completed','failed','canceled') LIMIT 1`).get(missionId, threadId)) {
       throw new ApiError(
         409,
         'INVALID_STATE_TRANSITION',
-        '请先结束或取消当前蓝图的执行或验证回合，再切换智能体。',
-        'Finish or cancel the current blueprint work or verification turn before changing agents.',
+        '请先结束或取消当前任务的执行或验证回合，再切换智能体。',
+        'Finish or cancel the current work or verification turn before changing agents.',
         { threadId },
       )
     }

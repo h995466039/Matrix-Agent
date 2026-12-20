@@ -1,4 +1,5 @@
 import type {
+  AnswerRound,
   Mission,
   MissionAction,
   MissionMessage,
@@ -6,6 +7,8 @@ import type {
   MissionThread,
   Run,
 } from './types.js'
+import { answerNeedsRetry } from './collaboration/answer-round.js'
+import { missingAnalysis } from './collaboration/shared.js'
 
 /**
  * The coordinator's next actions for a mission. This is deliberately a small,
@@ -17,6 +20,9 @@ export function buildMissionActions(input: {
   threads: MissionThread[]
   turns: Run[]
   messages: MissionMessage[]
+  answerRound?: AnswerRound
+  dispatching?: boolean
+  finalizing?: boolean
   plan?: MissionPlan
   pendingDeliveryRevision?: string
   deliveryBlocked?: 'stale' | 'joint' | 'running'
@@ -24,26 +30,23 @@ export function buildMissionActions(input: {
   const { mission, threads, turns, messages, plan, pendingDeliveryRevision } = input
   if (mission.phase === 'canceled' || mission.status === 'canceled') return []
   const actions: MissionAction[] = []
-  const answerRuns = turns.filter((turn) => turn.turnKind === 'answer')
-  const activeAnswers = answerRuns.filter((run) =>
-    ['queued', 'running', 'waiting', 'paused'].includes(run.state),
-  )
-  const completedAnswers = answerRuns.filter((run) => run.state === 'completed')
-
   if (mission.intent === 'ask') {
-    if (activeAnswers.length > 0) {
+    const targets = input.answerRound?.targets ?? []
+    const completed = targets.filter(target => target.state === 'answered').length
+    const missing = targets.filter(answerNeedsRetry).map(target => target.projectCode)
+    if (input.dispatching || targets.some(target => target.state === 'active' || target.state === 'finalizing')) {
       actions.push({
         id: 'ask-wait',
         kind: 'wait',
-        label: `正在收齐回复（${completedAnswers.length}/${answerRuns.length}）`,
-        labelEn: `Collecting replies (${completedAnswers.length}/${answerRuns.length})`,
+        label: `正在收齐回复（${completed}/${targets.length}）`,
+        labelEn: `Collecting replies (${completed}/${targets.length})`,
         tone: 'ghost',
         enabled: false,
         reason: '轻量问答回合仍在执行，不会扫描代码或生成 Diff。',
         reasonEn: 'Quick answer turns are still running; no code scan or diff is created.',
         source: 'coordinator',
       })
-      if (completedAnswers.length > 0) {
+      if (completed > 0) {
         actions.push({
           id: 'ask-open-messages',
           kind: 'open_messages',
@@ -59,15 +62,29 @@ export function buildMissionActions(input: {
       return actions
     }
 
+    if (!mission.dispatchHold && (missing.length > 0 || !input.answerRound)) {
+      actions.push({
+        id: 'ask-retry-answers',
+        kind: 'retry_answers',
+        label: input.answerRound ? '补齐缺失回复' : '发起问答',
+        labelEn: input.answerRound ? 'Retry missing replies' : 'Ask repositories',
+        tone: 'primary',
+        enabled: true,
+        reason: input.answerRound ? `首轮问答没有收齐：${missing.join('、')}。只重试缺少有效回复的仓库。` : '向选定仓库发送原问题。',
+        reasonEn: input.answerRound ? `Retry only repositories without a valid first reply: ${missing.join(', ')}.` : 'Send the original question to the selected repositories.',
+        source: 'coordinator',
+      })
+    }
+
     actions.push({
       id: 'ask-open-messages',
       kind: 'open_messages',
-      label: '收齐回复',
+      label: completed === targets.length ? '查看已收到回复' : `查看已收到回复（${completed}/${targets.length}）`,
       labelEn: 'View replies',
       tone: 'primary',
       enabled: true,
-      reason: '问答回合已结束，可以查看每个仓库的回答。',
-      reasonEn: 'The answer round is complete; review each repository reply.',
+      reason: '查看每个仓库已返回的回答。',
+      reasonEn: 'Review available repository replies.',
       source: 'coordinator',
     })
     actions.push({
@@ -95,8 +112,29 @@ export function buildMissionActions(input: {
     return actions
   }
 
+  if (mission.phase === 'analyzing' && ['running', 'blocked'].includes(mission.analysis.state)) {
+    const missing = missingAnalysis(mission.analysis)
+    const activeAnalysis = turns.some((run) => run.turnKind === 'analysis' &&
+      (['queued', 'running', 'waiting', 'paused', 'blocked'].includes(run.state) ||
+        Boolean(run.finalization && run.finalization.state !== 'completed')))
+    if (!input.dispatching && !mission.dispatchHold && !input.finalizing && !activeAnalysis && missing.length > 0) {
+      const repositories = missing.map((candidate) => candidate.projectCode).join('、')
+      actions.push({
+        id: 'resume-analysis',
+        kind: 'resume_analysis',
+        label: '补齐缺失分析',
+        labelEn: 'Resume missing analysis',
+        tone: 'primary',
+        enabled: true,
+        reason: mission.analysis.state === 'blocked' && mission.analysis.reason || `尚缺 ${repositories} 的有效分析；继续后只补派缺失仓库。`,
+        reasonEn: `Analysis is missing results from ${repositories}; only those repositories will be dispatched.`,
+        source: 'coordinator',
+      })
+    }
+  }
+
   const finished = mission.phase === 'completed' || mission.status === 'completed'
-  const canStartPlan = mission.intent === 'build' && !finished && !mission.dispatchHold && mission.activeRuns === 0 &&
+  const canStartPlan = mission.intent === 'build' && !finished && !mission.dispatchHold && !input.finalizing && mission.activeRuns === 0 &&
     (mission.phase === 'planned' || mission.phase === 'aligning')
   const repositories = mission.analysis.plan?.participants?.join('、')
   const planReason = repositories
@@ -129,7 +167,7 @@ export function buildMissionActions(input: {
   }
 
   if (finished) {
-    if (pendingDeliveryRevision) {
+    if (pendingDeliveryRevision && !input.finalizing) {
       const blocked = input.deliveryBlocked
       const reason = blocked === 'stale' ? ['证据已变化，请退回或重新验证。', 'Evidence changed. Rework or revalidate before signing.']
         : blocked === 'joint' ? ['需本轮跨仓联调通过后才能签收。', 'A passing joint test for this revision is required.']

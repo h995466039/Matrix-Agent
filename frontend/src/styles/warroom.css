@@ -84,11 +84,6 @@ button:disabled {
   50% { transform: scale(1.35); opacity: 0.55; }
 }
 
-@keyframes wr-flow-dash {
-  from { stroke-dashoffset: 36; }
-  to { stroke-dashoffset: 0; }
-}
-
 @keyframes wr-core-breathe {
   0%, 100% { transform: scale(1); opacity: 0.72; }
   50% { transform: scale(1.07); opacity: 1; }
@@ -345,14 +340,6 @@ button:disabled {
   opacity: 0.85;
 }
 
-.wr-beam-flow {
-  fill: none;
-  stroke-width: 2.4;
-  stroke-dasharray: 6 12;
-  stroke-linecap: round;
-  animation: wr-flow-dash 1.2s linear infinite;
-}
-
 .wr-peer-line {
   fill: none;
   stroke: var(--accent-violet);
@@ -360,10 +347,11 @@ button:disabled {
   stroke-dasharray: 5 5;
   opacity: 0.72;
 }
-.wr-peer-line.is-active {
-  animation: wr-flow-dash 1.4s linear infinite;
+.wr-map .wr-peer-line.is-warn {
+  stroke: var(--accent-amber);
   opacity: 0.95;
 }
+.wr-map :is(.wr-edge-pill, .wr-hub-pill) .wr-dot { background: currentColor; }
 
 /* Central Coordinator Hub */
 .wr-core {
@@ -1596,15 +1584,8 @@ dialog.new-mission::backdrop {
 }
 
 /* SVG paint classes (avoid var() inside presentation attributes) */
-.wr-particle--cyan { fill: var(--particle-cyan); }
-.wr-particle--amber { fill: var(--particle-amber); }
-.wr-particle--violet { fill: var(--particle-violet); }
-
 .wr-beam-under--cyan { stroke: var(--accent-cyan); }
 .wr-beam-under--amber { stroke: var(--accent-amber); }
-
-.wr-beam-flow--cyan { stroke: var(--accent-cyan); }
-.wr-beam-flow--amber { stroke: var(--accent-amber); }
 
 /* =========================================================================
    Cinematic atmosphere: film grain + radar sweep + core ambience
@@ -1745,21 +1726,6 @@ dialog.new-mission::backdrop {
 .wr-node.is-live::after,
 .wr-node.is-warn::after { opacity: 1; }
 
-.wr-node.is-arriving::before {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: inherit;
-  border: 1px solid var(--accent-cyan);
-  pointer-events: none;
-  animation: wr-arrive-ring 0.9s ease-out forwards;
-}
-
-@keyframes wr-arrive-ring {
-  from { opacity: 0.85; transform: scale(1); }
-  to { opacity: 0; transform: scale(1.05); }
-}
-
 .wr-node__avatar {
   position: relative;
   width: 28px;
@@ -1872,34 +1838,6 @@ dialog.new-mission::backdrop {
 @keyframes wr-sat-orbit {
   from { transform: rotate(var(--start-angle, 0deg)) translateY(-104px); }
   to { transform: rotate(calc(var(--start-angle, 0deg) + 360deg)) translateY(-104px); }
-}
-
-.wr-core__pulse {
-  position: absolute;
-  inset: -6px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(56, 189, 248, 0.55);
-  pointer-events: none;
-  animation: wr-core-pulse 1.5s cubic-bezier(0, 0, 0.2, 1) forwards;
-}
-
-.wr-core__pulse.is-warn { border-color: rgba(245, 158, 11, 0.6); }
-
-@keyframes wr-core-pulse {
-  0% { opacity: 0.75; transform: scale(0.96); }
-  100% { opacity: 0; transform: scale(1.46); }
-}
-
-/* --- edge pills: arrival + tighter typography ------------------------- */
-
-.wr-edge-pill.is-arriving,
-.wr-hub-pill.is-arriving {
-  animation: wr-pill-arrive 0.9s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes wr-pill-arrive {
-  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.45); }
-  100% { box-shadow: 0 0 0 12px rgba(56, 189, 248, 0); }
 }
 
 @keyframes wr-ticker-in {

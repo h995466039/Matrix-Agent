@@ -13,6 +13,8 @@ import { registerAgentsRoutes } from './agents.js'
 import { registerProjectsRoutes } from './projects.js'
 import { registerConfigRoutes } from './config.js'
 import { registerAssignmentRoutes } from './assignments.js'
+import { registerConversationRoutes } from './conversations.js'
+import { registerAttachmentRoutes } from './attachments.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -34,4 +36,6 @@ export async function registerRoutes(
   registerAgentsRoutes(app, services, API_PREFIX)
   registerProjectsRoutes(app, services, API_PREFIX)
   registerConfigRoutes(app, services, API_PREFIX)
+  registerConversationRoutes(app, services, API_PREFIX)
+  registerAttachmentRoutes(app, services, API_PREFIX)
 }

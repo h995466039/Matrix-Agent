@@ -18,6 +18,8 @@ import type {
   Run,
   RunEvent,
   RunEvidence,
+  RunFinalization,
+  RunFinalizationState,
   RunResult,
   RunState,
   TurnKind,
@@ -35,15 +37,19 @@ import { resolveHarnessCommand } from './command-resolver.js'
 import { ApiError } from './errors.js'
 import { nativeDefaults } from './engine-config.js'
 import { classifyFailure } from './failure-classifier.js'
+import { PublicOutputCapture } from './conversation/public-output.js'
+import { appendPublicOutput } from './conversation/reader.js'
 import { StepTracker } from './step-tracker.js'
 import { RunLogWriter, readLogPage } from './logs.js'
 import { assertRunTransition } from './run-state.js'
 import { makeId, nowIso, parseJson, truncateText } from './util.js'
 import { getDispatchHold } from './collaboration/dispatch-control.js'
+import { answerNeedsRetry, readAnswerRound } from './collaboration/answer-round.js'
 import { dispatchBlocker } from './cockpit-gates.js'
 import { RunReader } from './runs/reader.js'
 import { assertNoPendingUnlock, getSteps, projectRow, rawRun } from './runs/store.js'
 import { assignmentBlocked, assertAssignmentStarted } from './assignment-gates.js'
+import { takenOver } from './coordinator-runtime/takeover.js'
 import {
   readProjectGitState,
   renderBranch,
@@ -110,6 +116,13 @@ export interface RunRow {
   agent_icon?: string | null
   outbox_json?: string | null
   delivery_cursor?: number | null
+  finalization_state?: RunFinalizationState | null
+  finalization_attempts?: number | null
+  finalization_last_error?: string | null
+  finalization_next_retry_at?: string | null
+  finalization_started_at?: string | null
+  finalization_completed_at?: string | null
+  finalization_updated_at?: string | null
   created_at: string
   updated_at: string
   mission_name?: string
@@ -194,6 +207,22 @@ export interface ManagerLogger {
 }
 
 const TERMINAL_STATES: RunState[] = ['passed', 'failed', 'canceled', 'completed']
+const FINALIZATION_LEASE_MS = 120_000
+const FINALIZATION_HOOK_TIMEOUT_MS = 90_000
+
+class FinalizationHookTimeoutError extends Error {
+  constructor() {
+    super(`Finalization hook timed out after ${FINALIZATION_HOOK_TIMEOUT_MS}ms`)
+    this.name = 'FinalizationHookTimeoutError'
+  }
+}
+
+class FinalizationPersistenceError extends Error {
+  constructor(message: string, readonly leaseUntil?: string) {
+    super(message)
+    this.name = 'FinalizationPersistenceError'
+  }
+}
 const CANCELABLE_STATES: RunState[] = ['queued', 'running', 'waiting', 'blocked', 'paused']
 
 interface ActiveRun {
@@ -205,6 +234,19 @@ interface StartResult {
   started: boolean
   lockAcquired: boolean
   reason: string
+}
+
+interface FinalizationJobRow {
+  run_id: string
+  attempt: number
+  state: RunFinalizationState
+  attempts: number
+  last_error: string | null
+  next_retry_at: string | null
+  lease_until: string | null
+  started_at: string
+  completed_at: string | null
+  updated_at: string
 }
 
 export interface StopRequest {
@@ -305,11 +347,15 @@ function isTerminal(state: RunState): boolean {
 
 export class RunManager {
   private readonly activeHandles = new Map<string, ActiveRun>()
+  private readonly coordinators = new Map<AbortController, { harness: Harness; done: Promise<string> }>()
   private readonly logWriters = new Map<string, RunLogWriter>()
   private readonly stopRequests = new Map<string, StopRequest>()
   private readonly finalizers = new Map<string, Promise<RunView | null>>()
   private readonly starting = new Map<string, Promise<StartResult>>()
   private readonly activePipelines = new Set<Promise<unknown>>()
+  private readonly activeFinalizations = new Map<string, Promise<void>>()
+  private readonly lingeringFinalizationCallbacks = new Map<string, number>()
+  private readonly finalizationTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly protocolLines = new Map<string, string[]>()
   private readonly stepTrackers = new Map<string, StepTracker>()
   private readonly answerDirs = new Map<string, string>()
@@ -345,6 +391,36 @@ export class RunManager {
   }
 
   private readonly reader: RunReader
+
+  coordinatorRunning(harness: Harness): number {
+    let count = 0
+    for (const slot of this.coordinators.values()) if (slot.harness === harness) count++
+    return count
+  }
+
+  private occupiedSlots(harness: Harness): number {
+    const workers = this.db.prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state = 'running'").get(harness)
+    return Number(workers?.count) + this.coordinatorRunning(harness)
+  }
+
+  async runCoordinator(harness: Harness, invoke: (signal: AbortSignal) => Promise<string>): Promise<string | undefined> {
+    if (this.shuttingDown) throw new Error('服务正在关闭，无法启动协调员。')
+    const config = this.config.harness(harness)
+    if (!config.enabled) throw new Error(`${harness} 已停用，无法启动协调员。`)
+    if (this.occupiedSlots(harness) >= config.maxConcurrency) return undefined
+    const owner = new AbortController()
+    const done = Promise.resolve().then(() => invoke(owner.signal))
+    this.coordinators.set(owner, { harness, done })
+    try {
+      this.syncHarnessQueues()
+      this.events.emitTransient('coordinator.capacity', { harness, coordinatorRunning: this.coordinatorRunning(harness) })
+      return await done
+    } finally {
+      this.coordinators.delete(owner)
+      this.notifyCapacityReleased()
+      this.events.emitTransient('coordinator.capacity', { harness, coordinatorRunning: this.coordinatorRunning(harness) })
+    }
+  }
 
   getRunView(runId: string, options: { eventLimit?: number; detail?: boolean } = {}): RunView {
     return this.reader.getRunView(runId, options)
@@ -511,6 +587,11 @@ export class RunManager {
     }
     this.db.transaction(() => {
       assertAssignmentStarted(this.db, mission.id, input)
+      if (takenOver(this.db, mission.id, input.projectId)) {
+        throw new ApiError(409, 'PROJECT_TAKEN_OVER', '该项目已由操作者接管，等待交还协调员后再派发新回合。',
+          'The project is under operator takeover; new turns are paused until handback.',
+          { missionId: mission.id, projectId: input.projectId })
+      }
       // Cancellation can arrive while the engine probe or Git inspection is in flight.
       if (this.db.prepare("SELECT 1 FROM missions WHERE id = ? AND (phase = 'canceled' OR status = 'canceled')").get(mission.id)) {
         throw new ApiError(409, 'INVALID_STATE_TRANSITION', '任务已取消，不能派发新回合。',
@@ -589,6 +670,15 @@ export class RunManager {
             runId,
           )
       }
+      if (input.stepId && input.turnKind === 'work') {
+        const bound = this.db.prepare(`UPDATE mission_steps SET state = 'running', progress = 10, run_id = ?, updated_at = ?
+          WHERE id = ? AND mission_id = ? AND thread_id = ? AND project_id = ? AND state = 'ready'
+            AND plan_id = (SELECT plan_id FROM missions WHERE id = ? AND phase = 'implementing')`)
+          .run(runId, startedAt, input.stepId, mission.id, input.threadId ?? null, project.id, mission.id)
+        if (!bound.changes) {
+          throw new ApiError(409, 'INVALID_STATE_TRANSITION', '步骤已变化，未重复派发。', 'The step changed before dispatch.')
+        }
+      }
       this.db
         .prepare("UPDATE missions SET status = 'queued', updated_at = ? WHERE id = ?")
         .run(startedAt, mission.id)
@@ -635,6 +725,7 @@ export class RunManager {
       const db = this.db
       const oneWriterPerRepo = this.config.get().oneWriterPerRepo
       const harnessConfig = this.config.harness(current.harness)
+      const occupied = () => this.occupiedSlots(current.harness)
       const blocker = dispatchBlocker({
         id: current.id, projectId: current.project_id, harness: current.harness,
         turnState: current.turn_state, turnKind: current.turn_kind, oneWriterPerRepo,
@@ -643,15 +734,14 @@ export class RunManager {
           return !!db.prepare("SELECT 1 FROM missions WHERE id = ? AND (phase = 'canceled' OR status = 'canceled')").get(current.mission_id)
         },
         get holdId() { return getDispatchHold(db, current.mission_id)?.id },
+        get takeover() { return takenOver(db, current.mission_id, current.project_id) },
         get assignmentBlocked() {
           return assignmentBlocked(db, current.mission_id, {
             runId: current.id, turnKind: current.turn_kind, projectId: current.project_id,
             stepId: current.step_id, agentId: current.agent_id,
           })
         },
-        get running() {
-          return Number(db.prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state = 'running'").get(current.harness)?.count)
-        },
+        get running() { return occupied() },
         get holderRunId() {
           return db.prepare('SELECT writer_lock FROM projects WHERE id = ?').get(current.project_id)?.writer_lock as string | null
         },
@@ -798,6 +888,12 @@ export class RunManager {
         this.env.commandOverrides[current.harness] ?? adapterConfig.endpoint,
       )
       const adapter = this.adapters.get(current.harness)
+      const output = new PublicOutputCapture(
+        current.harness,
+        (part, body, state, group) => appendPublicOutput(this.db, runId, current.attempt, part, body, state, group),
+        this.env.authToken,
+        error => this.logger.warn({ err: error, runId }, 'Unable to persist pending public reply'),
+      )
       this.stepTrackers.set(runId, new StepTracker())
       this.lastOutputWrites.delete(runId)
       const handle = await adapter.startRun({
@@ -813,6 +909,7 @@ export class RunManager {
         ...(current.session_id ? { sessionId: current.session_id } : {}),
         maxLineBytes: this.env.maxProtocolLineBytes,
         tempDir: this.env.tempDir,
+        onProtocolRecord: record => output.accept(record),
         onEvent: (event) => this.handleNormalizedEvent(runId, event),
         onSessionId: (sessionId) => {
           this.updateRun(runId, { session_id: sessionId })
@@ -823,7 +920,10 @@ export class RunManager {
         },
       })
       const pipeline = handle.completion
-        .then((completion) => this.ensureFinalized(runId, completion))
+        .then((completion) => {
+          output.finish(completion.outcome === 'success')
+          return this.ensureFinalized(runId, completion)
+        })
         .catch((error) => {
           this.logger.error({ err: error, runId }, 'Harness pipeline failed')
           return this.ensureFinalized(runId, {
@@ -966,6 +1066,29 @@ export class RunManager {
     // a new child can complete into its still-registered finalizer.
     const finishing = this.finalizers.get(runId)
     if (finishing) await (this.starting.get(runId) ?? finishing)
+    // Unlike the adapter finalizer above, collaboration finalization is
+    // persisted per attempt and may outlive the bounded hook timeout. A retry
+    // must not advance the shared run row while an older hook can still issue
+    // writes by run ID; doing so would let stale handoffs/messages contaminate
+    // the new attempt. The operator can retry the run after this hook settles,
+    // or restart the service to abandon an uncooperative in-memory callback.
+    const activeAttempt = this.activeFinalizationAttempt(runId)
+    if (activeAttempt !== undefined) {
+      const finalization = Number.isFinite(activeAttempt)
+        ? this.finalizationJob(runId, activeAttempt)
+        : undefined
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '结果归档仍在进行，暂不能开始新的执行尝试。',
+        'Result finalization is still running; start a new attempt after it settles.',
+        {
+          runId,
+          ...(Number.isFinite(activeAttempt) ? { attempt: activeAttempt } : {}),
+          ...(finalization ? { finalization: this.finalizationView(finalization) } : {}),
+        },
+      )
+    }
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (!['blocked', 'failed', 'canceled'].includes(row.state)) {
@@ -1043,6 +1166,39 @@ export class RunManager {
     return { run: this.getRunView(runId), event }
   }
 
+  async retryRunFinalization(runId: string): Promise<{ run: RunView }> {
+    const row = rawRun(this.db, runId)
+    if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', 'Run does not exist.', 'Run was not found.', { runId })
+    if (!isTerminal(row.state) && row.state !== 'waiting' && row.state !== 'blocked') {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        'Run has not finished; finalization cannot be retried yet.',
+        'Finalization can only be retried after the run has finished.',
+        { runId, state: row.state },
+      )
+    }
+    const existingJob = this.finalizationJob(runId, row.attempt)
+    if (row.state === 'blocked' && !existingJob) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '该回合正在等待人工处理，不能重试结果归档。',
+        'This blocked turn is awaiting a human decision, not a failed finalization.',
+        { runId, state: row.state },
+      )
+    }
+    if (this.shuttingDown) {
+      throw new ApiError(409, 'SERVICE_SHUTTING_DOWN', 'Service is shutting down.', 'The service is shutting down.')
+    }
+    if (existingJob?.state === 'completed') {
+      return { run: this.getRunView(runId) }
+    }
+    this.db.transaction(() => this.ensureFinalizationJob(runId, row.attempt))
+    await this.executeRunFinalization(runId, row.attempt, { force: true })
+    return { run: this.getRunView(runId) }
+  }
+
   async reassignRun(
     runId: string,
     harness: Harness,
@@ -1050,6 +1206,16 @@ export class RunManager {
   ): Promise<{ run: RunView; event: RunEvent; capsuleArtifact?: ArtifactItem }> {
     const finishing = this.finalizers.get(runId)
     if (finishing) await (this.starting.get(runId) ?? finishing)
+    const activeAttempt = this.activeFinalizationAttempt(runId)
+    if (activeAttempt !== undefined) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '结果归档仍在进行，暂不能切换执行引擎。',
+        'Result finalization is still running; reassign the harness after it settles.',
+        { runId, attempt: activeAttempt },
+      )
+    }
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
     if (!['queued', 'waiting', 'blocked', 'failed', 'canceled'].includes(row.state)) {
@@ -1187,6 +1353,29 @@ export class RunManager {
         'Only a waiting run can be accepted.',
         { runId, state: row.state },
       )
+    }
+    if (row.thread_id) {
+      await this.waitForFinalization(row.id, row.attempt, 1_000)
+      const latest = rawRun(this.db, runId)
+      if (!latest || latest.attempt !== row.attempt || latest.state !== 'waiting') {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '回合状态在归档期间发生变化，请刷新后重试。',
+          'The run changed while finalization was settling; refresh before accepting it.',
+          { runId },
+        )
+      }
+      const finalization = this.finalizationJob(runId, row.attempt)
+      if (finalization && finalization.state !== 'completed') {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '协作结果尚未归档完成，请稍后验收。',
+          'Collaboration finalization is not complete; accept the evidence after it settles.',
+          { runId, finalization: this.finalizationView(finalization) },
+        )
+      }
     }
     const capabilities = parseJson<Capability[]>(row.capabilities_json, [])
     if (!capabilities.includes('evidence')) {
@@ -1339,26 +1528,44 @@ export class RunManager {
     return true
   }
 
-  async completeRun(runId: string, reason: string): Promise<RunView> {
+  async completeRun(runId: string, reason: string, expectedAttempt?: number): Promise<RunView> {
     const row = rawRun(this.db, runId)
     if (!row) throw new ApiError(404, 'RESOURCE_NOT_FOUND', '运行不存在。', 'Run was not found.', { runId })
-    if (isTerminal(row.state) && row.state !== 'waiting') return this.getRunView(runId)
+    if (expectedAttempt !== undefined && Number(row.attempt) !== expectedAttempt) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '该回合已进入新的尝试，旧回合结果不会覆盖当前结果。',
+        'This run has moved to a newer attempt; the older result cannot overwrite it.',
+        { runId, expectedAttempt, actualAttempt: row.attempt },
+      )
+    }
+    if (isTerminal(row.state) && row.state !== 'waiting') {
+      if (!this.finalizationJob(runId, row.attempt)) {
+        this.db.transaction(() => this.ensureFinalizationJob(runId, row.attempt))
+        this.runFinalizationHook(runId, row.attempt)
+      }
+      return this.getRunView(runId)
+    }
     const completedAt = nowIso()
     const elapsed = Math.max(
       Number(row.elapsed_seconds),
       Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000)),
     )
-    this.updateRun(runId, {
-      state: 'completed',
-      turn_state: 'completed',
-      phase: '已完成',
-      phase_en: 'Completed',
-      elapsed_seconds: elapsed,
-      ended_at: completedAt,
-      blocked_reason: null,
-      blocked_reason_en: null,
-      current_activity: reason,
-      current_activity_en: reason,
+    this.db.transaction(() => {
+      this.updateRun(runId, {
+        state: 'completed',
+        turn_state: 'completed',
+        phase: '已完成',
+        phase_en: 'Completed',
+        elapsed_seconds: elapsed,
+        ended_at: completedAt,
+        blocked_reason: null,
+        blocked_reason_en: null,
+        current_activity: reason,
+        current_activity_en: reason,
+      })
+      this.ensureFinalizationJob(runId, row.attempt)
     })
     this.releaseWriterLock(runId, row.project_id, 'turn completed')
     const event = this.events.appendRunEvent(runId, {
@@ -1371,6 +1578,14 @@ export class RunManager {
     this.recalculateMissionStatus(row.mission_id)
     this.syncHarnessQueues()
     this.scheduleQueued()
+    // Programmatic coordination paths also close turns without an adapter
+    // completion. Keep them in the same durable finalization ledger. Avoid
+    // recursively invoking the hook when this method is called from an active
+    // collaboration finalization job.
+    const finalizationKey = this.finalizationKey(runId, row.attempt)
+    if (!this.activeFinalizations.has(finalizationKey)) {
+      this.runFinalizationHook(runId, row.attempt)
+    }
     return this.getRunView(runId)
   }
 
@@ -1508,6 +1723,8 @@ export class RunManager {
       text: `审批驳回：${note}`,
       textEn: `Approval rejected: ${note}`,
     })
+    this.db.transaction(() => this.ensureFinalizationJob(runId, row.attempt))
+    this.runFinalizationHook(runId, row.attempt)
     this.emitRunUpdated(runId, { state: 'canceled', blockedReason: note })
     this.recalculateMissionStatus(row.mission_id)
     return this.getRunView(runId)
@@ -1639,10 +1856,8 @@ export class RunManager {
     })
 
     const tracker = this.stepTrackers.get(runId)
-    if (tracker && event.raw) {
-      if (tracker.apply(row.harness, event.raw)) {
-        this.persistTrackedSteps(runId, false)
-      }
+    if (tracker && event.raw && tracker.apply(row.harness, event.raw)) {
+      this.persistTrackedSteps(runId, false)
     }
 
     const lines = `${event.text}\n${event.detail ?? ''}`.split(/\r?\n/)
@@ -1747,6 +1962,21 @@ export class RunManager {
     const finalizer = this.finalizeRun(runId, completion)
       .catch((error) => {
         this.logger.error({ err: error, runId }, 'Run finalization failed')
+        const stored = rawRun(this.db, runId)
+        if (stored && this.finalizationJob(runId, stored.attempt)) {
+          this.runFinalizationHook(runId, stored.attempt)
+          try {
+            if (!this.stopRequests.get(runId)?.holdLock) this.releaseWriterLock(runId, stored.project_id, stored.state)
+          } catch (notificationError) {
+            this.logger.warn({ err: notificationError, runId }, 'Unable to publish lock release')
+          }
+          this.cleanupRunRuntime(runId)
+          this.stopRequests.delete(runId)
+          this.protocolLines.delete(runId)
+          this.syncHarnessQueues()
+          this.scheduleQueued()
+          return this.getRunView(runId)
+        }
         return this.forceFailure(runId, error)
       })
       .finally(() => {
@@ -1779,11 +2009,15 @@ export class RunManager {
       state = 'blocked'
       reason = stop.reason
     }
-    const answerText =
-      row.turn_kind === 'answer'
-        ? this.stepTrackers.get(runId)?.finalText()?.trim()
-        : undefined
-    const summary = answerText || reason
+    const tracker = this.stepTrackers.get(runId)
+    const engineResult = tracker?.finalText()?.trim() || null
+    if (state === 'completed' && row.turn_kind === 'answer' && !engineResult) {
+      state = 'failed'
+      reason = '引擎已结束，但未返回回答正文。请重试该仓库的问答。'
+    }
+    tracker?.finish(state === 'completed' ? 'done' : 'failed')
+    this.persistTrackedSteps(runId, true)
+    const summary = state === 'completed' && engineResult ? engineResult : reason
     const result: RunResult = {
       ...emptyResult(row.harness),
       summary,
@@ -1791,48 +2025,40 @@ export class RunManager {
       rawLogs: [],
     }
     const evidence = emptyEvidence()
-    this.db
-      .prepare(
-        `UPDATE runs SET state = ?, phase = ?, phase_en = ?, elapsed_seconds = ?,
-         ended_at = ?, pid = NULL, blocked_reason = ?, blocked_reason_en = ?,
-         current_activity = ?, current_activity_en = ?, evidence_json = ?,
-         result_json = ?, review_required = 0, updated_at = ? WHERE id = ?`,
-      )
-      .run(
-        state,
-        state === 'completed'
-          ? row.turn_kind === 'answer'
-            ? '问答完成'
-            : '已完成'
-          : state === 'blocked'
-            ? '等待审批'
-            : '运行失败',
-        state === 'completed'
-          ? row.turn_kind === 'answer'
-            ? 'Answer completed'
-            : 'Completed'
-          : state === 'blocked'
-            ? 'Blocked'
-            : 'Failed',
-        elapsed,
-        completedAt,
-        state === 'completed' ? null : reason,
-        state === 'completed' ? null : reason,
-        state === 'completed'
-          ? row.turn_kind === 'answer'
-            ? '回答已完成。'
-            : '协作回合已完成。'
-          : reason,
-        state === 'completed'
-          ? row.turn_kind === 'answer'
-            ? 'Answer turn completed.'
-            : 'Coordination turn completed.'
-          : reason,
-        JSON.stringify(evidence),
-        JSON.stringify(result),
-        completedAt,
-        runId,
-      )
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE runs SET state = ?, phase = ?, phase_en = ?, elapsed_seconds = ?,
+           ended_at = ?, pid = NULL, blocked_reason = ?, blocked_reason_en = ?,
+           current_activity = ?, current_activity_en = ?, evidence_json = ?,
+           result_json = ?, engine_result = ?, review_required = 0, updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          state,
+          state === 'completed'
+            ? row.turn_kind === 'answer' ? '问答完成' : '已完成'
+            : state === 'blocked' ? '等待审批' : '运行失败',
+          state === 'completed'
+            ? row.turn_kind === 'answer' ? 'Answer completed' : 'Completed'
+            : state === 'blocked' ? 'Blocked' : 'Failed',
+          elapsed,
+          completedAt,
+          state === 'completed' ? null : reason,
+          state === 'completed' ? null : reason,
+          state === 'completed'
+            ? row.turn_kind === 'answer' ? '回答已完成。' : '协作回合已完成。'
+            : reason,
+          state === 'completed'
+            ? row.turn_kind === 'answer' ? 'Answer turn completed.' : 'Coordination turn completed.'
+            : reason,
+          JSON.stringify(evidence),
+          JSON.stringify(result),
+          engineResult,
+          completedAt,
+          runId,
+        )
+      this.ensureFinalizationJob(runId, row.attempt)
+    })
     this.events.appendRunEvent(runId, {
       kind: 'state',
       text:
@@ -1864,13 +2090,7 @@ export class RunManager {
     this.stopRequests.delete(runId)
     this.syncHarnessQueues()
     this.scheduleQueued()
-    if (this.hooks.onRunFinalized) {
-      try {
-        await this.hooks.onRunFinalized(this.getRunView(runId))
-      } catch (error) {
-        this.logger.error({ err: error, runId }, 'Collaboration finalize hook failed')
-      }
-    }
+    this.runFinalizationHook(runId, row.attempt)
     return this.getRunView(runId)
   }
 
@@ -2116,6 +2336,7 @@ export class RunManager {
           completedAt,
           runId,
         )
+      this.ensureFinalizationJob(runId, row.attempt)
     })
     this.markFinalEvent(runId, state, reason)
     if (!stop?.holdLock) {
@@ -2160,13 +2381,7 @@ export class RunManager {
         this.logger.warn({ err: error, runId }, 'Automatic capsule creation failed')
       }
     }
-    if (this.hooks.onRunFinalized) {
-      try {
-        await this.hooks.onRunFinalized(this.getRunView(runId))
-      } catch (error) {
-        this.logger.error({ err: error, runId }, 'Collaboration finalize hook failed')
-      }
-    }
+    this.runFinalizationHook(runId, row.attempt)
     if (state === 'waiting' && this.hooks.onRunWaiting) {
       // Coordinator review is an engine call; it must not block the run's
       // state transition or the HTTP response that triggered it.
@@ -2208,14 +2423,18 @@ export class RunManager {
     const row = rawRun(this.db, runId)
     if (!row || isTerminal(row.state)) return
     const now = nowIso()
-    this.db
-      .prepare(
-        `UPDATE runs SET state = 'canceled', phase = '已取消', phase_en = 'Canceled',
-         ended_at = COALESCE(ended_at, ?), blocked_reason = ?, blocked_reason_en = ?,
-         turn_state = CASE WHEN thread_id IS NULL THEN turn_state ELSE 'canceled' END,
-         current_activity = ?, current_activity_en = ?, updated_at = ? WHERE id = ?`,
-      )
-      .run(now, reason, reason, reason, reason, now, runId)
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE runs SET state = 'canceled', phase = '已取消', phase_en = 'Canceled',
+           ended_at = COALESCE(ended_at, ?), blocked_reason = ?, blocked_reason_en = ?,
+           turn_state = CASE WHEN thread_id IS NULL THEN turn_state ELSE 'canceled' END,
+           current_activity = ?, current_activity_en = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(now, reason, reason, reason, reason, now, runId)
+      this.ensureFinalizationJob(runId, row.attempt)
+    })
+    this.runFinalizationHook(runId, row.attempt)
     this.releaseWriterLock(runId, row.project_id, 'canceled')
     const event = this.events.appendRunEvent(runId, {
       kind: 'signal',
@@ -2362,12 +2581,17 @@ export class RunManager {
 
   private recalculateMissionStatus(missionId: string): MissionStatus {
     const rows = this.db
-      .prepare('SELECT state, turn_kind FROM runs WHERE mission_id = ?')
-      .all(missionId) as Array<{ state: RunState; turn_kind: string | null }>
+      .prepare(`SELECT runs.state, runs.turn_kind, finalization.state AS finalization_state
+        FROM runs LEFT JOIN run_finalization_jobs finalization
+          ON finalization.run_id = runs.id AND finalization.attempt = runs.attempt
+        WHERE runs.mission_id = ?`)
+      .all(missionId) as Array<{ state: RunState; turn_kind: string | null; finalization_state: RunFinalizationState | null }>
+    const finalizationPending = rows.some(row => row.finalization_state && row.finalization_state !== 'completed')
     // Analysis turns are terminal read-only evidence; they must not make a
     // space task look "completed" before implementation has even started.
     const deliveryRows = rows.filter(
       (row) =>
+        row.turn_kind !== 'answer' &&
         row.turn_kind !== 'analysis' &&
         row.turn_kind !== 'align' &&
         row.turn_kind !== 'verify',
@@ -2376,8 +2600,8 @@ export class RunManager {
       .prepare('SELECT state FROM mission_threads WHERE mission_id = ?')
       .all(missionId) as Array<{ state: string }>
     const missionState = this.db
-      .prepare('SELECT phase, space_id, plan_id FROM missions WHERE id = ?')
-      .get(missionId) as { phase: string; space_id: string | null; plan_id: string | null } | undefined
+      .prepare('SELECT phase, intent, status, space_id, plan_id FROM missions WHERE id = ?')
+      .get(missionId) as { phase: string; intent: string; status: MissionStatus; space_id: string | null; plan_id: string | null } | undefined
     const missionPhase = missionState?.phase
     let status: MissionStatus = 'planned'
     if (threads.length > 0) {
@@ -2402,21 +2626,41 @@ export class RunManager {
       else if (rows.some((row) => row.state === 'blocked')) status = 'blocked'
       else if (rows.some((row) => row.state === 'queued')) status = 'queued'
       else if (
-        rows.length > 0 &&
-        rows.every((row) => row.state === 'passed' || row.state === 'completed' || row.state === 'canceled')
+        deliveryRows.length > 0 &&
+        deliveryRows.every((row) => row.state === 'passed' || row.state === 'completed' || row.state === 'canceled')
       ) {
         status = 'completed'
       }
     }
     if (missionPhase === 'reworking') status = 'blocked'
     else if (missionPhase === 'verifying') status = 'watching'
-    else if (missionPhase === 'completed') status = 'completed'
+    else if (missionPhase === 'completed') status = finalizationPending ? 'watching' : 'completed'
     else if (missionPhase === 'canceled') status = 'canceled'
+    else if (missionState?.intent === 'ask' && missionPhase === 'analyzing') {
+      const round = readAnswerRound(this.db, missionId)
+      if (round?.targets.length && round.targets.every(target => target.state === 'answered')) {
+        const now = nowIso()
+        this.db.transaction(() => {
+          this.db.prepare("UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE id = ? AND state = 'pending'")
+            .run(now, round.questionId)
+          this.db.prepare("UPDATE missions SET phase = 'completed', status = 'completed', updated_at = ? WHERE id = ?")
+            .run(now, missionId)
+        })
+        status = 'completed'
+      } else if (!['live', 'queued', 'blocked'].includes(status)) {
+        status = round?.targets.some(target => target.state === 'active' || target.state === 'finalizing') ? 'watching'
+          : !round || round.targets.some(answerNeedsRetry) ? 'blocked' : 'watching'
+      }
+    }
+    else if (missionPhase === 'analyzing' && (status === 'planned' || status === 'completed')) {
+      status = missionState?.status === 'blocked' ? 'blocked' : 'watching'
+    }
     else if ((missionState?.space_id || missionState?.plan_id) && missionPhase === 'implementing' && status === 'completed') {
       // Planned tasks (including standalone builds) only finish after collective
       // verification, not merely because a step run has become terminal.
       status = 'watching'
     }
+    if (finalizationPending && (status === 'completed' || status === 'planned')) status = 'watching'
     this.db
       .prepare(
         `UPDATE missions SET status = ?,
@@ -2437,7 +2681,7 @@ export class RunManager {
         const row = this.db
           .prepare("SELECT COUNT(*) AS count FROM runs WHERE harness = ? AND state IN ('queued','running')")
           .get(harness) as { count: number }
-        this.config.setHarnessQueue(harness, Number(row.count))
+        this.config.setHarnessQueue(harness, Number(row.count) + this.coordinatorRunning(harness))
       } catch (error) {
         this.logger.warn({ err: error, harness }, 'Unable to update harness queue size')
       }
@@ -2548,18 +2792,23 @@ export class RunManager {
     const reason = error instanceof Error ? error.message : String(error)
     const holdLock = this.stopRequests.get(runId)?.holdLock
     const now = nowIso()
-    this.updateRun(runId, {
-      state: holdLock ? 'blocked' : 'failed',
-      phase: holdLock ? '等待审批' : '运行失败',
-      phase_en: holdLock ? 'Waiting for approval' : 'Failed',
-      ended_at: now,
-      pid: null,
-      blocked_reason: `Evidence finalization failed: ${reason}`,
-      blocked_reason_en: `Evidence finalization failed: ${reason}`,
-      current_activity: '产物归档失败。',
-      current_activity_en: 'Artifact archival failed.',
-      updated_at: now,
+    this.db.transaction(() => {
+      this.updateRun(runId, {
+        state: holdLock ? 'blocked' : 'failed',
+        phase: holdLock ? '等待审批' : '运行失败',
+        phase_en: holdLock ? 'Waiting for approval' : 'Failed',
+        ended_at: now,
+        pid: null,
+        engine_result: this.stepTrackers.get(runId)?.finalText() ?? row.engine_result ?? null,
+        blocked_reason: `证据归档失败：${reason}`,
+        blocked_reason_en: `Evidence finalization failed: ${reason}`,
+        current_activity: '产物归档失败。',
+        current_activity_en: 'Artifact archival failed.',
+        updated_at: now,
+      })
+      this.ensureFinalizationJob(runId, row.attempt)
     })
+    this.runFinalizationHook(runId, row.attempt)
     if (!holdLock) this.releaseWriterLock(runId, row.project_id, 'finalization error')
     this.recalculateMissionStatus(row.mission_id)
     this.cleanupRunRuntime(runId)
@@ -2578,6 +2827,399 @@ export class RunManager {
       // Best effort after a storage failure.
     }
     return this.getRunView(runId)
+  }
+
+  private finalizationKey(runId: string, attempt: number): string {
+    return `${runId}:${attempt}`
+  }
+
+  private activeFinalizationAttempt(runId: string): number | undefined {
+    const prefix = `${runId}:`
+    const active = [...this.activeFinalizations.keys(), ...this.lingeringFinalizationCallbacks.keys()]
+      .find((key) => key.startsWith(prefix))
+    if (active) {
+      const attempt = Number(active.slice(prefix.length))
+      if (Number.isFinite(attempt)) return attempt
+    }
+    const persisted = this.db
+      .prepare("SELECT attempt FROM run_finalization_jobs WHERE run_id = ? AND state <> 'completed' ORDER BY attempt DESC LIMIT 1")
+      .get(runId) as { attempt: number } | undefined
+    return persisted ? Number(persisted.attempt) : undefined
+  }
+
+  private async waitForFinalization(runId: string, attempt: number, timeoutMs: number): Promise<void> {
+    const active = this.activeFinalizations.get(this.finalizationKey(runId, attempt))
+    if (!active) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        active.catch(() => undefined),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs) }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private ensureFinalizationJob(runId: string, attempt: number): void {
+    const now = nowIso()
+    this.db
+      .prepare(
+        `INSERT INTO run_finalization_jobs(
+          run_id, attempt, state, attempts, last_error, next_retry_at, lease_until,
+          started_at, completed_at, updated_at
+        ) VALUES (?, ?, 'pending', 0, NULL, NULL, NULL, ?, NULL, ?)
+        ON CONFLICT(run_id, attempt) DO NOTHING`,
+      )
+      .run(runId, attempt, now, now)
+  }
+
+  private finalizationJob(runId: string, attempt: number): FinalizationJobRow | undefined {
+    return this.db
+      .prepare('SELECT * FROM run_finalization_jobs WHERE run_id = ? AND attempt = ?')
+      .get(runId, attempt) as unknown as FinalizationJobRow | undefined
+  }
+
+  private finalizationView(job: FinalizationJobRow | undefined): RunFinalization | undefined {
+    if (!job) return undefined
+    return {
+      state: job.state,
+      attempts: Number(job.attempts) || 0,
+      ...(job.last_error ? { lastError: job.last_error } : {}),
+      ...(job.next_retry_at ? { nextRetryAt: job.next_retry_at } : {}),
+      startedAt: job.started_at,
+      ...(job.completed_at ? { completedAt: job.completed_at } : {}),
+      updatedAt: job.updated_at,
+    }
+  }
+
+  private emitFinalizationUpdated(runId: string, attempt: number): void {
+    const job = this.finalizationJob(runId, attempt)
+    const row = rawRun(this.db, runId)
+    if (!job || !row) return
+    this.events.emit(
+      'run.finalization.updated',
+      { runId, attempt, finalization: this.finalizationView(job) },
+      { runId, missionId: row.mission_id, projectId: row.project_id },
+    )
+  }
+
+  private finalizationRetryDelayMs(attempts: number): number {
+    return Math.min(300_000, 2_000 * 2 ** Math.max(0, Math.min(attempts - 1, 8)))
+  }
+
+  private scheduleFinalizationRetry(runId: string, attempt: number, delayMs: number): void {
+    const key = this.finalizationKey(runId, attempt)
+    const existing = this.finalizationTimers.get(key)
+    if (existing) clearTimeout(existing)
+    if (this.shuttingDown) {
+      this.finalizationTimers.delete(key)
+      return
+    }
+    const timer = setTimeout(() => {
+      this.finalizationTimers.delete(key)
+      if (this.shuttingDown) return
+      void this.executeRunFinalization(runId, attempt).catch((error) => {
+        this.logger.error({ err: error, runId }, 'Scheduled finalization retry failed to start')
+      })
+    }, Math.max(0, delayMs))
+    timer.unref?.()
+    this.finalizationTimers.set(key, timer)
+  }
+
+  private runFinalizationHook(runId: string, attempt: number): void {
+    void this.executeRunFinalization(runId, attempt).catch((error) => {
+      this.logger.error({ err: error, runId, attempt }, 'Unable to start run finalization')
+    })
+  }
+
+  private recoverUnexpectedFinalizationFailure(runId: string, attempt: number, error: unknown): void {
+    const reason = truncateText(error instanceof Error ? error.message : String(error), 1_000)
+    const leaseUntil = error instanceof FinalizationPersistenceError ? error.leaseUntil : undefined
+    const nowMs = Date.now()
+    let job: FinalizationJobRow | undefined
+    try {
+      job = this.finalizationJob(runId, attempt)
+    } catch (readError) {
+      this.logger.error(
+        { err: readError, runId, attempt, originalError: reason },
+        'Unable to inspect failed finalization job; retry will be attempted in memory',
+      )
+      this.scheduleFinalizationRetry(runId, attempt, this.finalizationRetryDelayMs(1))
+      return
+    }
+    if (!job || job.state === 'completed') return
+    const leaseUntilMs = job.lease_until ? Date.parse(job.lease_until) : 0
+    const backoffMs = this.finalizationRetryDelayMs(Math.max(1, Number(job.attempts) || 1))
+    const delayMs = Math.max(backoffMs, Number.isFinite(leaseUntilMs) ? Math.max(0, leaseUntilMs - nowMs) : 0)
+    const nextRetryAt = new Date(nowMs + delayMs).toISOString()
+    let persisted = false
+    try {
+      const updated = leaseUntil
+        ? this.db
+            .prepare(
+              `UPDATE run_finalization_jobs
+               SET state = 'retrying', last_error = ?, next_retry_at = ?,
+                   lease_until = NULL, updated_at = ?
+               WHERE run_id = ? AND attempt = ? AND state = 'running' AND lease_until = ?`,
+            )
+            .run(reason, nextRetryAt, nowIso(), runId, attempt, leaseUntil)
+        : this.db
+            .prepare(
+              `UPDATE run_finalization_jobs
+               SET state = 'retrying', last_error = ?, next_retry_at = ?,
+                   lease_until = NULL, updated_at = ?
+               WHERE run_id = ? AND attempt = ? AND state IN ('pending', 'retrying')`,
+            )
+            .run(reason, nextRetryAt, nowIso(), runId, attempt)
+      persisted = Boolean(updated.changes)
+    } catch (persistError) {
+      this.logger.error(
+        { err: persistError, runId, attempt, originalError: reason },
+        'Unable to persist unexpected finalization failure; lease-aware retry remains scheduled',
+      )
+    }
+    if (persisted) {
+      try {
+        this.emitFinalizationUpdated(runId, attempt)
+        const row = rawRun(this.db, runId)
+        if (row) this.recalculateMissionStatus(row.mission_id)
+      } catch (visibilityError) {
+        this.logger.warn({ err: visibilityError, runId, attempt }, 'Unable to publish unexpected finalization failure')
+      }
+    }
+    this.scheduleFinalizationRetry(runId, attempt, delayMs)
+  }
+
+  private async invokeFinalizationHook(runId: string, attempt: number): Promise<void> {
+    const hook = this.hooks.onRunFinalized
+    if (!hook) return
+    const key = this.finalizationKey(runId, attempt)
+    this.lingeringFinalizationCallbacks.set(key, (this.lingeringFinalizationCallbacks.get(key) ?? 0) + 1)
+    const callback = Promise.resolve().then(() => hook(this.getRunView(runId)))
+    const observed = callback.catch(() => undefined).finally(() => {
+      const remaining = (this.lingeringFinalizationCallbacks.get(key) ?? 1) - 1
+      if (remaining > 0) this.lingeringFinalizationCallbacks.set(key, remaining)
+      else this.lingeringFinalizationCallbacks.delete(key)
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new FinalizationHookTimeoutError())
+      }, FINALIZATION_HOOK_TIMEOUT_MS)
+      timer.unref?.()
+    })
+    try {
+      await Promise.race([callback, timeout])
+    } finally {
+      if (timer) clearTimeout(timer)
+      void observed
+    }
+  }
+
+  private async executeRunFinalization(
+    runId: string,
+    attempt: number,
+    options: { force?: boolean } = {},
+  ): Promise<void> {
+    const key = this.finalizationKey(runId, attempt)
+    const active = this.activeFinalizations.get(key)
+    if (active) {
+      const job = this.finalizationJob(runId, attempt)
+      const leaseExpired = Boolean(
+        job?.state === 'retrying' &&
+        job.lease_until &&
+        Date.parse(job.lease_until) <= Date.now(),
+      )
+      // A timed-out hook can keep running after its bounded await has
+      // returned. Once its durable lease expires, a retry must be allowed to
+      // claim the job in this same process instead of waiting forever on the
+      // orphaned promise. While the lease is still valid, the active worker is
+      // still the owner and callers must not start a duplicate hook.
+      if (!leaseExpired) {
+        if (options.force) return
+        return await active
+      }
+    }
+    let execution: Promise<void>
+    execution = this.performRunFinalization(runId, attempt, options)
+      .catch((error) => {
+        this.recoverUnexpectedFinalizationFailure(runId, attempt, error)
+        throw error
+      })
+      .finally(() => {
+        // A timed-out worker may settle after a newer lease holder has
+        // started. Never let the old promise delete the newer worker's entry.
+        if (this.activeFinalizations.get(key) === execution) this.activeFinalizations.delete(key)
+      })
+    this.activeFinalizations.set(key, execution)
+    await execution
+  }
+
+  private async performRunFinalization(
+    runId: string,
+    attempt: number,
+    options: { force?: boolean } = {},
+  ): Promise<void> {
+    const row = rawRun(this.db, runId)
+    if (!row || Number(row.attempt) !== attempt) return
+    const job = this.finalizationJob(runId, attempt)
+    if (!job || job.state === 'completed') return
+    const nowMs = Date.now()
+    const leaseMs = job.lease_until ? Date.parse(job.lease_until) || 0 : 0
+    const retryMs = job.next_retry_at ? Date.parse(job.next_retry_at) || 0 : 0
+    const dueMs = Math.max(leaseMs, options.force && leaseMs <= nowMs ? 0 : retryMs)
+    if (dueMs > nowMs) {
+      this.scheduleFinalizationRetry(runId, attempt, dueMs - nowMs)
+      return
+    }
+    const now = nowIso()
+    const leaseUntil = new Date(nowMs + FINALIZATION_LEASE_MS).toISOString()
+    const claim = this.db
+      .prepare(
+        `UPDATE run_finalization_jobs
+         SET state = 'running', attempts = attempts + 1, lease_until = ?,
+             last_error = NULL, next_retry_at = NULL, completed_at = NULL, updated_at = ?
+         WHERE run_id = ? AND attempt = ? AND state <> 'completed'
+           AND (lease_until IS NULL OR lease_until <= ?)`,
+      )
+      .run(leaseUntil, now, runId, attempt, now)
+    if (!claim.changes) return
+    const key = this.finalizationKey(runId, attempt)
+    const timer = this.finalizationTimers.get(key)
+    if (timer) {
+      clearTimeout(timer)
+      this.finalizationTimers.delete(key)
+    }
+    const claimed = this.finalizationJob(runId, attempt)
+    const nextAttempt = Number(claimed?.attempts ?? job.attempts + 1)
+    try {
+      this.emitFinalizationUpdated(runId, attempt)
+    } catch (visibilityError) {
+      this.logger.warn({ err: visibilityError, runId }, 'Unable to publish finalization start')
+    }
+    try {
+      await this.invokeFinalizationHook(runId, attempt)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      const failedAt = nowIso()
+      const backoffMs = this.finalizationRetryDelayMs(nextAttempt)
+      const leaseRemainingMs = error instanceof FinalizationHookTimeoutError
+        ? Math.max(0, Date.parse(leaseUntil) - Date.now())
+        : 0
+      const delayMs = Math.max(backoffMs, leaseRemainingMs)
+      const nextRetryAt = new Date(Date.now() + delayMs).toISOString()
+      const safeReason = truncateText(reason, 1_000)
+      const retainedLease = error instanceof FinalizationHookTimeoutError ? leaseUntil : null
+      const failed = this.db
+        .prepare(
+          `UPDATE run_finalization_jobs
+           SET state = 'retrying', last_error = ?, next_retry_at = ?, lease_until = ?,
+               updated_at = ?
+           WHERE run_id = ? AND attempt = ? AND state = 'running' AND lease_until = ?`,
+        )
+        .run(safeReason, nextRetryAt, retainedLease, failedAt, runId, attempt, leaseUntil)
+      if (!failed.changes) return
+      try {
+        this.emitFinalizationUpdated(runId, attempt)
+        const runEvent = this.events.appendRunEvent(runId, {
+          kind: 'signal',
+          text: `结果归档尚未完成，系统将自动重试（第 ${nextAttempt} 次）：${truncateText(reason, 400)}`,
+          textEn: `Result finalization is pending and will retry automatically (attempt ${nextAttempt}): ${truncateText(reason, 400)}`,
+        })
+        this.updateRun(runId, {
+          last_event: runEvent.text,
+          last_event_en: runEvent.textEn,
+          current_activity: runEvent.text,
+          current_activity_en: runEvent.textEn,
+        })
+        this.emitRunUpdated(runId)
+      } catch (visibilityError) {
+        this.logger.warn(
+          { err: visibilityError, runId },
+          'Finalization failure was persisted but its live notification failed',
+        )
+      }
+      this.logger.error(
+        { err: error, runId, attempt: nextAttempt, nextRetryAt },
+        'Collaboration finalize hook failed; retry scheduled',
+      )
+      this.recalculateMissionStatus(row.mission_id)
+      this.scheduleFinalizationRetry(runId, attempt, delayMs)
+      return
+    }
+    const completedAt = nowIso()
+    let completed: { changes: number | bigint }
+    try {
+      completed = this.db.transaction(() => {
+        const update = this.db
+          .prepare(
+            `UPDATE run_finalization_jobs
+             SET state = 'completed', last_error = NULL, next_retry_at = NULL, lease_until = NULL,
+                 completed_at = ?, updated_at = ?
+             WHERE run_id = ? AND attempt = ? AND state = 'running' AND lease_until = ?`,
+          )
+          .run(completedAt, completedAt, runId, attempt, leaseUntil)
+        if (update.changes) this.recalculateMissionStatus(row.mission_id)
+        return update
+      })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new FinalizationPersistenceError(reason, leaseUntil)
+    }
+    if (!completed.changes) return
+    try {
+      this.emitFinalizationUpdated(runId, attempt)
+      if (nextAttempt > 1) {
+        const runEvent = this.events.appendRunEvent(runId, {
+          kind: 'signal',
+          text: `结果归档已在第 ${nextAttempt} 次尝试时完成。`,
+          textEn: `Result finalization completed on attempt ${nextAttempt}.`,
+        })
+        this.updateRun(runId, {
+          last_event: runEvent.text,
+          last_event_en: runEvent.textEn,
+          current_activity: runEvent.text,
+          current_activity_en: runEvent.textEn,
+        })
+        this.emitRunUpdated(runId)
+      }
+    } catch (visibilityError) {
+      this.logger.warn(
+        { err: visibilityError, runId },
+        'Finalization completed but its live notification failed',
+      )
+    }
+  }
+
+  private recoverFinalizationJobs(): void {
+    // A new RunManager owns no active hooks. Jobs left in `running` belong to
+    // the previous process and become immediately claimable.
+    const now = nowIso()
+    this.db
+      .prepare(
+        `UPDATE run_finalization_jobs
+         SET state = 'retrying', lease_until = NULL,
+             next_retry_at = COALESCE(next_retry_at, ?), updated_at = ?
+         WHERE state = 'running'`,
+      )
+      .run(now, now)
+    const jobs = this.db
+      .prepare(
+        `SELECT job.* FROM run_finalization_jobs job
+         JOIN runs run ON run.id = job.run_id AND run.attempt = job.attempt
+         WHERE job.state IN ('pending', 'retrying')
+         ORDER BY job.updated_at, job.run_id`,
+      )
+      .all() as unknown as FinalizationJobRow[]
+    for (const job of jobs) {
+      void this.executeRunFinalization(job.run_id, Number(job.attempt)).catch((error) => {
+        this.logger.error(
+          { err: error, runId: job.run_id },
+          'Unable to resume pending finalization after restart',
+        )
+      })
+    }
   }
 
   /**
@@ -2626,31 +3268,26 @@ export class RunManager {
       const reason =
         '服务重启时运行仍在 running 状态，已标记失败；请人工检查后重试。'
       const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(row.started_at)) / 1000))
-      this.db
-        .prepare(
-          `UPDATE runs SET state = 'failed', ended_at = ?, elapsed_seconds = ?, pid = NULL,
-           blocked_reason = ?, blocked_reason_en = ?, current_activity = ?,
-           current_activity_en = ?, updated_at = ? WHERE id = ?`,
-        )
-        .run(nowIso(), elapsed, reason, reason, reason, reason, nowIso(), row.id)
+      this.db.transaction(() => {
+        this.db
+          .prepare(
+            `UPDATE runs SET state = 'failed', ended_at = ?, elapsed_seconds = ?, pid = NULL,
+             turn_state = CASE WHEN thread_id IS NOT NULL THEN 'failed' ELSE turn_state END,
+             blocked_reason = ?, blocked_reason_en = ?, current_activity = ?,
+             current_activity_en = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(nowIso(), elapsed, reason, reason, reason, reason, nowIso(), row.id)
+        this.ensureFinalizationJob(row.id, row.attempt)
+      })
       this.events.appendRunEvent(row.id, {
         kind: 'signal',
         text: reason,
         textEn: 'The server restarted while this run was active; it was marked failed.',
       })
       this.recalculateMissionStatus(row.mission_id)
-      // Re-run the collaboration finalizer so a step that was mid-flight does
-      // not stay in `running` forever after a crash. The finalizer is
-      // idempotent and will park the step for rework.
-      const view = this.getRunView(row.id)
-      void Promise.resolve(this.hooks.onRunFinalized?.(view)).catch((error) => {
-        this.logger.warn(
-          { err: error, runId: row.id },
-          'Unable to finalize collaboration state for recovered run',
-        )
-      })
     }
     this.clearStaleWriterLocks()
+    this.recoverFinalizationJobs()
     this.syncHarnessQueues()
   }
 
@@ -2676,6 +3313,10 @@ export class RunManager {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true
+    for (const owner of this.coordinators.keys()) owner.abort()
+    await Promise.allSettled([...this.coordinators.values()].map(slot => slot.done))
+    for (const timer of this.finalizationTimers.values()) clearTimeout(timer)
+    this.finalizationTimers.clear()
     // A start may be inside adapter.startRun and not have a handle yet.
     await Promise.allSettled(this.starting.values())
     const handles = [...this.activeHandles.entries()]
@@ -2690,7 +3331,14 @@ export class RunManager {
     }))
     await Promise.allSettled(handles.map(([, active]) => active.handle.completion))
     const timeout = new Promise((resolve) => setTimeout(resolve, 5000).unref())
-    await Promise.race([Promise.allSettled([...this.activePipelines, ...this.finalizers.values()]), timeout])
+    await Promise.race([
+      Promise.allSettled([
+        ...this.activePipelines,
+        ...this.finalizers.values(),
+        ...this.activeFinalizations.values(),
+      ]),
+      timeout,
+    ])
     const running = this.db
       .prepare("SELECT id, project_id, mission_id FROM runs WHERE state = 'running'")
       .all() as Array<{ id: string; project_id: string; mission_id: string }>
@@ -2707,6 +3355,10 @@ export class RunManager {
         current_activity: '服务关闭。',
         current_activity_en: 'Server shutdown.',
       })
+      const shutdownRun = rawRun(this.db, row.id)
+      if (shutdownRun) {
+        this.db.transaction(() => this.ensureFinalizationJob(row.id, shutdownRun.attempt))
+      }
       this.releaseWriterLock(row.id, row.project_id, 'shutdown')
       this.recalculateMissionStatus(row.mission_id)
     }

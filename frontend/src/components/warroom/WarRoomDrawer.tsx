@@ -70,6 +70,8 @@ import {
 } from '../../utils'
 import { UnifiedDiff } from '../ArtifactPreview'
 import { RunArtifacts } from './RunArtifacts'
+import { RunFinalizationBadge, RunFinalizationNotice } from './RunFinalizationStatus'
+import { finalizationIncomplete } from './finalizationModel'
 import { HarnessTag } from '../HarnessTag'
 import {
   plainDecisionCategory,
@@ -117,6 +119,7 @@ interface WarRoomDrawerProps {
   onTogglePause: (runId: string, state: Run['state']) => Promise<void>
   onCancelRun: (runId: string) => Promise<void>
   onRetryRun: (runId: string) => Promise<void>
+  onRetryRunFinalization: (runId: string) => Promise<void>
   onAcceptEvidence: (runId: string) => Promise<void>
   onApprovePlan: () => Promise<void>
   onStartAnalysis: () => Promise<void>
@@ -456,6 +459,14 @@ function MessageHistory({ messages, empty, archive }: { messages: MissionMessage
   )
 }
 
+function ManagedRequestLink({ missionId, onOpenMission }: Pick<WarRoomDrawerProps, 'onOpenMission'> & { missionId: string }) {
+  const { t: translate } = useLocale()
+  const [, setView] = useTabState(`mission:${missionId}:view`, 'managed')
+  return <button className="ins-link" onClick={() => { setView('managed'); onOpenMission(missionId) }}>
+    {translate('前往协调员主会话决策', 'Decide in coordinator conversation')}<ArrowRight size={14} />
+  </button>
+}
+
 function DecisionItems({
   approvals, escalations, decisions, draftFor, busy, missions, onOpenMission, onDecideApproval, onDecideEscalation, onResolveDecision, lockActionsDisabled,
 }: Pick<WarRoomDrawerProps, 'busy' | 'onDecideApproval' | 'onDecideEscalation' | 'onResolveDecision' | 'missions' | 'onOpenMission' | 'lockActionsDisabled'> & {
@@ -521,14 +532,15 @@ function DecisionItems({
             <Timestamp value={esc.createdAt} />
           </div>
           <p className="ins-copy">{esc.body}</p>
-          <Composer
+          {missions.some(item => item.id === esc.missionId && item.managed)
+            ? <ManagedRequestLink missionId={esc.missionId} onOpenMission={onOpenMission} /> : <Composer
             inline
             draft={draftFor(`reply:${esc.id}`, esc.missionId)}
             placeholder={t('输入答复或裁决意见…', 'Type your decision…')}
             label={t('回复', 'Reply')}
             busy={busy}
             send={(reply) => onDecideEscalation(esc.id, 'answer', reply)}
-          />
+          />}
         </article>
       ))}
       {decisions.map((decision) => (
@@ -541,10 +553,11 @@ function DecisionItems({
           <h3>{decision.decision}</h3>
           <p className="ins-copy ins-subtle">{decision.reason}</p>
           <div className="ins-actions">
-            <button type="button" className="ins-btn" disabled={busy}
+            {missions.some(item => item.id === decision.missionId && item.managed)
+              ? <ManagedRequestLink missionId={decision.missionId} onOpenMission={onOpenMission} /> : <button type="button" className="ins-btn" disabled={busy}
               onClick={() => void onResolveDecision(decision.missionId, decision.id)}>
               <CircleCheck size={15} />{t('标记已处理', 'Resolve')}
-            </button>
+            </button>}
           </div>
         </article>
       ))}
@@ -629,23 +642,23 @@ function Coordinator({
           <h3>{t(mission.name, mission.nameEn || mission.name)}</h3>
           {mission.brief && <p className="ins-copy">{t(mission.brief, mission.briefEn || mission.brief)}</p>}
           <div className="ins-actions">
-            {phase === 'draft' && (
+            {!mission.managed && phase === 'draft' && mission.intent !== 'ask' && (
               <button type="button" className="ins-btn ins-primary" disabled={busy} onClick={() => void onStartAnalysis()}>
                 {busy ? <Loader2 size={15} className="spin" /> : <Play size={15} />}
                 {t('启动仓库分析', 'Start analysis')}
               </button>
             )}
-            {plan && snapshot?.actions.some(a => a.kind === 'approve_plan' && a.enabled) && (
+            {!mission.managed && plan && snapshot?.actions.some(a => a.kind === 'approve_plan' && a.enabled) && (
               <button type="button" className="ins-btn ins-primary" disabled={busy} onClick={() => void onApprovePlan()}>
                 <ShieldCheck size={15} />{t('批准当前计划', 'Approve plan')}
               </button>
             )}
-            {snapshot?.actions.some(a => a.kind === 'start_implementation' && a.enabled) && (
+            {!mission.managed && snapshot?.actions.some(a => a.kind === 'start_implementation' && a.enabled) && (
               <button type="button" className="ins-btn ins-primary" disabled={busy} onClick={() => void onStartImplementation()}>
                 <Play size={15} />{t('启动实现', 'Start implementation')}
               </button>
             )}
-            {phase !== 'draft' && phase !== 'canceled' && phase !== 'completed' && mission.intent !== 'ask' && !mission.activeRuns && (
+            {!mission.managed && phase !== 'draft' && phase !== 'canceled' && phase !== 'completed' && mission.intent !== 'ask' && !mission.activeRuns && (
               <button type="button" className="ins-btn" disabled={busy} onClick={() => void onReanalyze()}>
                 <RotateCcw size={15} />{t('重新分析', 'Re-analyze')}
               </button>
@@ -681,6 +694,7 @@ function Coordinator({
                   <span data-state={step.state}>{plainState(step.state, locale)} · {step.progress}%</span>
                 </div>
                 <p>{step.title}</p>
+                {step.acceptanceNote && step.state !== 'done' && <p className="ins-subtle">{step.acceptanceNote}</p>}
                 {!!step.acceptance?.length && (
                   <details>
                     <summary>{t('验收标准', 'Acceptance criteria')}</summary>
@@ -821,6 +835,7 @@ function useRunDetail(baseRun: Run | undefined, invalidate: () => void) {
   const runId = baseRun?.id
   const run = detail ?? baseRun
   const reviewing = run?.result.crossReview.state === 'reviewing'
+  const finalizing = Boolean(run?.finalization && run.finalization.state !== 'completed')
   const target = useRef(baseRun).current
   const mounted = useRef(true)
   useLayoutEffect(() => {
@@ -844,13 +859,13 @@ function useRunDetail(baseRun: Run | undefined, invalidate: () => void) {
       if (!cancelled) acceptDetail(fresh)
     }).catch(() => undefined)
     if (target?.state !== baseRun?.state) refresh()
-    if (!reviewing) return () => { cancelled = true }
+    if (!reviewing && !finalizing) return () => { cancelled = true }
     const timer = window.setInterval(refresh, 3000)
     return () => {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [runId, baseRun?.state, target?.state, reviewing, acceptDetail])
+  }, [runId, baseRun?.state, target?.state, reviewing, finalizing, acceptDetail])
 
   useEffect(() => {
     if (!runId) return
@@ -886,6 +901,7 @@ function useRunDetail(baseRun: Run | undefined, invalidate: () => void) {
         if (type === 'run.log.chunk' && Array.isArray(lines) && lines.length) {
           bufferedLines = [...bufferedLines, ...lines].slice(-500)
         } else if (type === 'run.diff.updated' && Array.isArray(update.diffFiles)) bufferedDiff = update
+        else if (type === 'run.finalization.updated') timer ??= window.setTimeout(flush, 120)
         else if (type !== 'run.updated') return
         timer ??= window.setTimeout(flush, 1000)
       },
@@ -931,8 +947,8 @@ const ActivityLog = memo(function ActivityLog({ lines, live }: { lines: string[]
 })
 
 function NodeView({
-  baseRun, messages, archive, requests, mission, busy, runs, projects, onAcceptEvidence, onCancelRun, onRetryRun, onTogglePause, onChangeRun, inspectRun, invalidate,
-}: Pick<WarRoomDrawerProps, 'mission' | 'busy' | 'runs' | 'projects' | 'onAcceptEvidence' | 'onCancelRun' | 'onRetryRun' | 'onTogglePause' | 'onChangeRun' | 'inspectRun'> & {
+  baseRun, messages, archive, requests, mission, busy, runs, projects, onAcceptEvidence, onCancelRun, onRetryRun, onRetryRunFinalization, onTogglePause, onChangeRun, inspectRun, invalidate,
+}: Pick<WarRoomDrawerProps, 'mission' | 'busy' | 'runs' | 'projects' | 'onAcceptEvidence' | 'onCancelRun' | 'onRetryRun' | 'onRetryRunFinalization' | 'onTogglePause' | 'onChangeRun' | 'inspectRun'> & {
   baseRun?: Run
   invalidate: () => void
   messages: MissionMessage[]
@@ -975,7 +991,7 @@ function NodeView({
   const live = run?.state === 'running' || run?.state === 'queued'
   const review = run?.result.crossReview
   const policy = run ? reviewInfo(run, projects.find(p => p.id === run.projectId), runs, locale) : null
-  const canRequestReview = policy?.available && run && (!run.turnKind || run.turnKind === 'work') &&
+  const canRequestReview = policy?.available && run && !finalizationIncomplete(run) && (!run.turnKind || run.turnKind === 'work') &&
     ['passed', 'completed', 'failed'].includes(run.state) && review?.state !== 'reviewing'
 
   const requestReview = async () => {
@@ -1060,6 +1076,7 @@ function NodeView({
               <section className="ins-section">
                 <div className="ins-meta">
                   <strong data-state={run.state}>{plainState(run.state, locale)}</strong>
+                  <RunFinalizationBadge run={run} showCompleted />
                   {live && <span>{t('引擎正在输出…', 'Engine streaming…')}</span>}
                   <span className="ins-detail"><Clock3 size={14} />{formatElapsed(baseRun?.elapsedSeconds ?? run.elapsedSeconds)}</span>
                   {run.branch && <span className="ins-detail"><GitBranch size={14} />{run.branch}</span>}
@@ -1072,12 +1089,12 @@ function NodeView({
                     </button>
                   )}
                   {['blocked', 'failed', 'canceled'].includes(run.state) && (
-                    <button type="button" className="ins-btn" disabled={busy || checkingAction} onClick={() => void withVerifiedRun(() => onRetryRun(run.id))}>
-                      <RotateCcw size={15} />{t('重试', 'Retry')}
+                    <button type="button" className="ins-btn" disabled={busy || checkingAction || finalizationIncomplete(run)} onClick={() => void withVerifiedRun(() => onRetryRun(run.id))}>
+                      <RotateCcw size={15} />{t('重新运行 Agent', 'Rerun agent')}
                     </button>
                   )}
                   {run.state === 'waiting' && (
-                    <button type="button" className="ins-btn ins-primary" disabled={busy || checkingAction} onClick={() => void withVerifiedRun(() => onAcceptEvidence(run.id))}>
+                    <button type="button" className="ins-btn ins-primary" disabled={busy || checkingAction || finalizationIncomplete(run)} onClick={() => void withVerifiedRun(() => onAcceptEvidence(run.id))}>
                       <Check size={15} />{t('验收通过', 'Accept')}
                     </button>
                   )}
@@ -1094,6 +1111,11 @@ function NodeView({
                   )}
                 </div>
                 {reviewFeedback && <p role="status" className="ins-subtle">{reviewFeedback}</p>}
+                <RunFinalizationNotice
+                  run={run}
+                  busy={busy || checkingAction}
+                  onRetry={(runId) => withVerifiedRun(() => onRetryRunFinalization(runId))}
+                />
               </section>
             )}
             {requests}
@@ -1278,14 +1300,15 @@ export function WarRoomDrawer(props: WarRoomDrawerProps) {
             <div className="ins-meta">
               {code !== titles.node && <strong>{code}</strong>}
               {run ? <span>{run.harness} · {run.id} / {run.attempt}</span> : <span>{target ? `${target.id} / ${target.attempt ?? '—'}` : t('待命中', 'Standby')}</span>}
+              {run && <RunFinalizationBadge run={run} />}
               {!unavailable && (history.length > 1 || target) && <select className="turn-picker" aria-label={t('选择执行回合', 'Select turn')}
                 value={target?.id ?? ''} onChange={event => props.onChangeRun(history.find(item => item.id === event.target.value))}>
                 <option value="">{t('自动跟随', 'Auto')} · {plainTurn(pickLatestRun(history, mission?.phase === 'completed')?.turnKind, locale)}</option>
                 {history.toReversed().map(item => <option key={item.id} value={item.id}>{plainTurn(item.turnKind, locale)} · {formatTimestamp(item.startedAt, locale)} · {item.id} / {item.attempt}</option>)}
               </select>}
-              <button type="button" className="ins-link" disabled={!code || unavailable} onClick={() => onOpenRepoChat(code)}>
+              {!mission?.managed && <button type="button" className="ins-link" disabled={!code || unavailable} onClick={() => onOpenRepoChat(code)}>
                 <MessageSquare size={15} />{t('单独对话', 'Repo chat')}
-              </button>
+              </button>}
             </div>
           )}
           {mode === 'chat' && thread && (
@@ -1322,7 +1345,7 @@ export function WarRoomDrawer(props: WarRoomDrawerProps) {
               : t('暂无消息。', 'No messages yet.')}
           />
         )}
-        {(mode === 'messages' || mode === 'chat' || (mode === 'node' && !unavailable)) && (
+        {!mission?.managed && (mode === 'messages' || mode === 'chat' || (mode === 'node' && !unavailable)) && (
           <Composer
             key={`compose:${draftKey}`}
             draft={draftFor(draftKey)}

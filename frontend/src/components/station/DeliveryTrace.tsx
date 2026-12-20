@@ -4,6 +4,7 @@ import { useLocale } from '../../LocaleContext'
 import { stationHash, type StationRoute } from '../../state/stationRoute'
 import type { CockpitRun, CollaborationSnapshot, DeliveryEvidence } from '../../types'
 import { StepFacts } from '../warroom/EvidenceTrail'
+import { RunFinalizationBadge } from '../warroom/RunFinalizationStatus'
 import './delivery-trace.css'
 
 interface TraceProps {
@@ -47,6 +48,9 @@ export function DeliveryTrace({ route, snapshot, evidence, onNavigate, onOpenRun
       const linked = bound?.workPackages.find(item => item.packageId === step.packageId && item.stepIds.includes(step.id))
       const projectId = snapshot.steps.find(item => item.id === step.id && item.planId === evidence.planId)?.projectId
       const { runId, attempt, projectCode } = step
+      const run = runId && attempt
+        ? snapshot.turns.find(turn => turn.id === runId && (turn.attempt ?? 1) === attempt)
+        : undefined
       const open = expanded === step.id
       const factsId = `${detailsPrefix}-facts-${step.id}`
       const identity = <><span><Boxes size={15} />{projectCode} · {linked ? text('工作包', 'Package') : text('步骤', 'Step')}{linked && <ArrowUpRight size={13} />}</span>
@@ -58,6 +62,7 @@ export function DeliveryTrace({ route, snapshot, evidence, onNavigate, onOpenRun
         <i aria-hidden="true" />
         {runId && attempt && projectId ? <button className="trace-stop" onClick={() => onOpenRun({ id: runId, attempt, projectCode, projectId, missionId: mission.id })}>
           <span><Cpu size={15} />{text('执行回合', 'Turn')}<ArrowUpRight size={13} /></span><code>{runId} / {attempt}</code>
+          {run && <RunFinalizationBadge run={run} />}
         </button> : <div className="trace-stop"><span><Cpu size={15} />{text('执行回合', 'Turn')}</span>{text('未绑定尝试', 'No bound attempt')}</div>}
         <i aria-hidden="true" />
         <button className="trace-stop" aria-expanded={open} aria-controls={factsId} onClick={() => setExpanded(open ? '' : step.id)}>

@@ -11,6 +11,7 @@ import { AgentBadge } from '../AgentBadge'
 import { SignalLinks } from '../station/SignalLinks'
 import { TurnLocator } from '../station/TurnLocator'
 import { plainState, plainTurn } from './plainLanguage'
+import { RunFinalizationBadge } from './RunFinalizationStatus'
 
 interface StageProps {
   cockpit: CockpitSnapshot | null
@@ -37,6 +38,7 @@ function useLabels() {
     upstream: t('等待上游', 'Upstream'), dispatch_hold: t('调度暂缓', 'On hold'),
     engine_disabled: t('引擎停用', 'Engine off'), approval: t('等待审批', 'Approval'),
     mission_canceled: t('等待停止', 'Stopping'), escalation: t('等待裁决', 'Decision'),
+    takeover: t('项目已接管', 'Project takeover'),
   }
   const state = (run: CockpitRun) => run.gate ? gate[run.gate.kind] : plainState(run.state, locale)
   const agent = (run: CockpitRun) => run.agentName || run.agentId || t('未记录执行者', 'Agent not recorded')
@@ -133,6 +135,7 @@ function TurnInspector({ cockpit, stale, run, holder, onOpenRun, onOpenRequest, 
     <div className="turn-identity"><Portrait run={run} large />
       <span className="line-title"><strong title={agent(run)}>{agent(run)}</strong><small>{space(run)} · {run.harness}</small></span>
       <TurnState run={run} />
+      <RunFinalizationBadge run={run} />
     </div>
     <dl>
       <dt>{t('任务', 'Task')}</dt><dd><button onClick={() => onSelectMission(run.missionId)}>{mission(run)} <ArrowUpRight size={13} /></button></dd>
@@ -185,7 +188,8 @@ export function CockpitStage(props: StageProps) {
     return found
   }, [cockpit, stale])
   const turnIds = new Set(turns.map(run => run.id))
-  const first = turns.find(run => holders.has(run.id)) ?? turns.find(run => run.gate?.kind === 'approval' || run.gate?.kind === 'escalation')
+  const first = turns.find(run => run.gate?.kind === 'approval' || run.gate?.kind === 'escalation')
+    ?? turns.find(run => holders.has(run.id))
     ?? turns.find(run => run.state === 'running') ?? turns[0]
   const selected = turns.find(run => turnKey(run) === (selection || automatic)) ?? (selection ? undefined : first)
   const preview = turns.find(run => turnKey(run) === (hovered || candidate))
@@ -231,6 +235,7 @@ export function CockpitStage(props: StageProps) {
         {external && <ArrowUpRight size={14} />}
       </span>
       <span className="turn-card-meta"><TurnState run={run} /><small>{run.projectCode} · {run.harness}</small></span>
+      <RunFinalizationBadge run={run} />
       <span className="turn-code" aria-hidden="true">{run.id} / {run.attempt}</span>
       {external && <small>{t('筛选外持有者', 'Holder outside scope')} · {space(run)}</small>}
     </button>
@@ -280,7 +285,7 @@ export function CockpitStage(props: StageProps) {
         {selection && <button className="desk-link" onClick={() => setSelection('')}>{first ? t('查看当前回合', 'Inspect current turn') : t('清除选择', 'Clear selection')}</button>}
         {filtering && <button className="desk-link" onClick={() => view.setSpace('')}>{t('清除回合筛选', 'Clear turn filters')}</button>}
       </div>}
-      {cockpit && !!summary.all && <section className="turn-list" aria-label={t('在途回合', 'Active turns')}>
+      {cockpit && !!summary.all && mode !== 'graph' && <section className="turn-list" aria-label={t('在途回合', 'Active turns')}>
         <header><h2>{t('在途回合', 'Active turns')} <small>/ {turns.length}</small></h2>
           <div>{(['all', 'waiting', 'paused', 'blocked'] as const).map(key => (summary[key] > 0 || key === filter) &&
             <button key={key} aria-pressed={filter === key} onClick={() => view.chooseFilter(key === filter ? 'all' : key)}>{filters[key]} {summary[key]}</button>)}</div>
@@ -291,7 +296,7 @@ export function CockpitStage(props: StageProps) {
           {turns.slice(0, limit).map(run => <button key={turnKey(run)} data-turn={run.id} className="turn-row" data-state={run.state} {...previewProps(run)} aria-pressed={selected === run} onClick={() => select(run)}>
             <span className="turn-card-title"><Portrait run={run} /><span className="line-title"><strong>{agent(run)}</strong><small>{run.projectCode} · {run.harness}</small></span></span>
             <span className="line-title"><strong>{mission(run)}</strong><small>{space(run)}</small></span>
-            <TurnState run={run} /><time>{elapsed(run, cockpit.generatedAt)}</time>
+            <span><TurnState run={run} /><RunFinalizationBadge run={run} /></span><time>{elapsed(run, cockpit.generatedAt)}</time>
           </button>)}
           {turns.length > limit && <button className="desk-configure" onClick={() => setLimit(limit + 24)}>{t('更多回合', 'More turns')}<ChevronDown size={14} /></button>}
         </div>}

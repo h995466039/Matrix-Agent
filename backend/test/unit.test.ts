@@ -107,6 +107,39 @@ test('Branch template sanitization and explainable test summary parser', () => {
   const unknown = parseTestSummary(['just compiling...', 'done'])
   assert.equal(unknown.detected, false)
   assert.equal(unknown.testsPassed, 0)
+
+  const nodeSpec = parseTestSummary([
+    '✔ creates an order (1.2ms)',
+    'ℹ tests 5',
+    'ℹ suites 1',
+    'ℹ pass 5',
+    'ℹ fail 0',
+    'ℹ skipped 0',
+    'ℹ todo 0',
+    'ℹ duration_ms 12.3',
+  ])
+  assert.equal(nodeSpec.detected, true)
+  assert.equal(nodeSpec.testsPassed, 5)
+  assert.equal(nodeSpec.testsFailed, 0)
+  assert.equal(nodeSpec.testsSkipped, 0)
+
+  const piEnvelope = JSON.stringify({
+    type: 'tool_execution_end',
+    toolName: 'bash',
+    result: { content: [{ type: 'text', text: 'ℹ tests 5\nℹ pass 5\nℹ fail 0\nℹ skipped 0' }] },
+  })
+  const fromPi = parseTestSummary([piEnvelope])
+  assert.equal(fromPi.detected, true)
+  assert.equal(fromPi.testsPassed, 5)
+
+  const dshEnvelope = JSON.stringify({
+    type: 'tool_result',
+    result: 'TAP version 13\n# tests 3\n# pass 2\n# fail 1',
+  })
+  const fromDsh = parseTestSummary([dshEnvelope])
+  assert.equal(fromDsh.detected, true)
+  assert.equal(fromDsh.testsPassed, 2)
+  assert.equal(fromDsh.testsFailed, 1)
 })
 
 test('probeCommand detects healthy fixture CLI and classifies missing binary as offline ENOENT', async () => {
@@ -167,6 +200,14 @@ test('parseTestCases extracts Vitest, Jest traces, pytest and Go result lines', 
   assert.equal(jest.length, 2)
   assert.equal(jest[1]!.status, 'failed')
   assert.match(jest[1]!.errorTrace ?? '', /Received: "ok"/)
+
+  const embedded = parseTestCases([JSON.stringify({
+    type: 'tool_execution_end',
+    result: '✔ creates an order (3 ms)\n✔ rejects invalid order (4 ms)\nℹ tests 2\nℹ pass 2',
+  })])
+  assert.equal(embedded.length, 2)
+  assert.equal(embedded[0]!.name, 'creates an order')
+  assert.equal(embedded[0]!.durationMs, 3)
 })
 
 test('assessContractImpact flags OpenAPI, protobuf and contract-directory changes', () => {

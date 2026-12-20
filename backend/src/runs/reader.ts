@@ -26,6 +26,8 @@ import type {
   Harness,
   RunEvent,
   RunEvidence,
+  RunFinalization,
+  RunFinalizationState,
   RunResult,
   RunState,
 } from '../types.js'
@@ -35,8 +37,17 @@ import { parseJson } from '../util.js'
 import { getSteps, getStepsForRuns, rawRun } from './store.js'
 
 const RUN_VIEW_SQL = `SELECT runs.*, missions.name AS mission_name, missions.name_en AS mission_name_en,
-    projects.code AS project_code, projects.name AS project_name, projects.name_en AS project_name_en
-  FROM runs JOIN missions ON missions.id = runs.mission_id JOIN projects ON projects.id = runs.project_id`
+    projects.code AS project_code, projects.name AS project_name, projects.name_en AS project_name_en,
+    finalization.state AS finalization_state,
+    finalization.attempts AS finalization_attempts,
+    finalization.last_error AS finalization_last_error,
+    finalization.next_retry_at AS finalization_next_retry_at,
+    finalization.started_at AS finalization_started_at,
+    finalization.completed_at AS finalization_completed_at,
+    finalization.updated_at AS finalization_updated_at
+  FROM runs JOIN missions ON missions.id = runs.mission_id JOIN projects ON projects.id = runs.project_id
+  LEFT JOIN run_finalization_jobs finalization
+    ON finalization.run_id = runs.id AND finalization.attempt = runs.attempt`
 
 function groupByRun<Item>(items: Item[], runIdOf: (item: Item) => string): Map<string, Item[]> {
   const grouped = new Map<string, Item[]>()
@@ -137,6 +148,17 @@ export class RunReader {
     const stalled = row.state === 'running' && idleSeconds > Math.max(60, heartbeat * 4)
     const coordinator =
       parseJson<CoordinatorDecision | null>(row.coordinator_json, null) ?? undefined
+    const finalization: RunFinalization | undefined = row.finalization_state
+      ? {
+          state: row.finalization_state as RunFinalizationState,
+          attempts: Number(row.finalization_attempts) || 0,
+          ...(row.finalization_last_error ? { lastError: row.finalization_last_error } : {}),
+          ...(row.finalization_next_retry_at ? { nextRetryAt: row.finalization_next_retry_at } : {}),
+          startedAt: row.finalization_started_at ?? row.created_at,
+          ...(row.finalization_completed_at ? { completedAt: row.finalization_completed_at } : {}),
+          updatedAt: row.finalization_updated_at ?? row.updated_at,
+        }
+      : undefined
     const run: RunView = {
       id: row.id,
       taskId: row.task_id,
@@ -202,6 +224,7 @@ export class RunReader {
       ...(row.agent_name ? { agentName: row.agent_name } : {}),
       ...(row.agent_accent ? { agentAccent: row.agent_accent as AgentAccent } : {}),
       ...(row.agent_icon ? { agentIcon: row.agent_icon as AgentIcon } : {}),
+      ...(finalization ? { finalization } : {}),
     }
     return run
   }

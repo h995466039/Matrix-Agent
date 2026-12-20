@@ -13,7 +13,7 @@
 .trace-lane { --beam: var(--accent-cyan); display: grid; grid-template-columns: minmax(0, 1.5fr) 5% minmax(0, 1fr) 5% minmax(0, .85fr); align-items: stretch; margin-bottom: 10px; }
 .trace-lane:is(:hover, :focus-within, [data-open=true]) { --beam: var(--accent-emerald); }
 .trace-stop { display: grid; align-content: center; min-width: 0; gap: 6px; padding: 12px; text-align: left; font-size: .91rem; background: linear-gradient(120deg, var(--accent-cyan-soft), transparent 70%), var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 10px; }
-.trace-stop span { color: var(--beam); font-size: .87rem; }
+.trace-stop > span:not(.run-finalization-badge) { color: var(--beam); font-size: .87rem; }
 .trace-stop span svg:last-child:not(:only-child) { margin-left: auto; }
 .trace-stop[aria-expanded=true] span svg:last-child { transform: rotate(180deg); }
 .trace-stop strong { font-weight: 520; line-height: 1.5; }

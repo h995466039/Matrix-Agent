@@ -1,5 +1,5 @@
 import {
-  LayoutList, MessageSquare, Radio, Network, Orbit, Rewind, ScanEye, Send, Snowflake, X,
+  BookOpenText, Bot, CheckCheck, Ellipsis, LayoutList, MessageSquare, Radio, Network, Orbit, Rewind, ScanEye, Send, Snowflake, X,
 } from 'lucide-react'
 import {
   type PositionedNode,
@@ -20,8 +20,12 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { saveTextFile } from '../../desktop'
+import { getMissionConversation } from '../../api'
 import { useLocale } from '../../LocaleContext'
 import { TaskOverview } from './TaskOverview'
+import { MissionConversation } from './MissionConversation'
+import { MissionReplayPanel } from './MissionReplayPanel'
+import { answerRoundRows, answerTargetLabel, finalizationLabel, pendingFinalizations } from './finalizationModel'
 import { stepLabel } from './MissionDispatch'
 import { CollaborationRoom, type InterventionProps } from './CollaborationRoom'
 import type { ExecuteAction } from './MissionProgress'
@@ -30,6 +34,7 @@ import { CommandBar } from './CommandBar'
 import type { SendCommand } from '../../state/useCommandComposer'
 import { useIntervention } from '../../state/useIntervention'
 import { useTabState } from '../../state/useTabState'
+import type { ManagedView } from '../../state/stationRoute'
 import { ReplayControls } from './ReplayControls'
 import './mission-optics.css'
 import './warroom-cinema.css'
@@ -60,12 +65,16 @@ import {
 } from './plainLanguage'
 
 const NexusGraph = lazy(() => import('./NexusGraph').then(module => ({ default: module.NexusGraph })))
+const ManagedConversation = lazy(() => import('./ManagedConversation').then(module => ({ default: module.ManagedConversation })))
+const RelayStage = lazy(() => import('./RelayStage').then(module => ({ default: module.RelayStage })))
+const ManagedDeliveryView = lazy(() => import('./ManagedDeliveryView').then(module => ({ default: module.ManagedDeliveryView })))
 
 interface WarRoomCanvasProps extends InterventionProps {
   sidebarCollapsed: boolean
   space?: Space
   mission?: Mission
   snapshot: CollaborationSnapshot | null
+  stale: boolean
   projects: Project[]
   runs: Run[]
   agents: CustomAgent[]
@@ -75,7 +84,7 @@ interface WarRoomCanvasProps extends InterventionProps {
   composeNewTaskMode: boolean
   onEditSpace: (space: Space) => void
   onBack: () => void
-  onSelectNode: (projectCode: string, runId?: string) => void
+  onSelectNode: (projectCode: string, runId?: string, attempt?: number) => void
   onOpenCoordinator: () => void
   onOpenMessages: () => void
   onOpenRepoChat: (code: string) => void
@@ -103,6 +112,8 @@ interface WarRoomCanvasProps extends InterventionProps {
   onLogMissionAction: (action: MissionAction) => void
   onSetComposeNewTaskMode: (value: boolean) => void
   onNotify: (title: string, detail?: string) => void
+  linkedView?: ManagedView
+  onViewChange?: (view: ManagedView) => void
 }
 
 interface PopoverChatItem {
@@ -130,6 +141,7 @@ export function WarRoomCanvas({
   space,
   mission,
   snapshot,
+  stale,
   projects,
   runs,
   agents,
@@ -160,9 +172,12 @@ export function WarRoomCanvas({
   onLogMissionAction,
   onSetComposeNewTaskMode,
   onNotify,
+  linkedView,
+  onViewChange,
 }: WarRoomCanvasProps) {
   const { locale, t } = useLocale()
-  const [viewMode, setViewMode] = useTabState<'overview' | 'nexus' | 'orbit' | 'room'>(`mission:${mission?.id}:view`, 'overview')
+  const [viewMode, setViewMode] = useTabState<'managed' | 'overview' | 'conversation' | 'nexus' | 'orbit' | 'room' | 'delivery'>(`mission:${mission?.id}:view`, mission?.managed ? 'managed' : 'overview')
+  const [moreOpen, setMoreOpen] = useState(false)
   const intervention = useIntervention(mission?.id ?? '')
   const [cinematic, setCinematic] = useState(readCinematic)
   const [popover, setPopover] = useState<EdgePopoverState | null>(null)
@@ -172,6 +187,7 @@ export function WarRoomCanvas({
   const [replayAt, setReplayAt] = useState<number | null>(null)
   const [replayPlaying, setReplayPlaying] = useState(false)
   const [replaySpeed, setReplaySpeed] = useState(1)
+  const [managedReplay, setManagedReplay] = useState<{ missionId: string; at: number; baseline: number } | null>(null)
   const replayAtRef = useRef<number | null>(null)
 
   const mapRef = useRef<HTMLDivElement>(null)
@@ -204,7 +220,13 @@ export function WarRoomCanvas({
   useEffect(() => {
     setReplayAt(null)
     setReplayPlaying(false)
+    setManagedReplay(null)
   }, [mission?.id])
+
+  useEffect(() => {
+    if (!mission?.managed || !linkedView) return
+    setViewMode(linkedView === 'chat' ? 'managed' : linkedView === 'site' ? 'room' : 'delivery')
+  }, [linkedView, mission?.id, mission?.managed, setViewMode])
 
   useEffect(() => {
     try {
@@ -222,6 +244,13 @@ export function WarRoomCanvas({
     document.addEventListener('keydown', handleKey)
     return () => document.removeEventListener('keydown', handleKey)
   }, [popover])
+
+  useEffect(() => {
+    if (!moreOpen) return
+    const close = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setMoreOpen(false) }
+    document.addEventListener('keydown', close)
+    return () => document.removeEventListener('keydown', close)
+  }, [moreOpen])
 
   useEffect(() => {
     replayAtRef.current = replayAt
@@ -357,7 +386,11 @@ export function WarRoomCanvas({
   }, [livePhase, replayAt, replayEnd, replaying, visibleRuns])
 
   const activePhase = replayPhase
-  const room = viewMode === 'room' && !replaying
+  const site = viewMode === 'room' && !replaying && !!mission?.managed
+  const room = viewMode === 'room' && !replaying && !mission?.managed
+  const conversation = viewMode === 'conversation' && !replaying
+  const managed = mission?.managed && viewMode === 'managed' && !replaying
+  const delivery = mission?.managed && viewMode === 'delivery' && !replaying
   const overview = viewMode === 'overview' && !replaying
 
   const { nodes, hiddenStandbyCount } = useMemo(() => {
@@ -396,7 +429,6 @@ export function WarRoomCanvas({
     })
     const visibleCodes = activeCodes.length > 0 ? activeCodes : sortedAll
     const standbyCount = Math.max(0, sortedAll.length - visibleCodes.length)
-    const arrivingId = visibleMessages[visibleMessages.length - 1]?.id
 
     const positioned: PositionedNode[] = visibleCodes.map((code, index) => {
       const project = projectByCode.get(code)
@@ -458,7 +490,7 @@ export function WarRoomCanvas({
 
       const pos = computeOrbitPosition(index, visibleCodes.length)
 
-      const repoMessages = composeNewTaskMode
+      const repoMessages = composeNewTaskMode || !replaying
         ? []
         : visibleMessages.filter((m) => {
             const fromCode = m.threadId ? threadById.get(m.threadId)?.projectCode : undefined
@@ -508,7 +540,6 @@ export function WarRoomCanvas({
         alertCount,
         progressPct,
         diffSummary,
-        arriving: !!arrivingId && repoMessages[repoMessages.length - 1]?.id === arrivingId,
       }
     })
 
@@ -558,7 +589,7 @@ export function WarRoomCanvas({
   }, [mapSize.height, mapSize.width, nodes])
 
   const { hubLinks, peerLinks } = useMemo(() => {
-    if (overview || room || composeNewTaskMode) return { hubLinks: [], peerLinks: [] }
+    if (overview || room || conversation || managed || composeNewTaskMode) return { hubLinks: [], peerLinks: [] }
     const occupied: Rect[] = []
     const hubLabels = composeNewTaskMode
       ? []
@@ -609,7 +640,7 @@ export function WarRoomCanvas({
 
         const items: PopoverChatItem[] = repoMsgs.slice(-6).map((msg) => ({
           id: msg.id,
-          sender: msg.authorType === 'system' ? t('协调中枢', 'Coordinator') : msg.authorName,
+          sender: msg.authorType === 'system' ? t('系统记录', 'System record') : msg.authorName,
           badge: plainMessageType(msg.type, locale),
           body: msg.body,
           isCoordinator: msg.authorType !== 'agent',
@@ -618,7 +649,7 @@ export function WarRoomCanvas({
         if (items.length === 0 && activeStep) {
           items.push({
             id: activeStep.id,
-            sender: t('协调中枢安排', 'Coordinator task'),
+            sender: t('计划步骤', 'Plan step'),
             badge: plainState(activeStep.state, locale),
             body: activeStep.description || activeStep.title,
             isCoordinator: true,
@@ -635,9 +666,6 @@ export function WarRoomCanvas({
           warn:
             node.tone === 'warn' ||
             repoMsgs.some((m) => m.type === 'escalation' && m.state === 'pending'),
-          arriving: Boolean(
-            latestMsg && latestMsg.id === visibleMessages[visibleMessages.length - 1]?.id,
-          ),
           items,
         }
       })
@@ -751,9 +779,6 @@ export function WarRoomCanvas({
         geom,
         labelX: placed.xPct,
         labelY: placed.yPct,
-        arriving: Boolean(
-          latestMsg && latestMsg.id === visibleMessages[visibleMessages.length - 1]?.id,
-        ),
       }
     })
     })()
@@ -769,34 +794,13 @@ export function WarRoomCanvas({
     t,
     threadCodeById,
     overview,
+    conversation,
+    managed,
     room,
     visibleInterfaces,
     visibleMessages,
     visibleSteps,
   ])
-
-  // New-message pulse for the coordinator core: a single expanding ring each
-  // time a transmission lands, so the room visibly reacts to collaboration.
-  const previousMessageRef = useRef<string | null>(null)
-  const [pulse, setPulse] = useState<{ key: number; tone: 'cyan' | 'amber' } | null>(null)
-  useEffect(() => {
-    const latest = visibleMessages[visibleMessages.length - 1]
-    if (!latest) return
-    if (previousMessageRef.current === null) {
-      previousMessageRef.current = latest.id
-      return
-    }
-    if (previousMessageRef.current === latest.id) return
-    previousMessageRef.current = latest.id
-    if (replaying) return
-    setPulse({
-      key: Date.now(),
-      tone:
-        latest.type === 'escalation' || latest.requiresHuman || latest.state === 'pending'
-          ? 'amber'
-          : 'cyan',
-    })
-  }, [replaying, visibleMessages])
 
   const runningCount = visibleRuns.filter(turn => turn.state === 'running').length
   const queuedCount = visibleRuns.filter(turn => turn.state === 'queued').length
@@ -852,6 +856,9 @@ export function WarRoomCanvas({
     if (!action.enabled) return
     const serverKinds = new Set([
       'start_analysis',
+      'resume_analysis',
+      'retry_answers',
+      'continue_mission',
       'start_research',
       'approve_plan',
       'start_implementation',
@@ -901,6 +908,26 @@ export function WarRoomCanvas({
           `- **${n.code}** (${n.statusLabel})${n.run?.branch ? ` \`${n.run.branch}\`` : ''}: ${n.activity}`,
       ),
     ]
+    const pending = pendingFinalizations(snapshot?.turns ?? [])
+    if (pending.length) {
+      lines.push('', `## ${t('尚未归档', 'Pending finalization')}`)
+      for (const run of pending) lines.push(`- ${run.projectCode} · ${run.id} / ${run.attempt}: ${finalizationLabel(run.finalization!.state, locale)} ${run.finalization?.lastError ?? ''}`)
+    }
+    if (snapshot?.answerRound) {
+      lines.push('', `## ${t('首轮回复', 'First-round replies')}`)
+      for (const { target, response, reason } of answerRoundRows(snapshot.answerRound, snapshot.turns, locale)) {
+        lines.push('', `### ${target.projectCode} · ${answerTargetLabel(target.state, locale)}`, response || reason)
+      }
+    }
+    if (snapshot?.mission.analysis.candidates.length) {
+      const analysis = snapshot.mission.analysis
+      lines.push('', `## ${t('仓库分析结果', 'Repository findings')}`)
+      for (const candidate of analysis.candidates) {
+        const report = analysis.reports.find(item => item.projectCode.toUpperCase() === candidate.projectCode.toUpperCase())
+        lines.push('', `### ${candidate.projectCode}`, report?.summary || t('尚未收到报告', 'No report received yet'))
+        if (report) lines.push(...[...report.risks, ...report.questions].map(detail => `- ${detail}`))
+      }
+    }
     if (steps.length) {
       lines.push('', `## ${t('执行证据', 'Evidence')}`)
       for (const step of steps) {
@@ -908,6 +935,7 @@ export function WarRoomCanvas({
         lines.push(`- **${step.projectCode}** · ${step.title} · ${plainState(step.state, locale)} · ${step.acceptanceState}`)
         if (!run) continue
         lines.push(`  - ${run.id} · ${run.branch} · ${run.checkpointCommit || run.evidence.commit.sha || '—'}`)
+        if (run.engineResult) lines.push(`  - ${run.engineResult}`)
         for (const item of run.evidence.artifacts) lines.push(`  - ${item.name} · SHA-256: ${item.checksum}`)
       }
     }
@@ -923,6 +951,21 @@ export function WarRoomCanvas({
   }
 
   const startReplay = () => {
+    if (mission?.managed) {
+      const missionId = mission.id
+      const controller = new AbortController()
+      void getMissionConversation(missionId, undefined, controller.signal).then(page => {
+        if (page.missionId !== missionId) return
+        const anchor = page.entries.at(-1)
+        if (!anchor) {
+          onNotify(t('暂无可回放的记录', 'No persisted records to replay'))
+          return
+        }
+        setManagedReplay({ missionId, at: anchor.seq, baseline: messages.length })
+        setPopover(null)
+      }).catch(() => onNotify(t('无法读取历史回放', 'Could not load persisted replay')))
+      return
+    }
     if (!replayable) return
     replayAtRef.current = replayStart
     setReplayAt(replayStart)
@@ -934,6 +977,7 @@ export function WarRoomCanvas({
     setReplayPlaying(false)
     replayAtRef.current = null
     setReplayAt(null)
+    setManagedReplay(null)
   }
 
   const replayPct =
@@ -1006,9 +1050,7 @@ export function WarRoomCanvas({
       <button
         key={node.code}
         type="button"
-        className={`wr-node ${densityClass} is-${node.tone} ${selected ? 'is-selected' : ''} ${
-          node.arriving ? 'is-arriving' : ''
-        } ${stacked ? 'is-stacked' : ''} ${
+        className={`wr-node ${densityClass} is-${node.tone} ${selected ? 'is-selected' : ''} ${stacked ? 'is-stacked' : ''} ${
           !stacked && hoverCode && hoverCode !== node.code ? 'is-faded' : ''
         }`}
         style={stacked ? undefined : { left: `${node.xPct}%`, top: `${node.yPct}%` }}
@@ -1078,10 +1120,21 @@ export function WarRoomCanvas({
       newIn={space} onSubmitCommand={onSubmitCommand} onEditSpace={onEditSpace} onBack={onBack} />
   }
   if (!mission) return null
+  if (mission.managed && managedReplay?.missionId === mission.id) {
+    return <section className="task-workspace" aria-label={t('任务工作区', 'Task workspace')}>
+      <MissionReplayPanel missionId={mission.id} start={managedReplay.at}
+        updates={Math.max(0, messages.length - managedReplay.baseline)} onExit={exitReplay} />
+    </section>
+  }
   const showGraph = viewMode === 'nexus' && !!snapshot && !compactLayout && !replaying
+  const mapView = !room && !overview && !conversation && !managed
   const goTo = (view: typeof viewMode) => {
     setPopover(null)
+    setMoreOpen(false)
     setViewMode(view)
+    if (mission?.managed && view === 'managed') onViewChange?.('chat')
+    else if (mission?.managed && view === 'room') onViewChange?.('site')
+    else if (mission?.managed && view === 'delivery') onViewChange?.('delivery')
   }
   const showMessages = () => {
     const action = snapshot?.actions?.find(a => a.kind === 'open_messages' && a.enabled)
@@ -1100,20 +1153,50 @@ export function WarRoomCanvas({
         event.preventDefault()
         tabs[next].focus()
       }}>
-        {replaying ? <strong><Rewind size={15} />{t('回放中', 'Replaying')} · {formatClock(new Date(replayAt!))}</strong> : <>
+        {replaying ? <strong><Rewind size={15} />{t('回放中', 'Replaying')} · {formatClock(new Date(replayAt!))}</strong> : mission.managed ? <>
+          <button aria-pressed={managed} onClick={() => goTo('managed')}><Bot size={16} />{t('对话', 'Chat')}</button>
+          <button aria-pressed={site} aria-label={t('现场', 'Live site')} onClick={() => goTo('room')}><Radio size={16} />{t('现场', 'Site')}
+            {!!snapshot?.pendingQuestions?.length && <span className="room-count">{snapshot.pendingQuestions.length}</span>}
+          </button>
+          <button aria-pressed={delivery} onClick={() => goTo('delivery')}><CheckCheck size={16} />{t('交付', 'Delivery')}</button>
+          <div className="task-more">
+            <button type="button" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(v => !v)}><Ellipsis size={16} />{t('更多', 'More')}</button>
+            {moreOpen && <div className="task-more__menu" role="menu" aria-label={t('更多任务视图', 'More task views')}>
+              <button type="button" role="menuitem" onClick={() => goTo('overview')}><LayoutList size={15} />{t('概览', 'Overview')}</button>
+              <button type="button" role="menuitem" onClick={() => goTo('conversation')}><BookOpenText size={15} />{t('会话记录', 'Conversation')}</button>
+              <button type="button" role="menuitem" disabled={!snapshot} onClick={() => goTo('nexus')}><Network size={15} />{t('星图', 'Nexus')}</button>
+              <button type="button" role="menuitem" onClick={() => goTo('orbit')}><Orbit size={15} />{t('轨道', 'Orbit')}</button>
+            </div>}
+          </div>
+        </> : <>
           <button aria-pressed={overview} onClick={() => goTo('overview')}><LayoutList size={16} />{t('概览', 'Overview')}</button>
+          <button aria-pressed={conversation} onClick={() => goTo('conversation')}><BookOpenText size={16} />{t('会话记录', 'Conversation')}</button>
           <button aria-pressed={room} aria-label={t('协作现场', 'Live room')} onClick={() => goTo('room')}><Radio size={16} />{t('协作现场', 'Live room')}
             {!!snapshot?.pendingQuestions?.length && <span className="room-count">{snapshot.pendingQuestions.length}</span>}
           </button>
           {!compactLayout && <button aria-pressed={showGraph} disabled={!snapshot} onClick={() => goTo('nexus')}><Network size={16} />{t('星图', 'Nexus')}</button>}
-          <button aria-pressed={!room && !overview && !showGraph} onClick={() => goTo('orbit')}><Orbit size={16} />{compactLayout ? t('仓库', 'Repos') : t('轨道', 'Orbit')}</button>
-          {!room && !overview && !compactLayout && <button aria-pressed={cinematic} onClick={() => setCinematic(v => !v)}><ScanEye size={16} />{t('沉浸', 'Cinema')}</button>}
+          <button aria-pressed={mapView && !showGraph} onClick={() => goTo('orbit')}><Orbit size={16} />{compactLayout ? t('仓库', 'Repos') : t('轨道', 'Orbit')}</button>
+          {mapView && !compactLayout && <button aria-pressed={cinematic} onClick={() => setCinematic(v => !v)}><ScanEye size={16} />{t('沉浸', 'Cinema')}</button>}
         </>}
         <button className="task-history" onClick={showMessages}><MessageSquare size={15} />{t('消息', 'Messages')}<span>{messages.length}{snapshot?.hasEarlierMessages ? '+' : ''}</span></button>
       </div>
-      {room ? <CollaborationRoom mission={snapshot?.mission ?? mission} space={space} snapshot={snapshot} projects={projects}
+      {managed ? <Suspense fallback={<div className="desk-fallback" role="status">{t('加载协调员会话…', 'Loading coordinator…')}</div>}>
+        <ManagedConversation key={mission.id} mission={snapshot?.mission ?? mission} snapshot={snapshot} stale={stale}
+          busy={busy} approvals={pendingApprovals.length} onOpenDecisions={onOpenDecisions}
+          onOpenJournal={() => goTo('conversation')} onOpenRoom={() => goTo('room')} onSelectNode={onSelectNode}
+          onPlan={onOpenCoordinator} execute={onExecuteMissionAction} onControl={onControl} onAction={runMissionAction} />
+      </Suspense> : delivery ? (snapshot ? <Suspense fallback={<div className="desk-fallback" role="status">{t('加载交付视图…', 'Loading delivery…')}</div>}>
+        <ManagedDeliveryView snapshot={snapshot} busy={busy} execute={onExecuteMissionAction} onPlan={() => goTo('managed')} />
+      </Suspense> : <div className="desk-fallback" role="status">{t('正在核对交付证据…', 'Loading delivery evidence…')}</div>)
+      : site ? (snapshot ? <Suspense fallback={<div className="desk-fallback" role="status">{t('加载接力现场…', 'Loading relay site…')}</div>}>
+        <RelayStage mission={snapshot.mission} snapshot={snapshot} busy={busy} onSelectNode={onSelectNode}
+          onOpenJournal={() => goTo('conversation')} onOpenCoordinator={() => goTo('managed')} />
+      </Suspense> : <div className="desk-fallback" role="status">{t('正在同步项目现场…', 'Loading live site…')}</div>)
+      : conversation ? <MissionConversation key={mission.id} mission={snapshot?.mission ?? mission} snapshot={snapshot}
+        onOpenRoom={() => goTo('room')} onSelectNode={onSelectNode} />
+      : room ? <CollaborationRoom mission={snapshot?.mission ?? mission} space={space} snapshot={snapshot} projects={projects}
         intervention={intervention} onAction={runMissionAction}
-        busy={busy} onControl={onControl} onReply={onReply} onOpenMessages={showMessages} onOpenDecisions={onOpenDecisions}
+        busy={busy} onControl={onControl} onReply={onReply} onOpenMessages={showMessages} onOpenDecisions={mission.managed ? () => goTo('managed') : onOpenDecisions}
         onSelectNode={onSelectNode} onOpenRepoChat={onOpenRepoChat} onNotify={onNotify} /> : overview ? <TaskOverview
         mission={snapshot?.mission ?? mission} snapshot={snapshot} nodes={nodes} intentLabel={intentLabel}
         busy={busy} onControl={onControl} attention={attentionCount} onOpenRoom={() => goTo('room')}
@@ -1154,7 +1237,7 @@ export function WarRoomCanvas({
         ) : compactLayout ? (
           <div className="wr-mobile-stack">
             <button type="button" className="wr-mobile-core" onClick={onOpenCoordinator}>
-              <img src="/art/relay-core.webp" alt="" />
+              <img src="/matrix-agent-mark.svg" alt="" />
               <span className="wr-mobile-core__copy">
                 <strong>{t('协调中枢', 'Coordinator')}</strong>
                 <span>{coreSubText}</span>
@@ -1200,7 +1283,7 @@ export function WarRoomCanvas({
                     className={hoverCode && hoverCode !== node.code ? 'is-faded' : undefined}
                   >
                     <path d={d} className="wr-beam-base" />
-                    {isLive || isWarn || node.arriving ? (
+                    {isLive || isWarn ? (
                       <>
                         <path
                           d={d}
@@ -1213,39 +1296,6 @@ export function WarRoomCanvas({
                           className={`wr-beam-glow ${beamClass}`}
                           filter="url(#wr-beam-glow)"
                         />
-                        <path
-                          d={d}
-                          className={`wr-beam-flow ${
-                            isWarn ? 'wr-beam-flow--amber' : 'wr-beam-flow--cyan'
-                          }`}
-                        />
-                        <circle
-                          r="4.2"
-                          className={`wr-particle ${
-                            isWarn ? 'wr-particle--amber' : 'wr-particle--cyan'
-                          }`}
-                          filter="url(#wr-beam-glow)"
-                        >
-                          <animateMotion
-                            dur={isWarn ? '2.3s' : '1.7s'}
-                            repeatCount="indefinite"
-                            path={d}
-                          />
-                        </circle>
-                        <circle
-                          r="2.4"
-                          opacity="0.65"
-                          className={`wr-particle ${
-                            isWarn ? 'wr-particle--amber' : 'wr-particle--cyan'
-                          }`}
-                        >
-                          <animateMotion
-                            dur={isWarn ? '2.3s' : '1.7s'}
-                            begin="0.28s"
-                            repeatCount="indefinite"
-                            path={d}
-                          />
-                        </circle>
                       </>
                     ) : (
                       <path d={d} className={`wr-beam-glow ${beamClass}`} />
@@ -1258,7 +1308,6 @@ export function WarRoomCanvas({
                 const d = `M ${toPxX(link.latestFrom.xPct)} ${toPxY(link.latestFrom.yPct)} Q ${toPxX(
                   link.geom.cx,
                 )} ${toPxY(link.geom.cy)} ${toPxX(link.latestTo.xPct)} ${toPxY(link.latestTo.yPct)}`
-                const hasActiveChat = link.messages.length > 0 || link.warn
                 return (
                   <g
                     key={`peer-${link.id}`}
@@ -1270,28 +1319,7 @@ export function WarRoomCanvas({
                         : undefined
                     }
                   >
-                    <path
-                      d={d}
-                      className={`wr-peer-line ${hasActiveChat ? 'is-active' : ''} ${
-                        link.arriving ? 'is-arriving' : ''
-                      }`}
-                      filter={hasActiveChat ? 'url(#wr-beam-glow)' : undefined}
-                    />
-                    {hasActiveChat ? (
-                      <circle
-                        r="3.6"
-                        className={`wr-particle ${
-                          link.warn ? 'wr-particle--amber' : 'wr-particle--violet'
-                        }`}
-                        filter="url(#wr-beam-glow)"
-                      >
-                        <animateMotion
-                          dur={link.warn ? '2.1s' : '2.5s'}
-                          repeatCount="indefinite"
-                          path={d}
-                        />
-                      </circle>
-                    ) : null}
+                    <path d={d} className={`wr-peer-line ${link.warn ? 'is-warn' : ''}`} />
                   </g>
                 )
               })}
@@ -1328,14 +1356,7 @@ export function WarRoomCanvas({
                   }
                 />
               ))}
-              {pulse ? (
-                <span
-                  key={pulse.key}
-                  className={`wr-core__pulse ${pulse.tone === 'amber' ? 'is-warn' : ''}`}
-                  aria-hidden="true"
-                />
-              ) : null}
-              <img src="/art/relay-core.webp" alt="" className="wr-core__img" />
+              <img src="/matrix-agent-mark.svg" alt="" className="wr-core__img" />
               <span className="wr-core__title">{t('协调中枢', 'Coordinator')}</span>
               <span className="wr-core__sub">{coreSubText}</span>
             </button>
@@ -1344,9 +1365,7 @@ export function WarRoomCanvas({
               <button
                 key={`hub-${link.code}`}
                 type="button"
-                className={`wr-hub-pill ${link.warn ? 'is-warn' : ''} ${
-                  link.arriving ? 'is-arriving' : ''
-                } ${hoverCode && hoverCode !== link.code ? 'is-faded' : ''}`}
+                className={`wr-hub-pill ${link.warn ? 'is-warn' : ''} ${hoverCode && hoverCode !== link.code ? 'is-faded' : ''}`}
                 style={{ left: `${link.labelX}%`, top: `${link.labelY}%` }}
                 onClick={(event) => {
                   event.stopPropagation()
@@ -1361,7 +1380,7 @@ export function WarRoomCanvas({
                   })
                 }}
               >
-                <span className={`wr-dot ${link.warn ? 'wr-dot--warn' : 'wr-dot--live'}`} />
+                <span className="wr-dot" />
                 <span>{link.label}</span>
               </button>
             ))}
@@ -1371,8 +1390,6 @@ export function WarRoomCanvas({
                 key={`pill-${link.id}`}
                 type="button"
                 className={`wr-edge-pill ${link.warn ? 'is-warn' : ''} ${
-                  link.arriving ? 'is-arriving' : ''
-                } ${
                   hoverCode && hoverCode !== link.a.code && hoverCode !== link.b.code
                     ? 'is-faded'
                     : ''
@@ -1394,7 +1411,7 @@ export function WarRoomCanvas({
                     const fromCode = msg.threadId ? threadCodeById.get(msg.threadId) : undefined
                     items.push({
                       id: msg.id,
-                      sender: `${fromCode || msg.authorName} → ${msg.toProjectCode || ''}`,
+                      sender: `${fromCode || msg.authorName} → ${msg.toProjectCode || threadCodeById.get(msg.toThreadId ?? '') || '—'}`,
                       badge: plainMessageType(msg.type, locale),
                       body: msg.body,
                       warn: msg.type === 'question' && msg.state === 'pending',
@@ -1407,7 +1424,7 @@ export function WarRoomCanvas({
                     title: `${link.a.code} ↔ ${link.b.code}`,
                     subtitle:
                       link.messages.length > 0
-                        ? t(`共 ${link.messages.length} 条仓库间沟通`, `${link.messages.length} peer messages`)
+                        ? t(`已载入 ${link.messages.length} 条仓库间沟通`, `${link.messages.length} peer messages loaded`)
                         : t('接口配合约定', 'Interface agreement'),
                     replyTargetCode: link.latestTo.code,
                     items,
@@ -1415,7 +1432,7 @@ export function WarRoomCanvas({
                   })
                 }}
               >
-                <span className={`wr-dot ${link.warn ? 'wr-dot--warn' : 'wr-dot--live'}`} />
+                <span className="wr-dot" />
                 <span>{link.label}</span>
               </button>
             ))}
@@ -1460,7 +1477,7 @@ export function WarRoomCanvas({
                   ))}
                 </div>
 
-                {!replaying && popover.replyTargetCode ? (
+                {!mission.managed && !replaying && popover.replyTargetCode ? (
                   <form className="wr-popover__reply" onSubmit={(e) => void handlePopoverReply(e)}>
                     <input
                       className="input"
@@ -1516,7 +1533,7 @@ export function WarRoomCanvas({
       </div>
       </div>}
 
-      {hiddenStandbyCount > 0 || showStandbyRepos ? (
+      {!managed && !conversation && (hiddenStandbyCount > 0 || showStandbyRepos) ? (
         <div className="wr-standby-dock">
           <button
             type="button"
@@ -1568,7 +1585,7 @@ export function WarRoomCanvas({
           onCycleSpeed={() => setReplaySpeed((speed) => (speed === 1 ? 2 : speed === 2 ? 4 : 1))}
           onExit={exitReplay}
         />
-      ) : room && intervention.active ? null : <CommandBar draftKey={`mission:${mission.id}`} nodes={nodes} busy={busy} onSubmitCommand={onSubmitCommand} />}
+      ) : mission.managed || conversation || (room && intervention.active) ? null : <CommandBar draftKey={`mission:${mission.id}`} nodes={nodes} busy={busy} onSubmitCommand={onSubmitCommand} />}
     </section>
   )
 }

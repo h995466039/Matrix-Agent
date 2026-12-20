@@ -289,3 +289,7 @@ dialog.mg-dialog::backdrop { background: var(--bg-scrim); backdrop-filter: none;
   .mg-dialog *, .mg-dialog *::before, .mg-dialog *::after { transition: none !important; animation: none !important; }
 }
 [data-motion='reduced'] .mg-dialog * { transition: none !important; }
+.mg-coordinator summary { cursor: pointer; color: var(--accent-cyan); }
+.mg-coordinator[open] > * + * { margin-top: 10px; display: grid; gap: 5px; }
+.mg-coordinator[open] > .mg-row { display: flex; gap: 8px; }
+.mg-coordinator-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); }

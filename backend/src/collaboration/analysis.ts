@@ -2,17 +2,21 @@ import { CollaborationDomain, type CollaborationContext } from './domain.js'
 import type { MissionPlanService } from './plans.js'
 import type { MissionMemoryService } from './memory.js'
 import type { CollaborationService } from '../collaboration-service.js'
-import type { MissionDependency, MissionThread, Run, MissionPlan, MissionStep, MissionInterface, RepoAnalysis, MissionMemoryKind, MissionAnalysis, Harness, MissionPlanAck, AnalysisPlan, OutboxAnalysis, AnalysisInterface, AnalysisRelation, RelationType } from '../types.js'
+import type { MissionDependency, MissionThread, Run, MissionPlan, MissionStep, MissionInterface, RepoAnalysis, MissionMemoryKind, MissionAnalysis, Harness, MissionPlanAck, AnalysisPlan, OutboxAnalysis, AnalysisInterface, AnalysisRelation, RelationType, OutboxDocument } from '../types.js'
 import { ApiError } from '../errors.js'
 import { isContractFile } from '../contracts.js'
 import { nowIso, parseJson } from '../util.js'
 import { buildAnalysisPrompt, buildAnswerPrompt } from './prompts.js'
-import { readOutbox } from './outbox.js'
+import { snapshotOutbox, turnSource } from './outbox.js'
+import { answerNeedsRetry, answerText, readAnswerRound } from './answer-round.js'
 import { getDispatchHold } from './dispatch-control.js'
+import { managedRouting } from '../coordinator-runtime/session.js'
 import type { StartAuthorization } from '../assignment-types.js'
 import { assertAssignmentStarted, recordAuthorizedStart } from '../assignment-gates.js'
+import { assertManualDispatch } from '../coordinator-runtime/authorization.js'
+import { takenOver } from '../coordinator-runtime/takeover.js'
 import { listInterfaces } from './steps-store.js'
-import { MAX_MESSAGE_BYTES, MissionRowLite, TurnRowLite, canonicalPair, clampText, normalizeRelationType, relationTypeLabel, text } from './shared.js'
+import { MAX_MESSAGE_BYTES, MissionRowLite, TurnRowLite, canonicalPair, clampText, missingAnalysis, normalizeRelationType, relationTypeLabel, text } from './shared.js'
 
 /**
  * Analysis, alignment and answer rounds: everything that turns a mission brief
@@ -22,6 +26,13 @@ import { MAX_MESSAGE_BYTES, MissionRowLite, TurnRowLite, canonicalPair, clampTex
  * `owner` port, so this module never needs to know how runs are dispatched.
  */
 export class MissionAnalysisService extends CollaborationDomain {
+  private readonly dispatching = new Set<string>()
+  private readonly dispatchingReplies = new Set<string>()
+
+  isDispatching(missionId: string): boolean {
+    return this.dispatching.has(missionId)
+  }
+
   constructor(
     ctx: CollaborationContext,
     private readonly plans: MissionPlanService,
@@ -164,6 +175,7 @@ applyRiskGates(run: Run, thread: MissionThread): void {
   }
 
 async askThread(missionId: string, threadId: string, question: string): Promise<Run> {
+    assertManualDispatch(this.db, missionId)
     const mission = this.missionRow(missionId)
     const thread = this.requireThreadInMission(missionId, threadId)
     if (this.hasUnfinishedTurn(thread.id)) {
@@ -175,7 +187,7 @@ async askThread(missionId: string, threadId: string, question: string): Promise<
         { threadId },
       )
     }
-    this.plans.createMessage({
+    const message = this.plans.createMessage({
       missionId,
       threadId: thread.id,
       authorType: 'human',
@@ -185,13 +197,16 @@ async askThread(missionId: string, threadId: string, question: string): Promise<
       body: question,
       requiresHuman: false,
       round: 0,
+      ...(mission.intent === 'ask' && mission.phase === 'draft' && !mission.space_id
+        ? { sourceKey: `${missionId}:ask-round`, context: { projectIds: [thread.projectId] } }
+        : {}),
     })
     if (mission.phase === 'draft') {
       this.db
         .prepare("UPDATE missions SET phase = 'analyzing', updated_at = ? WHERE id = ?")
         .run(nowIso(), missionId)
     }
-    return this.startAnswerTurn(mission, thread, question)
+    return this.startAnswerTurn(mission, thread, question, message.id)
   }
 
 buildAlignmentPrompt(
@@ -311,9 +326,9 @@ captureReconMemory(
 async dispatchAnalysisRound(
     missionId: string,
     initial: MissionAnalysis,
-  ): Promise<void> {
+  ): Promise<Run[]> {
     const mission = this.missionRow(missionId)
-    if (mission.phase === 'canceled') return
+    if (mission.phase === 'canceled' || mission.status === 'canceled' || this.isDispatching(missionId)) return []
     const threads = this.listThreads(missionId)
     const byCode = new Map(
       threads.map((thread) => [thread.projectCode.toUpperCase(), thread]),
@@ -323,51 +338,45 @@ async dispatchAnalysisRound(
         ...candidate,
         projectCode: candidate.projectCode.toUpperCase(),
       }))
-      .filter((candidate) => byCode.has(candidate.projectCode))
     const running: MissionAnalysis = {
       ...initial,
       state: 'running',
       candidates,
-      reports: [],
+      reports: initial.reports ?? [],
       updatedAt: nowIso(),
     }
-    this.writeAnalysis(missionId, running)
     const dispatched: Run[] = []
-    for (const candidate of candidates) {
-      const thread = byCode.get(candidate.projectCode)
-      if (!thread) continue
-      if (this.hasUnfinishedTurn(thread.id)) continue
-      try {
-        const run = await this.plans.createTurn(missionId, thread.id, {
-          kind: 'analysis',
-          task: `Analyze impact: ${mission.name}`.slice(0, 200),
-          prompt: buildAnalysisPrompt(mission, thread, candidates, candidate.focus),
-          skipCoordinator: true,
-        })
-        dispatched.push(run)
-      } catch (error) {
-        this.logger.warn(
-          { err: error, missionId, threadId: thread.id },
-          'Unable to dispatch repository analysis turn',
-        )
+    const errors: string[] = []
+    this.dispatching.add(missionId)
+    try {
+      this.writeAnalysis(missionId, running)
+      for (const candidate of missingAnalysis(running)) {
+        if (this.missionRow(missionId).phase === 'canceled' || getDispatchHold(this.db, missionId)) break
+        const thread = byCode.get(candidate.projectCode)
+        if (!thread || this.hasUnfinishedTurn(thread.id)) continue
+        try {
+          const run = await this.plans.createTurn(missionId, thread.id, {
+            kind: 'analysis',
+            task: `Analyze impact: ${mission.name}`.slice(0, 200),
+            prompt: buildAnalysisPrompt(mission, thread, candidates, candidate.focus),
+            skipCoordinator: true,
+          })
+          dispatched.push(run)
+        } catch (error) {
+          errors.push(`${candidate.projectCode}：${String(error instanceof Error ? error.message : error).slice(0, 400)}`)
+          this.logger.warn({ err: error, missionId, threadId: thread.id }, 'Unable to dispatch repository analysis turn')
+        }
       }
+    } finally {
+      this.dispatching.delete(missionId)
     }
-    if (this.missionRow(missionId).phase === 'canceled') return
-    if (dispatched.length === 0) {
-      const blocked: MissionAnalysis = {
-        ...running,
-        state: 'blocked',
-        reason:
-          '没有仓库线程可以接收分析回合；请检查线程状态或回合预算后重试。',
-        updatedAt: nowIso(),
-      }
-      this.writeAnalysis(missionId, blocked)
-      this.db
-        .prepare("UPDATE missions SET status = 'blocked', updated_at = ? WHERE id = ?")
-        .run(nowIso(), missionId)
-      return
+    const current = this.missionRow(missionId)
+    if (current.phase === 'canceled') return dispatched
+    if (errors.length) {
+      this.writeAnalysis(missionId, { ...this.readAnalysis(current), reason: `派发失败：${errors.join('；')}` })
     }
     await this.maybeFinalizeAnalysis(missionId)
+    return dispatched
   }
 
 private nextPendingReply(thread: MissionThread): string | undefined {
@@ -378,7 +387,10 @@ private nextPendingReply(thread: MissionThread): string | undefined {
         AND seq > ? AND (thread_id IS NULL OR thread_id <> ?)
         AND requires_human = 0 AND (source_key IS NULL OR source_key NOT LIKE 'control:%')
         AND ((type = 'question' AND state = 'pending') OR (type IN ('answer','decision') AND state = 'resolved'))
-      ORDER BY seq ASC LIMIT 1`).get(thread.missionId, thread.id, thread.lastSeenSeq, thread.id) as { id: string } | undefined
+        AND NOT EXISTS (SELECT 1 FROM runs reply JOIN coordinator_sessions session ON session.mission_id = reply.mission_id
+          WHERE reply.thread_id = ? AND reply.trigger_message_id = mission_messages.id AND reply.turn_kind = 'reply'
+          AND reply.state NOT IN ('failed','canceled'))
+      ORDER BY seq ASC LIMIT 1`).get(thread.missionId, thread.id, thread.lastSeenSeq, thread.id, thread.id) as { id: string } | undefined
     return row?.id
   }
 
@@ -408,6 +420,7 @@ async dispatchProjects(
     runs: Run[]
     errors: Array<{ projectId: string; message: string }>
   }> {
+    assertManualDispatch(this.db, missionId)
     if (input.mode !== 'analysis') assertAssignmentStarted(this.db, missionId, { projectId: input.projectIds[0] ?? '' })
     this.ensureThreadsForMission(missionId)
     const threads = this.listThreads(missionId)
@@ -447,6 +460,7 @@ async finalizeAlignmentTurn(
     run: Run,
     thread: MissionThread,
     turnRow: TurnRowLite | undefined,
+    outbox: OutboxDocument | null = snapshotOutbox(this.db, run, (source, detail) => this.owner.recordProtocolWarning(source, detail)),
   ): Promise<void> {
     const plan = this.plans.currentPlan(run.missionId)
     const expectedVersion = Number(run.task.match(/Align plan v(\d+)/)?.[1] ?? 0)
@@ -456,10 +470,9 @@ async finalizeAlignmentTurn(
         .run(nowIso(), thread.id)
       this.emitThreadUpdated(thread.id)
       this.runs.setTurnState(run.id, 'completed')
-      await this.runs.completeRun(run.id, 'Plan alignment superseded by a newer plan.')
+      await this.runs.completeRun(run.id, 'Plan alignment superseded by a newer plan.', run.attempt)
       return
     }
-    const outbox = readOutbox(run, (r, text) => this.owner.recordProtocolWarning(r, text))
     const ack = outbox?.planAck
     const failed = run.state === 'failed' || run.state === 'canceled'
     const state: MissionPlanAck['state'] = failed
@@ -512,7 +525,7 @@ async finalizeAlignmentTurn(
       ),
       requiresHuman: state === 'changes_requested',
       round: 0,
-      sourceKey: `${run.id}:plan-ack`,
+      sourceKey: `${turnSource(run)}:plan-ack`,
     })
     this.db
       .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
@@ -520,7 +533,7 @@ async finalizeAlignmentTurn(
     this.emitThreadUpdated(thread.id)
     this.runs.setTurnState(run.id, failed ? 'failed' : 'completed')
     if (!failed) {
-      await this.runs.completeRun(run.id, 'Plan alignment recorded.')
+      await this.runs.completeRun(run.id, 'Plan alignment recorded.', run.attempt)
     }
     if (turnRow?.delivery_cursor) {
       this.db
@@ -555,12 +568,13 @@ async finalizeAnalysisTurn(
     run: Run,
     thread: MissionThread,
     turnRow: TurnRowLite | undefined,
+    outbox: OutboxDocument | null = snapshotOutbox(this.db, run, (source, detail) => this.owner.recordProtocolWarning(source, detail)),
   ): Promise<void> {
     const mission = this.missionRow(run.missionId)
     const analysis = this.readAnalysis(mission)
-    const outbox = readOutbox(run, (r, text) => this.owner.recordProtocolWarning(r, text))
-    const failed = run.state === 'failed' || run.state === 'canceled'
     const raw = outbox?.analysis ?? null
+    const failed = ['failed', 'canceled'].includes(run.state) || outbox?.status === 'failed' ||
+      (!raw && !outbox?.summary?.trim() && !run.engineResult?.trim())
     const previous = analysis.reports.find(
       (report) => report.projectCode.toUpperCase() === thread.projectCode.toUpperCase(),
     )
@@ -571,12 +585,14 @@ async finalizeAnalysisTurn(
       runId: run.id,
       involved: raw?.involved !== undefined ? Boolean(raw.involved) : !failed,
       confidence: raw?.confidence?.trim() || (raw ? 'medium' : 'low'),
-      summary:
-        raw?.summary?.trim() ||
+      summary: failed
+        ? run.blockedReason || outbox?.summary || '未收到可用的分析结果，请补派该仓库。'
+        : raw?.summary?.trim() ||
         outbox?.summary?.trim() ||
+        run.engineResult?.trim() ||
         run.result.summary?.trim() ||
         run.lastEvent?.trim() ||
-        (failed ? 'Analysis turn failed.' : 'Analysis completed without a summary.'),
+        'Analysis completed without a summary.',
       scope: (raw?.scope ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 20),
       interfaces: this.normalizeAnalysisInterfaces(mission, raw, thread.projectCode),
       steps: (raw?.steps ?? []).slice(0, 12),
@@ -598,7 +614,7 @@ async finalizeAnalysisTurn(
     ]
     const next: MissionAnalysis = {
       ...analysis,
-      state: analysis.state === 'planning' ? 'running' : analysis.state,
+      state: mission.phase === 'analyzing' && ['planning', 'blocked'].includes(analysis.state) ? 'running' : analysis.state,
       reports,
       updatedAt: nowIso(),
     }
@@ -620,7 +636,7 @@ async finalizeAnalysisTurn(
         this.plans.createMessage({
           missionId: mission.id, threadId: thread.id, toThreadId: peer.id, authorType: 'system', authorName: 'Relay',
           type: 'note', topic: item.topic || '接口对接', body: clampText(item.expectation, MAX_MESSAGE_BYTES),
-          round: 0, requiresHuman: false, sourceKey: `proposal:${run.id}:${index}`,
+          round: 0, requiresHuman: false, sourceKey: `proposal:${turnSource(run)}:${index}`,
           context: { origin: 'proposal', direction: item.direction, runId: run.id },
         })
       })
@@ -645,7 +661,7 @@ async finalizeAnalysisTurn(
       type: 'note',
       topic: `analysis:${thread.projectCode}`,
       body: clampText(
-        `${thread.projectCode} ${report.involved ? '参与' : '不参与'}：${report.summary}${
+        `${thread.projectCode} ${failed ? '分析未完成' : report.involved ? '参与' : '不参与'}：${report.summary}${
           report.interfaces.length
             ? `\n对接：${report.interfaces
                 .map((item) => `${item.projectCode}(${item.topic || 'interface'})`)
@@ -667,12 +683,12 @@ async finalizeAnalysisTurn(
       ),
       requiresHuman: false,
       round: 0,
-      sourceKey: `${run.id}:analysis`,
+      sourceKey: `${turnSource(run)}:analysis`,
     })
     this.emitThreadUpdated(thread.id)
     this.runs.setTurnState(run.id, failed ? 'failed' : 'completed')
     if (!failed) {
-      await this.runs.completeRun(run.id, 'Repository analysis recorded.')
+      await this.runs.completeRun(run.id, 'Repository analysis recorded.', run.attempt)
     }
     if (turnRow?.delivery_cursor) {
       this.db
@@ -683,11 +699,16 @@ async finalizeAnalysisTurn(
   }
 
 async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
-    const reply = (run.result.summary || run.lastEvent || '').trim()
-    const question = this.db.prepare(`SELECT id, source_key FROM mission_messages
-      WHERE mission_id = ? AND author_type = 'human' AND type = 'question' AND state = 'pending'
-      AND (to_thread_id = ? OR source_key = ?) ORDER BY seq DESC LIMIT 1`)
-      .get(run.missionId, thread.id, `${run.missionId}:ask-round`) as { id: string; source_key: string | null } | undefined
+    const reply = run.state === 'completed' ? answerText(run.engineResult, run.result.summary) : ''
+    const question = run.triggerMessageId
+      ? this.db.prepare(`SELECT id, source_key FROM mission_messages
+        WHERE id = ? AND mission_id = ? AND author_type = 'human' AND type = 'question'
+          AND (to_thread_id = ? OR source_key = ?)`)
+        .get(run.triggerMessageId, run.missionId, thread.id, `${run.missionId}:ask-round`) as { id: string; source_key: string | null } | undefined
+      : this.db.prepare(`SELECT id, source_key FROM mission_messages
+        WHERE mission_id = ? AND author_type = 'human' AND type = 'question' AND state = 'pending'
+        AND (to_thread_id = ? OR source_key = ?) ORDER BY seq DESC LIMIT 1`)
+        .get(run.missionId, thread.id, `${run.missionId}:ask-round`) as { id: string; source_key: string | null } | undefined
     if (reply) {
       this.plans.createMessage({
         missionId: run.missionId,
@@ -699,62 +720,22 @@ async finalizeAnswerTurn(run: Run, thread: MissionThread): Promise<void> {
         requiresHuman: false,
         round: 0,
         parentId: question?.id,
-        sourceKey: `${run.id}:answer`,
+        sourceKey: `${turnSource(run)}:answer`,
       })
     }
     const now = nowIso()
-    if (question && !question.source_key && reply && run.state !== 'failed') {
+    if (question && !question.source_key && reply) {
       this.db.prepare("UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE id = ?").run(now, question.id)
     }
-    this.runs.setTurnState(run.id, 'completed')
+    this.runs.setTurnState(run.id, reply ? 'completed' : 'failed')
     this.db
       .prepare("UPDATE mission_threads SET state = 'idle', updated_at = ? WHERE id = ?")
       .run(now, thread.id)
     this.emitThreadUpdated(thread.id)
-
-    const active = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'
-         AND state IN ('queued','running','waiting','paused','blocked')`,
-      )
-      .get(run.missionId) as { count: number }
-    const failed = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'
-         AND state IN ('failed','canceled')`,
-      )
-      .get(run.missionId) as { count: number }
-    const answerCount = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM runs WHERE mission_id = ? AND turn_kind = 'answer'`,
-      )
-      .get(run.missionId) as { count: number }
-    const mission = this.missionRow(run.missionId)
-    const targetCount = parseJson<string[]>(mission.project_ids_json, []).length
-    if (
-      Number(active.count) === 0 &&
-      Number(failed.count) === 0 &&
-      Number(answerCount.count) >= targetCount
-    ) {
-      if (mission.intent === 'ask') {
-        this.db.prepare("UPDATE mission_messages SET state = 'resolved', resolved_at = ? WHERE source_key = ? AND state = 'pending'")
-          .run(now, `${mission.id}:ask-round`)
-        this.db
-          .prepare(
-            "UPDATE missions SET phase = 'completed', status = 'completed', updated_at = ? WHERE id = ?",
-          )
-          .run(now, run.missionId)
-        this.events.emitTicker({
-          code: mission.code,
-          text: `快速问答已收齐：${mission.name}`,
-          textEn: `Quick answer round complete: ${mission.name_en}`,
-          missionId: mission.id,
-        })
-      }
-    }
   }
 
 async launchMission(missionId: string): Promise<Run[]> {
+    assertManualDispatch(this.db, missionId)
     this.ensureThreadsForMission(missionId)
     const threads = this.listThreads(missionId)
     const created: Run[] = []
@@ -829,12 +810,16 @@ localAnswer(thread: MissionThread, question: string): string {
   }
 
 maybeDispatchReply(threadId: string, triggerMessageId: string): void {
+    if (this.dispatchingReplies.has(threadId)) return
     const thread = this.getThread(threadId)
     if (['active', 'escalated', 'review'].includes(thread.state)) return
     if (this.hasUnfinishedTurn(threadId)) return
     const mission = this.missionRow(thread.missionId)
     if (mission.phase === 'canceled' || mission.phase === 'completed' || mission.intent !== 'build') return
-    if (!this.nextPendingReply(thread)) return
+    if (takenOver(this.db, thread.missionId, thread.projectId)) return
+    const pending = this.nextPendingReply(thread)
+    if (!pending) return
+    const managed = !!this.db.prepare('SELECT 1 FROM coordinator_sessions WHERE mission_id = ?').get(thread.missionId)
     const turnCount = Number(
       (
         this.db.prepare('SELECT COUNT(*) AS count FROM runs WHERE thread_id = ?').get(threadId) as {
@@ -851,28 +836,41 @@ maybeDispatchReply(threadId: string, triggerMessageId: string): void {
       })
       return
     }
+    if (managed) this.dispatchingReplies.add(threadId)
     void this.plans.createTurn(thread.missionId, threadId, {
       kind: 'reply',
       task: '回答协作消息',
       prompt: 'Read the unread collaboration messages. Respond to questions using an answer with the original parentId. Do not modify product code. Do not send acknowledgement loops.',
-      triggerMessageId,
+      triggerMessageId: managed ? pending : triggerMessageId,
       skipCoordinator: true,
     }).catch((error) => {
       this.logger.warn({ err: error, threadId }, 'Unable to auto-dispatch reply turn')
+    }).finally(() => {
+      if (managed) this.dispatchingReplies.delete(threadId)
     })
   }
 
 async maybeFinalizeAnalysis(missionId: string): Promise<void> {
     const mission = this.missionRow(missionId)
-    if (mission.phase === 'canceled') return
+    if (mission.phase === 'canceled' || this.isDispatching(missionId)) return
     const analysis = this.readAnalysis(mission)
     if (analysis.state !== 'running' || analysis.candidates.length === 0) return
+    const missing = missingAnalysis(analysis)
+    if (missing.length) {
+      const active = this.db.prepare(`SELECT 1 FROM runs WHERE mission_id = ? AND turn_kind = 'analysis'
+        AND (state IN ('queued','running','waiting','paused','blocked') OR turn_state IN ('queued','running')) LIMIT 1`).get(missionId)
+      if (active) return
+      const failures = analysis.reports.filter(report => report.state === 'failed')
+        .map(report => `${report.projectCode}：${report.summary.slice(0, 400)}`)
+      if (analysis.reason?.startsWith('派发失败：')) failures.push(analysis.reason)
+      const reason = [`仍缺少 ${missing.map(candidate => candidate.projectCode).join('、')} 的有效分析。`, ...failures].join(' ')
+      this.db.prepare("UPDATE missions SET status = 'blocked', updated_at = ? WHERE id = ?").run(nowIso(), missionId)
+      this.writeAnalysis(missionId, { ...analysis, state: 'blocked', reason, updatedAt: nowIso() })
+      return
+    }
     const byCode = new Map(
       analysis.reports.map((report) => [report.projectCode.toUpperCase(), report]),
     )
-    for (const candidate of analysis.candidates) {
-      if (!byCode.has(candidate.projectCode.toUpperCase())) return
-    }
     const threads = this.listThreads(missionId)
     const threadByCode = new Map(
       threads.map((thread) => [thread.projectCode.toUpperCase(), thread]),
@@ -884,11 +882,7 @@ async maybeFinalizeAnalysis(missionId: string): Promise<void> {
       { from: string; to: string; topic: string; expectation: string }
     >()
     for (const report of analysis.reports) {
-      if (report.state === 'failed') {
-        warnings.push(`${report.projectCode} 的分析回合失败，已按保守策略计入参与方。`)
-        participants.add(report.projectCode)
-        continue
-      }
+      if (report.state === 'failed') continue
       if (report.involved) participants.add(report.projectCode)
       for (const item of report.interfaces) {
         const targetCode = item.projectCode.toUpperCase()
@@ -941,12 +935,13 @@ async maybeFinalizeAnalysis(missionId: string): Promise<void> {
     }
     const relationTypes = new Set(analysisRelations.map((relation) => relation.type))
     const planInterfaces = [...interfaces.values()]
+    const noOwners = !participants.size && !!managedRouting(this.db, missionId)
     const plan: AnalysisPlan = {
       summary: participants.size
         ? `${participants.size} 个仓库参与；${planInterfaces.length} 条跨仓库对接关系；识别到 ${relationTypes.size} 类仓库关系。${
             warnings.length ? ` ${warnings.length} 条提示待处理。` : ''
           }`
-        : '没有仓库声明与该任务相关，任务可结束。',
+        : noOwners ? '没有项目认领目标，未完成任务。请核对需求和参与范围。' : '没有仓库声明与该任务相关，任务可结束。',
       participants: [...participants].sort(),
       skipped: analysis.reports
         .filter((report) => !report.involved && report.state !== 'failed')
@@ -956,10 +951,11 @@ async maybeFinalizeAnalysis(missionId: string): Promise<void> {
       warnings,
       createdAt: nowIso(),
     }
-    const blocked = warnings.some((warning) => warning.includes('升级人工裁决'))
+    const blocked = noOwners || warnings.some((warning) => warning.includes('升级人工裁决'))
     const complete: MissionAnalysis = {
       ...analysis,
       state: blocked ? 'blocked' : 'complete',
+      ...(noOwners ? { reason: plan.summary } : {}),
       plan,
       updatedAt: nowIso(),
     }
@@ -994,8 +990,8 @@ async maybeFinalizeAnalysis(missionId: string): Promise<void> {
         })),
       })
     }
-    const nextPhase = createdPlan ? 'aligning' : 'completed'
-    const nextStatus = readOnlyIntent
+    const nextPhase = noOwners ? 'analyzing' : createdPlan ? 'aligning' : 'completed'
+    const nextStatus = noOwners ? 'blocked' : readOnlyIntent
       ? 'completed'
       : participants.size
         ? blocked
@@ -1347,7 +1343,14 @@ async startAnalysis(missionId: string): Promise<{
           policy: row?.policy ?? '',
         }
       })
-    const routing = this.kernel.classifyRepoRouting({
+    const route = managedRouting(this.db, missionId)
+    if (route && mission.phase !== 'draft') {
+      throw new ApiError(409, 'COORDINATOR_BLOCKED', '托管任务已选定范围，不能重新开始分析。', 'Managed analysis already started.')
+    }
+    const routing = route ? this.kernel.recordDecision({
+      missionId, category: 'repo_routing', subjectType: 'analysis_round', source: 'model',
+      decision: 'selected_repositories', confidence: 1, reason: route.summary, evidence: { candidates: route.candidates },
+    }) : this.kernel.classifyRepoRouting({
       missionId,
       task: mission.name,
       brief: mission.brief,
@@ -1381,9 +1384,38 @@ async startAnalysis(missionId: string): Promise<{
     return { analysis, dispatched: [] }
   }
 
+async resumeAnalysis(missionId: string): Promise<{
+    analysis: MissionAnalysis
+    dispatched: Run[]
+  }> {
+    const mission = this.missionRow(missionId)
+    if (mission.intent === 'ask' || mission.phase !== 'analyzing' || mission.status === 'canceled' || getDispatchHold(this.db, missionId)) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '当前任务不能补派分析回合。',
+        'Analysis cannot be resumed in the current mission state.',
+      )
+    }
+    const existing = this.readAnalysis(mission)
+    if (existing.candidates.length === 0 || this.isDispatching(missionId)) return { analysis: existing, dispatched: [] }
+    const resumed: MissionAnalysis = {
+      ...existing,
+      state: 'running',
+      reason: undefined,
+      updatedAt: nowIso(),
+    }
+    this.db
+      .prepare("UPDATE missions SET phase = 'analyzing', status = 'planned', updated_at = ? WHERE id = ?")
+      .run(nowIso(), missionId)
+    const dispatched = await this.dispatchAnalysisRound(missionId, resumed)
+    return { analysis: this.readAnalysis(this.missionRow(missionId)), dispatched }
+  }
+
 async startAnswerRound(missionId: string): Promise<Run[]> {
     const mission = this.missionRow(missionId)
-    if (mission.phase === 'canceled' || mission.status === 'canceled') return []
+    managedRouting(this.db, missionId)
+    if (mission.intent !== 'ask' || mission.phase === 'canceled' || mission.status === 'canceled') return []
     const threads = this.ensureThreadsForMission(missionId)
     const projectIds = new Set(parseJson<string[]>(mission.project_ids_json, []))
     const targets = threads.filter((thread) => projectIds.has(thread.projectId))
@@ -1405,15 +1437,54 @@ async startAnswerRound(missionId: string): Promise<Run[]> {
       requiresHuman: false,
       round: 0,
       sourceKey: `${missionId}:ask-round`,
+      context: { projectIds: targets.map(thread => thread.projectId) },
     })
-    this.db
-      .prepare(
-        "UPDATE missions SET phase = 'analyzing', status = 'planned', updated_at = ? WHERE id = ?",
-      )
-      .run(nowIso(), missionId)
+    return this.retryAnswerRound(missionId, true)
+  }
+
+async retryAnswerRound(missionId: string, missingOnly = false): Promise<Run[]> {
+    const mission = this.missionRow(missionId)
+    if (mission.intent !== 'ask' || mission.phase === 'canceled' || mission.status === 'canceled') {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '只有未取消的问答任务可以补齐回复。', 'Only non-canceled answer tasks can retry replies.')
+    }
+    if (this.isDispatching(missionId) || getDispatchHold(this.db, missionId)) return []
+    const round = readAnswerRound(this.db, missionId)
+    if (!round) return this.startAnswerRound(missionId)
+    const targets = round.targets.filter(target => missingOnly ? target.state === 'missing' && !target.reason : answerNeedsRetry(target))
+    if (!targets.length) {
+      this.runs.refreshMissionStatus(missionId)
+      return []
+    }
+    const question = this.db.prepare('SELECT body, context_json FROM mission_messages WHERE id = ?')
+      .get(round.questionId) as { body: string; context_json: string | null }
+    const context = parseJson<{ errors?: Record<string, string> }>(question.context_json ?? '', {})
+    const errors = context.errors ?? {}
     const runs: Run[] = []
-    for (const thread of targets) {
-      runs.push(await this.startAnswerTurn(mission, thread, mission.brief))
+    this.dispatching.add(missionId)
+    try {
+      this.db.prepare("UPDATE missions SET phase = 'analyzing', status = 'watching', updated_at = ? WHERE id = ?")
+        .run(nowIso(), missionId)
+      for (const target of targets) {
+        const current = this.missionRow(missionId)
+        if (current.phase === 'canceled' || current.intent !== 'ask' || getDispatchHold(this.db, missionId)) break
+        const thread = this.requireThreadInMission(missionId, target.threadId)
+        delete errors[target.projectId]
+        try {
+          if (this.hasUnfinishedTurn(thread.id) || thread.state === 'escalated') {
+            throw new Error('该仓库仍有未结束的回合或待处理事项。')
+          }
+          runs.push(await this.startAnswerTurn(mission, thread, question.body, round.questionId))
+        } catch (error) {
+          errors[target.projectId] = String(error instanceof Error ? error.message : error).slice(0, 500)
+          this.logger.warn({ err: error, missionId, threadId: thread.id }, 'Unable to dispatch answer turn')
+        }
+      }
+      this.db.prepare('UPDATE mission_messages SET context_json = ? WHERE id = ?')
+        .run(JSON.stringify({ ...context, errors }), round.questionId)
+    } finally {
+      this.dispatching.delete(missionId)
+      this.runs.refreshMissionStatus(missionId)
+      this.events.emit('analysis.updated', { missionId }, { missionId })
     }
     return runs
   }
@@ -1422,10 +1493,11 @@ async startAnswerTurn(
     mission: MissionRowLite,
     thread: MissionThread,
     question: string,
+    triggerMessageId?: string,
   ): Promise<Run> {
     const config = this.config.get()
     if (config.answerMode === 'local') {
-      return this.startLocalAnswer(mission, thread, question)
+      return this.startLocalAnswer(mission, thread, question, triggerMessageId)
     }
     return this.plans.createTurn(mission.id, thread.id, {
       kind: 'answer',
@@ -1433,6 +1505,7 @@ async startAnswerTurn(
       taskEn: 'Quick answer',
       prompt: buildAnswerPrompt(mission, thread, question),
       skipCoordinator: true,
+      ...(triggerMessageId ? { triggerMessageId } : {}),
     })
   }
 
@@ -1517,6 +1590,7 @@ async startLocalAnswer(
     mission: MissionRowLite,
     thread: MissionThread,
     question: string,
+    triggerMessageId?: string,
   ): Promise<Run> {
     const last = this.db
       .prepare(
@@ -1536,6 +1610,7 @@ async startLocalAnswer(
       turnKind: 'answer',
       turnState: 'queued',
       ...(last?.id ? { parentRunId: last.id } : {}),
+      ...(triggerMessageId ? { triggerMessageId } : {}),
       deferStart: true,
       skipProbe: true,
     })
@@ -1565,8 +1640,7 @@ async startLocalAnswer(
         "UPDATE runs SET result_json = ?, phase = '问答完成', phase_en = 'Answer completed', current_activity = ?, current_activity_en = ?, ended_at = ?, updated_at = ? WHERE id = ?",
       )
       .run(JSON.stringify(result), answer, answer, now, now, run.id)
-    const completed = await this.runs.completeRun(run.id, 'Local quick answer')
-    await this.finalizeAnswerTurn(completed, thread)
+    const completed = await this.runs.completeRun(run.id, 'Local quick answer', run.attempt)
     return completed
   }
 

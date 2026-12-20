@@ -14,13 +14,23 @@ import type { MissionThreadService } from './threads.js'
 import type { MissionVerificationPort } from './verification.js'
 import type { Run, OutboxDocument, HandoffDraft, MissionThread, Harness, MissionVerification, OutboxMessage } from '../types.js'
 import { nowIso, parseJson } from '../util.js'
-import { readOutbox } from '../collaboration/outbox.js'
+import { snapshotOutbox, turnSource } from './outbox.js'
 import { ApiError } from '../errors.js'
 import { isContractFile } from '../contracts.js'
 import { evaluateStepAcceptance } from '../collaboration/prompts.js'
 import { controlPlaneAddress, buildControlPlaneSkillMarkdown } from '../control-plane-skill.js'
 import { EdgeRow, MAX_AGENT_MESSAGE_CHARS, MAX_HANDOFF_BYTES, MAX_MESSAGE_BYTES, MAX_MESSAGE_TOPIC_CHARS, MAX_QUESTION_ROUNDS, MESSAGE_STYLE_GUIDE, MESSAGE_TYPES, MessageRow, MissionRowLite, RunRowLike, TurnRowLite, clampText, messageTopic, normalizeMessageBody, text } from './shared.js'
 import { plainMessage, plainTopic } from './plain-language.js'
+import { routeCaseMessage } from '../collaboration-broker/messages.js'
+import { caseContext, confirmCases, pendingCases } from '../collaboration-broker/confirmation.js'
+import { redactPublicText } from '../conversation/public-text.js'
+import { takenOver } from '../coordinator-runtime/takeover.js'
+
+function caseDetails(message: MessageRow) {
+  const detail = parseJson<{ caseId?: string; reason?: string; expectedResult?: string; blocking?: boolean } | null>(message.context_json, null)
+  if (!detail?.caseId) return {}
+  return { caseId: detail.caseId, reason: detail.reason, expectedResult: detail.expectedResult, blocking: detail.blocking }
+}
 
 /**
  * Turn lifecycle: prompt preparation, outbox ingestion, run finalization,
@@ -46,12 +56,27 @@ export class MissionTurnService extends CollaborationDomain {
   private readonly live: LiveChannel
   private readonly mediator: MessageMediator
 
+  private caseEscalation(run: Run) {
+    return this.db.prepare(`SELECT body FROM case_events WHERE run_id = ? AND attempt = ? AND kind = 'escalated' LIMIT 1`)
+      .get(run.id, run.attempt ?? 1)
+  }
+
   close() { this.live.close() }
 
   private staleStepRun(run: Run) {
     return Boolean(run.stepId && !this.db.prepare(`SELECT 1 FROM mission_steps s JOIN missions m ON m.id = s.mission_id
       WHERE s.id = ? AND s.mission_id = ? AND s.thread_id = ? AND s.run_id = ? AND (m.plan_id IS NULL OR m.plan_id = s.plan_id)`)
       .get(run.stepId, run.missionId, run.threadId ?? null, run.id))
+  }
+
+  private staleFinalization(run: Run): boolean {
+    if (!run.finalization) return false
+    return !this.db.raw.isOpen || !this.db.prepare(`SELECT 1 FROM runs r
+      JOIN missions m ON m.id = r.mission_id
+      JOIN run_finalization_jobs job ON job.run_id = r.id AND job.attempt = r.attempt
+      WHERE r.id = ? AND r.attempt = ? AND job.attempts = ? AND job.state = 'running'
+        AND m.phase <> 'canceled' AND (r.state <> 'canceled' OR ? = 'canceled')`)
+      .get(run.id, run.attempt ?? 1, run.finalization.attempts, run.state) || this.staleStepRun(run)
   }
 
   private assertCurrentStep(run: Run) {
@@ -130,11 +155,14 @@ async afterAccept(run: Run): Promise<void> {
 
 async afterRunFinalized(run: Run): Promise<void> {
     if (!run.threadId) return
+    if (run.finalization && run.state !== 'canceled' && this.staleFinalization(run)) return
     const thread = this.getThread(run.threadId)
     const mission = this.missionRow(run.missionId)
     const success = ['waiting', 'passed', 'completed'].includes(run.state) && mission.phase !== 'canceled'
     this.live.finish(run.id, success)
     if (mission.phase === 'canceled' || this.staleStepRun(run)) return
+    if (run.state === 'passed' || (run.stepId && this.db.prepare(`SELECT 1 FROM mission_steps
+      WHERE id = ? AND run_id = ? AND (state = 'done' OR acceptance_state = 'waived')`).get(run.stepId, run.id))) return
     if (success && run.worktree && mission.space_id && run.turnKind !== 'answer') {
       try {
         const published = publishSpaceExchange(this.db, this.env, {
@@ -152,7 +180,7 @@ async afterRunFinalized(run: Run): Promise<void> {
         this.plans.createMessage({
           missionId: mission.id, threadId: thread.id, authorType: 'system', authorName: 'Relay', type: 'note',
           topic: '资料未发布', body: `${thread.projectCode} 的共享资料发布失败，请在共享目录中核对。`,
-          requiresHuman: false, round: 0, sourceKey: `exchange-error:${run.id}`,
+          requiresHuman: false, round: 0, sourceKey: `exchange-error:${turnSource(run)}`,
           context: { origin: 'exchange-error', runId: run.id },
         })
       }
@@ -180,8 +208,8 @@ async afterRunFinalized(run: Run): Promise<void> {
       return
     }
 
-    const outbox = success && run.turnKind !== 'answer'
-      ? readOutbox(run, (r, detail) => this.recordProtocolWarning(r, detail)) : null
+    const outbox = success
+      ? snapshotOutbox(this.db, run, (source, detail) => this.recordProtocolWarning(source, detail)) : null
     if (run.turnKind !== 'work' || !success) {
       finishDirectionTurn(this.db, run, outbox?.directionAck ?? [])
     }
@@ -189,9 +217,9 @@ async afterRunFinalized(run: Run): Promise<void> {
     // explicit outbox messages before the normal message path was reached.
     if (success && ['analysis', 'align', 'verify'].includes(run.turnKind ?? '')) {
       if (outbox) {
-        this.db.prepare('UPDATE runs SET outbox_json = ? WHERE id = ?').run(JSON.stringify(outbox), run.id)
         await this.recordOutboxMessages(run, thread, mission, outbox)
-        if (outbox.status === 'escalate' || outbox.messages?.some(m => m.requiresHuman || m.type === 'escalation')) {
+        if (this.staleFinalization(run)) return
+        if (!this.caseEscalation(run) && (outbox.status === 'escalate' || outbox.messages?.some(m => m.requiresHuman || m.type === 'escalation'))) {
           const request = outbox.messages?.find(m => m.requiresHuman || m.type === 'escalation')
           const question = this.db.prepare(`SELECT id FROM mission_messages WHERE mission_id = ? AND thread_id = ?
             AND type = 'question' AND state = 'pending' AND requires_human = 1 AND source_key LIKE ? ORDER BY seq DESC LIMIT 1`)
@@ -199,14 +227,14 @@ async afterRunFinalized(run: Run): Promise<void> {
           this.plans.createMessage({ missionId: mission.id, threadId: thread.id, toThreadId: thread.id,
             authorType: 'system', authorName: 'Relay', type: 'escalation', round: 1, requiresHuman: true,
             body: `${thread.projectCode}：${request?.body || outbox.summary || '请确认当前方案。'}`,
-            sourceKey: `special-escalation:${run.id}`, parentId: question?.id,
+            sourceKey: `special-escalation:${turnSource(run)}`, parentId: question?.id,
             context: { reason: 'agent_request', runId: run.id, relatedThreadIds: [thread.id] },
           })
         }
       }
     }
     if (run.turnKind === 'analysis') {
-      await this.analysis.finalizeAnalysisTurn(run, thread, turnRow)
+      await this.analysis.finalizeAnalysisTurn(run, thread, turnRow, outbox)
       return
     }
     if (run.turnKind === 'answer') {
@@ -214,7 +242,7 @@ async afterRunFinalized(run: Run): Promise<void> {
       return
     }
     if (run.turnKind === 'align') {
-      await this.analysis.finalizeAlignmentTurn(run, thread, turnRow)
+      await this.analysis.finalizeAlignmentTurn(run, thread, turnRow, outbox)
       return
     }
     if (run.turnKind === 'verify') {
@@ -237,7 +265,7 @@ async afterRunFinalized(run: Run): Promise<void> {
         .prepare("UPDATE mission_edges SET state = 'blocked', updated_at = ? WHERE from_thread_id = ? AND state = 'waiting'")
         .run(nowIso(), thread.id)
       this.emitThreadUpdated(thread.id)
-      await this.handleStepRunFinalized(run, thread)
+      await this.handleStepRunFinalized(run, thread, outbox)
       return
     }
 
@@ -246,9 +274,9 @@ async afterRunFinalized(run: Run): Promise<void> {
     }
     let handoffDraft: HandoffDraft | null = null
     if (outbox) {
-      this.db.prepare('UPDATE runs SET outbox_json = ? WHERE id = ?').run(JSON.stringify(outbox), run.id)
       handoffDraft = this.handoffFromOutbox(run, outbox)
       await this.recordOutboxMessages(run, thread, mission, outbox)
+      if (this.staleFinalization(run)) return
     }
     if (!handoffDraft) {
       handoffDraft = this.fallbackHandoff(run)
@@ -260,28 +288,41 @@ async afterRunFinalized(run: Run): Promise<void> {
           authorName: `${run.harness} ${thread.role}`,
           toThreadId: undefined,
           type: 'note',
-          body: clampText(run.lastEvent || run.result.summary || 'Run finished.', MAX_MESSAGE_BYTES),
+          body: clampText(run.engineResult || run.result.summary || run.lastEvent || 'Run finished.', MAX_MESSAGE_BYTES),
           requiresHuman: false,
           round: 0,
-          sourceKey: `${run.id}:fallback`,
+          sourceKey: `${turnSource(run)}:fallback`,
         })
       }
     }
     if (handoffDraft) {
-      const artifact = this.artifacts.createFromText({
-        runId: run.id,
-        name: `${run.id}-handoff.md`,
-        kind: 'handoff',
-        content: clampText(handoffDraft.content, MAX_HANDOFF_BYTES),
-        summary: handoffDraft.summary,
-        summaryEn: handoffDraft.summary,
-      })
-      this.db.prepare('UPDATE runs SET handoff_artifact_id = ? WHERE id = ?').run(artifact.id, run.id)
+      // Finalization is retryable. Reuse a handoff already written for this
+      // attempt when a previous hook failed after creating the artifact;
+      // otherwise a transient outage would leave duplicate deliverables.
+      const existing = this.db
+        .prepare(
+          `SELECT id FROM artifacts
+           WHERE run_id = ? AND attempt = ? AND kind = 'handoff'
+           ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        )
+        .get(run.id, run.attempt ?? 1) as { id: string } | undefined
+      const artifact = existing
+        ? this.artifacts.get(existing.id)
+        : this.artifacts.createFromText({
+            runId: run.id,
+            name: `${run.id}-handoff.md`,
+            kind: 'handoff',
+            content: clampText(handoffDraft.content, MAX_HANDOFF_BYTES),
+            summary: handoffDraft.summary,
+            summaryEn: handoffDraft.summary,
+          })
+      this.db.prepare('UPDATE runs SET handoff_artifact_id = ? WHERE id = ? AND attempt = ?').run(artifact.id, run.id, run.attempt ?? 1)
       this.runs.markReviewRequired(run.id)
     }
     if (run.turnKind === 'work') finishDirectionTurn(this.db, run, outbox?.directionAck ?? [])
 
-    const requiresHuman =
+    const escalatedCase = this.caseEscalation(run)
+    const requiresHuman = !!escalatedCase ||
       outbox?.status === 'escalate' ||
       Boolean(
         outbox?.messages?.some(
@@ -297,7 +338,11 @@ async afterRunFinalized(run: Run): Promise<void> {
           .get(thread.id) as { count: number }
       ).count,
     )
-    if (requiresHuman) {
+    if (escalatedCase) {
+      this.db.prepare("UPDATE mission_threads SET state = 'escalated', updated_at = ? WHERE id = ?").run(nowIso(), thread.id)
+      await this.runs.markTurnEscalated(run.id, String(escalatedCase.body))
+      this.emitThreadUpdated(thread.id)
+    } else if (requiresHuman) {
       const pendingQuestion = this.db
         .prepare(
           "SELECT id FROM mission_messages WHERE thread_id = ? AND type = 'question' AND state = 'pending' ORDER BY seq DESC LIMIT 1",
@@ -325,7 +370,7 @@ async afterRunFinalized(run: Run): Promise<void> {
       this.emitThreadUpdated(thread.id)
     } else {
       this.runs.setTurnState(run.id, 'completed')
-      await this.runs.completeRun(run.id, 'Turn completed without review obligations.')
+      await this.runs.completeRun(run.id, 'Turn completed without review obligations.', run.attempt)
       this.db
         .prepare(
           `UPDATE mission_threads SET state = CASE WHEN goal_completed = 1 THEN 'completed' ELSE 'idle' END,
@@ -346,13 +391,13 @@ async afterRunFinalized(run: Run): Promise<void> {
       this.plans.sqlUpdateStep(run.stepId, { state: 'blocked', progress: 80, acceptance_state: 'pending',
         acceptance_note: '等待风险审批，批准后需人工验收。' })
       this.events.emit('step.updated', { missionId: mission.id, stepId: run.stepId, state: 'blocked' }, { missionId: mission.id })
-    } else if ((openQuestions || requiresHuman) && run.stepId) {
+    } else if (run.stepId && (openQuestions || requiresHuman || pendingCases(this.db, run.missionId, run.projectId))) {
       // A green test run is not permission to skip an unresolved design question.
       this.plans.sqlUpdateStep(run.stepId, { state: 'review', progress: 80, acceptance_state: 'pending',
         acceptance_note: requiresHuman ? '等待人工裁决，再核对步骤。' : '等待跨仓问题答复，再核对步骤。' })
       this.events.emit('step.updated', { missionId: mission.id, stepId: run.stepId, state: 'review' }, { missionId: mission.id })
     } else {
-      await this.handleStepRunFinalized(run, thread)
+      await this.handleStepRunFinalized(run, thread, outbox)
     }
     this.analysis.dispatchPendingReplies(mission.id)
     this.runs.refreshMissionStatus(mission.id)
@@ -409,6 +454,9 @@ autoAcceptEnabled(missionId: string): boolean {
 async beforeAccept(run: Run): Promise<void> {
     if (!run.threadId) return
     this.assertCurrentStep(run)
+    if (pendingCases(this.db, run.missionId, run.projectId)) {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请先落实跨项目依赖。', 'Resolve outstanding collaboration dependencies before accepting this turn.')
+    }
     if (this.db.prepare("SELECT 1 FROM approvals WHERE run_id = ? AND state = 'pending'").get(run.id)) {
       throw new ApiError(409, 'INVALID_STATE_TRANSITION', '请先处理该回合的审批。', 'Resolve pending approvals before accepting this turn.')
     }
@@ -512,12 +560,12 @@ async finalizeVerificationTurn(
     run: Run,
     thread: MissionThread,
     turnRow: TurnRowLite | undefined,
-    outbox: OutboxDocument | null = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text)),
+    outbox: OutboxDocument | null = snapshotOutbox(this.db, run, (source, detail) => this.recordProtocolWarning(source, detail)),
   ): Promise<void> {
     const plan = this.plans.currentPlan(run.missionId)
     if (!plan) {
       this.runs.setTurnState(run.id, 'completed')
-      await this.runs.completeRun(run.id, 'No plan to verify.')
+      await this.runs.completeRun(run.id, 'No plan to verify.', run.attempt)
       return
     }
     const revalidation = revalidationForPlan(this.db, run.missionId, plan.id)
@@ -554,6 +602,9 @@ async finalizeVerificationTurn(
     if (run.evidence.testsFailed > 0 && reported?.checks?.length) {
       checks.push({ label: '实际测试结果', state: 'failed', detail: `${run.evidence.testsFailed} failed` })
     }
+    if (pendingCases(this.db, run.missionId, run.projectId)) {
+      checks.push({ label: '跨项目依赖', state: 'pending', detail: '仍有未落实的协作事项。' })
+    }
     const passed = ['waiting', 'completed', 'passed'].includes(run.state) &&
       outbox?.status !== 'failed' && outbox?.status !== 'escalate' &&
       !outbox?.messages?.some(m => m.requiresHuman || m.type === 'escalation') &&
@@ -582,7 +633,7 @@ async finalizeVerificationTurn(
       .run(nowIso(), thread.id)
     this.emitThreadUpdated(thread.id)
     this.runs.setTurnState(run.id, 'completed')
-    await this.runs.completeRun(run.id, 'Collaborative verification recorded.')
+    await this.runs.completeRun(run.id, 'Collaborative verification recorded.', run.attempt)
     if (turnRow?.delivery_cursor) {
       this.db
         .prepare('UPDATE mission_threads SET last_seen_seq = ? WHERE id = ?')
@@ -603,7 +654,11 @@ findDecisionConflict(
       .get(missionId, message.topic, message.body) as { id: string } | undefined
   }
 
-async handleStepRunFinalized(run: Run, thread: MissionThread): Promise<void> {
+async handleStepRunFinalized(
+    run: Run,
+    thread: MissionThread,
+    outbox: OutboxDocument | null = snapshotOutbox(this.db, run, (source, detail) => this.recordProtocolWarning(source, detail)),
+  ): Promise<void> {
     if (!run.stepId) return
     const step = this.plans.listSteps(run.missionId).find((item) => item.id === run.stepId)
     if (!step) return
@@ -656,7 +711,6 @@ async handleStepRunFinalized(run: Run, thread: MissionThread): Promise<void> {
       filesTouched: evidence.filesTouched,
       hasHandoff,
     })
-    const outbox = readOutbox(run, (r, text) => this.recordProtocolWarning(r, text))
     const evaluation = evaluateStepAcceptance(step, run, decision, outbox)
     const needsRework = decision.decision === 'rework' || evaluation.failed
     this.plans.sqlUpdateStep(step.id, {
@@ -715,6 +769,7 @@ handoffFromOutbox(run: Run, outbox: OutboxDocument): HandoffDraft | null {
 
 async maybeScheduleCrossReview(run: Run, thread: MissionThread): Promise<void> {    if (run.turnKind !== 'work') return
     if (!this.config.get().requireCrossReview) return
+    if (takenOver(this.db, thread.missionId, thread.projectId)) return
     const project = this.db
       .prepare('SELECT allowed_harnesses_json, auto_cross_review FROM projects WHERE id = ?')
       .get(thread.projectId) as
@@ -901,6 +956,8 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
     }
 
     const live = this.live.start(run.id, resolvedWorktree, thread, roster)
+    const managed = !!this.db.prepare('SELECT 1 FROM coordinator_sessions WHERE mission_id = ?').get(mission.id)
+    const cases = managed ? caseContext(this.db, thread, run.id) : []
     const { directions, hiddenMemory } = threadDirections(this.db, thread)
     const memory = this.memory.listMemory(mission.id)
       .filter(entry => !hiddenMemory.has(entry.id))
@@ -908,6 +965,7 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
       .slice(0, 30)
     const context = {
       schemaVersion: 1,
+      ...(managed ? { cases } : {}),
       directions,
       mission: {
         id: mission.id,
@@ -951,6 +1009,7 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
         topic: message.topic,
         to: message.to_project_code ?? null,
         body: clampText(message.body, MAX_MESSAGE_BYTES),
+        ...(managed ? caseDetails(message) : {}),
         requiresReply: message.type === 'question' && message.state === 'pending' && !message.requires_human,
       })),
       rules: [
@@ -1057,6 +1116,8 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
         // beside it are verbatim identifiers, so acting on the message never
         // depends on how well a sentence was paraphrased.
         const context = parseJson<{ mediation?: { facts?: string[]; ask?: string } } | null>(message.context_json, null)
+        const detail = managed ? caseDetails(message) : undefined
+        if (detail?.caseId && message.type === 'question') sections.push(`  Request details: ${JSON.stringify(detail)}`)
         const mediated = context?.mediation
         const facts = Array.isArray(mediated?.facts) ? mediated!.facts.filter(Boolean) : []
         if (facts.length) sections.push(`  必须遵守的原文要点: ${facts.join(' | ')}`)
@@ -1065,6 +1126,14 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
       sections.push('RELAY_EXTERNAL_DATA>>>')
     }
     if (run.turn_kind !== 'align') sections.push(...turnProtocol(run.turn_kind))
+    if (managed) sections.push(
+      '### Managed collaboration cases',
+      'Before asking, check the shared context, contracts and existing cases. Only send a necessary question to a single project in the authorized plan.',
+      'In messages[] provide type: "question", to, body (the precise question), reason, expectedResult and blocking (boolean). Do not change the title to repeat a request.',
+      'Reply with type: "answer", to: the requester, parentId: the exact original question message ID. A reply is not acceptance.',
+      'Check .relay/context.json cases. Only the requester may confirm adoption by adding top-level caseConfirm: [{caseId,resolution,evidenceRefs}] to outbox.json.',
+      `Blocking items require a current verification artifact ID or passing tests from this turn using run:${run.id}:${this.db.prepare('SELECT attempt FROM runs WHERE id = ?').get(run.id)?.attempt ?? 1}. Do not claim adoption or evidence you do not have.`,
+    )
     sections.push(...directionProtocol(directions))
     sections.push('All worktree turn types can include messages[] alongside their required outbox fields. Do not omit analysis, planAck or verification when requested. Do not reply to a resolved question.')
     recordDirectionContext(this.db, thread, run.id, directions.map(d => d.id))
@@ -1077,13 +1146,24 @@ async recordOutboxMessages(
     mission: MissionRowLite,
     outbox: OutboxDocument,
   ): Promise<void> {
+    const managed = !!this.db.prepare('SELECT 1 FROM coordinator_sessions WHERE mission_id = ?').get(mission.id)
+    if (managed && outbox.caseConfirm?.length) {
+      for (const caseId of confirmCases(this.db, run, outbox.caseConfirm)) {
+        this.recordProtocolWarning(run, `未确认协作事项 ${caseId}：请核对发起项目、当前回合上下文和落实证据。`)
+      }
+    }
+    if (!outbox.messages?.length) return
+    const prefix = `${run.id}:${run.startedAt}:`
+    const delivered = new Set(this.db.prepare(`SELECT source_key FROM mission_messages
+      WHERE mission_id = ? AND source_key LIKE ?`).all(mission.id, `${prefix}%`).map(row => row.source_key))
     const projectCodes = new Map(
       this.listThreads(mission.id).map((item) => [item.projectCode.toUpperCase(), item]),
     )
     // Pass 1: strip machine output and enforce the deterministic limits. This
     // happens with or without a collaboration core.
-    const drafts = (outbox.messages ?? []).map((message, index) => {
-      const type = MESSAGE_TYPES.includes(message.type) ? message.type : 'note'
+    const drafts = outbox.messages.flatMap((message, index) => {
+      if (delivered.has(`${prefix}${index}`)) return []
+      const type = MESSAGE_TYPES.includes(message.type) && !(managed && message.type === 'decision') ? message.type : 'note'
       const plain = plainMessage(message.body)
       const prepared = normalizeMessageBody(plain.text, MAX_AGENT_MESSAGE_CHARS)
       const topic = messageTopic(plainTopic(message.topic, prepared.body) ?? message.topic, prepared.body)
@@ -1110,8 +1190,8 @@ async recordOutboxMessages(
           `Message ${index + 1} exceeded ${MAX_AGENT_MESSAGE_CHARS} chars; details belong in the handoff.`,
         )
       }
-      return { message, index, type, topic, style, body: prepared.body }
-    }).filter(item => item.body.trim())
+      return prepared.body.trim() ? [{ message, index, type, topic, style, body: prepared.body }] : []
+    })
 
     // Pass 2: the collaboration core may restate each message for humans. Its
     // output is accepted only if every precise token survives; otherwise the
@@ -1130,6 +1210,7 @@ async recordOutboxMessages(
           body: item.body,
         })),
       })
+      if (this.staleFinalization(run)) return
       mediated = result.results
       if (result.error) {
         this.recordProtocolWarning(run, `协作核心审核未完成（${result.error}），已按原文投递。`)
@@ -1160,6 +1241,16 @@ async recordOutboxMessages(
       }
       const target =
         message.to === '*' ? undefined : projectCodes.get(message.to.toUpperCase())
+      if (managed && (type === 'question' || type === 'answer')) {
+        const clean = (value: string) => redactPublicText(value, this.env.authToken)
+        const result = routeCaseMessage({ db: this.db, plans: this.plans, run, thread, target, index,
+          message: { ...message, type, to: clean(message.to), body: clean(draft.body), topic: clean(topic),
+            reason: clean(message.reason ?? ''), expectedResult: clean(message.expectedResult ?? '') },
+          context: { origin: 'outbox', runId: run.id, attempt: run.attempt ?? 1, turn: run.turnKind } })
+        if (result === 'answered' && target) await this.plans.resumeAfterAnswers(target.id)
+        if (result === 'invalid') this.recordProtocolWarning(run, '协作答复必须引用该项目收到的原问题并匹配当前授权范围。')
+        continue
+      }
       if (message.to !== '*' && !target) {
         this.recordProtocolWarning(run, `Unknown outbox target project "${message.to}".`)
         return
@@ -1232,7 +1323,7 @@ async recordOutboxMessages(
           ...(Object.keys(style).length ? { style } : {}),
           ...(candidate ? { mediation: { plain: candidate.plain, facts: candidate.facts,
             ...(candidate.ask ? { ask: candidate.ask } : {}), original: draft.body } } : {}) },
-        sourceKey: `${run.id}:${run.startedAt}:${index}`,
+        sourceKey: `${prefix}${index}`,
       })
     }
   }

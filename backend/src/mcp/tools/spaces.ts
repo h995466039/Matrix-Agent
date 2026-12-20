@@ -1,6 +1,8 @@
 import type { JsonObject, ToolDefinition } from '../types.js'
 import { arrayField, booleanField, emptySchema, enumField, objectField, stringField } from '../schema.js'
 import { routeSchemas } from '../../routes/index.js'
+import { createManagedTask } from '../../coordinator-runtime/session.js'
+import { ApiError } from '../../errors.js'
 import type { CoordinatorConfig } from '../../types.js'
 import type { RelayToolContext } from './shared.js'
 import { parseInput, requireString, optionalBoolean, objectArg, coordinatorSchema } from './shared.js'
@@ -159,6 +161,7 @@ export function spacesTools(context: RelayToolContext): ToolDefinition[] {
             'Task intent. Defaults to build.',
           ),
           startAnalysis: booleanField('Start the initial round immediately (default true).'),
+          managed: booleanField('Use a model coordinator for routing and reports. Implementation still requires explicit plan authorization.'),
         },
         { required: ['spaceId', 'name', 'brief'] },
       ),
@@ -166,6 +169,12 @@ export function spacesTools(context: RelayToolContext): ToolDefinition[] {
       run: async (args) => {
         const spaceId = requireString(args, 'spaceId')
         const input = parseInput(routeSchemas.createSpaceTask, args)
+        if (input.managed) {
+          if (optionalBoolean(args, 'startAnalysis') === false) {
+            throw new ApiError(400, 'VALIDATION_ERROR', '托管任务必须先由协调员选仓。', 'Managed tasks require coordinator routing.')
+          }
+          return { mission: createManagedTask(services, spaceId, input), analysisStarted: false, answerStarted: false }
+        }
         const mission = services.spaces.createTask(spaceId, input)
         services.collaboration.ensureThreadsForMission(mission.id)
         const startAnalysis = optionalBoolean(args, 'startAnalysis') ?? true

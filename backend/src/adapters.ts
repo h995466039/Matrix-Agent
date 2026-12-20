@@ -26,6 +26,8 @@ export interface AdapterRunContext {
   sessionId?: string
   maxLineBytes: number
   tempDir: string
+  coordinatorEnv?: NodeJS.ProcessEnv
+  onProtocolRecord?: (record: Record<string, unknown>) => void
   onEvent: (event: NormalizedAdapterEvent) => void
   onSessionId: (sessionId: string) => void
   onLog: (stream: 'stdout' | 'stderr', line: string) => void
@@ -150,6 +152,7 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
     command: context.command,
     args: options.args,
     cwd: context.cwd,
+    ...(context.coordinatorEnv ? { env: context.coordinatorEnv } : {}),
     ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     stallTimeoutMs: Math.max(1, context.config.stallTimeoutSec) * 1000,
     maxLineBytes: context.maxLineBytes,
@@ -169,6 +172,7 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
       state.sawJson = true
       const previousSession = state.sessionId
       try {
+        context.onProtocolRecord?.(parsed)
         // Keep the original event so the step tracker can derive exactly the
         // steps the engine reported, not a fixed template.
         options.parseLine(parsed, state, (event) =>
@@ -263,13 +267,12 @@ export class PiAdapter extends BaseAdapter {
     const promptPath = path.resolve(context.tempDir, `${context.runId}-${context.attempt}.pi-prompt.md`)
     fs.mkdirSync(context.tempDir, { recursive: true, mode: 0o700 })
     fs.writeFileSync(promptPath, context.prompt, { mode: 0o600, flag: 'w' })
-    const args = [
-      '--mode',
-      'json',
-      '--session-id',
-      sessionId,
-      '--approve',
-    ]
+    const args = ['--mode', 'json']
+    if (context.coordinatorEnv) {
+      args.push('--no-tools', '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files', '--no-prompt-templates', '--no-session')
+    } else {
+      args.push('--session-id', sessionId, '--approve')
+    }
     if (context.provider && context.model) {
       args.push('--provider', context.provider, '--model', context.model)
     } else if (context.model) {
@@ -530,7 +533,25 @@ export class DshAdapter extends BaseAdapter {
     // `dsh` requires an explicit profile. `--json` is the headless event
     // stream. DSH has no model flags: provider/model/reasoning live in the
     // native headless profile.
-    const args = ['--profile', 'headless', '--json', '-']
+    const args = ['--profile', 'headless']
+    if (context.coordinatorEnv) {
+      const overlay = path.join(context.tempDir, 'coordinator.patch.yml')
+      const disabled = [
+        'tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'tool-skill', 'tool-agent-team',
+        'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'tool-web', 'tool-todo', 'tool-goal',
+      ].map(id => ({ id, disabled: true }))
+      const selection = context.model && context.provider ? [{
+        id: 'agent-default-model',
+        config: {
+          provider: context.provider,
+          model: context.model,
+          ...(context.reasoningEffort && context.reasoningEffort !== 'default' ? { reasoningEffort: context.reasoningEffort } : {}),
+        },
+      }] : []
+      fs.writeFileSync(overlay, JSON.stringify([...disabled, ...selection]), { mode: 0o600, flag: 'wx' })
+      args.push('--patch', overlay, '--permission-mode', 'read-only', '--approval-policy', 'never')
+    }
+    args.push('--json', '-')
     return startParsedProcess({
       context,
       args,
@@ -683,9 +704,12 @@ export class OpenCodeAdapter extends BaseAdapter {
       context.tempDir,
       `${context.runId}-${context.attempt}.opencode-prompt.md`,
     )
-    fs.mkdirSync(context.tempDir, { recursive: true, mode: 0o700 })
-    fs.writeFileSync(promptPath, context.prompt, { mode: 0o600, flag: 'w' })
-    const args = ['run', '--format', 'json', '--auto']
+    const args = ['run', '--format', 'json']
+    if (!context.coordinatorEnv) {
+      fs.mkdirSync(context.tempDir, { recursive: true, mode: 0o700 })
+      fs.writeFileSync(promptPath, context.prompt, { mode: 0o600, flag: 'w' })
+      args.push('--auto')
+    }
     if (context.model) {
       const base = context.provider
         ? `${context.provider}/${context.model}`
@@ -696,13 +720,14 @@ export class OpenCodeAdapter extends BaseAdapter {
           : base
       args.push('--model', modelRef)
     }
-    args.push(promptPath)
+    if (!context.coordinatorEnv) args.push(promptPath)
     return startParsedProcess({
       context,
       args,
+      ...(context.coordinatorEnv ? { stdin: context.prompt } : {}),
       parseLine: parseOpenCodeLine,
       cleanup: async () => {
-        await fs.promises.rm(promptPath, { force: true })
+        if (!context.coordinatorEnv) await fs.promises.rm(promptPath, { force: true })
       },
       classify: (state) => {
         const error = completionFailureReason(state)

@@ -12,6 +12,11 @@
 .task-example svg { align-self: center; }
 .task-example button:hover { color: var(--accent-cyan); }
 .task-roster { margin-top: 14px; }
+.task-managed-option { display: flex; align-items: start; gap: 10px; margin: 10px 0 16px; cursor: pointer; }
+.task-managed-option input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent-cyan); }
+.task-managed-option span { flex: 1; overflow-wrap: anywhere; }
+.task-managed-option code { margin-left: 10px; font-size: .9rem; color: var(--accent-cyan); }
+.task-managed-option small { display: block; color: var(--text-secondary); margin-top: 4px; line-height: 1.6; }
 .task-member { display: flex; align-items: center; gap: 12px; min-height: calc(var(--row) - 4px); padding: 9px 0; }
 .task-member + .task-member, .task-repo + .task-repo, .task-entry + .task-entry, .task-step + .task-step { border-top: 1px solid var(--border-subtle); }
 .task-member strong, .task-member code, .member-engine, .task-repo strong, .task-repo code, .task-byline strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -108,7 +113,8 @@
   .desk-start > .desk-quiet { margin-bottom: 14px; }
   .desk-start > .desk-eyebrow, .member-engine { display: none; }
   .workspace .desk-start h1 { margin-top: 0; }
-  .task-choices { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 3px; padding: 19px 0 10px; }
+  .task-choices { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 3px; padding: 19px 0 10px; }
+  :lang(en) .task-choices { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .task-choices button { flex-direction: column; padding: 8px 0; gap: 4px; font-size: .87rem; }
   .desk-start .desk-composer { padding: 13px 11px 10px; }
   .desk-compose-tools .compose-hint { font-size: .83rem; line-height: 1.5; }

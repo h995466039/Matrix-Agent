@@ -81,6 +81,8 @@ export function EngineOrbit({ engines, history = [], stale, onOpenRun, onSetting
   const channel = readings.find(engine => engine.harness === selected)
   const focus = (harness: Harness) => setSelected(current => current === harness ? undefined : harness)
   const calls = source?.runs.filter(run => !channel || run.harness === channel.harness) ?? []
+  const filtered = readings.filter(engine => !channel || engine === channel)
+  const coordinators = filtered.reduce((total, engine) => total + (engine.coordinatorRunning ?? 0), 0)
   const rewind = () => {
     if (archive) return setArchive(undefined)
     setArchive(history)
@@ -106,12 +108,13 @@ export function EngineOrbit({ engines, history = [], stale, onOpenRun, onSetting
       <small>{cursor + 1} / {archive.length} · {text('本次打开以来的调度变化，仅回溯此面板', 'Changes in this session · only this panel rewinds')}</small>
     </div>}
     <footer><Scan size={15} />{stale && !frame ? text('上次记录', 'Last known') : channel ? labels[channel.harness] : text('全部引擎', 'All engines')}
-      <span>{text('占用', 'Busy')} {readings.filter(engine => !channel || engine === channel).reduce((total, engine) => total + engine.running, 0)} · {text('排队', 'Queued')} {readings.filter(engine => !channel || engine === channel).reduce((total, engine) => total + engine.queued, 0)}</span>
+      <span>{text('占用', 'Busy')} {filtered.reduce((total, engine) => total + engine.running, 0)} · {text('排队', 'Queued')} {filtered.reduce((total, engine) => total + engine.queued, 0)}</span>
       {!frame && <button onClick={onSettings}>{text('配置', 'Configure')}<ArrowUpRight size={13} /></button>}
     </footer>
-    {(frame || channel) && <div className="orbit-calls">
-      {!calls.length && <p>{text('没有在途回合', 'No active turns')}</p>}
-      {calls.map(run => <button key={`${run.id}:${run.attempt}`} disabled={!!frame || stale} onClick={() => onOpenRun?.(run)}>
+    {(frame || channel || coordinators > 0) && <div className="orbit-calls">
+      {coordinators > 0 && <p>{text(`协调员占用 ${coordinators} 个槽位`, `${coordinators} slots in use by coordinators`)}</p>}
+      {!calls.length && !coordinators && <p>{text('没有在途回合', 'No active turns')}</p>}
+      {(frame || channel) && calls.map(run => <button key={`${run.id}:${run.attempt}`} disabled={!!frame || stale} onClick={() => onOpenRun?.(run)}>
         <b>{run.projectCode}</b><code>{run.id} / {run.attempt}</code><span>{plainState(run.state, locale)}</span>
       </button>)}
     </div>}

@@ -19,6 +19,49 @@ const ANSI_PATTERN = /\u001b\[[0-9;]*m/g
 const MAX_CASES = 200
 const MAX_TRACE_LINES = 40
 const MAX_TRACE_CHARS = 4000
+const SUMMARY_HINT = /(?:^|[\r\n])\s*(?:[#ℹ]\s*(?:tests|suites|pass|fail|skipped|todo)\b|(?:Test Files|Tests|Snapshots|Time)\b|Ran \d+ tests?\b)|\b\d+\s+(?:passed|failed|skipped)\b/i
+
+/**
+ * Real PI/DSH/OpenCode runs stream JSON protocol lines whose tool results may
+ * contain the test runner output as escaped or nested strings. Expand those
+ * textual values into real lines before looking for summaries or cases.
+ */
+export function expandTestOutputLines(lines: string[]): string[] {
+  const output: string[] = []
+  const push = (value: string) => {
+    for (const part of value.split(/\r?\n/)) output.push(part)
+  }
+  const collect = (value: unknown, depth: number) => {
+    if (depth > 8 || value == null) return
+    if (typeof value === 'string') {
+      if (SUMMARY_HINT.test(value)) push(value)
+      else if (/^[\[{]/.test(value.trim())) {
+        try { collect(JSON.parse(value), depth + 1) } catch { /* plain text */ }
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item, depth + 1)
+      return
+    }
+    if (typeof value === 'object') {
+      for (const item of Object.values(value as Record<string, unknown>)) collect(item, depth + 1)
+    }
+  }
+  for (const raw of lines) {
+    if (!raw) continue
+    output.push(raw)
+    let parsedJson = false
+    if (/^[\[{]/.test(raw.trim())) {
+      try {
+        collect(JSON.parse(raw), 0)
+        parsedJson = true
+      } catch { /* non-JSON log line */ }
+    }
+    if (!parsedJson && /\\[nr]/.test(raw)) push(raw.replace(/\\r\\n|\\n|\\r/g, '\n'))
+  }
+  return output
+}
 
 function cleanLine(value: string): string {
   return value.replace(ANSI_PATTERN, '').replace(/\\[rn]/g, ' ').trimEnd()
@@ -118,7 +161,7 @@ export function parseTestCases(lines: string[]): TestCaseResult[] {
     capture = null
   }
 
-  for (const rawLine of lines) {
+  for (const rawLine of expandTestOutputLines(lines)) {
     const line = cleanLine(rawLine)
     for (const part of line.split('\n')) {
       const trimmed = part.trim()

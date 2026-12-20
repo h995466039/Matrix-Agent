@@ -1,8 +1,32 @@
-# Relay — 本地多项目协作驾驶舱
+# Matrix Agent — 本地多项目 AI 协作工作台
 
-RELAY 是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。
+> **V5 · Conversation Native 基线**：`#/` 为会话首页，`#/conversations/:id` 为会话页；实现范围、真实 PI 证据、能力矩阵与已知限制见 [V5 交接记录](docs/V5_HANDOVER.md) 与 [V5 审计证据](docs/v5-audit/README.md)。旧 V2/V4 页面与深链保持可用（工作台侧栏「会话」进入 V5 入口）。
+
+Matrix Agent（原 Relay）是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。环境变量 `RELAY_*`、数据目录内的 `.relay/` 与应用内 `relay.*` 存储键为兼容旧数据保留原名。
 
 运行时不依赖 Rust、Tauri 或桌面可执行文件。生产模式下 Node 进程同时提供 REST API、SSE 和构建后的 React 控制台。
+
+当前 PC 端界面基线为 [V4 接力现场 · 视觉与交互规格](spec.md)，本轮实现记录见 [V4 交接说明](docs/V4_HANDOVER.md)。按需求本轮只覆盖桌面端，手机端专项不在交付范围。
+
+### V4 接力现场（PC）
+
+- **品牌与视觉**：产品统一更名为 **Matrix Agent**，新标识为 `frontend/public/matrix-agent-mark.svg`；旧 Relay 标识与装饰轨道图已移除。深色/浅色主题改用石墨画布、青绿主色、琥珀待处理、珊瑚失败与翡翠已验证语义色，正文以可读字号与行高优先。
+- **当前接力**：托管任务右侧现场先显示「当前接力」——项目双方、定向关系、状态（等待答复 / 待落实 / 已落实 / 已引用 / 已升级 / 已拒绝）、原话与答复、事项进展和落实证据（消费步骤、专项检查、契约修订、本次尝试）。来源只按记录 ID 精确匹配；引用已有契约/资料时明确显示「未向项目发问」，不画出虚构的往返通信。
+- **主会话**：汇报的来源签可一次点击在右侧查看原始记录，返回后焦点回到原句、主会话滚动位置与原草稿保持不变；多条来源折叠为「另 N 条依据」。输入区同一时间只保留一个可提交编辑器：正式决策与接管说明分别接替或停用常规追问；`@` 只提示本次入选项目并显示引用标签。
+- **工作台与任务导航**：首次接入展示三步起点和一个标注「示意」的接力签，不展示四个零值统计；工作台默认是可操作列表，关系图与列表互斥切换，成员带统一为回合定位带；托管任务一级页签收拢为「对话 / 现场 / 交付 / 更多」，星图、轨道、概览与会话记录仍在更多菜单可达。任务深链支持 `view=chat|site|delivery`。
+- **现场、交付与回放**：现场视图提供项目关系图与等价关系列表，以及往来/分工页签；交付页按未通过、未验证、已豁免、已通过分组展示原始验收条件链路；历史回放使用真实记录带，拖动只本地预览，松手或回车才切换历史视图，并保留「回到现在」与只读边界。
+- **V4.1 补全（PC）**：右栏可「跟随本次尝试」并固定对象，显示「正在跟随 WEB · 第 N 次」，停止跟随不发送执行命令，出现更新尝试时只提示「已开始第 N 次 · 切换查看」；托管任务页头成员带直接显示至多 5 个入选项目与状态，其余进入可搜索 `+N` 列表；新建任务页以目标输入开始，提供问答/调研/开发与更多类型（测试/审查/协调）、托管说明、提交后果预览和候选/参与仓库的引擎角色展开；决策卡按「要决定什么 → 影响项目 → 建议与依据 → 选项及后果」呈现并支持引用建议到草稿。来源签悬停/聚焦会在右栏作轻量强调，已加载的原文不再重复请求。
+- **真实验证**：`RELAY_REAL_ENGINES=1 RELAY_REAL_HARNESSES=PI,DSH npm run test:real-engines` 用本机真实 PI/DSH CLI 跑隔离 work turn；`RELAY_REAL_ENGINES=1 npm run test:real-multi` 驱动真实的双仓只读调研与跨仓开发全流程；`RELAY_REAL_ENGINES=1 npm run test:real-managed` 由真实 PI 协调员（无工具 PM/1 JSON 协议）与真实 PI/DSH 仓库执行者完成最小选仓调研、阶段汇报、真实问答、显式 digest 授权、实现/验证、修订报告门禁与签收。产物见 [真实托管协调员记录](docs/v4-audit/real-managed-coordinator/README.md)、[真实多项目测试记录](docs/v4-audit/real-multi-project/README.md) 与 [真实引擎记录](docs/v4-audit/real-engines/README.md)，验收截图与基准见 [V4 验收索引](docs/v4-audit/README.md)。真实引擎测试消耗本机模型额度，不纳入默认确定性测试；本机隔离测试环境需给 DSH 设置 `DSH_PERMISSION_MODE=danger-full-access` 才能执行测试命令（详见测试记录）。
+
+### V3 任务主会话、协作事项与交付
+
+- **协调员主会话**：托管任务创建后由协调员的独立模型调用选择参与项目并说明排除理由，形成计划后再由用户显式确认授权；普通追问、“可以”“继续”等文字不会授权开工。`GET /api/v1/missions/{missionId}/coordinator` 返回主会话、待决策、协作事项、接管状态与授权摘要；`POST /api/v1/conversations/{missionId}/commands`（必须带幂等键）接受 `ask`、`retry`、`authorize`、`decide`、`takeover`、`project_note`、`handback`。空间协调员 `GET /api/v1/spaces/{spaceId}/coordinator` 只读问答，不派发任务，不读取其他空间项目。
+- **会话记录与回放**：任务 →「会话记录」回看目标、步骤、跨项目往来、公开回复、执行尝试、审批、结果归档、产物和交付决定。`GET /api/v1/missions/{missionId}/conversation?limit=60` 支持互斥的 `before`/`after` 分页；`GET /api/v1/missions/{missionId}/replay?at={seq}` 只返回该条记录之前的事实，不出现之后的答复、产物或签收。托管任务的回放使用同一持久化接口，不依赖浏览器内存快照。
+- **项目接管**：参与项目中可查看执行者、在途/排队回合、关联依赖与等待原因，并「接管此项目」；接管只暂停该项目的自动新回合并允许公开补充说明，不会强杀在途进程；交还时重新核对影响修订，仍有待审批/暂缓/待授权时明确记录「已交还，尚未续派」。接管令牌不写入 URL、会话正文、提示词或离线档案，任务取消后旧凭据失效。
+- **跨项目协作事项**：授权内的定向请求走 `CollaborationCase` 流程（请求 → 发送 → 答复 → 发起方确认落实），并记录请求、合并、引用、升级、决定和解决事件；无依据的猜测关系只交给协调员升级。硬依赖由 `caseConfirm` 的 `consumerStepId`、`checkId` 与当前尝试的验证证据共同关闭，契约依赖还需匹配 `contractRevision`，任意绿色测试不能替代专项验收。用户决策按根因合并；拒绝不会增加预算、回合或恢复阻塞。
+- **目标级交付与验收矩阵**：托管任务交付按原始验收条件逐行核对「验收条件 → 工作包 → 项目 → 尝试 → 检查 → 结论」，未拆分为步骤或尚未通过的原始条件会阻止签收；计划步骤矩阵同时列出。签收还要求当前计划授权、验证摘要、协调员针对本次修订的有效报告、无待决事项/未解决协作事项/在途回合/待完成归档，以及配置为必需时的跨仓联调通过。签收只记录决定，不合并、推送或发布分支。详细接口以 [V3 规格](spec.v3.md) 与 [交接记录](docs/V3_HANDOVER.md) 为准。
+- **离线可读档案**：数据目录 `archives/spaces/{spaceId}/missions/{missionId}/` 自动生成 `STATUS.md`、`CONVERSATION.md`、`COORDINATOR.md`、`COLLABORATION.md`、`DELIVERY.md`、`DECISIONS.md`、`artifacts.json` 与 `projects/`。`DELIVERY.md` 列出交付修订、协调员报告、原始验收条件覆盖与校验和；非空间任务使用 `unscoped`。停机时先看 `STATUS.md` 的序号与生成时间，其他文件序号不同表示尚未形成一致快照；产物索引不替代实际文件备份。
+- **安全与升级**：记录不转录原始终端、工具载荷或私有推理，展示与档案会遮盖常见凭据但不保证识别所有敏感文本；请保护数据目录并勿把档案提交到仓库。升级前请停服备份数据目录；启动自动迁移到 SQLite v23，旧任务保持只读投影，不补造历史授权或验收证据。
 
 ### V2 指挥台
 
@@ -12,7 +36,7 @@ RELAY 是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `nod
 - 「Agent 团队」区分档案、默认仓库和实际调用；「交付中心」按待签收、返工中、已签收查看任务，核对执行尝试、提交、产物校验和及联调修订。签收不合并分支。使用 `#/team`、`#/deliveries`、`#/blueprint`、`#/missions?mission=…` 和 `#/now?space=…&run=…&attempt=…` 可恢复相应工作区或对象。
 - 在「任务蓝图」选择工作包后点「复制版本链接」，或在全局待办点「聚焦此项」后复制地址栏。链接只携带定位信息，不带草稿正文。审批、升级和裁决按类型与 ID 核对，已处理项不会替换成下一条。
 - 「交付溯源」逐步展示工作包或计划步骤 → 执行回合与尝试 → 提交和产物。点「固定此修订」后复制地址栏；证据变化时，旧链接不显示签收操作。已签收的证据按当时保存的记录展示，旧任务不补造工作包。
-- 升级时首次启动自动迁移至 SQLite v16，建议先停服务备份本机数据目录。没有蓝图的旧任务不会补造分工确认或验证摘要。
+- 没有蓝图的旧任务不会补造分工确认或验证摘要。
 
 ### 从工作台到交付
 
@@ -33,7 +57,7 @@ RELAY 是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `nod
 详见[本次审视记录与边界](docs/COCKPIT_REVIEW.md)，其中包含联调程序格式和回执协议。
 前端改版请先看[驾驶舱实际使用审视](docs/COCKPIT_USAGE_AUDIT.md)：包含跨空间写锁争用、审批误报、协作现场与手机首屏的实测截图、复跑步骤和验收标准。
 
-V2 设计与后续开发：[产品规格](spec.md) · [可点击设计稿](docs/design/index.html) · [Blueprint 与 Agent HUD 调研](docs/design/research.md) · [接口与状态边界](docs/design/contracts.md)。设计稿可在本地浏览器直接打开，仅使用模拟数据。
+V2 历史设计：[可点击设计稿](docs/design/index.html) · [Blueprint 与 Agent HUD 调研](docs/design/research.md) · [接口与状态边界](docs/design/contracts.md)。设计稿可在本地浏览器直接打开，仅使用模拟数据。
 
 ## 快速开始
 
@@ -93,7 +117,8 @@ frontend/ (React/Vite) ── /api/v1 ──> backend/ (Fastify)
 
 - **存储**：单个 SQLite 数据库（默认 `backend/data/relay.db`），WAL 模式；迁移由 `PRAGMA user_version` 管理。
 - **前端**：React 19 + Vite；构建产物 `frontend/dist` 由后端静态托管，深链接回退到 `index.html`。
-- **实时性**：运行 stdout/stderr 以 `run.log.chunk` 推送；状态、步骤、Diff、协作消息通过 SSE 推送。
+- **实时性与可恢复性**：运行 stdout/stderr 以 `run.log.chunk` 推送；状态、步骤、Diff、协作消息通过 SSE 推送。引擎结束后的协作汇总、handoff 和交付证据由持久化终结账本接管：状态为 `pending` / `running` / `retrying` / `completed`，失败会记录原因并指数退避重试，服务重启会自动接管，控制台可见并支持手动重试，不再依赖易丢失的异步日志。
+- Finalization hooks are bounded by a 90-second timeout and a 120-second database lease. A timed-out hook is retried only after its lease expires; the lease fence prevents a late worker from overwriting a newer attempt. The underlying callback cannot be force-cancelled, so idempotent collaboration writes remain required.
 - **隔离**：每个运行使用 Git Worktree；`.relay/` 不进入 Diff。
 - **引擎配置**：Settings 可读取/写入 PI、DSH、OpenCode 的原生配置（带时间戳备份），并在每次运行中快照 `provider/model/reasoningEffort`。
 - **仓库智能体与公共智能体**：仓库线程 + Harness 就是仓库自己的执行智能体；`custom_agents` 保存公共能力池，可在项目注册表中设为某个仓库默认拉起的专项角色。仓库智能体执行任务时按需拉起公共智能体处理专项动作，每次调用上下文隔离，可被多个仓库并发拉起。
@@ -200,7 +225,7 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 
 ## API
 
-`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/missions/:id/memory`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/accept、memory、`/missions/:id/runs/:runId/review`（手动异构对抗审查）；`PUT /config` 保存平台设置；`PATCH` 用于 space、mission、thread、handoff、project agent binding、memory；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations`、`verifications` 与 `memory` 供星图渲染。
+`GET /api/v1/bootstrap`, `/config`, `/engines/config`, `/projects`, `/directories`（本机目录浏览）, `/spaces`, `/spaces/:id/tasks`, `/agents`, `/missions`, `/missions/:id/collaboration`, `/missions/:id/analysis`, `/missions/:id/decisions`, `/missions/:id/memory`, `/inbox`, `/runs`, `/runs/:id/{logs,diff}`, `/artifacts`, `/approvals`, `/events/stream`（SSE，支持 `Last-Event-ID`）；`PUT /engines/:harness/config` 读取/写入原生引擎配置；`POST` 用于 create space/task、analysis、dispatch（多仓库）、implement、plan/approve、register/create/edge/relation/turn/launch/message/reply/escalation/decide/cancel/retry/retry-finalization/accept、memory、`/missions/:id/runs/:runId/review`（手动异构对抗审查）；`PUT /config` 保存平台设置；`PATCH` 用于 space、mission、thread、handoff、project agent binding、memory；`POST/PATCH/DELETE /agents/:id` 管理公共 Agent 档案，派发载荷可携带 `agentId`。`GET /missions/:id/collaboration` 返回 `relations`、`verifications` 与 `memory` 供星图渲染。`retry-finalization` 只重试结果归档，不会重新运行 Agent。
 
 `guide` / `pause` / `resume` 对 CLI 流式适配器返回 `422 CAPABILITY_UNSUPPORTED`，这是明确的能力边界，不是占位实现。
 

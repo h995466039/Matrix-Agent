@@ -9,6 +9,22 @@ import type { Run } from '../types'
  * mappers that used to live inside App's subscription effect.
  */
 export function applyRunEvent(runs: Run[], type: string, payload: unknown): Run[] {
+  if (type === 'run.finalization.updated' && payload && typeof payload === 'object') {
+    const event = payload as {
+      runId?: string
+      attempt?: number
+      finalization?: Run['finalization']
+    }
+    if (!event.runId || !event.finalization) return runs
+    let touched = false
+    const next = runs.map((run) => {
+      if (run.id !== event.runId || (event.attempt !== undefined && event.attempt !== (run.attempt ?? 1))) return run
+      touched = true
+      return { ...run, finalization: event.finalization }
+    })
+    return touched ? next : runs
+  }
+
   if (type === 'run.updated' && payload && typeof payload === 'object') {
     const event = payload as { runId?: string; patch?: Partial<Run> }
     const { patch } = event

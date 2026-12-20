@@ -10,18 +10,21 @@ export interface BroadcastEvent {
   runId?: string | null
   missionId?: string | null
   projectId?: string | null
+  conversationId?: string | null
 }
 
 export interface EventScope {
   runId?: string
   missionId?: string
   projectId?: string
+  conversationId?: string
 }
 
 export interface StoredEvent extends BroadcastEvent {
   runId: string | null
   missionId: string | null
   projectId: string | null
+  conversationId: string | null
 }
 
 type Listener = (event: BroadcastEvent) => void
@@ -44,8 +47,8 @@ export class EventBus {
     // can share the same monotonic stream without writing a row per line.
     this.db
       .prepare(
-        `INSERT INTO sse_events(seq, event_type, payload_json, run_id, mission_id, project_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sse_events(seq, event_type, payload_json, run_id, mission_id, project_id, conversation_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         seq,
@@ -54,6 +57,7 @@ export class EventBus {
         scope.runId ?? null,
         scope.missionId ?? null,
         scope.projectId ?? null,
+        scope.conversationId ?? null,
         createdAt,
       )
     const event: BroadcastEvent = {
@@ -64,6 +68,7 @@ export class EventBus {
       runId: scope.runId ?? null,
       missionId: scope.missionId ?? null,
       projectId: scope.projectId ?? null,
+      conversationId: scope.conversationId ?? null,
     }
     this.broadcast(event)
     return event
@@ -83,6 +88,7 @@ export class EventBus {
       runId: scope.runId ?? null,
       missionId: scope.missionId ?? null,
       projectId: scope.projectId ?? null,
+      conversationId: scope.conversationId ?? null,
     }
     this.broadcast(event)
     return event
@@ -122,9 +128,13 @@ export class EventBus {
       clauses.push('project_id = ?')
       parameters.push(scope.projectId)
     }
+    if (scope.conversationId) {
+      clauses.push('conversation_id = ?')
+      parameters.push(scope.conversationId)
+    }
     const rows = this.db
       .prepare(
-        `SELECT seq, event_type, payload_json, created_at, run_id, mission_id, project_id
+        `SELECT seq, event_type, payload_json, created_at, run_id, mission_id, project_id, conversation_id
          FROM sse_events WHERE ${clauses.join(' AND ')} ORDER BY seq ASC LIMIT ?`,
       )
       .all(...parameters, Math.max(1, Math.min(limit, 20_000))) as Array<{
@@ -135,6 +145,7 @@ export class EventBus {
       run_id: string | null
       mission_id: string | null
       project_id: string | null
+      conversation_id: string | null
     }>
     return rows.map((row) => ({
       seq: Number(row.seq),
@@ -144,23 +155,26 @@ export class EventBus {
       runId: row.run_id,
       missionId: row.mission_id,
       projectId: row.project_id,
+      conversationId: row.conversation_id,
     }))
   }
 
   appendRunEvent(
     runId: string,
-    event: Omit<RunEvent, 'id' | 'time'>,
+    event: Omit<RunEvent, 'id' | 'time'> & { attemptId?: string },
   ): RunEvent {
     const run = this.db
-      .prepare('SELECT mission_id, project_id FROM runs WHERE id = ?')
-      .get(runId) as { mission_id: string; project_id: string } | undefined
+      .prepare('SELECT mission_id, project_id, work_conversation_id FROM runs WHERE id = ?')
+      .get(runId) as
+      | { mission_id: string; project_id: string; work_conversation_id?: string | null }
+      | undefined
     if (!run) throw new Error(`Cannot append event to unknown run ${runId}`)
     const id = makeId('EV')
     const time = nowIso()
     this.db
       .prepare(
-        `INSERT INTO run_events(id, run_id, time, kind, text, text_en, detail, detail_en, tool)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO run_events(id, run_id, time, kind, text, text_en, detail, detail_en, tool, attempt_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -172,6 +186,7 @@ export class EventBus {
         event.detail ?? null,
         event.detailEn ?? event.detail ?? null,
         event.tool ?? null,
+        event.attemptId ?? null,
       )
     const runEvent: RunEvent = {
       id,
@@ -188,7 +203,12 @@ export class EventBus {
     this.emit(
       'run.event.appended',
       { runId, event: runEvent },
-      { runId, missionId: run.mission_id, projectId: run.project_id },
+      {
+        runId,
+        missionId: run.mission_id,
+        projectId: run.project_id,
+        ...(run.work_conversation_id ? { conversationId: run.work_conversation_id } : {}),
+      },
     )
     return runEvent
   }

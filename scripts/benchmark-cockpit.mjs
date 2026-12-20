@@ -76,6 +76,13 @@ async function afterPaint(page) {
   }))
 }
 
+async function openGraph(page) {
+  const graph = page.getByRole('button', { name: /^(关系图|Graph)$/ })
+  await graph.waitFor()
+  if (await page.locator('.turn-node[data-turn]').count() === 0) await graph.click()
+  await page.locator('.turn-node[data-turn]').first().waitFor()
+}
+
 async function actionableTurn(page) {
   await page.waitForFunction(() => {
     const card = document.querySelector('.turn-node[data-turn][aria-pressed="false"]:enabled')
@@ -120,7 +127,7 @@ async function measure(browser, baseURL, services) {
   const [bootstrap, cockpit] = await Promise.all([
     page.waitForResponse('**/api/v1/bootstrap').then(response => response.json()),
     page.waitForResponse('**/api/v1/cockpit').then(response => response.json()),
-    page.goto('/').then(() => actionableTurn(page)),
+    page.goto('/').then(async () => { await openGraph(page); return actionableTurn(page) }),
   ])
   assert.equal(bootstrap.data.spaces.length, dataset.spaces)
   assert.ok(bootstrap.data.runs.length <= 120 && bootstrap.data.runs.every(run => !run.events?.length))
@@ -130,6 +137,7 @@ async function measure(browser, baseURL, services) {
   const times = { warmStart: [], cachedSwitch: [], eventToUI: [] }
   for (let index = 0; index < samples; index++) {
     await page.reload({ waitUntil: 'domcontentloaded' })
+    await openGraph(page)
     times.warmStart.push(await actionableTurn(page))
   }
   let selected = await switchTurn(page)

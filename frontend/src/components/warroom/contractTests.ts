@@ -231,7 +231,7 @@ export function buildContractTestPlan(
     ...testLines,
     '```',
     '',
-    `> ${zh ? '计划由 RELAY 本地生成，不写数据库；请补充真实 fixture 与适配器调用。' : 'Generated locally by RELAY with no database write. Fill in real fixtures and adapter calls.'}`,
+    `> ${zh ? '计划由 Matrix Agent 本地生成，不写数据库；请补充真实 fixture 与适配器调用。' : 'Generated locally by Matrix Agent with no database write. Fill in real fixtures and adapter calls.'}`,
   ].join('\n')
 
   return {

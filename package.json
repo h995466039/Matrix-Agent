@@ -1,8 +1,8 @@
 {
-  "name": "relay",
+  "name": "matrix-agent",
   "private": true,
   "version": "0.1.0",
-  "description": "RELAY local multi-repository collaboration control plane",
+  "description": "Matrix Agent local multi-repository AI collaboration workbench",
   "scripts": {
     "setup": "npm --prefix backend install && npm --prefix frontend install",
     "dev": "concurrently -n api,web -c blue,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
@@ -11,15 +11,29 @@
     "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck",
     "test": "npm --prefix backend test && npm --prefix frontend test && npm --prefix frontend run typecheck && npm --prefix frontend run lint",
     "test:acceptance": "node tests/ui/run-all.mjs",
+    "test:real-engines": "node tests/e2e/real-engine-smoke.mjs",
+    "test:real-multi": "node tests/e2e/real-multi-project.mjs",
+    "test:real-managed": "node tests/e2e/real-managed-coordinator.mjs",
+    "test:v5": "npm --prefix backend run test:v5 && npm --prefix frontend test",
+    "test:v5-ui": "node tests/e2e/v5-conversation-ui.mjs",
+    "test:v5-collab-ui": "node tests/e2e/v5-collaboration-ui.mjs",
+    "test:v5-m4-ui": "node tests/e2e/v5-m4-ui.mjs",
+    "test:v5-real-pi": "node tests/e2e/v5-real-pi.mjs",
     "test:warroom": "node scripts/e2e-warroom.mjs",
     "test:console": "node tests/e2e/console-smoke.mjs",
     "benchmark": "node scripts/benchmark.mjs",
     "benchmark:cockpit": "node scripts/benchmark-cockpit.mjs",
+    "benchmark:conversation": "node scripts/benchmark-conversation.mjs",
+    "benchmark:source": "node scripts/benchmark-source.mjs",
     "measure:mediation": "cd backend && node --import tsx ../scripts/measure-mediation.mjs",
     "mcp": "npm --prefix backend run mcp",
-    "install:pi": "npm --prefix backend run build && node scripts/install-pi-control-plane.mjs"
+    "install:pi": "npm --prefix backend run build && node scripts/install-pi-control-plane.mjs",
+    "desktop:prepare": "node scripts/prepare-desktop.mjs",
+    "desktop:dev": "npm run build && node scripts/prepare-desktop.mjs && tauri dev",
+    "desktop:build": "npm run build && node scripts/prepare-desktop.mjs && tauri build"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "concurrently": "^9.2.1"
   }
 }

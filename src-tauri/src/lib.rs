@@ -1,0 +1,352 @@
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const PORT: u16 = 4080;
+const BRIDGE_SCRIPT: &str = include_str!("desktop-bridge.js");
+
+struct BackendState {
+    child: Option<Child>,
+}
+
+struct LaunchLayout {
+    node: PathBuf,
+    script: PathBuf,
+    cwd: PathBuf,
+    data_dir: Option<PathBuf>,
+    log_dir: Option<PathBuf>,
+}
+
+fn relay_healthy(port: u16) -> bool {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let timeout = Duration::from_millis(400);
+    let mut stream = match TcpStream::connect_timeout(&address, timeout) {
+        Ok(stream) => stream,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    let text = String::from_utf8_lossy(&response);
+    text.starts_with("HTTP/1.1 200") && text.contains("\"dbOk\"")
+}
+
+fn port_available(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+// Tauri's resource resolver returns extended-length Windows paths (\\?\F:\...).
+// Node's module loader mis-parses the \\?\ prefix as a drive root, so strip it
+// before handing paths to the bundled runtime.
+fn simplify_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = text.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
+}
+
+fn resolve_layout(app: &tauri::AppHandle) -> Result<LaunchLayout, String> {
+    if cfg!(debug_assertions) {
+        let repo_root = std::env::var_os("RELAY_REPO_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."))
+            });
+        let node = std::env::var_os("RELAY_NODE_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }));
+        return Ok(LaunchLayout {
+            node,
+            script: repo_root.join("backend").join("scripts").join("start-local.mjs"),
+            cwd: repo_root,
+            data_dir: None,
+            log_dir: None,
+        });
+    }
+
+    let resource_dir = app
+        .path()
+        .resource_dir()
+        .map(simplify_path)
+        .map_err(|error| format!("cannot resolve resource dir: {error}"))?;
+    let relay_dir = resource_dir.join("relay");
+    let node = relay_dir
+        .join("node")
+        .join(if cfg!(windows) { "node.exe" } else { "node" });
+    let script = relay_dir
+        .join("backend")
+        .join("scripts")
+        .join("start-local.mjs");
+    if !node.exists() {
+        return Err(format!("bundled Node runtime is missing: {}", node.display()));
+    }
+    if !script.exists() {
+        return Err(format!("bundled backend is missing: {}", script.display()));
+    }
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map(simplify_path)
+        .map_err(|error| format!("cannot resolve app data dir: {error}"))?;
+    Ok(LaunchLayout {
+        node,
+        script,
+        cwd: relay_dir.join("backend"),
+        data_dir: Some(app_data.join("data")),
+        log_dir: Some(app_data.join("logs")),
+    })
+}
+
+fn start_backend(app: &tauri::AppHandle) -> Result<BackendState, String> {
+    // Another relay instance (browser dev server or a second desktop launch)
+    // already owns the port: attach to it instead of fighting over SQLite.
+    if relay_healthy(PORT) {
+        return Ok(BackendState { child: None });
+    }
+    if !port_available(PORT) {
+        return Err(format!(
+            "port {PORT} is already in use by another process. Stop it or relaunch Matrix Agent."
+        ));
+    }
+
+    let layout = resolve_layout(app)?;
+    let mut command = Command::new(&layout.node);
+    command
+        .arg(&layout.script)
+        .current_dir(&layout.cwd)
+        .env("RELAY_HOST", "127.0.0.1")
+        .env("RELAY_PORT", PORT.to_string())
+        .stdin(Stdio::null());
+
+    if let Some(data_dir) = &layout.data_dir {
+        fs::create_dir_all(data_dir)
+            .map_err(|error| format!("cannot create data dir {}: {error}", data_dir.display()))?;
+        command.env("RELAY_DATA_DIR", data_dir);
+    }
+
+    let mut log_path = None;
+    if !cfg!(debug_assertions) {
+        if let Some(log_dir) = &layout.log_dir {
+            fs::create_dir_all(log_dir)
+                .map_err(|error| format!("cannot create log dir {}: {error}", log_dir.display()))?;
+            let path = log_dir.join("desktop-backend.log");
+            let log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|error| format!("cannot open backend log {}: {error}", path.display()))?;
+            let log_err = log
+                .try_clone()
+                .map_err(|error| format!("cannot duplicate backend log handle: {error}"))?;
+            command.stdout(Stdio::from(log)).stderr(Stdio::from(log_err));
+            log_path = Some(path);
+        }
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start backend ({}): {error}", layout.node.display()))?;
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if relay_healthy(PORT) {
+            return Ok(BackendState { child: Some(child) });
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "backend exited before becoming ready ({status}).{}",
+                    log_suffix(log_path.as_deref())
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Err(format!("cannot observe backend process: {error}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            stop_child(&mut child);
+            return Err(format!(
+                "backend did not become ready within 30 seconds.{}",
+                log_suffix(log_path.as_deref())
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn log_suffix(path: Option<&Path>) -> String {
+    match path {
+        Some(path) => format!(" See {}", path.display()),
+        None => String::new(),
+    }
+}
+
+fn stop_child(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn stop_backend(state: &Mutex<BackendState>) {
+    if let Ok(mut guard) = state.lock() {
+        if let Some(mut child) = guard.child.take() {
+            stop_child(&mut child);
+        }
+    }
+}
+
+#[tauri::command]
+fn desktop_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn desktop_toggle_maximize(window: tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+fn desktop_close(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn desktop_shell_info() -> serde_json::Value {
+    serde_json::json!({
+        "platform": std::env::consts::OS,
+        "version": env!("CARGO_PKG_VERSION")
+    })
+}
+
+#[tauri::command]
+async fn desktop_save_text_file(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+) -> Result<bool, String> {
+    let dialog_app = app.clone();
+    let suggested = name.clone();
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_file_name(&suggested)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| format!("save dialog failed: {error}"))?;
+
+    let Some(file_path) = selected else {
+        return Ok(false);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|error| format!("invalid save path: {error}"))?;
+    fs::write(&path, content).map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn desktop_notify(app: tauri::AppHandle, title: String, body: String) {
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![
+            desktop_minimize,
+            desktop_toggle_maximize,
+            desktop_close,
+            desktop_shell_info,
+            desktop_save_text_file,
+            desktop_notify,
+        ])
+        .setup(|app| {
+            let backend = match start_backend(app.handle()) {
+                Ok(state) => state,
+                Err(message) => {
+                    eprintln!("[matrix-agent] {message}");
+                    app.dialog()
+                        .message(message.clone())
+                        .title("Matrix Agent")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    return Err(std::io::Error::new(std::io::ErrorKind::Other, message).into());
+                }
+            };
+            app.manage(Mutex::new(backend));
+
+            let url = format!("http://127.0.0.1:{PORT}/")
+                .parse()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+            WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::External(url))
+                .title("Matrix Agent")
+                .inner_size(1440.0, 900.0)
+                .min_inner_size(1024.0, 680.0)
+                .decorations(false)
+                .resizable(true)
+                .center()
+                .initialization_script(BRIDGE_SCRIPT)
+                .build()?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Matrix Agent");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<Mutex<BackendState>>() {
+                stop_backend(&state);
+            }
+        }
+    });
+}

@@ -59,7 +59,7 @@ export class PageErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('RELAY view render failed', error, info.componentStack)
+    console.error('Matrix Agent view render failed', error, info.componentStack)
   }
 
   componentDidUpdate(previous: PageErrorBoundaryProps): void {

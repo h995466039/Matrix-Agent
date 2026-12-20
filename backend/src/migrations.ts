@@ -1,8 +1,20 @@
 import type { RelayDatabase } from './db.js'
+import { migrateConversations } from './conversation/schema.js'
+import { migrateCaseHistory, migrateCoordinator, migrateManagedWakeups } from './coordinator-runtime/schema.js'
+import { migrateSpaceSession } from './coordinator-runtime/space.js'
+import { migrateTakeovers } from './coordinator-runtime/takeover.js'
+import { migrateCollaborationCases } from './collaboration-broker/index.js'
+import {
+  migrateWorkConversationsV5,
+  migrateWorkConversationsV25,
+  migrateWorkConversationsV26,
+  migrateWorkConversationsV27,
+  migrateWorkConversationsV28,
+} from './work-conversation/schema.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 16
+export const SCHEMA_VERSION = 28
 
 interface MissionRow {
   id: string
@@ -800,6 +812,194 @@ CREATE INDEX IF NOT EXISTS idx_assignment_start ON assignment_starts(mission_id)
 `)
 }
 
+function migrateV17(db: RelayDatabase): void {
+  // The collaboration finalizer runs after a run reaches a terminal state.
+  // Persist its progress separately so crashes, transient failures and retries
+  // are visible and resumable instead of disappearing in a fire-and-forget hook.
+  db.exec(`
+CREATE TABLE IF NOT EXISTS run_finalization_jobs (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  attempt INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  next_retry_at TEXT,
+  lease_until TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_run_finalization_due
+  ON run_finalization_jobs(state, next_retry_at, lease_until);
+-- Only recover legacy runs with an explicit collaboration obligation that
+-- still has no handoff. Replaying every historical terminal run on first boot
+-- would duplicate old messages and exchanges whose hooks already succeeded.
+INSERT INTO run_finalization_jobs(
+  run_id, attempt, state, attempts, last_error, next_retry_at, lease_until,
+  started_at, completed_at, updated_at
+)
+SELECT
+  runs.id, runs.attempt, 'pending', 0, NULL, NULL, NULL,
+  COALESCE(runs.ended_at, runs.created_at), NULL, COALESCE(runs.ended_at, runs.updated_at)
+FROM runs
+JOIN missions mission ON mission.id = runs.mission_id
+LEFT JOIN mission_steps step ON step.run_id = runs.id AND step.mission_id = runs.mission_id
+LEFT JOIN mission_plans plan ON plan.id = mission.plan_id
+WHERE runs.state = 'waiting'
+  AND runs.thread_id IS NOT NULL
+  AND runs.review_required = 1
+  AND runs.handoff_artifact_id IS NULL
+  AND mission.phase NOT IN ('completed', 'canceled')
+  AND mission.status NOT IN ('completed', 'canceled')
+  AND NOT EXISTS (
+    SELECT 1 FROM mission_threads thread
+    WHERE thread.id = runs.thread_id AND thread.state IN ('review', 'completed', 'canceled')
+  )
+  AND (
+    step.id IS NULL OR (
+      step.run_id = runs.id
+      AND step.state NOT IN ('done', 'canceled')
+      AND COALESCE(step.acceptance_state, 'pending') NOT IN ('accepted', 'waived')
+      AND (plan.id IS NULL OR plan.state <> 'superseded')
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM mission_steps replacement
+    WHERE replacement.mission_id = runs.mission_id AND replacement.thread_id = runs.thread_id
+      AND replacement.run_id IS NOT NULL AND replacement.run_id <> runs.id
+      AND replacement.state NOT IN ('done', 'canceled')
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM run_finalization_jobs job
+    WHERE job.run_id = runs.id AND job.attempt = runs.attempt
+  );
+UPDATE runs
+SET trigger_message_id = (
+  SELECT question.id FROM mission_messages question
+  WHERE question.mission_id = runs.mission_id
+    AND question.type = 'question' AND question.author_type = 'human'
+    AND question.source_key = runs.mission_id || ':ask-round'
+    AND question.state = 'pending'
+  LIMIT 1
+)
+WHERE runs.trigger_message_id IS NULL
+  AND runs.state = 'completed'
+  AND runs.thread_id IS NOT NULL
+  AND runs.turn_kind = 'answer'
+  AND runs.turn_state IN ('queued', 'running')
+  AND runs.turn_index = 1
+  AND EXISTS (
+    SELECT 1 FROM missions mission
+    WHERE mission.id = runs.mission_id AND mission.phase = 'analyzing'
+      AND mission.intent = 'ask' AND mission.status NOT IN ('completed', 'canceled')
+  )
+  AND (
+    SELECT COUNT(*) FROM mission_messages question
+    WHERE question.mission_id = runs.mission_id
+      AND question.type = 'question' AND question.author_type = 'human'
+      AND question.source_key = runs.mission_id || ':ask-round'
+      AND question.state = 'pending'
+  ) = 1
+  AND NOT EXISTS (
+    SELECT 1 FROM mission_messages delivery
+    WHERE delivery.mission_id = runs.mission_id
+      AND delivery.thread_id = runs.thread_id
+      AND delivery.author_type = 'agent'
+      AND delivery.source_key IN (
+        runs.id || ':answer',
+        runs.id || ':attempt-' || runs.attempt || ':answer'
+      )
+  );
+INSERT INTO run_finalization_jobs(
+  run_id, attempt, state, attempts, last_error, next_retry_at, lease_until,
+  started_at, completed_at, updated_at
+)
+SELECT
+  runs.id, runs.attempt, 'pending', 0, NULL, NULL, NULL,
+  COALESCE(runs.ended_at, runs.created_at), NULL, COALESCE(runs.ended_at, runs.updated_at)
+FROM runs
+JOIN missions mission ON mission.id = runs.mission_id
+JOIN mission_threads thread ON thread.id = runs.thread_id AND thread.mission_id = runs.mission_id
+WHERE runs.state = 'completed'
+  AND runs.thread_id IS NOT NULL
+  AND mission.phase = 'analyzing'
+  AND mission.status NOT IN ('completed', 'canceled')
+  AND runs.turn_kind = 'analysis'
+  AND runs.turn_state IN ('queued', 'running')
+  AND EXISTS (
+    SELECT 1 FROM json_each(json_extract(mission.analysis_json, '$.candidates')) candidate
+    WHERE upper(json_extract(candidate.value, '$.projectCode')) = upper((SELECT code FROM projects WHERE id = runs.project_id))
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(json_extract(mission.analysis_json, '$.reports')) report
+    WHERE upper(json_extract(report.value, '$.projectCode')) = upper((SELECT code FROM projects WHERE id = runs.project_id))
+  )
+  AND COALESCE(json_extract(runs.analysis_json, '$.state'), '') <> 'reported'
+  AND NOT EXISTS (
+    SELECT 1 FROM run_finalization_jobs job
+    WHERE job.run_id = runs.id AND job.attempt = runs.attempt
+  );
+INSERT INTO run_finalization_jobs(
+  run_id, attempt, state, attempts, last_error, next_retry_at, lease_until,
+  started_at, completed_at, updated_at
+)
+SELECT
+  runs.id, runs.attempt, 'pending', 0, NULL, NULL, NULL,
+  COALESCE(runs.ended_at, runs.created_at), NULL, COALESCE(runs.ended_at, runs.updated_at)
+FROM runs
+JOIN missions mission ON mission.id = runs.mission_id
+JOIN mission_plans plan ON plan.id = mission.plan_id
+JOIN mission_plan_acks ack ON ack.plan_id = plan.id AND ack.thread_id = runs.thread_id
+WHERE runs.state = 'completed'
+  AND runs.thread_id IS NOT NULL
+  AND mission.phase = 'aligning'
+  AND mission.status NOT IN ('completed', 'canceled')
+  AND runs.turn_kind = 'align'
+  AND runs.turn_state IN ('queued', 'running')
+  AND runs.task = 'Align plan v' || plan.version
+  AND ack.state = 'pending'
+  AND NOT EXISTS (
+    SELECT 1 FROM run_finalization_jobs job
+    WHERE job.run_id = runs.id AND job.attempt = runs.attempt
+  );
+INSERT INTO run_finalization_jobs(
+  run_id, attempt, state, attempts, last_error, next_retry_at, lease_until,
+  started_at, completed_at, updated_at
+)
+SELECT
+  runs.id, runs.attempt, 'pending', 0, NULL, NULL, NULL,
+  COALESCE(runs.ended_at, runs.created_at), NULL, COALESCE(runs.ended_at, runs.updated_at)
+FROM runs
+JOIN missions mission ON mission.id = runs.mission_id
+JOIN mission_threads thread ON thread.id = runs.thread_id AND thread.mission_id = runs.mission_id
+JOIN mission_messages question ON question.mission_id = mission.id
+  AND question.type = 'question' AND question.author_type = 'human'
+  AND question.source_key = mission.id || ':ask-round' AND question.state = 'pending'
+WHERE runs.state = 'completed'
+  AND runs.thread_id IS NOT NULL
+  AND mission.phase = 'analyzing'
+  AND mission.status NOT IN ('completed', 'canceled')
+  AND runs.turn_kind = 'answer'
+  AND runs.turn_state IN ('queued', 'running')
+  AND (
+    runs.trigger_message_id = question.id OR
+    (runs.trigger_message_id IS NULL AND runs.turn_index = 1)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM mission_messages delivery
+    WHERE delivery.mission_id = mission.id
+      AND delivery.thread_id = runs.thread_id
+      AND delivery.author_type = 'agent'
+      AND delivery.source_key IN (runs.id || ':answer', runs.id || ':attempt-' || runs.attempt || ':answer')
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM run_finalization_jobs job
+    WHERE job.run_id = runs.id AND job.attempt = runs.attempt
+  );
+`)
+}
+
 export function runMigrations(db: RelayDatabase): void {
   let version = schemaVersion(db)
   if (version < 1) {
@@ -903,6 +1103,82 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateV16(db)
       db.exec('PRAGMA user_version = 16')
+    })
+  }
+  if (version < 17) {
+    db.transaction(() => {
+      migrateV17(db)
+      db.exec('PRAGMA user_version = 17')
+    })
+  }
+  if (version < 18) {
+    db.transaction(() => {
+      migrateConversations(db)
+      db.exec('PRAGMA user_version = 18')
+    })
+  }
+  if (version < 19) {
+    db.transaction(() => {
+      migrateCoordinator(db)
+      db.exec('PRAGMA user_version = 19')
+    })
+  }
+  if (version < 20) {
+    db.transaction(() => {
+      migrateSpaceSession(db)
+      db.exec('PRAGMA user_version = 20')
+    })
+  }
+  if (version < 21) {
+    db.transaction(() => {
+      migrateCollaborationCases(db)
+      migrateManagedWakeups(db)
+      migrateCaseHistory(db)
+      db.exec('PRAGMA user_version = 21')
+    })
+  }
+  if (version < 22) {
+    db.transaction(() => {
+      migrateTakeovers(db)
+      db.exec('PRAGMA user_version = 22')
+    })
+  }
+  if (version < 23) {
+    db.transaction(() => {
+      addColumn(db, 'case_events', 'consumer_step_id', 'TEXT')
+      addColumn(db, 'case_events', 'check_id', 'TEXT')
+      addColumn(db, 'case_events', 'contract_revision', 'TEXT')
+      db.exec('PRAGMA user_version = 23')
+    })
+  }
+  if (version < 24) {
+    db.transaction(() => {
+      migrateWorkConversationsV5(db)
+      db.exec('PRAGMA user_version = 24')
+    })
+  }
+  if (version < 25) {
+    db.transaction(() => {
+      migrateWorkConversationsV25(db)
+      db.exec('PRAGMA user_version = 25')
+    })
+  }
+  if (version < 26) {
+    db.transaction(() => {
+      migrateWorkConversationsV26(db)
+      db.exec('PRAGMA user_version = 26')
+    })
+  }
+  if (version < 27) {
+    db.transaction(() => {
+      migrateWorkConversationsV27(db)
+      db.exec('PRAGMA user_version = 27')
+    })
+  }
+  if (version < 28) {
+    db.transaction(() => {
+      migrateWorkConversationsV28(db)
+      db.exec('PRAGMA user_version = 28')
     })
   }
   db.prepare(

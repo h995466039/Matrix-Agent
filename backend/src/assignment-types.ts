@@ -79,8 +79,11 @@ export interface Proposal extends ProposalInput {
   startedAt?: string
 }
 
+export const managedStart = Symbol('managedStart')
+
 export interface StartAuthorization {
   expectedPlanId?: string
   expectedPlanVersion?: number
   confirmationId?: string
+  [managedStart]?: string
 }

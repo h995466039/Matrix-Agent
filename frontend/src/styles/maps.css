@@ -28,8 +28,6 @@
 .task-map .wr-nx-timeline { bottom: 16px; z-index: 15; }
 .task-map .wr-nx-core img, .task-map .wr-core img, .task-map .wr-mobile-core img { filter: drop-shadow(0 0 10px #4779ff50); }
 [data-theme='dark'] .task-map.is-cinematic { background: radial-gradient(ellipse at 50% 50%, #18336480, transparent 70%), radial-gradient(#4465a766 .8px, transparent 1px) center/21px 21px #070d1d; }
-[data-motion='reduced'] :is(.wr-particle, animateMotion) { display: none; }
-@media (prefers-reduced-motion: reduce) { .wr-particle, .wr-nexus animateMotion { display: none; } }
 .task-map .wr-nx-tool, .task-map .wr-nx-layer, .task-map .wr-nx-presets { flex-shrink: 0; }
 .task-map :is(.wr-nx-layer, .wr-nx-preset, .wr-nx-layer em, .wr-nx-tool, .wr-nx-layers__title) { font-size: 12px; }
 .task-map .wr-nx-layer { min-height: 28px; }

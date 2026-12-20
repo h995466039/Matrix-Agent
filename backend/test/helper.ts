@@ -28,7 +28,7 @@ if (process.env.NODE_TEST_CONTEXT) {
   })
 }
 
-export function fixtureCommand(name: 'fake-pi' | 'fake-dsh' | 'fake-opencode'): string {
+export function fixtureCommand(name: 'fake-pi' | 'fake-dsh' | 'fake-opencode' | 'case-pi'): string {
   const scriptPath = path.join(FIXTURES_DIR, `${name}.mjs`)
   if (process.platform === 'win32') {
     wrapperRoot ??= makeTempDir('relay-test-cli-')

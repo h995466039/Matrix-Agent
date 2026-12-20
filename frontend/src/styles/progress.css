@@ -16,6 +16,21 @@
 .delivery-panel dt, .delivery-actions span, .delivery-return label { font-size: .89rem; color: var(--text-secondary); }
 .delivery-panel dd { font-size: 1.45rem; font-weight: 600; margin: 1px 0; }
 .delivery-panel .delivery-note { color: var(--accent-amber); font-size: .9rem; margin-block: 7px; overflow-wrap: anywhere; }
+.managed-handoff { padding-block: 12px; border-bottom: 1px solid var(--border-medium); overflow-wrap: anywhere; }
+.managed-handoff h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 1rem; margin: 0; }
+.managed-handoff p { margin: 7px 0; white-space: pre-wrap; line-height: 1.65; }
+.managed-handoff code { font: .84rem var(--font-mono); color: var(--text-secondary); }
+.managed-handoff summary { cursor: pointer; margin-top: 12px; color: var(--accent-cyan); }
+.managed-handoff details section { border-left: 2px solid var(--border-medium); padding-left: 12px; margin-block: 12px; }
+.managed-handoff details span { color: var(--text-secondary); margin-left: 8px; }
+.managed-handoff ul { padding-left: 15px; line-height: 1.65; }
+.managed-handoff li[data-state=failed] { color: var(--accent-rose); }
+.managed-handoff .delivery-requirements { margin-block: 12px; }
+.managed-handoff .delivery-requirements h4 { margin: 0 0 8px; font-size: .95rem; color: var(--accent-cyan); }
+.managed-handoff .delivery-requirements section { border-left: 2px solid var(--border-medium); padding-left: 12px; margin-block: 10px; display: grid; gap: 4px; }
+.managed-handoff .delivery-requirements section[data-state=passed] { border-left-color: var(--accent-emerald); }
+.managed-handoff .delivery-requirements section[data-state=failed] { border-left-color: var(--accent-rose); }
+.managed-handoff .delivery-requirements section[data-state=unverified] { border-left-color: var(--accent-amber); }
 .delivery-note summary { cursor: pointer; }
 .delivery-note p { margin: 4px 0 0 22px; }
 .delivery-actions { justify-content: flex-end; }
@@ -43,8 +58,8 @@
 .turn-line summary { padding-block: 12px; cursor: pointer; list-style: none; font-size: .91rem; }
 .turn-line summary::-webkit-details-marker { display: none; }
 .turn-line summary:hover, .turn-line[open] summary { color: var(--accent-cyan); }
-.turn-line summary svg { color: var(--text-muted); transition: transform .16s; }
-.turn-line[open] summary svg { transform: rotate(180deg); }
+.turn-line summary > svg { color: var(--text-muted); transition: transform .16s; }
+.turn-line[open] summary > svg { transform: rotate(180deg); }
 .turn-line code { max-width: 25%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .turn-line time, .turn-line small, .turn-line > div > span { color: var(--text-muted); font: .78rem var(--font-mono); }
 .turn-line small { min-width: 8ch; text-align: right; }

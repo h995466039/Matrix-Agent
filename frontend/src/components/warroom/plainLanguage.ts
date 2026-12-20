@@ -15,15 +15,24 @@ const PROTOCOL: Record<string, string> = {
 }
 
 export function runSummary(run: Run, locale: Locale) {
-  // A completed CLI turn may still have its pre-acceptance summary on disk.
-  const settled = run.state === 'completed' || run.state === 'passed'
-  const zh = run.blockedReason || (settled && run.currentActivity) || run.result.summary || run.currentActivity || run.lastEvent
-  const en = run.blockedReasonEn || (settled && run.currentActivityEn) || run.result.summaryEn || run.currentActivityEn || run.lastEventEn
-  return locale === 'zh' ? PROTOCOL[zh] ?? zh : en || zh
+  const localized = (original?: string, english?: string) =>
+    (locale === 'en' && english?.trim()) || original?.trim() || english?.trim() || ''
+  const blocked = localized(run.blockedReason, run.blockedReasonEn)
+  if (blocked) return blocked
+  const output = localized(run.engineResult, run.engineResultEn)
+  const summary = localized(run.result.summary, run.result.summaryEn)
+  const activity = localized(run.currentActivity, run.currentActivityEn) || localized(run.lastEvent, run.lastEventEn)
+  const status = locale === 'zh' && Object.hasOwn(PROTOCOL, activity) ? PROTOCOL[activity] : activity
+  if (run.state === 'completed' || run.state === 'passed' || run.state === 'waiting') return output || summary || status
+  if (run.state === 'failed' || run.state === 'canceled' || run.state === 'blocked') return summary || status || output
+  return status || summary || output
 }
 
 export function messageTopic(topic: string | undefined, locale: Locale) {
   if (!topic) return ''
+  if (topic.startsWith('plan-aligned:')) return locale === 'zh' ? '分工已对齐' : 'Plan aligned'
+  if (topic === 'analysis-plan') return locale === 'zh' ? '计划摘要' : 'Plan summary'
+  if (topic === 'decision-resolved') return locale === 'zh' ? '决策已记录' : 'Decision recorded'
   if (topic.startsWith('plan-ack:')) return locale === 'zh' ? '方案对齐' : 'Plan alignment'
   if (topic.startsWith('analysis:')) return locale === 'zh' ? '仓库分析' : 'Repository analysis'
   return topic

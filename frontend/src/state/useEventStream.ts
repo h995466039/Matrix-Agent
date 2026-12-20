@@ -3,8 +3,11 @@ import { subscribeToEvents } from '../api'
 import type { Run } from '../types'
 import { applyRunEvent } from './runUpdates'
 
+export const conversationUpdates = new EventTarget()
+
 interface EventStreamOptions {
   missionId: string | undefined
+  trackManagedDelivery?: boolean
   snapshotSeq?: number
   refreshAll: (quiet?: boolean) => Promise<void>
   loadSnapshot: (missionId: string) => Promise<void>
@@ -21,6 +24,7 @@ interface EventStreamOptions {
  */
 export function useEventStream({
   missionId,
+  trackManagedDelivery,
   snapshotSeq,
   refreshAll,
   loadSnapshot,
@@ -31,6 +35,8 @@ export function useEventStream({
   const snapshotTimer = useRef<number | null>(null)
   const watermark = useRef(snapshotSeq)
   const activeMission = useRef(missionId)
+  const trackDelivery = useRef(trackManagedDelivery)
+  useEffect(() => { trackDelivery.current = trackManagedDelivery }, [trackManagedDelivery])
   useEffect(() => { watermark.current = snapshotSeq }, [snapshotSeq])
   useEffect(() => { activeMission.current = missionId }, [missionId])
 
@@ -57,6 +63,8 @@ export function useEventStream({
       onOpen: () => {
         lastSeen = 0
         setConnected(true)
+        conversationUpdates.dispatchEvent(new Event('space:connected'))
+        if (activeMission.current) conversationUpdates.dispatchEvent(new Event(activeMission.current))
         scheduleRefresh(150)
         scheduleSnapshot(200)
       },
@@ -65,6 +73,17 @@ export function useEventStream({
       },
       onEvent: (type, payload, seq) => {
         if (type === 'run.log.chunk') return
+        if (type === 'conversation.updated') {
+          const mission = (payload as { missionId?: string } | null)?.missionId
+          if (mission) conversationUpdates.dispatchEvent(new Event(mission))
+          if (mission && mission === activeMission.current && trackDelivery.current) scheduleSnapshot(200)
+          return
+        }
+        if (type === 'space.coordinator.changed') {
+          const space = (payload as { spaceId?: string } | null)?.spaceId
+          if (space) conversationUpdates.dispatchEvent(new Event(`space:${space}`))
+          return
+        }
         if (!seq || watermark.current === undefined) {
           scheduleRefresh(350)
           scheduleSnapshot(350)
@@ -77,6 +96,17 @@ export function useEventStream({
           if (event.runId && event.patch) {
             setRuns((current) => applyRunEvent(current, type, payload))
             if (event.patch.state || event.patch.attempt !== undefined) { scheduleRefresh(350); scheduleSnapshot(350) }
+            return
+          }
+        }
+        if (type === 'run.finalization.updated' && payload && typeof payload === 'object') {
+          const event = payload as { runId?: string; finalization?: { state?: string } }
+          if (event.runId && event.finalization) {
+            setRuns((current) => applyRunEvent(current, type, payload))
+            if (event.finalization.state === 'completed' || event.finalization.state === 'retrying') {
+              scheduleRefresh(350)
+              scheduleSnapshot(350)
+            }
             return
           }
         }

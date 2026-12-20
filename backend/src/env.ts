@@ -17,6 +17,10 @@ export interface RuntimeEnvironment {
   integrationRunner?: string
   integrationRequired: boolean
   mediatorCommand?: string
+  attachmentMaxBytes: number
+  attachmentMimeTypes: string[]
+  attachmentRetentionDays: number
+  attachmentMaxCount: number
   webDir: string
   requestBodyLimitBytes: number
   artifactPreviewBytes: number
@@ -98,6 +102,39 @@ export function loadEnvironment(
     integrationRunner: overrides.integrationRunner ?? source.RELAY_INTEGRATION_RUNNER?.trim(),
     integrationRequired: overrides.integrationRequired ?? envBoolean(source.RELAY_INTEGRATION_REQUIRED, false),
     mediatorCommand: overrides.mediatorCommand ?? source.RELAY_MEDIATOR_COMMAND?.trim(),
+    attachmentMaxBytes: clampInt(
+      overrides.attachmentMaxBytes ??
+        source.MATRIX_ATTACHMENT_MAX_BYTES ??
+        source.RELAY_ATTACHMENT_MAX_BYTES,
+      10 * 1024 * 1024,
+      1,
+      100 * 1024 * 1024,
+    ),
+    attachmentMimeTypes: (
+      overrides.attachmentMimeTypes ??
+      (source.MATRIX_ATTACHMENT_MIME_TYPES ??
+        source.RELAY_ATTACHMENT_MIME_TYPES ??
+        'text/plain,text/markdown,application/json,image/png,image/jpeg,image/webp,application/pdf')
+        .split(',')
+    )
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+    attachmentRetentionDays: clampInt(
+      overrides.attachmentRetentionDays ??
+        source.MATRIX_ATTACHMENT_RETENTION_DAYS ??
+        source.RELAY_ATTACHMENT_RETENTION_DAYS,
+      7,
+      1,
+      365,
+    ),
+    attachmentMaxCount: clampInt(
+      overrides.attachmentMaxCount ??
+        source.MATRIX_ATTACHMENT_MAX_COUNT ??
+        source.RELAY_ATTACHMENT_MAX_COUNT,
+      20,
+      1,
+      500,
+    ),
     webDir: path.resolve(
       overrides.webDir ??
         source.RELAY_WEB_DIR ??

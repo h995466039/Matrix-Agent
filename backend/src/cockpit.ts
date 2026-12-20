@@ -1,11 +1,12 @@
 import { dispatchBlocker } from './cockpit-gates.js'
 import { assignmentBlocked } from './assignment-gates.js'
+import { takenOver } from './coordinator-runtime/takeover.js'
 import type { CockpitAgent, CockpitEngine, CockpitLock, CockpitRequest, CockpitRun, CockpitSnapshot } from './cockpit-types.js'
 import { loadDeliveries } from './collaboration/delivery.js'
 import { loadDispatchHolds } from './collaboration/dispatch-control.js'
 import type { RelayDatabase } from './db.js'
 import { notFound } from './errors.js'
-import type { PlatformConfig } from './types/domain.js'
+import type { Harness, PlatformConfig } from './types/domain.js'
 import { nowIso, parseJson } from './util.js'
 
 function* batches(ids: string[]) {
@@ -57,7 +58,9 @@ function pendingRequests(db: RelayDatabase): CockpitRequest[] {
     (left.createdAt ?? '').localeCompare(right.createdAt ?? '') || left.id.localeCompare(right.id))
 }
 
-function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: string): CockpitSnapshot {
+type CoordinatorUsage = (harness: Harness) => number
+
+function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: string, usage?: CoordinatorUsage): CockpitSnapshot {
   const snapshotSeq = Number(db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM sse_events').get()?.seq)
   const generatedAt = nowIso()
   const timestamp = Date.parse(generatedAt)
@@ -76,16 +79,26 @@ function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: strin
     run.started_at AS startedAt, run.elapsed_seconds AS elapsedSeconds, run.created_at AS createdAt, run.updated_at AS updatedAt,
     run.current_activity AS currentActivity, run.current_activity_en AS currentActivityEn,
     run.thread_id AS threadId, run.agent_id AS agentId, run.agent_name AS agentName, run.agent_accent AS agentAccent,
-    run.agent_icon AS agentIcon, run.turn_kind AS turnKind, run.turn_state AS turnState, run.step_id AS stepId
+    run.agent_icon AS agentIcon, run.turn_kind AS turnKind, run.turn_state AS turnState, run.step_id AS stepId,
+    finalization.state AS finalizationState, finalization.attempts AS finalizationAttempts,
+    finalization.last_error AS finalizationLastError, finalization.next_retry_at AS finalizationNextRetryAt,
+    finalization.started_at AS finalizationStartedAt, finalization.completed_at AS finalizationCompletedAt,
+    finalization.updated_at AS finalizationUpdatedAt
     FROM runs run JOIN missions mission ON mission.id = run.mission_id JOIN projects project ON project.id = run.project_id
     LEFT JOIN spaces space ON space.id = mission.space_id
+    LEFT JOIN run_finalization_jobs finalization
+      ON finalization.run_id = run.id AND finalization.attempt = run.attempt
     WHERE run.state IN ('running','queued','paused','waiting','blocked')
       OR run.id IN (SELECT writer_lock FROM projects WHERE writer_lock IS NOT NULL AND writer_lock != '')
+      OR finalization.state <> 'completed'
     ORDER BY run.created_at, run.rowid`).all() as unknown as Array<CockpitRun & { canceled: number }>
   const locks = db.prepare(`SELECT id AS projectId, code AS projectCode, writer_lock AS holderRunId
     FROM projects WHERE writer_lock IS NOT NULL AND writer_lock != '' ORDER BY code`).all() as unknown as CockpitLock[]
-  const engines: CockpitEngine[] = config.harnesses.map(({ harness, enabled, maxConcurrency }) =>
-    ({ harness, enabled, maxConcurrency, running: 0, queued: 0 }))
+  const engines: CockpitEngine[] = config.harnesses.map(({ harness, enabled, maxConcurrency }) => {
+    const coordinatorRunning = usage?.(harness) ?? 0
+    return { harness, enabled, maxConcurrency, running: coordinatorRunning, queued: 0,
+      ...(coordinatorRunning ? { coordinatorRunning } : {}) }
+  })
   const engineById = new Map(engines.map((engine) => [engine.harness, engine]))
   const canceledMissions = new Set<string>()
   const queuedMissions = new Set<string>()
@@ -94,12 +107,40 @@ function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: strin
   const summary = { running: 0, queued: 0, waiting: 0, paused: 0, blocked: 0, pendingActions: requests.length }
   let coverage: CockpitSnapshot['coverage'] = 'complete'
   for (const { canceled, ...run } of rows) {
+    const finalizationRow = run as CockpitRun & {
+      finalizationState?: string | null
+      finalizationAttempts?: number | null
+      finalizationLastError?: string | null
+      finalizationNextRetryAt?: string | null
+      finalizationStartedAt?: string | null
+      finalizationCompletedAt?: string | null
+      finalizationUpdatedAt?: string | null
+    }
+    if (finalizationRow.finalizationState) {
+      finalizationRow.finalization = {
+        state: finalizationRow.finalizationState as NonNullable<CockpitRun['finalization']>['state'],
+        attempts: Number(finalizationRow.finalizationAttempts) || 0,
+        ...(finalizationRow.finalizationLastError ? { lastError: finalizationRow.finalizationLastError } : {}),
+        ...(finalizationRow.finalizationNextRetryAt ? { nextRetryAt: finalizationRow.finalizationNextRetryAt } : {}),
+        startedAt: finalizationRow.finalizationStartedAt ?? finalizationRow.createdAt,
+        ...(finalizationRow.finalizationCompletedAt ? { completedAt: finalizationRow.finalizationCompletedAt } : {}),
+        updatedAt: finalizationRow.finalizationUpdatedAt ?? finalizationRow.updatedAt,
+      }
+      delete finalizationRow.finalizationState
+      delete finalizationRow.finalizationAttempts
+      delete finalizationRow.finalizationLastError
+      delete finalizationRow.finalizationNextRetryAt
+      delete finalizationRow.finalizationStartedAt
+      delete finalizationRow.finalizationCompletedAt
+      delete finalizationRow.finalizationUpdatedAt
+    }
     for (const key of Object.keys(run) as Array<keyof CockpitRun>) {
       if (run[key] === null) delete run[key]
     }
     allRuns.set(run.id, run)
     const state = run.state
-    if (state !== 'running' && state !== 'queued' && state !== 'paused' && state !== 'waiting' && state !== 'blocked') continue
+    const finalizationPending = run.finalization?.state !== undefined && run.finalization.state !== 'completed'
+    if (state !== 'running' && state !== 'queued' && state !== 'paused' && state !== 'waiting' && state !== 'blocked' && !finalizationPending) continue
     if (canceled) canceledMissions.add(run.missionId)
     if (state === 'queued') queuedMissions.add(run.missionId)
     if (state === 'running' || state === 'queued') {
@@ -115,7 +156,9 @@ function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: strin
     if (spaceId && run.spaceId !== spaceId) continue
     runs.push(run)
     projectIds.add(run.projectId)
-    summary[state]++
+    if (state === 'running' || state === 'queued' || state === 'waiting' || state === 'paused' || state === 'blocked') {
+      summary[state]++
+    }
   }
   const scopedLocks = locks.filter((lock) => !spaceId || projectIds.has(lock.projectId))
   const lockByProject = new Map(scopedLocks.map((lock) => [lock.projectId, lock]))
@@ -144,6 +187,7 @@ function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: strin
       const blocker = dispatchBlocker({
         id: run.id, projectId: run.projectId, harness: run.harness, turnKind: run.turnKind, turnState: run.turnState,
         canceled: canceledMissions.has(run.missionId), holdId: holdIds.get(run.missionId),
+        get takeover() { return takenOver(db, run.missionId, run.projectId) },
         get assignmentBlocked() { return assignmentBlocked(db, run.missionId, { ...run, runId: run.id }) },
         running: engine.running, enabled: engine.enabled, maxConcurrency: engine.maxConcurrency,
         oneWriterPerRepo: config.oneWriterPerRepo, holderRunId: lock?.holderRunId, holderAttempt: lock?.holderAttempt,
@@ -172,10 +216,10 @@ function readSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: strin
   }
 }
 
-export function cockpitSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: string): CockpitSnapshot {
+export function cockpitSnapshot(db: RelayDatabase, config: PlatformConfig, spaceId?: string, usage?: CoordinatorUsage): CockpitSnapshot {
   db.exec('SAVEPOINT cockpit_read')
   try {
-    return readSnapshot(db, config, spaceId)
+    return readSnapshot(db, config, spaceId, usage)
   } finally {
     db.exec('RELEASE SAVEPOINT cockpit_read')
   }

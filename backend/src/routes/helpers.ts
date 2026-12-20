@@ -117,8 +117,10 @@ export function matchesSseScope(
   event: BroadcastEvent,
   missionId?: string,
   runId?: string,
+  conversationId?: string,
 ): boolean {
   if (runId && event.runId !== runId) return false
   if (missionId && event.missionId !== missionId) return false
+  if (conversationId && event.conversationId !== conversationId) return false
   return true
 }

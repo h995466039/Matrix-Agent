@@ -97,15 +97,16 @@ function packageChanges(db: RelayDatabase, content: ProposalInput): string[] {
   return changes
 }
 
-function planProjection(db: RelayDatabase, missionId: string, packages: WorkPackage[], contracts: string[]) {
+export function executionScope(db: RelayDatabase, missionId: string) {
   const plan = currentPlan(db, missionId)
   if (!plan) return undefined
   const mission = db.prepare('SELECT brief, name, intent, project_ids_json FROM missions WHERE id = ?').get(missionId)!
-  const threads = db.prepare('SELECT id, role, agent_id, initial_task, current_goal FROM mission_threads WHERE mission_id = ?').all(missionId)
+  const threads = db.prepare('SELECT id, project_id, role, agent_id, initial_task, current_goal FROM mission_threads WHERE mission_id = ?').all(missionId)
   const byId = new Map(threads.map(thread => [thread.id, thread]))
   const requirements: string[] = []
   const extraChecks: string[] = []
-  const steps: AssignmentStep[] = listSteps(db, missionId).filter(step => step.planId === plan.id).map(step => {
+  const plannedSteps = listSteps(db, missionId).filter(step => step.planId === plan.id)
+  const steps: AssignmentStep[] = plannedSteps.map(step => {
     const thread = byId.get(step.threadId ?? '')
     requirements.push(JSON.stringify([step.threadId, thread?.initial_task, thread?.current_goal]))
     for (const check of step.acceptanceChecks.filter(check => check.required)) {
@@ -124,6 +125,13 @@ function planProjection(db: RelayDatabase, missionId: string, packages: WorkPack
   const edges = db.prepare(`SELECT from_thread_id, to_thread_id, gate FROM mission_edges
     WHERE mission_id = ? AND gate = 'upstream_passed' ORDER BY from_thread_id, to_thread_id`).all(missionId)
   const scope = [mission.name, mission.intent, mission.brief, sorted(JSON.parse(String(mission.project_ids_json))), steps, requirements.sort(), interfaces, edges]
+  return { plan, steps, plannedSteps, threads: byId, scope, interfaces, edges, extraChecks }
+}
+
+function planProjection(db: RelayDatabase, missionId: string, packages: WorkPackage[], contracts: string[]) {
+  const execution = executionScope(db, missionId)
+  if (!execution) return undefined
+  const { plan, steps, scope, interfaces, edges, extraChecks } = execution
   const differences: string[] = []
   const packageByStep = new Map<string, string>()
   for (const step of steps) {

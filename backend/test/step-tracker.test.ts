@@ -44,6 +44,38 @@ test('PI events become tool and assistant steps with a final result', () => {
   assert.equal(tracker.finalText(), 'PHASE 3 RESULT OK')
 })
 
+test('PI accepts only assistant text, not prompts, tool messages or status metadata', () => {
+  const tracker = new StepTracker()
+  for (const message of [
+    { role: 'user', content: 'Review this repository' },
+    { role: 'toolResult', toolCallId: 'call-1', content: [{ type: 'text', text: 'file contents' }] },
+    { role: 'assistant', content: [], status: 'completed', stopReason: 'stop' },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Checking…' }, { type: 'toolCall', name: 'read' }],
+      stopReason: 'toolUse',
+    },
+  ]) {
+    assert.equal(tracker.apply('PI', { type: 'message_end', message }), false)
+  }
+  assert.equal(tracker.finalText(), undefined)
+  assert.equal(tracker.steps().length, 0)
+  tracker.apply('PI', {
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'internal', status: 'completed' },
+        { type: 'text', text: '结果' },
+        { type: 'text', text: '建议' },
+      ],
+      stopReason: 'stop',
+    },
+  })
+  tracker.apply('PI', { type: 'agent_settled', aborted: false })
+  assert.equal(tracker.finalText(), '结果\n建议')
+})
+
 test('PI message_end stopReason=error fails the run step', () => {
   const tracker = new StepTracker()
   tracker.apply('PI', {
@@ -77,6 +109,19 @@ test('DSH status/tool/final events are tracked', () => {
   assert.equal(tracker.finalText(), 'DSH DONE')
 })
 
+test('DSH completion without text neither invents an answer nor replaces the last text', () => {
+  for (const text of [undefined, '仓库中未发现配置文件。']) {
+    const tracker = new StepTracker()
+    const reason = { kind: 'completed' }
+    tracker.apply('DSH', { type: 'status', phase: 'step_start', turn: 1, step: 1 })
+    if (text) tracker.apply('DSH', { type: 'text', text })
+    tracker.apply('DSH', { type: 'status', phase: 'turn_end', turn: 1, reason })
+    tracker.apply('DSH', { type: 'final', sessionId: 'session-1', reason })
+    assert.equal(tracker.steps().at(-1)?.state, 'done')
+    assert.equal(tracker.finalText(), text)
+  }
+})
+
 test('OpenCode step/tool/text events are tracked and unknown events stay empty', () => {
   const tracker = new StepTracker()
   assert.equal(tracker.apply('OPENCODE', { type: 'step_start' }), true)
@@ -95,6 +140,7 @@ test('OpenCode step/tool/text events are tracked and unknown events stay empty',
     true,
   )
   tracker.apply('OPENCODE', { type: 'step_finish', part: { reason: 'stop' } })
+  tracker.apply('OPENCODE', { type: 'done', message: { status: 'completed' } })
   tracker.finish('done')
   assert.equal(tracker.finalText(), 'OPENCODE RESULT')
   assert.ok(tracker.steps().some((step) => step.label === '工具 · edit'))
@@ -105,6 +151,28 @@ test('OpenCode step/tool/text events are tracked and unknown events stay empty',
   assert.equal(empty.apply('OPENCODE', {}), false)
   assert.equal(empty.apply('OTHER', { type: 'agent_start' }), false)
   assert.equal(empty.steps().length, 0)
+})
+
+test('long answers survive in full while each engine keeps a short step preview', () => {
+  const text = `${'正文📋'.repeat(1_000)}\n结论：可以发布。`
+  for (const [harness, event] of [
+    ['PI', { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } }],
+    ['DSH', { type: 'final', reason: { kind: 'completed' }, text }],
+    ['OPENCODE', { type: 'text', part: { type: 'text', text } }],
+  ] as const) {
+    const tracker = new StepTracker()
+    tracker.apply(harness, event)
+    assert.equal(tracker.finalText(), text, harness)
+    assert.equal(tracker.steps().at(-1)?.summary, `${'正文📋'.repeat(80)}…`, harness)
+  }
+})
+
+test('oversized answers keep both ends without splitting Unicode code points', () => {
+  const tracker = new StepTracker()
+  tracker.apply('DSH', { type: 'text', text: `开头${'📋'.repeat(40_000)}结尾` })
+  const text = tracker.finalText() ?? ''
+  assert.equal([...text].length, 32_000)
+  assert.match(text, /^开头📋+…📋+结尾$/u)
 })
 
 test('test summary parsing rejects agent prose and accepts machine summaries', () => {

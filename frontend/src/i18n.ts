@@ -69,7 +69,7 @@ export interface CopyDictionary {
 
 export const copy: Record<Locale, CopyDictionary> = {
   zh: {
-    meta: { documentTitle: 'Relay — 多项目协作驾驶舱' },
+    meta: { documentTitle: 'Matrix Agent — 多项目 AI 协作工作台' },
     states: {
       run: {
         running: '运行中',
@@ -226,7 +226,7 @@ export const copy: Record<Locale, CopyDictionary> = {
     },
   },
   en: {
-    meta: { documentTitle: 'Relay — Mission control' },
+    meta: { documentTitle: 'Matrix Agent — Multi-project AI collaboration' },
     states: {
       run: {
         running: 'Running',

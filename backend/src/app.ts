@@ -13,6 +13,9 @@ import { WorktreeManager } from './git.js'
 import { ArtifactService } from './artifact-service.js'
 import { RunManager } from './run-manager.js'
 import { CollaborationService } from './collaboration-service.js'
+import { startConversationSync } from './conversation/sync.js'
+import { startCoordinatorRuntime } from './coordinator-runtime/runtime.js'
+import { startSpaceSession } from './coordinator-runtime/space.js'
 import { CoordinatorService } from './coordinator.js'
 import { AgentService } from './agent-service.js'
 import { SpaceService } from './space-service.js'
@@ -26,6 +29,8 @@ import { registerRoutes, type RelayServices } from './routes/index.js'
 import { RelayMcpServer } from './mcp/server.js'
 import { registerMcpHttp } from './mcp/http.js'
 import { ApiError, sendError } from './errors.js'
+import { HarnessHandshake } from './harnesses/probe.js'
+import { WorkConversationService } from './work-conversation/service.js'
 
 export interface RelayAppInstance {
   app: FastifyInstance
@@ -52,6 +57,10 @@ export async function createRelayApp(
             level: env.logLevel,
           },
     bodyLimit: env.requestBodyLimitBytes,
+  })
+
+  app.addContentTypeParser('multipart/form-data', { parseAs: 'buffer' }, (_request, body, done) => {
+    done(null, body)
   })
 
   await app.register(cors, {
@@ -190,6 +199,18 @@ export async function createRelayApp(
     coordinator,
     managerLogger,
   )
+  const harnessHandshake = new HarnessHandshake(env, config)
+  const conversations = new WorkConversationService({
+    db,
+    env,
+    config,
+    events,
+    workspace,
+    handshake: harnessHandshake,
+    runs,
+    approvals,
+    logger: managerLogger,
+  })
   coordinator.setDependencySync((missionId) =>
     collaboration.syncMissionDependencies(missionId),
   )
@@ -226,8 +247,68 @@ export async function createRelayApp(
     idempotency,
     collaboration,
     coordinator,
+    conversations,
     startedAtMs: Date.now(),
   }
+  conversations.start()
+
+  // Once a legacy Mission is explicitly claimed by a V5 conversation it has a
+  // single owner. Legacy write endpoints reject changes instead of writing a
+  // second source of truth; legacy reads and deep links remain available.
+  app.addHook('onRequest', async (request, reply) => {
+    const method = request.method.toUpperCase()
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return
+    const pathname = (request.url.split('?')[0] ?? '').replace(/\/+$/, '')
+    let missionId: string | undefined
+    const missionMatch = /^\/api\/v1\/missions\/([^/]+)(?:\/|$)/.exec(pathname)
+    const commandMatch = /^\/api\/v1\/conversations\/([^/]+)\/commands$/.exec(pathname)
+    if (missionMatch) {
+      try { missionId = decodeURIComponent(missionMatch[1]!) } catch { missionId = missionMatch[1] }
+    } else if (commandMatch) {
+      try { missionId = decodeURIComponent(commandMatch[1]!) } catch { missionId = commandMatch[1] }
+    } else {
+      const runMatch = /^\/api\/v1\/runs\/([^/]+)(?:\/|$)/.exec(pathname)
+      if (runMatch) {
+        let runId = runMatch[1]!
+        try { runId = decodeURIComponent(runId) } catch { /* keep raw */ }
+        const row = db
+          .prepare(
+            `SELECT link.work_conversation_id FROM runs run
+             JOIN mission_links link ON link.mission_id = run.mission_id AND link.owner = 'v5'
+             WHERE run.id = ?`,
+          )
+          .get(runId) as { work_conversation_id: string } | undefined
+        if (row) {
+          return sendError(
+            reply,
+            new ApiError(
+              409,
+              'INVALID_STATE_TRANSITION',
+              `该旧任务的写接口已冻结，请通过会话 ${row.work_conversation_id} 操作。`,
+              `Legacy mission writes are frozen after claim; use conversation ${row.work_conversation_id}.`,
+              { runId, conversationId: row.work_conversation_id },
+            ),
+          )
+        }
+        return
+      }
+    }
+    if (!missionId) return
+    const link = db
+      .prepare("SELECT work_conversation_id FROM mission_links WHERE mission_id = ? AND owner = 'v5'")
+      .get(missionId) as { work_conversation_id: string } | undefined
+    if (!link) return
+    return sendError(
+      reply,
+      new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `该旧任务已由会话 ${link.work_conversation_id} 接手，旧写接口已冻结。`,
+        `This legacy mission is owned by conversation ${link.work_conversation_id}; legacy writes are frozen.`,
+        { missionId, conversationId: link.work_conversation_id },
+      ),
+    )
+  })
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof ApiError) {
@@ -326,6 +407,9 @@ export async function createRelayApp(
   await registerRoutes(app, services)
   const mcp = new RelayMcpServer({ services, app, authToken: env.authToken })
   await registerMcpHttp(app, mcp)
+  const stopCoordinator = startCoordinatorRuntime(services, managerLogger)
+  const stopSpaceSession = startSpaceSession(services, managerLogger)
+  const stopConversationSync = startConversationSync(db, env, events, managerLogger)
 
   let closed = false
   const close = async () => {
@@ -333,10 +417,16 @@ export async function createRelayApp(
     closed = true
     clearInterval(maintenanceTimer)
     probes.stop()
+    await Promise.all([stopCoordinator(), stopSpaceSession()])
+    await conversations.close()
     await runs.shutdown()
     collaboration.close()
     await app.close()
-    db.close()
+    try {
+      await stopConversationSync()
+    } finally {
+      db.close()
+    }
   }
 
   return { app, env, services, close }

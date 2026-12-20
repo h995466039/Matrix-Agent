@@ -1,7 +1,7 @@
 import type { Harness, MissionDecision, RiskLevel, Run } from './types/domain.js'
 
 export interface GateResult {
-  kind: 'writer_lock' | 'capacity' | 'upstream' | 'escalation' | 'mission_canceled' | 'dispatch_hold' | 'engine_disabled' | 'approval' | 'assignment'
+  kind: 'writer_lock' | 'capacity' | 'upstream' | 'escalation' | 'mission_canceled' | 'dispatch_hold' | 'takeover' | 'engine_disabled' | 'approval' | 'assignment'
   checkedAt: string
   hard: boolean
   holderRunId?: string
@@ -15,7 +15,7 @@ export interface GateResult {
 export interface CockpitRun extends Pick<Run,
   'id' | 'missionId' | 'missionName' | 'missionNameEn' | 'projectId' | 'projectCode' | 'threadId' |
   'agentId' | 'agentName' | 'agentAccent' | 'agentIcon' | 'harness' | 'task' | 'taskEn' | 'state' |
-  'turnKind' | 'turnState' | 'startedAt' | 'elapsedSeconds' | 'currentActivity' | 'currentActivityEn' | 'stepId'
+  'turnKind' | 'turnState' | 'startedAt' | 'elapsedSeconds' | 'currentActivity' | 'currentActivityEn' | 'stepId' | 'finalization'
 > {
   spaceId?: string
   spaceName?: string
@@ -44,6 +44,7 @@ export interface CockpitEngine {
   enabled: boolean
   maxConcurrency: number
   running: number
+  coordinatorRunning?: number
   queued: number
 }
 

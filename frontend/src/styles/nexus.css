@@ -340,20 +340,7 @@
   text-overflow: ellipsis;
 }
 .wr-nx-core__state { font-size: 9.5px; color: var(--text-muted); }
-.wr-nx-core__pulse {
-  position: absolute;
-  inset: 18px;
-  border-radius: 50%;
-  border: 1.5px solid var(--accent-cyan);
-  animation: wr-nx-pulse 1.8s ease-out forwards;
-  pointer-events: none;
-}
-
 @keyframes wr-nx-spin { to { transform: rotate(360deg); } }
-@keyframes wr-nx-pulse {
-  0% { transform: scale(0.82); opacity: 0.9; }
-  100% { transform: scale(1.65); opacity: 0; }
-}
 
 /* Mini entity chips */
 .wr-nx-node--step,
@@ -1463,7 +1450,6 @@
 
 [data-motion='reduced'] .wr-nx-core__halo,
 [data-motion='reduced'] .wr-nx-core__ring { animation: none; }
-[data-motion='reduced'] .wr-nx-core__pulse { display: none; }
 [data-motion='reduced'] .wr-nx-edge.is-flow { stroke-dasharray: none; }
 
 /* =========================================================================

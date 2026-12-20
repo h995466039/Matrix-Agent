@@ -59,7 +59,7 @@ export function CommandRing(props: CommandRingProps) {
       <div className="ring-surface">
         <div className="ring-scope" aria-hidden="true"><i /><i /><i /></div>
         <div className="ring-core">
-          <small>RELAY / NAV</small><strong>{destinations[active].label}</strong>
+          <small>MATRIX AGENT / NAV</small><strong>{destinations[active].label}</strong>
           <span>{text('运行', 'Live')} {props.running ?? '—'} · {text('排队', 'Queue')} {props.queued ?? '—'}</span>
         </div>
         {destinations.map(({ label, icon: Icon, open: navigate, count }, index) => <button className="ring-choice" key={label}

@@ -131,7 +131,7 @@ export function runsTools(context: RelayToolContext): ToolDefinition[] {
       name: 'run_action',
       title: 'Act on a run',
       description:
-        'Cancel, retry, reassign, accept evidence, create a capsule, update a handoff, or attempt guide/pause/resume. Unsupported interactive actions return the engine capability boundary.',
+        'Cancel, retry a run, retry its result finalization, reassign, accept evidence, create a capsule, update a handoff, or attempt guide/pause/resume. Unsupported interactive actions return the engine capability boundary.',
       inputSchema: objectField(
         {
           runId: stringField('Run id.'),
@@ -139,6 +139,7 @@ export function runsTools(context: RelayToolContext): ToolDefinition[] {
             [
               'cancel',
               'retry',
+              'retry_finalization',
               'reassign',
               'accept_evidence',
               'create_capsule',
@@ -176,6 +177,8 @@ export function runsTools(context: RelayToolContext): ToolDefinition[] {
               runId,
               optionalBoolean(args, 'preserveHistory') !== false,
             )
+          case 'retry_finalization':
+            return services.runs.retryRunFinalization(runId)
           case 'reassign':
             return services.runs.reassignRun(
               runId,

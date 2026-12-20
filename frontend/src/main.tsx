@@ -11,6 +11,8 @@ import './styles/workspace.css'
 import './styles/cockpit.css'
 import './styles/station.css'
 import './styles/pc-cinema.css'
+import './styles/v4.css'
+import './features/conversations/conversations.css'
 
 try {
   const storedTheme = window.localStorage.getItem('relay.theme')

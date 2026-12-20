@@ -27,6 +27,13 @@ if (process.env.RELAY_REAL_ENGINES !== '1') {
 }
 
 const here = dirname(fileURLToPath(import.meta.url))
+const requested = (process.env.RELAY_REAL_HARNESSES ?? 'PI,DSH,OPENCODE')
+  .split(',').map(item => item.trim().toUpperCase()).filter(Boolean)
+const harnesses = requested.filter(item => ['PI', 'DSH', 'OPENCODE'].includes(item))
+if (!harnesses.length) {
+  console.error('RELAY_REAL_HARNESSES must include at least one of PI, DSH, OPENCODE')
+  process.exit(2)
+}
 const root = makeRoot('relay-real-engines')
 const repo = makeRepo(root, 'real-engine-smoke')
 rmSync(join(repo, 'README.md'), { force: true })
@@ -61,7 +68,9 @@ try {
   ).mission
   const thread = mission.threads[0]
   const results = []
-  for (const harness of ['PI', 'DSH', 'OPENCODE']) {
+  const harnessConfig = ok(await api('GET', '/config'), 'config').config.harnesses
+  for (const harness of harnesses) {
+    console.log(`REAL ${harness} command: ${harnessConfig.find(item => item.harness === harness)?.resolvedCommand ?? 'unknown'}`)
     const run = ok(
       await api('POST', `/missions/${mission.id}/threads/${thread.id}/turns`, {
         kind: 'work',
@@ -71,12 +80,13 @@ try {
       }),
       `${harness} turn`,
     ).run
+    const startedAt = Date.now()
     const settled = await waitFor(async () => {
       const current = ok(await api('GET', `/runs/${run.id}`), `run ${run.id}`).run
       return ['waiting', 'failed', 'completed', 'canceled'].includes(current.state)
         ? current
         : null
-    }, `${harness} settled`, 180_000)
+    }, `${harness} settled`, Number(process.env.RELAY_REAL_TIMEOUT_MS ?? 300_000))
     let file = null
     if (settled.worktree) {
       try {
@@ -92,20 +102,12 @@ try {
       result: settled.result?.summary ?? settled.result ?? '',
       file,
       steps: settled.steps?.length ?? 0,
-      lastOutput: settled.lastOutput ?? '',
-      elapsedSeconds: settled.elapsedSeconds ?? 0,
+      outputBytes: Buffer.byteLength(String(settled.lastOutput ?? ''), 'utf8'),
+      elapsedSeconds: settled.elapsedSeconds ?? Math.round((Date.now() - startedAt) / 1000),
+      protocol: settled.protocol ?? settled.result?.protocol ?? null,
+      worktreeState: settled.worktreeState ?? null,
     })
-    if (harness === 'PI') {
-      if (settled.state === 'failed') {
-        throw new Error(`PI failed: ${settled.result?.summary ?? settled.result}`)
-      }
-      if (!settled.steps?.length) {
-        throw new Error('PI produced no engine-derived steps')
-      }
-      if (!settled.lastOutput) {
-        throw new Error('PI produced no streamed output')
-      }
-    }
+    if (settled.state === 'failed') console.error(`${harness} failed: ${settled.result?.summary ?? JSON.stringify(settled.result)}`)
     if (settled.state === 'waiting') {
       await api('PATCH', `/runs/${run.id}/handoff`, {
         title: `${harness} real smoke`,
@@ -119,11 +121,16 @@ try {
   const reportDir = process.env.RELAY_REPORT_DIR ?? join(process.env.TEMP ?? '.', 'relay-ui-reports')
   mkdirSync(reportDir, { recursive: true })
   const reportPath = join(reportDir, 'real-engine-smoke.json')
-  writeFileSync(reportPath, JSON.stringify({ repo, results }, null, 2), 'utf8')
+  writeFileSync(reportPath, JSON.stringify({ repo, harnesses, root, results }, null, 2), 'utf8')
   console.log(JSON.stringify(results, null, 2))
   console.log(`report: ${reportPath}`)
-  if (results[0]?.state === 'failed') {
-    throw new Error(`PI failed: ${results[0].result}`)
+  const failed = results.filter(result => result.state === 'failed')
+  if (failed.length) throw new Error(`Real engine failures: ${failed.map(item => `${item.harness}: ${item.result}`).join('; ')}`)
+  for (const item of results) {
+    if (!['waiting', 'completed'].includes(item.state)) throw new Error(`${item.harness} ended in ${item.state}: ${item.result}`)
+    if ((item.file ?? '').trim() !== 'OK') throw new Error(`${item.harness} did not create engine-${item.harness.toLowerCase()}.txt with OK`)
+    if (!item.steps) throw new Error(`${item.harness} produced no engine-derived steps`)
+    if (!item.outputBytes) throw new Error(`${item.harness} produced no recorded output`)
   }
 } finally {
   await stopRelay(server.child)

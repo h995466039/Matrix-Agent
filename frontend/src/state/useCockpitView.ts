@@ -16,7 +16,7 @@ export function useCockpitView(snapshot: CockpitSnapshot | null, spaces: Space[]
   const [scope, setScope] = useTabState('cockpit:space', '')
   const [filter, setFilter] = useTabState<TurnFilter>('cockpit:filter', 'all')
   const [savedSelection, saveSelection] = useTabState('cockpit:turn', '')
-  const [mode, setMode] = useTabState<'graph' | 'list'>('cockpit:mode', 'graph')
+  const [mode, setMode] = useTabState<'graph' | 'list'>('cockpit:mode', 'list')
   const [limit, setLimit] = useTabState('cockpit:limit', 8)
   const [board, setBoard] = useTabState('cockpit:board', initialBoard)
   const scroll = useRef(0)

@@ -6,6 +6,7 @@ import type {
   MessageAuthorType,
   MessageType,
   MissionEdge,
+  MissionAnalysis,
   MissionIntent,
   MissionMemoryKind,
   MissionMemoryState,
@@ -90,6 +91,13 @@ export interface ProjectRowLite {
 }
 
 export const DEFAULT_TURN_BUDGET = 20
+
+export function missingAnalysis(analysis: MissionAnalysis) {
+  const received = new Set(analysis.reports
+    .filter(report => report.state === 'reported' || report.state === 'skipped')
+    .map(report => report.projectCode.toUpperCase()))
+  return analysis.candidates.filter(candidate => !received.has(candidate.projectCode.toUpperCase()))
+}
 
 export interface ThreadRow {
   id: string

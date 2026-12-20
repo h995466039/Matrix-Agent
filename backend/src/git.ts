@@ -10,6 +10,7 @@ import {
   parseJson,
 } from './util.js'
 import { assertDirectPathNotSymlink, validateAndCreateWorktreeRoot } from './safety.js'
+import { expandTestOutputLines } from './test-parser.js'
 
 const GIT_ENV: NodeJS.ProcessEnv = {
   ...process.env,
@@ -626,8 +627,8 @@ export function parseTestSummary(lines: string[]): {
     explanation: 'No recognized test summary was found.',
   }
 
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/\\[rn]/g, ' ').trim()
+  for (const rawLine of expandTestOutputLines(lines)) {
+    const line = rawLine.replace(/\u001b\[[0-9;]*m/g, '').replace(/\\[rn]/g, ' ').trim()
     let match = line.match(/^Ran\s+(\d+)\s+tests?\b/i)
     if (match) {
       djangoRan = Number(match[1])
@@ -657,44 +658,22 @@ export function parseTestSummary(lines: string[]): {
       }
       continue
     }
-    match = line.match(/^# tests\s+(\d+)/i)
+    match = line.match(/^(?:#|ℹ)\s*(tests|pass|fail|skipped|todo)\s+(\d+)/i)
     if (match) {
-      nodeBlock = { tests: Number(match[1]) }
-      continue
-    }
-    match = line.match(/^# pass\s+(\d+)/i)
-    if (match) {
-      nodeBlock.pass = Number(match[1])
-      latest = {
-        testsPassed: nodeBlock.pass,
-        testsFailed: nodeBlock.fail ?? 0,
-        testsSkipped: nodeBlock.skipped ?? 0,
-        detected: true,
-        explanation: 'Parsed node:test TAP summary (# tests/# pass/# fail).',
-      }
-      continue
-    }
-    match = line.match(/^# fail\s+(\d+)/i)
-    if (match) {
-      nodeBlock.fail = Number(match[1])
-      latest = {
-        testsPassed: nodeBlock.pass ?? 0,
-        testsFailed: nodeBlock.fail,
-        testsSkipped: nodeBlock.skipped ?? 0,
-        detected: true,
-        explanation: 'Parsed node:test TAP summary (# tests/# pass/# fail).',
-      }
-      continue
-    }
-    match = line.match(/^# skipped\s+(\d+)/i)
-    if (match) {
-      nodeBlock.skipped = Number(match[1])
-      latest = {
-        testsPassed: nodeBlock.pass ?? 0,
-        testsFailed: nodeBlock.fail ?? 0,
-        testsSkipped: nodeBlock.skipped,
-        detected: true,
-        explanation: 'Parsed node:test TAP summary (# tests/# pass/# fail).',
+      const key = match[1]!.toLowerCase()
+      const count = Number(match[2])
+      if (key === 'tests') nodeBlock = { tests: count }
+      else if (key === 'pass') nodeBlock.pass = count
+      else if (key === 'fail') nodeBlock.fail = count
+      else nodeBlock.skipped = (nodeBlock.skipped ?? 0) + count
+      if (key !== 'tests') {
+        latest = {
+          testsPassed: nodeBlock.pass ?? 0,
+          testsFailed: nodeBlock.fail ?? 0,
+          testsSkipped: nodeBlock.skipped ?? 0,
+          detected: true,
+          explanation: 'Parsed node:test summary (# tests / # pass / # fail or reporter ℹ lines).',
+        }
       }
       continue
     }

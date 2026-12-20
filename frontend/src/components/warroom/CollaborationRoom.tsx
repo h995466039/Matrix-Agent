@@ -16,6 +16,7 @@ import { deliveryNote, headline, messageContext, messageMediation, messageStyle,
 import { messageTopic, plainState, plainTurn, runSummary } from './plainLanguage'
 import { DirectionEditor, DirectionReceipts } from './DirectionPanel'
 import { MissionDispatch } from './MissionDispatch'
+import { RunFinalizationBadge } from './RunFinalizationStatus'
 import '../../styles/oversight.css'
 import '../../styles/collaboration.css'
 
@@ -116,7 +117,7 @@ function ExchangePanel({ space, mission, snapshot, onNotify, onSelectNode }: Pic
     {space.exchangeDir && <CopyPath value={space.exchangeDir} onNotify={onNotify} />}
     <p>{t('仅显示本任务已发布的文件。各仓库仍在各自的工作区开发。', 'Published files for this task only. Development stays in each repository’s worktree.')}</p>
     <details><summary>{t('如何交换资料？', 'How sharing works')}</summary>
-      <p>{t('让仓库把接口示例、说明或测试数据写入自己的 .relay/share/。成功回合结束后，Relay 按任务和来源仓库归档。其他仓库在下轮从 .relay/shared/ 获取只读副本。', 'Ask an agent to write examples or notes to .relay/share/. After a successful turn Relay archives them by task and source repo. Others get read-only copies in .relay/shared/ on their next turn.')}</p>
+      <p>{t('让仓库把接口示例、说明或测试数据写入自己的 .relay/share/。成功回合结束后，Matrix Agent 按任务和来源仓库归档。其他仓库在下轮从 .relay/shared/ 获取只读副本。', 'Ask an agent to write examples or notes to .relay/share/. After a successful turn Matrix Agent archives them by task and source repo. Others get read-only copies in .relay/shared/ on their next turn.')}</p>
       <p>{t('单仓单任务最多 16 份 UTF-8 文本，每份不超过 64 KiB。支持 Markdown、TXT、JSON、CSV、YAML。请勿放入密钥。', 'Up to 16 UTF-8 files per repository per task, 64 KiB each: Markdown, TXT, JSON, CSV or YAML. No secrets.')}</p>
     </details>
     {error ? <p role="alert">{error}</p> : loading ? <p role="status">{t('同步中…', 'Syncing…')}</p> : !items.length ? <p className="room-empty">{t('还没有仓库发布资料。', 'Nothing published yet.')}</p>
@@ -133,8 +134,8 @@ function ExchangePanel({ space, mission, snapshot, onNotify, onSelectNode }: Pic
   </section>
 }
 
-function ConversationItem({ item, threads, parent, busy, editable, edit, onOpenDecisions, onSelectNode, showFiles, onPreview, previewed }: {
-  item: MissionMessage; threads: Map<string, MissionThread>; parent?: MissionMessage; busy: boolean; editable: boolean
+function ConversationItem({ item, threads, parent, busy, managed, editable, edit, onOpenDecisions, onSelectNode, showFiles, onPreview, previewed }: {
+  item: MissionMessage; threads: Map<string, MissionThread>; parent?: MissionMessage; busy: boolean; managed?: boolean; editable: boolean
   edit: (action: Intervention) => void; onOpenDecisions: Props['onOpenDecisions']; onSelectNode: Props['onSelectNode']; showFiles: () => void
   onPreview: (id: string) => void; previewed: boolean
 }) {
@@ -174,7 +175,7 @@ function ConversationItem({ item, threads, parent, busy, editable, edit, onOpenD
         {origin === 'exchange' && <button onClick={showFiles}>{t('查看资料', 'Files')}</button>}
         {from && runId && <button onClick={() => onSelectNode(from, runId)}>{t('来源回合', 'Source turn')}</button>}
         {pending && (item.type === 'escalation' || item.requiresHuman) && <button className="room-act" onClick={onOpenDecisions}>{t('处理裁决', 'Resolve')}</button>}
-        {waiting && !item.requiresHuman && <button className="room-act" disabled={busy} onClick={() => edit({ kind: 'reply', messageId: item.id })}><Reply size={13} />{t('我来答复', 'Answer')}</button>}
+        {!managed && waiting && !item.requiresHuman && <button className="room-act" disabled={busy} onClick={() => edit({ kind: 'reply', messageId: item.id })}><Reply size={13} />{t('我来答复', 'Answer')}</button>}
         {mediation && <button onClick={() => setExpanded(!expanded)}>{expanded ? t('收起原文', 'Hide original') : t('原文', 'Original')}</button>}
         {mediation?.original && expanded && <blockquote className="room-original">{mediation.original}</blockquote>}
         {editable && <button disabled={busy} onClick={() => edit({ kind: 'direct', messageId: item.id })}>{t('引用并纠偏', 'Steer from this')}</button>}
@@ -226,14 +227,15 @@ export function CollaborationRoom(props: Props) {
   const [preview, setPreview] = useState('')
   const [recipient] = useTabState(`mission:${mission.id}:recipient`, 'ALL')
   const [limit, setLimit] = useState(25)
-  const { active: edit, select: setEdit, others } = intervention
+  const { select: setEdit, others } = intervention
+  const edit = mission.managed ? undefined : intervention.active
   const filterBar = useRef<HTMLDivElement>(null)
   const editor = useRef<HTMLDivElement>(null)
   const feed = useMemo(() => publicMessages(snapshot), [snapshot])
   const byId = new Map(feed.map(item => [item.id, item]))
   const threads = new Map(snapshot?.threads.map(thread => [thread.id, thread]))
   const editable = mission.intent === 'build' && !isClosed(mission)
-  const steerable = editable || snapshot?.delivery?.state === 'pending'
+  const steerable = !mission.managed && (editable || snapshot?.delivery?.state === 'pending')
   const source = edit?.messageId ? byId.get(edit.messageId) : undefined
   const pinned = snapshot?.memory.filter(m => m.pinned && m.kind === 'decision' && m.state === 'confirmed' && m.source === 'human') ?? []
   const scoped = feed.filter(m => !selected || m.threadId === selected || m.toThreadId === selected || !m.toThreadId)
@@ -277,7 +279,7 @@ export function CollaborationRoom(props: Props) {
               : !steerable ? t('当前任务不能调整方向，草稿已保留。', 'This task cannot be steered now. Draft retained.')
               : edit.messageId && !source ? t('找不到引用消息，草稿已保留。', 'Referenced message unavailable. Draft retained.') : undefined} />}
       </div>}
-      {others.length > 0 && <div className="room-drafts"><small>{t('未发送草稿', 'Unsent drafts')}</small>
+      {!mission.managed && others.length > 0 && <div className="room-drafts"><small>{t('未发送草稿', 'Unsent drafts')}</small>
         {others.map(draft => <button key={interventionKey(draft)} className="desk-link" disabled={busy}
           onClick={() => begin(draft)}>
           {draft.kind === 'reply' ? t('继续答复', 'Resume reply') : t('继续调整方向', 'Resume direction')}
@@ -305,7 +307,7 @@ export function CollaborationRoom(props: Props) {
             {!list.length && <div className="room-empty">{filter === 'peer' ? t('当前范围还没有仓库直接发给另一个仓库的消息。接口提案和系统转发在「全部」中。', 'No direct agent messages here. System handoffs and proposed interfaces are under All.') : t('当前范围暂无消息。', 'No updates in this view.')}</div>}
             <ol className="room-timeline">{visible.map(item => <ConversationItem key={item.id} item={item} busy={busy}
               onPreview={setPreview} previewed={highlighted?.id === item.id}
-              threads={threads} editable={steerable} edit={begin} parent={byId.get(item.parentId ?? messageContext(item).referenceId ?? '')}
+              threads={threads} managed={mission.managed} editable={steerable} edit={begin} parent={byId.get(item.parentId ?? messageContext(item).referenceId ?? '')}
               onOpenDecisions={onOpenDecisions} onSelectNode={onSelectNode} showFiles={showFiles} />)}</ol>
             {list.length > limit && <button className="desk-configure" onClick={() => setLimit(limit + 25)}>{t('显示更多', 'Show more')}</button>}
           </>}
@@ -326,11 +328,12 @@ export function CollaborationRoom(props: Props) {
                 {unanswered.length > 0 ? <button className="room-wait" onClick={() => { setSelected(thread.id); showFilter('open') }}>
                   {t(`等 ${route(unanswered[0], threads, locale).target} 答复`, `Waiting for ${route(unanswered[0], threads, locale).target}`)} · {shortBody(unanswered[0])}</button>
                   : run && <p>{runSummary(run, locale)}</p>}
+                {run && <RunFinalizationBadge run={run} />}
                 <details><summary>{t('仓库与工作目录', 'Repository and worktree')}</summary>
                   {project && <CopyPath value={project.path} onNotify={onNotify} />}
                   {thread.worktree && <><small>{t('隔离工作区', 'Isolated worktree')}</small><CopyPath value={thread.worktree} onNotify={onNotify} /></>}
                 </details>
-                <button className="desk-link" onClick={() => props.onOpenRepoChat(thread.projectCode)}>{t('单独对话', 'Chat')}</button>
+                {!mission.managed && <button className="desk-link" onClick={() => props.onOpenRepoChat(thread.projectCode)}>{t('单独对话', 'Chat')}</button>}
               </div>
             })}
           </section>
