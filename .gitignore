@@ -8,7 +8,12 @@ backend/test/fixtures/*.cmd
 /data/
 tests/demo/
 coverage/
-artifacts/
+artifacts/*
+!artifacts/desktop/
+artifacts/desktop/*
+!artifacts/desktop/Matrix-Agent_*-portable.zip
+!artifacts/desktop/Matrix-Agent_*-portable.manifest.json
+!artifacts/desktop/Matrix-Agent_*-portable.sha256
 .vite/
 *.log
 *.json.tmp

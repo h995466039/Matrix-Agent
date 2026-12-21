@@ -121,8 +121,8 @@ npm run desktop:portable
 | NSIS 安装包 | `src-tauri/target/release/bundle/nsis/Matrix Agent_0.1.0_x64-setup.exe` | 约 29.7 MiB |
 | 暂存资源（不提交） | `src-tauri/resources/` | 约 116 MB |
 | 便携目录（不提交） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable/` | 约 124 MiB |
-| 便携 ZIP（不提交） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable.zip` | 约 46 MiB |
-| 便携校验文件（不提交） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable.{manifest.json,sha256}` | 大小与 SHA-256 |
+| 便携 ZIP（纳入版本库） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable.zip` | 约 46 MiB |
+| 便携校验文件（纳入版本库） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable.{manifest.json,sha256}` | 大小与 SHA-256 |
 
 安装包包含：
 

@@ -59,6 +59,8 @@ npm run desktop:portable
 - `Matrix-Agent_<version>_<arch>-portable.manifest.json`：大小、文件计数与 SHA-256
 - `Matrix-Agent_<version>_<arch>-portable.sha256`：ZIP 校验行
 
+其中发布用的 ZIP、manifest 与 `.sha256` 会纳入版本库；解压目录 `Matrix-Agent_<version>_<arch>-portable/`、`verification/` 与其它本地验收输出保持忽略。重新打包会更新这三个已跟踪文件，提交前应重新核对 SHA-256 并完成便携版端到端验收。
+
 便携目录结构：
 
 ```text
