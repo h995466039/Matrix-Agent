@@ -9,6 +9,7 @@ import type {
 } from './types.js'
 import type { RuntimeEnvironment } from './env.js'
 import { resolveHarnessCommand } from './command-resolver.js'
+import { dshRunArgs, dshVersionArgs } from './dsh-command.js'
 import { ApiError } from './errors.js'
 import { ManagedProcess, runCommandCapture } from './process.js'
 import { makeId, truncateText } from './util.js'
@@ -529,13 +530,18 @@ function parsePiLine(
 export class DshAdapter extends BaseAdapter {
   readonly harness = 'DSH' as const
 
+  override async probe(
+    _config: HarnessConfigRuntime,
+    command: string,
+    timeoutMs: number,
+  ): Promise<AdapterProbeResult> {
+    return probeCommand(command, timeoutMs, dshVersionArgs(command, 'runtime'))
+  }
+
   async startRun(context: AdapterRunContext): Promise<AdapterRunHandle> {
-    // `dsh` requires an explicit profile. `--json` is the headless event
-    // stream. DSH has no model flags: provider/model/reasoning live in the
-    // native headless profile.
-    const args = ['--profile', 'headless']
+    let overlay: string | undefined
     if (context.coordinatorEnv) {
-      const overlay = path.join(context.tempDir, 'coordinator.patch.yml')
+      overlay = path.join(context.tempDir, 'coordinator.patch.yml')
       const disabled = [
         'tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-fs', 'tool-fs-search', 'tool-skill', 'tool-agent-team',
         'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'tool-web', 'tool-todo', 'tool-goal',
@@ -549,9 +555,11 @@ export class DshAdapter extends BaseAdapter {
         },
       }] : []
       fs.writeFileSync(overlay, JSON.stringify([...disabled, ...selection]), { mode: 0o600, flag: 'wx' })
-      args.push('--patch', overlay, '--permission-mode', 'read-only', '--approval-policy', 'never')
     }
-    args.push('--json', '-')
+    const args = dshRunArgs(context.command, {
+      readOnly: !!context.coordinatorEnv,
+      patch: overlay,
+    })
     return startParsedProcess({
       context,
       args,
@@ -589,9 +597,9 @@ function parseDshLine(
 ): void {
   const type = firstString(parsed.type, parsed.event)?.toLowerCase() ?? ''
   const sessionId = extractSessionId(parsed)
+  if (sessionId) state.sessionId = sessionId
   if (type === 'session' || /session/.test(type)) {
     state.sawProtocol = true
-    if (sessionId) state.sessionId = sessionId
     emit({ kind: 'session', text: 'DSH session started.', textEn: 'DSH session started.' })
     return
   }
@@ -850,9 +858,13 @@ function parseOpenCodeLine(
   }
 }
 
-export async function probeCommand(command: string, timeoutMs: number): Promise<AdapterProbeResult> {
+export async function probeCommand(
+  command: string,
+  timeoutMs: number,
+  args: string[] = ['--version'],
+): Promise<AdapterProbeResult> {
   const startedAt = Date.now()
-  const result = await runCommandCapture(command, ['--version'], {
+  const result = await runCommandCapture(command, args, {
     timeoutMs,
     maxOutputBytes: 64 * 1024,
   })

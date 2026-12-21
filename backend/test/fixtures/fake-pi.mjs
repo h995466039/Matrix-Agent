@@ -113,26 +113,28 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
     const sessionNote = resumed ? ' native-resumed' : ' fresh'
     const writeMode = !noTools && message.startsWith('## Matrix Agent V5 · 已授权执行步骤')
     if (writeMode) {
-      rpcEmit({
-        type: 'tool_execution_start',
-        toolCallId: `call-edit-${Date.now()}`,
-        toolName: 'edit',
-        args: { path: 'v5-change.txt' },
-      })
-      try {
-        fs.writeFileSync(
-          path.join(process.cwd(), 'v5-change.txt'),
-          `V5 authorized change\nAttempt: ${Date.now()}-${process.pid}\nGoal: ${message.split('\n').slice(-1)[0]}\n`,
-          'utf8',
-        )
-      } catch { /* best effort */ }
-      rpcEmit({
-        type: 'tool_execution_end',
-        toolCallId: `call-edit-${Date.now()}`,
-        toolName: 'edit',
-        result: { content: [{ type: 'text', text: 'Edited v5-change.txt' }] },
-        isError: false,
-      })
+      if (!currentInstruction.includes('V5_NOOP')) {
+        rpcEmit({
+          type: 'tool_execution_start',
+          toolCallId: `call-edit-${Date.now()}`,
+          toolName: 'edit',
+          args: { path: 'v5-change.txt' },
+        })
+        try {
+          fs.writeFileSync(
+            path.join(process.cwd(), 'v5-change.txt'),
+            `V5 authorized change\nAttempt: ${Date.now()}-${process.pid}\nGoal: ${message.split('\n').slice(-1)[0]}\n`,
+            'utf8',
+          )
+        } catch { /* best effort */ }
+        rpcEmit({
+          type: 'tool_execution_end',
+          toolCallId: `call-edit-${Date.now()}`,
+          toolName: 'edit',
+          result: { content: [{ type: 'text', text: 'Edited v5-change.txt' }] },
+          isError: false,
+        })
+      }
       rpcEmit({
         type: 'tool_execution_start',
         toolCallId: `call-test-${Date.now()}`,
@@ -476,6 +478,21 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
           },
         ],
         '慢速写入计划',
+      )
+    } else if (message.includes('V5_PLAN_NOOP')) {
+      summary = planBlock(
+        [
+          {
+            key: 'noop-step',
+            projectCode: 'WEB',
+            access: 'write',
+            dependsOn: [],
+            title: '无变更写入步骤',
+            description: '授权后执行 V5_NOOP，不修改任何文件。',
+            acceptance: ['必须产生可验收的提交差异'],
+          },
+        ],
+        '授权写入无变更回归',
       )
     } else if (message.includes('V5_PLAN_MARKER')) {
       summary = planBlock(

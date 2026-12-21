@@ -61,15 +61,17 @@ function defaultHarness(
   harness: Harness,
   env: RuntimeEnvironment,
 ): HarnessConfigRuntime {
-  const command = env.commandOverrides[harness] ?? harness.toLowerCase()
+  const preferredDsh =
+    harness === 'DSH' && resolveHarnessCommand('dsh-tui') !== 'dsh-tui' ? 'dsh-tui' : 'dsh'
+  const command = env.commandOverrides[harness] ?? (harness === 'DSH' ? preferredDsh : harness.toLowerCase())
   const notes: Record<Harness, [string, string]> = {
     PI: [
       'CLI JSON 模式，持久 session；不支持运行中引导或暂停。',
       'CLI JSON mode with persistent sessions; no in-run guidance or pause.',
     ],
     DSH: [
-      'Headless CLI JSON 模式，任务经 stdin 输入；不支持运行中引导或暂停，需 Node >= 24.9.0。',
-      'Headless CLI JSON mode; input via stdin. No in-run guidance/pause. Requires Node >= 24.9.0.',
+      'Headless CLI JSON 模式（优先通过 dsh-tui dsh 透传），任务经 stdin 输入；不支持运行中引导或暂停，需 Node >= 24.9.0。',
+      'Headless CLI JSON mode (prefers dsh-tui dsh passthrough); input via stdin. No in-run guidance/pause. Requires Node >= 24.9.0.',
     ],
     OPENCODE: [
       'CLI JSON 模式（--auto）；无 API 级引导/暂停，长提示受命令行长度限制。',

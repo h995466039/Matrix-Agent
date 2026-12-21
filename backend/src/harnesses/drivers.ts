@@ -8,6 +8,7 @@ import type {
   HarnessConfigRuntime,
   NormalizedAdapterEvent,
 } from '../types.js'
+import { dshRunArgs } from '../dsh-command.js'
 import { LfLineDecoder, terminateProcessTree } from '../process.js'
 import { truncateText } from '../util.js'
 
@@ -159,11 +160,14 @@ function driverArgs(input: V5AttemptStartInput): { args: string[]; stdin?: strin
     }
   }
   if (input.harness === 'DSH') {
-    const args = ['--profile', 'headless']
-    if (input.readOnly) args.push('--permission-mode', 'read-only', '--approval-policy', 'never')
-    if (input.nativeSession && input.sessionId) args.push('--session-id', input.sessionId)
-    args.push('--json', '-')
-    return { args, stdin: input.prompt }
+    return {
+      args: dshRunArgs(input.command, {
+        readOnly: input.readOnly,
+        nativeSession: input.nativeSession,
+        sessionId: input.sessionId,
+      }),
+      stdin: input.prompt,
+    }
   }
   const promptPath = path.resolve(input.tempDir, `${input.attemptId}.opencode-prompt.md`)
   fs.mkdirSync(input.tempDir, { recursive: true, mode: 0o700 })
@@ -646,12 +650,12 @@ class JsonCliDriver implements V5DriverHandle {
     const type = firstString(record.type, record.event)?.toLowerCase() ?? ''
     if (this.input.harness === 'DSH') {
       const sessionId = firstString(record.sessionId, record.session_id)
+      if (sessionId && sessionId !== this._sessionId) {
+        this._sessionId = sessionId
+        this.input.onSessionId(sessionId)
+      }
       if (type === 'session' || /session/.test(type)) {
         this.sawProtocol = true
-        if (sessionId) {
-          this._sessionId = sessionId
-          this.input.onSessionId(sessionId)
-        }
         this.emit({ kind: 'session', text: 'DSH session started.', textEn: 'DSH session started.' })
         return
       }

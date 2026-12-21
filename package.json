@@ -19,6 +19,7 @@
     "test:v5-collab-ui": "node tests/e2e/v5-collaboration-ui.mjs",
     "test:v5-m4-ui": "node tests/e2e/v5-m4-ui.mjs",
     "test:v5-real-pi": "node tests/e2e/v5-real-pi.mjs",
+    "test:v5-real-dsh": "node tests/e2e/v5-real-dsh.mjs",
     "test:warroom": "node scripts/e2e-warroom.mjs",
     "test:console": "node tests/e2e/console-smoke.mjs",
     "benchmark": "node scripts/benchmark.mjs",

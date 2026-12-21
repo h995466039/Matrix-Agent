@@ -1,6 +1,6 @@
 # Matrix Agent — 本地多项目 AI 协作工作台
 
-> **V5 · Conversation Native 基线**：`#/` 为会话首页，`#/conversations/:id` 为会话页；实现范围、真实 PI 证据、能力矩阵与已知限制见 [V5 交接记录](docs/V5_HANDOVER.md) 与 [V5 审计证据](docs/v5-audit/README.md)。旧 V2/V4 页面与深链保持可用（工作台侧栏「会话」进入 V5 入口）。
+> **V5 · Conversation Native 基线**：`#/` 为会话首页，`#/conversations/:id` 为会话页；实现范围、真实 PI/DSH（经 `dsh-tui` 透传）证据、能力矩阵与已知限制见 [V5 交接记录](docs/V5_HANDOVER.md) 与 [V5 审计证据](docs/v5-audit/README.md)。旧 V2/V4 页面与深链保持可用（工作台侧栏「会话」进入 V5 入口）。
 
 Matrix Agent（原 Relay）是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。环境变量 `RELAY_*`、数据目录内的 `.relay/` 与应用内 `relay.*` 存储键为兼容旧数据保留原名。
 
@@ -16,7 +16,7 @@ Matrix Agent（原 Relay）是一个**纯 Web 应用**：后端使用 Node.js + 
 - **工作台与任务导航**：首次接入展示三步起点和一个标注「示意」的接力签，不展示四个零值统计；工作台默认是可操作列表，关系图与列表互斥切换，成员带统一为回合定位带；托管任务一级页签收拢为「对话 / 现场 / 交付 / 更多」，星图、轨道、概览与会话记录仍在更多菜单可达。任务深链支持 `view=chat|site|delivery`。
 - **现场、交付与回放**：现场视图提供项目关系图与等价关系列表，以及往来/分工页签；交付页按未通过、未验证、已豁免、已通过分组展示原始验收条件链路；历史回放使用真实记录带，拖动只本地预览，松手或回车才切换历史视图，并保留「回到现在」与只读边界。
 - **V4.1 补全（PC）**：右栏可「跟随本次尝试」并固定对象，显示「正在跟随 WEB · 第 N 次」，停止跟随不发送执行命令，出现更新尝试时只提示「已开始第 N 次 · 切换查看」；托管任务页头成员带直接显示至多 5 个入选项目与状态，其余进入可搜索 `+N` 列表；新建任务页以目标输入开始，提供问答/调研/开发与更多类型（测试/审查/协调）、托管说明、提交后果预览和候选/参与仓库的引擎角色展开；决策卡按「要决定什么 → 影响项目 → 建议与依据 → 选项及后果」呈现并支持引用建议到草稿。来源签悬停/聚焦会在右栏作轻量强调，已加载的原文不再重复请求。
-- **真实验证**：`RELAY_REAL_ENGINES=1 RELAY_REAL_HARNESSES=PI,DSH npm run test:real-engines` 用本机真实 PI/DSH CLI 跑隔离 work turn；`RELAY_REAL_ENGINES=1 npm run test:real-multi` 驱动真实的双仓只读调研与跨仓开发全流程；`RELAY_REAL_ENGINES=1 npm run test:real-managed` 由真实 PI 协调员（无工具 PM/1 JSON 协议）与真实 PI/DSH 仓库执行者完成最小选仓调研、阶段汇报、真实问答、显式 digest 授权、实现/验证、修订报告门禁与签收。产物见 [真实托管协调员记录](docs/v4-audit/real-managed-coordinator/README.md)、[真实多项目测试记录](docs/v4-audit/real-multi-project/README.md) 与 [真实引擎记录](docs/v4-audit/real-engines/README.md)，验收截图与基准见 [V4 验收索引](docs/v4-audit/README.md)。真实引擎测试消耗本机模型额度，不纳入默认确定性测试；本机隔离测试环境需给 DSH 设置 `DSH_PERMISSION_MODE=danger-full-access` 才能执行测试命令（详见测试记录）。
+- **真实验证**：`RELAY_REAL_ENGINES=1 RELAY_REAL_HARNESSES=PI,DSH npm run test:real-engines` 用本机真实 PI/DSH CLI 跑隔离 work turn；`RELAY_REAL_ENGINES=1 npm run test:real-multi` 驱动真实的双仓只读调研与跨仓开发全流程；`RELAY_REAL_ENGINES=1 npm run test:real-managed` 由真实 PI 协调员（无工具 PM/1 JSON 协议）与真实 PI/DSH 仓库执行者完成最小选仓调研、阶段汇报、真实问答、显式 digest 授权、实现/验证、修订报告门禁与签收。产物见 [真实托管协调员记录](docs/v4-audit/real-managed-coordinator/README.md)、[真实多项目测试记录](docs/v4-audit/real-multi-project/README.md) 与 [真实引擎记录](docs/v4-audit/real-engines/README.md)，验收截图与基准见 [V4 验收索引](docs/v4-audit/README.md)。V5 真实链路使用 `RELAY_REAL_ENGINES=1 npm run test:v5-real-pi` 与 `RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh`（后者经本机 `dsh-tui` 透传 DSH，三仓真实授权写入/契约核对/联调/签收，报告见 [V5 DSH 证据](docs/v5-audit/real-dsh/report.json)）。真实引擎测试消耗本机模型额度，不纳入默认确定性测试；DSH 授权写执行在 Windows 默认 `danger-full-access`（本机 `workspace-write` 存在 Win32 ACL 限制），其他平台默认 `workspace-write`，可用 `DSH_PERMISSION_MODE` 覆盖，只读回合始终显式 `--permission-mode read-only`。
 
 ### V3 任务主会话、协作事项与交付
 
@@ -65,7 +65,7 @@ V2 历史设计：[可点击设计稿](docs/design/index.html) · [Blueprint 与
 
 - Node.js `>= 24.9.0`（内置 `node:sqlite`）
 - Git（需要支持 `git worktree`）
-- 可选：本机安装 `pi` / `dsh` / `opencode` CLI；只浏览界面或跑测试时可以先用 fake CLI
+- 可选：本机安装 `pi` / `dsh-tui`（或 `dsh`）/ `opencode` CLI；若已安装 `dsh-tui`，DSH 默认经 `dsh-tui dsh ...` 透传；只浏览界面或跑测试时可以先用 fake CLI
 
 ```bash
 npm install
@@ -205,7 +205,9 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 | `RELAY_WORKTREES_ROOT` | `<data>/worktrees` | Worktree 根目录；`npm start` 启动器会改为 `~/.relay-worktrees` |
 | `RELAY_ALLOWED_WORKTREE_ROOTS` | worktree 根 | 额外允许的 Worktree 根（系统 `path.delimiter` 分隔） |
 | `RELAY_WEB_DIR` | `frontend/dist` | 前端构建产物目录 |
-| `RELAY_PI_COMMAND` / `RELAY_DSH_COMMAND` / `RELAY_OPENCODE_COMMAND` | CLI 名称 | 覆盖可执行文件路径 |
+| `RELAY_PI_COMMAND` / `RELAY_OPENCODE_COMMAND` | `pi` / `opencode` | 覆盖可执行文件路径 |
+| `RELAY_DSH_COMMAND` | 优先 `dsh-tui`（已安装时），否则 `dsh` | 覆盖 DSH 可执行路径；指向 `dsh-tui` 时自动通过 `dsh-tui dsh ...` 透传（已持久化的旧 `endpoint: dsh` 不自动迁移） |
+| `DSH_PERMISSION_MODE` | Windows `danger-full-access` / 其他 `workspace-write` | DSH 授权写回合的 `--permission-mode`；只读回合固定 `--permission-mode read-only --approval-policy never` |
 | `RELAY_PROBE_ON_START` | `true` | 启动时探测 CLI |
 | `RELAY_PROBE_INTERVAL_SEC` | `60` | 周期探针间隔；`0` 关闭 |
 | `RELAY_AUTH_TOKEN` | 空（关闭） | 设置后除健康检查外 API 需要 Bearer Token；SSE/下载支持 `?token=` |
@@ -263,8 +265,12 @@ node tests/ui/run-all.mjs --headed
 真实引擎冒烟（会消耗额度，需先完成 CLI 登录/密钥配置）：
 
 ```bash
+RELAY_REAL_ENGINES=1 npm run test:v5-real-pi
+RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh
 RELAY_REAL_ENGINES=1 node tests/e2e/real-engine-smoke.mjs
 ```
+
+`test:v5-real-dsh` 需要本机已安装 `dsh-tui`（默认查找 npm 全局目录，可用 `RELAY_DSH_TUI_LAUNCHER` 指定其 `bin/dsh-tui.js`），并通过透明 shim 核对每次调用均经 `dsh-tui dsh ...` 透传；报告写入 `docs/v5-audit/real-dsh/`。
 
 ## 性能
 

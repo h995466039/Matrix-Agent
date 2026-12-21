@@ -1,5 +1,7 @@
 import { loadEnvironment } from '../src/env.js'
 import { probeCommand } from '../src/adapters.js'
+import { resolveHarnessCommand } from '../src/command-resolver.js'
+import { dshVersionArgs } from '../src/dsh-command.js'
 import type { Harness } from '../src/types.js'
 
 const HARNESSES: Harness[] = ['DSH', 'OPENCODE', 'PI']
@@ -23,8 +25,14 @@ async function main(): Promise<void> {
   const env = loadEnvironment()
   const results = await Promise.all(
     HARNESSES.map(async (harness) => {
-      const command = env.commandOverrides[harness] ?? harness.toLowerCase()
-      const result = await probeCommand(command, env.probeTimeoutMs)
+      const preferredDsh =
+        harness === 'DSH' && resolveHarnessCommand('dsh-tui') !== 'dsh-tui' ? 'dsh-tui' : 'dsh'
+      const command = env.commandOverrides[harness] ?? (harness === 'DSH' ? preferredDsh : harness.toLowerCase())
+      const result = await probeCommand(
+        command,
+        env.probeTimeoutMs,
+        harness === 'DSH' ? dshVersionArgs(command, 'runtime') : ['--version'],
+      )
       return { harness, command, ...result }
     }),
   )
@@ -35,7 +43,7 @@ async function main(): Promise<void> {
         mode: 'local-cli-version-probe',
         platform: process.platform,
         nodeVersion: process.version,
-        note: 'Only runs `<command> --version`; no model API calls or credits are used.',
+        note: 'Only runs version flags (`dsh-tui dsh --version` for DSH); no model API calls or credits are used.',
         results,
       },
       null,

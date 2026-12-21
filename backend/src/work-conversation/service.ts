@@ -7883,8 +7883,7 @@ export class WorkConversationService {
       stepDescription: pendingStep.description,
       acceptance: pendingStep.acceptance,
       access: readOnly ? 'read' : 'write',
-      userGoal: sourceInput?.body ?? planRow.summary,
-      sourceInputBody: sourceInput?.body,
+      userGoal: planRow.summary,
       rebuiltContext: rebuilt,
       publicContext,
       contextRefs,
@@ -10493,25 +10492,31 @@ export class WorkConversationService {
           await this.deps.workspace.commitAll(worktree, `v5: ${step?.title ?? 'authorized step'}`)
           const head = (await this.deps.workspace.headCommit(worktree)) || active.baseCommit
           const diff = await this.deps.workspace.collectDiff(worktree, active.baseCommit)
-          writeResult = {
-            commit: head,
-            baseCommit: active.baseCommit,
-            patchHash: sha256(diff.patch),
-            files: diff.diffFiles.map((file) => ({
-              path: file.path,
-              additions: file.additions,
-              deletions: file.deletions,
-              status: file.status,
-            })),
-            patch: truncateText(diff.patch, 200_000),
-            filesTouched: diff.filesTouched,
-            insertions: diff.insertions,
-            deletions: diff.deletions,
+          if (diff.filesTouched > 0 && head !== active.baseCommit) {
+            writeResult = {
+              commit: head,
+              baseCommit: active.baseCommit,
+              patchHash: sha256(diff.patch),
+              files: diff.diffFiles.map((file) => ({
+                path: file.path,
+                additions: file.additions,
+                deletions: file.deletions,
+                status: file.status,
+              })),
+              patch: truncateText(diff.patch, 200_000),
+              filesTouched: diff.filesTouched,
+              insertions: diff.insertions,
+              deletions: diff.deletions,
+            }
           }
         }
       } catch (error) {
         this.logger.warn({ err: error, attemptId }, 'V5 write diff collection failed')
       }
+    }
+    if (outcome === 'completed' && !active.readOnly && active.turnMode === 'execute' && !writeResult) {
+      outcome = 'failed'
+      effectiveReason = '执行已结束但没有产生可验收的提交差异'
     }
     let settled: RunAttempt
     try {
@@ -11675,7 +11680,7 @@ function resolveHarnessCommandCached(configured: string): string {
   return resolveHarnessCommand(configured)
 }
 
-function parseTestToolResult(text: string): { passed: number; failed: number; total: number } | null {
+export function parseTestToolResult(text: string): { passed: number; failed: number; total: number } | null {
   if (!text) return null
   const node = /Tests?\s+(\d+)\s+failed\s*\|\s*(\d+)\s+passed/i.exec(text)
   if (node) {
@@ -11687,6 +11692,13 @@ function parseTestToolResult(text: string): { passed: number; failed: number; to
   if (passedOnly) {
     const passed = Number(passedOnly[1])
     return { passed, failed: 0, total: passed }
+  }
+  const reporterPass = /^[ \t]*(?:ℹ|#)[ \t]*pass[ \t]+(\d+)[ \t]*$/im.exec(text)
+  const reporterFail = /^[ \t]*(?:ℹ|#)[ \t]*fail[ \t]+(\d+)[ \t]*$/im.exec(text)
+  if (reporterPass && reporterFail) {
+    const passed = Number(reporterPass[1])
+    const failed = Number(reporterFail[1])
+    return { passed, failed, total: passed + failed }
   }
   const simple = /(\d+)\s+passed[^\n]*?(\d+)\s+failed/i.exec(text)
   if (simple) {
@@ -11700,7 +11712,7 @@ function parseTestToolResult(text: string): { passed: number; failed: number; to
   return null
 }
 
-function summarizeToolActivity(tool: string, detail?: string): string {
+export function summarizeToolActivity(tool: string, detail?: string): string {
   const lowered = tool.toLowerCase()
   let target = ''
   if (detail) {
@@ -11718,6 +11730,6 @@ function summarizeToolActivity(tool: string, detail?: string): string {
   if (lowered === 'find' || lowered === 'glob') return target ? `查找 ${target}` : '查找文件'
   if (lowered === 'ls' || lowered === 'list') return target ? `列出 ${target}` : '列出目录'
   if (lowered === 'edit' || lowered === 'write') return target ? `编辑 ${target}` : '编辑文件'
-  if (lowered === 'bash') return target ? `执行命令 ${target}` : '执行命令'
+  if (lowered === 'bash' || lowered === 'pwsh') return target ? `执行命令 ${target}` : '执行命令'
   return target ? `调用工具 ${tool}：${target}` : `调用工具 ${tool}`
 }

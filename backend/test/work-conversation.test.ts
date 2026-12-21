@@ -797,6 +797,66 @@ test('A03/A07: modify request investigates into a plan, unauthorized writes are 
   await until(async () => !(await getConversation(app, id)).activeAttemptIds.length)
 })
 
+test('A03: authorized write without a commit diff fails closed and excludes planning-only restrictions from execution prompt', async context => {
+  const root = makeTempDir('relay-v5-no-diff-')
+  const repo = createTempGitRepo(root)
+  const traceFile = enableFakePiTrace(root, context)
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const project = await registerRepo(app, repo)
+  const created = await createConversation(app, {
+    projectId: project.id,
+    input: {
+      clientId: 'a03-no-diff',
+      body: 'V5_PLAN_NOOP 请只读调查并给出方案，不要修改任何文件。',
+      requestedAction: 'plan',
+    },
+  })
+  const id = created.conversation.id
+  await until(async () => {
+    const view = await getConversation(app, id)
+    return view.plan && view.plan.state === 'proposed' && !view.activeAttemptIds.length ? view : undefined
+  })
+  const proposed = await getConversation(app, id)
+  const authorized = await performAction(app, id, {
+    action: 'authorize',
+    digest: proposed.plan.digest,
+    planId: proposed.plan.id,
+    planVersion: proposed.plan.version,
+  })
+  assert.equal(authorized.statusCode, 200, authorized.body)
+  const settled = await until(async () => {
+    const view = await getConversation(app, id)
+    return view.attempts.some((attempt: { configSnapshot: Record<string, unknown> }) => attempt.configSnapshot.readOnly === false) &&
+      !view.activeAttemptIds.length
+      ? view
+      : undefined
+  })
+  const writeAttempt = settled.attempts.find(
+    (attempt: { configSnapshot: Record<string, unknown> }) => attempt.configSnapshot.readOnly === false,
+  )
+  assert.equal(writeAttempt.outcome, 'failed')
+  assert.equal(writeAttempt.headCommit, null)
+  assert.equal(settled.plan.state, 'blocked')
+  assert.equal(settled.plan.steps[0].state, 'failed')
+  assert.equal(settled.plan.steps[0].acceptanceState, 'rework')
+  assert.equal(settled.currentDelivery, null)
+  assert.equal(settled.deliveries.length, 0)
+  assert.ok(
+    settled.items.some(
+      (item: { sourceType: string; body: string; payload?: Record<string, unknown> }) =>
+        item.sourceType === 'plan_step_failed' && /提交差异/.test(item.body),
+    ),
+  )
+  const trace = readFakePiTrace(traceFile)
+  const execution = trace.find((entry) => entry.prompt.includes('已授权执行步骤'))
+  assert.ok(execution)
+  assert.match(execution.prompt, /执行已结束|提交差异|执行要求/)
+  assert.equal(execution.prompt.includes('请只读调查并给出方案，不要修改任何文件'), false)
+  assert.match(execution.prompt, /此前调查或方案阶段的只读、不得修改等限制不适用于本步骤/)
+})
+
 test('legacy claim: idle-only, backfills read-only history, migrates hold atomically, freezes legacy writes, keeps deep links readable', async context => {
   const root = makeTempDir('relay-v5-claim-')
   const repo = createTempGitRepo(root)

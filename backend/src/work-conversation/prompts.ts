@@ -228,7 +228,12 @@ export function buildPlanExecutionPrompt(input: {
     readOnly
       ? '3. 最后用公开文字总结核对结论、证据与仍存在的风险。'
       : '3. 最后用公开文字总结修改的文件、验证命令与结果、仍存在的风险。',
-    '4. 不要输出私有推理、内部协议 JSON 或未脱敏日志。',
+    readOnly
+      ? ''
+      : '4. 本次是用户已显式授权的执行回合；此前调查或方案阶段的只读、不得修改等限制不适用于本步骤。',
+    readOnly
+      ? '4. 不要输出私有推理、内部协议 JSON 或未脱敏日志。'
+      : '5. 不要输出私有推理、内部协议 JSON 或未脱敏日志。',
   ].filter((line) => line !== '')
   if (input.contextRefs?.length) {
     lines.push('', '## 结构化引用')

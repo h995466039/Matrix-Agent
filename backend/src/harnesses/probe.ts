@@ -5,6 +5,7 @@ import type { RuntimeEnvironment } from '../env.js'
 import type { ConfigService } from '../config-service.js'
 import type { Harness, HarnessDescriptor, SupportState } from '../types.js'
 import { resolveHarnessCommand } from '../command-resolver.js'
+import { dshHelpArgs, dshTransport, dshVersionArgs, isDshTuiCommand } from '../dsh-command.js'
 import { runCommandCapture } from '../process.js'
 import { nowIso, sha256 } from '../util.js'
 
@@ -20,6 +21,9 @@ interface ProbeEvidence {
   protocol: string
   protocolVerified: boolean
   checks: Array<{ name: string; ok: boolean; detail: string }>
+  transport?: string
+  launcherVersion?: string
+  runtimeVersion?: string
   rpcResponse?: unknown
   helpExcerpt?: string
   error?: string
@@ -197,13 +201,15 @@ async function runProbe(
     checks: [],
   }
 
-  const versionArgs = harness === 'DSH' ? ['--version'] : ['--version']
+  const dshTui = harness === 'DSH' && isDshTuiCommand(command)
+  const versionArgs = harness === 'DSH' ? dshVersionArgs(command, 'launcher') : ['--version']
   const versionResult = await runCommandCapture(command, versionArgs, {
     cwd: env.dataDir,
     timeoutMs: Math.min(timeoutMs, 8_000),
   })
-  const version = (versionResult.stdout || versionResult.stderr).trim().split(/\r?\n/)[0] ?? ''
-  if (versionResult.errorCode || versionResult.exitCode !== 0 || !version) {
+  const launcherLine = (versionResult.stdout || versionResult.stderr).trim().split(/\r?\n/)[0]?.trim() ?? ''
+  let version = launcherLine
+  if (versionResult.errorCode || versionResult.exitCode !== 0 || !launcherLine) {
     descriptor.probe.state = 'failed'
     descriptor.probe.reason =
       versionResult.errorMessage ||
@@ -211,6 +217,35 @@ async function runProbe(
     evidence.error = descriptor.probe.reason
     evidence.checks.push({ name: 'version', ok: false, detail: descriptor.probe.reason })
     return { descriptor, evidence }
+  }
+  if (harness === 'DSH') {
+    evidence.transport = dshTransport(command)
+    if (dshTui) {
+      const runtimeResult = await runCommandCapture(command, dshVersionArgs(command, 'runtime'), {
+        cwd: env.dataDir,
+        timeoutMs: Math.min(timeoutMs, 8_000),
+      })
+      const runtimeLine =
+        (runtimeResult.stdout || runtimeResult.stderr).trim().split(/\r?\n/)[0]?.trim() ?? ''
+      if (runtimeResult.errorCode || runtimeResult.exitCode !== 0 || !runtimeLine) {
+        descriptor.probe.state = 'failed'
+        descriptor.probe.reason =
+          runtimeResult.errorMessage ||
+          `Unable to read DSH runtime version through dsh-tui (exit ${runtimeResult.exitCode ?? 'null'}).`
+        evidence.error = descriptor.probe.reason
+        evidence.checks.push({ name: 'version', ok: false, detail: descriptor.probe.reason })
+        return { descriptor, evidence }
+      }
+      const launcherVersion =
+        launcherLine.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/)?.[0] ?? launcherLine
+      version = `dsh-tui ${launcherVersion} / DSH ${runtimeLine}`
+      evidence.launcherVersion = launcherLine
+      evidence.runtimeVersion = runtimeLine
+      evidence.checks.push({ name: 'launcher-version', ok: true, detail: launcherLine })
+      evidence.checks.push({ name: 'dsh-tui-passthrough-version', ok: true, detail: runtimeLine })
+    } else {
+      evidence.runtimeVersion = version
+    }
   }
   descriptor.version = version
   evidence.version = version
@@ -267,7 +302,7 @@ async function runProbe(
       detail: has('--session-id') ? '--session-id is exposed.' : '--session-id flag missing.',
     })
   } else if (harness === 'DSH') {
-    const help = await runCommandCapture(command, ['--profile', 'headless', '--help'], {
+    const help = await runCommandCapture(command, dshHelpArgs(command), {
       cwd: env.dataDir,
       timeoutMs: Math.min(timeoutMs, 8_000),
     })
@@ -288,7 +323,10 @@ async function runProbe(
     descriptor.capabilities.streaming = helpOk ? 'step' : 'unknown'
     descriptor.capabilities.publicOutput = helpOk ? 'supported' : 'unverified'
     descriptor.capabilities.activity = helpOk ? 'supported' : 'unverified'
-    descriptor.capabilities.enforcedReadOnly = has('--permission-mode') ? 'supported' : 'unverified'
+    descriptor.capabilities.enforcedReadOnly =
+      helpOk && has('--permission-mode') && has('--approval-policy')
+        ? 'supported'
+        : 'unverified'
     descriptor.capabilities.continueNativeSession =
       helpOk && has('--session-id') ? 'supported' : 'unverified'
     descriptor.capabilities.nativeSteer = 'unsupported'

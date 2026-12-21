@@ -1,6 +1,6 @@
 # Matrix Agent V5 · Conversation Native 交接记录
 
-对应 [spec.md](../spec.md)（V5.1 · 2026-12-21）。当前实现已推进到 **schema v28**：M1–M4 的会话入口、宿主队列、PI 路径、多仓依赖调度与契约闭环、上下文冻结、只读审计、团队协作工作面、联调 attempt 与重跑、交付签收/返工/继续修订、人工接管与项目说明、四类待决策、失败作业重试、精确/部分/越界只读回放、首句与输入区附件、Diff 行追问均已接入，并保留旧 V2/V4 页面、API、深链与证据链。**真实引擎已验证 PI 1.8.0 的 V5 A01/A02/A04/A06，以及 PI/DSH/OpenCode 的真实 smoke（旧执行路径）；DSH/OpenCode 的 V5 全链路、非终态多仓旧任务接手、12 仓/200% 缩放/读屏人工走查尚未完成**，见第 6 节。本文不把未验证能力写成完成。
+对应 [spec.md](../spec.md)（V5.1 · 2026-12-21）。当前实现已推进到 **schema v28**：M1–M4 的会话入口、宿主队列、PI 路径、多仓依赖调度与契约闭环、上下文冻结、只读审计、团队协作工作面、联调 attempt 与重跑、交付签收/返工/继续修订、人工接管与项目说明、四类待决策、失败作业重试、精确/部分/越界只读回放、首句与输入区附件、Diff 行追问均已接入，并保留旧 V2/V4 页面、API、深链与证据链。**真实引擎已验证 PI 1.8.0 的 V5 A01/A02/A04/A06、DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传）的 V5 全链路（A01/A02、三仓方案/授权、双仓真实授权写入、PAY 只读契约核对、联调、签收与重启恢复），以及 PI/DSH/OpenCode 的真实 smoke（旧执行路径）；OpenCode 的 V5 全链路、真实引擎附件解析、非终态多仓旧任务接手、12 仓/200% 缩放/读屏人工走查尚未完成**，见第 6 节。本文不把未验证能力写成完成。
 
 ## 1. 数据与迁移（schema v28）
 
@@ -16,17 +16,18 @@
 
 ## 2. 后端模块与 API
 
-- `backend/src/work-conversation/service.ts`：WorkConversation 聚合、输入队列状态机、调度控制、恢复核对、计划/授权/授权执行、依赖调度、契约交付/核对、只读审计、上下文冻结、附件生命周期、旧任务 claim，以及 M4 的联调、签收、返工、继续修订、接管、决策与重试动作。
+- `backend/src/work-conversation/service.ts`：WorkConversation 聚合、输入队列状态机、调度控制、恢复核对、计划/授权/授权执行、依赖调度、契约交付/核对、只读审计、上下文冻结、附件生命周期、旧任务 claim，以及 M4 的联调、签收、返工、继续修订、接管、决策与重试动作。授权写执行必须产生真实提交差异，否则按失败处理且不生成交付；执行提示词不再混入调查/方案阶段的只读原始指令。
 - `backend/src/work-conversation/collaboration-store.ts`：交付修订与决定、联调 attempt、协作事项（`conversation_cases`）与事件、项目接管、协作回放快照、四类待决策与失败作业的持久化查询。
 - `backend/src/work-conversation/store.ts`：行映射、调度控制追加、会话时间线 Journal（流式正文更新同一 item，`source_key` 幂等）。
-- `backend/src/work-conversation/prompts.ts`：直答、只读调查、方案回合、授权执行提示词；重建上下文明确标注「上下文由 Matrix 重建」；已签收交付只读追问使用冻结交付证据。
+- `backend/src/work-conversation/prompts.ts`：直答、只读调查、方案回合、授权执行提示词；写执行明确说明当前步骤已获显式授权、此前调查/方案阶段的只读限制不适用于本步骤；重建上下文明确标注「上下文由 Matrix 重建」；已签收交付只读追问使用冻结交付证据。
 - `backend/src/work-conversation/delivery-followup.ts`：把已签收交付的证据、报告、步骤与契约冻结进只读追问提示词；该回合 `toolMode=none`，不读取当前工作树。
 - `backend/src/work-conversation/prompt-attachments.ts`：附件归属/校验/内联/截断与不可信数据边界。
 - `backend/src/delivery/`：交付门禁与要求（`requirements.ts`、`managed.ts`、`types.ts`）。
 - `backend/src/conversation/`：Mission 级公开输出采集（`public-output.ts`）、历史/归档读取与旧回放；不替代 V5 协作快照回放。
 - `backend/src/runs/attempt-ledger.ts`：不可变 `run_attempts` / `run_attempt_steps` 账本、lease 续期、`attemptId + generation + leaseToken` fencing、恢复核对 revision CAS。
-- `backend/src/harnesses/probe.ts`：三态 HarnessDescriptor 握手探测，证据写入 `<dataDir>/harness-probes/<harness>-<digest>.json`；能力在每次探测时重新计算。
-- `backend/src/harnesses/drivers.ts`：V5 执行驱动。PI 使用 `--mode rpc` JSONL；DSH 使用 `--profile headless --json`；OpenCode 使用 `run --format json`。只读技术隔离分别为 PI `--tools read,grep,find,ls` + 禁用扩展/MCP/skills/context/prompt，DSH `--permission-mode read-only --approval-policy never`（加隔离检出），OpenCode 权限环境仅作为普通限制模式且 descriptor 的 `enforcedReadOnly` 仍为 `unverified`。
+- `backend/src/dsh-command.ts`：统一解析 DSH transport、版本/help/运行参数；识别 `dsh-tui`（含 `.cmd`/`.js` 路径）并让版本探测、help、V5 执行与旧 adapter 全部走 `dsh-tui dsh ...` 透传。新建配置在检测到本机安装 `dsh-tui` 时优先选择它，未安装时回退 `dsh`；已持久化的旧 `endpoint: dsh` 不会自动迁移。写执行显式传 `--permission-mode`：Windows 默认 `danger-full-access`（本机 DSH 的 `workspace-write` 存在 Win32 ACL 问题），其他平台默认 `workspace-write`，可由 `DSH_PERMISSION_MODE` 覆盖；只读回合始终显式 `read-only`。
+- `backend/src/harnesses/probe.ts`：三态 HarnessDescriptor 握手探测，证据写入 `<dataDir>/harness-probes/<harness>-<digest>.json`；能力在每次探测时重新计算。经 `dsh-tui` 探测时分别记录启动器版本（`dsh-tui --version`）、DSH 运行时版本（`dsh-tui dsh --version`）、`transport=dsh-tui` 与透传 help 证据。
+- `backend/src/harnesses/drivers.ts`：V5 执行驱动。PI 使用 `--mode rpc` JSONL；DSH 使用 `dsh-tui dsh --profile headless --json`（未安装 `dsh-tui` 时回退 `dsh --profile headless --json`）；OpenCode 使用 `run --format json`。只读技术隔离分别为 PI `--tools read,grep,find,ls` + 禁用扩展/MCP/skills/context/prompt，DSH `--permission-mode read-only --approval-policy never`（加隔离检出），OpenCode 权限环境仅作为普通限制模式且 descriptor 的 `enforcedReadOnly` 仍为 `unverified`。DSH 写执行始终显式传权限模式与 `--approval-policy never`，不会沿用上一轮只读模式。
 - `backend/src/routes/conversations.ts` / `routes/attachments.ts`：`/api/v1/conversations*`、`/api/v1/inputs*`、`/api/v1/legacy-missions/:id/claim`、`/api/v1/harnesses`、`/api/v1/attachments*`；全部修改路由接入幂等键指纹与 revision/lease/gen CAS。
 - SSE：`/api/v1/events/stream` 支持 `conversationId` 与 `after`/`Last-Event-ID` 游标，持久化 `seq` 即 eventId；事件包括 `conversation.updated`、`dispatch.updated`、`input.updated`、`attempt.updated`、`activity.updated`、`item.updated`、`authorization.updated`、`plan.updated`、`recovery.updated`、`attachment.updated`。
 - 旧任务接手：`POST /legacy-missions/:id/claim` 校验 `expectedUpdatedAt`、空闲（无在途 Run）、无未完成终结回调、无未结束 takeover、未被链接，并对未完成联调/验证/契约/交付/计划执行等能力 fail-closed；事务内创建会话/成员/唯一 `mission_links(owner=v5)`、回填旧 `conversation_entries` 为只读历史 item、物化暂缓并追加旧决策引用；接手后旧写接口由冻结 hook 拒绝并返回新会话 ID，旧读取与深链保持可用。
@@ -83,10 +84,10 @@
 | Harness | 探测方式与证据 | streaming / publicOutput / activity | nativeSteer | nativeFollowUp | cooperativeInterrupt | continueNativeSession | enforcedReadOnly | toolApprovals | 附件 |
 |---|---|---|---|---|---|---|---|---|---|
 | PI 1.8.0 | `GET /api/v1/harnesses` 真实启动 `pi --mode rpc ...` 并完成 `get_state` JSONL 握手；证据见 `docs/v5-audit/real-pi/report.json` | token / supported / supported | supported（PI RPC `steer` 响应确认 + `queue_update` 移出队列 + `role=user` 的 `message_start`/`message_end` 精确匹配） | supported（协议具备；默认队列仍走 hostQueue） | supported（RPC `abort` 确认 + 进程终止） | supported（`--session-id`，真实 A02 已验证原生续接） | supported（`--tools read,grep,find,ls` + 禁用 extensions/MCP/skills/context/prompt；真实 A01 验证） | unsupported（`--approve` 仅是项目信任，不作为逐动作批准） | unverified |
-| DSH 0.3.0-rc.3 | 版本 + `dsh --profile headless --help` 第一方 CLI 文本握手；真实 smoke（旧执行路径）通过；未跑真实 DSH V5 会话 | step / supported / supported | unsupported | unsupported | unsupported | supported（help 暴露 `--session-id` 且声明持久化；未做真实 V5 续接验收） | supported（`--permission-mode read-only`；隔离检出） | unverified | unverified |
+| DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传） | `GET /api/v1/harnesses` 经 `dsh-tui --version`、`dsh-tui dsh --version` 与 `dsh-tui dsh --profile headless --help` 完成双版本/协议握手并记录 `transport=dsh-tui`；真实 V5 E2E 通过，证据见 `docs/v5-audit/real-dsh/report.json` 与 `dsh-tui-invocations.jsonl` | step / supported / supported | unsupported | unsupported | unsupported | supported（`--session-id`；真实 A01→A02 原生续接与 ORDERS 写执行续接均已验证） | supported（`--permission-mode read-only --approval-policy never`；真实 A01/方案/PAY 均显式只读并审计通过） | unverified | unverified |
 | OpenCode 2.4.4 | 版本 + `opencode run --help` 握手；真实 smoke（旧执行路径）通过；未验证原生会话绑定/只读边界 | step / supported / supported | unsupported | unsupported | unsupported | unverified（`--session` 存在但绑定校验未实测，未启用） | unverified（使用隔离检出与受限权限 env，但不标“只读已隔离”） | unsupported | unverified |
 
-`hostCapabilities` 三项（`hostQueue/hostStop/dispatchPause`）对所有引擎始终 `supported`，由 Matrix 自身实现。失败探测会重新回到 `unverified`；可执行文件摘要变化或缓存间过会重新探测。DSH/OpenCode 显式 `steer` 会返回能力错误而非降级。
+`hostCapabilities` 三项（`hostQueue/hostStop/dispatchPause`）对所有引擎始终 `supported`，由 Matrix 自身实现。失败探测会重新回到 `unverified`；可执行文件摘要变化或缓存间过会重新探测。DSH/OpenCode 显式 `steer` 会返回能力错误而非降级。`--help` 暴露参数只证明选项存在；上表中 DSH 的只读隔离与原生续接已由真实 V5 行为验证，`toolApprovals` 与附件解析保持 `unverified`。
 
 ## 5. 验证记录（2026-12-21 本机实测）
 
@@ -95,21 +96,22 @@
 | `npm --prefix backend run typecheck` / `npm --prefix frontend run typecheck` | 通过 |
 | `npm --prefix frontend run lint` | 通过（0 warnings / 0 errors） |
 | `npm --prefix frontend test` | **53/53 通过**，包含 `collab-model.test.mjs`（Diff 解析/过期、附件重验、`at` 路由、追问预填等）与 `conversations.test.mjs`（路由、队列、时机、附件等） |
-| `npm --prefix backend test`（全量回归） | **260/260 通过**（478.0s），含 `work-conversation.test.ts`、`m4-collaboration.test.ts`、`contract-closure.test.ts`、`readonly-audit.test.ts`、`prompt-attachments.test.ts`、`steer-evidence.test.ts`、`migration.test.ts` 等全部既有与新增回归，无失败 |
+| `npm --prefix backend test`（全量回归） | **266/266 通过**（477.9s），含 `dsh-tui.test.ts`、`work-conversation.test.ts`、`m4-collaboration.test.ts`、`contract-closure.test.ts`、`readonly-audit.test.ts`、`prompt-attachments.test.ts`、`steer-evidence.test.ts`、`migration.test.ts` 等全部既有与新增回归，无失败 |
 | `npm run build` | 通过（后端 tsc + 前端 tsc -b + Vite 生产构建；Vite 提示主入口 chunk 超过 500 kB，不影响构建） |
 | 本机实机使用走查（`scripts/launch.mjs` 单服务 + Chrome + 真实 PI 1.8.0，无 fake 包装） | **PASS**（2026-12-20T23:40:35Z–23:41:56Z）：V5 首页空状态经 UI 注册仓库 → 真实单仓只读调查 16.9s / 6 条工具活动 → 原生会话追问 9.9s（`contextMode=native`、同一 binding）→ 服务重启后历史与最近会话恢复 → 真实双仓只读方案 37.9s（`PLN-QCQC1D`）→ 星图/蜂群/列表三镜头正常渲染；两源仓均保持干净，`pageerror=0`。本轮实机发现并修复：V5 会话路由漏挂 `RegisterProjectDialog`/`Toast`；`coordinatorEnabled=false` 时协调员运行时误抢重试作业。 |
 | `npm run test:v5-ui`（`tests/e2e/v5-conversation-ui.mjs`） | **PASS**：首页→单仓只读调查→忙时排队/编辑→停止本轮暂缓→恢复→暂缓→取消确认→第二会话方案卡→显式授权→隔离变更/测试卡；无页面错误 |
 | `npm run test:v5-collab-ui`（`tests/e2e/v5-collaboration-ui.mjs`） | **PASS**：双仓星图/蜂群/列表、筛选、缺失节点、刷新恢复草稿与选择、追问确认不发送、多目标停止、760px 无横向溢出 |
 | `npm run test:v5-m4-ui`（`tests/e2e/v5-m4-ui.mjs`，新增） | **PASS**：13 个场景——首句附件（空草稿→上传→`attachmentIds`）、附件预览、三仓方案授权、联调与重新联调（`previousAttemptId`）、签收交付、已签收只读追问+输入区附件上传/删除/发送、已引用附件 DELETE 409、Diff 行追问只生成引用不发送、精确/部分/越界回放与草稿保留/回到实时、人工接管/说明/交还、加入第四个项目、继续修订 v2、返工 v2、四类待决策、失败作业重试、排队附件移除（revision PATCH）；无 `pageerror` |
 | `RELAY_REAL_ENGINES=1 npm run test:v5-real-pi` | **PASS**（PI 1.8.0）：A01 13.9s、A02 9.3s（原生续接 `contextMode=native`）、A04、A06 stop 与 pause/resume/cancel；4 个真实 attempt，`sourceClean=true`；报告 `docs/v5-audit/real-pi/report.json`（2026-12-20T18:35:57Z–18:36:48Z） |
+| `RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh`（`dsh-tui 0.20.2` → `DSH 0.3.0-rc.3`，新增） | **PASS**（2026-12-21T01:05:09Z–01:08:35Z）：6 个真实 attempt 全部 `completed`；12 次真实 `dsh-tui` 调用中 6 次为运行调用，全部为 `dsh-tui dsh --profile headless ...` 透传（4 次只读 `--permission-mode read-only`，2 次授权写 `--permission-mode danger-full-access`，均 `--approval-policy never`）。A01 38.6s（`ATT-WXEQE6`、`BND-D48XGX`）→ A02 12.2s 原生续接（`ATT-9NJM8K`、同 binding、`--session-id session-ce6ef3f5…`）；三仓方案 `PLN-RK0PV5`（`IF-MGF38R`，checksum `7a4d6f20…`）→ 授权 `AUT-PF4C9F`（错 digest 409）→ ORDERS `ATT-Y9B8MR` 提交 `10e4ef53`（改 `src/orders.js`，真实测试 3/3）、WEB `ATT-7WYMDN` 提交 `dfb77fd9`（改 `src/checkout.js`，真实测试 2/2）、PAY `ATT-Y6Q4Z1` 只读核对无提交且契约 `verified` → 联调 `JTA-5STU3J` 7/7 检查通过（`resultDigest=b773e46a…`）→ 交付 `DLV-EJ0MVR`（`digest=3798c618…`，`acceptedAt=2026-12-21T01:08:34.584Z`）；错误 digest/actionId/reportSeq/revision 与重复签收均 409；重启后 attempt/授权/契约/交付/签收/联调/原生 session 全恢复；三个源仓始终干净且 HEAD 未变。报告 `docs/v5-audit/real-dsh/report.json`、调用轨迹 `dsh-tui-invocations.jsonl` 与 6 份 `v5-ATT-*.log`（仅有本机缺少 `orca-agent-hooks` 插件的启动 warning） |
 | `RELAY_REAL_ENGINES=1 RELAY_REAL_HARNESSES=PI,DSH,OPENCODE npm run test:real-engines` | **PASS**（真实 CLI，旧执行路径）：PI 16s/9 步、DSH 30s/13 步、OpenCode 49s/15 步，均在真实 worktree 写出 `OK` 文件并有公开输出；报告 `docs/v5-audit/real-engine-smoke/real-engine-smoke.json` |
 | 历史 V4 真实多仓/托管报告 | `docs/v4-audit/real-multi-project/summary.json`（真实 PI + DSH 调研与开发、签收）、`docs/v4-audit/real-managed-coordinator/summary.json`（真实 PI 协调员 + PI/DSH 工作器）；**本轮未重跑**，且它们验证的是 V4 托管路径，不等同于 V5 全链路 |
 
-**证据边界**：`m4-collaboration.test.ts`、`v5-m4-ui.mjs` 及上述 E2E 中的多仓/联调/交付/接管/回放/附件场景使用确定性 fake fixture（`fake-pi`、`fake-dsh`、`fake-opencode`、`fake-joint`），证明的是状态机、持久化、CAS/fencing、UI 投影与交互；真实引擎证据覆盖 PI 1.8.0 的 V5 A01/A02/A04/A06、三引擎真实 smoke（旧执行路径）及本机实机走查中的单仓调查/原生追问/重启恢复/双仓只读方案与协作镜头。**真实 DSH / OpenCode 的 V5 全链路、真实双仓授权执行/三仓联调与签收、真实引擎附件解析尚未验收**，不得用 fixture 或只读方案结果替代。
+**证据边界**：`m4-collaboration.test.ts`、`v5-m4-ui.mjs` 及上述 E2E 中的多仓/联调/交付/接管/回放/附件场景使用确定性 fake fixture（`fake-pi`、`fake-dsh`、`fake-opencode`、`fake-joint`），证明的是状态机、持久化、CAS/fencing、UI 投影与交互；真实引擎证据覆盖 PI 1.8.0 的 V5 A01/A02/A04/A06、DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传）的 V5 全链路（A01/A02、三仓方案/授权、双仓真实授权写入、PAY 只读契约核对、联调、签收、重启恢复与源仓干净）、三引擎真实 smoke（旧执行路径）及本机实机走查中的 PI 单仓调查/原生追问/重启恢复/双仓只读方案与协作镜头。**真实 OpenCode 的 V5 全链路、真实引擎附件解析、非终态多仓旧任务接手、12 仓/200% 缩放/读屏人工走查尚未验收**，不得用 fixture 或只读方案结果替代；真实 DSH 的附件解析与 `toolApprovals` 仍为 `unverified`。
 
 ## 6. 已知限制与未完成项（诚实边界）
 
-1. **真实引擎覆盖**：真实 V5 证据仅 PI 1.8.0 的 A01/A02/A04/A06；新增 A17/A18/A19、M4 联调/签收/返工/接管/回放/附件均由确定性 fixture 验证。DSH/OpenCode 的 V5 会话、只读边界、续接与附件未实测；OpenCode 的 `enforcedReadOnly`、`continueNativeSession` 与附件能力保持 `unverified`。Windows 上真实 DSH 子进程在隔离后端中运行写测试时需要 `DSH_PERMISSION_MODE=danger-full-access`（仅测试进程环境，Relay 默认不强制放宽沙箱）。
+1. **真实引擎覆盖**：真实 V5 证据已覆盖 PI 1.8.0 的 A01/A02/A04/A06 与 DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传）的 A01/A02、三仓方案/授权、双仓真实写入、PAY 只读契约核对、联调、签收与重启恢复；A17/A18/A19 的反例、M4 返工/继续修订/接管/回放/附件仍由确定性 fixture 验证。OpenCode 的 V5 会话、只读边界、续接与附件未实测，其 `enforcedReadOnly`、`continueNativeSession` 与附件能力保持 `unverified`。DSH 写执行显式传 `--permission-mode`：Windows 默认 `danger-full-access`（本机 DSH 的 `workspace-write` 存在 Win32 ACL 问题），其他平台默认 `workspace-write`，可由 `DSH_PERMISSION_MODE` 覆盖；只读回合始终显式 `read-only`。真实 E2E 进程同样设置 `DSH_PERMISSION_MODE=danger-full-access` 并在调用轨迹中核对；DSH 附件解析与 `toolApprovals` 保持 `unverified`。
 2. **V5 协调员闭环**：V5 团队会话支持稳定成员、确定性自动路由、显式收件人、计划依赖/契约、`include_project`、四类待决策查看/决定与失败作业重试；但 V5 会话内尚无协调员自动选仓/发起协作事项的完整 PM 闭环（`coordinator_runtime` 仍服务 V4 托管路径）。V4 托管协调员的真实 PI/DSH 报告见 `docs/v4-audit/real-managed-coordinator/`。
 3. **旧任务接手**：单仓空闲旧任务在满足条件时可迁移并冻结旧写入口；非终态多仓旧任务仍被 `team_claim` 拒绝，待联调/验证/决策/交付的旧任务按能力 fail-closed 并保留原流程入口。开放多仓接手前需先补团队迁移与回滚测试（A14）。
 4. **附件**：上传/校验/生命周期、提示词内联、首句附件、输入区上传/移除、排队附件移除与预览已实现并由 fixture/E2E 验证；二进制附件不内联，只提供路径与能力说明；真实引擎是否解析附件仍为 `unverified`，运行中插话会拒绝 capability 非 `supported` 的附件。
@@ -133,6 +135,7 @@ npm run test:v5-collab-ui
 npm run test:v5-m4-ui
 
 $env:RELAY_REAL_ENGINES = '1'
+npm run test:v5-real-dsh
 npm run test:v5-real-pi
 $env:RELAY_REAL_HARNESSES = 'PI,DSH,OPENCODE'
 $env:RELAY_REPORT_DIR = 'F:\Project\MatrixRelay\artifacts\real-engine-smoke'
