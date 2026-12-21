@@ -2,9 +2,9 @@
 
 > **V5 · Conversation Native 基线（schema v29）**：`#/` 为会话首页，`#/conversations/:id` 为会话页；实现范围、自动协调闭环、真实 PI/DSH（经 `dsh-tui` 透传）证据、能力矩阵与已知限制见 [V5 交接记录](docs/V5_HANDOVER.md) 与 [V5 审计证据](docs/v5-audit/README.md)。旧 V2/V4 页面与深链保持可用（工作台侧栏「会话」进入 V5 入口）。
 
-Matrix Agent（原 Relay）是一个**纯 Web 应用**：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。环境变量 `RELAY_*`、数据目录内的 `.relay/` 与应用内 `relay.*` 存储键为兼容旧数据保留原名。
+Matrix Agent（原 Relay）是一个本地优先的**纯 Web 应用**（另提供可选的 Tauri 2 桌面壳，支持免安装便携 ZIP 与 NSIS 安装包）：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。环境变量 `RELAY_*`、数据目录内的 `.relay/` 与应用内 `relay.*` 存储键为兼容旧数据保留原名。
 
-运行时不依赖 Rust、Tauri 或桌面可执行文件。生产模式下 Node 进程同时提供 REST API、SSE 和构建后的 React 控制台。
+Web 运行形态不依赖 Rust、Tauri 或桌面可执行文件；桌面版由 Tauri 壳托管同一 Node 后端。生产模式下 Node 进程同时提供 REST API、SSE 和构建后的 React 控制台。
 
 当前 PC 端界面基线为 [V4 接力现场 · 视觉与交互规格](spec.md)，本轮实现记录见 [V4 交接说明](docs/V4_HANDOVER.md)。按需求本轮只覆盖桌面端，手机端专项不在交付范围。
 
@@ -102,6 +102,12 @@ npm run dev
 | `npm run benchmark` | 合成数据压测 bootstrap / 空间 / 任务驾驶舱 |
 | `npm run benchmark:cockpit` | 构建后运行浏览器 D10：暖启动、回合切换、事件至界面及历史按需加载 |
 | `npm run mcp` | 以 stdio 桥接运行中的 RELAY MCP 控制面 |
+| `npm run desktop:portable` | 构建 Windows 免安装便携 ZIP（`artifacts/desktop/`，无需安装/NSIS） |
+| `npm run desktop:build` | 构建 Windows NSIS 安装包（`src-tauri/target/release/bundle/nsis/`） |
+| `npm run desktop:dev` | 构建后以 Tauri 开发窗口运行 |
+| `npm run test:desktop-portable -- --app <解压目录>` | 便携版端到端验收（内置 Node、便携数据、WebView2、窗口控制、退出清理） |
+
+Windows 桌面版使用 Rust/Tauri 2 作为窗口壳并托管内置 Node 控制面。日常分发可直接使用 `npm run desktop:portable` 生成的 ZIP：解压到可写目录后双击 `Matrix Agent.exe`，数据、日志与 WebView2 缓存均保留在便携目录内。需要安装器时使用 `npm run desktop:build`。构建、产物与验收细节见 [桌面版打包构建指南](docs/DESKTOP_BUILD.md)，架构与桥接契约见 [Tauri 桌面壳](docs/TAURI_DESKTOP.md)。
 
 ## 架构
 

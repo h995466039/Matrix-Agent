@@ -1,6 +1,6 @@
 # Matrix Agent 桌面版打包构建指南（Tauri 2）
 
-本文档说明如何在本机开发、构建并打包 Windows 桌面版安装包。桌面壳只负责窗口、IPC 桥接和托管现有 Node 后端，React 控制台与后端业务代码保持原样。
+本文档说明如何在本机开发、构建并打包 Windows 桌面版安装包与免安装便携 ZIP。桌面壳只负责窗口、IPC 桥接和托管现有 Node 后端，React 控制台与后端业务代码保持原样。
 
 相关文件：
 
@@ -13,6 +13,8 @@
 | `src-tauri/src/lib.rs` | 窗口创建、后端进程托管、IPC 命令、路径处理 |
 | `src-tauri/src/desktop-bridge.js` | 注入 `window.relayDesktop` |
 | `scripts/prepare-desktop.mjs` | 暂存安装包资源（后端、前端、生产依赖、Node 运行时） |
+| `scripts/package-portable-desktop.mjs` | 组装免安装便携目录、ZIP、manifest 与 SHA-256 |
+| `tests/e2e/desktop-portable-smoke.mjs` | 便携版真机验收（内置 Node、便携数据、WebView2、窗口控制、退出清理） |
 | `docs/TAURI_DESKTOP.md` | 架构、桥接契约与当前边界 |
 
 ---
@@ -21,7 +23,7 @@
 
 | 组件 | 要求 | 说明 |
 |---|---|---|
-| 操作系统 | Windows 10/11 x64 | 当前仅配置 Windows NSIS 安装包 |
+| 操作系统 | Windows 10/11 x64 | 支持 NSIS 安装包与免安装便携 ZIP |
 | Node.js | `>= 24.9.0`（已验证 25.8.0） | 后端使用内置 `node:sqlite`；打包时该 Node 运行时会被复制进安装包 |
 | npm | 随 Node 安装 | 根目录、`backend/`、`frontend/` 依赖均需安装 |
 | Rust | stable MSVC 工具链（已验证 1.100.1） | 需要 `rustc`、`cargo`；安装 Rust 时选择 `x86_64-pc-windows-msvc` |
@@ -49,10 +51,13 @@ npm run build                     tsc 编译 backend/dist；vite 构建 frontend
 node scripts/prepare-desktop.mjs  生成 src-tauri/resources/（被 .gitignore 忽略）
         │
         ▼
-tauri build                       cargo --release 编译 Rust 壳并嵌入资源
+tauri build                       cargo --release 编译 Rust 壳并生成 NSIS
         │
         ├─ 产物 1：src-tauri/target/release/matrix-agent.exe
         └─ 产物 2：src-tauri/target/release/bundle/nsis/Matrix Agent_0.1.0_x64-setup.exe
+
+npm run desktop:portable          tauri build --no-bundle + package-portable-desktop.mjs
+        └─ artifacts/desktop/Matrix-Agent_0.1.0_x64-portable/ + .zip + manifest + sha256
 ```
 
 ### 2.1 常用命令
@@ -66,6 +71,9 @@ npm run desktop:prepare
 
 # 完整打包 NSIS 安装包（推荐）
 npm run desktop:build
+
+# 免安装便携 ZIP（不触发 NSIS 工具下载）
+npm run desktop:portable
 ```
 
 > `tauri.conf.json` 没有配置 `beforeBuildCommand`，所以直接执行 `npx tauri build` 前需先手动执行 `npm run build && npm run desktop:prepare`。日常统一使用 `npm run desktop:build`。
@@ -92,6 +100,17 @@ npm run desktop:build
      - `resources/node` → `$INSTALL_DIR/relay/node`
    - 调用 NSIS `makensis` 生成当前用户安装包（`installMode: currentUser`，无需管理员权限）。
 
+### 2.3 `desktop:portable` 各步骤
+
+1. **`npm run build`**：与安装版相同，生成 `backend/dist` 与 `frontend/dist`。
+2. **`node scripts/prepare-desktop.mjs`**：生成 `src-tauri/resources/` 暂存资源。
+3. **`tauri build --no-bundle`**：只编译 release `matrix-agent.exe`，不调用 NSIS / WiX，也不需要下载打包工具。
+4. **`node scripts/package-portable-desktop.mjs`**：
+   - 校验 release EXE、后端、生产依赖、前端与内置 Node。
+   - 输出 `artifacts/desktop/Matrix-Agent_<version>_<arch>-portable/`，包含 `Matrix Agent.exe`、`relay/`、`portable.json` 与 `README.txt`。
+   - 用系统 PowerShell `Compress-Archive` 生成 ZIP，并写入 manifest 与 SHA-256。
+   - 打包前会拒绝包含 `data/`、`logs/` 的暂存目录；不会打包用户数据或日志。
+
 ---
 
 ## 3. 构建产物
@@ -101,6 +120,9 @@ npm run desktop:build
 | 未打包可执行文件 | `src-tauri/target/release/matrix-agent.exe` | 约 6.4 MB |
 | NSIS 安装包 | `src-tauri/target/release/bundle/nsis/Matrix Agent_0.1.0_x64-setup.exe` | 约 29.7 MiB |
 | 暂存资源（不提交） | `src-tauri/resources/` | 约 116 MB |
+| 便携目录（不提交） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable/` | 约 124 MiB |
+| 便携 ZIP（不提交） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable.zip` | 约 46 MiB |
+| 便携校验文件（不提交） | `artifacts/desktop/Matrix-Agent_0.1.0_x64-portable.{manifest.json,sha256}` | 大小与 SHA-256 |
 
 安装包包含：
 
@@ -113,6 +135,21 @@ npm run desktop:build
    ├─ backend/            dist、start-local.mjs、package.json、仅生产依赖的 node_modules
    └─ frontend/dist/      构建后的 React 控制台
 ```
+
+便携包包含：
+
+```text
+Matrix-Agent_0.1.0_x64-portable/
+├─ Matrix Agent.exe                Tauri 桌面壳
+├─ portable.json                   便携模式标记（存在时启用目录内数据与 WebView2 配置）
+├─ README.txt                      运行、数据位置、清理与限制
+└─ relay/
+   ├─ node/node.exe                内置 Node 运行时
+   ├─ backend/                     dist、start-local.mjs、package.json、生产依赖
+   └─ frontend/dist/               构建后的 React 控制台
+```
+
+首次运行后，便携目录会新增 `data/`、`logs/`、`webview/`，不要把这些运行期目录打进发布包。
 
 ### 版本号与文件名
 
@@ -140,12 +177,15 @@ Remove-Item -Recurse -Force src-tauri/icons/android, src-tauri/icons/ios
 |---|---|---|---|
 | 开发态（debug 构建） | `http://127.0.0.1:4080/` | 仓库 `backend/data` | 直接输出到启动终端 |
 | 安装版（release 构建） | `http://127.0.0.1:4080/` | `%APPDATA%\com.matrixrelay.agent\data` | `%APPDATA%\com.matrixrelay.agent\logs\desktop-backend.log` |
+| 便携版（存在 `portable.json`） | `http://127.0.0.1:4080/` | `<便携目录>/data` | `<便携目录>/logs/desktop-backend.log` |
 
 - Worktree 根目录默认 `%USERPROFILE%\.relay-worktrees`（沿用 `backend/scripts/start-local.mjs`）。
+- WebView2 用户数据目录：安装版为 `%LOCALAPPDATA%\com.matrixrelay.agent\webview`，便携版为 `<便携目录>/webview`。
 - 启动顺序：Rust 先探测 4080 → 若已有健康的 RELAY 则复用（不托管、关闭桌面端也不会停止它）→ 否则拉起内置 Node 后端并等待 `/api/v1/health` 就绪 → 再创建 WebView 窗口。
 - 退出时：通过 `taskkill /T /F` 结束自己拉起的 Node 子进程树（`RunEvent::Exit`）；复用的外部后端不受影响。
+- 若窗口创建或 WebView2 初始化失败，已拉起的后端会被立即结束，不留下孤儿 Node。
 - 端口固定 `4080`；若被非 RELAY 程序占用会弹出错误对话框并退出。
-- 安装版与开发态数据库相互独立；如需在安装版复用开发数据，先关闭两端，再把 `backend/data/relay.db*` 复制到 `%APPDATA%\com.matrixrelay.agent\data\`（需整库迁移时建议先备份）。
+- 安装版、便携版与开发态数据库相互独立；如需迁移开发数据，先关闭两端，再备份并复制 `backend/data/relay.db*` 到目标数据目录。
 
 ### 新增桌面命令时的同步修改点
 
@@ -164,6 +204,9 @@ Remove-Item -Recurse -Force src-tauri/icons/android, src-tauri/icons/ios
 | `RELAY_NODE_BIN` | `prepare-desktop.mjs` | 指定要打进安装包的 Node 可执行文件路径（默认 `process.execPath`） |
 | `RELAY_REPO_ROOT` | 开发态运行 | 让 debug 版 `matrix-agent.exe` 使用指定仓库根目录 |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` | 运行/自动化 | 例如设为 `--remote-debugging-port=9333`，用 Playwright CDP 连接 WebView2 |
+| `RELAY_DESKTOP_DATA_DIR` | release 运行 | 覆盖桌面端数据目录（相对路径按 EXE 所在目录解析） |
+| `RELAY_DESKTOP_LOG_DIR` | release 运行 | 覆盖桌面端启动日志目录（相对路径按 EXE 所在目录解析） |
+| `RELAY_DESKTOP_WEBVIEW_DIR` | release 运行 | 覆盖 WebView2 用户数据目录（相对路径按 EXE 所在目录解析） |
 
 ---
 
@@ -203,7 +246,26 @@ Get-Item 'src-tauri\target\release\bundle\nsis\Matrix Agent_0.1.0_x64-setup.exe'
 
 确认安装包存在且大小正常（当前约 30 MB）；若明显偏小，检查 `src-tauri/resources/` 是否包含 `backend/dist`、`frontend/dist`、`node/node.exe`、`backend/node_modules`。
 
-### 7.2 安装包冒烟流程（不改动正式数据）
+### 7.2 便携版端到端验收
+
+先执行 `npm run desktop:portable`，再把 ZIP 解压到全新的独立目录（含空格路径也要验证）。`test:desktop-portable` 会检查 4080 / 9333 端口空闲并拒绝复用已有 `data/`、`logs/` 的目录：
+
+```powershell
+$dest = "F:\temp\matrix-agent-portable-smoke-$(Get-Date -Format yyyyMMdd-HHmmss)"
+Expand-Archive -LiteralPath 'artifacts\desktop\Matrix-Agent_0.1.0_x64-portable.zip' -DestinationPath $dest
+npm run test:desktop-portable -- --app "$dest\Matrix-Agent_0.1.0_x64-portable" --out "artifacts\desktop\verify\portable-smoke"
+```
+
+验收报告与截图输出到 `--out` 目录。自动检查项：
+
+- `GET /api/v1/health` 返回 `dbOk=true`，内置后端来自解压目录的 `relay\node\node.exe`，父进程是桌面 EXE。
+- 便携目录生成 `data\relay.db`、`logs\desktop-backend.log`、`webview\EBWebView`；未创建 `%APPDATA%\com.matrixrelay.agent`。
+- WebView2 页面为 `http://127.0.0.1:4080/`，`window.relayDesktop` 完整，自定义标题栏和 V5 首页正常渲染，无 `pageerror`。
+- 标题栏最大化/还原、最小化可用；点击关闭后应用退出码为 0，内置 Node 退出且 4080 释放。
+
+也可以手动验收：解压 ZIP → 双击 `Matrix Agent.exe` → 查看 `data/`、`logs/`、`webview/` → 检查窗口控制与标题栏关闭 → 确认无残留 `node.exe ... start-local.mjs`。
+
+### 7.3 安装包冒烟流程（不改动正式数据）
 
 以下流程已在本机完整验证（注意 `/D=` 必须放在最后、路径尽量不含空格且不要加引号）：
 
@@ -229,7 +291,7 @@ Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait
 Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
-### 7.3 功能验收点
+### 7.4 功能验收点
 
 - [ ] 窗口使用自定义标题栏（无系统标题栏），拖拽区、最小化、最大化/还原、关闭按钮可用
 - [ ] 首页正常加载，侧栏、任务、设置等页面可切换（与浏览器访问 `http://127.0.0.1:4080/` 一致）
@@ -238,6 +300,8 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 - [ ] 关闭桌面端后无残留 `node.exe ... start-local.mjs`，4080 端口释放
 - [ ] 系统通知（最小化且出现待处理时）与“另存文本”对话框可用（依赖系统通知设置）
 - [ ] 安装版首次启动数据落在 `%APPDATA%\com.matrixrelay.agent\data`
+- [ ] 便携版首次启动数据落在 `<便携目录>\data`，日志在 `<便携目录>\logs`，WebView2 缓存在 `<便携目录>\webview`
+- [ ] 便携版关闭后无残留 `relay\node\node.exe ... start-local.mjs`，4080 与 9333（如启用调试）释放
 
 ---
 
@@ -250,6 +314,8 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 | 启动后白屏/连接失败，日志在 `desktop-backend.log` | 查看 `%APPDATA%\com.matrixrelay.agent\logs\desktop-backend.log`；开发态看终端输出；优先确认 `backend/dist`、`frontend/dist` 是否最新 |
 | 日志出现 `EISDIR ... lstat 'F:'` | Tauri 在 Windows 返回 `\\?\` 扩展路径，Node 模块加载器会错误解析。`lib.rs` 的 `simplify_path()` 已处理；若新增传路径给 Node 的逻辑，务必先规范化 |
 | 后端日志 `attempt to write a readonly database` | 检查数据目录/数据库写入权限，或是否有其它进程以不同权限占用 `relay.db`（开发态对应 `backend/data`，安装版对应 `%APPDATA%\com.matrixrelay.agent\data`） |
+| 便携版提示 `cannot create data dir ...` / `cannot create WebView2 data dir ...` | 解压位置不可写（例如 Program Files）。改解压到当前用户可写目录（桌面、`D:\Apps` 等） |
+| 便携版 WebView2 报 `0x800700AA` / 资源占用 | 便携版使用独立 `<便携目录>\webview`；确认没有用两个进程同时指向同一份解压目录，并确认目录可写。仍失败时关闭该便携实例，备份后删除其 `webview\` 缓存目录再启动 |
 | 修改后端依赖后安装版缺包 | `resources/backend/node_modules` 默认只暂存一次，执行 `node scripts/prepare-desktop.mjs --force` 或删除 `src-tauri/resources` 后重打 |
 | 升级了 Node 但安装包仍用旧运行时 | 同上，`resources/node/node.exe` 仅在缺失或大小变化时更新，使用 `--force` 或删除该文件 |
 | 开发态 `npm run desktop:dev` 源码改了界面没变 | 当前未接 Vite HMR，需重新执行 `npm run desktop:dev` |
@@ -266,6 +332,7 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 - [ ] 更新 `src-tauri/tauri.conf.json > version`（并同步 `package.json`、`Cargo.toml` 版本）
 - [ ] 如品牌变更，重新生成 `src-tauri/icons`
 - [ ] `npm run desktop:build` 成功，记录安装包大小与 SHA-256
+- [ ] `npm run desktop:portable` 成功，记录 ZIP 大小与 SHA-256，并按 §7.2 做全新解压验收
 - [ ] 在干净的 Windows 机器/虚拟机上执行 §7.2 安装、启动、关闭、卸载流程
 - [ ] 覆盖安装旧版本验证升级路径与 `%APPDATA%\com.matrixrelay.agent\data` 数据保留
 - [ ] 安全软件扫描与（若配置）代码签名校验
@@ -274,6 +341,8 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 
 - 暂存资源约 116 MB 的主因是打包了完整 `node.exe`（约 91 MB）；后续可用 esbuild 把后端打成单文件、或仅在目标机无 Node 时安装运行时来减小体积。
 - 未接代码签名、自动更新与崩溃上报；接入 Tauri updater 前需固定签名密钥管理流程。
+- 便携版数据、日志与 WebView2 缓存存放在解压目录旁；移动或删除前先退出应用。Worktree 默认仍在 `%USERPROFILE%\.relay-worktrees`，不会随便携目录一起移除。
+- 便携 ZIP 由 Windows 自带 PowerShell `Compress-Archive` 生成，使用 Windows 资源管理器或 `Expand-Archive` 解压；文件名含空格，建议用引号处理路径。
 - 端口固定 `4080`、远程页面权限白名单固定为 `127.0.0.1:4080` / `localhost:4080`；如需动态端口，应改为 Tauri 自定义协议加载前端并把 API 基址指向本地后端。
 - Alt+F4 / 任务栏关闭目前直接退出，不触发前端“仍有运行中节点”确认；可在 Rust `CloseRequested` 中转发给前端补齐。
 - 尚未提供 macOS / Linux 打包配置（`bundle.targets` 当前仅 `nsis`）。

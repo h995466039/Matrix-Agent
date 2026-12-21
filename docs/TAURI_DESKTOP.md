@@ -1,6 +1,6 @@
-# Tauri 桌面壳（阶段一）
+# Tauri 桌面壳
 
-本阶段不改产品功能，也不重写前端：React 控制台保持 1:1，用 Tauri 2 作为桌面宿主，把现有 Node 控制面作为本地后端拉起。
+桌面壳不改产品功能，也不重写前端：React 控制台保持 1:1，用 Tauri 2 作为桌面宿主，把现有 Node 控制面作为本地后端拉起。支持免安装便携 ZIP 与 NSIS 安装包两种发布形态。
 
 > 完整的构建、打包、验收与故障排查步骤见 [桌面版打包构建指南](DESKTOP_BUILD.md)。
 
@@ -15,6 +15,8 @@ src-tauri/
   tauri.conf.json        窗口/打包配置（NSIS，currentUser）
   icons/                 由 frontend/public/matrix-agent-mark.svg 生成
 scripts/prepare-desktop.mjs  为安装包准备 backend dist、生产依赖、frontend dist 与 Node 运行时
+scripts/package-portable-desktop.mjs  将 release EXE 与暂存资源组装为免安装目录和 ZIP
+tests/e2e/desktop-portable-smoke.mjs  便携包端到端验收（WebView2 / 桥接 / 窗口控制 / 清理）
 ```
 
 运行形态：
@@ -42,7 +44,41 @@ npm run desktop:dev
 - 如果 4080 被其他程序占用，会弹出错误提示并退出。
 - 如果修改了前端/后端源码，需要重新执行 `npm run desktop:dev`（当前尚未接 Vite 热更新）。
 
-## 打包安装
+## 打包发布
+
+### 免安装版（便携 ZIP）
+
+```bash
+npm run desktop:portable
+```
+
+该命令依次执行前后端构建、`prepare-desktop.mjs`、`tauri build --no-bundle` 和便携组装，不依赖 NSIS 工具下载。产物在 `artifacts/desktop/`：
+
+- `Matrix-Agent_<version>_<arch>-portable/`：可直接双击运行的便携目录
+- `Matrix-Agent_<version>_<arch>-portable.zip`：分发包
+- `Matrix-Agent_<version>_<arch>-portable.manifest.json`：大小、文件计数与 SHA-256
+- `Matrix-Agent_<version>_<arch>-portable.sha256`：ZIP 校验行
+
+便携目录结构：
+
+```text
+Matrix-Agent_0.1.0_x64-portable/
+├─ Matrix Agent.exe
+├─ portable.json          便携模式标记
+├─ README.txt             运行与清理说明
+└─ relay/
+   ├─ backend/            dist、start-local.mjs、package.json、生产依赖
+   ├─ frontend/dist/
+   └─ node/node.exe
+```
+
+- 解压到任意可写目录后双击 `Matrix Agent.exe`，无需安装、无需系统 Node.js。
+- `portable.json` 存在时，数据、日志与 WebView2 缓存分别落在便携目录的 `data/`、`logs/`、`webview/`；不写入 `%APPDATA%\com.matrixrelay.agent`。
+- Worktree 默认仍为 `%USERPROFILE%\.relay-worktrees`（沿用 `start-local.mjs` 规则）；删除便携目录不会删除仓库或 Worktree。
+- 可用 `RELAY_DESKTOP_DATA_DIR`、`RELAY_DESKTOP_LOG_DIR`、`RELAY_DESKTOP_WEBVIEW_DIR` 覆盖上述三个位置（相对路径按 EXE 所在目录解析）。
+- 验收时请从 ZIP 重新解压到独立目录；不要直接在最终交付的便携目录内运行，以免把 `data/`、`logs/`、`webview/` 带进发布包。
+
+### NSIS 安装版
 
 ```bash
 npm run desktop:build
@@ -58,6 +94,7 @@ npm run desktop:build
 
 - 数据：`%APPDATA%\com.matrixrelay.agent\data`（`relay.db`、artifacts、logs 等）
 - 启动日志：`%APPDATA%\com.matrixrelay.agent\logs\desktop-backend.log`
+- WebView2 配置：`%LOCALAPPDATA%\com.matrixrelay.agent\webview`
 - Worktree 默认仍为 `%USERPROFILE%\.relay-worktrees`（沿用 `start-local.mjs` 规则）
 
 ## 桥接契约（`window.relayDesktop`）
@@ -76,6 +113,7 @@ npm run desktop:build
 
 - **Alt+F4 / 任务栏关闭** 目前直接关闭窗口，不经过前端“仍有运行中节点”确认；标题栏关闭按钮会经过确认。后续可在 Rust 的 `CloseRequested` 事件里转发给前端。
 - 端口固定 `4080`，远程页面能力白名单也只放行该端口；若后续要动态端口或去掉 HTTP 同源依赖，可改为 Tauri 自定义协议加载前端并把 API 基址指向本地后端。
+- 便携版与安装版各自使用独立 WebView2 数据目录；同一机器上同时运行两个实例时，后启动实例会复用 4080 上已健康运行的 RELAY 后端及其数据。
 - 安装包自带 Node 运行时与生产依赖，暂存资源约 116 MB；后续可用 esbuild 把后端打成单文件进一步瘦身。
 - 本阶段 Node 后端未变；后续若要迁 Rust 后端，可保持 `http://127.0.0.1:4080` 契约直接替换子进程。
 - 打包时 Tauri CLI 会从 GitHub 下载 NSIS / nsis-tauri-utils 工具。如果直连 GitHub 超时，可先设置镜像模板再打包：
@@ -84,4 +122,4 @@ npm run desktop:build
   $env:TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE = 'https://gh-proxy.com/https://github.com/<owner>/<repo>/releases/download/<version>/<asset>'
   npm run desktop:build
   ```
-- 已在 Windows 11 + WebView2（Edge 159）+ Node 25.8 上验证：开发态窗口、桥接 IPC、退出清理，以及 NSIS 安装 → 启动（使用包内 Node 与 `%APPDATA%\com.matrixrelay.agent\data`）→ 关闭清理 → 静默卸载全流程。
+- 已在 Windows 11 + WebView2（Edge 159）+ Node 25.8 上验证：开发态窗口、桥接 IPC、退出清理；NSIS 安装 → 启动（使用包内 Node 与 `%APPDATA%\com.matrixrelay.agent\data`）→ 关闭清理 → 静默卸载；以及便携 ZIP 全新解压到带空格路径 → 使用包内 Node 与便携 `data/logs/webview` → 页面与桥接加载 → 最大化/还原/最小化 → 标题栏关闭 → 进程退出与 4080 释放。

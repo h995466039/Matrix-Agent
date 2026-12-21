@@ -23,6 +23,14 @@ struct BackendState {
     child: Option<Child>,
 }
 
+impl Drop for BackendState {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            stop_child(&mut child);
+        }
+    }
+}
+
 struct LaunchLayout {
     node: PathBuf,
     script: PathBuf,
@@ -74,6 +82,22 @@ fn simplify_path(path: PathBuf) -> PathBuf {
     path
 }
 
+fn desktop_env_path(name: &str, base: Option<&Path>) -> Option<PathBuf> {
+    let value = std::env::var_os(name)?;
+    if value.is_empty() {
+        return None;
+    }
+    let raw = PathBuf::from(value);
+    let resolved = if raw.is_absolute() {
+        raw
+    } else if let Some(base) = base {
+        base.join(raw)
+    } else {
+        raw
+    };
+    Some(simplify_path(resolved))
+}
+
 fn resolve_layout(app: &tauri::AppHandle) -> Result<LaunchLayout, String> {
     if cfg!(debug_assertions) {
         let repo_root = std::env::var_os("RELAY_REPO_ROOT")
@@ -96,12 +120,28 @@ fn resolve_layout(app: &tauri::AppHandle) -> Result<LaunchLayout, String> {
         });
     }
 
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .map(simplify_path)
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let resource_dir = app
         .path()
         .resource_dir()
         .map(simplify_path)
         .map_err(|error| format!("cannot resolve resource dir: {error}"))?;
-    let relay_dir = resource_dir.join("relay");
+    let resource_relay = resource_dir.join("relay");
+    let relay_dir = exe_dir
+        .as_ref()
+        .map(|dir| dir.join("relay"))
+        .into_iter()
+        .chain(std::iter::once(resource_relay.clone()))
+        .find(|dir| {
+            dir.join("backend")
+                .join("scripts")
+                .join("start-local.mjs")
+                .is_file()
+        })
+        .unwrap_or(resource_relay);
     let node = relay_dir
         .join("node")
         .join(if cfg!(windows) { "node.exe" } else { "node" });
@@ -115,18 +155,53 @@ fn resolve_layout(app: &tauri::AppHandle) -> Result<LaunchLayout, String> {
     if !script.exists() {
         return Err(format!("bundled backend is missing: {}", script.display()));
     }
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map(simplify_path)
-        .map_err(|error| format!("cannot resolve app data dir: {error}"))?;
+    let portable_root = exe_dir
+        .as_deref()
+        .filter(|dir| dir.join("portable.json").is_file());
+    let (default_data_dir, default_log_dir) = if let Some(portable_root) = portable_root {
+        (portable_root.join("data"), portable_root.join("logs"))
+    } else {
+        let app_data = app
+            .path()
+            .app_data_dir()
+            .map(simplify_path)
+            .map_err(|error| format!("cannot resolve app data dir: {error}"))?;
+        (app_data.join("data"), app_data.join("logs"))
+    };
+    let data_dir =
+        desktop_env_path("RELAY_DESKTOP_DATA_DIR", exe_dir.as_deref()).unwrap_or(default_data_dir);
+    let log_dir =
+        desktop_env_path("RELAY_DESKTOP_LOG_DIR", exe_dir.as_deref()).unwrap_or(default_log_dir);
     Ok(LaunchLayout {
         node,
         script,
         cwd: relay_dir.join("backend"),
-        data_dir: Some(app_data.join("data")),
-        log_dir: Some(app_data.join("logs")),
+        data_dir: Some(data_dir),
+        log_dir: Some(log_dir),
     })
+}
+
+fn resolve_webview_data_dir(app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .map(simplify_path)
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let override_dir = desktop_env_path("RELAY_DESKTOP_WEBVIEW_DIR", exe_dir.as_deref());
+    let portable_root = exe_dir
+        .as_deref()
+        .filter(|dir| dir.join("portable.json").is_file());
+    if let Some(portable_root) = portable_root {
+        return Ok(Some(
+            override_dir.unwrap_or_else(|| portable_root.join("webview")),
+        ));
+    }
+    if override_dir.is_some() {
+        return Ok(override_dir);
+    }
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| Some(simplify_path(dir).join("webview")))
+        .map_err(|error| format!("cannot resolve app local data dir: {error}"))
 }
 
 fn start_backend(app: &tauri::AppHandle) -> Result<BackendState, String> {
@@ -217,6 +292,9 @@ fn log_suffix(path: Option<&Path>) -> String {
 }
 
 fn stop_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     #[cfg(windows)]
     {
         let _ = Command::new("taskkill")
@@ -325,18 +403,45 @@ pub fn run() {
             };
             app.manage(Mutex::new(backend));
 
-            let url = format!("http://127.0.0.1:{PORT}/")
-                .parse()
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-            WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::External(url))
-                .title("Matrix Agent")
-                .inner_size(1440.0, 900.0)
-                .min_inner_size(1024.0, 680.0)
-                .decorations(false)
-                .resizable(true)
-                .center()
-                .initialization_script(BRIDGE_SCRIPT)
-                .build()?;
+            let window_result = (|| -> Result<(), String> {
+                let url = format!("http://127.0.0.1:{PORT}/")
+                    .parse()
+                    .map_err(|error| format!("invalid desktop URL: {error}"))?;
+                let webview_data_dir = resolve_webview_data_dir(app.handle())?;
+                if let Some(dir) = &webview_data_dir {
+                    fs::create_dir_all(dir).map_err(|error| {
+                        format!("cannot create WebView2 data dir {}: {error}", dir.display())
+                    })?;
+                }
+                let mut builder =
+                    WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::External(url))
+                        .title("Matrix Agent")
+                        .inner_size(1440.0, 900.0)
+                        .min_inner_size(1024.0, 680.0)
+                        .decorations(false)
+                        .resizable(true)
+                        .center()
+                        .initialization_script(BRIDGE_SCRIPT);
+                if let Some(dir) = webview_data_dir {
+                    builder = builder.data_directory(dir);
+                }
+                builder
+                    .build()
+                    .map_err(|error| format!("cannot create desktop window: {error}"))?;
+                Ok(())
+            })();
+            if let Err(message) = window_result {
+                eprintln!("[matrix-agent] {message}");
+                if let Some(state) = app.try_state::<Mutex<BackendState>>() {
+                    stop_backend(&state);
+                }
+                app.dialog()
+                    .message(message.clone())
+                    .title("Matrix Agent")
+                    .kind(MessageDialogKind::Error)
+                    .blocking_show();
+                return Err(std::io::Error::new(std::io::ErrorKind::Other, message).into());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
