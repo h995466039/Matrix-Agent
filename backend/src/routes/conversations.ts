@@ -187,7 +187,7 @@ const projectNoteSchema = z.object({
 const retryJobSchema = z.object({
   action: z.literal('retry_job'),
   jobId: z.string().trim().min(1).max(256),
-  kind: z.enum(['coordinator_job', 'run_finalization_job']),
+  kind: z.enum(['coordinator_job', 'run_finalization_job', 'v5_coordinator_job']),
   expectedConversationRevision: expectedConversationRevisionSchema,
 }).strict()
 

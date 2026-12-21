@@ -13,7 +13,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node scripts/start-local.mjs",
     "test": "node --import tsx --test --test-concurrency=1 test/**/*.test.ts",
-    "test:v5": "node --import tsx --test --test-concurrency=1 test/work-conversation.test.ts test/m4-collaboration.test.ts",
+    "test:v5": "node --import tsx --test --test-concurrency=1 test/work-conversation.test.ts test/m4-collaboration.test.ts test/auto-coordinator.test.ts",
     "smoke:cli": "tsx scripts/probe-cli.ts",
     "mcp": "node --import tsx src/mcp/stdio.ts"
   },

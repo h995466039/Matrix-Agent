@@ -3,9 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { AdapterRegistry } from '../adapters.js'
 import { resolveHarnessCommand } from '../command-resolver.js'
+import type { ConfigService } from '../config-service.js'
 import { PublicOutputCapture } from '../conversation/public-output.js'
 import { redactPublicText } from '../conversation/public-text.js'
-import { effectiveHarness, type RelayServices } from '../routes/types.js'
+import type { RelayDatabase } from '../db.js'
+import type { RuntimeEnvironment } from '../env.js'
+import type { RunManager } from '../run-manager.js'
+import { effectiveHarness } from '../routes/types.js'
 import type { CoordinatorConfig, Harness } from '../types.js'
 import { isInside, makeId } from '../util.js'
 
@@ -52,15 +56,30 @@ export class CoordinatorBusyError extends Error {
 
 class CoordinatorFailure extends Error {}
 
+type CoordinatorEngineServices = {
+  db: RelayDatabase
+  env: RuntimeEnvironment
+  config: ConfigService
+  runs: RunManager
+}
+
 export class CoordinatorEngine {
   private readonly adapters: AdapterRegistry
 
-  constructor(private readonly services: RelayServices) {
+  constructor(private readonly services: CoordinatorEngineServices) {
     this.adapters = new AdapterRegistry(services.env)
   }
 
-  async run(config: CoordinatorConfig, prompt: string, signal: AbortSignal): Promise<string> {
-    if (!this.services.env.coordinatorEnabled || !config.enabled) throw new Error('协调员未启用。')
+  async run(
+    config: CoordinatorConfig,
+    prompt: string,
+    signal: AbortSignal,
+    options: { requireEnabled?: boolean } = {},
+  ): Promise<string> {
+    if (options.requireEnabled !== false && !this.services.env.coordinatorEnabled) {
+      throw new Error('协调员未启用。')
+    }
+    if (!config.enabled) throw new Error('协调员未启用。')
     if (signal.aborted) throw new Error('协调员回合已取消。')
     const result = await this.services.runs.runCoordinator(config.harness, async shutdown => {
       const timeout = AbortSignal.timeout(ENGINE_TIMEOUT_MS)

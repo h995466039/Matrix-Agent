@@ -173,11 +173,33 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
         isError: false,
       })
     }
-    if (currentInstruction.includes('V5_FAIL')) {
+    if (currentInstruction.includes('V5_FAIL_ONCE')) {
+      const failOnceMarker = `${traceFile || path.join(os.tmpdir(), 'relay-fake-pi')}.fail-once`
+      if (!fs.existsSync(failOnceMarker)) {
+        try { fs.writeFileSync(failOnceMarker, '1', 'utf8') } catch { /* best effort */ }
+        settle(true)
+        return
+      }
+    }
+    if (currentInstruction.includes('V5_FAIL') && !currentInstruction.includes('V5_FAIL_ONCE')) {
       settle(true)
       return
     }
-    if (currentInstruction.includes('V5_SLEEP') || currentInstruction.includes('MODE:SLEEP')) {
+    if (message.includes('只读调查与方案回合') && currentInstruction.includes('V5_SLEEP_ONCE')) {
+      const sleepOnceMarker = `${traceFile || path.join(os.tmpdir(), 'relay-fake-pi')}.sleep-once`
+      if (!fs.existsSync(sleepOnceMarker)) {
+        try { fs.writeFileSync(sleepOnceMarker, '1', 'utf8') } catch { /* best effort */ }
+        rpcEmit({
+          type: 'message_update',
+          assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '正在准备方案…' },
+        })
+        return
+      }
+    }
+    if (
+      (currentInstruction.includes('V5_SLEEP') || currentInstruction.includes('MODE:SLEEP')) &&
+      !currentInstruction.includes('V5_SLEEP_ONCE')
+    ) {
       rpcEmit({
         type: 'message_update',
         assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '正在只读调查仓库…' },
@@ -281,6 +303,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
       const kind = role === 'provider' ? 'v5-contract-delivery' : 'v5-contract-verification'
       return `\n\`\`\`json ${kind}\n${JSON.stringify({ contracts })}\n\`\`\``
     })()
+    const wantsPlan = message.includes('只读调查与方案回合')
     let summary = '只读调查完成：已读取仓库文件。'
     if (message.startsWith('## Matrix Agent V5 · 已签收交付只读追问')) {
       summary = '已签收交付只读追问：仅使用冻结交付证据。'
@@ -294,7 +317,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
       summary = '已根据插话更新调查结论。'
     } else if (message.includes('V5_FILE_MARKER')) {
       summary = '调查结论：src/orders.ts 第 12 行 createOrder 缺少幂等校验。'
-    } else if (message.includes('V5_PLAN_INVALID_MISSING')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_INVALID_MISSING')) {
       summary = planBlock([
         {
           key: 'missing-deps',
@@ -303,7 +326,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
           title: '缺少依赖字段',
         },
       ])
-    } else if (message.includes('V5_PLAN_INVALID_CYCLE')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_INVALID_CYCLE')) {
       summary = planBlock([
         {
           key: 'cycle-a',
@@ -320,7 +343,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
           title: '循环 B',
         },
       ])
-    } else if (message.includes('V5_PLAN_PAY_READ')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_PAY_READ')) {
       summary = planBlock(
         [
           {
@@ -354,7 +377,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
           },
         ],
       )
-    } else if (message.includes('V5_PLAN_SAME_REPO_TWO')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_SAME_REPO_TWO')) {
       summary = planBlock(
         [
           {
@@ -378,7 +401,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
         ],
         '同仓步骤串行计划',
       )
-    } else if (message.includes('V5_PLAN_THREE_FAIL_ORDERS')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_THREE_FAIL_ORDERS')) {
       summary = planBlock(
         [
           {
@@ -421,7 +444,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
           },
         ],
       )
-    } else if (message.includes('V5_PLAN_THREE')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_THREE')) {
       summary = planBlock(
         [
           {
@@ -464,7 +487,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
           },
         ],
       )
-    } else if (message.includes('V5_PLAN_EXEC_SLOW')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_EXEC_SLOW')) {
       summary = planBlock(
         [
           {
@@ -479,7 +502,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
         ],
         '慢速写入计划',
       )
-    } else if (message.includes('V5_PLAN_NOOP')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_NOOP')) {
       summary = planBlock(
         [
           {
@@ -494,7 +517,7 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
         ],
         '授权写入无变更回归',
       )
-    } else if (message.includes('V5_PLAN_MARKER')) {
+    } else if (wantsPlan && message.includes('V5_PLAN_MARKER')) {
       summary = planBlock(
         [
           {
@@ -693,7 +716,18 @@ if (prompt.startsWith('MatrixRelay PM/1 ')) {
   } : kind === 'route' ? {
     summary: '根据目标只调查相关项目，暂不修改代码。',
     candidates: data.goal.includes('PM_EMPTY') ? [] : data.projects.filter(project => project.code !== 'IDLE')
-      .map(project => ({ projectCode: data.goal.includes('PM_UNKNOWN') ? 'UNKNOWN' : project.code, focus: `核实 ${project.code} 的现状和接口约束` })),
+      .map(project => ({
+        projectCode: data.goal.includes('PM_UNKNOWN') ? 'UNKNOWN' : project.code,
+        focus: data.goal.includes(`V5_FLAKY_${project.code}`)
+          ? `核实 ${project.code} 的现状和接口约束 V5_FAIL_ONCE`
+          : `核实 ${project.code} 的现状和接口约束`,
+      })),
+    ...(data.phase === undefined
+      ? {
+          excluded: data.projects.filter(project => project.code === 'IDLE')
+            .map(project => ({ projectCode: project.code, reason: '本轮任务不涉及该仓库，暂不纳入只读调查。' })),
+        }
+      : {}),
   } : {
     summary: kind === 'ask' ? `关于「${data.question}」：当前阶段 ${data.phase}，没有追加任务。`
       : `阶段汇报：${data.phase}，任务状态 ${data.status}，交付状态 ${data.delivery}。`,

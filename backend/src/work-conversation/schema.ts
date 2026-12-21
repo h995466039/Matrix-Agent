@@ -1,7 +1,7 @@
 import type { RelayDatabase } from '../db.js'
 
 /**
- * Matrix Agent V5 schema (user_version 28).
+ * Matrix Agent V5 schema (user_version 29).
  *
  * These tables are additive. Existing Mission/Run/Plan/Delivery tables remain
  * the execution and evidence source; the V5 aggregate links to them through
@@ -620,5 +620,62 @@ BEFORE DELETE ON conversation_collaboration_snapshots
 BEGIN
   SELECT RAISE(ABORT, 'conversation_collaboration_snapshots is append-only');
 END;
+`)
+}
+
+export function migrateWorkConversationsV29(db: RelayDatabase): void {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS conversation_coordinator_states (
+  id TEXT PRIMARY KEY,
+  work_conversation_id TEXT NOT NULL REFERENCES work_conversations(id) ON DELETE CASCADE,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  goal_input_id TEXT NOT NULL UNIQUE REFERENCES user_input_queue(id) ON DELETE RESTRICT,
+  goal_body TEXT NOT NULL,
+  phase TEXT NOT NULL DEFAULT 'routing'
+    CHECK (phase IN ('routing','investigating','drafting_plan','awaiting_authorization','executing','verifying','delivery','done','failed')),
+  state TEXT NOT NULL DEFAULT 'active'
+    CHECK (state IN ('active','waiting','completed','failed','canceled')),
+  selected_json TEXT NOT NULL DEFAULT '[]',
+  excluded_json TEXT NOT NULL DEFAULT '[]',
+  route_summary TEXT NOT NULL DEFAULT '',
+  investigations_json TEXT NOT NULL DEFAULT '[]',
+  plan_input_id TEXT,
+  plan_id TEXT,
+  report_item_seq INTEGER,
+  error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_coordinator_states_conversation
+  ON conversation_coordinator_states(work_conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_conversation_coordinator_states_state
+  ON conversation_coordinator_states(work_conversation_id, state, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS conversation_coordinator_jobs (
+  id TEXT PRIMARY KEY,
+  work_conversation_id TEXT NOT NULL REFERENCES work_conversations(id) ON DELETE CASCADE,
+  mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+  state_id TEXT NOT NULL REFERENCES conversation_coordinator_states(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('route','investigate','plan','report')),
+  state TEXT NOT NULL DEFAULT 'queued'
+    CHECK (state IN ('queued','running','completed','failed','canceled')),
+  project_id TEXT,
+  project_code TEXT NOT NULL DEFAULT '',
+  member_id TEXT,
+  focus TEXT NOT NULL DEFAULT '',
+  input_id TEXT,
+  lease_owner TEXT,
+  lease_until TEXT,
+  lease_token TEXT,
+  generation INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  available_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_coordinator_jobs_state
+  ON conversation_coordinator_jobs(state_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_conversation_coordinator_jobs_conversation
+  ON conversation_coordinator_jobs(work_conversation_id, state, updated_at DESC);
 `)
 }

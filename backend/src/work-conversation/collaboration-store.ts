@@ -728,6 +728,43 @@ export function listRetryableJobs(
       updatedAt: row.updated_at,
     })
   }
+  const v5Jobs = db
+    .prepare(
+      `SELECT job.id, job.kind, job.state, job.error, job.project_code, job.focus, job.updated_at
+       FROM conversation_coordinator_jobs job
+       JOIN conversation_coordinator_states state ON state.id = job.state_id
+       WHERE state.mission_id = ? AND state.state <> 'canceled' AND job.state = 'failed'
+       ORDER BY job.updated_at ASC`,
+    )
+    .all(missionId) as Array<{
+    id: string
+    kind: string
+    state: string
+    error: string
+    project_code: string
+    focus: string
+    updated_at: string
+  }>
+  for (const row of v5Jobs) {
+    const kindLabel =
+      row.kind === 'route'
+        ? '自动选仓'
+        : row.kind === 'investigate'
+          ? '只读调查'
+          : row.kind === 'plan'
+            ? '方案起草'
+            : '协调汇报'
+    const subject = [row.project_code, row.focus].filter(Boolean).join(' · ').slice(0, 80)
+    result.push({
+      id: row.id,
+      kind: 'v5_coordinator_job',
+      missionId,
+      state: row.state,
+      error: row.error,
+      label: `${kindLabel}${subject ? ` · ${subject}` : ''}`,
+      updatedAt: row.updated_at,
+    })
+  }
   return result
 }
 

@@ -22,7 +22,7 @@
 | `RELAY_COORDINATOR` | `on` | 设为 `off` 关闭默认协调者 |
 | `RELAY_PI_COMMAND` | `pi` | 覆盖 PI 可执行路径（支持带空格路径或 `.cmd`） |
 | `RELAY_DSH_COMMAND` | `dsh-tui`（已安装时优先，否则 `dsh`） | 覆盖 DSH 可执行路径；指向 `dsh-tui` 时自动走 `dsh-tui dsh ...` 透传 |
-| `DSH_PERMISSION_MODE` | Windows `danger-full-access` / 其他 `workspace-write` | V5 授权写回合的 `--permission-mode`；只读回合固定 `read-only` 且 `--approval-policy never` |
+| `DSH_PERMISSION_MODE` | 所有平台 `danger-full-access` | V5 授权写回合的 `--permission-mode`；只读回合固定 `read-only` 且 `--approval-policy never` |
 | `RELAY_OPENCODE_COMMAND` | `opencode` | 覆盖 OpenCode 可执行路径 |
 | `RELAY_PROBE_ON_START` | `true` | 启动时是否异步执行一次 CLI 探针（不阻塞启动） |
 | `RELAY_PROBE_INTERVAL_SEC` | `60` | 周期探针间隔（秒），设为 `0` 关闭 |
@@ -94,7 +94,16 @@ npx tsx scripts/probe-cli.ts --server http://127.0.0.1:4080
 
 > **真实运行认证提示**：`--version` 探针无需模型密钥；但派发真实编码任务前，需在对应本机环境中完成 `pi auth` / 环境变量、DSH `DEEPSEEK_API_KEY`（或 profile 凭据）及 `opencode auth` 配置。
 >
-> **V5 真实 DSH 验证**：本机安装 `dsh-tui` 后，在仓库根目录运行 `RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh`。脚本通过透明 shim 转调真实 `dsh-tui`，核对 V5 A01/A02、三仓方案/授权、双仓真实写入、PAY 只读契约核对、联调与签收；报告写入 `docs/v5-audit/real-dsh/`。
+> **V5 真实 DSH 验证**：本机安装 `dsh-tui` 后，在仓库根目录运行 `RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh`（服务链路）与 `RELAY_REAL_ENGINES=1 PLAYWRIGHT_CHANNEL=chrome npm run test:v5-real-dsh-browser`（headed Chrome 实机链路）。两者都通过透明 shim 转调真实 `dsh-tui`，覆盖自动协调选仓/排除理由、逐仓只读调查、方案/显式授权、ORDERS/WEB 真实写入、PAY 只读契约核对、联调、签收与重启恢复；报告、调用轨迹与页面截图分别写入 `docs/v5-audit/real-dsh/` 与 `docs/v5-audit/real-dsh-browser/`。
+
+## V5 自动协调（schema v29）
+
+- `SCHEMA_VERSION = 29` 新增 `conversation_coordinator_states` 与 `conversation_coordinator_jobs`（`migrateWorkConversationsV29`）；作业以 `queued/running/completed/failed/canceled`、generation 与 lease token 做持久化和 fencing。
+- 团队会话的自动收件人（`mode=auto|coordinator`）提交 `ask`、`investigate`、`plan`、`modify` 目标时创建协调状态与 `route` 作业。协调引擎根据目标选择最少必要仓库，持久化每仓 `selected` 的纳入理由与调查关注点，以及所有未选仓的 `excluded` 理由；被排除仓库不会创建调查作业或执行 attempt。
+- 每个入选仓库各创建一个只读 `investigate` 作业与真实只读 attempt。全部调查完成后，`ask`/`investigate` 生成带证据序号与排除理由的协调报告；`plan`/`modify` 创建 `plan` 作业，复用既有 V5 方案解析、依赖与契约校验，生成待授权方案并停到 `awaiting_authorization`，写入仍必须等待用户显式 digest 授权。
+- 失败恢复只重试失败作业（`retry_job` 的 `kind=v5_coordinator_job`）：重试单仓 `investigate` 保留此前已完成的调查证据；服务重启会把遗留的 `running` 作业标为 `failed` 并说明“未自动重放”，等待显式重试。引擎容量暂忙时，`route` 作业回到 `queued` 并把目标输入恢复为 `queued`、同步时间线回执后再调度。
+- 同一会话已有活动协调工作流或交付未签收时，新的协调目标以 `waiting` 排队，待前一流程完成/交付签收后再激活；尚未授权（`proposed`/`blocked`）的旧方案遇到新的显式 `plan`/`modify` 目标会被标记 `superseded` 并取消其排队/运行作业。取消会话、撤回排队目标或将目标改为定向成员，会取消受影响的协调状态及队列/运行作业。
+- 已签收交付上的自动收件人只读追问保持 `toolMode=none`，只读取冻结交付证据，不创建新的协调工作流。协作工作面通过状态条、星图/蜂群摘要显示当前阶段、选仓/排除理由、各仓状态与证据；失败协调作业在门禁面板可重试。
 
 ## Windows 后台常驻部署示例
 
@@ -141,6 +150,6 @@ nssm start RelayControlPlane
 ## 当前版本能力边界（M1–M3 实装说明）
 
 - `PI`：`pi --mode json --session-id <id> --approve @<promptFile>`，通过临时 prompt 文件避开 Windows 32K 命令行长度上限；支持结构化事件与 usage；不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
-- `DSH`：默认优先 `dsh-tui dsh --profile headless --json ... -`（未安装 `dsh-tui` 或旧配置 `endpoint: dsh` 时回退 `dsh ...`），任务经 `stdin` 输入，校验退出码与 `final.reason`。V5 只读回合显式 `--permission-mode read-only --approval-policy never`；授权写回合在隔离 worktree 内显式传 `--permission-mode`（Windows 默认 `danger-full-access`，其他平台 `workspace-write`，可由 `DSH_PERMISSION_MODE` 覆盖）与 `--approval-policy never`，不会沿用上一轮只读模式。`--session-id` 原生续接已由真实 V5 A02 验证；首版未接入 PTY，不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
+- `DSH`：默认优先 `dsh-tui dsh --profile headless --json ... -`（未安装 `dsh-tui` 或旧配置 `endpoint: dsh` 时回退 `dsh ...`），任务经 `stdin` 输入，校验退出码与 `final.reason`。V5 只读回合显式 `--permission-mode read-only --approval-policy never`；授权写回合在隔离 worktree 内显式传 `--permission-mode`（所有平台默认 `danger-full-access`，可由 `DSH_PERMISSION_MODE` 覆盖）与 `--approval-policy never`，不会沿用上一轮只读模式。`--session-id` 原生续接已由真实 V5 A02 验证；首版未接入 PTY，不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
 - `OPENCODE`：`opencode run --format json --auto <prompt>`，当前走 CLI JSON 模式而非 `local-api`；不支持运行中 `guide`/`pause`/`resume`，且对单 argv prompt 长度实施安全上限校验（Windows 24KB / POSIX 60KB）。
 - **审批与交叉审查**：写锁强制释放（`lockRelease`）保持原事务联动；`contractChange`、`stagePromote`、`externalPush` 通过 `holdForApproval` 挂起运行并生成高风险审批，批准后恢复 `waiting`，驳回后终止。异构建交叉审查在验收后自动创建 `review` Turn，读取 `.relay/reviews/<runId>.patch` 并把结论回写原 Run 的 `crossReview`。

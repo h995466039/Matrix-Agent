@@ -891,7 +891,15 @@ export function CoordinationPanels({
               <article className="v5-retry-card" data-testid="retryable-job" data-kind={job.kind} key={`${job.kind}:${job.id}`}>
                 <div>
                   <strong>{job.label}</strong>
-                  <span>{job.kind === 'coordinator_job' ? t(locale, '协调员作业', 'Coordinator job') : t(locale, '结果归档作业', 'Finalization job')} · {timeLabel(job.updatedAt)}</span>
+                  <span>
+                    {job.kind === 'coordinator_job'
+                      ? t(locale, '协调员作业', 'Coordinator job')
+                      : job.kind === 'v5_coordinator_job'
+                        ? t(locale, '自动协调作业', 'V5 coordination job')
+                        : t(locale, '结果归档作业', 'Finalization job')}
+                    {' · '}
+                    {timeLabel(job.updatedAt)}
+                  </span>
                   {job.error && <p>{job.error}</p>}
                 </div>
                 <button

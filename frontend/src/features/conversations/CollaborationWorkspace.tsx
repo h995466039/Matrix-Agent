@@ -93,6 +93,163 @@ function attemptConfigSummary(attempt: RunAttempt): string[] {
   return entries
 }
 
+function coordinatorJobKindLabel(
+  kind: NonNullable<ConversationProjection['coordinator']>['jobs'][number]['kind'],
+  locale: Locale,
+): string {
+  if (kind === 'route') return t(locale, '自动选仓', 'Auto routing')
+  if (kind === 'investigate') return t(locale, '逐仓调查', 'Repository investigation')
+  if (kind === 'plan') return t(locale, '方案起草', 'Plan drafting')
+  return t(locale, '调查汇总', 'Investigation summary')
+}
+
+function coordinatorStatusLabel(status: string, locale: Locale): string {
+  const labels: Record<string, [string, string]> = {
+    queued: ['排队中', 'Queued'],
+    running: ['进行中', 'Running'],
+    completed: ['已完成', 'Completed'],
+    failed: ['已失败', 'Failed'],
+    canceled: ['已取消', 'Canceled'],
+    pending: ['待开始', 'Pending'],
+    active: ['进行中', 'Active'],
+  }
+  const entry = labels[status] ?? [status, status]
+  return entry[locale === 'en' ? 1 : 0]
+}
+
+function CoordinatorSummary({
+  locale,
+  coordinator,
+}: {
+  locale: Locale
+  coordinator: NonNullable<ConversationProjection['coordinator']>
+}) {
+  const phaseLabel =
+    locale === 'en' ? coordinator.phaseLabelEn : coordinator.phaseLabel
+  const tone =
+    coordinator.state === 'failed'
+      ? 'danger'
+      : coordinator.state === 'canceled'
+        ? 'muted'
+        : coordinator.state === 'completed' || coordinator.phase === 'done'
+          ? 'success'
+          : 'running'
+  const currentJob = coordinator.currentJob
+  return (
+    <section
+      className="v5-coordinator-strip"
+      data-tone={tone}
+      data-state={coordinator.state}
+      data-phase={coordinator.phase}
+      aria-label={t(
+        locale,
+        `自动协调状态：${phaseLabel}`,
+        `Automatic coordination status: ${phaseLabel}`,
+      )}
+    >
+      <div className="v5-coordinator-head">
+        <span className="v5-coordinator-mark" aria-hidden="true">
+          <Network size={14} />
+        </span>
+        <div className="v5-coordinator-title">
+          <strong>
+            {t(locale, '自动协调', 'Auto coordination')} · {phaseLabel}
+          </strong>
+          <span>
+            {coordinator.summary ||
+              t(
+                locale,
+                '协调员按最少必要仓库判断范围，所有写入都必须等待显式授权。',
+                'The coordinator selects only necessary repositories; every write waits for explicit authorization.',
+              )}
+          </span>
+        </div>
+        <div className="v5-coordinator-counts" aria-label={t(locale, '选仓计数', 'Repository selection counts')}>
+          <span data-kind="selected">
+            {t(locale, '纳入', 'Selected')} <b>{coordinator.selected.length}</b>
+          </span>
+          <span data-kind="excluded">
+            {t(locale, '暂不纳入', 'Excluded')} <b>{coordinator.excluded.length}</b>
+          </span>
+        </div>
+      </div>
+
+      {(coordinator.selected.length > 0 || coordinator.excluded.length > 0) && (
+        <div className="v5-coordinator-projects">
+          {coordinator.selected.map((item) => (
+            <article
+              key={`selected:${item.projectId}`}
+              className="v5-coordinator-project"
+              data-kind="selected"
+              data-status={item.status}
+              title={`${item.projectCode} · ${item.reason}${item.focus ? ` · ${t(locale, '关注', 'Focus')}：${item.focus}` : ''}`}
+            >
+              <div className="v5-coordinator-project-head">
+                <code>{item.projectCode}</code>
+                <span>{coordinatorStatusLabel(item.status, locale)}</span>
+              </div>
+              <p>{item.reason}</p>
+              <small>
+                {item.focus && `${t(locale, '关注', 'Focus')}：${item.focus}`}
+                {item.summary && `${item.focus ? ' · ' : ''}${item.summary}`}
+              </small>
+              {item.evidenceSeqs.length > 0 && (
+                <small className="v5-coordinator-evidence">
+                  {t(locale, '证据', 'Evidence')} {item.evidenceSeqs.map((seq) => `#${seq}`).join(' ')}
+                </small>
+              )}
+            </article>
+          ))}
+          {coordinator.excluded.map((item) => (
+            <article
+              key={`excluded:${item.projectId}`}
+              className="v5-coordinator-project"
+              data-kind="excluded"
+              title={`${item.projectCode} · ${item.reason}`}
+            >
+              <div className="v5-coordinator-project-head">
+                <code>{item.projectCode}</code>
+                <span>{t(locale, '未纳入本轮', 'Not selected')}</span>
+              </div>
+              <p>{item.reason}</p>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {(currentJob || coordinator.error || coordinator.planId) && (
+        <div className="v5-coordinator-current">
+          {currentJob && (
+            <span>
+              <b>{t(locale, '当前作业', 'Current job')}</b>{' '}
+              {coordinatorJobKindLabel(currentJob.kind, locale)}
+              {currentJob.projectCode ? ` · ${currentJob.projectCode}` : ''}
+              {currentJob.focus ? ` · ${currentJob.focus}` : ''}
+              {' · '}
+              {coordinatorStatusLabel(currentJob.state, locale)}
+            </span>
+          )}
+          {coordinator.planId && (
+            <span>
+              <b>{t(locale, '方案', 'Plan')}</b>{' '}
+              {coordinator.phase === 'awaiting_authorization'
+                ? t(locale, '已生成，等待显式授权', 'Ready, awaiting explicit authorization')
+                : coordinator.phase === 'executing'
+                  ? t(locale, '已授权，正在执行', 'Authorized and executing')
+                  : t(locale, '已关联当前协作方案', 'Linked to the current collaboration plan')}
+            </span>
+          )}
+          {coordinator.error && (
+            <span className="v5-coordinator-error" role="alert">
+              <AlertTriangle size={12} /> {coordinator.error}
+            </span>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function nodeTitle(node: CollabNode): string {
   return node.kind === 'member' ? `${node.projectCode} · ${node.title}` : node.title
 }
@@ -227,6 +384,10 @@ export function CollaborationWorkspace({
           </span>
         </div>
       </div>
+
+      {model.coordinator && (
+        <CoordinatorSummary locale={locale} coordinator={model.coordinator} />
+      )}
 
       {selectedMissing && (
         <div className="v5-selection-note" role="status">
@@ -456,10 +617,18 @@ function StarGraph({
               <span className="v5-core-mark" aria-hidden="true"><Network size={16} /></span>
               <div>
                 <strong>Matrix · {t(locale, '协调员', 'Coordinator')}</strong>
-                <small>
-                  {model.planVersion
-                    ? t(locale, `方案 v${model.planVersion} · ${planStateLabel(model.planState, locale)}`, `Plan v${model.planVersion} · ${planStateLabel(model.planState, locale)}`)
-                    : t(locale, '尚无计划步骤', 'No plan steps yet')}
+                <small
+                  title={
+                    model.coordinator
+                      ? `${locale === 'en' ? model.coordinator.phaseLabelEn : model.coordinator.phaseLabel}${model.planVersion ? ` · ${t(locale, `方案 v${model.planVersion}`, `Plan v${model.planVersion}`)}` : ''}`
+                      : undefined
+                  }
+                >
+                  {model.coordinator
+                    ? `${locale === 'en' ? model.coordinator.phaseLabelEn : model.coordinator.phaseLabel}${model.planVersion ? ` · ${t(locale, `方案 v${model.planVersion}`, `Plan v${model.planVersion}`)}` : ''}`
+                    : model.planVersion
+                      ? t(locale, `方案 v${model.planVersion} · ${planStateLabel(model.planState, locale)}`, `Plan v${model.planVersion} · ${planStateLabel(model.planState, locale)}`)
+                      : t(locale, '尚无计划步骤', 'No plan steps yet')}
                 </small>
               </div>
             </div>
@@ -700,6 +869,34 @@ function SwarmRunView({
 
   return (
     <div className="v5-swarm-view">
+      {model.coordinator && (
+        <section className="v5-swarm-coordinator" aria-label={t(locale, '自动协调选仓摘要', 'Automatic coordination selection summary')}>
+          <strong>
+            {t(locale, '自动协调', 'Auto coordination')} ·{' '}
+            {locale === 'en' ? model.coordinator.phaseLabelEn : model.coordinator.phaseLabel}
+          </strong>
+          <div>
+            <b>{t(locale, '纳入', 'Selected')}</b>
+            <span>
+              {model.coordinator.selected.length
+                ? model.coordinator.selected
+                    .map((item) => `${item.projectCode}（${item.reason}）`)
+                    .join('；')
+                : t(locale, '尚未完成选仓', 'Routing not completed yet')}
+            </span>
+          </div>
+          {model.coordinator.excluded.length > 0 && (
+            <div>
+              <b>{t(locale, '暂不纳入', 'Excluded')}</b>
+              <span>
+                {model.coordinator.excluded
+                  .map((item) => `${item.projectCode}（${item.reason}）`)
+                  .join('；')}
+              </span>
+            </div>
+          )}
+        </section>
+      )}
       <div className="v5-swarm-summary">
         <div>
           <span className="v5-eyebrow">{t(locale, '并行执行现场', 'Parallel execution field')}</span>

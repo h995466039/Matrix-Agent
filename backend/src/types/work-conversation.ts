@@ -625,12 +625,63 @@ export interface TakeoverTarget {
 
 export interface RetryableJob {
   id: string
-  kind: 'coordinator_job' | 'run_finalization_job'
+  kind: 'coordinator_job' | 'run_finalization_job' | 'v5_coordinator_job'
   missionId: string
   state: string
   error: string
   label: string
   updatedAt: string
+}
+
+export interface ConversationCoordinatorSelectedProject {
+  projectId: string
+  projectCode: string
+  projectName: string
+  memberId: string | null
+  focus: string
+  reason: string
+  status: string
+  inputId: string | null
+  attemptId: string | null
+  summary: string
+  evidenceSeqs: number[]
+}
+
+export interface ConversationCoordinatorExcludedProject {
+  projectId: string
+  projectCode: string
+  projectName: string
+  reason: string
+}
+
+export interface ConversationCoordinatorJobView {
+  id: string
+  kind: 'route' | 'investigate' | 'plan' | 'report'
+  state: string
+  projectCode: string
+  focus: string
+  inputId: string | null
+  attemptId: string | null
+  error: string
+  retryable: boolean
+  updatedAt: string
+}
+
+export interface ConversationCoordinatorView {
+  id: string
+  phase: string
+  phaseLabel: string
+  phaseLabelEn: string
+  state: string
+  goalInputId: string
+  summary: string
+  selected: ConversationCoordinatorSelectedProject[]
+  excluded: ConversationCoordinatorExcludedProject[]
+  jobs: ConversationCoordinatorJobView[]
+  currentJob: ConversationCoordinatorJobView | null
+  reportItemSeq: number | null
+  planId: string | null
+  error: string
 }
 
 export interface ConversationReplayInfo {
@@ -677,6 +728,7 @@ export interface ConversationProjection {
   takeovers?: ProjectTakeover[]
   takeoverTargets?: TakeoverTarget[]
   retryableJobs?: RetryableJob[]
+  coordinator?: ConversationCoordinatorView | null
   replay?: ConversationReplayInfo
   deliveryFollowup?: {
     available: boolean

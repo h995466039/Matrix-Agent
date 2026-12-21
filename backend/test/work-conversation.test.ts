@@ -110,11 +110,11 @@ async function performAction(
   })
 }
 
-test('schema v28 creates V5 aggregates, immutable attempt ledger and recovery tables', () => {
+test('schema v29 creates V5 aggregates, immutable attempt ledger, recovery and coordinator tables', () => {
   const db = new RelayDatabase(':memory:')
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 28)
+    assert.equal(Number(version.user_version), 29)
     for (const table of [
       'work_conversations',
       'conversation_dispatch_controls',
@@ -128,6 +128,8 @@ test('schema v28 creates V5 aggregates, immutable attempt ledger and recovery ta
       'harness_bindings',
       'joint_test_attempts',
       'work_conversation_items',
+      'conversation_coordinator_states',
+      'conversation_coordinator_jobs',
     ]) {
       assert.ok(
         db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
@@ -2005,7 +2007,13 @@ test('A19: stale contract version blocks PAY until a newly authorized revision a
   const payStep = blocked.plan.steps.find((step: { projectCode: string }) => step.projectCode === 'PAY')
   assert.equal(payStep.state, 'pending')
   assert.ok(payStep.blockedBy.some((item: { reason: string }) => /已更新到 v2|校验和/.test(item.reason)))
-  assert.equal(blocked.attempts.some((attempt: { projectId: string }) => attempt.projectId === pay.id), false)
+  assert.equal(
+    blocked.attempts.some(
+      (attempt: { projectId: string; configSnapshot: Record<string, unknown> }) =>
+        attempt.projectId === pay.id && attempt.configSnapshot.readOnly === false,
+    ),
+    false,
+  )
 
   await postInput(app, id, {
     clientId: 'a19-plan-v2',
@@ -2029,9 +2037,18 @@ test('A19: stale contract version blocks PAY until a newly authorized revision a
     .get(revisedPlan.id) as { id: string; version: number }
   assert.ok(newInterface)
   assert.ok(newInterface.version > 2)
+  const beforeRevisedAuth = await getConversation(app, id)
+  assert.ok(
+    beforeRevisedAuth.attempts.every(
+      (attempt: { configSnapshot: Record<string, unknown> }) => attempt.configSnapshot.readOnly === true,
+    ),
+  )
   assert.equal(
-    (await getConversation(app, id)).attempts.filter((attempt: { projectId: string }) => attempt.projectId === pay.id).length,
-    0,
+    beforeRevisedAuth.attempts.some(
+      (attempt: { projectId: string; configSnapshot: Record<string, unknown> }) =>
+        attempt.projectId === pay.id && attempt.configSnapshot.turnMode === 'execute',
+    ),
+    false,
   )
   const revisedAuth = await performAction(app, id, {
     action: 'authorize',
@@ -2122,11 +2139,23 @@ test('A19: ORDERS failure does not block independent WEB work and leaves PAY uns
     return view.plan.state === 'blocked' && !view.activeAttemptIds.length ? view : undefined
   })
   const blocked = await getConversation(app, id)
-  const ordersAttempt = blocked.attempts.find((attempt: { projectId: string }) => attempt.projectId === orders.id)
-  const webAttempt = blocked.attempts.find((attempt: { projectId: string }) => attempt.projectId === web.id)
+  const ordersAttempt = blocked.attempts.find(
+    (attempt: { projectId: string; configSnapshot: Record<string, unknown> }) =>
+      attempt.projectId === orders.id && attempt.configSnapshot.turnMode === 'execute',
+  )
+  const webAttempt = blocked.attempts.find(
+    (attempt: { projectId: string; configSnapshot: Record<string, unknown> }) =>
+      attempt.projectId === web.id && attempt.configSnapshot.turnMode === 'execute',
+  )
   assert.equal(ordersAttempt.outcome, 'failed')
   assert.equal(webAttempt.outcome, 'completed', `${JSON.stringify(webAttempt)}\n${JSON.stringify(readFakePiTrace(traceFile))}`)
-  assert.equal(blocked.attempts.some((attempt: { projectId: string }) => attempt.projectId === pay.id), false)
+  assert.equal(
+    blocked.attempts.some(
+      (attempt: { projectId: string; configSnapshot: Record<string, unknown> }) =>
+        attempt.projectId === pay.id && attempt.configSnapshot.turnMode === 'execute',
+    ),
+    false,
+  )
   assert.equal(blocked.plan.steps.find((step: { projectCode: string }) => step.projectCode === 'WEB').state, 'done')
   assert.equal(blocked.plan.steps.find((step: { projectCode: string }) => step.projectCode === 'ORDERS').state, 'failed')
   assert.equal(blocked.plan.steps.find((step: { projectCode: string }) => step.projectCode === 'PAY').state, 'pending')

@@ -25,11 +25,11 @@ export function dshHelpArgs(command: string): string[] {
 }
 
 export function dshWritePermissionMode(
-  options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+  options: { env?: NodeJS.ProcessEnv } = {},
 ): string {
   const configured = options.env?.DSH_PERMISSION_MODE?.trim()
   if (configured) return configured
-  return (options.platform ?? process.platform) === 'win32' ? 'danger-full-access' : 'workspace-write'
+  return 'danger-full-access'
 }
 
 export function dshRunArgs(
@@ -37,6 +37,7 @@ export function dshRunArgs(
   options: {
     readOnly?: boolean
     permissionMode?: string
+    env?: NodeJS.ProcessEnv
     patch?: string
     nativeSession?: boolean
     sessionId?: string
@@ -47,7 +48,7 @@ export function dshRunArgs(
   if (options.readOnly) {
     args.push('--permission-mode', 'read-only', '--approval-policy', 'never')
   } else {
-    const writeMode = options.permissionMode?.trim() || dshWritePermissionMode()
+    const writeMode = options.permissionMode?.trim() || dshWritePermissionMode({ env: options.env ?? process.env })
     args.push('--permission-mode', writeMode, '--approval-policy', 'never')
   }
   if (options.nativeSession && options.sessionId) args.push('--session-id', options.sessionId)

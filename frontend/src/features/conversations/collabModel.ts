@@ -215,6 +215,7 @@ export interface CollabModel {
   team: boolean
   members: ConversationMember[]
   plan: ConversationProjection['plan']
+  coordinator: ConversationProjection['coordinator']
   items: WorkConversationItem[]
   latestChangeByProject: Record<string, { commit: string | null; baseCommit: string | null; patchHash: string | null }>
   planVersion: number | null
@@ -954,6 +955,7 @@ export function buildCollabModel(view: ConversationProjection): CollabModel {
     team,
     members: view.members,
     plan: view.plan ?? null,
+    coordinator: view.coordinator ?? null,
     items: view.items,
     latestChangeByProject,
     planVersion: view.plan?.version ?? null,
@@ -1561,6 +1563,14 @@ export function collaborationActivitySummary(
       : `${active} 路执行中 · ${model.counts.blocked} 个阻塞 · ${model.counts.steps} 步`
   }
   if (model.counts.steps === 0) {
+    if (model.coordinator) {
+      const phase =
+        locale === 'en' ? model.coordinator.phaseLabelEn : model.coordinator.phaseLabel
+      const selected = model.coordinator.selected.length
+      return locale === 'en'
+        ? `${phase} · ${selected} repositories selected · no plan steps yet`
+        : `${phase} · 已选 ${selected} 个仓库 · 尚无计划步骤`
+    }
     return locale === 'en' ? 'No plan steps yet' : '尚无计划步骤'
   }
   return locale === 'en'

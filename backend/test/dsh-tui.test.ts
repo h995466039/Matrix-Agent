@@ -109,14 +109,14 @@ test('dsh-tui detection and argument builders preserve native DSH behavior', () 
       '-',
     ],
   )
-  assert.equal(dshWritePermissionMode({ env: {}, platform: 'win32' }), 'danger-full-access')
-  assert.equal(dshWritePermissionMode({ env: {}, platform: 'linux' }), 'workspace-write')
+  assert.equal(dshWritePermissionMode({ env: {} }), 'danger-full-access')
+  assert.equal(dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: '' } }), 'danger-full-access')
   assert.equal(
-    dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'workspace-write' }, platform: 'win32' }),
+    dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'workspace-write' } }),
     'workspace-write',
   )
   assert.equal(
-    dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'read-only' }, platform: 'linux' }),
+    dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'read-only' } }),
     'read-only',
   )
 })

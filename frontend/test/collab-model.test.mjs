@@ -703,6 +703,103 @@ test('list selection and collaboration summary use the same model counts', () =>
   assert.equal(collaborationActivitySummary(model, view, 'en'), '1 running · 0 blocked · 3 steps')
 })
 
+test('coordinator phase and repository selection stay visible before a plan exists', () => {
+  const coordinator = {
+    id: 'CCS-1',
+    phase: 'investigating',
+    phaseLabel: '逐仓只读调查',
+    phaseLabelEn: 'Read-only investigation',
+    state: 'active',
+    goalInputId: 'INP-1',
+    summary: '只调查 WEB 与 PAY',
+    selected: [
+      {
+        projectId: 'P1',
+        projectCode: 'WEB',
+        projectName: 'Orders',
+        memberId: 'M1',
+        focus: '核对幂等键',
+        reason: '页面与接口契约都在这里',
+        status: 'running',
+        inputId: 'INP-2',
+        attemptId: 'ATT-2',
+        summary: '',
+        evidenceSeqs: [],
+      },
+      {
+        projectId: 'P2',
+        projectCode: 'PAY',
+        projectName: 'Payments',
+        memberId: 'M2',
+        focus: '核对支付回调',
+        reason: '接口同步需要核实消费方',
+        status: 'queued',
+        inputId: null,
+        attemptId: null,
+        summary: '',
+        evidenceSeqs: [],
+      },
+    ],
+    excluded: [
+      {
+        projectId: 'P3',
+        projectCode: 'OPS',
+        projectName: 'Operations',
+        reason: '本轮没有运维改动',
+      },
+    ],
+    jobs: [
+      {
+        id: 'CCJ-1',
+        kind: 'investigate',
+        state: 'running',
+        projectCode: 'WEB',
+        focus: '核对幂等键',
+        inputId: 'INP-2',
+        attemptId: 'ATT-2',
+        error: '',
+        retryable: false,
+        updatedAt: '2026-01-01T00:00:02.000Z',
+      },
+    ],
+    currentJob: {
+      id: 'CCJ-1',
+      kind: 'investigate',
+      state: 'running',
+      projectCode: 'WEB',
+      focus: '核对幂等键',
+      inputId: 'INP-2',
+      attemptId: 'ATT-2',
+      error: '',
+      retryable: false,
+      updatedAt: '2026-01-01T00:00:02.000Z',
+    },
+    reportItemSeq: null,
+    planId: null,
+    error: '',
+  }
+  const view = makeView({
+    members: [
+      makeMember('M1', 'P1', 'WEB'),
+      makeMember('M2', 'P2', 'PAY'),
+      makeMember('M3', 'P3', 'OPS'),
+    ],
+    coordinator,
+  })
+  const model = buildCollabModel(view)
+  assert.equal(model.coordinator?.phaseLabel, '逐仓只读调查')
+  assert.equal(model.coordinator?.selected.length, 2)
+  assert.equal(model.coordinator?.excluded[0].reason, '本轮没有运维改动')
+  assert.equal(
+    collaborationActivitySummary(model, view, 'zh'),
+    '逐仓只读调查 · 已选 2 个仓库 · 尚无计划步骤',
+  )
+  assert.equal(
+    collaborationActivitySummary(model, view, 'en'),
+    'Read-only investigation · 2 repositories selected · no plan steps yet',
+  )
+})
+
 test('diff parsing preserves file, line numbers and stale detection for line references', () => {
   const patch = [
     'diff --git a/src/orders.ts b/src/orders.ts',

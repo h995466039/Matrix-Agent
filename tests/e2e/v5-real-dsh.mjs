@@ -183,9 +183,9 @@ function createDshTuiTraceShim(root) {
       "import { spawn } from 'node:child_process'",
       "import { appendFileSync } from 'node:fs'",
       'const args = process.argv.slice(2)',
-      'const trace = process.env.RELAY_DSH_TUI_TRACE_FILE',
-      "if (trace) appendFileSync(trace, JSON.stringify({ args, cwd: process.cwd(), at: new Date().toISOString() }) + '\\n')",
-      'const launcher = process.env.RELAY_DSH_TUI_REAL_LAUNCHER',
+      `const trace = ${JSON.stringify(traceFile)}`,
+      "appendFileSync(trace, JSON.stringify({ args, cwd: process.cwd(), at: new Date().toISOString() }) + '\\n')",
+      `const launcher = ${JSON.stringify(realLauncher)}`,
       "const child = spawn(process.execPath, [launcher, ...args], { stdio: 'inherit', env: process.env })",
       "child.once('error', (error) => { console.error(error.message); process.exit(1) })",
       "child.once('exit', (code, signal) => { process.exit(code ?? (signal ? 1 : 0)) })",
@@ -199,8 +199,6 @@ function createDshTuiTraceShim(root) {
       ? `@echo off\r\n"${process.execPath}" "${shimScript}" %*\r\n`
       : `#!/bin/sh\nexec "${process.execPath}" "${shimScript}" "$@"\n`
   writeFileSync(wrapper, contents, { mode: 0o755 })
-  process.env.RELAY_DSH_TUI_TRACE_FILE = traceFile
-  process.env.RELAY_DSH_TUI_REAL_LAUNCHER = realLauncher
   process.env.RELAY_DSH_COMMAND = wrapper
   return { wrapper, traceFile, realLauncher }
 }
@@ -215,6 +213,36 @@ function describeView(view) {
   return {
     state: view.conversation?.state,
     revision: view.conversation?.revision,
+    coordinator: view.coordinator
+      ? {
+          id: view.coordinator.id,
+          state: view.coordinator.state,
+          phase: view.coordinator.phase,
+          summary: view.coordinator.summary,
+          error: view.coordinator.error,
+          selected: view.coordinator.selected.map((item) => ({
+            projectCode: item.projectCode,
+            status: item.status,
+            reason: item.reason,
+            focus: item.focus,
+            attemptId: item.attemptId,
+            evidenceSeqs: item.evidenceSeqs,
+            summary: String(item.summary ?? '').slice(0, 500),
+          })),
+          excluded: view.coordinator.excluded.map((item) => ({
+            projectCode: item.projectCode,
+            reason: item.reason,
+          })),
+          jobs: view.coordinator.jobs.map((job) => ({
+            id: job.id,
+            kind: job.kind,
+            projectCode: job.projectCode,
+            state: job.state,
+            error: job.error,
+            retryable: job.retryable,
+          })),
+        }
+      : null,
     plan: view.plan
       ? {
           id: view.plan.id,
@@ -301,7 +329,7 @@ const paidBefore = readFileSync(join(payRepo, 'src', 'client.js'), 'utf8')
 const traceShim = createDshTuiTraceShim(root)
 const runnerPath = join(root, 'real-joint-runner.mjs')
 cpSync(fixtureRunner, runnerPath)
-process.env.DSH_PERMISSION_MODE = process.env.RELAY_REAL_DSH_PERMISSION_MODE ?? 'danger-full-access'
+delete process.env.DSH_PERMISSION_MODE
 writeFileSync(join(root, 'empty.gitconfig'), '', 'utf8')
 process.env.GIT_CONFIG_GLOBAL = join(root, 'empty.gitconfig')
 process.env.GIT_CONFIG_NOSYSTEM = '1'
@@ -364,9 +392,11 @@ const planDraft = {
 }
 
 const planMessage = [
-  '请只用只读工具调查 ORDERS 仓库：读取 src/orders.js、test/orders.test.js 与 package.json，确认当前实现距离幂等契约测试还差哪些行为。不要修改任何文件。',
+  '本任务是 ORDERS、WEB、PAY 三仓联动任务，完成它必须同时核对三仓，不得遗漏或排除任何仓库。',
+  '选仓时必须选中 ORDERS、WEB、PAY：由 ORDERS 实现订单幂等契约，由 WEB 改造结算请求与结果摘要，由 PAY 只读核对跨仓消费契约。',
+  '请先逐仓只用只读工具调查：ORDERS 读取 src/orders.js、test/orders.test.js 与 package.json；WEB 读取 src/checkout.js、test/checkout.test.js 与 package.json；PAY 读取 src/client.js、test/client.test.js 与 package.json。不要修改任何文件。',
   '',
-  '调查完成后，先用一两句话概括你在文件里看到的真实情况（引用具体文件路径与行号），然后在公开回复末尾**原样附加**下面这个 ```json v5-plan 代码块（步骤 key、projectCode、access、dependsOn 以及 contracts 的 content 必须一字不差，不要增删或改写字段）：',
+  '调查完成后，请综合三仓事实起草方案，在公开回复末尾**原样附加**下面这个 ```json v5-plan 代码块（步骤 key、projectCode、access、dependsOn 以及 contracts 的 content 必须一字不差，不要增删或改写字段）：',
   '',
   '```json v5-plan',
   JSON.stringify(planDraft, null, 2),
@@ -436,7 +466,8 @@ const report = {
   transport: 'dsh-tui',
   command: traceShim.wrapper,
   realLauncherPath: traceShim.realLauncher,
-  permissionModeForWriteAttempts: process.env.DSH_PERMISSION_MODE,
+  permissionModeForWriteAttempts: 'danger-full-access',
+  permissionModeSource: 'product default (DSH_PERMISSION_MODE unset)',
   launcherVersion: null,
   runtimeVersion: null,
   harness: null,
@@ -638,9 +669,13 @@ try {
         const view = await ask('GET', `/conversations/${teamId}`, undefined, 'poll team plan')
         const rejected = view.items.find((item) => item.sourceType === 'plan_rejected')
         if (rejected) throw new Error(`DSH plan rejected: ${rejected.body}`)
-        return view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0 ? view : null
+        return view.coordinator?.phase === 'awaiting_authorization' &&
+          view.plan?.state === 'proposed' &&
+          view.activeAttemptIds.length === 0
+          ? view
+          : null
       },
-      'real DSH three-repo plan proposed',
+      'real DSH three-repo coordinator plan proposed',
       pointMs,
       1200,
     )
@@ -651,6 +686,50 @@ try {
   }
   const plan = planView.plan
   assert.equal(plan.authorized, false)
+  assert.ok(planView.coordinator, 'auto coordinator projection exists')
+  assert.equal(planView.coordinator.phase, 'awaiting_authorization')
+  assert.deepEqual(
+    planView.coordinator.selected.map((item) => item.projectCode).sort(),
+    ['ORDERS', 'PAY', 'WEB'],
+    'coordinator selected all three repositories required by the goal',
+  )
+  assert.equal(planView.coordinator.excluded.length, 0)
+  for (const item of planView.coordinator.selected) {
+    assert.equal(item.status, 'completed')
+    assert.ok(item.reason.length > 0, `${item.projectCode} has an inclusion reason`)
+    assert.ok(item.focus.length > 0, `${item.projectCode} has an investigation focus`)
+    assert.ok(item.attemptId, `${item.projectCode} has a completed read-only investigation attempt`)
+    assert.ok(item.summary.length > 0, `${item.projectCode} investigation has a public summary`)
+    assert.ok(item.evidenceSeqs.length > 0, `${item.projectCode} investigation has evidence refs`)
+  }
+  assert.equal(
+    planView.coordinator.jobs.some((job) => job.kind === 'route' && job.state === 'completed'),
+    true,
+    'coordinator route job completed',
+  )
+  assert.equal(
+    planView.coordinator.jobs.filter((job) => job.kind === 'investigate' && job.state === 'completed').length,
+    3,
+    'one completed investigation job per selected repository',
+  )
+  assert.equal(
+    planView.coordinator.jobs.some((job) => job.kind === 'plan' && job.state === 'completed'),
+    true,
+    'coordinator plan drafting job completed',
+  )
+  const planningAttempts = planView.attempts.filter((attempt) => attempt.configSnapshot?.turnMode !== 'execute')
+  const investigateAttempts = planningAttempts.filter(
+    (attempt) => attempt.configSnapshot?.turnMode === 'investigate',
+  )
+  const planAttempts = planningAttempts.filter((attempt) => attempt.configSnapshot?.turnMode === 'plan')
+  assert.equal(investigateAttempts.length, 3, 'three per-repository read-only investigation attempts')
+  assert.equal(planAttempts.length, 1, 'one read-only plan drafting attempt')
+  assert.equal(
+    investigateAttempts.every((attempt) => attempt.configSnapshot?.readOnly === true),
+    true,
+    'all repository investigations are read-only',
+  )
+  assert.equal(planAttempts[0].configSnapshot.readOnly, true, 'plan drafting is read-only')
   assert.equal(plan.steps.length, 3, `unexpected DSH plan: ${JSON.stringify(plan.steps)}`)
   const ordersStep = plan.steps.find((step) => step.projectCode === 'ORDERS')
   const webStep = plan.steps.find((step) => step.projectCode === 'WEB')
@@ -700,7 +779,11 @@ try {
     'no write attempt exists before authorization',
   )
   const callsBeforeAuth = runCalls()
-  assert.equal(callsBeforeAuth.length, 3, 'A01, A02 and plan each made one real dsh-tui run call')
+  assert.equal(
+    callsBeforeAuth.length,
+    2 + 1 + investigateAttempts.length + planAttempts.length,
+    'A01, A02, coordinator route, three investigations and plan drafting each made one real dsh-tui run call',
+  )
   assert.equal(callsBeforeAuth.every((entry) => argValue(entry.args, '--permission-mode') === 'read-only'), true)
   assert.equal(callsBeforeAuth.every((entry) => argValue(entry.args, '--approval-policy') === 'never'), true)
   report.scenarios.teamPlan = {
@@ -728,13 +811,30 @@ try {
     },
     sourceCleanBeforeAuthorization: stateBeforeAuth,
     executeAttemptsBeforeAuthorization: 0,
+    selectedRepositories: planView.coordinator.selected.map((item) => ({
+      projectCode: item.projectCode,
+      reason: item.reason,
+      focus: item.focus,
+      attemptId: item.attemptId,
+      evidenceSeqs: item.evidenceSeqs,
+    })),
+    excludedRepositories: planView.coordinator.excluded,
     planReplyExcerpt: String(
       planView.items.filter((item) => item.sourceType === 'attempt_reply').at(-1)?.body ?? '',
     ).slice(0, 1200),
-    invocationArgs: callsBeforeAuth[2].args,
+    invocationArgs: callsBeforeAuth.at(-1).args,
   }
   report.sources.beforeAuthorization = stateBeforeAuth
-  console.log('REAL DSH plan PASS', plan.id, 'steps', plan.steps.length, 'contract', journalContract.checksum.slice(0, 12))
+  console.log(
+    'REAL DSH auto-coordinated plan PASS',
+    plan.id,
+    'selected',
+    planView.coordinator.selected.map((item) => item.projectCode).join(','),
+    'steps',
+    plan.steps.length,
+    'contract',
+    journalContract.checksum.slice(0, 12),
+  )
 
   // 5. Authorization binds the exact plan digest; stale digests are rejected.
   const staleAuth = await performAction(
@@ -816,19 +916,29 @@ try {
   assert.equal(payExecute.baseCommit, initialCommits.PAY, 'PAY read-only attempt stayed on the source baseline')
 
   const allCalls = runCalls()
-  assert.equal(allCalls.length, 6, 'six real dsh-tui run calls: 3 read-only planning + 2 writes + 1 read-only verification')
   const writeCalls = allCalls.filter((entry) => argValue(entry.args, '--permission-mode') !== 'read-only')
   const readOnlyCalls = allCalls.filter((entry) => argValue(entry.args, '--permission-mode') === 'read-only')
+  assert.equal(allCalls.length, writeCalls.length + readOnlyCalls.length)
+  assert.equal(
+    allCalls.length,
+    2 + 1 + investigateAttempts.length + planAttempts.length + executeAttempts.length,
+    'A01, A02, coordinator work, and authorized execution each produced one or more real dsh-tui run calls',
+  )
   assert.equal(writeCalls.length, 2, 'ORDERS and WEB writes ran with an explicit writable permission preset')
-  assert.equal(readOnlyCalls.length, 4, 'A01, A02, plan and PAY ran with read-only mode')
+  assert.equal(
+    readOnlyCalls.length,
+    2 + 1 + investigateAttempts.length + planAttempts.length + 1,
+    'A01, A02, coordinator work and PAY verification ran with read-only mode',
+  )
+  assert.equal(process.env.DSH_PERMISSION_MODE, undefined, 'real DSH test did not inject a write permission override')
   assert.equal(
     writeCalls.every(
       (entry) =>
-        argValue(entry.args, '--permission-mode') === process.env.DSH_PERMISSION_MODE &&
+        argValue(entry.args, '--permission-mode') === 'danger-full-access' &&
         argValue(entry.args, '--approval-policy') === 'never',
     ),
     true,
-    'authorized writes explicitly override the saved planning permission and use fail-closed approval policy',
+    'authorized writes default to danger-full-access and use approval-policy never',
   )
   assert.equal(
     readOnlyCalls.every((entry) => argValue(entry.args, '--permission-mode') === 'read-only' && argValue(entry.args, '--approval-policy') === 'never'),

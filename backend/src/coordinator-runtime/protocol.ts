@@ -97,6 +97,39 @@ export function parseRouting(text: string, roster: ProjectRef[]) {
   return { route: result.data, ids }
 }
 
+const v5RouteResult = z.object({
+  summary: z.string().trim().min(1).max(2400),
+  candidates: z.array(z.object({
+    projectCode: z.string().trim().min(1).max(100).transform(code => code.toUpperCase()),
+    focus: z.string().trim().min(1).max(600),
+    reason: z.string().trim().min(1).max(600).optional(),
+  }).strict()).min(1).max(64),
+  excluded: z.array(z.object({
+    projectCode: z.string().trim().min(1).max(100).transform(code => code.toUpperCase()),
+    reason: z.string().trim().min(1).max(600),
+  }).strict()).max(64).optional(),
+}).strict()
+
+export function parseV5Routing(text: string, roster: ProjectRef[]) {
+  const result = v5RouteResult.safeParse(structuredOutput(text))
+  if (!result.success) throw new Error('协调员未提供有效的项目选择及分工，未向任何项目派发。')
+  const byCode = new Map(roster.map(project => [project.code.toUpperCase(), project]))
+  const selectedIds = result.data.candidates.map(candidate => byCode.get(candidate.projectCode)?.id)
+  if (selectedIds.some(id => !id) || new Set(selectedIds).size !== selectedIds.length) {
+    throw new Error('协调员选择了重复或不属于本次任务的项目，未派发。')
+  }
+  const selectedCodes = new Set(result.data.candidates.map(candidate => candidate.projectCode))
+  const excluded = result.data.excluded ?? []
+  const excludedCodes = excluded.map(item => item.projectCode)
+  if (
+    excludedCodes.some(code => !byCode.has(code) || selectedCodes.has(code)) ||
+    new Set(excludedCodes).size !== excludedCodes.length
+  ) {
+    throw new Error('协调员排除清单包含未知、重复或已选中的项目，未派发。')
+  }
+  return { route: result.data, ids: selectedIds as string[], excluded }
+}
+
 export function parseReport(text: string, facts: number[], decisions: string[] = []) {
   const report = reportResult.safeParse(structuredOutput(text))
   if (!report.success) {

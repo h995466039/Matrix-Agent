@@ -82,7 +82,7 @@ writeFileSync(
   customPi,
   fixtureSource.replace(
     summaryInit,
-    `let summary = message.includes('V5_TEAM_PLAN_MARKER') ? ${JSON.stringify(teamReply)} : '只读调查完成：已读取仓库文件。'`,
+    `let summary = message.includes('只读调查与方案回合') && message.includes('V5_TEAM_PLAN_MARKER') ? ${JSON.stringify(teamReply)} : '只读调查完成：已读取仓库文件。'`,
   ),
   'utf8',
 )
@@ -182,8 +182,9 @@ try {
   await pulse.waitFor()
   const pulseText = await pulse.innerText()
   assert.match(pulseText, /协作脉搏/)
-  assert.match(pulseText, /2 步/)
   assert.match(pulseText, /当前无在途尝试/)
+  assert.match(pulseText, /2 个阻塞/)
+  assert.match(pulseText, /2 步/)
 
   const composer = page.getByLabel('会话输入')
   const recipient = page.getByLabel('收件人')
@@ -196,6 +197,16 @@ try {
 
   await page.getByRole('tab', { name: /协作/ }).click()
   await page.locator('.v5-star-viewport').waitFor()
+  const coordinatorStrip = page.locator('.v5-coordinator-strip')
+  await coordinatorStrip.waitFor()
+  const coordinatorText = await coordinatorStrip.innerText()
+  assert.match(coordinatorText, /自动协调/)
+  assert.match(coordinatorText, /等待显式授权/)
+  assert.match(coordinatorText, /纳入\s*2/)
+  assert.match(coordinatorText, /WEB/)
+  assert.match(coordinatorText, /API/)
+  assert.match(coordinatorText, /核实 WEB 的现状和接口约束/)
+  assert.match(coordinatorText, /调查完成/)
   assert.equal(hashQuery(page.url()).get('surface'), 'collaboration')
   assert.equal(hashQuery(page.url()).get('lens'), 'star')
   assert.equal(await page.locator('.v5-star-node[data-kind="member"]').count(), 2)
@@ -245,7 +256,10 @@ try {
   const swarmText = await page.locator('.v5-swarm-view').innerText()
   assert.match(swarmText, /WEB · Orders/)
   assert.match(swarmText, /PI 1\.7\.0-fake/)
-  assert.match(swarmText, /尚无执行尝试记录/)
+  assert.match(swarmText, /尝试 #1/)
+  assert.match(swarmText, /已完成/)
+  assert.match(swarmText, /自动协调/)
+  assert.match(swarmText, /纳入/)
   assert.equal(await composer.inputValue(), '请核对接口契约边界')
   assert.equal(await selectedOptionText(recipient), 'WEB')
   assert.equal(await action.inputValue(), 'plan')
@@ -362,6 +376,16 @@ try {
   await page.locator('.v5-collab-list').waitFor()
   await page.locator('.v5-inspector').getByRole('button', { name: '关闭检查器' }).click()
   await page.locator('.v5-inspector').waitFor({ state: 'detached' })
+  const narrowHeights = await page.evaluate(() => ({
+    viewport: window.innerHeight,
+    collabBody: document.querySelector('.v5-collab-body')?.getBoundingClientRect().height ?? 0,
+    stage: document.querySelector('.v5-collab-stage')?.getBoundingClientRect().height ?? 0,
+    list: document.querySelector('.v5-collab-list')?.getBoundingClientRect().height ?? 0,
+    coordinator: document.querySelector('.v5-coordinator-strip')?.getBoundingClientRect().height ?? 0,
+  }))
+  assert.equal(narrowHeights.collabBody >= 300, true, JSON.stringify(narrowHeights))
+  assert.equal(narrowHeights.stage >= 300, true, JSON.stringify(narrowHeights))
+  assert.equal(narrowHeights.list >= 300, true, JSON.stringify(narrowHeights))
   await page
     .locator('.v5-list-row')
     .filter({ hasText: '同步订单接口与回归测试' })
