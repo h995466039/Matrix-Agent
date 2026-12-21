@@ -842,6 +842,68 @@ export class WorkConversationService {
     return { stateId, jobId }
   }
 
+  private reactivateCoordinatorStateInTx(input: {
+    state: CoordinatorStateRow
+    goalBody: string
+    now: string
+  }): void {
+    const reset = this.db
+      .prepare(
+        `UPDATE conversation_coordinator_states
+         SET goal_body = ?, phase = 'routing', state = 'waiting',
+             selected_json = '[]', excluded_json = '[]', route_summary = '',
+             investigations_json = '[]', plan_input_id = NULL, plan_id = NULL,
+             report_item_seq = NULL, error = '', updated_at = ?
+         WHERE id = ? AND state = 'canceled'`,
+      )
+      .run(input.goalBody, input.now, input.state.id)
+    if (Number(reset.changes) === 0) return
+    this.db
+      .prepare(
+        `UPDATE conversation_coordinator_jobs
+         SET state = 'canceled', error = '目标已重新改为自动协调', lease_owner = NULL, lease_until = NULL,
+             lease_token = NULL, updated_at = ?
+         WHERE state_id = ? AND state IN ('queued','running')`,
+      )
+      .run(input.now, input.state.id)
+    const routeJob = this.db
+      .prepare(
+        `SELECT id, state FROM conversation_coordinator_jobs
+         WHERE state_id = ? AND kind = 'route'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(input.state.id) as { id: string; state: string } | undefined
+    if (routeJob?.state === 'canceled') {
+      this.db
+        .prepare(
+          `UPDATE conversation_coordinator_jobs
+           SET state = 'queued', project_id = NULL, project_code = '', member_id = NULL,
+               focus = '', input_id = NULL, lease_owner = NULL, lease_until = NULL,
+               lease_token = NULL, error = '', available_at = ?, updated_at = ?
+           WHERE id = ? AND state = 'canceled'`,
+        )
+        .run(input.now, input.now, routeJob.id)
+      return
+    }
+    this.db
+      .prepare(
+        `INSERT INTO conversation_coordinator_jobs(
+          id, work_conversation_id, mission_id, state_id, kind, state,
+          project_id, project_code, member_id, focus, input_id,
+          lease_owner, lease_until, lease_token, generation, error, available_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'route', 'queued', NULL, '', NULL, '', NULL, NULL, NULL, NULL, 0, '', ?, ?, ?)`,
+      )
+      .run(
+        makeId('CCJ'),
+        input.state.work_conversation_id,
+        input.state.mission_id,
+        input.state.id,
+        input.now,
+        input.now,
+        input.now,
+      )
+  }
+
   private coordinatorStateRow(stateId: string): CoordinatorStateRow | undefined {
     return this.db
       .prepare('SELECT * FROM conversation_coordinator_states WHERE id = ?')
@@ -5212,36 +5274,23 @@ export class WorkConversationService {
       if (Number(result.changes) === 0) {
         throw new ApiError(409, 'VERSION_CONFLICT', '输入版本已变化或正在投递。', 'The input revision is stale or the input is in delivery.', { inputId })
       }
-      const goalCoordinator = this.coordinatorStateForGoalInput(inputId)
-      if (
-        goalCoordinator &&
-        (goalCoordinator.state === 'active' || goalCoordinator.state === 'waiting')
-      ) {
-        this.db
-          .prepare(
-            `UPDATE conversation_coordinator_states
-             SET state = 'canceled', error = '输入已改为定向成员，自动协调已取消', updated_at = ?
-             WHERE id = ? AND state IN ('active','waiting')`,
-          )
-          .run(now, goalCoordinator.id)
-        this.db
-          .prepare(
-            `UPDATE conversation_coordinator_jobs
-             SET state = 'canceled', error = '输入已改为定向成员', lease_owner = NULL, lease_until = NULL,
-                 lease_token = NULL, updated_at = ?
-             WHERE state_id = ? AND state IN ('queued','running')`,
-          )
-          .run(now, goalCoordinator.id)
-      }
       const existingState = this.coordinatorStateForGoalInput(inputId)
       if (coordinatorNext) {
         if (existingState) {
-          this.db
-            .prepare(
-              `UPDATE conversation_coordinator_states SET goal_body = ?, error = '', updated_at = ?
-               WHERE id = ? AND state IN ('active','waiting')`,
-            )
-            .run(nextBody, now, existingState.id)
+          if (existingState.state === 'active' || existingState.state === 'waiting') {
+            this.db
+              .prepare(
+                `UPDATE conversation_coordinator_states SET goal_body = ?, error = '', updated_at = ?
+                 WHERE id = ? AND state IN ('active','waiting')`,
+              )
+              .run(nextBody, now, existingState.id)
+          } else if (existingState.state === 'canceled') {
+            this.reactivateCoordinatorStateInTx({
+              state: existingState,
+              goalBody: nextBody,
+              now,
+            })
+          }
         } else {
           const missionId = this.conversationRow(row.work_conversation_id).active_mission_id
           if (!missionId) {

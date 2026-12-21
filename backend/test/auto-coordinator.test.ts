@@ -672,6 +672,34 @@ test('a second coordinator goal waits for the active delivery to be accepted, th
     )
     .get(secondCoordinatorId) as { state: string }
   assert.equal(waitingJob.state, 'queued')
+  const editedWaitingGoal = await app.inject({
+    method: 'PATCH',
+    url: `/api/v1/inputs/${queuedGoal.input.id}`,
+    payload: {
+      revision: queuedGoal.input.revision,
+      body: '编辑后的排队目标：核对订单与前端现状并汇报',
+    },
+  })
+  assert.equal(editedWaitingGoal.statusCode, 200, editedWaitingGoal.body)
+  assert.equal(
+    editedWaitingGoal.json().data.input.body,
+    '编辑后的排队目标：核对订单与前端现状并汇报',
+  )
+  assert.equal(editedWaitingGoal.json().data.input.state, 'queued')
+  assert.equal(editedWaitingGoal.json().data.input.recipient.mode, 'auto')
+  const editedWaitingState = services.db
+    .prepare('SELECT state, phase, goal_body FROM conversation_coordinator_states WHERE id = ?')
+    .get(secondCoordinatorId) as { state: string; phase: string; goal_body: string }
+  assert.equal(editedWaitingState.state, 'waiting')
+  assert.equal(editedWaitingState.phase, 'routing')
+  assert.equal(editedWaitingState.goal_body, '编辑后的排队目标：核对订单与前端现状并汇报')
+  const editedWaitingJob = services.db
+    .prepare(
+      `SELECT state FROM conversation_coordinator_jobs
+       WHERE state_id = ? AND kind = 'route'`,
+    )
+    .get(secondCoordinatorId) as { state: string }
+  assert.equal(editedWaitingJob.state, 'queued')
   await delay(250)
   const stillHeld = await getConversation(app, id)
   assert.equal(stillHeld.coordinator.id, firstCoordinatorId)
@@ -879,6 +907,39 @@ test('converting a queued coordinator goal to a member and canceling the convers
     .prepare('SELECT state FROM conversation_coordinator_states WHERE id = ?')
     .get(firstCoordinatorId) as { state: string }
   assert.equal(firstStillActive.state, 'active')
+  const restored = await app.inject({
+    method: 'PATCH',
+    url: `/api/v1/inputs/${queuedGoal.input.id}`,
+    payload: {
+      revision: converted.json().data.input.revision,
+      body: '恢复自动协调后的目标',
+      recipient: { mode: 'auto' },
+    },
+  })
+  assert.equal(restored.statusCode, 200, restored.body)
+  assert.equal(restored.json().data.input.recipient.mode, 'auto')
+  assert.equal(restored.json().data.input.resolvedRecipient, null)
+  assert.equal(restored.json().data.input.state, 'queued')
+  const restoredState = services.db
+    .prepare(
+      `SELECT state, phase, plan_id, error FROM conversation_coordinator_states
+       WHERE goal_input_id = ?`,
+    )
+    .get(queuedGoal.input.id) as { state: string; phase: string; plan_id: string | null; error: string }
+  assert.equal(restoredState.state, 'waiting')
+  assert.equal(restoredState.phase, 'routing')
+  assert.equal(restoredState.plan_id, null)
+  assert.equal(restoredState.error, '')
+  const restoredJobs = services.db
+    .prepare(
+      `SELECT state FROM conversation_coordinator_jobs
+       WHERE state_id IN (
+         SELECT id FROM conversation_coordinator_states WHERE goal_input_id = ?
+       ) ORDER BY created_at ASC, rowid ASC`,
+    )
+    .all(queuedGoal.input.id) as Array<{ state: string }>
+  assert.equal(restoredJobs.length, 1)
+  assert.equal(restoredJobs[0].state, 'queued')
 
   const thirdGoal = await postInput(app, id, {
     clientId: 'auto-cancel-waiting',
