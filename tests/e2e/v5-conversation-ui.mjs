@@ -135,6 +135,7 @@ try {
   const planCard = page.locator('.v5-plan-card')
   await planCard.waitFor()
   await planCard.getByText('执行方案 v1').waitFor()
+  await page.locator('.v5-run-status').getByText('方案 v1 待授权，等待你的确认').waitFor()
   await planCard.getByRole('button', { name: '确认并授权计划 v1' }).click()
   await page.locator('.v5-change-card').waitFor()
   await page.locator('.v5-change-card .v5-change-files').getByText('v5-change.txt', { exact: true }).waitFor()

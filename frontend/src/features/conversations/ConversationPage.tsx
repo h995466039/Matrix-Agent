@@ -2046,6 +2046,10 @@ function RunControlBar({
   const targetLabels = activeTargets.map((target) => target.projectCode || target.harness || target.attemptId)
   const targetSummary = targetLabels.join(' / ')
   const multi = activeTargets.length > 1
+  const pendingDecisionCount = (view.decisions ?? []).filter((decision) => decision.state === 'pending').length
+  const awaitingAuthorization = view.plan?.state === 'proposed' && !view.plan.authorized
+  const awaitingDelivery = view.currentDelivery?.state === 'pending'
+  const waitingOnUser = awaitingAuthorization || awaitingDelivery || pendingDecisionCount > 0
   return (
     <section className="v5-run-bar" aria-label={t(locale, '运行控制', 'Run controls')}>
       <div className="v5-run-status">
@@ -2068,13 +2072,21 @@ function RunControlBar({
           </>
         ) : (
           <>
-            <CircleCheck size={15} />
+            {waitingOnUser ? <Clock3 size={15} /> : <CircleCheck size={15} />}
             <span>
               {replayMode
                 ? t(locale, '历史回放 · 只读', 'Historical replay · read-only')
                 : locked
                   ? t(locale, '会话只读', 'Conversation read-only')
-                  : t(locale, '当前空闲，等待下一条输入', 'Idle; waiting for the next input')}
+                  : awaitingAuthorization
+                    ? t(locale, `方案 v${view.plan!.version} 待授权，等待你的确认`, `Plan v${view.plan!.version} awaiting your authorization`)
+                    : awaitingDelivery
+                      ? t(locale, '交付待核对，等待你的签收决定', 'Delivery awaiting your review and sign-off')
+                      : pendingDecisionCount > 0
+                        ? t(locale, `有 ${pendingDecisionCount} 项待决策，等待你的处理`, `${pendingDecisionCount} decisions awaiting your input`)
+                        : view.activeHoldId
+                          ? t(locale, '后续派发已暂缓，等待恢复调度', 'Dispatch paused; resume to continue')
+                          : t(locale, '当前空闲，等待下一条输入', 'Idle; waiting for the next input')}
             </span>
           </>
         )}

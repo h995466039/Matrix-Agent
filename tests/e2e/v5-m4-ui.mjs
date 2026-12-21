@@ -219,6 +219,7 @@ try {
 
   const pendingDelivery = page.locator('.v5-delivery-card[data-state="pending"]')
   await pendingDelivery.waitFor({ timeout: 35_000 })
+  await page.locator('.v5-run-status').getByText('交付待核对，等待你的签收决定').waitFor()
   await pendingDelivery.getByRole('button', { name: '运行联调' }).click()
   await pendingDelivery.locator('.v5-joint-latest[data-state="passed"]').waitFor({ timeout: 30_000 })
   const runJointAction = actionPosts.filter((entry) => entry?.action === 'run_joint_test').at(-1)
