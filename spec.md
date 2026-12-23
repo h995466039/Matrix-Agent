@@ -1,1030 +1,896 @@
-# Matrix Agent V5 · Conversation Native
+# Matrix Studio 桌面工作台 · 前后端联调规格
 
-**本地多项目开发团队｜产品、交互、Harness 与高可用开发规格**
+先用 [§1 的脚本](#start)验证现有服务能否保存和撤回一条输入。接 Studio 时，从 [§5 的能力握手](#studio)开始，用同一个 `conversationId` 跑通模型问答、角色切换、加仓、协作、签收和修订。每次提交都让用户看清发给谁、用哪些项目、何时送达以及谁有权写入。
 
-版本：5.1 · 2026-12-21 · **schema v29：M1–M4、V5 自动协调闭环与协作工作面已实现并通过 fixture 与浏览器 E2E；真实 PI 与 DSH（经 `dsh-tui` 透传）V5 全链路（含自动协调与 headed Chrome 实机）已验收，其余真实引擎边界见 [V5 交接记录](docs/V5_HANDOVER.md) §5**
+| 要做的事 | 入口 |
+| --- | --- |
+| 对照桌面交互、页面和视觉 | [离线 HTML](docs/design/matrix-studio.html) · [风格设计](docs/design/MATRIX_STUDIO_STYLE.md) · [产品设计](docs/design/MATRIX_STUDIO_PRODUCT.md) |
+| 分配前后端任务，核对字段与依赖 | [架构设计](docs/design/MATRIX_STUDIO_ARCHITECTURE.md) · [API 设计](docs/design/MATRIX_STUDIO_API.md) · [后端能力清单](docs/design/MATRIX_STUDIO_BACKEND.md) |
+| 接真实 V5 | [启动与脚本](#start) · [认证、错误与重试](#http) · [会话、输入与附件](#v5) · [事件与回放](#sync) · [工程动作](#delivery) |
+| 接 Studio 提案 | [握手与连续对话](#studio) · [项目、空间与工作树](#workspace) · [工程协作与签收](#delivery) · [模型和角色](#catalog) · [编排与定时](#workflow) · [工具与技能](#tools) |
+| 开工与验收 | [组件和后端分工](#owners) · [mock、工程验收与回归](#acceptance) |
+| 追溯旧行为 | [原 V5.1 规格全文](spec.v5.md) · [V5 实施交接](docs/V5_HANDOVER.md) · [V5 测试证据](docs/v5-audit/README.md) · [V4 交接](docs/V4_HANDOVER.md) · [V4 验收截图](docs/v4-audit/README.md) |
 
-> 用户打开一个项目，直接说出问题；需要查代码时，Agent 真的去查；需要修改时，先给出范围和验证方式，获得授权后执行；多个项目需要合作时，团队自动组织起来，但用户始终只需要面对同一条主会话。
+**现有 V5** 以 `MatrixAgent` 分支 `32bdf57d4900e4de6821d51ffa57c0294b894539` 的 Fastify 路由、共享类型和 SQLite `user_version=29` 为准。已注册 HTTP 路由还需满足本机仓库、引擎和权限条件。V5.1 归档记录原设计，动作入参以现行校验器为准。[注册入口](backend/src/routes/index.ts) · [迁移](backend/src/migrations.ts#L1185) · [类型](backend/src/types/work-conversation.ts) · [实现差异](docs/design/MATRIX_STUDIO_BACKEND.md#actions)
 
-V5 不是推倒重来，也不是在 V2/V4 的驾驶舱上继续增加页面。当前项目已经具备真实 PI/DSH 执行、Git Worktree、写锁、计划授权、跨仓协作事项、验证证据、交付门禁、持久化终结账本和回放，这些是本项目的质量底座，必须保留。V5 要修正的是产品层：把内部执行系统藏到一条自然、连续、可控的会话背后。
+**离线稿** 可直接在浏览器打开，选择场景时在文件地址末尾加 `#new`、`#solo`、`#plan`、`#team`、`#swarm` 或 `#review` 并刷新。偏好和部分配置保存在浏览器，刷新会重置示例会话和运行。命令、模型、网关、项目操作与外部连接均为模拟。对照版本 SHA-256 为 `6af9c11126fe81147380b869e67113e6545a44725d1749a88e9c55e9cc5d9de2`。[场景初始化](docs/design/matrix-studio.html#L8245) · [页面清单](docs/design/MATRIX_STUDIO_BACKEND.md#page)
 
-本规格取代 V4 接力现场作为下一阶段开发基线，但继续遵守 [V3 的四个不可破坏约束](spec.v3.md)：
+**客户端** 管理页签、草稿、焦点、字号、快捷键和分栏。显示运行结果时使用服务端投影和证据。
 
-1. 用户向协调员交办任务、查看结果、做必要决定；项目 Agent 的协作不应迫使用户在多个房间之间中转。
-2. 模型提出判断，服务端校验并执行。自然语言、普通追问或 `@` 都不替代计划授权、事项落实和交付签收。
-3. 所有结论可追到同一任务下的记录、修订和尝试；未知与未验证不得被写成完成。
-4. 只保留一套真实的调度、容量、写锁、工作树、验证和终结事实，界面均投影这些事实。
+**Studio 提案** 包含下文全部 `/studio/*` 路径、`studio.*` 事件、投影中的 `studio` 与新增校验。先按固定数据 mock，再按能力开关接入。现有 V5 创建会话要求至少一个项目。旧输入路由会按文本改判动作并可能交给会话默认目标。发送失败或握手过期时保留草稿并停止提交，不能将 Studio 请求自动转换为 `/conversations/:id/inputs`。
 
-## 0. 阅读和使用方式
+<a id="start"></a>
 
-先读 [V5 交接记录](docs/V5_HANDOVER.md) 与 §11。当前仓库已有 **schema v29**：M1–M4 的会话入口、宿主队列、多仓依赖调度与契约闭环、上下文冻结、只读审计、团队协作工作面、联调 attempt 与重跑、交付签收/返工/继续修订、人工接管与项目说明、四类待决策、失败作业重试、精确/部分/越界只读回放、首句与输入区附件、Diff 行追问，以及 **V5 自动协调闭环**（自动选仓与排除理由、逐仓只读调查、方案/显式授权、失败单作业重试、重启不重放、容量回队、顺序等待、未授权方案替代与取消收口）均已接入。真实引擎证据覆盖 PI 1.8.0 的 V5 A01/A02/A04/A06、DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传）的 V5 全链路（自动协调选仓/排除理由、逐仓只读调查、A01/A02、三仓方案/授权、ORDERS/WEB 真实授权写入、PAY 只读契约核对、联调、签收与重启恢复，见 `docs/v5-audit/real-dsh/report.json`）、headed Chrome 实机全链路（`docs/v5-audit/real-dsh-browser/report.json` 与 9 张截图）、三引擎真实 smoke（旧执行路径）以及本机单服务真实 UI 走查（空状态注册、单仓调查、原生追问、重启恢复、双仓只读方案与星图/蜂群/列表）；OpenCode 的 V5 全链路、真实引擎附件解析、12 仓/200% 缩放/读屏人工走查仍属未验证。§1–§10 是目标和验收条件，不是要求从 M0 重做。后端先看 §2、§4、§5、§7，前端先看 §3、§6、§8，测试按 §9–§10。截图是场景示例，不证明真实执行。
+## 1. 启动项目并验证现有 V5
 
-### 评审时识别的风险与当前状态
+在仓库根目录使用 Node.js ≥ 24.9.0、npm 和支持 worktree 的 Git。首次安装后，开发时只需运行最后一行。[根脚本](package.json) · [后端版本](backend/package.json) · [开发代理](frontend/vite.config.ts)
 
-下表是 2026-12-20 评审时（实现前）识别的风险，保留作为验收线索；当前状态与证据见最后一列及交接记录 §5。
-
-| 优先级 | 评审时发现的风险（实现前） | 要求 | 当前状态 |
-|---|---|---|---|
-| P0 | `backend/src/work-conversation/service.ts` 的 `collectPublicContext` 从时间线截取最近消息，执行目标另取最近一条修改请求 | 撤回、待发、未核对的输入不进入其他提示词；执行目标绑定授权计划的来源，而非最后一句话（§4.3） | 已修复：`AttemptContextManifest` 上下文冻结 + A17 回归 |
-| P0 | `assertSteerSupported` 按会话取最近在途尝试；原稿把查看节点和改收件人绑在一起 | 浏览 PAY 不改写给 ORDERS 的草稿；插话不会误投另一仓或新尝试，停止范围显式可见（§3.4–§3.5） | 已修复：逐目标队列、显式收件人、多目标停止（`v5-collab-ui` E2E） |
-| P0 | V5 创建步骤固定写空依赖，`startNextPlanStep` 按整条会话串行；`WorkConversationPlanStep` 尚未传递依赖 | 三仓里两仓能并行，第三仓只等真实上游；契约到达不扩大写权限（§7.2） | 已修复：显式 `dependsOn`、就绪集合并行与 A18/A19 契约闭环 |
-| P0 | 旧任务接手后原写入口冻结，V5 团队、联调与交付动作尚未全部可用 | 先核对接手后能否完成剩余工作；不满足则保留原入口和原归属（§8.1） | V5 动作已实现；旧任务仍按能力 fail-closed，非终态多仓接手暂未开放（§8.1、§11） |
-| P1 | 最新投影、可更新的时间线与历史回放边界不清；双仓宽屏样例不能证明多仓可用 | 同一时点的三镜头一致，历史只读；多仓、缩放和断线仍能定位阻塞与下一步（§5.7、§6.4） | 已实现快照回放（精确/部分/越界 fail-closed、历史只读）与 760px 响应式；12 仓、200% 缩放、读屏人工走查未完成 |
-
-出现歧义时，按以下顺序判断：
-
-1. 用户能否直接用自然语言继续工作，而不必理解内部任务模型；
-2. 当前动作是否准确表达发给谁、何时生效、是否会产生写入；
-3. 结果是否有真实执行事实与可核对证据；
-4. 服务重启、超时或响应丢失后，是否仍不会误报、丢输入或重复执行有副作用的动作；
-5. 引擎不支持的交互是否被诚实禁用，而不是画出假按钮。
-
-## 1. 产品判断与目标
-
-### 1.1 为什么做 V5
-
-调研 DSH、Pi、Codex、Pi Bot、OpenBot 和 OpenBots 后，结论不是选择其中一个替代 Matrix，而是组合它们各自成熟的交互机制，并用 Matrix 已有的协作证据系统约束结果。
-
-| 参考产品 | 借鉴的交互 | 明确不照搬 |
-|---|---|---|
-| [DSH 0.3.0-rc.3](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/packages/client/ui-conversation/README.zh.md#L149) | 运行中 Enter 排队、互补键插话；队列可编辑、删除、改时机；已结束步骤折叠；计划原位审阅；停止当前轮保留队列 | DSH Web 的插话不是 headless CLI 自动具备的能力；Matrix 必须另行验证控制协议 |
-| [Pi 1.8.0](https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/docs/rpc-commands.md) | 极简单会话、真实工具活动、原生会话续接；RPC 的 `steer`、`follow_up`、`abort`、`clear_queue`；`agent_settled` 才表示自动工作结束 | Pi 本身不内置团队和计划；`--approve` 是项目信任，不是逐动作批准或沙箱 |
-| [Codex App](https://openai.com/index/introducing-the-codex-app/) | 按项目组织线程、多任务并行、内置 Worktree、在 Diff 上评论审阅、Review Queue | 不在 Matrix 内再造一套与任务重复的线程管理；并行仍受现有同仓写锁限制 |
-| [Pi Bot](https://github.com/pibotspace/PiBot/blob/f5ceedab2f0f51d4d4e0ae3ea198203f9c91eb29/docs/guide/zh/06-groups.md#L29-L98) | 命名 Bot、单聊与群聊、清晰负责人、执行/只规划、暂停与继续、失败派回原执行者、成果回到原对话 | 不默认外部 Agent 无隔离，不把“我看过了”当作自动通过；Matrix 保留证据门禁 |
-| [OpenBot](https://github.com/openbot-hub/openbot/blob/51830d1ccc1726784445dbfd7f3570ab8a51cfd5/docs/architecture/channels-and-messaging.md#L325-L375) | 优先确定性路由，只有下一步才模型路由；成员执行线程与主对话分离；持久 FIFO 队列、停止/恢复/改派、结果未知转人工 | 不让模型在无规则时暗中决定收件人；改派前必须核对旧执行状态 |
-| [OpenBots](https://github.com/r2hu1/openbots/blob/0bf6391935c0385f874f90e26b783e70ebf109d/README.md#L41-L89) | 人类可读活动摘要、附件与原位成果预览、可追踪的交付物 | 某些场景运行中禁止继续发送，不足以满足 DSH 式忙时纠偏 |
-
-`Pi Bots`、`Pi Bot`、`OpenBots` 和 `OpenBot` 是不同项目。本规格采用上表固定版本的行为证据；同名仓库不计入结论。
-
-以下是 V5 启动前旧流程的差距，供迁移时对照；当前 V5 路径以 §0、§11 和交接记录为准：
-
-| 现状 | 依据 | V5 要求 |
-|---|---|---|
-| 新任务默认进入 `build`，托管默认关闭，用户先面对空间、任务和类型 | `frontend/src/state/useCommandComposer.ts:22`、`frontend/src/components/warroom/CommandBar.tsx:23` | 默认直接创建单仓会话；需要团队时再升级，不要求先理解空间和任务 |
-| “快速问答”不读仓库，且运行在临时空目录 | `backend/src/collaboration/prompts.ts:106`、`backend/src/run-manager.ts:819` | 普通代码问题进入真实只读调查；纯聊天保留轻量回答 |
-| 三引擎都关闭中途输入、暂停和原生会话续接，控制接口返回 422 | `backend/src/config-service.ts:18`、`backend/src/run-manager.ts:1748` | Matrix 先提供持久队列；原生插话/原生会话续接按能力握手开启 |
-| 协调员忙时用户追问返回 409 | `backend/src/coordinator-runtime/session.ts:128` | 正常忙时接受并排队，回执说明可编辑、可撤回和预计生效点 |
-| `@项目` 只是引用，接管后的公开说明不保证执行 | `frontend/src/components/warroom/ManagedConversation.tsx:195`、`spec.v3.md:110` | 引用与派发使用不同控件和回执；定向请求可形成真实工作回合 |
-| 调研、开发、追问、交付修订之间主要通过新建任务连接 | `frontend/src/App.tsx:502`、`backend/src/collaboration/analysis.ts:1308` | 同一会话可持续从调查进入计划、执行、返工与后续修订 |
-| 联调运行中状态只在内存，默认集成验证只是仓库检查汇总 | `backend/src/collaboration/joint-tests.ts:74`、`backend/src/collaboration/verification.ts:262` | 每次联调尝试先持久化；中断进入未知；准入只认当前修订的最新尝试 |
-
-### 1.2 目标体验
-
-Matrix Agent 对外是一个**以会话为入口、以 Agent 团队为执行单元、以证据和交付门禁保证质量的本地开发团队**。
-
-- **单仓时像 Codex / DSH / Pi**：选仓库、说问题、看它真实查代码、继续追问、授权修改、看 Diff 和测试。
-- **忙时像 DSH**：随时补充；可排队、插话、改时机、撤回、停止本轮；明确知道哪条已送到引擎。
-- **多仓时像 Pi Bot / OpenBot**：协调员负责组织，稳定的项目成员各担其责，失败回到原负责人，跨仓问题有明确收件人与证据。
-- **交付时仍是 Matrix Agent**：计划修订、显式授权、写锁、Worktree、契约、验证矩阵、交付修订与签收不降级。
-
-### 1.3 成功标准
-
-1. 用户无需创建空间或选择任务类型，即可在 5 秒内从仓库开始会话。
-2. 用户说“帮我查为什么重复下单”时，Agent 能在仓库里只读调查并给出文件与行号。
-3. 用户能在同一会话里追问、改口、追加要求、停止本轮、恢复调度、授权执行、查看并带回具体 Diff 内容。
-4. 多仓开发仍必须经过最少必要项目选择、计划对齐、显式授权、验证和签收。
-5. 任意网络中断或服务重启后，已确认输入不丢失，在途执行不误报成功，有副作用动作不被自动重放，旧修订不用于新签收。
-6. 界面与 API 展示的每个动作都有真实能力；不能用 fake adapter 的能力证明真实 CLI 已支持。
-
-### 1.4 范围与非目标
-
-本阶段必须交付：
-
-- 独立的产品级 `Conversation` 聚合与兼容迁移；
-- 单仓真实代码调查、连续追问、计划与授权链路；
-- 持久用户输入队列及停止/暂缓/取消三种控制；
-- PI/DSH/OpenCode 能力握手与至少一条真实原生交互及原生会话续接路径试点；
-- 多仓团队在统一会话内的路由、协作、返工和交付；
-- 执行、终结、归档、联调和交付证据的崩溃恢复；
-- PC 端核心路径、键盘操作、当前视觉体系的延续与回归。
-
-不在本次范围：
-
-- 自动合并、推送或发布；
-- 同仓并行写；
-- 运行中无约束切换模型/思考强度；
-- 费用账本、预算雷达和游戏化指标；
-- 为多个产品创建独立 UI 皮肤；
-- 将未验证的第三方插件行为当成引擎协议；
-- 专门的移动端交互重设计。现有窄屏不得新增横向溢出，移动专项另立。
-
-## 2. 领域模型与术语
-
-### 2.1 用户语言与内部实现
-
-用户界面默认使用以下词汇；`Mission`、`Run`、`Thread`、`Turn`、`Case` 只出现在专业操作台和记录详情中。
-
-| 用户看到 | 内部对应 | 规则 |
-|---|---|---|
-| 会话 | `WorkConversation` | 用户工作的稳定根聚合；承载时间线、成员和当前修订 |
-| 项目 | `Project` | 本地 Git 仓库；会话可以先只有一个项目 |
-| 成员 | `ConversationMember` + 仓库执行线程 | 逻辑身份稳定；模型/Harness/进程只是本次执行配置 |
-| 团队 / 协调员 | `Mission.managed` + `CoordinatorSession` | 多仓协作方式，不是另一个需要单独打开的“房间” |
-| 工作回合 | `Run` | 一个逻辑工作回合的调度对象与当前摘要；一次失败重试不会改写已经终结的历史 |
-| 执行尝试 | `ExecutionAttempt`（`run_attempts`） | 每次真实进程调用都有不可变 `attemptId`；公开输出、工具活动、Diff、测试和回调都绑定该 ID |
-| 执行计划 | `MissionPlan` + `MissionStep` | 只有绑定当前摘要的显式授权才能放行写入 |
-| 跨项目请求 | `CollaborationCase` | 请求、答复、落实与升级；送达不等于解决 |
-| 验证 / 联调 | `MissionVerification` / `JointTestAttempt` | 绑定计划、仓库提交和 runner 修订 |
-| 交付 | `DeliveryRevision` | 已签收修订不可被后续修改覆盖；继续修改生成新修订 |
-
-提交 `@WEB`、`agent/profile` 或执行 `Run`，禁止直接改写成 Plan 授权或 Delivery 签收。
-
-### 2.2 聚合关系
-
-```text
-WorkConversation
-  ├─ ConversationMember(s)             稳定项目/Agent 身份
-  ├─ MissionEpisode(s)                 规划、执行、交付关联的内部任务
-  │    ├─ PlanRevision / PlanStep
-  │    ├─ Run(s) ──> ExecutionAttempt(s) ──> HarnessBinding / Worktree
-  │    ├─ CollaborationCase(s)
-  │    ├─ Verification / JointTestAttempt
-  │    └─ DeliveryRevision
-  ├─ UserInputDelivery(s)              持久输入与投递回执
-  ├─ Attachment(s)                     草稿或公开消息附件
-  └─ ConversationItem(s)               用户可读时间线投影
+```sh
+node --version
+git --version
+npm install
+npm run setup
+npm run dev
 ```
 
-现有 `missions`、`mission_threads`、`runs`、`mission_steps`、`mission_plans`、`collaboration_cases`、`mission_verifications`、`mission_decisions` 继续作为工作回合、调度与业务证据。`runs` 保留为逻辑工作回合和最新尝试摘要；新增的 `run_attempts` 是其下的不可变执行尝试账本，不是第二套 Run 表。旧重试会递增 `runs.attempt` 并清理当前运行投影，因此任何 V5 事实都不得只依赖被清理的旧投影。产品会话是独立聚合；`mission_links` 将会话与工作回合关联起来。
+- 开发页打开 `http://127.0.0.1:5173/#/conversations`。Vite 把 `/api` 代理到 `http://127.0.0.1:4080`。会话深链为 `#/conversations/:id`，协作示例为 `#/conversations/:id?surface=collaboration&lens=swarm`。URL 段使用 `encodeURIComponent`，查询串使用 `URLSearchParams`。[页面路由](frontend/src/state/stationRoute.ts)
+- 单服务运行 `npm start`，从 `http://127.0.0.1:4080/` 打开。Tauri 调试运行 `npm run desktop:dev`，需要对应平台的 Rust 和 Tauri 构建环境。壳复用 4080 上通过健康探测的服务，端口空闲时拉起 Node，WebView 通过同源 HTTP 访问。窗口和保存文件通过 `window.relayDesktop`，Web 可用下载与剪贴板。[启动器](scripts/launch.mjs) · [桌面壳](src-tauri/src/lib.rs) · [桥接](frontend/src/desktop.ts)
+- 默认 API 根为 `http://127.0.0.1:4080/api/v1`。下文路径均相对此根，明确标注的绝对路径除外。前端 `VITE_API_BASE` 默认 `/api/v1`，改为绝对地址时保留该前缀。后端用 `RELAY_HOST`、`RELAY_PORT` 改监听，跨源按 `RELAY_ALLOWED_ORIGINS` 精确匹配协议、主机、端口。[环境参数](backend/src/env.ts) · [前端封装](frontend/src/api.ts#L66)
 
-### 2.3 四种身份不得混用
+### 1.1 先确认连到了哪套数据
 
-1. **Matrix 会话 ID**：产品时间线、草稿、队列和深链的稳定身份。
-2. **成员 ID**：同一项目角色在会话中的稳定身份；跨尝试保持头像、职责和署名，但实际 Harness/模型必须可核对。
-3. **Harness 原生会话 ID**：引擎可用于续接上下文的线索，不是 Matrix 事实源。
-4. **执行尝试 ID**：由 `run_attempts.id` 表示的不可变唯一身份；产物、公开输出、Diff、测试、审批和晚到回调都绑定到该 ID。旧数据中的 `(runId, runs.attempt)` 只作兼容映射，不充当新路径的主键。
+另开终端。默认本机无令牌时可直接执行下列读取。启用认证的实例按 [§2](#http) 传头。
 
-原生会话只有在相同项目、相同成员、预期 Worktree 和兼容配置下才能续接。丢失、版本不符或落在错误工作树时必须显式开新绑定并提示上下文重建，不能静默假装续接。
-
-## 3. 核心交互
-
-### 3.1 首页与开始会话
-
-首页主区域是最近会话与一个可直接输入目标的大输入区：
-
-- 当前仓库优先；没有仓库时第一步是“接入本地仓库”。
-- 用户可在输入区切换可访问仓库；不需要先创建空间、任务或选择“托管”。
-- 默认单仓。仓库选择器支持显式多选或「加入本次调查」；这与注册本地仓库不同。用户已选的仓库无需再次确认读取；系统推断出的额外仓库先给出理由，按 §7.2 确认后才加入。
-- 输入首句后立即创建会话并记录用户消息；用户收到服务端确认即可进入时间线，不必等模型开始。
-- 标题由首句自动生成，用户可重命名。自动标题不改变事实记录。
-
-保留“待处理、交付中心、Agent 团队、操作台”等导航，但它们退到次级区域。点击旧任务仍可打开原详情；V5 为它提供一个会话入口，不把旧 Mission 伪装成已发生完整 V5 生命周期。
-
-### 3.2 自然工作阶段
-
-用户无需先选“问答 / 调研 / 开发”。会话根据请求和当前状态进入以下阶段，并在页头以短标签显示：
-
-| 阶段 | 触发示例 | 实际能力 | 写权限 |
-|---|---|---|---|
-| 直接回答 | “解释一下什么是幂等键” | 无需仓库工具 | 无 |
-| 只读调查 | “为什么重复下单？”、“查一下按钮逻辑” | 在隔离检出上读文件、搜索、必要时运行只读检查 | 无；技术限制写入 |
-| 方案 | “给我改造方案”、“先别改代码” | 基于调查产出范围、步骤、风险和验收条件 | 无 |
-| 执行 | 用户明确授权当前计划后 | 在 Worktree 中改文件、运行测试 | 仅授权范围 |
-| 验证 / 审查 | 步骤完成、用户要求 review、联调触发 | 运行检查和契约核对，反馈责任项目 | 默认无；返工另派 |
-| 交付 / 后续修订 | 所有门禁满足、用户签收或继续修改 | 冻结一次交付修订或开启关联修订 | 新修订重新授权 |
-
-“帮我修一下 X”默认进入只读调查和方案，不直接写入。只有当前计划摘要、参与项目和写入范围均与用户确认的一致，服务端才接受 `authorize`。用户说“可以”“继续”不构成通用授权。
-
-用户可显式选择“只读调查 / 只做方案”，该选择只影响本次输入；不得把上一次“只规划”永久藏在全应用状态里导致后续授权误解。`ask` 的常识问题可直接回答，不打开仓库、不启动仓库工具；需要项目事实时才转只读调查。`requestedAction=plan` 只生成待审方案，即使已有授权也不启动写入。
-
-### 3.3 单一输入区与收件人
-
-整个会话只保留一个可提交编辑器；正式决策、计划授权、返工和签收可以接替草稿区或使用独占确认框，但不得同时出现两个可发送正文的区域。
-
-输入区始终以短标签说明：
-
-- **发给谁**：`自动`、`协调员`或具体成员如 `WEB`；
-- **何时生效**：`本轮结束后`、`立即插话`或空闲时直接发送；
-- **会做什么**：`只读`、`不改代码`、`修改 2 个项目`或`等待授权`；
-- **引用内容**：文件、Diff 行、记录序号、项目或附件。
-
-发送按钮文案随状态变化，不只写含糊的“发送”。存在必须用户明确的授权或决策时，普通消息不自动代表它。
-
-#### `@` 与明确派发
-
-- `@` 自动补全项目、文件、会话记录和可选成员。普通 `@WEB` 产生引用标签，不单独派发工作。
-- 要定向派活，用户显式选择收件人 `WEB`，或点击消息旁的 **“请 WEB 核查”**。提交前必须把收件人与动作解析为结构化 `requestedAction`（`ask | investigate | plan | modify | message`）并预览“只读追问 / 创建只读调查 / 只做方案 / 请求修改 / 普通留言”；提交后创建独立 `UserInputDelivery` 和可见派发回执。仅输入 `@WEB` 或含糊自然语言时仍按自动收件人与 `ask` 处理，不因文本中出现名称就派活。
-- 点击节点、上下键浏览、打开证据、深链与自动跟随只改变查看对象。明确点击“追问 PAY”才将草稿设为 `PAY + ask`，附可移除的步骤或契约引用，聚焦输入区，不发送。契约、步骤和门禁不是收件人；展示“问负责人 X / 问协调员”。如已有不同收件人的非空草稿，先提示“改发给 PAY / 保持原收件人”，取消时所有字段保持原样。手动切换收件人不自动附加所看节点。
-- 会话已处于团队阶段时，满足现有授权范围、依赖和预算的只读核查可直接调度；写操作或扩大范围必须进入计划/授权。
-- 不满足条件时，系统说明具体原因并提供“先做只读调查 / 纳入新计划”等动作。不能悄悄降级为普通留言。
-- 成员回复、协调员回答和用户消息共用时间线，但作者必须清楚；系统不得模拟从未发生的成员发言。
-
-### 3.4 忙时输入与队列
-
-忙碌按**本条输入的实际收件人**判断，不按全会话有没有运行中的成员判断。协调员也有自己的队列。默认约定：
-
-- 空闲时，`Enter` 直接发送，`Shift+Enter` 换行。
-- 忙时，`Enter` 默认“本轮结束后”；`Ctrl+Enter`（macOS 为 `Cmd+Enter`）在能力支持时请求“立即插话”。能力不支持时不得静默降级为“本轮结束后”：保留正文并说明原因，由用户重新选择时机。
-- 中文输入法组词、`@` 候选、附件上传中和重复快捷键不得误提交。
-- 输入区上方常驻队列条，逐条显示正文摘要、收件人、时机、状态和可用操作。
-
-| 时机 | 语义 | 支持前提 | 失败/降级 |
-|---|---|---|---|
-| 本轮结束后 | 在目标成员当前尝试收尾后、其下一自动步骤前处理，显示“ORDERS 本轮后” | 所有引擎都通过 Matrix 的 `hostQueue` 支持 | 仍受暂缓、依赖、恢复核对与权限约束，不等无关仓库 |
-| 立即插话 | 在当前执行的下一个安全边界前交付，不强行中断正在执行的工具 | 引擎握手声明 `nativeSteer=supported` 且当前尝试可接收 | 禁用并说明原因；用户仍可“本轮结束后”或“停止本轮” |
-| 改方向 | 优先定向追问或排队；确需停止时明示 §3.5 的范围 | `stop_current_run` 建立暂缓后显式提交新输入并 `resume_dispatch` | 团队停止会影响所有在途尝试，不能暗示只停止选中节点 |
-
-队列中的输入在**尚未送入引擎且未进入交接占位**时可编辑、换时机或撤回。已由引擎确认收到的插话不可编辑或撤回；只有引擎确认接收才显示“已送入当前任务”，只有进入后续活动或可靠采用信号才显示“已应用”。矩阵本地排队不能显示为“Agent 已读”。
-
-协调员或成员忙时仍接受普通追问，不因已有作业直接返回 409。一个队列按目标分组展示，展开可见每条的实际对象、生效边界和等待原因。队列摘要在对话和协作中都可达。目标空闲而有其他成员忙时按空闲处理；暂缓时仍可排队但明确“恢复调度后”。
-
-### 3.5 停止、暂缓与取消
-
-三类控制必须分开命名、分开权限、分开回执：
-
-| 动作 | 当前尝试 | 后续自动调度 | 队列 | 可恢复性 |
-|---|---|---|---|---|
-| 停止本轮 | 对点击时投影出的目标尝试集合请求终止（单仓为一个，团队为当时全部在途尝试） | **同一事务先**建立暂缓，避免立刻自动启动下一条或新回合 | 保留并显示“已暂缓” | 确认目标尝试终态与租约释放后显示“已停止”；显式“恢复调度”后继续 |
-| 暂缓后续 | 不终止当前尝试，让它自然结束 | 立即阻止新的自动回合、派发和联调 | 保留；暂缓期间仍可提交到队列 | “恢复调度”前展示当前修订、等待项和未满足门禁 |
-| 取消会话 | 请求终止全部在途尝试 | 永久取消，不再派发 | 已受理/待投递输入均转 `canceled` 并保留只读回执 | 不可恢复执行，历史只读；已送达输入按实际结果收敛为 `applied/rejected/unknown` |
-
-团队控制在两个工作面的会话级区域常驻，不放在某个成员的详情里。显示“停止团队本轮（N 路）”，列出在途对象、将暂缓后续及保留队列。多路时先预览确认，单路也不省略“团队”。没有在途尝试时隐藏停止按钮，仍可暂缓或恢复调度；“取消会话”保留在更多菜单中。选中节点、过滤或折叠不缩小控制范围。
-
-“停止本轮”必须在终止请求前先原子写入持久暂缓，并绑定点击时看到的精确 `attemptId` 集合；不能因旧页面或重试误停随后新建的尝试。“暂缓后续”不动当前尝试，但新输入仍可进入队列；两者都不覆盖既有写锁、容量、接管或授权门禁。“恢复调度”统一使用 `resume_dispatch`，必须绑定当前暂缓 ID；执行前重新检查剩余授权、依赖、容量和等待项，不把恢复调度等同于首次开工或计划授权。
-
-点击“停止本轮”后先显示“停止中”，直到所有目标尝试进入终态且租约释放才显示“已停止”；信号失败或无法确认时显示“停止未确认”，并提供人工核对，不能乐观显示成功。取消会话是不可恢复动作，确认框必须汇总在途尝试、队列条目与未送达附件后果。
-
-只有引擎确实支持 checkpoint/resume 时才出现“暂停进程并从检查点恢复”。当前不支持时，不显示“继续刚才运行中的进程”；可提供的只是上述 Matrix 调度控制与原生会话续接。
-
-### 3.6 结果阅读与 Diff 追问
-
-主时间线优先回答“现在发生了什么、结果是什么、下一步能做什么”：
-
-- 助手回复是主要文字；工具过程默认折叠为一行真实活动摘要。
-- 文件变更显示路径、增删行数和所属成员；点击在原位或右栏打开 Diff。
-- 测试显示命令入口、通过/失败数量和失败用例；日志可展开。
-- 计划、正式决策、交付和故障恢复使用独立卡片，不把它们混进模型长文。
-- 内部字段如 `delivery=pending`、`jointCheck=unconfigured` 只在证据详情出现。
-
-Diff 审阅要求：
-
-1. 每份 Diff 绑定 `conversationId + memberId + attemptId + commit + baseCommit + patchHash`。
-2. 行号仅供显示；用户可选择一行或一段，点击“就此追问”或“针对这段修改”。
-3. 草稿获得结构化上下文引用：项目、文件、修订、行区间、补丁校验和。发送后由服务端核对该修订仍存在，再交给对应成员或协调员。
-4. 当前修订变化后，旧行引用标为“已过期”，保留原文供核对，不偷偷映射到新行。
-5. 追问默认只读；要求修改时先展示影响文件和是否扩大授权范围。
-
-### 3.7 调查到执行的连续性
-
-以下过程是一条会话中的连续状态，而非四张独立任务卡：
-
-```text
-只读调查 → 方案 v1 → 用户授权 v1 → 执行 → 验证 → 交付 v1
-      ↑           ↓ 用户改口或补充
-      └──── 方案 v2 / 只读补查
+```sh
+curl -sS http://127.0.0.1:4080/api/v1/health
+curl -sS http://127.0.0.1:4080/api/v1/projects
+curl -sS 'http://127.0.0.1:4080/api/v1/conversations?limit=5'
 ```
 
-- 调查结论成为下一步方案的公开上下文，但用户仍需对具体计划显式授权。
-- 没有新依赖时，在已授权范围内可继续补充只读核查；扩大项目、写入范围或验收条件会生成方案新修订。
-- 交付签收后继续提需求，不原地修改已签收修订：创建 `DeliveryRevision v2` 和关联 MissionEpisode，继承必要的文件和测试上下文，重新走范围授权。
-- 会话新任务可以引用旧会话的公开结论、产物和契约；不自动带入旧会话的授权、接管令牌或临时权限。
+| 首屏调用 | 客户端读取 | 处理 |
+| --- | --- | --- |
+| `GET /health` | `status,dbOk,uptimeSec,activeRuns` | HTTP 200 也可能 `degraded`。数据库不可用时停写。已探测的启用引擎均离线时独立显示引擎问题 |
+| `GET /bootstrap` | `projects,agents,spaces,config,capacity,approvals,inbox` 等 | 先展示登记信息。刷新会话列表另发请求 |
+| `GET /projects` | `items[].id,code,path,branch,lastCommit,allowedHarnesses,worktreeRoot,writerLock` | 核实后端机器和测试仓。空列表按 [§6.1](#workspace) 登记 Git 仓 |
+| `GET /harnesses` | `items[].probe,protocol,capabilities,hostCapabilities` | 会探测本机 CLI。引擎执行前再核对探测和开关，`force=1` 要求重探 |
 
-### 3.8 接收、断线与恢复反馈
+### 1.2 可复制的队列联调脚本
 
-- 发送请求时先展示本机“正在提交”，只有服务端持久化后才清空对应草稿。
-- 响应丢失时保留草稿与相同 `clientId`；用户重试是幂等核对，不得重复入队。
-- 队列、回合、交付和同步各有独立状态。断线时标“上次确认于 HH:mm”，恢复后补读缺失事件。
-- 失败必须给对象、阶段、原因和可执行恢复动作；“网络错误”“未知错误”不得替具体诊断。
-- 自动重试只用于幂等读取、归档和对账；已可能产生写入的尝试不能因超时自动重放。
+下面的脚本通过 Fastify `app.inject` 走已注册的 HTTP 路由。它为每次运行新建一个有初始提交的临时 Git 仓和空数据目录，隔离本机 Relay 环境配置，关闭引擎探测及协调员。先暂缓派发，验证同键重试、编辑和撤回后才恢复。预期工程尝试数为零。先安装 §1 的依赖，在仓库根目录用 Bash 或 zsh 执行。无需启动监听端口。[临时仓工具](backend/test/helper.ts) · [服务入口](backend/src/app.ts#L42)
 
-## 4. Harness 基础能力
+```sh
+(
+cd backend || exit 1
+node --import tsx --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { createRelayApp } from './src/app.ts'
+import { createTempGitRepo, makeTempDir } from './test/helper.ts'
 
-### 4.1 能力描述与握手
-
-Harness 能力不是静态布尔值。Adapter 在对应可执行文件、版本或配置变化后执行一次带超时的握手，结果带版本、协议、探测时间和错误缓存。
-
-```ts
-type Support = 'supported' | 'unsupported' | 'unverified'
-
-interface AttachmentSupport {
-  file: Support
-  image: Support
+const root = makeTempDir('relay-queue-')
+console.log('fixture', root)
+const repo = createTempGitRepo(root)
+const service = await createRelayApp({
+  env: {}, dataDir: join(root, 'data'), logger: false,
+  probeOnStart: false, probeIntervalSec: 0, coordinatorEnabled: false,
+  commandOverrides: { PI: join(root, 'unused-cli') }
+})
+async function call(method, path, expected, payload, key = randomUUID()) {
+  const headers = payload ? { 'content-type': 'application/json', 'idempotency-key': key } : {}
+  const response = await service.app.inject({ method, url: '/api/v1' + path, headers, payload })
+  const result = response.json()
+  assert.equal(response.statusCode, expected, response.body)
+  assert.equal(result.ok, true, response.body)
+  return result.data
 }
+try {
+  const get = path => call('GET', path, 200)
+  assert.equal((await get('/health')).dbOk, true)
+  const { project } = await call('POST', '/projects', 201, { code: 'DEMO', path: repo, allowedHarnesses: ['PI'] })
+  const created = await call('POST', '/conversations', 201, { projectId: project.id, title: '队列和撤回联调' })
+  const path = '/conversations/' + encodeURIComponent(created.conversation.id)
+  const action = body => call('POST', path + '/actions', 200, body)
+  const paused = await action({ action: 'pause_dispatch', expectedConversationRevision: created.conversation.revision })
+  assert.equal(paused.conversation.state, 'paused')
+  const message = {
+    clientId: randomUUID(), body: '核对订单重试次数', requestedAction: 'investigate', timing: 'after_turn',
+    recipient: { mode: 'member', memberId: created.members[0].id }
+  }
+  const key = randomUUID()
+  const send = () => call('POST', path + '/inputs', 202, message, key)
+  const { input, receipt } = await send()
+  assert.equal(receipt.state, 'queued')
+  assert.equal((await send()).input.id, input.id)
+  const route = '/inputs/' + encodeURIComponent(input.id)
+  const edit = await call('PATCH', route, 200, { revision: input.revision, body: '仅核对首次重试' })
+  assert.equal(edit.input.body, '仅核对首次重试')
+  const undo = await call('DELETE', route, 200, { revision: edit.input.revision })
+  assert.equal(undo.input.state, 'canceled')
+  const held = await get(path)
+  assert.equal(held.activeHoldId, paused.holdId)
+  assert.equal(held.inputs.filter(i => i.clientId === message.clientId).length, 1)
+  await action({ action: 'resume_dispatch', holdId: paused.holdId, expectedConversationRevision: held.conversation.revision })
+  const view = await get(path)
+  assert.equal(view.activeHoldId, null)
+  assert.equal(view.attempts.length, 0)
+  assert.equal(view.inputs.find(i => i.id === input.id).state, 'canceled')
+  console.log({ conversationId: view.conversation.id, inputId: input.id, state: undo.input.state, attempts: 0 })
+} finally {
+  await service.close()
+}
+rmSync(root, { recursive: true, force: true })
+JS
+)
+```
 
-interface HarnessDescriptor {
-  harness: 'PI' | 'DSH' | 'OPENCODE'
-  version: string
-  executableDigest: string
-  protocol: string
-  capabilities: {
-    streaming: 'token' | 'step' | 'final-only' | 'unknown'
-    publicOutput: Support
-    activity: Support
-    nativeSteer: Support
-    nativeFollowUp: Support
-    cooperativeInterrupt: Support
-    continueNativeSession: Support
-    toolApprovals: Support
-    enforcedReadOnly: Support
-    attachments: {
-      input: { afterTurn: AttachmentSupport; steer: AttachmentSupport }
-      output: AttachmentSupport
-      mimeTypes?: string[]
-      maxBytes?: number
-      maxCount?: number
+成功输出 `state: 'canceled', attempts: 0` 并清理本次临时目录。失败时按第一行 `fixture` 路径查 `data/relay.db` 和日志，核对失败请求的状态码、输入修订与暂停记录。排除原因后从头执行会建全新环境，核对完再移除本次失败的临时目录。要验证浏览器联动和实际引擎交接，使用独立测试服务和测试仓，按 [现有 HTTP 联调示例](docs/design/MATRIX_STUDIO_BACKEND.md#v5-smoke)发调查，再用 [§4](#sync) 的事件和投影检查结算。[队列测试](backend/test/work-conversation.test.ts#L407)
+
+<a id="http"></a>
+
+## 2. 请求、认证和并发处理
+
+### 2.1 Web 与 Tauri 共用的 HTTP 层
+
+`RELAY_AUTH_TOKEN` 为空时默认免认证。配置后，REST、上传、下载和绝对路径 `/mcp` 使用 `Authorization: Bearer <token>`。服务还支持 `X-Relay-Token` 或 `token` 查询参数，放行 OPTIONS 与 `/api/v1/health`。页面优先读非空 `VITE_RELAY_TOKEN`，其次为本机 `relay.token`。原生 EventSource 走 `token` 查询参数。诊断导出、复制深链和错误上报时移除令牌。401 先恢复认证，再按原提交意图重试。[服务端鉴权](backend/src/app.ts#L74) · [事件订阅](frontend/src/api.ts#L1226)
+
+普通请求发 `Accept: application/json`，有 JSON 正文时加 `Content-Type: application/json`。成功外壳包含 `ok,data,serverTime`。时间用 UTC ISO 8601。前端 `request<T>` 返回 `data`，错误抛 `ApiClientError`。事件流和文件内容单独解析。下文示例默认给出完整请求体及响应 `data` 的相关字段，示例 ID、摘要、版本和时间由联调实例替换。
+
+```json
+{"ok":true,"data":{"status":"nominal","dbOk":true,"activeRuns":0,"uptimeSec":12},"serverTime":"2026-12-23T10:00:00.000Z"}
+```
+
+例如，另一窗口把版本推进到 1，发送 `PATCH /conversations/CNV-A` 和 `{"title":"订单排查","revision":0}` 会收到 HTTP 409。
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "VERSION_CONFLICT",
+    "message": "会话版本已变化，请刷新后再重命名。",
+    "messageEn": "The conversation revision is stale.",
+    "details": {"conversationId":"CNV-A","expectedRevision":0,"currentRevision":1}
+  },
+  "serverTime": "2026-12-23T10:01:00.000Z"
+}
+```
+
+| HTTP / 客户端结果 | 前端处理 | 后端和联调判据 |
+| --- | --- | --- |
+| 200 / 201 / 202 | 读取数据、保存新对象 ID 或显示已受理 | 生成、工程派发、停止与联调的最终结果以服务端记录为准 |
+| 400 `VALIDATION_ERROR` | 若有 `details.issues`，按 `path` 定位表单，否则展示 `message` | 校验字段、JSON 和必填头。纠正请求后重新提交 |
+| 404 `RESOURCE_NOT_FOUND` | 刷新目录、项目或会话，保留未发送内容 | 区分资源缺失与握手路由缺失。下载也可能收到 `ARTIFACT_NOT_READABLE` |
+| 409 | 取新投影，展示冲突对象、当前版本及待确认差异 | `VERSION_CONFLICT` 重新确认。`ACTION_NOT_READY` 展示 `details.blockers`。队列和幂等另见下文 |
+| 413 `REQUEST_TOO_LARGE` / 422 `CAPABILITY_UNSUPPORTED` | 缩小上传整包，或更换用户确认的能力和时机 | 受理前拒绝的请求保留在草稿，受理后失败要写回原输入或尝试 |
+| 网络中断、500、`INVALID_RESPONSE` | 显示“待确认”，先查回执或投影，再用原键重试 | 捕获网络错误与非 JSON 响应。旧窗口迟到回执只能落到原会话 |
+
+### 2.2 每次点击冻结一份请求
+
+| 合同 | 现有 V5 | Studio 提案 |
+| --- | --- | --- |
+| 请求去重 | 创建会话、接手旧 Mission、上传附件必须带 `Idempotency-Key`。其余本文 V5 会话写接口可选，联调统一传 | 所有新增副作用请求必填 1–128 个可见 ASCII 字符。按主体、方法、实际资源路径和键查账 |
+| 指纹与重放 | 按 HTTP 方法、无查询串实际路径、去空白键去重。普通正文按解析后的 JSON 序列化取摘要。字段顺序要保持。上传按会话、文件名、MIME、大小和校验和核对 | 摘要覆盖版本、范围、顺序、目标、路线、附件和引用。命中成功记录先返回原回执，再对新操作校验版本。业务结果和回执同事务保存 |
+| 结果不明 | 409 `IDEMPOTENCY_IN_PROGRESS` 稍后原键原体重试。`IDEMPOTENCY_KEY_REUSED` 表示内容冲突。成功重放连同原状态码和旧 `serverTime` 返回 | 503 `RETRY_LATER` 遵循 `Retry-After`。写后断线按 `clientId` 查回执。创建时还没有会话 ID 则重放创建键 |
+| 输入去重 | `conversationId + clientId` 查重。单发命中内容相同可得 `receipt.idempotentReplay=true`。HTTP 缓存命中则返回最初值。附件检查可能先于查重 | 相同内容只保留一个轮次，不同内容复用 `clientId` 报 409 `CLIENT_ID_CONFLICT`。改发生成新的请求键和 `clientId` |
+| 版本 | 改名看 `conversation.revision`，编辑撤回看 `input.revision`，动作按需传 `expectedConversationRevision`。普通输入的 `expectedRevision` 只是参与存储与指纹的对象 | 加仓、续发等带 `expectedConversationRevision`。目标用 `version`，配置改动用 `expectedVersion`，编排按运行 `revision`，授权和签收还要匹配摘要 |
+
+请求前复制正文、目标、版本、项目、引用、附件、时机和尝试，保存待确认记录。收到回执或事件按 `conversationId + clientId` 合并，原草稿仍与提交指纹相同时才清空。超时重放复用整份请求。编辑、撤回、授权、签收发生版本冲突时让用户核对变化并重新决定。V5 幂等与 SSE 记录按 7 天清理，服务启动及每 6 小时执行一次。[幂等处理](backend/src/routes/helpers.ts) · [输入查重](backend/src/work-conversation/service.ts#L4743) · [维护逻辑](backend/src/app.ts#L130)
+
+<a id="v5"></a>
+
+## 3. 现有 V5 从会话到投递
+
+### 3.1 找回会话，开始工作
+
+| 用户动作 | 发出的请求 | 保存结果与下一步 |
+| --- | --- | --- |
+| 搜索、翻页 | `GET /conversations?q=订单&limit=40`，可带 `projectId,state,cursor` | `items[].conversation.id` 为页签键。沿用筛选和 `nextCursor` 直到 `null`。空会话在产生输入队列记录后才可从最近列表找到 |
+| 创建单仓 | `POST /conversations`，正文 `{"projectId":"PRJ-O","title":"订单重试"}` | 201 后保存会话和成员。内嵌 `input` 时可原子发送无附件首句。需先取得成员 ID 或带附件时分两步 |
+| 创建多仓 | 同一路径传 `{"projectIds":["PRJ-O","PRJ-P"]}` | 第一仓为主仓，每仓一名成员。`kind=team`，首个 Mission 已存在。多仓首页的首次发言显式请求 `plan` |
+| 打开 | `GET /conversations/CNV-A` | `data` 直接是 `ConversationProjection`。读取 `members,missions,inputs,attempts,items,phase,capabilities`，按 `activeMissionId` 找当前工作回合 |
+| 改名 | `PATCH /conversations/CNV-A`，正文 `{"title":"订单并发重试","revision":0}` | 200 返回 `conversation`，更新页签和列表。冲突后显示最新标题，保留本地编辑 |
+| 接手旧任务 | 从 `GET /missions/:missionId` 取 `mission.updated` 原串，作为唯一字段 `expectedUpdatedAt` POST 到 `/legacy-missions/:missionId/claim` | 200 读 `conversation,members,migratedHoldId,backfilledItems`，旧记录只读。已接手时按 409 的 `details.conversationId` 跳转。在途或能力不足时展示阻断项并保留旧入口 |
+
+单仓创建成功的 `data` 节选如下。`PRJ-O` 是项目，`MEM-O` 是这个会话中的成员，项目默认的 `customAgentId` 可为空。新会话的 `spaceId` 为空。[创建逻辑](backend/src/work-conversation/service.ts#L2319) · [现有首页](frontend/src/features/conversations/ConversationPage.tsx#L689)
+
+```json
+{
+  "conversation":{"id":"CNV-A","kind":"solo","primaryProjectId":"PRJ-O","activeMissionId":"MSN-A","revision":0,"state":"active"},
+  "members":[{"id":"MEM-O","projectId":"PRJ-O","projectCode":"ORDERS","customAgentId":null}],
+  "input":null,
+  "receipt":null
+}
+```
+
+### 3.2 发送输入并确认实际时机
+
+`POST /conversations/CNV-A/inputs`。正文去空白后 1–40000 字符，`clientId` 1–200 字符。下面模拟暂缓中给 ORDERS 成员发起调查。
+
+```json
+{
+  "clientId":"inspect-1",
+  "body":"核对订单重试的入口和次数",
+  "recipient":{"mode":"member","memberId":"MEM-O"},
+  "requestedAction":"investigate",
+  "timing":"after_turn",
+  "contextRefs":[{"kind":"project","projectId":"PRJ-O"}]
+}
+```
+
+HTTP 202。用 `input.id` 打开队列操作，用 `resolvedRecipient` 关联派发对象。`receipt.effectiveAt` 允许自然语言，按文本展示。队列位置和编辑能力取最新详情投影。
+
+```json
+{
+  "conversation":{"id":"CNV-A","state":"paused","revision":1},
+  "input":{"id":"INP-A","clientId":"inspect-1","conversationId":"CNV-A","resolvedRecipient":"MEM-O","state":"queued","deliveryStage":"idle","revision":1},
+  "receipt":{"recipient":{"mode":"member","memberId":"MEM-O"},"requestedAction":"investigate","requestedTiming":"after_turn","effectiveTiming":"after_turn","effectiveAt":"本轮结束后","state":"queued","idempotentReplay":false}
+}
+```
+
+- `recipient.mode` 只接受 `auto / coordinator / member`。单仓自动目标通常落到唯一成员。团队自动目标可以触发选仓、调查和报告。指定成员须用此会话的 `members[].id`。团队 `message` 留言必须定向，等待该成员的下一次宿主输入一并交付。
+- `requestedAction` 支持 `ask / investigate / plan / modify / message`。默认 `ask` 可能按正文改判为方案或修改。要确定地调查用 `investigate`。需要写入时先审方案再授权。V5 仅部分 PI 场景支持免工具回答。
+- `timing=auto` 对忙碌成员通常得到 `after_turn`，空闲时可得 `immediate`。调度还受 hold、接管和同会话在途尝试限制。`steer` 必须携带同会话、同成员的活动 `targetAttemptId`，并通过 PI RPC、活动句柄及 `nativeSteer=supported` 检查。尝试已变返回 409，能力不足返回 422，保留原文供用户改选时机。
+- `input.state` 通常从 `accepted` 进入 `queued`。宿主交接可直接到 `applied`。原生插话得到接收确认时为 `delivered`，有采用证据后才为 `applied`。拒绝看 `rejected + reason`。最终执行查 `deliveredAttemptId` 对应的 `attempts[].outcome`。[发送与回执](backend/src/work-conversation/service.ts#L4743) · [能力判定](backend/src/work-conversation/service.ts#L10291) · [插话证据](backend/test/steer-evidence.test.ts)
+
+### 3.3 忙时编辑、撤回与调度控制
+
+| 操作 | 请求体示例 | 结果和并发边界 |
+| --- | --- | --- |
+| 改排队正文 `PATCH /inputs/INP-A` | `{"revision":1,"body":"只核对首次重试"}` | 200 `{"input":{"id":"INP-A","revision":2,"state":"queued"}}`。沿用原动作。V5 可改派成员、替换引用或附件数组，改派时检查对应自动协调状态 |
+| 撤回 `DELETE /inputs/INP-A` | `{"revision":2}` | 200 `{"input":{"id":"INP-A","revision":3,"state":"canceled"}}`。保留原记录，释放关联的未送达附件。正文传版本可参与请求指纹 |
+| 核对丢失确认的输入 `POST /inputs/INP-B/reconcile` | `{"revision":4,"outcome":"applied","note":"已核对原引擎采用记录"}` | 仅 `unknown` 可核对。返回 `input,record,conversation`，结果可为 `applied / rejected / canceled`。说明和证据至少给一项。核对后按需要显式发新输入 |
+
+编辑与撤回仅支持 `accepted / queued` 且 `deliveryStage=idle`。已进入 `claimed / handing_off` 时显示正在交接。即使点击时 `input.canEdit` 为真，提交仍可能撞上领取，收到 409 `INPUT_NOT_EDITABLE` 或 `VERSION_CONFLICT` 时回读并显示实际状态。重启后已领取但尚未交接的任务可退回队列，交接结果不明的进入核对。
+
+以下各行均单独 `POST /conversations/CNV-A/actions`，成功 HTTP 200。`action` 与参数同级。取用户确认时的最新值，表内各行是独立例子。[动作校验](backend/src/routes/conversations.ts#L103) · [控制逻辑](backend/src/work-conversation/service.ts#L7970)
+
+| 意图 | 请求体 | 客户端处理 |
+| --- | --- | --- |
+| 暂缓后续 | `{"action":"pause_dispatch","expectedConversationRevision":0}` | 读 `holdId,conversation.state=paused`。在途继续，仍可排队。已有暂停记录时复用 |
+| 停止当前执行 | `{"action":"stop_current_run","attemptIds":["ATT-O","ATT-P"],"expectedConversationRevision":9}` | 精确覆盖当时全部 `activeAttemptIds`，变动报 409。记录 `holdId` 和 `receipt.status=requested`，观察控制条目 `payload.receipts` 与每次尝试的终态。队列保留 |
+| 恢复调度 | `{"action":"resume_dispatch","holdId":"HLD-A","expectedConversationRevision":1}` | `holdId` 取详情 `activeHoldId`。成功后 `resumed=true,holdId=null`，重新核验调度条件。旧暂停记录失效则刷新 |
+| 永久取消 | `{"action":"cancel","confirm":true,"expectedConversationRevision":11}` | 二次确认后读取 `canceledInputs,attemptedStops`。待发项撤销，已送达待确认项进入核对，原会话只读 |
+
+### 3.4 附件与证据引用
+
+1. 首句带文件时先用 `POST /conversations` 建空会话。按文件创建 `FormData`，依次加 `conversationId` 和 `file`，每个文件单独 `POST /attachments` 并带独立请求键。浏览器生成 multipart boundary。201 返回例如 `{"attachment":{"id":"ATT-F","conversationId":"CNV-A","state":"ready","filename":"retry.txt","sizeBytes":94}}`。
+2. 仅把就绪 ID 放入输入的 `attachmentIds:["ATT-F"]`，正文仍必填。发送确认前保留会话 ID、上传键和已成功的 ID，局部失败只重试对应文件。上传元数据 `GET /attachments/:id`，内容 `GET /attachments/:id/content` 返回原始字节，客户端按 Blob 处理。
+3. 默认整包 1 MiB 含表单开销，文件配置默认 10 MiB，每次输入和同会话活动文件默认上限均为 20，保留期默认 7 天。先检查 `RELAY_REQUEST_BODY_LIMIT_BYTES` 与 `MATRIX_ATTACHMENT_*`。413 缩小整包。409 `ATTACHMENT_INVALID` 时重查状态、类型、占用和过期时间。移除已排队附件先 PATCH 该输入的完整新数组，再对无引用 `ready / failed` 文件发 `DELETE /attachments/:id`。
+4. 文本附件经宿主限长内联，二进制通常只提供路径与元数据。引擎是否支持原生图片须另看探测。`contextRefs` 最多 50 项，`file` 引用带路径，`diff-line` 至少带 `path,commit,startLine,patchHash`。服务标记 `stale` 后回到原补丁重新选行。Studio 扩展引用见 [§6.3](#evidence)。[上传路由](backend/src/routes/attachments.ts) · [宿主组装](backend/src/work-conversation/prompt-attachments.ts)
+
+<a id="sync"></a>
+
+## 4. 时间线、SSE、断线补读与历史回放
+
+### 4.1 现有 V5 的同步顺序
+
+```mermaid
+sequenceDiagram
+    participant UI as 会话页
+    participant API as Fastify
+    participant DB as 投影与时间线
+    UI->>API: GET /conversations/CNV-A
+    API-->>UI: projection 和 itemHighWater
+    UI->>API: GET /events/stream?conversationId=CNV-A
+    API-->>UI: connected 与留存事件
+    UI->>API: 连接建立后刷新投影
+    UI->>API: POST /conversations/CNV-A/inputs
+    API->>DB: 保存输入与时间线
+    par 接收回执
+        API-->>UI: 202 input 和 receipt
+    and 处理通知
+        API-->>UI: input.updated 和 item.updated
+    end
+    UI->>API: 按会话刷新队列和进展
+```
+
+`GET /events/stream?conversationId=CNV-A&after=710` 返回 `text/event-stream`。`id` 是全局事件号，`event` 是事件名，`data` 只含业务载荷，帧末有空行。`: connected`、`: ping` 是注释。只订阅本会话时单传 `conversationId`，再加 `missionId` 或 `runId` 会取交集。以下两帧来自示例控制与计划动作。
+
+```text
+id: 713
+event: dispatch.updated
+data: {"conversationId":"CNV-A","activeHoldId":null,"control":{"id":"HLD-R","action":"resume","conversationId":"CNV-A","targetHoldId":"HLD-A","reason":"恢复调度","actor":"user","createdAt":"2026-12-23T10:03:00.000Z"}}
+
+id: 719
+event: plan.updated
+data: {"conversationId":"CNV-A","planId":"PL-A","state":"executing","stepId":"S-O"}
+
+```
+
+| 事件名 | 呈现与回读 |
+| --- | --- |
+| `conversation.updated`、`input.updated`、`item.updated` | 分别看 `conversation.id`、`input.conversationId`、`conversationId + item.id`。会话列表、回执和项目标题按对象更新。旧 Mission 同名事件须先判载荷 |
+| `attachment.updated`、`dispatch.updated`、`attempt.updated`、`activity.updated` | 重读文件、`activeHoldId`、活动目标与执行摘要。工具记录按 `attemptId + stepIndex` 定位 |
+| `plan.updated`、`authorization.updated`、`decision.updated` | 刷新步骤、授权版、待办及交付门禁。事件可能只带部分字段 |
+| `job.updated`、`takeover.updated`、`recovery.updated` | 刷新重试、项目控制和核对记录。当前前端订阅表还需补齐前两项并去掉重复的 `joint.updated` |
+| `joint.updated`、`delivery.updated` | 刷新 `jointTest.history,currentDelivery,deliveryGate`。进度和签收绑定当前交付修订 |
+
+### 4.2 四种游标分别保存
+
+| 用途 | 游标与上限 | 补读算法 |
+| --- | --- | --- |
+| 最近会话 | `nextCursor` 是字符串偏移量，默认 30，上限 100 | 筛选变化重置。顺序变化时重刷首页并按会话 ID 去重 |
+| 消息历史 | `GET /conversations/:id/items?after=17&limit=100`，也可单用 `before`。默认 60，上限 200 | 返回 `items,highWater,hasMore,conversationId`，条目按 `seq` 升序。上翻用已加载首项，补新用已接续末项。两种边界均排除自身 |
+| SSE | 浏览器同实例重连带 `Last-Event-ID`，优先于 `after` | 单次最多回放 5000 条。过滤后跳号正常，重启可能复用序号。新建 EventSource 时现有封装需扩展 `after`，每次恢复后刷新详情和列表 |
+| 协作历史 | `GET /conversations/:id/collaboration?at=8`，`at` 取 `replay.snapshots[].cursor` | 正整数游标。取 `mode,coverage,cursor,asOf,projection`。无 `at` 是实时，`cursor=null`。快照索引取最近 200 个 |
+
+例如已连续加载到 `seq=17`，重连后 `itemHighWater=180`。先查 `after=17&limit=100`。若返回末项 117 且 `hasMore=true`，下一页查 `after=117`。以实际末条推进，遇空页、游标无进展或 `hasMore=false` 停止。旧条目可能原位修改，按 `conversationId + item.id` 合并并选择较高的 `itemRevision`，用详情和原历史页重新覆盖活动条目。Studio 另提案 `GET /studio/conversations/:id/items/:itemId` 精确补单条。
+
+会话页当前在连接打开或收到事件时按 120 ms 合并刷新，前台每 4 秒轮询。切会话时关闭旧订阅、取消旧请求或校验请求代次。缓存键至少包含 `conversationId + live/replay + at`。阅读位置按本机独立保存。回放快照命中为 `complete`，缺点回退较早快照为 `partial`，展示 `asOf` 和覆盖原因。越界显示 409 `REPLAY_CURSOR_OUT_OF_RANGE`。回放禁用发送、上传、排队编辑、审批和工具写操作，实时变化只作提示。返回实时先刷新，失败则停留在原只读画面。[事件路由](backend/src/routes/system.ts) · [回放总线](backend/src/events.ts) · [条目存储](backend/src/work-conversation/store.ts) · [会话页](frontend/src/features/conversations/ConversationPage.tsx)
+
+<a id="studio"></a>
+
+## 5. Studio 提案 · 在一条时间线里切换目标
+
+### 5.1 首屏握手和写入分流
+
+1. 在首屏同时读取现有列表与 `GET /studio/capabilities`。确认 `protocol=1`，对每个按钮求实例开关、会话 `studio.can*`、目标 `routes`、模型和权限的交集。未知或缺失的开关视为关闭。下列为 mock 的一部分，后续场景分别开启相应能力。
+
+   ```json
+   {
+     "protocol":1,
+     "features":{"reply":true,"task":true,"attachProjects":true,"stop":true,"regenerate":true,"directorySearch":true,"evidence":true,"scopedPlan":true,"stepRetry":true},
+     "limits":{"projects":20,"body":40000,"refs":50,"attachments":20},
+     "catalogRevision":8
+   }
+   ```
+
+2. 新建页取 `GET /studio/targets?limit=50`，进入会话后带 `conversationId` 重查。可按 `kind,q,cursor` 搜索和翻页。使用 `items[].id,kind,version,name,routes,reason,models,defaultModelId,bindings`。目录版本 `catalogRevision` 改变时重置游标，目标的 `version` 独立用于发送。换目标只影响草稿。
+3. 握手返回 404 或未知协议时提供现有 V5 入口，保留 Studio 草稿。401 先认证，网络失败显示重试。已存在对象按服务端协议标记选写入口。新版服务对 Studio 对象的旧式发言、旧加仓及更改路由的旧队列操作返回 409 `STUDIO_PROTOCOL_REQUIRED`。Studio 写旧对象返回 409 `CONVERSATION_MODE_MISMATCH`。
+4. 发送时在业务事务中重查版本、能力、身份和权限，原子写入回执、统一时间线、附件、生成或工程输入。提交后广播再调度。出队、重启恢复和实际交接前重复核验。缺能力报 422 `STUDIO_FEATURE_DISABLED`，携带 `details.feature,operation`。关闭能力时冻结相关待派发项，仍提供停止、撤回和核对入口。恢复后由用户明确继续。[提案原始合同](docs/design/MATRIX_STUDIO_BACKEND.md#studio)
+
+| 用户选项 | 发送体 | 后端边界 |
+| --- | --- | --- |
+| 选择普通模型 | `target.kind=model`，`route=reply` | 目标本身就是模型。`modelId` 省略。只用筛选后的公开材料 |
+| Pi / DSH、Agent、Bot 试聊 | 目标 `kind=engine / agent / bot`，可在 `target` 内指定 `modelId` | 验证适配器提供 `reply`。引擎直达还要 `directEngine`。Bot 的文字回复走 `reply`，工具执行各走专用入口 |
+| 成员查仓或规划 | `route=task`，`kind=agent / engine`，本条一个项目 | 目录绑定须解析到唯一活动 `memberId`。缺绑定报 422 `TARGET_SCOPE_MISMATCH` |
+| Matrix 讨论或多仓工程 | `kind=team,id=matrix`。讨论用 `reply`，工程用 `task` | 工程至少两仓，后端只在本条范围内选仓。协调员决定各自模型。自动协调目标须改选具体成员才能插话 |
+| 选择意图 | `ask` 用公开证据，`inspect` 只读调查，`plan` 生成方案，`auto` 为工程变更目标 | `reply` 仅接受 `ask / plan` 与 `timing=auto`，文字方案只展示。工程 `inspect / plan / auto` 映射为 `investigate / plan / modify`。工程 `ask` 无法保证证据隔离时返回 422 `EVIDENCE_ONLY_UNSUPPORTED` |
+
+### 5.2 无仓首发，切到 Agent，再请 Bot 总结
+
+**① 在 `#new` 选普通模型。** 发送 `POST /studio/conversations`，头 `Idempotency-Key: create-18`。有首句且已知附件为空时，创建和受理同进同退。外层 `projectIds` 是关联项目，内层是本轮使用的项目。
+
+```json
+{
+  "projectIds":[],
+  "input":{
+    "clientId":"u1","body":"支付回调超时，先看哪两个指标？",
+    "target":{"kind":"model","id":"mdl-chat","version":1},
+    "route":"reply","projectIds":[]
+  }
+}
+```
+
+201。用 `conversation.id` 替换本地草稿页签的 ID，再订阅该会话并读取 `GET /conversations/CNV-18`。无仓时 `members=[]`，首条普通回答也要进入最近列表。普通生成按 `turnId` 放在原问题下。
+
+```json
+{
+  "conversation":{"id":"CNV-18","kind":"solo","primaryProjectId":null,"activeMissionId":null,"revision":1},
+  "members":[],
+  "receipt":{
+    "conversationId":"CNV-18","conversationRevision":1,"clientId":"u1","turnId":"T1","userItemId":"I1","userSeq":1,
+    "target":{"kind":"model","id":"mdl-chat","version":1},"projectIds":[],"modelId":"mdl-chat","intent":"ask",
+    "route":"reply","generationId":"G1","state":"queued","effectiveTiming":"immediate","acceptedAt":"2026-12-23T14:00:01.000Z"
+  }
+}
+```
+
+**② 模型回答后将下一条改发给青禾。** 在同一输入框发 `POST /studio/conversations/CNV-18/inputs`，新键 `send-18-u2`。`thread` 继承当前话题内可用的公开问答，Agent 档案与底层模型按选定版本装载。
+
+```json
+{
+  "expectedConversationRevision":1,
+  "input":{
+    "clientId":"u2","body":"上面第二个指标该怎样分段？",
+    "target":{"kind":"agent","id":"ag-qh","version":3,"modelId":"mdl-qh"},
+    "route":"reply","projectIds":[],"context":{"mode":"thread"}
+  }
+}
+```
+
+HTTP 202 的 `data.receipt` 包含 `{"clientId":"u2","turnId":"T2","generationId":"G2","conversationRevision":2,"route":"reply","state":"queued"}`。在 `item.updated` 到达时替换同 ID 的累计正文。答复可以从 `queued` 直接到 `completed`，也可以经 `streaming` 完成。
+
+**③ 交给简报 Bot。** 等 G2 完成，向同一路径发下一条。202 返回 `T3/G3` 和会话修订 3。此时用户能沿一条时间线回看三个发言对象，工程队列仍为空。
+
+```json
+{
+  "expectedConversationRevision":2,
+  "input":{
+    "clientId":"u3","body":"把两个指标及分段方法写成值班简报。",
+    "target":{"kind":"bot","id":"bot-release","version":2},
+    "route":"reply","projectIds":[],"context":{"mode":"latest"}
+  }
+}
+```
+
+本例假定普通生成完成仅更新条目。真实调用每轮取最新投影修订。若切到仓库任务后再让 Bot 总结，必须保留证据来源仓，并检查 Bot 对这些仓的权限。标题、目标名、实际模型、推理强度与项目均取历史快照。
+
+### 5.3 回执、生成控制和队列竞态
+
+| 用户动作或故障 | 请求 | 预期处理 |
+| --- | --- | --- |
+| 超时后重开 | `GET /studio/conversations/CNV-18/receipts?clientId=u3` | 200 `{"receipt":{"clientId":"u3","state":"queued"},"generation":{"id":"G3","state":"completed"},"input":null}`。回执记录受理时状态，进度看同级对象。查无记录再原键重试 |
+| 仍在生成时发第二条普通消息 | 发送另一 `route=reply` | 409 `GENERATION_BUSY`，保留下一条草稿。工程尝试可与普通生成并行 |
+| 停止本次回复 | `POST /studio/conversations/CNV-18/generations/G3/stop`，正文 `{"reason":"已有足够信息"}` | 202 `generation.state=stopping / stopped`，已终结则 200 返回原终态。后端封闭本代输出，远端停止未确认时明示 |
+| 重生成 | 同一生成的 `/regenerate` POST `{"expectedConversationRevision":3,"generationRevision":5}` | 仅最新轮次最新终态可重试。202 返回 `generation,conversationRevision`，新生成保留 `turnId=T3,retryOf=G3`，旧回答折叠可查。过期报 409 `GENERATION_STALE` |
+| 供应商失联 | 有请求 ID 时后端先查原调用，必要时 POST 同一生成的 `/reconcile`，正文 `{"generationRevision":5,"note":"人工确认放弃等待"}` | 部分输出后断线记 `interrupted`，提交状态不明记 `unknown`。仅后者核对后置 `interrupted`。重新生成需用户决定 |
+| 修改待发工程输入 | 沿用 `PATCH /inputs/:inputId`，限定 `{"revision":1,"body":"再核对超时时间"}` 或 `{"revision":1,"timing":"steer","targetAttemptId":"ATT-P"}` | 原目标、模型和范围已冻结。改派先按 [§3.3](#v5) 撤回，确认成功后换新键发新输入。已领取则等待原项结算 |
+| 插话时切仓 | 提交、修改与交接均核对 `targetAttemptId`，要求 `thread`、同成员、同模型版本、同话题、同项目和工作树、同授权 | 错尝试先报 409 `ATTEMPT_STALE`。范围或上下文变化报 409 `STEER_CONTEXT_MISMATCH`。交接前才失配则原输入 `rejected`，保留原文供改选 `after_turn` |
+
+服务端用 `studio:turn:<turnId>` 标识普通用户问题，用 `studio:generation:<gid>` 标识答复，工程输入复用 `user_input` 记录。生成期间固定 `item.id,seq`，推送更高的 `itemRevision`。跨页重连时按 [§4](#sync) 补原位更新。`GET /conversations` 拟纳入已有 Studio 轮次或项目操作回执的会话。开启 `directorySearch` 后支持按目标和项目查找，`pending=1` 配合 `pendingCount` 展示筛选范围内跨页去重的待办数。[回执和生成合同](docs/design/MATRIX_STUDIO_BACKEND.md#studio-create)
+
+<a id="workspace"></a>
+
+## 6. 选目录、加入项目与限制上下文
+
+### 6.1 现有 V5 · 登记真实项目
+
+`GET /directories` 从后端用户目录开始。选择子目录后发 `GET /directories?path=%2Fwork%2Forders`，显示 `directory.path,parent,roots,entries,isGitRepo,truncated`。条目 `hasGit` 是标记检查。最终由项目服务验证 Git 仓及规范路径。示例路径替换为后端机器上有初始提交的测试仓。
+
+```json
+{"code":"ORDERS","name":"订单服务","path":"/work/orders","allowedHarnesses":["PI","DSH"]}
+```
+
+- `POST /projects` 返回 201 `{"project":{"id":"PRJ-O","code":"ORDERS","branch":"main","writerLock":null}}`。重复代码或路径报 409 `RESOURCE_IN_USE`，回读并核对原记录。PAY 同法登记为 `PRJ-P`。`POST /projects/:projectId/probe` 探测允许列表的首个引擎，返回 `harness,status,version,latencyMs`。运行能力另看 `GET /harnesses`。
+- 按配置核对 `worktreeRoot`、`RELAY_WORKTREES_ROOT`、`RELAY_ALLOWED_WORKTREE_ROOTS` 和现有写锁。`GET /agents` 查项目默认 Agent，`PATCH /projects/:projectId` 可提交 `{"agentId":"AG-A"}`。只有本会话的 `memberId` 能用于现有定向投递。
+- 已有 V5 会话加仓用 `POST /conversations/:id/actions` 和 `{"action":"include_project","projectId":"PRJ-P","purpose":"只读核对退款入口","expectedConversationRevision":1}`。200 回读 `conversation,members`。重复加入仍可能写记录并推进版本，候选只列未加入项目。V5 已有 `GET /spaces` 和 `POST /spaces` 等空间管理，按仓绑定目标和工作树见下节。[项目路由](backend/src/routes/projects.ts) · [目录服务](backend/src/directory-service.ts) · [空间路由](backend/src/routes/spaces.ts)
+
+### 6.2 Studio 提案 · 同一个 CNV-18 加双仓
+
+接 [§5.2](#studio)。启用 `attachProjects`，向 `POST /studio/conversations/CNV-18/projects` 传入新增仓和用途。200 后更新标题栏的项目、成员和默认可选范围，然后重查该会话的目标绑定。
+
+```json
+{"expectedConversationRevision":3,"projectIds":["PRJ-O","PRJ-P"],"purpose":"核对订单并发重试和支付回调"}
+```
+
+```json
+{
+  "conversation":{"id":"CNV-18","revision":4,"kind":"team","primaryProjectId":"PRJ-O","activeMissionId":"MSN-18"},
+  "members":[{"id":"MEM-18O","projectId":"PRJ-O"},{"id":"MEM-18P","projectId":"PRJ-P"}],
+  "addedProjectIds":["PRJ-O","PRJ-P"]
+}
+```
+
+首仓创建工作回合与成员，第二仓进入团队。先逐个验证路径、存在性、权限和累计上限 20，再在同一事务变更。单仓失败整批回滚，展示 `details.failures`。重复加入全部已存在项目时不增版本。加入成功而下一条发送失败时复用已有成员。执行期间新增仓限只读，未授权旧案需要重算。只缩小一条消息的 `projectIds` 时保留会话关联。
+
+以下是从空间进入或从历史派生的独立分支用例。空间内只按每轮实际参与仓交接。
+
+| 用户动作 | 提案请求 | 结果和权限检查 |
+| --- | --- | --- |
+| 建立空间 | `POST /studio/spaces`，见下方正文 | 201 `item.id,version,members,exchangeDir`。每仓明确一名启用的 Agent 或引擎。`treeMode=base / space` 为主树或空间独立树 |
+| 绑定与退出 | `PUT /studio/conversations/:id/space`，正文 `{"expectedConversationRevision":4,"space":{"id":"SP-1","version":2}}`。退出传 `space:null` | 200 `conversation,members,space`。缺仓整批加入。与当前任务或在途引用冲突报 409 `RESOURCE_IN_USE`。从空间新建时外层传 `space` 并省略 `projectIds` |
+| 交换资料 | 沿用 `GET /spaces/:spaceId/tasks/:missionId/exchange`，追加 `/:projectId/:name` 取内容 | 读取 `items` 或 `file,content`。Studio 需将旧交换逻辑接入 V5 准备与成功结算，按本次参与仓发布，重试去重 |
+| 从历史分支继续 | `POST /studio/conversations/:id/forks`，正文 `{"expectedConversationRevision":4,"throughSeq":6,"title":"验证另一种退避策略"}` | 201 `conversation,parentId,throughSeq,worktrees`。复制已完成公开内容，从记录的提交建新分支和树，重建成员并重新授权。建树失败清理本次分配的资源 |
+
+```json
+{
+  "name":"订单与支付",
+  "exchangeParentDir":"/work/exchange-root",
+  "members":[
+    {"projectId":"PRJ-O","target":{"kind":"agent","id":"ag-zy","version":2},"treeMode":"space"},
+    {"projectId":"PRJ-P","target":{"kind":"agent","id":"ag-qh","version":3},"treeMode":"space"}
+  ]
+}
+```
+
+服务端派生 `<exchangeParentDir>/<spaceId>/exchange`，校验绝对路径、链接、越界和目录重叠。按 `conversationId + episode` 冻结空间和成员，按轮记 `workspaceSnapshot`，包括空间版本、工作回合、交换目录和逐仓 `projectId,memberId,target,worktreeId,branch,baseCommit`。出队重查树、锁和身份。交换只发布允许的 UTF-8 文本，每仓每任务最多 16 个，每文件 ≤64 KiB，接收方读本次任务副本。[交换目录实现](backend/src/space-exchange.ts) · [新增资源](docs/design/MATRIX_STUDIO_BACKEND.md#desktop-additions)
+
+<a id="evidence"></a>
+
+### 6.3 Studio 提案 · 限定本轮上下文和 Diff 引用
+
+| `context.mode` | 取材和渲染规则 |
+| --- | --- |
+| `thread` | 当前话题向前取连续公开问答。换收件人只带通过范围筛选的内容 |
+| `latest` | 同一工作回合最新控制、方案、证据、交付以及相关问答。Bot 总结应能看见刚完成的签收 |
+| `fresh` | 从本条开始新话题，带正文和手选引用。时间线仍能回看旧话题 |
+| `anchor` | 同传 `itemId,itemRevision`，取被锚定的已完成公开记录与关联问题。引用失效后要求重选 |
+
+自动历史限来源项目集合完全落在本轮范围内的记录。双仓聚合内容在单仓轮次整体跳过，`projectIds=[]` 只能继承无仓历史和用户提供的有效材料。过滤系统指令、原生私有状态、未确认结果、半成品、原始工具输出和凭据。显式越界时指出待调整引用。切模型或缩小范围后重新建立隔离上下文。
+
+点补丁时发 `GET /studio/conversations/:id/attempts/:aid/diff?path=src%2FcreateOrder.ts&patchHash=…`，读 `baseCommit,commit,patchHash,rows[].oldLine,newLine,kind,text`。新增行选 `new`，删除行选 `old`。选区从 1 开始，闭区间最多 500 行。下例是放入 `input.refs` 的一个元素。
+
+```json
+{
+  "kind":"diff-line","projectId":"PRJ-O","path":"src/createOrder.ts","attemptId":"ATT-O1",
+  "baseCommit":"6b2e514000000000000000000000000000000000","commit":"9fdd011000000000000000000000000000000000",
+  "patchHash":"ab12000000000000000000000000000000000000000000000000000000000001",
+  "side":"new","startLine":42,"endLine":46
+}
+```
+
+文件树查会话下 `/evidence/files?projectId=…&commit=…`，选文件再查 `/evidence/file` 并提供 `path,startLine,limit`。实际取文以服务端已登记快照为准。只接受仓内相对路径和有效修订。证据已清理报 410 `EVIDENCE_EXPIRED`。版本变化报 409 `STALE_REFERENCE`，按 `details.invalidRefs[].index` 标明需替换的引用。预估用 `POST /studio/conversations/:id/context/estimate` 和 `{"input":{"body":"","target":{"kind":"model","id":"mdl-chat","version":1},"projectIds":[],"route":"reply"}}` 结构，读 `usage,reservedOutputTokens,remainingTokens,includedItemIds,omittedCount,warnings`。正文或手选材料超预算报 422 `CONTEXT_LIMIT`。在交接及重生成时再次核验。[证据接口](docs/design/MATRIX_STUDIO_BACKEND.md#studio-evidence)
+
+<a id="delivery"></a>
+
+## 7. 从工程计划到交付签收
+
+### 7.1 Studio 提案 · 从同一会话交给 Matrix
+
+接 [§6.2](#workspace)。在 `CNV-18` 选择 Matrix、ORDERS、PAY 和“仅做计划”。向 `POST /studio/conversations/CNV-18/inputs` 发以下正文，服务端把范围限制在两仓，解析为工程协调员。
+
+```json
+{
+  "expectedConversationRevision":4,
+  "input":{
+    "clientId":"u4","target":{"kind":"team","id":"matrix","version":1},
+    "projectIds":["PRJ-O","PRJ-P"],"route":"task","intent":"plan","timing":"auto",
+    "body":"ORDERS 用 shopId 和 requestId 做幂等，验证 20 次并发。PAY 只读，模拟网关重放两次退款回调，记录调用次数和风险。"
+  }
+}
+```
+
+202 后以 `inputId` 关联原有工程队列，`turnId` 关联此轮消息。这个分支返回工程收件人。若只选 PAY 的青禾，目标用 `{"kind":"agent","id":"ag-qh","version":3}`，范围为 `["PRJ-P"]`，查仓意图为 `inspect`，绑定正确时应回显 `{"mode":"member","memberId":"MEM-18P"}`。
+
+```json
+{
+  "receipt":{
+    "conversationId":"CNV-18","conversationRevision":5,"clientId":"u4","turnId":"T4","userItemId":"I8","userSeq":8,
+    "target":{"kind":"team","id":"matrix","version":1},"projectIds":["PRJ-O","PRJ-P"],"modelId":null,
+    "route":"task","intent":"plan","inputId":"INP-4","recipient":{"mode":"coordinator"},
+    "state":"queued","effectiveTiming":"immediate","acceptedAt":"2026-12-23T14:06:00.000Z"
+  }
+}
+```
+
+**现有 V5 的对应路径。** 对已经有两个成员的旧会话，发 `POST /conversations/:id/inputs`，正文 `{"clientId":"v5-goal","recipient":{"mode":"coordinator"},"requestedAction":"plan","body":"调查 ORDERS 下单和 PAY 回调，先给方案"}`。V5 候选来自会话成员。前端观察 `coordinator.phase,selected,excluded,jobs,reportItemSeq`。按项目展示选中或排除理由、只读调查、证据和待授权方案。失败定位 `retryableJobs`，勿重复投递整个目标。[协调器测试](backend/test/auto-coordinator.test.ts)
+
+### 7.2 方案审阅与授权
+
+**现有 V5** 在 `GET /conversations/:id` 读取 `plan.id,version,digest,summary,authorized,steps`。按 `steps[].projectId,access,acceptance,dependsOn,blockedBy,attemptId` 展示负责仓、读写、验收、依赖和阻塞。点“授权”前固定这一帧。若版本、步骤、顺序或契约变化，旧摘要失效。普通发言、提及或授权其他审批项都不能代替方案授权。
+
+**Studio 提案** 仅 `task=true` 可调查并形成待审方案。实际授权与执行还需 `scopedPlan=true`。下列 `studio.planScope` 与计划、契约、基线、受管检查一同参与服务端摘要。左侧列表、星图与蜂群共用一份步骤数据。
+
+```json
+{
+  "planId":"PL-18","version":1,
+  "steps":[
+    {
+      "stepId":"S-O","projectId":"PRJ-O","baseCommit":"6b2e514000000000000000000000000000000000",
+      "access":"write","allowedPaths":["src/createOrder.ts"],"checkIds":["create-order-regression"],
+      "environment":"isolated","contractIds":["CT-1"]
+    },
+    {
+      "stepId":"S-P","projectId":"PRJ-P","baseCommit":"91b680d000000000000000000000000000000000",
+      "access":"read","allowedPaths":[],"checkIds":["refund-replay"],
+      "environment":"mock-gateway","contractIds":["CT-1"]
     }
-  }
-  hostCapabilities: {
-    hostQueue: 'supported'
-    hostStop: 'supported'
-    dispatchPause: 'supported'
-  }
-  probe: { state: 'ok' | 'failed' | 'stale'; checkedAt: string; evidenceRef?: string; reason?: string }
-  limits?: { promptBytes?: number }
+  ]
 }
 ```
 
-规则：
+- 退回只读调查用提案 `POST /studio/conversations/CNV-18/plans/PL-18/return`。传 `expectedConversationRevision,planVersion,digest,reason`。仅未授权当前版可退回，200 读 `returnedPlanId,conversation`，旧版 `superseded`，继续补调查或计划。
+- 用户确认后沿用现有 `POST /conversations/CNV-18/actions`。以下版本为 mock 中已完成调查后的值。200 读 `plan.authorized,authorization.id,idempotent`，收到 `authorization.updated`、`plan.updated` 后刷新。409 `VERSION_CONFLICT` 重新审阅差异。422 `PLAN_DEPENDENCIES_INVALID / PLAN_CONTRACTS_INVALID` 展示具体依赖或契约问题。
 
-- 探测至少校验版本和协议握手，并把真实 probe 报告、进程或脚本摘要写入 `evidenceRef`。`--help` 出现参数只证明有此选项；例如 DSH 续接须用同一隔离目录跑两轮并核对会话身份，只读须在测试检出验证限制实际生效。没有对应行为证据时保持 `unverified`，不因旧交接记录标了 `supported` 而放行。
-- `hostCapabilities` 中的 `hostQueue`（本轮结束后排队）、`hostStop`（终止 Matrix 启动的尝试）与 `dispatchPause` 始终由 Matrix 提供，不依赖引擎原生能力；`capabilities` 下的字段才表示引擎握手结果。UI 不应因原生能力缺失而禁用基础排队、停止或暂缓。
-- `nativeFollowUp` 只表示引擎能在同一活跃进程中接收回合后追加，不是 Matrix 默认队列的前提；默认“本轮结束后”始终走 Matrix 自有 `hostQueue`，只有核对采用、取消和续接语义后才可用原生 follow-up 加速。
-- `continueNativeSession` 指新进程凭原生会话 ID 续接上下文，不是恢复已退出进程的 checkpoint。`unverified` 与 `unsupported` 均不得启用对应动作；`probe.state` 为 `failed/stale` 或可执行文件摘要变化时，原生能力自动回到 `unverified` 并重新探测。
-- 实际启动协议也被记录到尝试快照。设置页不能提供后端会强制改回的 PTY/API 假选项。
-- DSH 使用本机 profile 时，展示实际生效配置；无法核实用户选的模型时，显示“由本机 profile 决定”，不能展示一个未生效的模型名。
-- 所有 UI 动作由能力投影生成；服务端仍作最终能力校验。
-
-### 4.2 引擎接入策略
-
-三个引擎共享 Matrix 的持久输入队列、回合状态、Worktree 和证据规则；原生交互逐引擎、逐版本接入。
-
-| Harness | 基础执行 | 会话续接 | 运行中插话 | 只读调查 |
-|---|---|---|---|---|
-| PI | 保留 `--mode json` 回退；新交互试点 `--mode rpc` | 原生 `session-id` + 正确绑定校验；以 RPC 确认实际会话身份 | 握手成功后用 `prompt/steer/follow_up/abort/clear_queue`；以 `agent_settled` 判断自动工作结束 | 优先只读工具白名单、禁用项目扩展和 MCP、隔离检出；不能技术限制时不标“只读已隔离” |
-| DSH | 经 `dsh-tui dsh --profile headless --json` 透传（未安装 `dsh-tui` 时回退 `dsh`） | 传入并核对 `--session-id`，要求持久化、同工作目录和合规根会话；真实 A01→A02 续接已验证 | headless 不因 Web 文档存在就宣称支持；只有 ACP/SDK/受控桥试点通过后启用 | 只读回合显式 `--permission-mode read-only --approval-policy never` + 隔离检出；授权写回合显式传可写权限模式（所有平台默认 `danger-full-access`，可由 `DSH_PERMISSION_MODE` 覆盖） |
-| OpenCode | 保留 `run --format json` | 单独实现、验证原生会话绑定后才启用 | 只有协议明确报告可插话及确认语义时才启用；否则始终“本轮结束后” | 采用其可验证的只读权限边界；能力未验证时按普通限制模式标识 |
-
-`--approve` 只表示用户信任项目资源，不等于单次写入批准，更不等于操作系统沙箱。计划授权由 Matrix 服务端执行；工具级权限由 Harness/OS 技术边界落实，二者都要记录。
-
-### 4.3 Adapter 生命周期
-
-将当前 `backend/src/adapters.ts` 的启动、解析和能力收拢为统一的 Harness 边界，同时保留现有导出作为兼容层：
-
-```text
-probe() → descriptor
-startAttempt(input, bindingSnapshot) → AttemptHandle
-sendSteer?(inputId, text, attachments)
-sendFollowUp?(inputId, text, attachments)
-interrupt?(attemptId, reason)
-status?(binding)
-continueSession?(bindingSnapshot, input) → 新建 ExecutionAttempt
+```json
+{
+  "action":"authorize","planId":"PL-18","planVersion":1,
+  "digest":"ac18000000000000000000000000000000000000000000000000000000000001",
+  "expectedConversationRevision":8
+}
 ```
 
-- 空闲时不常驻模型进程；绑定是逻辑持久，按需在续接时新建的进程中重建。
-- 每次子进程调用前先创建不可变 `run_attempts` 行；一次尝试的启动、协议输出、公开输出、工具活动、最终状态和终结回调全部带 `attemptId`。重试永远新建行，不覆盖、删除或重置旧尝试证据。
-- 调整或超时后，晚到的旧回调不能写入新尝试；保护使用 `attemptId + generation + leaseToken` 的 fencing，而不只比较 `runId` 或 `runs.attempt`。
-- PI RPC 以 `agent_settled` 作为本轮是否仍会自动继续的边界，不能见 `agent_end` 就启动下一队列项。
-- DSH 的续接失败要明确显示缺失的持久化、工作目录或根会话，不静默开空会话。
-- 引擎原生会话续接与 Matrix 自己的公开上下文重建是两件事。续接失败时可以使用公开摘要和必要文件开新会话，但必须标明“上下文由 Matrix 重建”。
-- 只读成员若要用原生会话续接，其隔离检出在 binding 为 `active` 期间必须保持同一路径；每次尝试后删除再重建会破坏续接，必须将 binding 标为 `lost` 并提示上下文重建。
-
-**时间线不是发给模型的收件箱。** 宿主构造提示词时按目标成员冻结上下文清单，绑定 `attemptId`、当前输入 ID 与版本、可见的已采用输入、已确认公开结论、引用、计划来源及契约修订。审计保存来源与版本，不要求公开完整提示词。原生续接同样遵守新增上下文的筛选规则。
-
-- 除本次事务明确领取的输入和同一目标本次实际消费的留言，未投递、撤回、拒绝、结果未知及其他成员未消费的消息均不得进入提示词、自动摘要或附件集合。展示在主时间线不等于已投递。
-- 执行只读授权计划冻结的目标与来源，不查询“全会话最近一条修改请求”。普通补充、排队改口或重建上下文都不能替换已授权目标。上述约束在模型调用边界断言，不能只测 UI 文案。
-
-### 4.4 只读、写入与工具批准
-
-阶段权限按以下优先级执行：
-
-1. **计划授权**：哪些项目、文件范围、步骤和验收条件允许修改。
-2. **Harness 能力/权限模式**：如何阻止或允许工具调用。
-3. **Matrix 工具批准**：若引擎提供逐动作暂停，批准绑定尝试、工具、参数摘要和计划修订。
-4. **Worktree 隔离**：写入只落在隔离工作树，源仓库和他人分支不受影响。
-
-只读调查必须具备以下至少一层技术阻止写入，并在必要时叠加：
-
-- 引擎只读工具集合，禁用未知扩展、MCP 和 shell；
-- 引擎原生的 read-only/sandbox 模式；
-- 容器或独立用户等隔离环境。
-
-仅靠提示词“禁止修改文件”不算技术隔离。即使使用一次性检出，也必须在结束后核对 Diff；发现未经授权的改动时隔离该检出、记录失败，不把它作为已核验结果。
-
-工具批准实现前，不展示“批准后可继续”的虚构流程。已有计划授权与仓库解锁审批继续使用原服务端对象，不合并成含糊的“允许”。
-
-### 4.5 附件与上下文引用
-
-- 文件引用与上传文件是不同对象：引用指向当前提交中的路径；附件属于某条输入或公开消息。
-- 每个附件有归属、MIME、大小、校验和、生命周期和访问范围；上传失败或取消不影响已存草稿正文。
-- Harness 回复支持图片/文件、接收附件及是否支持插话附件均由 §4.1 的分时机能力描述决定；例如运行中插话不接受图片而“本轮结束后”支持时，必须在对应选择器中禁用并解释原因。
-- 附件读取失败或模型不支持时显示明确状态，不把“上传完成”当作“模型已处理”。
-- 可用权限、大小和保留策略由设置或环境变量声明，不硬编码在 UI。
-- 首句带附件时，先用不带 `input` 的创建请求幂等取得草稿会话 ID，再上传并通过 `/inputs` 一次提交正文和已就绪的附件。草稿不触发调度，不占用最近会话；首次提交成功后显示为正常会话。失败时复用同一 ID，放弃时按保留策略清理未引用附件和空草稿。纯文本仍一次创建并提交首句。
-
-## 5. 持久状态、接口与事件
-
-### 5.1 数据模型
-
-以下为目标逻辑模型。`backend/src/work-conversation/schema.ts` 已建立 v24 基线；对照实际结构只为缺项新增后续版本迁移，不重跑或改写已发布的 v24。字段命名可按项目规范实现，语义不得省略。
-
-**`work_conversations`**
-
-- `id`、`code`、`title`、`space_id?`、`primary_project_id?`
-- `kind`：`solo | team`
-- `state`：`active | paused | archived | canceled`；其中 `paused` 必须在同一事务由当前调度暂缓投影，不得单独编辑，`canceled` 高于任何暂缓控制；`archived` 只由归档流程写入，重命名不能改变它
-- `revision INTEGER NOT NULL DEFAULT 0`（仅标题、状态、调度控制、成员等会话级字段变化时递增，不随流式 item 或子对象进展频繁变化）、`active_mission_id?`、`created_at`、`updated_at`、`archived_at?`、`canceled_at?`
-
-**`conversation_dispatch_controls`**
-
-- `id`（即 API 的 `holdId`）、`work_conversation_id`、`action`：`hold | resume`、`target_hold_id?`、`reason`、`actor`、`created_at`
-- 只允许追加。未取消会话的暂缓状态由该会话最新一条控制记录决定；`hold` 后必须由引用它的 `resume` 解除。`stop_current_run`、`pause_dispatch` 写 `hold`，`resume_dispatch` 写 `resume`。
-- 对 `owner=v5` 的工作回合，它是唯一调度暂缓事实；调度器、队列分发、协调员回合和联调启动都必须在取得工作的同一 SQLite 事务中检查它，并继续叠加既有写锁、容量、依赖、接管与授权门禁。不得复制到 Mission 级 `dispatch_hold`。
-
-**`mission_links`**
-
-- `work_conversation_id`、`mission_id`、`episode`、`role`（如 primary、delivery revision）
-- `owner`：`legacy | v5`，同时决定投影写入、调度控制和领域变更的唯一归属
-- 唯一约束保证一个 Mission 只归属一个会话；一个会话可有多个顺序工作回合。`owner` 切换规则见下文。
-
-**`work_conversation_members`**
-
-- `id`、`work_conversation_id`、`project_id`、`custom_agent_id?`、`display_name`、`role_label`、`state`
-- 同一会话内项目身份稳定；运行配置不写死为成员身份。
-
-**`user_input_queue`**
-
-- `id`、`work_conversation_id`、`client_id`、`author`
-- `body`、`attachment_ids_json`、`recipient_json`、`requested_action`
-- `requested_timing`：`auto | steer | after_turn`；接受时解析一次为 `effective_timing`：`immediate | after_turn | steer`，重启后不得重新猜测
-- `recipient_json`：`{ mode: 'auto' } | { mode: 'coordinator' } | { mode: 'member', memberId }`；`requested_action`：`ask | investigate | plan | modify | message`
-- `resolved_recipient`（协调员或具体成员）、`target_attempt_id?`（插话对象或排队等待的尝试，与最终 `delivered_attempt_id` 不同）、`queue_seq`（会话内稳定入队顺序）。旧待发输入无法唯一还原目标时提示重选，不猜测最近成员。
-- `context_refs_json`、`expected_revision_json`
-- `state`、`reason`、`revision INTEGER NOT NULL DEFAULT 0`
-- 内部投递占位：`delivery_stage`：`idle | claimed | handing_off`、`delivery_method?`：`host_attempt | native_steer | native_follow_up`、`lease_owner?`、`lease_until?`、`lease_token?`、`delivery_generation INTEGER NOT NULL DEFAULT 0`、`handoff_started_at?`
-- `delivered_attempt_id?`（指向 `run_attempts.id`）、`retry_of?`、`created_at`、`updated_at`、`delivered_at?`、`applied_at?`、`settled_at?`
-- 唯一约束：`(work_conversation_id, client_id)`；同键异内容返回冲突。
-
-**`attachments`**
-
-- `id`、`work_conversation_id`、`author`、`input_id?`、`item_id?`、`filename`、`mime`、`size_bytes`、`checksum_sha256`
-- `storage_key`（位于仓库外受控目录）、`state`：`uploading | ready | attached | deleted | failed`、`expires_at?`、`created_at`、`updated_at`
-- 未送达输入可由 `PATCH /inputs/:id` 移除附件引用，输入因 `canceled/rejected` 而未送达时其附件也解除引用；它们回到 `ready` 孤立态并可按保留策略过期。已送达或 `unknown` 输入引用不可移除。删除仅软删未引用元数据并清理 blob，不抹掉已送达输入的审计记录。
-
-**`run_attempts`**
-
-- `id`（公开 `attemptId`）、`run_id`、`attempt_no`、`work_conversation_id`、`member_id?`、`project_id`、`binding_id`、`harness`、`protocol`、`engine_version`、`config_snapshot_json`、`worktree`、`base_commit`、`head_commit?`
-- `outcome`：`pending | completed | passed | failed | canceled`；`recovery_state`：`none | interrupted | unknown`；`recovery_review_state`：`none | unreviewed | cleanup_required | resolved`（`recovery_state=none` 时为 `none`，否则从 `unreviewed` 开始）；`recovery_revision INTEGER NOT NULL DEFAULT 0`
-- `lease_owner?`、`lease_until?`、`lease_token?`、`generation`、`pid?`、`started_at`、`ended_at?`、`last_heartbeat_at?`、`progress_at?`、`last_output_at?`
-- 唯一约束：`(run_id, attempt_no)`。进程调用前先创建 `pending` 行；终结后 `outcome` 冻结，重试创建新行。仅租约字段、`recovery_review_state/recovery_revision` 允许后续更新，公开输出、工具活动、步骤与产物本身只追加。
-
-**`run_attempt_steps`**
-
-- `attempt_id`、`step_index`、`step_key`、`label`、`state`、`summary`、`started_at`、`ended_at?`
-- 主键 `(attempt_id, step_index)`，只追加。现有 `run_steps` 的 `(run_id, step_index)` 会被重试覆盖，继续仅作旧路径/最新运行投影；V5 步骤、工具摘要与耗时都写入并读取本表，旧记录无法唯一归属时不回填。
-
-**`reconciliation_records`**
-
-- `id`、`work_conversation_id`、`kind`：`input_reconcile | attempt_recovery`、`subject_id`、`subject_revision`（核对前输入 revision 或恢复 revision）、`result`、`note?`、`evidence_refs_json`、`actor`、`created_at`
-- 只追加，是人工核对的事实源。`input_reconcile` 的 `subject_id` 是输入 ID、`result` 是 `applied|rejected|canceled`；`attempt_recovery` 的 `subject_id` 是 `attemptId`、`result` 是 `no_side_effect|changes_preserved|cleanup_required`。必须有非空 `note` 或 `evidence_refs_json`，时间线只能投影这些记录。
-
-**`harness_bindings`**
-
-- `id`、`work_conversation_id`、`member_id`、`project_id`、`harness`
-- `native_session_id?`、`protocol`、`engine_version`、`config_snapshot_json`、`last_attempt_id?`
-- `worktree_path?`、`branch?`、`base_commit?`、`head_commit?`
-- `state`：`active | retired | incompatible | lost`；同一 `(work_conversation_id, member_id, project_id)` 至多一个 `active` binding
-- `created_at`、`last_used_at`
-
-**`joint_test_attempts`**
-
-- `id`、`mission_id`、`revision`、`attempt`、`generation`、`runner_digest`、`manifest_digest`
-- `state`：`queued | running | passed | failed | interrupted | unknown`
-- `lease_owner?`、`lease_until?`、`lease_token?`、`result_json?`、`error?`、时间戳
-- 唯一约束：`(mission_id, revision, attempt)`。每次联调必须先写 `queued`/`running` 并取得 lease，再执行；晚到写入必须带同一 `attempt + generation + leaseToken`。
-
-**读模型与现有表**
-
-- `work_conversation_items` 是持久化可读时间线，不是业务事实源；至少含 `id`、`work_conversation_id`、`seq`（会话内单调递增）、`kind`（`message|activity|plan|change|test|collaboration|decision|delivery|recovery|system`）、`source_type`、`source_id?`、`source_key`、`author_ref?`、`body?`、`payload_json`、`item_revision`、时间戳。唯一约束 `(work_conversation_id, source_key)` 与 `(work_conversation_id, seq)`；更新流式正文时更新同一 item，不产生一堆半句话。
-- `runs` 继续作为工作回合与最新尝试摘要；增加 `work_conversation_id?`、`current_attempt_id?`、`recovery_state`、`interruption_kind` 与有效进展字段，不扩展或改写现有 `RunState`。V5 路径中 `runs` 不再作为不可变尝试证据，其 `current_attempt_id`、状态与进展只在同一事务投影自 `run_attempts`。
-- V5 事件、产物、批准令和拒绝记录必须携带 `attempt_id`；`run_events`、`artifacts` 等表增加该关联，V5 路径不得按 `run_id` 清理这些行，步骤写入 `run_attempt_steps`。旧 `run_steps` 与旧事件只按能唯一确定的 `(run_id, attempt)` 兼容映射，不伪造不存在的尝试历史，也不因 V5 重试被删除。
-- 现有 `conversations` / `conversation_entries` 是 Mission 级历史投影，名称不得与新产品会话混用。`work_conversation_items` 与 `conversation_entries` 都只是投影，真正事实仍是消息、Run、计划和决策表。
-- 每个 Mission 在同一时间只能有一个所有者。`legacy` 继续由现有触发器/旧接口写 `conversation_entries`、读取 `mission_decisions` 中的调度暂缓，V5 只读适配且不得并行写第二套状态；旧 Mission 的只读兼容视图不预先创建 `mission_links`。用户显式接手时，必须在 Mission 空闲、无在途回调、无未完成接管事务时一次完成：创建真实 `WorkConversation` 与唯一 `mission_links`，回填现有记录，若存在当前 Mission 级暂缓则先物化为 `conversation_dispatch_controls`，并在原追加日志写入引用旧 `holdId` 的 `resume` 记录使其失效，再切换 `owner=v5` 并由 `ConversationJournal` 在领域事务里幂等写两项投影。切换后旧触发器和旧写接口拒绝修改，避免双源漂移。
-- 旧 Mission 接手时才回填为真实会话投影，不补造新成员、授权、计划或验收；未接手前旧 `missionId` 与深链继续由兼容视图解析。
-
-### 5.2 输入与投递状态机
-
-```text
-accepted ──> queued ──> delivered ──> applied
-   │            │           ├────────> rejected
-   │            │           └────────> unknown ──(人工核对)──> applied | rejected | canceled
-   │            ├──────────> rejected
-   │            ├──────────> canceled
-   │            └──────────> unknown ──(人工核对)──> applied | rejected | canceled
-   └──────────> canceled
+```json
+{"plan":{"id":"PL-18","authorized":true},"authorization":{"id":"AUTH-18","planId":"PL-18","planVersion":1},"idempotent":false}
 ```
 
-| 状态 | 含义 | 用户可做什么 |
-|---|---|---|
-| `accepted` | 服务端事务已持久化；尚未安排投递 | 看回执；编辑、换时机、撤回 |
-| `queued` | 已安排在本轮结束后、插话或暂缓队列中等待；可带内部投递占位子状态 | 未进入 `claimed/handing_off` 时可编辑、换时机、撤回；展示前面还有几项 |
-| `delivered` | 引擎或宿主已确认接收；不保证执行者已理解或采用 | 不能编辑撤回；可显示“已送入当前任务”，不能显示“已应用” |
-| `applied` | 已真正进入触发它的尝试/轮次，或引擎给出可核对的采用确认 | 查看对应回复与尝试 |
-| `rejected` | 已可靠确认未采用，例如版本/权限/能力校验失败、未启动、引擎明确未读 | 查看具体原因，基于新版本或原内容创建新输入 |
-| `canceled` | 送入前由用户/会话取消，或人工核对 `unknown` 后确认未生效并按取消归档 | 保留只读回执 |
-| `unknown` | 已进入交接边界，但响应丢失、超时或崩溃使送达/采用无法确定 | 自动流程到此终止，不自动重发；核对后可记录结论，再明确创建新输入 |
+**并行和交接。** 现有 V5 的计划调度检查本会话内同项目或同成员的在途尝试，并检查队首请求。旧 RunManager 使用 `projects.writer_lock`。跨会话、跨执行入口的统一写锁覆盖需按 Studio 提案验收。[V5 领取条件](backend/src/work-conversation/service.ts#L10009) · [旧写锁](backend/src/run-manager.ts#L2513)
 
-关键约束：
+各仓先做只读调查。Studio 提案中授权后的并行步骤须无未解依赖且满足容量、写锁、接管与调度条件。此例 `S-P.dependsOn=["S-O"]`，ORDERS 先交付“相同商户与请求 ID 复用订单 ID”的 CT-1。PAY 收到当前版本和校验和并验证后才形成消费证据。到下一阶段，ORDERS 回归与 PAY 回放若是两个独立就绪步骤，可并行执行。每次尝试按 `attemptId` 单列，边按 `stepId / contractId` 建立。缺少有效 `delivered` 或消费端 `passed` 证据时显示阻断原因。[协议证据示例](docs/design/MATRIX_STUDIO_BACKEND.md#examples) · [计划调度](backend/src/work-conversation/service.ts#L9395)
 
-- `accepted` 是持久化；`delivered` 区分宿主接手和引擎确认；`applied` 是已纳入具体工作回合或有采用证据。宿主只能显示“已纳入本轮”，不能把创建尝试显示成“模型已读/任务完成”。
-- 每次内容修改、状态迁移、投递领取与回执都校验并递增 `revision`；租约续期只更新 `lease_until`，不使前端编辑凭空过期。状态迁移同时校验 `state + revision + delivery_generation + lease_token`，以 SQLite 事务 CAS 完成。
-- 所有输入先落 `accepted`，再进入 `queued`；即使空闲也保留这两个语义检查点。`requested_timing=auto` 在落库事务解析为 `immediate`（当前可立即承接）或 `after_turn`（已有工作占用）并保存，恢复后不重新决定。
-- 受理时按 §7.4 解析收件人并冻结生效边界；自动路由无法唯一确定时先交协调员，不选择“最近活跃成员”。同一目标的宿主队列按 `queue_seq` 处理，下一自动步骤不能抢跑；`message` 不占执行队头。不同目标可独立推进。编辑收件人或时机时重新校验并返回新边界，不静默改投。
-- `steer` 必须带当前目标的 `targetAttemptId`，受理及交接前都校验目标、尝试和能力。尝试已换且确定未交接时，提交返回冲突或已排队项转 `rejected` 并给出重选入口；一旦交接结果不明按 `unknown` 处理。`after_turn` 等目标尝试收尾后另建回合，不要求旧尝试仍在运行；目标退出、上下文过期或存在未核对结果时不得自动改派。
-- 领取输入时 `queued` 保持不变，事务写入 `delivery_stage=claimed`、新 `delivery_generation` 和有限租约。尚未开始外部 I/O 的 `claimed` 在租约过期或重启后可安全清租约重领；进入外部交接前必须先原子写 `delivery_stage=handing_off` 与 `handoff_started_at`。此后租约过期或重启一律转 `unknown`，不得重新领取。
-- `after_turn` 走宿主 `host_attempt`：同一事务领取输入、冻结提示词快照、创建 `ExecutionAttempt`，可按顺序写 `delivered → applied` 两条迁移记录并最终为 `applied`；若子进程随后未真正运行，失败属于该尝试，输入不会自动回到队列。不得因为启动子进程就声称模型已采用。
-- 异步 `native_steer/native_follow_up` 只有引擎确认接收才从 `queued` 转 `delivered`。确认后，只有能归因于该输入的活动或可靠采用信号才转 `applied`，不能用原工具继续输出证明已采用插话；可靠报告未读时转 `rejected`；绑定尝试在无采用证据下终止且无法排除已读时转 `unknown`。`delivered` 永不退回 `queued`，重发创建新输入。
-- 收到确认、可靠拒绝或进入 `unknown` 后清空租约并把 `delivery_stage` 置回 `idle`。显式请求 `steer` 而当前引擎/绑定不是 `supported` 时，提交或修改直接返回能力错误，不静默变成 `after_turn`；已接受后在领取前发现能力变化则转 `rejected` 并给出重选时机入口。
-- 只有进入 `handing_off` 或已送达但采用状态不明的输入才能进入 `unknown`；刚落库且未尝试的输入不能标未知。`delivered` 后续也可进入 `unknown`。
-- `unknown` 对自动流程和写入重试均为终态，持续阻断相关自动续跑。人工核对公开记录、产物与尝试后，通过 `/inputs/:id/reconcile` 追加结论转为 `applied`、`rejected` 或 `canceled`，原记录和核对依据不得删除。重发创建新 input 并以 `retryOf` 指向原记录；同 `clientId` 重试只用于找回已落库回执，不用于重投 `unknown`。
-- `requested_action=investigate` 只能形成只读回合；`plan` 只生成方案；`modify` 只能落到当前已授权步骤或进入新计划等待授权；`message` 是会话留言，不自行触发执行回合，可等待同一成员下一回合构造上下文时转 `applied`，未送入前保持“已记录”，不显示成员已读；`ask` 由当前步骤/自动路由决定是否需要只读调查。任何动作都不能直接产生计划授权或交付签收。
-- 宿主受理幂等，不承诺外部 CLI 一定收到或只执行一次。未知投递不得自动重放；有副作用的命令要携带业务幂等键。
+**文件限制属于 Studio 提案。** 启动和交接检查授权、工作树基线、隔离挂载、契约、受管检查版本和写锁，归档再核准实际变更。若执行器无法保证只改指定文件则报 422 `SCOPE_UNENFORCEABLE`。示例的并发用例由受管夹具提供。需要改测试文件时，将具体路径加入方案再授权。PAY 的空路径集与模拟网关限制贯穿整个尝试。
 
-### 5.3 Conversation API
+### 7.3 失败、重试、待决与接管
 
-新增路由集中注册在 `backend/src/routes/conversations.ts`，共享现有鉴权、幂等、压缩和服务层。旧 `/missions/*` 与 `/conversations/:missionId/commands` 保留兼容，新前端只调用新 facade。
+| 触发 | 现有 V5 `POST /conversations/:id/actions` 请求体 | 响应与页面操作 |
+| --- | --- | --- |
+| 协调或归档作业失败 | `{"action":"retry_job","kind":"v5_coordinator_job","jobId":"JOB-P","expectedConversationRevision":10}` | 从 `retryableJobs` 原样取 `id,kind`，另支持 `coordinator_job / run_finalization_job`。200 读 `retried,job,conversationView`。保留已通过仓证据 |
+| 审批单待决定 | `{"action":"decide","kind":"approval","targetId":"APR-3","decision":"approved","resolution":"同意在隔离环境检查"}` | 按 `decisions` 的 `kind,targetId` 处理。审批用 `approved / rejected`，其他 `case / message / decision` 使用 `accepted / rejected`。读 `rejected,resolution,conversationView`。重复审批报 409 `APPROVAL_ALREADY_RESOLVED` |
+| 人工接管 PAY | `{"action":"takeover","projectId":"PRJ-P","expectedImpactRevision":"impact-1"}` | 用 `takeoverTargets[].currentImpactRevision`。200 保存活动 `takeover`。新派发受阻，在途继续，显示影响范围 |
+| 留公开说明 | `{"action":"project_note","projectId":"PRJ-P","token":"示例接管令牌","body":"本地已核对回调参数"}` | 令牌只取该活动接管记录，正文显示脱敏内容。返回 `note,takeover`。该动作只传列出的字段 |
+| 交还 | `{"action":"handback","projectId":"PRJ-P","token":"示例接管令牌","expectedImpactRevision":"impact-2"}` | 重读当前影响版本，交还后按 `changed` 显示变化并重算派发。令牌或版本过期报 409 |
+| 核对中断的尝试 | `{"action":"reconcile_recovery","attemptId":"ATT-O1","expectedRecoveryRevision":1,"finding":"changes_preserved","note":"核对工作树与归档一致"}` | 版本取 `recovery[].attempt.recoveryRevision`。`no_side_effect / changes_preserved` 可解决，`cleanup_required` 继续阻断签收。返回 `attempt,record,conversationView` |
 
-| 方法与路径 | 用途 | 关键契约 |
-|---|---|---|
-| `GET /api/v1/conversations` | 最近会话 | 支持项目、状态、关键词、游标 |
-| `POST /api/v1/conversations` | 创建会话 | `Idempotency-Key`；带 `input.clientId` 时原子提交首句并返回实际收件人/动作/时机与回执；首句附件可按 §4.5 先创建空草稿 |
-| `POST /api/v1/legacy-missions/:id/claim` | 显式接手旧 Mission | `Idempotency-Key` + 旧视图 `expectedUpdatedAt`；只允许空闲且无待回调和接管的 Mission；一次事务创建会话、唯一链接、回填投影并迁移当前暂缓 |
-| `PATCH /api/v1/conversations/:id` | 重命名会话 | 携带当前 `revision`；只改标题，不改事实记录 |
-| `GET /api/v1/conversations/:id` | 页面完整投影 | 成员、当前阶段、执行尝试、队列、暂缓 ID、授权、待决策、交付、恢复与附件信息 |
-| `GET /api/v1/conversations/:id/collaboration` | 团队现场与回放 | 无参数取实时；`?at=<cursor>` 取 §5.7 截止该游标的只读投影；不得混用旧 Mission 序号 |
-| `GET /api/v1/conversations/:id/items` | 时间线 | `before`/`after` 互斥；不因加载旧页改变已加载 item 身份 |
-| `POST /api/v1/conversations/:id/inputs` | 发送或排队 | `clientId`、正文、结构化 `recipient`、`requestedAction`、`timing`、`targetAttemptId`（插话必填）、`contextRefs`、`attachmentIds`、可选修订；返回 202、实际对象、生效边界与回执 |
-| `PATCH /api/v1/inputs/:id` | 修改未进入交接的输入 | 仅 `accepted/queued` 且 `delivery_stage=idle`；可改正文、收件人、动作、时机、引用与附件；携带 `revision` 做 CAS |
-| `DELETE /api/v1/inputs/:id` | 软撤回未进入交接的输入 | 同上范围；不物理删除，转 `canceled` 并保留回执，携带 `revision` |
-| `POST /api/v1/inputs/:id/reconcile` | 人工核对 `unknown` 输入 | 仅 `unknown`；携带当前 `revision`、`outcome`：`applied|rejected|canceled`、`note` 或公开 `evidenceRefs`；只记录核对且不重投 |
-| `POST /api/v1/conversations/:id/actions` | 明确控制/授权/交付 | 判别联合：`stop_current_run`、`pause_dispatch`、`resume_dispatch`、`cancel`、`include_project`、`authorize`、`decide`、`takeover`、`handback`、`project_note`、`retry_job`、`run_joint_test`、`accept_delivery`、`rework`、`continue_revision`、`reconcile_recovery` |
-| `GET /api/v1/harnesses` | 能力探测与版本 | 返回 §4.1 descriptor，不返回仅主观配置的虚假能力 |
-| `POST /api/v1/attachments` | 上传草稿附件 | `multipart/form-data`，必须带 `conversationId` 与幂等键；校验作者、大小、MIME、校验和；返回附件 ID 与元数据 |
-| `GET /api/v1/attachments/:id`、`GET /api/v1/attachments/:id/content` | 读取元数据与内容 | 仅会话参与者；按安全类型返回，不执行上传内容；读取失败有明确错误 |
-| `DELETE /api/v1/attachments/:id` | 清理未引用附件 | 仅 `ready/failed` 且无输入引用；软删元数据并清理 blob。已送达输入引用的附件不可删除 |
+**Studio 提案的只读重试。** PAY 首次模拟回放已按失败结算，用户只重试本步。启用 `stepRetry`，向 `POST /studio/conversations/CNV-18/attempts/ATT-P1/retry` 提交下列请求。写操作中断先核对工作树、重新调查与授权。
 
-所有修改动作要求：
-
-- 幂等键绑定请求体指纹；同键同内容重试返回同一持久回执，同键异内容返回冲突。
-- 服务端根据动作校验预期状态、计划 digest、交付修订、接管 token、当前暂缓 ID、尝试 ID 或队列版本。
-- `active` 与 `paused` 会话接受新输入，`paused` 只阻止派发不拒绝入队；`canceled` 与 `archived` 只读，新增输入返回明确状态错误。`resume_dispatch` 不能复活已取消会话。
-- `stop_current_run` 必须携带点击时投影中的精确非空 `attemptIds`（单仓通常一个，团队为当时全部在途尝试）与 `expectedConversationRevision`；同一事务写入会话暂缓，提交后才向这些 ID 发停止信号。任一 ID 已不再匹配时返回 409，不得转去停止新尝试。回执逐项记录 `requested`，最终 `terminated` 或 `unknown` 由后续事件更新。
-- `pause_dispatch` 只追加暂缓、不影响当前尝试，返回 `holdId`；已暂缓时返回当前暂缓作为幂等结果。`resume_dispatch` 必须携带当前 `holdId`，不一致返回 409；解除后按当前授权、依赖、容量与队列重新调度。`stop_current_run` 建立的暂缓也走同一恢复入口，不自动恢复。
-- `cancel` 必须带 `confirm: true` 与 `expectedConversationRevision`；在同一事务永久取消会话、把所有未送达输入转 `canceled`，并请求终止全部在途尝试。已送达输入不伪造取消结果，按尝试结果收敛为 `applied/rejected/unknown`；即使终止信号未确认，也不得再派发新工作。
-- `include_project` 必须带可访问项目 ID、目的与当前会话 `revision`；事务内添加稳定成员并把 `solo` 升级为 `team`。它只允许扩大只读调查范围，后续写入仍须进入计划并对新范围重新授权。
-- `accept_delivery` 必须携带服务端生成的当前 `actionId`、报告序号、交付修订与 digest；控制器重新计算结果，操作对象变化时返回版本冲突，不能仅凭会话级 revision 签收。
-- `takeover` / `handback` 继续要求影响修订和一次性接管凭据；`project_note` 绑定具体接管令牌与项目；`retry_job` 只接受当前失败的精确作业 ID；`run_joint_test` 绑定当前交付修订与 digest，重跑时携带旧 `attemptId`，由服务端重新计算门禁并创建新尝试，不覆盖旧结果。
-- `reconcile_recovery` 必须携带 `attemptId`、当前 `expectedRecoveryRevision`、`finding`：`no_side_effect | changes_preserved | cleanup_required`、说明与非空公开证据引用。它不得改写历史 `recovery_state`，也不自动重试；同一事务追加 `reconciliation_records`、递增 `recovery_revision` 并更新 `recovery_review_state`。仅 `unreviewed/cleanup_required` 可核对；旧 revision 返回 409。`cleanup_required` 继续阻止写入，清理后可再次核对，其余结论置为 `resolved`，只表示用户可以基于当前计划显式创建新尝试。
-- `legacy-missions/:id/claim` 必须校验 §8.1 剩余能力覆盖、`expectedUpdatedAt`、无活跃 Run、无待处理终结/归档回调、无未完成 takeover 且未被其他会话链接；存在旧暂缓时迁移为新 `holdId`。成功后返回新会话、迁移回执和 `holdId`；同幂等键返回同一结果，已接手或被并发修改返回 409 及已有对象 ID。
-- `reconcile_input` 在同一事务写 `reconciliation_records`、更新输入状态并递增其 `revision`；同一输入后续重试只允许新建输入，不能再次改写已核对记录。
-- 失败响应包含机器码、用户可读原因、对象 ID、当前版本与可选恢复动作。
-- 返回持久化回执，不把 HTTP 200 等同于执行完成；异步控制必须提供可投影的命令状态。
-
-### 5.4 事件与读模型
-
-SSE 仍是补读通知，不是唯一事实：
-
-- 复用 `/api/v1/events/stream` 的持久 `seq` 作为 `eventId`，支持 `Last-Event-ID` 或 `after` 游标；客户端发现缺口时调用投影与 items API 对账，不依赖丢失的通知补齐事实。
-- 典型事件：`conversation.updated`、`dispatch.updated`、`input.updated`、`attempt.updated`、`activity.updated`、`item.updated`、`authorization.updated`、`case.updated`、`joint.updated`、`delivery.updated`、`recovery.updated`、`attachment.updated`。
-- 正文流可合并，但终态与用户动作回执立即发送；重复投递由 item/sourceKey 去重。
-- 主对话只接收脱敏公开输出、可读活动与事实状态。原始终端、工具载荷、私有推理和协议 JSON 留在专业诊断层，不进入 `conversation_items`。
-- 复用 `backend/src/conversation/public-output.ts` 的公开文本提取、脱敏和合并策略，并把 sink 接入新 Journal。
-- 服务端投影提供当前对象、未读边界和阅读锚点建议；焦点与滚动属于客户端。SSE 更新不得抢走焦点、移动正在点击的行或把阅读中的用户拉到底，只有用户主动导航或关闭弹层时才恢复对应焦点。
-
-### 5.5 恢复、lease 与超时
-
-**重启与崩溃**
-
-- 浏览器重连：从服务端投影继续，不丢草稿。
-- 后台归档/已是终态的结果：由持久终结账本继续重试，保持幂等。
-- 服务启动先对账所有未终结的 `run_attempts`。进程不可恢复，因此现有 `runs.state` 只按合法迁移进入终态：显式取消/停止转 `canceled`，意外失去进程转 `failed`；`run_attempts.outcome` 同步冻结。`recovery_state=interrupted` 仅用于已确认旧进程退出、未遗留交接占位且没有可写通道的尝试；无法确认进程、交接或副作用时记 `unknown`。`runs.recovery_state` 是同事务的最新尝试摘要。
-- `recovery_state` 的 `interrupted` 与 `unknown` 都不是 `RunState`，调度器不得把它们当可继续运行状态。对活跃进程必须保存最后确认时间、公开输出、最后有效进展和部分产物引用，不显示成功。`unknown` 阻止自动重试与写入重试，直到通过 `reconcile_recovery` 人工核对；即便核对完成也只允许用户基于当前计划显式新建尝试，旧尝试和 `unknown` 原样保留。
-- 只有技术只读、无写工具通道且已确认旧进程退出的 `interrupted` 尝试，才可按队列规则自动或手动重跑；自动重跑仍须创建新 `attemptId`。`recovery_state=unknown` 永不自动重跑。
-- 用户队列始终跨重启保留。恢复后先按 §5.2 对账：未进入 `handing_off` 的 `claimed` 释放租约回到队列；`handing_off` 无确认回执的转 `unknown`；`delivered/applied` 保持事实并关联尝试恢复状态，等待核对或新输入。
-
-**Lease 与 fencing**
-
-- 执行终结、归档、协调员报告、联调、输入分发和终结账本都使用持久 lease 或有限时回调；超时后才能重试。
-- 写入方携带 `attemptId + generation + leaseToken`；lease 失效、旧页面或旧进程的晚到回调不能覆盖新状态、新尝试或新修订。
-- 以 SQLite 事务/CAS 校验 `state + revision`，不能只靠进程内 Map 防重。
-- 每次重试、重派、终止或人工核对都产生可追踪决定；同一幂等键重放不重复发信号、不重复写时间线或派发项目回合。
-
-**进展与无输出**
-
-- 分离传输心跳与有效进展。`progress_at` 只在规范化语义事件（模型步骤、工具开始/结束、文件变更、检查开始/结束、公开回复进展等）推进。
-- stdout 的无关刷屏、保活和协议噪声不能无限重置无进展超时。
-- 分别记录排队时长、首响应时长、最后有效进展、无进展时长和总运行时长。
-- 超时进入可解释失败或中断状态；不能仅因为结束码为 0 就判成功。
-
-### 5.6 联调与验证失准防护
-
-- 联调开始前先持久化 `queued → running` 并获取带 `generation` 的 lease；启动对账时，旧 `queued` 可在门禁仍满足时继续调度，旧 `running` 只有在确认进程退出且无副作用可能时才能记 `interrupted`，否则记 `unknown`。两者都保留原 attempt，不沿用上次通过结果。
-- `unknown` 联调不得自动重跑或自动签收；人工核对后，或用户明确选择“重新联调”时才创建新 attempt。`interrupted` 也只在门禁重算后由显式动作或正常验证流程新建 attempt。
-- 交付门禁检查当前修订**最新一次**联调 attempt：
-  - 运行中：明确显示“联调中”，不得借上次通过提前签收；
-  - 中断/未知：显示未知，不显示已通过，除非用户显式重新运行并完成；
-  - 失败：给出失败检查、快照 commit 与责任项目；
-  - 通过：输出绑定 manifest digest 和结果校验和。
-- 晚到旧 attempt 结果必须被 fencing 拒绝；即使旧报告内容为 `passed`，也不能修改最新 attempt 或当前门禁。
-- “仓库检查汇总（非端到端联调）”继续使用准确名称，不能计作真实端到端联调。需要真实联调的项目必须配置 runner 并开启必需门禁。
-- 证据、步骤接受和交付报告在输入提交变化后变为过期；旧动作 ID 返回 409/版本冲突，不签收新内容。
-
-### 5.7 协作投影与只读回放
-
-协作脉搏、星图、蜂群和列表读取同一份 `CollaborationProjection`。一次读取来自同一数据库快照；对话页可只带同游标摘要。实时更新以整份新投影替换旧版，迟到的响应不能覆盖新游标或切换后的会话。
-
-| 对象 | 最小内容与约束 |
-|---|---|
-| 快照 | `conversationId`、`planRevision?`、`cursor`、`asOf`、`mode: live / replay`、`coverage: complete / partial`。`cursor` 是会话内按协作事实变更单调递增的不可变位置，不等同于会话 `revision`、可更新的 item 序号或 SSE 通知号 |
-| 节点 | 稳定 `id`、`kind`（协调员、成员、契约、验证门禁）、业务对象 ID、项目、状态、步骤集合与 `evidenceRefs`。成员 ID 跨重试不变；同仓多个步骤可展开，不把一个成员等同于一个步骤 |
-| 步骤 | `stepId`、`memberId`、`access`、`dependsOn`、`blockedBy[]`（原因、来源 ID、解除条件）、`attemptId?`、`evidenceRefs`；区分依赖、权限、容量、锁和待核对，尚未运行时不造尝试 |
-| 关系 | 稳定 `id`、`from`、`to`、`kind`（派发、产出、消费、依赖、验证）、`sourceRef` 和状态；契约带 ID、修订、生产和消费步骤。门禁绑定当前修订及最新检查尝试，不从日志文字推边 |
-| 活动与动作 | 活动含来源、时间、尝试与公开摘要。可用动作由服务端给出目标、必要版本和禁用原因；用户选中对象、滚动位置和草稿不是调度事实 |
-
-协作关系或状态变更时，在领域事务内追加足以还原该时点的变更记录或快照，只作历史投影，不建第二个调度器。回放只包含 `cursor ≤ at` 时已经发生的事实及当时版本的证据；不能用更新后的 `work_conversation_items` 或当前文件补历史。旧记录缺失时显示“记录不完整”，越界游标明确提示不可用，不回退为实时。未具备可还原记录时隐藏播放控件并说明原因。
-
-进入回放后所有镜头标示“历史回放 · 只读 · HH:mm:ss”，保留实时草稿但禁止发送、派发、授权、调度和签收。只提供查看当时证据、定位和“回到实时”；新事件只增加提示。回到实时先刷新、核对收件人/引用/尝试与权限，不自动执行先前意图。断线与回放分开标示，断线显示最后确认时间，不把缓存快照写成“实时”。
-
-## 6. 前端信息架构与体验规则
-
-### 6.1 壳层
-
-```text
-┌────────────────────────────────────────────────────────────────────┐
-│ 项目与会话导航          会话标题 / 项目 / 成员 / 对话｜协作         │
-├──────────────┬────────────────────────────────────┬────────────────┤
-│ ＋ 新建会话   │ 对话：时间线 / 计划 / 成果           │ 上下文抽屉      │
-│ 最近会话      │ 协作：星图 / 蜂群 / 列表             │ 检查器 / 证据   │
-│              │                                    │ （可收起）      │
-│ 项目          │       协作脉搏 / 队列条 / 运行控制   │ 默认不抢焦点    │
-│  会话…       │ ┌ 唯一输入区：收件人/模式/引用/发送 ┐│                │
-│ ──────────── │ └────────────────────────────────┘   │                │
-│ 待处理 交付 团队│                                    │                │
-└──────────────┴────────────────────────────────────┴────────────────┘
+```json
+{
+  "expectedConversationRevision":12,"stepId":"S-P","planId":"PL-18","planVersion":1,
+  "digest":"ac18000000000000000000000000000000000000000000000000000000000001",
+  "reason":"首次回放超时，保留原订单证据，重新采集网关调用次数"
+}
 ```
 
-单仓不显示空的协作工作面，但项目选择器始终能「加入本次调查」。服务端确认升级为团队（`kind=team`）后，页头出现一级切换 `对话 | 协作`。对话页其下保留 48–52px 的协作脉搏：说明“谁在做什么、谁在等谁”，可直接进入协作。协作页将摘要并入工具栏，避免重复占高。仅有候选项目、提及另一个仓库或多个角色头像不触发升级。团队无活动时保留入口和上次结果，不播放假进展。
+202 回执如下。界面继续显示 `ATT-P1`，新尝试 `ATT-P2` 单列。仅复位当前工作回合中目标只读步骤和失效的验证指针，重算交付门禁。结算核对当前 Run、尝试和代次，旧进程迟到输出只进历史。旧尝试返回 409 `ATTEMPT_STALE`，有 hold、接管或恢复阻塞时返回 409 `ACTION_NOT_READY`。
 
-协作工作面包含 `星图 | 蜂群 | 列表` 三个镜头。星图看计划、契约、依赖与验证门禁；蜂群看实时并行、交接与返工；列表提供等价的无图操作和键盘/读屏路径。三者共享 §5.7 投影、选中对象、草稿与行动入口。点击节点只打开检查器；底部始终只有一份共享输入区，浏览不能改派。
-
-右栏只展示当前对象：成员执行状态、Diff、测试、计划、来源记录。即使右栏收起，对话和协作工作面仍能完成查看、追问、授权和交付。
-
-路由：
-
-- `#/`：会话首页；
-- `#/conversations/:id`：会话；
-- `#/conversations/:id?surface=collaboration&lens=star|swarm|list`：同一会话的协作工作面；`node` 和 `at` 可选，分别恢复选中节点和回放游标。不在 URL 携带草稿、投递对象或授权。首次进入默认星图，再次进入恢复上次镜头；对象已失效则说明原因，不选择其他成员代替；
-- `#/conversations/:id?view=team|delivery|activity`：兼容旧深入视图并映射到协作镜头/检查器，不返回“没有协作界面”的降级页；
-- 旧 `#/missions?mission=…`、`#/now`、`#/blueprint`、`#/team`、`#/deliveries` 继续可打开并映射到兼容对象，不用静默丢弃查询参数。
-
-### 6.2 会话与协作组件
-
-优先复用现有 React、CSS 变量、来源投影和真实事件，不新增一套 UI 框架。建议新域放在 `frontend/src/features/conversations/`，`App.tsx` 只负责路由与依赖装配。
-
-| 组件 | 职责 | 必须避免 |
-|---|---|---|
-| `ConversationPage` | 组合投影、时间线、上下文抽屉与唯一输入区 | 再复制一份全局状态或自行推断权限 |
-| `ProjectScopeProposal` | 显示建议加入的仓库、目的、只读范围、未选理由，允许选择部分或暂不加入 | 把注册仓库当成同意本次读取；把只读加入当作写授权 |
-| `ConversationSurfaceSwitch` | 单仓不显示；团队出现 `对话｜协作` 一级切换与真实摘要 | 用成员头像代替协作入口；单仓强行展示空星图 |
-| `CollaborationPulse` | 48–52px 微星图/摘要，展示真实执行、依赖与下一份契约，可直接进入星图 | 只做装饰动画；显示投影中不存在的进度、成员或阻塞 |
-| `CollaborationWorkspace` | `星图｜蜂群｜列表` 三镜头共享节点、边、选中对象、回放游标与输入区 | 三个镜头各自拼装状态；切镜头丢草稿或丢失真实阻塞原因 |
-| `RelationGraph` | 显示协调员、成员、共享契约与验证门禁；边标签说明派发/交接/依赖；支持筛选、缩放、小地图与节点聚焦 | 无边标签的纯装饰连线；把已阻塞联调画成通过；省略证据入口 |
-| `SwarmRunView` | 展示并行执行流、活动摘要、契约交接、阻塞与解锁条件，并可回放到持久事件 | 用模拟粒子/思考过程冒充活动；让并行只读越权写入或绕过门禁 |
-| `NodeInspector` | 展示选中节点状态、当前步骤、依赖、最近证据与尝试；动作是追问、看证据、定位会话、请求调整方案 | 在检查器中直接修改真实状态；把旧证据标为当前通过 |
-| `CollaborationList` | 按仓库与协调/验证分组；列包含节点与当前活动、状态、依赖门禁、最近证据、操作；↑↓ 浏览、Enter 查看，追问需单独操作 | 导航自动改变收件人；在窄屏或减少动态时丢失关系与操作 |
-| `ConversationComposer` | 收件人、时机、上下文、附件、草稿与幂等提交 | 运行中禁用整个输入；提交失败清空正文 |
-| `InputQueueStrip` | 每条队列的状态、编辑、撤回、换时机 | 把本地排队显示为已送达 |
-| `RunControlBar` | 当前成员/步骤、有效进展、停止本轮、暂缓后续、恢复调度、取消会话 | 用同一“停止”合并三种后果；省略“停止本轮会暂缓后续”的提示 |
-| `ConversationTimeline` | 正序记录、未读/回到最新、历史分页与锚点恢复 | 直播增量重复气泡、自动把阅读中用户拉到底 |
-| `ActivityGroup` | 将已结束工具过程折叠成真实短摘要 | 展示原始命令输出、JSON 或模拟“思考过程” |
-| `ChangeReviewCard` | 文件变更、原位 Diff、行引用与过期修订 | 脱离尝试/commit 呈现代码 |
-| `VerificationCard` | 测试、契约、仓库检查和联调的真实分组 | 把仓库检查汇总写成端到端通过 |
-| `PlanCard` / `ApprovalCard` | 计划版本、范围变化、步骤、验收、风险、后果与授权动作 | 在主动作区暴露 digest 等内部术语；普通“继续”消息触发授权 |
-| `TeamDrawer` | 稳定成员、角色、实际执行配置、阻塞原因 | 将模型档位冒充活动和进展 |
-| `RecoveryBanner` | 断线、停止未确认、未知结果、过期修订及人工核对入口；展示原始分类和证据 | 自动重放、自动把未知改成成功或抹去原记录 |
-
-保留 V4 的深/浅色语义、可读字号、来源签/接力线视觉语言和减少动态效果。V5 优先布局仍是会话与真实结果；但团队会话必须把协作作为可进入的一等工作面：页头 `对话｜协作`、协作脉搏、`星图｜蜂群｜列表`、节点检查器和共享输入区缺一不可。关系图、轨道与回放不再主导单仓首屏，也不能从团队会话中被删除或藏到无入口的历史页。视觉与交互基线见 `docs/design/v5-comparison.html`、`docs/design/v5-collaboration.html`、`docs/design/v5-swarm.html` 与 `docs/design/v5-list.html`；稿件只定义布局和语义，不替代真实数据、权限与状态规则。
-
-### 6.3 草稿、阅读位置与并发操作
-
-- 按会话保存一份草稿，包括正文、收件人、时机、动作、引用及已就绪附件 ID，输入变化即在本机保存，刷新或切会话后恢复并重验失效字段。发送回执只清除已确认的草稿版本，不覆盖发送期间输入的新文字。
-- `对话｜协作` 与 `星图｜蜂群｜列表` 切换保留选中节点、检查器、回放游标和草稿；`定位到会话` 返回对应时间锚点，不改变收件人。明确追问时添加 `contextRefs`，含 `nodeId` 和适用的 `stepId`、`attemptId`、`contractId`、`contractRevision`，显示为“关于：幂等键契约 v1”等可移除标签。返回实时后失效的引用须重选或移除。
-- 流式输出更新已有 item；加载旧页前记录首个可见 item 与像素偏移，插入后恢复。
-- 用户上滚、选中文字、展开来源或查看 Diff 时停止自动跟随；新增内容只提示未读。
-- 新事件不抢走焦点、不移动正在点击的行。模态确认锁定焦点；关闭后回到原触发位置。
-- 多个标签页编辑同一队列条目时使用版本校验；旧页保存得到过期提示，并在冲突恢复区保留其文本，不静默覆盖新版。
-
-### 6.4 键盘、无障碍与性能
-
-- 所有核心动作可用键盘完成；`Tab` 顺序遵循阅读与操作顺序。
-- 发送状态、队列接收、停止结果和错误使用合适的 live region 播报；不能每片输出都重复朗读。
-- 状态不能只靠颜色；图标、文案和形状共同表达。
-- 不支持的原生动作使用可聚焦的 `aria-disabled` 控件或相邻说明，并通过 `aria-describedby` 说明原因；不能用不可聚焦的原生 `disabled` 藏掉解释。按下不支持的 `Ctrl+Enter` 时保留正文、说明原因，不静默改成“本轮结束后”。
-- 中文输入法组词期间不发送；`Esc` 只关闭当前一层候选/浮层，不未经确认取消任务。取消会话必须二次确认并列出影响对象。
-- 减少动态效果时取消位移和脉冲，保留状态变化。
-- 节点、列表行与动作分别可聚焦，读屏能读到项目、当前步骤、状态和阻塞原因。画布放不下时先收起侧栏和检查器，再切换为列表与抽屉；保留上次镜头偏好，不靠裁切或无限缩小字号适配。队列与团队停止始终可达。
-- 以 3 仓和 12 仓两档验证：支持按项目聚焦、只看阻塞及追溯上游。聚合后标出隐藏的仓库数、阻塞数和跨组连线；过滤不能把被隐藏的前置条件显示为满足。保留手动平移、缩放与焦点，事件刷新不自动重排整张图。列表可纵向滚动定位所有节点。
-- 本地状态反馈目标：点击响应 ≤ 100 ms；正常本机环境持久化入队回执 P95 ≤ 300 ms；已缓存详情切换 P95 ≤ 150 ms；SSE 通知到投影刷新 P95 ≤ 1 s，均不含模型生成耗时。沿用 20 空间、200 在途、1,000 历史的 D10 基准。
-
-## 7. 多仓协作与质量门禁
-
-### 7.1 在保持质量的前提下改善体验
-
-以下规则是产品承诺，不能为“更像聊天”而放松：
-
-- 协调员根据目标选择最少必要项目，并公开说明为何需要或不需要其它项目。
-- 写入前有计划、对齐、验收条件和绑定当前计划的显式授权。
-- 一项计划中只有存在依赖的步骤等待；互不依赖的工作可并行。
-- 同一仓库同一时刻只有一个写入回合；Worktree、写锁和基线提交继续由现有调度器管理。
-- 跨仓请求只有在现有契约/事实不足以回答时发起，并包含目的、预期结果、阻塞性和消费步骤。
-- 答复不等于落实。契约依赖需匹配修订、消费步骤和专项检查，才可关闭。
-
-### 7.2 从单仓升级为团队
-
-1. 用户能从项目选择器主动加入仓库。系统从单仓调查发现额外依赖时，先在原会话给出建议，例如“退款回调由 PAY 处理，建议只读核对入口与去重表；WEB 不参与服务端回调，本次不读取”。提供“只读加入 PAY / 调整项目 / 暂不加入”。拒绝后继续可做的工作，结论标明未核对范围。
-2. 已明确选中的项目直接组织只读调研；新增项目逐项用 `include_project` 校验目的和版本。只读加入本身既不改变原计划，也不授予写入。已有授权仅覆盖原计划中未变化的步骤，独立工作可以继续。新增成员不等于新增计划步骤。
-3. 需要写入时进入团队方案：项目、步骤、负责人、依赖、文件范围、验收条件、风险和是否需要联调。
-4. 用户确认并授权当前计划版本后才派写回合。将新仓纳入执行计划、扩大写范围、改变依赖或验收条件均生成新计划修订与授权对象。修订取代旧版后停止派发旧版新步骤，在途结果保留原版本，不跨版自动采信。
-5. 用户仍停留在同一条会话；页头出现 `对话｜协作` 切换与协作脉搏。协作工作面直接展示协调员、成员、计划步骤、共享契约、依赖、阻塞、尝试与验证门禁，而不是把这些关系压成成员标签或只留在右栏。
-6. 协作工作面提供 `星图｜蜂群｜列表` 三种镜头：星图看关系、契约和门禁，蜂群看并行执行、活动流和交接，列表提供键盘/读屏等价路径。三者必须由同一服务端投影派生，保持相同节点 ID、状态、契约修订、阻塞原因和证据引用；切换镜头不新建会话、不丢失选中对象与共享草稿。
-7. 图中的节点、边与检查器动作必须可追溯：状态来自持久步骤/尝试，阻塞边绑定真实依赖，契约交付匹配修订与消费步骤，联调门禁只引用当前修订最新尝试。没有证据时显示“未记录/待验证”，不得用动效、粒子或文案补造进度。
-8. 协作是团队会话的能力，不要求单仓用户进入星图；窄屏或减少动态模式下可以用列表 + 检查器抽屉替代画布，但不得删除协作入口、状态含义或操作路径。
-
-#### 7.2.1 从依赖到真实执行
-
-1. **先定依赖再授权。** 复用 `mission_steps.depends_on_json`，按计划内稳定步骤 ID 读写。结构化计划要明确 `dependsOn`，无依赖才用 `[]`；不能将缺失字段、未知步骤、跨计划引用、自环或循环默认为空。未核实的旧计划保留原证据，补齐并复核后才可启用并行。摘要覆盖计划来源、步骤 ID、项目、读写模式、允许路径、依赖、契约要求和验收条件；排除动态的尝试 ID、锁、阻塞和证据，避免每次状态更新都要求重新授权。
-2. **按就绪集合派发。** 复用 `backend/src/collaboration/plans.ts` 的依赖判断和原有容量、写锁机制，不另建队列。每次完成、交接、恢复或返工后重算就绪集合；同一领取事务校验投递优先级、计划版本、授权、上游验收/显式豁免、契约、暂缓、租约与容量。独立仓可同时领取，同仓写串行，重复事件不重复启动。无就绪项时区分等待、失败和全部完成，不能把“没找到 pending”判为通过。
-3. **区分三个结果。** 契约版本匹配只表示输入已就绪；权限、锁等门禁满足才可运行消费步骤；当前消费尝试完成专项检查，且每项必验明确通过，才算落实跨仓事项。契约修订变化时只使受影响的下游证据过期，旧尝试晚到不得解锁新版。
-4. **示例口径。** 方案 v1 只允许 ORDERS 写入；PAY 已定位退款入口，等待契约 v1 后仅做只读比对并提交风险结论。若需修改 `PAY/src/refund.ts`，展示“待方案 v2 授权”，不预告自动写入。联调验收区分“修复重复下单”和“复现并记录退款风险”，未修复的退款不能标为已解决。
-
-### 7.3 成员身份与公开交流
-
-- 成员头像、名称和角色来自已有自定义 Agent/仓库默认 Agent；若未配置，使用项目角色名，不虚构人格。
-- 每次运行在详情展示实际 Harness、模型/配置快照、版本和尝试 ID。运行中的模型切换不在本版范围。
-- 成员公开发言来自真实执行输出或明确的结构化 outbox，不拼接模拟对话。
-- 主时间线默认显示结论、责任成员和需要用户动作；技术往来、契约交接与阻塞证据可在协作工作面的节点检查器或列表展开。
-- 协调员汇报引用真实记录序号；来源签仍是打开原文的入口。
-
-### 7.4 路由与定向派发
-
-按确定性优先顺序路由：
-
-1. 用户明确选择的收件人和动作；
-2. 当前回复/问题绑定的协作事项或步骤；
-3. 当前任务唯一的在途负责人；
-4. 只有无法由以上规则判断时才由协调员选择最小相关成员。
-
-用户定向请求与内部协作消息都创建可追踪投递：
-
-- 只读核查（`requestedAction=investigate`）：可创建受限 investigation turn，输出带文件、记录和提交证据；不改变计划授权。
-- 只做方案（`requestedAction=plan`）：可调查并产出草案，不自动替换正在执行的版本、改变权限或派写回合。
-- 请求修改（`requestedAction=modify`）：必须是当前已授权步骤，或先生成方案修订等待授权。
-- 普通留言（`requestedAction=message`）：明确标为留言；“已记录”不表示成员已读或会改变行为，也不假造工作回合。
-- 因忙碌、预算、未授权或状态受阻未派发时，给出实际门槛与入口，不静默丢弃。
-- 收件人与动作由预览后的结构化字段提交；模型只能据确定性规则给出预览，不能仅凭文本中的 `@名称` 暗中决定收件人。
-
-#### 已实现的自动协调闭环（schema v29）
-
-- 团队会话的自动收件人（`mode=auto|coordinator`）提交 `ask`、`investigate`、`plan`、`modify` 时创建持久协调状态（`conversation_coordinator_states`）与作业（`conversation_coordinator_jobs`）。`route` 作业只选择完成目标所需的最少仓库，记录每仓纳入理由/关注点及全部未选仓库的排除理由；被排除仓库不创建调查作业或 attempt。
-- 每个入选仓库各自创建只读调查作业并在隔离 worktree 执行，DSH 显式传 `--permission-mode read-only --approval-policy never`。全部调查完成后，`ask`/`investigate` 生成带证据与排除理由的协调报告；`plan`/`modify` 创建 `plan` 作业，复用既有方案解析、依赖/循环校验和契约校验，生成待授权方案并停在 `awaiting_authorization`，授权前写 attempt 为零。
-- 只有失败作业可经 `retry_job`（`kind=v5_coordinator_job`）重试；重试某个失败仓库调查时保留其余已完成证据。服务重启把遗留 `running` 作业标记 `failed` 并注明“未自动重放”，保留旧证据等待显式重试；协调引擎容量暂忙时 `route` 作业与目标输入原子回到 `queued` 并重新调度。
-- 同一会话已有活动协调流程或待签收交付时，新目标以 `waiting` 入队，前序流程完成/交付签收后自动激活。尚未授权（`proposed`/`blocked`）的旧方案收到新的显式 `plan`/`modify` 目标时标为 `superseded`，取消旧流程的排队/运行作业；取消会话、撤回排队目标或把目标改为定向成员也会取消受影响的协调状态与作业，撤回只影响该目标自己的工作流。
-- 已签收交付上的自动收件人只读追问保持 `toolMode=none`，只读取冻结交付证据，不创建新的协调工作流。协作工作面以状态条和星图/蜂群摘要显示阶段、选仓/排除理由、逐仓状态/证据、当前作业/错误；失败的 V5 协调作业在门禁面板可重试。
-
-### 7.5 失败、返工与不中断
-
-- 某仓测试失败时，优先把具体失败派回原负责人/原工作上下文；修好后由原检查角色复验。
-- 被失败步骤阻塞的下游等待；无依赖的步骤继续，不被全局暂停。
-- 返工保留失败尝试和证据，不复用已失败结果。
-- 只有范围、权限、不可逆动作或方案冲突才升级给用户；普通项目问题由协调员组织答复。
-- 重试分三类：不重新执行进程的传输/通知重连、创建新 `attemptId` 的重新执行、基于新方案返工。界面不得混写，旧尝试证据不得被重试覆盖。
-
-### 7.6 交付与后续修订
-
-- 交付按原始验收条件逐项映射到步骤、项目、尝试、检查与结论。
-- 未覆盖条件、当前必验联调未通过、待决策、未解决协作事项、在途回合和未完成归档都阻止签收。
-- 签收只记录用户决定，不自动合并或发布。
-- 签收冻结交付物、报告与证据，不冻结未归档会话的问答。保留“基于交付 v1 追问”，只读已签收证据，不读当前工作树、不启动修改、不新建修订；证据不足时直说。要求改动时提示“继续修改”，显式调用 `continue_revision` 后才创建关联 MissionEpisode 与下一交付修订草稿，重新走范围授权。已取消或归档会话仍只读。
-- 同一会话展示 `交付 v1 → 请求继续修改 → 方案 v2 → 执行 → 交付 v2`；旧修订、报告和签收证据只读保存，可对照但不会变成当前。
-
-### 7.7 高可用验收矩阵
-
-| 故障点 | 期望行为 |
-|---|---|
-| 空闲/排队时服务重启 | 会话、草稿、队列、计划和授权保持；恢复后不重复入队 |
-| 模型已启动后进程被服务重启打断 | `RunState` 合法进入 `failed/canceled`；`run_attempts.recovery_state` 按证据记 `interrupted` 或 `unknown`；保留公开输出和部分产物；`unknown` 不自动重试 |
-| 用户提交输入时网络中断 | 客户端保留草稿与 `clientId`；重试返回同一持久记录 |
-| 输入进入 `handing_off` 后崩溃 | 原输入转 `unknown`，不重新领取；人工核对后才能新建输入 |
-| SSE 断线后恢复 | 显示最后确认时间；按游标/投影补齐缺失事件一次 |
-| 终结/归档回调超时 | 持久 lease 到期后幂等重试；旧回调被 fencing 拒绝 |
-| 联调进行中服务崩溃 | 最新 attempt 为中断/未知，门禁不沿用上次通过 |
-| 某仓返工后计划/提交变化 | 旧验证、报告、联调和签收动作失效；仅受影响项重验 |
-| 协调员忙或调用失败 | 容量暂忙时 `route` 作业与目标输入原子回到 `queued` 后重试；失败只重试失败作业并保留已完成调查；重启遗留 `running` 作业标 `failed`、不自动重放，不重复派发项目工作 |
-| 引擎控制能力丢失/升级 | descriptor 失效并重新探测；不支持的动作禁用并说明原因，已提交的显式插话明确拒绝或让用户重选时机，不能沿用旧能力或静默降级 |
-
-## 8. 兼容、迁移与工程边界
-
-### 8.1 渐进迁移
-
-1. 新域先与旧执行层并行接入：单仓 V5 会话创建内部 MissionEpisode 并复用现有 Run/Worktree/证据；用户在首版无需感知 Mission。
-2. 数据库迁移只新增表和必要关联，不删除旧表或旧事件，不改写旧授权与验收事实；历史 `(runId, attempt)` 保持可读，不伪装成新增的不可变尝试账本。
-3. 旧 Mission 在会话列表显示为“历史任务”，打开后继续使用原详细页；新版详情用只读兼容视图适配，不为浏览操作创建 `mission_links`。未完成旧任务可按原流程继续，也可显式接手创建新会话并完成一次事务迁移，但不能自动迁移授权。
-4. 旧 `/api/v1/missions/*`、`/conversations/:missionId/commands`、SSE 事件和深链保持可用；新前端只通过 `POST /legacy-missions/:id/claim` 接手旧任务，不继续扩张旧分支。
-   - **先验证可完成，再允许接手。** 旧任务页与 `claim` 事务都按未完成事项检查所需能力（团队调度、返工、联调、签收、恢复等）。不满足时说明缺项、保留“在原流程继续”，服务端返回 `CAPABILITY_UNSUPPORTED`，不得写链接、搬迁暂缓或冻结旧入口。空闲不等于可迁移。
-5. 新代码进入独立模块，避免继续把逻辑堆入 `App.tsx`、`WarRoomCanvas.tsx` 和 `run-manager.ts`：
-   - `backend/src/work-conversation/`：聚合、调度门禁、队列、附件、投影、命令、人工核对与恢复；
-   - `backend/src/work-conversation/collaboration-store.ts`：交付修订与决定、联调 attempt、协作事项、项目接管、回放快照与待决策/失败作业持久化；
-   - `backend/src/delivery/`：交付门禁与要求；
-   - `backend/src/harnesses/`：descriptor、协议、PI/DSH/OpenCode driver；
-   - `backend/src/runs/attempt-ledger.ts`：不可变 `run_attempts`、lease/fencing 与恢复对账；
-   - `backend/src/routes/conversations.ts`：新 facade；
-   - `backend/src/collaboration/joint-tests.ts`：接持久 attempt，不保留仅内存真相；
-   - `frontend/src/features/conversations/`：V5 页面与组件；
-   - 现有 `conversation/` 保留为 Mission 级历史/归档服务，不与其混淆。
-
-### 8.2 兼容与测谎规则
-
-- 旧数据缺字段显示“未记录”，不补造 V5 状态。
-- 老任务没有成员绑定、原生会话、不可变尝试或联调 attempt 时，不能显示已绑定/可续接/已联调。
-- 切换 Mission 所有者时绝不能同时写 `mission_decisions` 暂缓与 `conversation_dispatch_controls`；若任一旧回调尚未结束或存在未完成 takeover，先等待空闲完成迁移。当前 Mission 级暂缓不是阻塞项，按 `claim` 契约原子迁移为会话级暂缓。
-- 旧 CSS 类名仅供兼容测试迁移，新测试优先使用可访问名称和稳定 `data-testid`/对象 ID。
-- `RELAY_*` 环境变量、`.relay/`、`relay.*` 存储键、API 前缀、幂等键继续兼容；新变量优先 `MATRIX_*` 并提供旧别名，不阻塞本次先复用既有名称。
-- V5 会话首页与 M1–M4 路径已实现。旧任务接手仍由 `legacyClaimCapabilities` 按能力 fail-closed：单仓空闲旧任务满足条件时可迁移，非终态多仓、待联调/验证/决策/交付等旧任务继续保留原入口（`team_claim` 尚未开放）。旧入口在等价能力验证前保持可达，不能因首页已切换就自动切写归属。
-
-## 9. 验收场景
-
-### 9.1 端到端场景
-
-| 编号 | 场景 | 必须观察到的事实 |
-|---|---|---|
-| A01 | 从零进入单仓代码调查 | 选仓库即可发送；不要求空间/任务类型；真实读取仓库并给出文件、行号与结论；源仓库无改动 |
-| A02 | 连续追问与只读修订 | 同一成员/逻辑绑定继续回答；M1 验收并明确标注“上下文由 Matrix 重建”，M2 对 `continueNativeSession=supported` 的引擎验收原生续接并如实标注；引用前次结论；新的只读调查仍不修改代码 |
-| A03 | 调查转开发 | 调查生成方案；未授权时 0 个写回合；授权当前计划版本并绑定内容摘要后才启动；口头“继续”或 `@WEB` 不触发写入 |
-| A04 | 忙时排队与撤回 | 忙时输入立即收到持久回执；未进入 `claimed/handing_off` 前可编辑、改时机、撤回；草稿仅在确认后清除；刷新/重启不丢 |
-| A05 | 实时插话能力诚实 | 引擎确认接收才显示“已送入”；观察到进入后续活动或可靠采用信号才显示“已应用”；不支持引擎禁用插话并保留“本轮结束后”选项，`Ctrl+Enter` 不静默降级 |
-| A06 | 三种停止控制 | 停止本轮先暂缓再终止精确目标尝试，保留已生成内容与队列，确认终态后才显示“已停止”；暂缓后续让当前结束但不派新回合，仍可入队；取消会话经确认后永久取消，未送达输入保留只读 `canceled` 回执 |
-| A07 | Diff 行审阅 | 点击具体文件/行生成绑定 commit、区间和 patchHash 的上下文；修订变化后旧引用标过期 |
-| A08 | 定向派发与引用区分 | 普通 `@WEB` 不派活；显式收件人与 `investigate` 产生真实只读回合、成员署名和独立回执；`modify` 未授权时只生成计划修订；不满足权限时说明门槛 |
-| A09 | 双仓共同开发与协作工作面 | 协调员选必需项目、计划对齐、显式授权、并行实现、验证与签收；源仓库不自动合并；团队出现 `对话｜协作`，星图/蜂群/列表对成员、契约、阻塞、门禁和证据保持一致；切镜头与刷新不丢草稿、镜头和选中对象 |
-| A10 | 失败只返工责任仓 | WEB→API 真实调用失败后只重做责任步骤；独立步骤继续；原负责人/检查角色复验；旧证据失效 |
-| A11 | 签收后追问与修改 | 签收 v1 后仍可基于 v1 证据追问，不开启写回合或新修订；显式 `continue_revision` 才生成 v2；v1 报告与签收保持不变；v2 重新经过范围授权和验证 |
-| A12 | 运行中崩溃恢复 | 服务重启后在途 `RunState` 合法收敛，`recovery_state` 为 `interrupted` 或 `unknown`；`unknown` 不自动重试；队列保留；公开输出与部分产物可核对 |
-| A13 | 联调中断与旧签收 | 新联调 attempt 运行或中断期间门禁保持关闭；旧通过报告不使当前修订可签收；晚到旧回调因 attempt/generation/lease 不匹配被拒绝 |
-| A14 | 旧数据与深链兼容 | 旧任务、授权、交付、回放、链接仍可访问；模拟空闲但待联调且 V5 不支持的旧任务，接手被拒且原流程可继续；满足能力后才能原子切换，不继承旧授权 |
-| A15 | 键盘、缩放与减少动态 | 核心路径键盘可完成；星图/蜂群可用列表与节点检查器等价访问；中文组词不误发；不可用动作有可读原因；浅/深色、英文、200% 缩放、减少动态无阻断；无新增横向溢出 |
-| A16 | 附件生命周期与能力诚实 | 首句带截图，上传失败再试只生成一个会话、一条输入；不清正文；MIME/大小/数量超限在上传或发送前说明；附件按引擎和时机启用；已送达输入引用不可删除 |
-| A17 | 基础对话与实际入模 | 纯概念问答不调用仓库工具；只做方案不写入，下一句不继承限制。暂缓时排 A、B、C，撤回 B，再只投 A；断言重建提示词、摘要和附件都不含 B、待发 C 或其他成员留言。执行目标不因最新未投递修改请求改变 |
-| A18 | 跨仓范围与定向交互 | 拒绝加入 PAY 时不读 PAY；同意只读后出现协作入口。写给 ORDERS 的草稿在查看 PAY、契约、门禁时不变；明确追问 PAY 才预填目标和引用，不直接发出。旧尝试结束前后竞态不误投，新步骤不抢先于待发追问；团队停止显示实际对象和数量 |
-| A19 | 三仓真并行与依赖变更 | 容量充足时 ORDERS 和独立 WEB 的尝试确有时间重叠，PAY 等契约。旧版本交付不放行，新版本只允许计划内只读核对；未经新授权 PAY 写入为零。ORDERS 失败不阻断 WEB。缺失依赖、环及重复领取有反例 |
-| A20 | 回放、断线与规模 | 在契约交付前回放，实时已交付也不能在历史提前看到；切镜头保留同一游标，历史不发命令，返回实时重验草稿。断线显示最后确认时间；12 仓、1366×768 与 200% 缩放下能从列表定位跨组阻塞、证据和团队控制 |
-
-### 9.2 确定性测试层
-
-- **后端状态机**：输入全量迁移、`claimed/handing_off` 占位与 CAS、幂等冲突、停止/暂缓/恢复/取消、不可变尝试与步骤、人工核对 revision、lease/fencing、重启对账、旧修订拒签。
-- **Adapter 协议**：为 PI RPC、DSH 原生会话续接与 ACP、OpenCode 能力探测提供可控 fake fixture；fixture 只证明 Matrix 处理逻辑，不冒充真实能力。
-- **真实引擎**：真实 PI 1.8.0 已跑通 V5 A01/A02/A04/A06（RPC 调查、插话、停止与原生会话续接）；真实 DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传）已同时作为协调/调查/执行引擎跑通自动选仓→逐仓只读调查→方案→显式授权→ORDERS/WEB 写入→PAY 只读核对→联调→签收→重启恢复，并由 headed Chrome 实机验证同一链路；OpenCode 的 V5 全链路、真实引擎附件解析、非终态多仓旧任务接手、12 仓/200% 缩放/读屏人工走查仍未验证并保持边界标注。
-- **浏览器**：Playwright 覆盖 A01–A20 的界面断言、状态文案、焦点、草稿与不可用原因；专门断言单仓只显示加入项目入口、团队切换保留草稿/选中对象、三镜头同一投影、列表键盘路径与减少动态；截图记录深/浅色。并行性、输入实际内容和写入次数须单独核对尝试账本、测试驱动收到的请求及工作树。
-- **故障注入**：在响应前/后断开网络、在 `handing_off` 前后 kill -9 近似重启、租约过期后释放旧回调、旧暂缓 ID 重试、联调中途终止、SSE 丢事件。
-- **基准**：保留 `benchmark:cockpit`、`benchmark:conversation`、`benchmark:source`，增加输入确认到队列可见与跨重启恢复测量。
-
-现有入口继续作为回归基础：
-
-```powershell
-npm run typecheck
-npm test
-npm run build
-npm run test:acceptance
-npm run test:v5
-npm run test:v5-ui
+```json
+{"retryId":"RT-P2","stepId":"S-P","previousAttemptId":"ATT-P1","state":"queued","conversationRevision":13}
 ```
 
-真实引擎另行显式启用（消耗模型额度）：
+### 7.4 验证、返工、签收与修订 · 沿用现有 V5 动作
 
-```powershell
-$env:RELAY_REAL_ENGINES = '1'
-npm run test:v5-real-pi
-npm run test:real-engines
-npm run test:real-multi
-npm run test:real-managed
+打开 `#review` 对照交付卡。当前修订从 `currentDelivery` 取，历史修订查 `deliveries[]`。证据读 `evidence.steps,contracts,evidenceItems,verification,joint`。现场、交付报告和签收弹窗均显示同一修订的提交、检查与未解决项。
+
+- 示例 ORDERS 的 20 次并发只创建一笔。PAY 同一 `refundId` 重放两次，若网关被调用两次，应写“已复现重复退款风险”。验收条件为记录风险时可据实完成只读核查。条件为“网关仅一次”时仍判失败，阻止签收。补丁、用例失败、未执行和超时各有独立状态。
+- 至少两个不同项目有 `write + done + accepted` 步骤，或 `RELAY_INTEGRATION_REQUIRED=true` 时需要跨仓联调。必需联调要求至少两个已验收写项目和两个有可验证提交的项目。单写仓加 PAY 只读回放时，关闭强制联调即可按可选联调处理。此时一个写项目有可验证提交、Runner 有效且其他启动条件满足，也能发起联调。用 `RELAY_INTEGRATION_RUNNER` 配置执行器。按 `jointTest.required,requiredReason` 标注必需或可选，按 `canRun,canRerun,runner,blockers` 和当前调度状态控制按钮。[门禁实现](backend/src/work-conversation/collaboration-model.ts#L435) · [联调执行器](backend/src/collaboration/joint-runner.ts)
+- 以下动作均发 `POST /conversations/:id/actions`。共同字段 `deliveryRevisionId,digest` 取同一个 `currentDelivery.id,digest`，建议携带 `expectedConversationRevision`。动作与额外字段平铺。成功 HTTP 200，刷新 `conversationView`。
+
+| 动作 | 额外参数 | 结果和后续 |
+| --- | --- | --- |
+| `run_joint_test` | 首次省略 `previousAttemptId`，重跑传 `jointTest.latest.id` | 返回 `attempt,jointTest`。收到 `joint.updated` 后重取 `jointTest.latest,history` 和 `deliveryGate.blockers`。`queued / running` 一律阻断签收。必需联调须当前结果为 `passed`。可选联调的 `stale / failed` 本身不阻断签收。展示失败项目、检查和历次结果 |
+| `rework` | `stepId,reason` | 当前 `pending` 且无在途尝试时复位责任步骤、下游和受影响契约。返回 `affectedStepIds,delivery,decision`，旧交付变 `rework_requested` |
+| `accept_delivery` | `actionId,reportSeq,reason?` | 绑定最新报告。计划已授权、验证有效、待办与恢复已关闭、无在途并且 `deliveryGate.blockers=[]` 时可签收。返回 `delivery,decision`，冻结证据，完成当前回合 |
+| `continue_revision` | `reason` | 已签收、无在途尝试和活动接管后开启新回合。返回 `previousDelivery,missionId,episode,delivery,decision`。保留会话 ID，下一版从 `draft` 开始，发新目标再审方案 |
+
+例如用户确认当前报告为 `DLV-18`，提交下列请求。此处用交付摘要。200 后检查 `{"delivery":{"id":"DLV-18","state":"accepted"},"decision":{"action":"accepted"}}`，随 `delivery.updated` 刷新。409 `VERSION_CONFLICT` 展示新报告供再审，409 `ACTION_NOT_READY` 按 `details.blockers` 引导处理。签收记录用户决定，Git 合并和发布有各自入口。签收后可按 `deliveryFollowup` 的能力用冻结证据追问。[签收逻辑](backend/src/work-conversation/service.ts#L5926) · [操作组件](frontend/src/features/conversations/ConversationActions.tsx)
+
+```json
+{
+  "action":"accept_delivery","deliveryRevisionId":"DLV-18",
+  "digest":"de18000000000000000000000000000000000000000000000000000000000001",
+  "actionId":"ACT-18","reportSeq":48,"expectedConversationRevision":17,
+  "reason":"签收订单并发修复和支付风险复现记录"
+}
 ```
 
-新测试命令应提供稳定脚本名并有明确文档；默认测试不消耗真实模型额度。任何人不得把 fake CLI 通过、后端 API 成功或含模型名文本的截图，写成“真实前端交互已验证”。
+<a id="catalog"></a>
 
-### 9.3 完成定义
+## 8. 设置、供应商、角色与图片
 
-一个工作包只有在以下条件全部满足时才完成：
+### 8.1 现有配置边界
 
-1. 用户可见行为、错误和恢复路径都有服务端事实支撑；
-2. 新动作有幂等与版本/权限校验，崩溃和重复投递有测试；
-3. `npm test`、相关浏览器场景和真实引擎 smoke 按范围通过；
-4. 旧任务、旧 API 和深链回归不退化；
-5. 文档列出已验证的真实引擎/版本、未验证项和已知限制；
-6. 不靠新面板数量宣称体验完成，必须演示用户从第一句话到实际成果的连续路径。
+- `GET /config` 取有效配置。`PUT /config` 提交完整 `config` 对象。`GET /engines/config` 区分 `native,override,providers,reasoningOptions`。`PUT /engines/:harness/config` 接收 `model,provider?,reasoningEffort?,syncNative?`。原生写入默认开启，现有 `saveEngineConfig` 固定传 `true`。只保存平台覆盖时需扩充客户端并显式传 `false`。
+- `GET /harnesses` 对 PI、DSH、OPENCODE 执行探测。`probe.state=ok` 后再看 `enforcedReadOnly,nativeSteer,streaming,attachments`。PI 的原生插话需 RPC 句柄，DSH 忙时优先宿主队列。OpenCode 的强制只读仍为 `unverified`。现有 `POST /agents` 使用 `name,role,systemPrompt,harness` 等字段创建项目 Agent。[配置路由](backend/src/routes/config.ts) · [探测器](backend/src/harnesses/probe.ts) · [Agent 路由](backend/src/routes/agents.ts)
 
-## 10. 实施顺序
+### 8.2 Studio 提案 · 先探测，再开放发送
 
-里程碑用于分配验收责任，不要求重做已经有证据的路径。现有 M1 与部分 M2 先做回归和缺口修复，实际下一步见 §11。每个包保持可构建、可运行。
+打开 `#providers`、`#models`、`#agents` 或 `#bots`。设置集合遵循 `GET` 列表 `{items,nextCursor}`、`POST` 新建 201 `{item}`、单项 `PATCH` 200 `{item}`。改动带 `expectedVersion`。以 `studio.catalog.updated` 里的 `catalogRevision` 触发刷新。以下示例均需 `catalogWrite` 等对应开关。
 
-### M0 · 能力探测与架构基线
+| 操作 | 接口和主要字段 | 页面验证 |
+| --- | --- | --- |
+| 登记供应商 | `POST /studio/providers`，传 `name,protocol,endpoint,credentialRef?,enabled`。可选 OpenAI 兼容、Anthropic Messages、Gemini、Ollama | 服务只访问批准的地址，凭据由后端按引用读取。设置回显脱敏地址和 `credentialState`。修改连接后重探 |
+| 探测目录 | `POST /studio/providers/PV-1/probe`，正文 `{"expectedVersion":2}` | 读取 `probeId,expiresAt,items[].code,name,imported,capabilities`。按能力筛选，已导入项禁选，全选仅作用于可选项 |
+| 批量导入 | `POST /studio/providers/PV-1/import`，正文 `{"expectedVersion":2,"probeId":"PB-1","codes":["chat-vision"]}` | 读 `items,skipped,catalogRevision`。按供应商和代码去重。批次过期重探，无法列举时手工登记 |
+| 手工声明 | `POST /studio/models`，正文见下 | 读取服务分配的模型 ID 和版本。窗口以 token 整数传。显示单位 1 K 按 1024 换算 |
+| 单模型验证 | `POST /studio/models/mdl-vision/probe`，正文 `{"version":1}` | 200 返回 `model,catalogRevision`。声明能力与实测取交集。目录再查 `GET /studio/targets`，失效目标显示原因 |
+| 建 Agent 或 Bot | `POST /studio/profiles`，传 `kind,name,bio,glyph,harness,modelId,reasoningEffort?,enabled` | Agent 另设 `command,args,cwd,permission`，权限 `read / ask / workspace`。Bot 另设模板、项目和 `files / images / checks / preview / write`，写入还需文件权限和工程授权 |
+| 试聊或停用 | 试聊打开预选目标的空草稿，发送时才进入 [§5](#studio)。停用用单项 PATCH | 本机默认对象、角色默认模型、本轮显式选择分开保存。被空间、任务或在途操作引用时显示 409 `RESOURCE_IN_USE` 的关联项 |
 
-- 为 PI 1.8.0、DSH 0.3.0-rc.3、OpenCode 当前版本写可复现握手 spike：
-  - PI RPC 的 prompt/steer/follow_up/abort/clear_queue、原生会话续接和 `agent_settled`；
-  - DSH headless `--session-id` 续接及只读权限实际生效范围；ACP/SDK 是否满足插话另列实验，不提前承诺；
-  - OpenCode 当前协议、原生会话续接、只读/插话与附件能力。
-- 固化三态 descriptor、分时机附件能力、可复现证据引用、fake fixture 和真实 smoke 报告；给出不支持动作的诚实降级。
-- 确定 `work_conversations`、`conversation_dispatch_controls`、`user_input_queue`、`run_attempts`、`run_attempt_steps`、`reconciliation_records`、`harness_bindings`、`work_conversation_items`、`attachments`、`joint_test_attempts` 的迁移与旧模型桥接草案。
+```json
+{"providerId":"PV-1","code":"chat-vision","name":"图文排查","contextWindow":131072,"vision":true,"reasoning":true,"enabled":true}
+```
 
-### M1 · 单仓会话首个可用切片
+### 8.3 Studio 提案 · 多模态与逐轮指标
 
-目标：用户选一个仓库，说一个需要读代码的问题，得到有文件和行号的回答；可以连续追问；忙时可排队、编辑、撤回、停止本轮、暂缓后续、恢复调度和取消会话；至少 PI 路径真实可用，DSH/OpenCode 不支持的交互明确降级。M1 只依赖宿主队列与宿主停止，不要求原生插话。
+无会话 ID 时先发 `POST /studio/conversations` 和 `{"projectIds":[]}`。用 [§3.4](#v5) 上传并保存已就绪的图片。向 `POST /studio/conversations/:id/inputs` 发下例，202 后按回执查实际模型、版本与推理强度。能力不兼容时保留图片和草稿，允许换目标或移除。
 
-交付：
+```json
+{
+  "expectedConversationRevision":0,
+  "input":{
+    "clientId":"img-1","body":"","projectIds":[],"route":"reply","attachmentIds":["ATT-PNG"],
+    "target":{"kind":"engine","id":"eng-pi","version":2,"modelId":"mdl-vision"},
+    "reasoningEffort":"medium"
+  }
+}
+```
 
-- 新会话聚合、迁移、创建/输入/投影 API；
-- 独立会话壳与输入区，不要求空间/任务/托管；
-- 真正只读仓库调查与真实工具活动；
-- `user_input_queue` 持久状态机与投递占位，编辑/撤回/停止本轮/暂缓后续/恢复调度/取消会话/未知输入核对；
-- 会话级调度暂缓与精确目标尝试停止，先写暂缓再发信号；
-- PI 真实逻辑绑定与公开上下文续问，并明确标注“上下文由 Matrix 重建”；原生会话续接留到 M2；已有 JSON 执行作为兼容路径；
-- 记录停止/重启/网络失败和 A01/A02/A04/A06 测试；崩溃恢复先覆盖宿主队列与 fake 故障注入边界。
+样例要求 `reply,directEngine,visionInput,turnReasoning` 已开，适配器和模型已验证对应能力。空正文仅允许带受支持就绪图片的 `reply`。离线页演示 JPEG、PNG、WebP 最多 4 张、每张 ≤8 MiB，真实上限取 HTTP、服务、目标和模型限制交集。服务复查文件签名、解码尺寸、字节和归属，按上传选择顺序交给模型。推理强度优先本轮，其次档案与模型默认值，固定强度省略字段。
 
-验收演示必须以真实 PI 完成；fake 只做故障注入。
+例 `generation.usage` 如下。按同一生成 ID 计算上下文 `32768 / 131072 = 25%`、TPS `1000 × 120 / 3000 = 40`、缓存读取命中率 `8192 / 32768 = 25%`。耗时只计有效生成。未完成或缺可靠实测时 TPS、缓存率显示 `—`。确认零命中才显示 `0%`。上下文估算标注 `estimate`。分母缺失或为 0 时显示 `—`。
 
-### M2 · 连续工作与原生互动
+```json
+{"inputTokens":32768,"outputTokens":120,"cachedInputTokens":8192,"generationMs":3000,"contextWindow":131072,"source":"provider"}
+```
 
-- 调查 → 方案 → 显式授权 → 执行 → 测试/Diff → 追问的连续路径；
-- Diff 行上下文引用、过期修订处理；
-- PI RPC 原生插话与原生会话续接，DSH 原生会话续接，OpenCode 按实测启用；
-- 附件、图片、模型/profile 实际能力诚实展示，含按时机启禁用与删除边界；
-- 旧任务兼容入口与显式 `claim` 迁移、授权/交付/深链回归与专业操作台可达；
-- 覆盖 A02（原生续接变体）、A03/A05/A07/A15/A16/A17；A14 先验收兼容读取、能力不足时拒绝接手和已覆盖的单仓迁移，多仓成功迁移留到 M4。
+<a id="workflow"></a>
 
-### M3 · 会话内的多仓团队
+## 9. Studio 提案 · AI 编排、人工门与定时任务
 
-- 单仓升级团队、稳定成员、确定性路由和显式定向派发；先按 §7.2.1 持久化真实计划依赖、校验授权并调度就绪集合；
-- 按 §5.7 扩展 `ConversationProjection`/SSE 与协作投影，先跑通列表和节点检查器，再用同一数据实现星图、蜂群与历史回放。列表是开发顺序，不是团队发布终点；
-- 团队会话实现 `对话｜协作` 一级切换、协作脉搏、`星图｜蜂群｜列表` 三镜头、节点检查器和唯一共享输入区；单仓不显示协作入口，窄屏/读屏可用列表等价访问；
-- 浏览节点只更新检查器。`追问成员` 在本地准备有来源的草稿，`查看证据` 与 `定位到会话` 只读；明确提交追问或请求调整方案才发送命令。历史回放不能触发操作；
-- 主对话写结论，协作工作面呈现真实关系与流动；调查、计划、协作事项、决策、接管和交付全部回到同一会话的持久记录；
-- 定向请求不因协调员忙而 409；普通 @ 与派发回执不会混淆；
-- A09 签收闭环已在 M4 落地；V5 自动协调闭环（自动选仓/排除理由、逐仓只读调查、方案/显式授权衔接、失败单作业重试、重启不重放、顺序等待、未授权方案替代、取消/撤回/改派收口）已实现；真实 DSH（经 `dsh-tui 0.20.2`）三仓 V5 全链路（自动协调、授权写入、契约核对、联调、签收、重启恢复）及 headed Chrome 实机全链路已实测通过，证据见 `docs/v5-audit/real-dsh/report.json` 与 `docs/v5-audit/real-dsh-browser/report.json`；真实 OpenCode V5 全链路仍未实测。
+### 9.1 从目标创建运行，或编辑定义后手动派发
 
-### M4 · 高可用与修订闭环
+打开 `#orchestration`，或在新会话选择“AI 编排”、输入 `/orchestrate`。先核对目标、来源会话、空间版本、参与仓、执行者和审批方式。此处用独立的 `CNV-W`，该会话已绑定 `SP-1`。没有 ID 的草稿先建空会话。选“只生成计划”令 `execute=false`，审批前的计划预览可编辑。下例选“生成并执行”，服务通过检查后在同一运行里继续。
 
-- 联调 attempt 持久化、lease/fencing、最新 attempt 门禁；
-- 无效进展超时、崩溃后 `recovery_state` 为 `interrupted` 或 `unknown`、带 revision CAS 的多次人工核对、队列跨重启恢复；
-- 将 A10 的返工隔离、只重做责任仓、原角色复验纳入故障注入和 fencing 回归；
-- 签收后新修订 `continue_revision` 与旧证据冻结；
-- 完成 A09 的签收闭环、A11–A13 的故障注入与真实引擎验证，再按 A14 开放符合条件的团队接手。
+`POST /studio/workflow-plans`
 
-**实现状态（2026-12-21）**：上述联调、恢复、签收、返工、后续修订、人工接管、四类待决策、失败作业重试与只读回放均已落地，由 `backend/test/m4-collaboration.test.ts` 与 `tests/e2e/v5-m4-ui.mjs` 覆盖；V5 自动协调闭环已由 `backend/test/auto-coordinator.test.ts`（9 项）与前端模型测试覆盖，并由真实 DSH 服务/Chrome 链路端到端验证。真实引擎已复验 PI 1.8.0 的 A01/A02/A04/A06、DSH 0.3.0-rc.3（经 `dsh-tui 0.20.2` 透传）的 V5 全链路（自动协调选仓、逐仓只读调查、A01/A02、三仓方案/授权、双仓真实写入、PAY 只读契约核对、联调、签收与重启恢复）、headed Chrome 实机全链路、三引擎 smoke 与本机单服务 UI 走查（空状态注册、单仓调查、原生追问、重启恢复、双仓只读方案/协作镜头）。OpenCode 的 V5 全链路与真实引擎附件解析尚未实测。非终态多仓旧任务接手仍按 A14 fail-closed。
+```json
+{
+  "conversationId":"CNV-W","goal":"追踪重复退款，核对订单和支付两端并汇总风险",
+  "spaceId":"SP-1","spaceVersion":2,
+  "scope":{"mode":"selected","projectIds":["PRJ-O","PRJ-P"]},
+  "workers":{"mode":"auto"},"approval":"before_summary","execute":true
+}
+```
 
-### M5 · 统一与收敛
+202 返回 `{"runId":"WF-R1","revision":1,"state":"planning"}`，输入框上方立刻显示这次运行。按 `runId` 跟踪，切页后从待办、发起会话或后台任务回到同一进度。`scope.mode` 可选 `auto / conversation / all / selected`，执行者 `workers.mode` 可选 `auto / agent / bot / target`，指定对象时传版本化 `target`。`approval` 可选 `auto / before_summary / none`。审批设置只控制编排流转，项目写入仍需 [§7.2](#delivery) 的授权。
 
-- 旧入口按使用数据收敛，不删除历史能力；
-- 性能、可访问性、英文、浅/深色和长会话验收；
-- 文档、迁移说明、升级备份与运维说明；
-- 移除被新入口完全替代的重复状态和代码，不以兼容之名长期维护两套授权/执行逻辑。
+- 只生成时进入 `planned`，派发计数为零。手动定义可用 `POST /studio/workflows`，传 `name,owner,spaceId,projectIds,steps`，每步明确 `id,title,owner,projectId,output,dependsOn,gate`。编辑用单项 PATCH 和 `expectedVersion`。服务检查非空步骤、依赖、无环、负责人和范围。图非法返回 422 `WORKFLOW_GRAPH_INVALID`，无人可执行返回 422 `TARGET_SCOPE_MISMATCH`。在途定义锁定。
+- 编辑后派发用 `POST /studio/workflows/:wid/runs`，正文 `{"expectedVersion":3,"conversationId":"CNV-W"}`。202 返回 `runId,revision,state,steps`。每次完整重跑新建运行，冻结定义版本、来源会话和空间快照。单步重试仍在原运行内。
 
-## 11. 从当前仓库继续开发
+### 9.2 追踪并行、答复、重试与审批
 
-当前入口：`backend/src/work-conversation/service.ts`、`backend/src/work-conversation/collaboration-store.ts`、`backend/src/types/work-conversation.ts`、`backend/src/routes/conversations.ts`、`frontend/src/features/conversations/ConversationPage.tsx`、`frontend/src/features/conversations/CollaborationWorkspace.tsx`。先读 [docs/V5_HANDOVER.md](docs/V5_HANDOVER.md) §6 与 §7。当前 schema v29，M1–M4 已落地：宿主队列、PI 路径、多仓依赖调度与契约闭环、上下文冻结、只读审计、团队协作三镜头、联调 attempt/重跑、交付签收/返工/继续修订、人工接管与项目说明、四类待决策、失败作业重试、精确/部分/越界只读回放、首句附件与输入区附件、Diff 行追问，以及 V5 自动协调闭环（自动选仓与排除理由、逐仓只读调查、方案/显式授权、失败单作业重试、重启不重放、容量回队、顺序等待、未授权方案替代与取消收口）。不要另起一套会话、任务或调度器。
+本例依赖为“追踪请求 → ORDERS 与 PAY 并行回放 → 审批 → 汇总”。规划中即可读 `GET /studio/workflow-runs/WF-R1`。收到 `studio.run.updated` 后按更高修订重取详情。详细事件通过 `GET /studio/workflow-runs/WF-R1/events?after=14` 续读 `items,nextAfter`。此处 `seq` 只在运行内排序。
 
-验证基线（2026-12-21 本机实测）：
+```json
+{
+  "items":[{
+    "seq":15,"runId":"WF-R1","revision":7,"kind":"handoff","stepId":"PAY","attemptId":"P1",
+    "time":"2026-12-23T14:10:00.000Z","text":"PAY 已接收定位步骤的请求号"
+  }],
+  "nextAfter":15
+}
+```
 
-- `npm --prefix backend test`：**275/275** 通过（525.35s）；`npm --prefix backend run test:v5`：**40/40** 通过（113.6s）；`npm --prefix frontend test`：**54/54** 通过；`typecheck`、`lint`、`npm run build` 通过；
-- 浏览器 E2E（Chrome + fixture 引擎）：`npm run test:v5-ui`、`npm run test:v5-collab-ui`、`npm run test:v5-m4-ui` 全部通过；
-- 真实引擎：`RELAY_REAL_ENGINES=1 npm run test:v5-real-pi` 通过（PI 1.8.0，A01/A02/A04/A06，源仓干净）；`RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh` 通过（经 `dsh-tui 0.20.2` 透传 DSH 0.3.0-rc.3：9 个真实 attempt，自动选仓/三仓逐仓只读调查、A01 34.5s / A02 13.2s 原生续接、方案 `PLN-KB9C3U`/授权 `AUT-7T879Q`、ORDERS `ATT-TFUWMG`+WEB `ATT-7T7JF4` 真实提交与测试、PAY `ATT-RQRWHD` 只读契约核对、联调 `JTA-RWDY99` 7/7、交付 `DLV-KM5FJH` 签收、重启恢复、源仓干净；19 次调用中 10 次运行，8 次只读、2 次 `danger-full-access` 授权写且未设置 `DSH_PERMISSION_MODE`；报告 `docs/v5-audit/real-dsh/report.json`）；`RELAY_REAL_ENGINES=1 PLAYWRIGHT_CHANNEL=chrome npm run test:v5-real-dsh-browser` 通过（headed Chrome `159.0.8154.108`，从首页勾选三仓到自动协调、显式点击授权、真实双仓写入、联调 `JTA-R8W931` 7/7、交付 `DLV-JDP7VE` 签收与重启恢复；`pageErrors=[]`，9 张截图与报告在 `docs/v5-audit/real-dsh-browser/`）；`npm run test:real-engines` 通过（PI/DSH/OpenCode 真实 smoke，旧执行路径）；本机单服务 + Chrome + 真实 PI 1.8.0 实机走查通过（空状态注册、单仓调查 16.9s、原生追问 9.9s、重启恢复、双仓只读方案 37.9s 与星图/蜂群/列表，源仓干净、`pageerror=0`）；真实 PI+DSH 的 V4 多仓/托管报告见 `docs/v4-audit/`。
+每步按 `stepId + attemptId` 展示输入、消息、工具、结果和错误。领取时复制上游当前成功尝试的 `stepId,attemptId,projectIds,outputId,digest,text`，后继汇总须能追溯两条分支。审批门将原输入与批准意见一起转交。Bot 执行自动步骤须具备对应仓和上游来源仓的权限，并具备 `files,checks`。权限变化则暂停并提示调整。
 
-下一步按风险排序：
+每次控制都 `POST /studio/workflow-runs/WF-R1/actions`，回读 `runId,revision,state`。以下修订号仅为示例，逐项使用确认时的版本。发生 409 `VERSION_CONFLICT / ATTEMPT_STALE` 时重新读取运行与步骤，提示对象已改变。
 
-1. **真实 OpenCode 的 V5 全链路与真实引擎附件。** DSH 0.3.0-rc.3 经 `dsh-tui` 的 V5 全链路（含只读审计、授权写入、契约核对、联调与签收）已通过；OpenCode 仍需用真实 CLI 跑通 V5 单仓调查、方案、授权、只读审计与原生续接，并验证三引擎真实附件解析（未实测前保持 `unverified`，不得用 fixture 结果替代）。
-2. **混合引擎多仓修订闭环。** DSH 三仓授权写入/契约/联调/签收已实测通过；继续用真实 PI + DSH 混合跑通返工隔离、继续修订、中断恢复与旧尝试隔离（当前这些分支由确定性 fixture 覆盖）。
-3. **规模与可访问性。** 完成 12 仓、1366×768、200% 缩放、读屏器、浅/深色与英文走查；当前 760px 响应式与双仓星图/蜂群/列表已由 E2E 覆盖。
-4. **开放多仓旧任务接手（按 A14）。** 先补团队迁移、暂缓迁移、旧证据冻结与失败回滚测试，再移除 `legacyClaimCapabilities` 中的 `team_claim` 门禁；未完成前继续保留原流程入口。
-5. **M5 收敛。** 清理被 V5 替代的重复旧状态与入口，保留历史数据只读兼容。
+| 场景 | 正文 | 必须观察到的结果 |
+| --- | --- | --- |
+| PAY 在 `waiting_reply` 追问 | `{"revision":8,"action":"message","stepId":"PAY","attemptId":"P1","message":"只用模拟网关"}` | 继续原 P1。运行中补充也记入该次尝试 |
+| PAY 超时，点“发送并重试” | `{"revision":10,"action":"retry","stepId":"PAY","attemptId":"P1","message":"沿用原请求号，记录两次响应"}` | 只创建 P2。保留 P1 失败和 ORDERS 已通过结果。P1 迟到输出只进历史 |
+| 人工门 `waiting_decision` | `{"revision":14,"action":"approve","stepId":"gate","attemptId":"A1","reason":"同意按现有证据出简报"}` | 批准才放行汇总。改用 `reject` 终止本次运行并保存已完成输出 |
+| 暂停与恢复 | `{"revision":9,"action":"pause"}`，恢复时取新版本传 `resume` | 暂缓规划和后续派发，记录在途结果。继续前重查权限、版本与已交接输入 |
+| 停止运行 | `{"revision":12,"action":"stop","reason":"重新确认范围"}` | 阻止后继并请求中断在途工作，收到结算后更新终态。仅影响所选运行 |
 
-## 12. 默认决策与待验证项
+**汇总到原会话。** 完成后按运行保存的 `conversationId` 打开原草稿，把目标、空间、项目、每步负责人、结论与来源追加到正文。保留原目标和引用。只读会话阻止回填，重新发送前复核来源与范围。点“收起”只改变本机进度条。手动编排允许将结果填到当前草稿。实际发送仍走 [§5](#studio)。[编排接口](docs/design/MATRIX_STUDIO_API.md#studio-workflows)
 
-以下默认决策已确定，开发不需要再次询问：
+### 9.3 定时、预检和运行历史
 
-- 产品根聚合是独立 `WorkConversation`；Mission/Thread/Run 保留为工作回合与调度事实，`run_attempts` 是不可变执行尝试账本。
-- 单仓默认，不强制空间；团队是多仓需求出现后的会话能力。
-- 默认进入调查/方案，不直接写；显式授权计划后才允许写入。
-- DSH 授权写默认传最高权限 `--permission-mode danger-full-access`（所有平台一致，可由 `DSH_PERMISSION_MODE` 覆盖）；只读回合始终显式 `--permission-mode read-only --approval-policy never`，真实 V5 服务与 headed Chrome 链路均已验证。
-- 忙时默认“本轮结束后”；即时插话是能力增强，不是基础队列的前提。
-- `@` 本身是引用；定向派发需明确收件人/动作并产生独立回执。
-- “停止本轮”先暂缓后停止精确目标尝试，不自动恢复调度；“暂缓后续”“恢复调度”“取消会话”各自独立，均有持久回执。
-- `owner=v5` 的工作回合只由 `conversation_dispatch_controls` 管暂缓；旧 Mission 才读取 `mission_decisions` 暂缓，切换时原子迁移，不双写。
-- 签收后继续修改创建新交付修订，不覆盖旧证据。
-- 进入 `handing_off` 或可能产生副作用的未知结果不自动重放；人工核对后旧事实仍保留，写入只能按当前计划显式新建尝试。
-- 同一输入 `clientId` 只负责找回原回执；未知或失败后的重试总是新输入并用 `retryOf` 关联。
+在 `#automations` 创建任务，要求 `automations=true`。`POST /studio/automations` 的示例如下。本例假设 Bot 能读取所选仓并获检查权限。
 
-需要通过 spike 或实测填入 descriptor，不阻塞基础开发的事项：
+```json
+{
+  "name":"工作日回归简报","owner":{"kind":"bot","id":"bot-release","version":2},
+  "spaceId":"SP-1","projectIds":["PRJ-O"],"instruction":"汇总最近一次订单回归的失败用例",
+  "schedule":"weekdays","at":"09:30","timeZone":"Asia/Shanghai","enabled":true,"timeout":60,"reuse":true
+}
+```
 
-- PI RPC 在 Windows 中文输入法组词与中断时的边界（原生会话续接与停止已由真实 PI A02/A06 验证）；
-- DSH ACP/SDK 是否能提供可信的原生 steer 与中断确认，以及 rc.3/rc.4 的差异（V5 headless 透传下的只读、原生续接、授权写入与签收已由真实 E2E 验证）；
-- OpenCode 当前版本是否提供可核对“已采用”的插话信号；
-- 各引擎只读限制对不同工具/MCP/网络外溢的真实覆盖范围；
-- 图片与附件输入在三个引擎、“本轮结束后”与插话中的精确格式、大小和续接语义；当前 UI 已支持上传/预览/移除，文本附件会内联到提示词，但真实引擎解析能力仍为 `unverified`。
+201 读 `item.id,version,nextRunAt,lastRunAt`。频率可选 `weekdays / daily / weekly / hourly / manual`，周计划另带 `weekday`。按 IANA 时区计算 UTC 触发时刻，手动或停用时 `nextRunAt=null`。服务以 `automationId + scheduledAt` 去重，重启核对租约，执行前重查定义、空间、目标版本、项目与权限。
 
-在这些项验证前，规格要求的相应能力字段只能为 `unverified`，明确不支持的写 `unsupported`；不能因第三方文档或另一协议存在而提前标记 `supported`。
+| 动作 | 预期结果与排查 |
+| --- | --- |
+| 手动试跑 | `POST /studio/automations/AU-1/runs` 传 `{"expectedVersion":1,"dryRun":true}`，202 读 `runId,state`。重跑再带 `previousRunId`。两者跳过预检，仅生成预览记录。离线稿会写入模拟会话 |
+| 计划触发 | 配置的 `precheck` 映射受管检查，超时 1–3600 秒。未配置或退出码 0 继续。非零或超时为 `skipped_precheck`，打开树失败为 `failed`。两者新增会话、轮次均为零 |
+| 复用 | `reuse=true` 时核对上次记录和原会话当前收件人、项目列表，并确认同空间、可用且空闲。任一不符另建会话 |
+| 核对结果 | `GET /studio/automations/AU-1/runs` 列表，追加 `/:runId` 读详情。展示 `trigger,definitionVersion,state,precheckResult,conversationId,turnId,reused,error`。按实际轮次跳转，保留原失败记录 |
+
+<a id="tools"></a>
+
+## 10. 工具停靠区、Skill 与 MCP
+
+### 10.1 现有 V5 能读到的内容
+
+用 `GET /runs/:runId/events?afterEventId=…` 读事件，`GET /runs/:runId/logs?offset=0&limit=200` 读 `lines,nextOffset`，按行续取。旧 Run 日志与 V5 尝试的诊断输出覆盖不同，缺记录时明确显示不可用。`GET /runs/:runId/diff` 实时计算 `diffFiles`，历史补丁取当时的变更条目和交付证据。`GET /artifacts/:artifactId` 读预览，同路径追加 `/download` 取字节。V5 归属的工程操作经会话动作提交。[运行路由](backend/src/routes/runs.ts) · [产物路由](backend/src/routes/artifacts.ts)
+
+现有绝对路径 `POST /mcp` 是本机 Relay 对外提供的 JSON-RPC 2.0 服务，`npm run mcp` 启动 stdio 转发器。工作台连接外部服务器、发现工具、逐项授权和使用工具结果采用 §10.4 的客户端提案。[入站 MCP](backend/src/mcp/http.ts) · [stdio](backend/src/mcp/stdio.ts)
+
+### 10.2 Studio 提案 · 操作项目、终端、SSH、Git 与浏览器
+
+从 `/run`、`/tools` 或档案“操作项目”进入。选本轮范围内一个仓，核对执行者、目标版本、分支、工作树与操作权限。下表相对路径接在 `/studio/conversations/:id` 下，带 `/studio/` 的全局目录单列。工具按主体和 `scope={conversationId,spaceId,projectId,worktreeId}` 隔离。回放只读。客户端按会话恢复停靠页，句柄失效时提示新建。
+
+回放时禁用所有项目操作。实时会话已签收、当前意图非 `auto` 或 Agent 只读时，仅可查看改动 `changes` 和读文件 `read`，仍须具备相应权限。测试 `test`、启动预览 `preview`、修改 `edit` 和撤销 `undo` 均需 `auto`、可操作的会话及对应的目标、项目和工具权限。[离线稿判定](docs/design/matrix-studio.html#L11493)
+
+客户端发请求前和确认时重查当前意图，切换模式后将旧预览作废。后端按可核验的会话状态、目标版本、项目范围、工具权限和计划授权重新校验。现有提案的请求体未携带意图，服务端如何绑定并核验当前模式待定。
+
+`POST /studio/conversations/CNV-W/project-actions` 打开修改预览。示例假设当前意图为 `auto`，配置文件已在计划授权范围中。
+
+```json
+{
+  "scope":{"conversationId":"CNV-W","spaceId":"SP-1","projectId":"PRJ-O","worktreeId":"WT-O"},
+  "actor":{"kind":"agent","id":"ag-zy","version":2},"action":"edit",
+  "expectedHead":"9fdd011000000000000000000000000000000000","path":"src/store.config.ts",
+  "change":{"key":"ordersTitle","value":"订单中心"}
+}
+```
+
+先读 `actionId,state=pending,revision,patchHash,indexDigest,diff`。用户确认后 `POST /project-actions/:actionId/confirm` 传 `revision,patchHash,indexDigest,authorizationId`。修改和撤销 `undo` 均检查行内未提交评论、文件、暂存状态、授权和写锁。冲突返回 409，重新预览。回执以 `actionId` 进入原时间线，展示 `actor,scope,branch,state,summary,toolId`。
+
+| 工具入口 | 请求与回执 | 断线、并发与证据处理 |
+| --- | --- | --- |
+| `#terminal` | `POST /terminals` 传 `scope,shell,hostId?,cols,rows`，保存 `terminalId,state,seq`。`POST /terminals/:tid/actions` 传 `seq,action,data?,cols?,rows?` | 每个窗格独立输入和历史。`GET /terminals/:tid?after=…` 补输出。输入交接结果不明时先核对，禁止自动重放命令 |
+| `#ssh` | 全局 `/studio/ssh-hosts` 保存主机。`POST /studio/ssh-hosts/:hid/test` 传 `expectedVersion`。确认指纹后 `POST /ssh-connections` 传 `scope,hostId,expectedVersion,fingerprint` | 指纹变化时阻断。转发用 `POST /ssh-connections/:cid/forwards` 和 `localPort,remotePort`，本机只绑定回环地址。连接关闭时释放转发，保留已有输出 |
+| `#git` | `GET /git/status`、`/git/diff`、`/git/history` 读目标树。`POST /git/actions` 带 `scope,action,expectedHead,indexDigest`，按需带 `paths,patchHash,hunkIds,branch,message` | 选择文件或块后重查补丁摘要，只提交暂存内容。`GET /git/compare` 核对基准与头提交差集，差集有变化时重算 PR 预览并保留手改文案 |
+| `#browser` | `POST /browsers` 传 `scope,url`，保存 `browserId,pageRevision`。`POST /browsers/:bid/actions` 带 `pageRevision,action` 和所需的 `selector,comment,url` | 按来源限制导航。页面变化要求重选元素。`GET /browsers/:bid/records` 按 `pageRevision,kind,after` 补 Console 和 Network 的脱敏记录 |
+
+全局 `studio.tool.updated` 仅通知 `conversationId,toolId,state,revision`。用户选定片段后 `POST /tool-excerpts` 传 `scope,toolId,revision,selection`。回执 `excerptId,revision,preview` 生成可移除的引用标签。发送时只传 `{"kind":"tool-excerpt","excerptId":"EX-1","revision":1}`。后端按原会话、作用域和修订重新取脱敏摘录。PTY 二进制通道、选区编码等清单未固定的细节待定。[工具接口](docs/design/MATRIX_STUDIO_API.md#studio-tools)
+
+### 10.3 Studio 提案 · 技能安装和绑定
+
+从左栏技能库或 `/skills` 进入。以 `GET /studio/skills` 按当前会话、目标、项目、搜索条件和游标读 `available,reason`。安装、导入和启用属于配置操作。选择技能后插入可编辑文字，发送才冻结版本。
+
+1. `GET /studio/skills/discover` 列出批准目录中的候选。点安装用 `POST /studio/skills/install` 传 `candidateId,digest`。文件已变化时重新发现。
+2. 导入 ≤64 KiB 的 `.md`，`POST /studio/skills/validate` 传 `source,fileName` 或表单 `key,name,description,body`。预览确认后 `POST /studio/skills` 保存。命令名匹配 `^[a-z][a-z0-9-]{0,47}$`。重复命令 409 `SKILL_KEY_CONFLICT`，无效字段 400。保留源码和额外元数据。
+3. 选中后发言带 `"skillBindings":[{"id":"SK-1","key":"api-contract","version":2}]`。内置 `skill` 仅接受 `plan / review / test / trace`。删除命令同步移除绑定。发送时验证 ID、命令、版本、启用、项目和目标，失效报 409 `SKILL_CHANGED`，保留原文供重选。
+
+### 10.4 Studio 提案 · 外部 MCP 与撤权
+
+| 步骤 | 接口 | 状态核对 |
+| --- | --- | --- |
+| 添加服务器 | `POST /studio/mcp-servers`，传 `name,transport,enabled` 和范围。`stdio` 使用受管 `command,args`，`http` 使用获准 `url`，按需传 `credentialRef` | 默认零授权，保存后再探测。凭据只按引用取用 |
+| 探测与同步 | `POST /studio/mcp-servers/MC-1/probe` 和 `/sync` 分别传当前 `expectedVersion` | 完成 `initialize` 与 `tools/list` 后读取 `connectionRevision,toolsRevision,tools[].name,inputSchema,allowed`。凭据缺失 422 `MCP_CREDENTIAL_MISSING`，连接失败 502 `MCP_UNREACHABLE` |
+| 逐项授权 | `PATCH /studio/mcp-servers/MC-1`，正文 `{"expectedVersion":2,"toolsRevision":4,"allowed":["docs_lookup"]}` | 回读新版本，参数模式变化重新授权。连接身份变化则推进连接修订并清空旧授权 |
+| 试用 | `POST /studio/conversations/CNV-W/mcp-calls`，下方为示例请求 | 核对工具名、入参、目标和项目。202 读 `callId,state`。追加 `/:callId` GET 详情。超时且状态不明记 `unknown`，禁止自动重发 |
+| 引用 | `POST /studio/conversations/CNV-W/mcp-calls/:callId/excerpts`，传 `revision,selection` | 回执复用 `tool-excerpt`。改参数后清空旧预览。只有显式选择的结果才进入草稿 |
+
+```json
+{
+  "serverId":"MC-1","expectedVersion":3,"toolsRevision":4,
+  "tool":"docs_lookup","arguments":{"query":"退款重试"},
+  "target":{"kind":"agent","id":"ag-qh","version":3},"projectIds":["PRJ-P"]
+}
+```
+
+**撤权复测。** 调用后、引用后、排队后分别用最新 `expectedVersion,toolsRevision` 和 `allowed:[]` 撤权。服务在试用、接收结果、摘录、发送、出队、交接和重生成时复核授权和连接修订。新调用返回 403 `MCP_TOOL_FORBIDDEN`，旧引用返回 409 `STALE_REFERENCE`。阻断未完成的交接，保留已发生记录，提示移除引用或重新授权后重选。更换连接后即使工具同名，也要重新调用并引用。[技能和外部 MCP](docs/design/MATRIX_STUDIO_API.md#studio-library)
+
+<a id="owners"></a>
+
+## 11. 前端组件和后端模块分工
+
+现有文件是复用入口。表中的 Studio 增量按提案拆任务，各功能先用 [§12](#acceptance) 同一组 ID 验证。协议细节查 [API 分册](docs/design/MATRIX_STUDIO_API.md)，进程、存储与恢复查 [架构分册](docs/design/MATRIX_STUDIO_ARCHITECTURE.md)。
+
+| 工作面 | 前端入口与责任 | 后端入口与责任 | 联调交点 |
+| --- | --- | --- | --- |
+| 客户端外壳 | [路由](frontend/src/state/stationRoute.ts)、[桌面桥](frontend/src/desktop.ts) 管理页签、偏好、焦点、回放入口 | [服务入口](backend/src/app.ts)、[Tauri](src-tauri/src/lib.rs) 处理本机启动、认证和资源访问 | 深链可直达，重启后从投影恢复运行 |
+| HTTP 与事件 | [api.ts](frontend/src/api.ts)、[types.ts](frontend/src/types.ts) 统一解包、键、上传、SSE、能力握手和目录 | [系统路由](backend/src/routes/system.ts)、[会话路由](backend/src/routes/conversations.ts)、[事件总线](backend/src/events.ts) 与[共享类型](backend/src/types/work-conversation.ts) | 错误码、事件名、序号、版本在两端一致 |
+| 首页、会话与输入 | [ConversationPage](frontend/src/features/conversations/ConversationPage.tsx) 的 ConversationHome、ConversationWorkspace、ConversationComposer、InputQueueStrip、RunControlBar 与[输入逻辑](frontend/src/features/conversations/model.ts) | [会话服务](backend/src/work-conversation/service.ts) 管创建、派发、核对及控制。[日志存储](backend/src/work-conversation/store.ts) 管时间线。新增 Studio 入口按目标桥接 | 确认前保留草稿，回执和事件竞速只合并一次 |
+| 附件和 Diff | [AttachmentChip 与 ChangeDiffView](frontend/src/features/conversations/ConversationAttachments.tsx) 管上传、选区和预览 | [附件路由](backend/src/routes/attachments.ts)、[输入组装](backend/src/work-conversation/prompt-attachments.ts)、[运行读取](backend/src/runs/reader.ts) 按来源核验 | 旧引用提示重新选行，失败重传限单文件 |
+| 协作与交付 | [CollaborationWorkspace](frontend/src/features/conversations/CollaborationWorkspace.tsx)、[协作投影适配](frontend/src/features/conversations/collabModel.ts)、[DeliveryCard](frontend/src/features/conversations/ConversationActions.tsx) | [门禁](backend/src/work-conversation/collaboration-model.ts)、[快照](backend/src/work-conversation/collaboration-store.ts)、[尝试账本](backend/src/runs/attempt-ledger.ts) | 星图、蜂群、列表与通信指向相同成员、契约和尝试。签收重核报告与门禁 |
+| 引擎、角色和模型 | 现有配置读写外新增供应商、目标目录、试聊、指标和模型冲突提示 | [引擎配置](backend/src/engine-config.ts)、[能力探测](backend/src/harnesses/probe.ts)、[角色服务](backend/src/agent-service.ts)，新增版本化目录及普通生成适配器 | 实测能力决定可用项，历史和在途保留原配置 |
+| 空间、编排、定时与工具 | 新增空间树、步骤和尝试详情、定时运行历史、技能库、工具句柄与结果引用 | [空间服务](backend/src/space-service.ts)、[资料交换](backend/src/space-exchange.ts) 承接现有部分。提案补调度、工具进程和外部 MCP 客户端 | 以来源会话与项目核对每次交接。撤权后阻止继续调用 |
+
+### 11.1 客户端状态与快捷键
+
+- 页签键从 `localDraftId` 原位切换为 `conversationId`。关闭页签保留草稿，前进后退和重开按 ID 找回。侧栏折叠时保留图标入口。`Ctrl+K` 快速切换，`Ctrl+N` 新会话，`Ctrl+I` 待处理，`Ctrl+B` 和 `Ctrl+Alt+B` 切换两侧栏，macOS 使用对应 ⌘ 和 ⌥。切回会话时按当前窗口请求代次恢复选中节点、工具和阅读位置。
+- 当前 V5 草稿键为 `relay.v5.draft.<id 或 home>`，兼容文本与协作 JSON。Studio 拟用 `relay.studio.draft.v1.<id 或 localDraftId>`，保存目标版本、模型、项目、空间、意图、时机、引用、技能版本、附件 ID 和待确认请求。未上传的 File 仅在内存。重启要求重新选择，配额失败保留内存并提示。
+- 输入法合成期间跳过快捷键。建议层打开时方向键导航、Tab 或 Enter 选中、Esc 关闭并还焦。普通 Enter 发送，Shift+Enter 换行。`@` 人员表示提及。选择节点追问引起改发时先确认，取消保留原文、引用、目标和光标。`/plan` 和 `/test` 填入模板，实际授权及运行另经显式操作。[键盘与命令](docs/design/MATRIX_STUDIO_BACKEND.md#frontend) · [布局](docs/design/MATRIX_STUDIO_STYLE.md#layout)
+- **离线稿** 在输入框按 Ctrl+Enter 或 ⌘+Enter 时调用同一个发送函数。普通聊天、图文等分支可能直接完成普通发送，进入繁忙工程队列的输入才会继续检查能否插话。[键盘入口](docs/design/matrix-studio.html#L6737) · [发送分支](docs/design/matrix-studio.html#L6169)
+- **客户端接入** 将 Ctrl+Enter 或 ⌘+Enter 专用于插话。先核对当前成员的活动尝试、原生插话能力、调度和上下文。无活动尝试、未核验或条件不符时拦截按键，保留草稿并提示原因，发送请求数为零。通过后只向核验过的 `targetAttemptId` 提交一次 `steer`。
+
+<a id="acceptance"></a>
+
+## 12. 开发顺序与联调验收
+
+### 12.1 用同一组请求启动 mock
+
+现有仓库提供 [V5 Fastify 测试助手](backend/test/helper.ts)、[PI](backend/test/fixtures/fake-pi.mjs)、[DSH](backend/test/fixtures/fake-dsh.mjs) 和[联调执行器](backend/test/fixtures/fake-joint.mjs)夹具。Studio mock 需要按提案实现，以下为配对顺序。接口沿用 `/api/v1` 与 [§2](#http) 外壳，浏览器测试可拦截对应路径并按请求键保存结果。第一个可复制的 Studio HTTP 客户端示例使用清单中的同协议 mock 地址。[Studio 联调脚本](docs/design/MATRIX_STUDIO_BACKEND.md#studio-smoke)
+
+| 阶段 | 后端或 mock 先提供什么 | 前端同步接什么 | 通过条件 |
+| --- | --- | --- | --- |
+| P0 接口基线 | v29 路由、空库、含旧会话的测试库。握手分别返回 404、401 和 protocol 1 | 健康、认证、列表、能力、读写分流 | 旧会话可读写。误投旧队列次数为零。权限错误可恢复 |
+| P0 普通问答 | `/studio/capabilities`、`/studio/targets`、创建、续发和回执。固定 `mdl-chat,ag-qh,bot-release,matrix` 及 §5 的目录版本 | 目标选择、空仓、生成、停止、引用和重连 | `CNV-18` 前三轮依次为 `T1/G1,T2/G2,T3/G3`。重复帧、响应丢失和重开后每轮仍只有一条当前答案 |
+| P0 工程桥接 | 关联 `PRJ-O,PRJ-P`、绑定成员、回执 `INP-4`、队列状态与调查结果 | 附项目、改发、时机、队列和插话 | 变为 `team` 仍使用 `CNV-18`。切换编辑器目标后旧输入仍指向原成员，错仓插话被拒 |
+| P0 设置与图片 | 目录探测、禁用、版本更新、图文和固定推理样例 | 模型导入、角色试聊、逐轮配置、纯图与指标 | 批量导入去重，旧版目标要求重选。实测、估算、缺失与零命中可区分 |
+| P1 工程验收 | 依赖、计划范围、授权、失败重试、证据、交付与签收 | 方案、星图、蜂群、Diff、尝试、联调、签收与修订 | `S-O` 一次成功，`S-P` 首次超时再重试。旧报告失效，当前交付可按条件签收。继续修订创建新 Mission |
+| P1 空间与任务 | 独立树、分支与资料交换，规划、并行和可控时钟 | 绑定、派生、审批、重试、汇总和定时运行历史 | 只生成时零派发，审批前零后继。汇总只进来源草稿。重启后同一计划时刻仅运行一次 |
+| P1 / P2 工具与桌面 | 句柄、SSH 指纹、Git 摘要、页面修订、技能和 MCP 授权 | 停靠、分屏、引用、导入、撤权、快捷键和窗口恢复 | 工具结果可溯源，重连命令零重放。切树隔离，撤权后的新调用和旧引用均被拦截 |
+
+### 12.2 每个场景都要复测的异常
+
+| 场景 | 注入条件 | 对账证据 |
+| --- | --- | --- |
+| 重复请求与乱序 | 同键请求重复，先到 SSE 后到回执，切换页签后才返回旧页 | 按会话、请求键、`clientId`、条目版本核对。原会话单次落库，新草稿保留 |
+| 历史与实时 | 补读超过一页、更新旧消息原位正文，选不完整快照，退出时断网 | 消息无漏项、无重复，历史只展示快照内的记录，恢复成功才解锁 |
+| 权限、工作树与锁 | 两会话争用同仓，授权后改基线或扩大文件范围，排队后关闭 `scopedPlan` | Studio 验收要求互斥、旧授权失效、停止与核对仍可用。检查实际工作树、尝试记录和拒绝原因 |
+| 交付与恢复 | 过期计划摘要、旧签收报告、联调未结束、待清理尝试 | 后端拒绝动作，前端显示当前证据与阻断原因。双写仓用独立 Runner 验证必需联调 |
+| 联调门禁 | 同一单写仓先关闭再开启强制联调。另测双写仓和可选联调失败、过期 | 可选时单个有效写仓可启动，强制后单仓受阻。排队和执行中均禁签收。必需联调通过才解除该阻断，可选失败或过期只提示，按 `deliveryGate.blockers` 核对其余门禁 |
+| 项目操作 | 回放、已签收、只读 Agent、非 `auto` 意图及修改预览后切换意图 | 回放零项目操作，其余受限场景只开放获准的 `changes / read`。切换意图后旧预览无法确认，写入次数为零 |
+| 插话快捷键 | 在普通聊天、无活动尝试、能力未核验及 DSH 不支持时按 Ctrl+Enter 或 ⌘+Enter，再换到已核验的 PI 尝试 | 客户端受限场景零发送，保留正文、附件和引用。PI 正例仅有一个指向当前尝试的 `steer` 请求。离线稿按 §11.1 单独记录 |
+| 编排与定时 | 失败步骤重试后旧输出迟到，审批退回，预检超时，原会话已换目标 | 只接受当前尝试。退回后零后续派发。预检失败零新轮次。目标不匹配新建会话 |
+| 工具与桌面 | MCP 撤权、占用端口、Git 选块变化、页面跳转、输入法确认、窗口收窄 | 旧结果不可再交接，冲突后重读。输入法确认零误发，焦点能回到触发点 |
+
+### 12.3 现有测试入口与上线证据
+
+| 口径 | 执行与记录 |
+| --- | --- |
+| 现有 | 根目录 `npm run test:v5` 覆盖指定后端会话、协作、协调测试及前端单测。`npm test` 执行默认全套测试、前端类型检查和 lint。`npm run typecheck` 另核验两端类型。构建用 `npm run build`，按浏览器脚本要求运行 `npm run test:v5-ui`、`npm run test:v5-collab-ui`、`npm run test:v5-m4-ui`。[脚本](package.json) · [浏览器入口](tests/e2e/v5-conversation-ui.mjs) |
+| 离线稿 | Playwright 打开本地 HTML 和对应 hash，记录交互前后、按钮状态、焦点、溢出与恢复。完整场景见 [产品分册](docs/design/MATRIX_STUDIO_PRODUCT.md) 与[视觉验收](docs/design/MATRIX_STUDIO_STYLE.md#acceptance) |
+| 提案 | 增加上述 mock 与实现后的端到端用例。记录能力快照、请求键、原始状态码、对象版本、SSE 游标、实际投递次数、工作树与交付证据。协议歧义以[后端清单 §6](docs/design/MATRIX_STUDIO_BACKEND.md#studio) 为准 |
+| 客户端 | 复核 Web 和 Tauri 的快捷键、缩放、读屏、重启和窗口焦点。Windows 便携版按构建要求执行 `npm run test:desktop-portable`。[桌面构建](docs/DESKTOP_BUILD.md) |
+
+数据库扩展先留存一致的 v29 快照、附件与证据，测试空库和升级库。升级后校验 `PRAGMA foreign_key_check`、`PRAGMA integrity_check` 和关键表计数。旧会话继续用现有协议，显式迁移前核对在途尝试、待决、接管与恢复状态。回退优先关闭开关并保留可读服务。回到旧二进制时先另存升级后数据，再恢复升级前的数据库及对应文件。[迁移与回退](docs/design/MATRIX_STUDIO_ARCHITECTURE.md#migration)
+
+**待定项** 包括首个供应商及适配能力、文件隔离执行器、可复用的受管测试环境、外部工具传输细节和证据保留期。实现前用固定 mock 区分契约测试、离线交互和真实引擎结果，按场景记录通过范围。[待确认默认值](docs/design/MATRIX_STUDIO_BACKEND.md#acceptance)

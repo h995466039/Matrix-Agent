@@ -4,6 +4,7 @@
 - 范围：协作空间、任务房间、决策中心、信息架构与视觉语言
 - 状态：已实现（schema v10，前端已切换）
 - 关联：[`COLLABORATION_SPACES.md`](./COLLABORATION_SPACES.md)
+- 前端资源索引：[`FRONTEND_RESOURCE_INDEX.md`](./FRONTEND_RESOURCE_INDEX.md)
 
 ## 1. 产品判断
 

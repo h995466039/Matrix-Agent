@@ -18,6 +18,7 @@ import type {
 } from '../services.js'
 import { nativeDefaults } from '../engine-config.js'
 import type { WorkConversationService } from '../work-conversation/service.js'
+import type { StudioService } from '../studio/service.js'
 
 export interface RelayServices {
   db: RelayDatabase
@@ -36,6 +37,7 @@ export interface RelayServices {
   collaboration: CollaborationService
   coordinator: CoordinatorService
   conversations: WorkConversationService
+  studio: StudioService
   startedAtMs: number
 }
 

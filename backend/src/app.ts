@@ -31,6 +31,7 @@ import { registerMcpHttp } from './mcp/http.js'
 import { ApiError, sendError } from './errors.js'
 import { HarnessHandshake } from './harnesses/probe.js'
 import { WorkConversationService } from './work-conversation/service.js'
+import { StudioService } from './studio/service.js'
 
 export interface RelayAppInstance {
   app: FastifyInstance
@@ -211,6 +212,12 @@ export async function createRelayApp(
     approvals,
     logger: managerLogger,
   })
+  const studio = new StudioService({
+    db,
+    events,
+    conversations,
+    logger: managerLogger,
+  })
   coordinator.setDependencySync((missionId) =>
     collaboration.syncMissionDependencies(missionId),
   )
@@ -248,9 +255,11 @@ export async function createRelayApp(
     collaboration,
     coordinator,
     conversations,
+    studio,
     startedAtMs: Date.now(),
   }
   conversations.start()
+  studio.start()
 
   // Once a legacy Mission is explicitly claimed by a V5 conversation it has a
   // single owner. Legacy write endpoints reject changes instead of writing a
@@ -308,6 +317,50 @@ export async function createRelayApp(
         { missionId, conversationId: link.work_conversation_id },
       ),
     )
+  })
+
+  // Studio conversations must use the Studio protocol for speech and
+  // dispatch-changing writes. Legacy reads remain available.
+  app.addHook('onRequest', async (request, reply) => {
+    const method = request.method.toUpperCase()
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return
+    const pathname = request.url.split('?')[0] ?? request.url
+    const conversationWrite = /^\/api\/v1\/conversations\/([^/]+)\/inputs$/.exec(pathname)
+    if (conversationWrite) {
+      let conversationId = conversationWrite[1]!
+      try {
+        conversationId = decodeURIComponent(conversationId)
+      } catch {
+        // keep raw
+      }
+      try {
+        studio.assertLegacyWriteAllowed(conversationId, 'POST inputs')
+      } catch (error) {
+        if (error instanceof ApiError) return sendError(reply, error)
+        throw error
+      }
+    }
+  })
+
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.method.toUpperCase() !== 'POST') return
+    const pathname = request.url.split('?')[0] ?? request.url
+    const actionMatch = /^\/api\/v1\/conversations\/([^/]+)\/actions$/.exec(pathname)
+    if (!actionMatch) return
+    let conversationId = actionMatch[1]!
+    try {
+      conversationId = decodeURIComponent(conversationId)
+    } catch {
+      // keep raw
+    }
+    const body = request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {}
+    if (typeof body.action !== 'string') return
+    try {
+      studio.assertStudioActionAllowed(conversationId, body.action)
+    } catch (error) {
+      if (error instanceof ApiError) return sendError(reply, error)
+      throw error
+    }
   })
 
   app.setErrorHandler((error, request, reply) => {
@@ -404,6 +457,10 @@ export async function createRelayApp(
     )
   })
 
+  app.addHook('onClose', async () => {
+    await studio.close()
+  })
+
   await registerRoutes(app, services)
   const mcp = new RelayMcpServer({ services, app, authToken: env.authToken })
   await registerMcpHttp(app, mcp)
@@ -418,6 +475,7 @@ export async function createRelayApp(
     clearInterval(maintenanceTimer)
     probes.stop()
     await Promise.all([stopCoordinator(), stopSpaceSession()])
+    await studio.close()
     await conversations.close()
     await runs.shutdown()
     collaboration.close()

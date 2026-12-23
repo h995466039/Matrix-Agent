@@ -15,6 +15,13 @@ import { registerConfigRoutes } from './config.js'
 import { registerAssignmentRoutes } from './assignments.js'
 import { registerConversationRoutes } from './conversations.js'
 import { registerAttachmentRoutes } from './attachments.js'
+import { registerStudioRoutes } from '../studio/routes.js'
+import { registerStudioCatalogAdminRoutes } from '../studio/catalog-admin.js'
+import { registerStudioSpaceRoutes } from '../studio/spaces.js'
+import { registerStudioToolsRoutes } from '../studio/tools.js'
+import { registerStudioSkillsRoutes } from '../studio/skills.js'
+import { registerStudioScopeRoutes } from '../studio/scope.js'
+import { registerStudioWorkflowRoutes } from '../studio/workflows.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -38,4 +45,11 @@ export async function registerRoutes(
   registerConfigRoutes(app, services, API_PREFIX)
   registerConversationRoutes(app, services, API_PREFIX)
   registerAttachmentRoutes(app, services, API_PREFIX)
+  registerStudioRoutes(app, services, API_PREFIX)
+  registerStudioCatalogAdminRoutes(app, services, API_PREFIX)
+  registerStudioSpaceRoutes(app, services, API_PREFIX)
+  registerStudioToolsRoutes(app, services, API_PREFIX)
+  registerStudioSkillsRoutes(app, services, API_PREFIX)
+  registerStudioScopeRoutes(app, services, API_PREFIX)
+  registerStudioWorkflowRoutes(app, services, API_PREFIX)
 }

@@ -110,11 +110,11 @@ async function performAction(
   })
 }
 
-test('schema v29 creates V5 aggregates, immutable attempt ledger, recovery and coordinator tables', () => {
+test('schema v30 creates V5 aggregates, Studio tables, immutable attempt ledger, recovery and coordinator tables', () => {
   const db = new RelayDatabase(':memory:')
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 29)
+    assert.equal(Number(version.user_version), 30)
     for (const table of [
       'work_conversations',
       'conversation_dispatch_controls',

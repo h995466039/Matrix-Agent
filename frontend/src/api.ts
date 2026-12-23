@@ -8,6 +8,7 @@ import type {
   CockpitSnapshot,
   CollaborationSnapshot,
   ConversationPage,
+  ConversationMember,
   MissionReplay,
   DeliveryReport,
   CustomAgent,
@@ -61,6 +62,14 @@ import type {
   RequestedTiming,
   UserInput,
   WorkConversationItem,
+  StudioCapabilities,
+  StudioGeneration,
+  StudioInput,
+  StudioReasoningEffort,
+  StudioReceipt,
+  StudioSelectedTarget,
+  StudioTarget,
+  StudioUsage,
 } from './types'
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? '/api/v1').replace(/\/+$/, '')
@@ -1223,6 +1232,11 @@ const V5_STREAM_EVENTS = [
   'delivery.updated',
 ]
 
+const STUDIO_STREAM_EVENTS = [
+  'studio.catalog.updated',
+  'studio.run.updated',
+]
+
 export function subscribeToEvents(
   handlers: EventSubscriptionHandlers,
   scope: { missionId?: string; runId?: string; conversationId?: string } = {},
@@ -1239,7 +1253,7 @@ export function subscribeToEvents(
   source.addEventListener('open', () => handlers.onOpen?.())
   source.addEventListener('error', (error) => handlers.onError?.(error))
 
-  for (const type of [...STREAM_EVENTS, ...V5_STREAM_EVENTS]) {
+  for (const type of [...STREAM_EVENTS, ...V5_STREAM_EVENTS, ...STUDIO_STREAM_EVENTS]) {
     source.addEventListener(type, (event) => {
       let payload: unknown = event
       try {
@@ -1502,6 +1516,514 @@ export async function fetchAttachmentContent(attachmentId: string): Promise<Blob
     throw new ApiClientError(response.status, failure)
   }
   return response.blob()
+}
+
+// --------------------------------------------------------------------- Studio
+
+function studioWriteKey(idempotencyKey?: string): string {
+  return idempotencyKey ?? newClientKey('studio')
+}
+
+export function getStudioCapabilities(): Promise<StudioCapabilities> {
+  return request<StudioCapabilities>('/studio/capabilities')
+}
+
+export function listStudioTargets(
+  query: {
+    conversationId?: string
+    kind?: string
+    q?: string
+    limit?: number
+    cursor?: string
+  } = {},
+): Promise<{ catalogRevision: number; items: StudioTarget[]; nextCursor: string | null }> {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== '') params.set(key, String(value))
+  }
+  const suffix = params.size ? `?${params.toString()}` : ''
+  return request(`/studio/targets${suffix}`)
+}
+
+export function createStudioConversation(
+  payload: {
+    title?: string
+    projectIds?: string[]
+    space?: { id: string; version: number }
+    input?: StudioInput
+  },
+  idempotencyKey?: string,
+): Promise<{
+  conversation: WorkConversation
+  members: ConversationMember[]
+  receipt: StudioReceipt | null
+}> {
+  return request('/studio/conversations', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function submitStudioInput(
+  conversationId: string,
+  payload: { expectedConversationRevision: number; input: StudioInput },
+  idempotencyKey?: string,
+): Promise<{ receipt: StudioReceipt }> {
+  return request(`/studio/conversations/${encodeURIComponent(conversationId)}/inputs`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function attachStudioProjects(
+  conversationId: string,
+  payload: { expectedConversationRevision: number; projectIds: string[]; purpose: string },
+  idempotencyKey?: string,
+): Promise<{ conversation: WorkConversation; members: ConversationMember[]; addedProjectIds: string[] }> {
+  return request(`/studio/conversations/${encodeURIComponent(conversationId)}/projects`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getStudioContextEstimate(
+  conversationId: string,
+  input: Partial<StudioInput> & { target?: StudioSelectedTarget },
+): Promise<{
+  usage: StudioUsage
+  reservedOutputTokens: number
+  remainingTokens: number | null
+  includedItemIds: string[]
+  omittedCount: number
+  warnings: string[]
+}> {
+  return request(`/studio/conversations/${encodeURIComponent(conversationId)}/context/estimate`, {
+    method: 'POST',
+    body: JSON.stringify({ input }),
+  })
+}
+
+export function getStudioReceipt(
+  conversationId: string,
+  clientId: string,
+): Promise<{ receipt: StudioReceipt | null; generation: StudioGeneration | null; input: UserInput | null }> {
+  const params = new URLSearchParams({ clientId })
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/receipts?${params.toString()}`,
+  )
+}
+
+export function getStudioItem(
+  conversationId: string,
+  itemId: string,
+): Promise<{ item: WorkConversationItem }> {
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/items/${encodeURIComponent(itemId)}`,
+  )
+}
+
+export function stopStudioGeneration(
+  conversationId: string,
+  generationId: string,
+  reason?: string,
+  idempotencyKey?: string,
+): Promise<{ generation: StudioGeneration; alreadyTerminal: boolean }> {
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/generations/${encodeURIComponent(generationId)}/stop`,
+    {
+      method: 'POST',
+      headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+      body: JSON.stringify({ reason }),
+    },
+  )
+}
+
+export function regenerateStudioGeneration(
+  conversationId: string,
+  generationId: string,
+  payload: { expectedConversationRevision: number; generationRevision: number },
+  idempotencyKey?: string,
+): Promise<{ generation: StudioGeneration; conversationRevision: number }> {
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/generations/${encodeURIComponent(generationId)}/regenerate`,
+    {
+      method: 'POST',
+      headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export function reconcileStudioGeneration(
+  conversationId: string,
+  generationId: string,
+  payload: { generationRevision: number; note: string },
+  idempotencyKey?: string,
+): Promise<{ generation: StudioGeneration }> {
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/generations/${encodeURIComponent(generationId)}/reconcile`,
+    {
+      method: 'POST',
+      headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+// -------------------------------------------------- Studio catalog settings
+
+export type StudioProviderProtocol = 'openai-compatible' | 'anthropic' | 'gemini' | 'ollama'
+export type StudioCredentialState = 'ready' | 'missing' | 'unneeded'
+export type StudioProbeState = 'ok' | 'failed' | 'stale'
+export type StudioProfileKind = 'agent' | 'bot'
+export type StudioProfileHarness = 'PI' | 'DSH' | 'OPENCODE'
+export type StudioBotTemplate = 'blank' | 'review' | 'release' | 'daily'
+export type StudioBotTool = 'files' | 'images' | 'checks' | 'preview' | 'write'
+export type StudioAgentPermission = 'read' | 'ask' | 'workspace'
+
+export interface StudioProviderItem {
+  id: string
+  name: string
+  protocol: StudioProviderProtocol | (string & {})
+  endpoint: string
+  credentialState: StudioCredentialState | string
+  enabled: boolean
+  version: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface StudioProviderInput {
+  name: string
+  protocol: StudioProviderProtocol
+  endpoint: string
+  credentialRef?: string | null
+  enabled?: boolean
+}
+
+export interface StudioProviderUpdateInput extends Partial<StudioProviderInput> {
+  expectedVersion: number
+}
+
+export interface StudioProviderTestResult {
+  state: string
+  checkedAt?: string
+  reason?: string | null
+}
+
+export interface StudioProviderProbeItem {
+  code: string
+  name: string
+  imported: boolean
+  capabilities?: {
+    vision?: boolean
+    reasoning?: boolean
+    contextWindow?: number
+  }
+}
+
+export interface StudioProviderProbeResult {
+  state?: string
+  checkedAt?: string
+  reason?: string | null
+  probeId: string
+  expiresAt: string
+  items: StudioProviderProbeItem[]
+}
+
+export interface StudioModelProbe {
+  state: StudioProbeState | string
+  checkedAt?: string | null
+  reason?: string | null
+  source?: string
+}
+
+export interface StudioCatalogModelItem {
+  id: string
+  name: string
+  version: number
+  provider: string
+  providerId: string
+  code: string
+  enabled: boolean
+  credentialState: StudioCredentialState | string
+  probe?: StudioModelProbe | null
+  contextWindow: number
+  vision: boolean
+  reasoning: boolean
+  reasoningEffort?: StudioReasoningEffort | null
+}
+
+export interface StudioCatalogModelInput {
+  providerId: string
+  code: string
+  name: string
+  contextWindow: number
+  vision: boolean
+  reasoning: boolean
+  reasoningEffort?: StudioReasoningEffort | null
+  enabled?: boolean
+}
+
+export interface StudioCatalogModelUpdateInput {
+  expectedVersion: number
+  name?: string
+  enabled?: boolean
+  contextWindow?: number
+  vision?: boolean
+  reasoning?: boolean
+  reasoningEffort?: StudioReasoningEffort | null
+}
+
+export interface StudioProfileItem {
+  id: string
+  version: number
+  kind: StudioProfileKind
+  name: string
+  bio: string
+  glyph?: string | null
+  harness?: StudioProfileHarness | null
+  modelId?: string | null
+  reasoningEffort?: StudioReasoningEffort | null
+  template?: StudioBotTemplate | null
+  enabled: boolean
+  tools?: StudioBotTool[]
+  projectIds?: string[]
+  command?: string | null
+  args?: string[]
+  cwd?: string | null
+  permission?: StudioAgentPermission | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface StudioProfileInput {
+  kind: StudioProfileKind
+  name: string
+  bio: string
+  glyph?: string | null
+  harness?: StudioProfileHarness | null
+  modelId?: string | null
+  reasoningEffort?: StudioReasoningEffort | null
+  template?: StudioBotTemplate | null
+  enabled?: boolean
+  command?: string | null
+  args?: string[]
+  cwd?: string | null
+  permission?: StudioAgentPermission | null
+  tools?: StudioBotTool[]
+  projectIds?: string[]
+}
+
+export interface StudioProfileUpdateInput extends Partial<StudioProfileInput> {
+  expectedVersion: number
+}
+
+export interface StudioProfileRequestItem {
+  id: string
+  version: number
+  projectId: string | null
+  path: string
+  question: string
+  options: string[]
+  state: string
+  conversationId: string | null
+}
+
+export interface StudioProfileAnswerResult {
+  conversationId: string
+  turnId: string
+  state: string
+}
+
+export function listStudioProviders(): Promise<{ items: StudioProviderItem[] }> {
+  return request('/studio/providers')
+}
+
+export function createStudioProvider(
+  payload: StudioProviderInput,
+  idempotencyKey?: string,
+): Promise<{ item: StudioProviderItem; catalogRevision?: number }> {
+  return request('/studio/providers', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateStudioProvider(
+  providerId: string,
+  payload: StudioProviderUpdateInput,
+  idempotencyKey?: string,
+): Promise<{ item: StudioProviderItem; catalogRevision?: number }> {
+  return request(`/studio/providers/${encodeURIComponent(providerId)}`, {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteStudioProvider(
+  providerId: string,
+  expectedVersion: number,
+  idempotencyKey?: string,
+): Promise<{ removed?: boolean; catalogRevision?: number }> {
+  return request(`/studio/providers/${encodeURIComponent(providerId)}`, {
+    method: 'DELETE',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify({ expectedVersion }),
+  })
+}
+
+export function testStudioProvider(
+  providerId: string,
+  idempotencyKey?: string,
+): Promise<StudioProviderTestResult> {
+  return request(`/studio/providers/${encodeURIComponent(providerId)}/test`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify({}),
+  })
+}
+
+export function probeStudioProvider(
+  providerId: string,
+  payload: { expectedVersion?: number } = {},
+  idempotencyKey?: string,
+): Promise<StudioProviderProbeResult> {
+  return request(`/studio/providers/${encodeURIComponent(providerId)}/probe`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function importStudioProviderModels(
+  providerId: string,
+  payload: { expectedVersion: number; probeId: string; codes: string[] },
+  idempotencyKey?: string,
+): Promise<{ items: StudioCatalogModelItem[]; skipped: number; catalogRevision?: number }> {
+  return request(`/studio/providers/${encodeURIComponent(providerId)}/import`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function listStudioModels(): Promise<{
+  items: StudioCatalogModelItem[]
+  catalogRevision?: number
+  nextCursor?: string | null
+}> {
+  return request('/studio/models')
+}
+
+export function createStudioModel(
+  payload: StudioCatalogModelInput,
+  idempotencyKey?: string,
+): Promise<{ item: StudioCatalogModelItem; catalogRevision?: number }> {
+  return request('/studio/models', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateStudioModel(
+  modelId: string,
+  payload: StudioCatalogModelUpdateInput,
+  idempotencyKey?: string,
+): Promise<{ item: StudioCatalogModelItem; catalogRevision?: number }> {
+  return request(`/studio/models/${encodeURIComponent(modelId)}`, {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function probeStudioModel(
+  modelId: string,
+  payload: { version: number },
+  idempotencyKey?: string,
+): Promise<{ model: StudioCatalogModelItem; catalogRevision?: number }> {
+  return request(`/studio/models/${encodeURIComponent(modelId)}/probe`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function listStudioProfiles(query: { kind?: StudioProfileKind; q?: string } = {}): Promise<{
+  items: StudioProfileItem[]
+  nextCursor?: string | null
+}> {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== '') params.set(key, String(value))
+  }
+  const suffix = params.size ? `?${params.toString()}` : ''
+  return request(`/studio/profiles${suffix}`)
+}
+
+export function createStudioProfile(
+  payload: StudioProfileInput,
+  idempotencyKey?: string,
+): Promise<{ item: StudioProfileItem; catalogRevision?: number }> {
+  return request('/studio/profiles', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateStudioProfile(
+  profileId: string,
+  payload: StudioProfileUpdateInput,
+  idempotencyKey?: string,
+): Promise<{ item: StudioProfileItem; catalogRevision?: number }> {
+  return request(`/studio/profiles/${encodeURIComponent(profileId)}`, {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteStudioProfile(
+  profileId: string,
+  expectedVersion: number,
+  idempotencyKey?: string,
+): Promise<{ removed?: boolean; catalogRevision?: number }> {
+  return request(`/studio/profiles/${encodeURIComponent(profileId)}`, {
+    method: 'DELETE',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify({ expectedVersion }),
+  })
+}
+
+export function listStudioProfileRequests(profileId: string): Promise<{
+  items: StudioProfileRequestItem[]
+  nextCursor?: string | null
+}> {
+  return request(`/studio/profiles/${encodeURIComponent(profileId)}/requests`)
+}
+
+export function answerStudioProfileRequest(
+  profileId: string,
+  requestId: string,
+  payload: { expectedVersion: number; optionId: string | number },
+  idempotencyKey?: string,
+): Promise<StudioProfileAnswerResult> {
+  return request(
+    `/studio/profiles/${encodeURIComponent(profileId)}/requests/${encodeURIComponent(requestId)}/answer`,
+    {
+      method: 'POST',
+      headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+      body: JSON.stringify(payload),
+    },
+  )
 }
 
 export function getHarnessDescriptors(force = false) {

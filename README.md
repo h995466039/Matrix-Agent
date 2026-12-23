@@ -6,7 +6,7 @@ Matrix Agent（原 Relay）是一个本地优先的**纯 Web 应用**（另提�
 
 Web 运行形态不依赖 Rust、Tauri 或桌面可执行文件；桌面版由 Tauri 壳托管同一 Node 后端。生产模式下 Node 进程同时提供 REST API、SSE 和构建后的 React 控制台。
 
-当前 PC 端界面基线为 [V4 接力现场 · 视觉与交互规格](spec.md)，本轮实现记录见 [V4 交接说明](docs/V4_HANDOVER.md)。按需求本轮只覆盖桌面端，手机端专项不在交付范围。
+Matrix Studio 桌面端从[前后端联调规格](spec.md)进入，配套[离线原型](docs/design/matrix-studio.html)、[风格](docs/design/MATRIX_STUDIO_STYLE.md)、[产品](docs/design/MATRIX_STUDIO_PRODUCT.md)、[架构](docs/design/MATRIX_STUDIO_ARCHITECTURE.md)、[接口](docs/design/MATRIX_STUDIO_API.md)和[后端能力清单](docs/design/MATRIX_STUDIO_BACKEND.md)。历史版本见 [V5.1 规格](spec.v5.md)和 [V4 接力现场交接说明](docs/V4_HANDOVER.md)。
 
 ### V4 接力现场（PC）
 
@@ -196,6 +196,8 @@ RELAY 把全部能力与配置同时暴露为 MCP 工具、REST API 和运行时
 - **设置控制台**：恢复完整的本地设置，包括 PI / DSH / OpenCode 原生配置识别、provider / model / reasoning 选择、探测与写回、自治护栏、worktree 与分支、审批触发、项目引擎路由、主题语言和本机 MCP 运行信息。
 - **窄屏适配**：≤900px 自动收起侧栏；画布可用宽度不足 740px 时切换为纵向仓库卡片栈，避免轨道布局在手机上被压缩。
 - **无障碍与降级**：所有动效遵循系统 `prefers-reduced-motion` 与设置中的「减少动效」；状态同时用颜色、文本和位置表达，键盘焦点有明确描边。
+
+前端改造可用的开源图标、素材、组件与动效库索引见 [`docs/FRONTEND_RESOURCE_INDEX.md`](docs/FRONTEND_RESOURCE_INDEX.md)。
 
 静态资源与 API 同源托管：`assets/` 使用一年 immutable 缓存，`index.html` 使用 `no-cache`；重新构建后新的 hash 文件无需重启服务即可访问。
 

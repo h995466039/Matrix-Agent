@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Activity, AlertTriangle, ArrowDown, ArrowLeft, Check, CircleAlert, CircleCheck,
-  Clock3, CornerDownRight, FileText, GitBranch, History, LoaderCircle, MessageSquare, PanelRightClose,
-  PanelRightOpen, Paperclip, Plus, RefreshCw, Send, ShieldAlert, Square, Users, X,
+  Clock3, CornerDownRight, FileText, GitBranch, History, LoaderCircle, MessageSquare, Moon,
+  PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Paperclip, Plus, RefreshCw,
+  Search, Send, ShieldAlert, Square, Sun, Type, Users, X,
 } from 'lucide-react'
 import {
   apiErrorMessage,
@@ -63,6 +64,8 @@ import {
 import { CollaborationPulse, CollaborationWorkspace } from './CollaborationWorkspace'
 import { AttachmentChips, ChangeDiffView, formatBytes } from './ConversationAttachments'
 import { CoordinationPanels, DeliveryCard, DeliveryDraftNotice, type ConversationActionHandler } from './ConversationActions'
+import { StudioConversationView, StudioHomeEntry } from '../studio/StudioView'
+import { StudioQuickSwitch } from '../studio/StudioQuickSwitch'
 import {
   activeAttemptFor,
   attemptStateLabel,
@@ -164,6 +167,43 @@ function writeDraft(conversationId: string | undefined, value: string): void {
   }
 }
 
+type StudioThemePreference = 'dark' | 'light'
+type StudioFontScale = 'standard' | 'large'
+const STUDIO_NAV_COLLAPSED_KEY = 'relay.studio.nav.collapsed'
+const STUDIO_FONT_SCALE_KEY = 'relay.studio.fontScale'
+const STUDIO_NARROW_QUERY = '(max-width: 900px)'
+
+function readStoredStudioTheme(): StudioThemePreference {
+  try {
+    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
+
+function readStoredStudioFontScale(): StudioFontScale {
+  try {
+    return window.localStorage.getItem(STUDIO_FONT_SCALE_KEY) === 'large' ? 'large' : 'standard'
+  } catch {
+    return 'standard'
+  }
+}
+
+function readStoredNavCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(STUDIO_NAV_COLLAPSED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
 function mergeHistoryItems(older: WorkConversationItem[], recent: WorkConversationItem[]): WorkConversationItem[] {
   const byId = new Map<string, WorkConversationItem>()
   for (const item of older) byId.set(item.id, item)
@@ -182,6 +222,18 @@ export function ConversationPage({
   onOpenLegacy,
 }: ConversationPageProps) {
   const [conversations, setConversations] = useState<WorkConversationListItem[]>([])
+  const [navCollapsed, setNavCollapsed] = useState(readStoredNavCollapsed)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [isNarrow, setIsNarrow] = useState(() => {
+    try {
+      return window.matchMedia(STUDIO_NARROW_QUERY).matches
+    } catch {
+      return false
+    }
+  })
+  const [quickSwitchOpen, setQuickSwitchOpen] = useState(false)
+  const [theme, setTheme] = useState<StudioThemePreference>(readStoredStudioTheme)
+  const [fontScale, setFontScale] = useState<StudioFontScale>(readStoredStudioFontScale)
   const [listLoading, setListLoading] = useState(true)
   const [listError, setListError] = useState('')
   const [projection, setProjection] = useState<ConversationProjection | null>(null)
@@ -224,6 +276,96 @@ export function ConversationPage({
   useEffect(() => {
     conversationIdRef.current = conversationId
   }, [conversationId])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STUDIO_NAV_COLLAPSED_KEY, navCollapsed ? 'true' : 'false')
+    } catch {
+      // ignore storage failures
+    }
+  }, [navCollapsed])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      window.localStorage.setItem('relay.theme', theme)
+    } catch {
+      // ignore storage failures
+    }
+    const root = document.querySelector<HTMLElement>('.v5-root')
+    if (root) root.dataset.theme = theme
+  }, [theme])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STUDIO_FONT_SCALE_KEY, fontScale)
+    } catch {
+      // ignore storage failures
+    }
+    const root = document.querySelector<HTMLElement>('.v5-root')
+    if (root) root.dataset.font = fontScale
+  }, [fontScale])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(STUDIO_NARROW_QUERY)
+    const update = () => {
+      setIsNarrow(query.matches)
+      if (!query.matches) setMobileNavOpen(false)
+    }
+    update()
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    setMobileNavOpen(false)
+  }, [conversationId])
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key === 'k' && !event.shiftKey) {
+        event.preventDefault()
+        setQuickSwitchOpen((open) => !open)
+        return
+      }
+      if (quickSwitchOpen) return
+      if (key === 'b' && !event.shiftKey) {
+        if (isEditableTarget(event.target)) return
+        event.preventDefault()
+        if (isNarrow) setMobileNavOpen((open) => !open)
+        else setNavCollapsed((collapsed) => !collapsed)
+        return
+      }
+      if (key === 'n' && !event.shiftKey) {
+        event.preventDefault()
+        setQuickSwitchOpen(false)
+        setMobileNavOpen(false)
+        onNavigate(undefined)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isNarrow, onNavigate, quickSwitchOpen])
+
+  useEffect(() => {
+    if (!mobileNavOpen) return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      setMobileNavOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [mobileNavOpen])
+
+  const navigateFromNav = useCallback((id?: string) => {
+    setMobileNavOpen(false)
+    setQuickSwitchOpen(false)
+    onNavigate(id)
+  }, [onNavigate])
 
   const refreshList = useCallback(async () => {
     try {
@@ -458,20 +600,79 @@ export function ConversationPage({
     }
   }, [locale, refreshList, refreshProjection, routeReplay.raw])
 
+  const sidebarRailCollapsed = navCollapsed && !isNarrow
+  const innerSidebarToggleLabel = isNarrow || !navCollapsed
+    ? t(locale, '收起侧栏', 'Collapse sidebar')
+    : t(locale, '展开侧栏', 'Expand sidebar')
+  const drawerToggleLabel = mobileNavOpen
+    ? t(locale, '收起侧栏', 'Collapse sidebar')
+    : t(locale, '展开侧栏', 'Expand sidebar')
+
   return (
-    <div className="v5-shell" data-testid="conversation-page">
-      <aside className="v5-sidebar" aria-label={t(locale, '会话导航', 'Conversation navigation')}>
+    <div
+      className="v5-shell"
+      data-testid="conversation-page"
+      data-nav-collapsed={navCollapsed ? 'true' : 'false'}
+      data-mobile-nav-open={mobileNavOpen ? 'true' : 'false'}
+      data-font={fontScale}
+      data-theme={theme}
+    >
+      <div
+        className="studio-nav-backdrop"
+        data-testid="studio-nav-backdrop"
+        aria-hidden="true"
+        onClick={() => setMobileNavOpen(false)}
+      />
+      <aside
+        id="studio-v5-sidebar"
+        className="v5-sidebar"
+        data-testid="studio-sidebar"
+        aria-label={t(locale, '会话导航', 'Conversation navigation')}
+      >
         <div className="v5-brand">
           <span className="v5-brand-mark" aria-hidden="true"><MessageSquare size={16} /></span>
-          <div>
+          <div className="v5-brand-copy">
             <strong>Matrix Agent</strong>
             <span>{t(locale, '会话优先的本地开发团队', 'Conversation-native local dev team')}</span>
           </div>
+          <button
+            type="button"
+            className="v5-icon-button studio-nav-toggle"
+            aria-label={innerSidebarToggleLabel}
+            aria-expanded={isNarrow ? mobileNavOpen : !navCollapsed}
+            aria-controls="studio-v5-sidebar"
+            title={t(locale, '收起或展开侧栏 (Ctrl+B)', 'Collapse or expand sidebar (Ctrl+B)')}
+            data-testid="studio-nav-toggle"
+            onClick={() => {
+              if (isNarrow) setMobileNavOpen(false)
+              else setNavCollapsed((collapsed) => !collapsed)
+            }}
+          >
+            {sidebarRailCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </button>
         </div>
-        <button className="v5-new-button" onClick={() => onNavigate(undefined)}>
-          <Plus size={16} /> {t(locale, '新建会话', 'New conversation')}
+        <button
+          className="v5-new-button"
+          onClick={() => navigateFromNav(undefined)}
+          aria-label={t(locale, '新建会话', 'New conversation')}
+          title={t(locale, '新建会话 (Ctrl+N)', 'New conversation (Ctrl+N)')}
+          data-testid="studio-new-conversation"
+        >
+          <Plus size={16} /> <span className="v5-new-button-label">{t(locale, '新建会话', 'New conversation')}</span>
         </button>
-        <div className="v5-sidebar-section">
+        <button
+          type="button"
+          className="v5-outline-button v5-small studio-quick-switch-trigger"
+          onClick={() => setQuickSwitchOpen(true)}
+          aria-label={t(locale, '快速切换', 'Quick switch')}
+          title={t(locale, '快速切换 (Ctrl+K)', 'Quick switch (Ctrl+K)')}
+          data-testid="studio-quick-switch-open"
+        >
+          <Search size={14} />
+          <span className="studio-quick-switch-trigger-label">{t(locale, '快速切换', 'Quick switch')}</span>
+          <kbd className="studio-kbd-hint" aria-hidden="true">Ctrl+K</kbd>
+        </button>
+        <div className="v5-sidebar-section v5-recent-block">
           <span className="v5-section-label">{t(locale, '最近会话', 'Recent conversations')}</span>
           {listLoading ? (
             <div className="v5-muted-line" role="status"><LoaderCircle size={14} className="v5-spin" /> {t(locale, '加载中…', 'Loading…')}</div>
@@ -481,23 +682,33 @@ export function ConversationPage({
             <p className="v5-muted-line">{t(locale, '还没有会话，从下方输入目标开始。', 'No conversations yet. Start below.')}</p>
           ) : (
             <ul className="v5-conversation-list">
-              {conversations.map((item) => (
-                <li key={item.conversation.id}>
-                  <button
-                    className={`v5-conversation-link ${item.conversation.id === conversationId ? 'is-active' : ''}`}
-                    onClick={() => onNavigate(item.conversation.id)}
-                    aria-current={item.conversation.id === conversationId ? 'page' : undefined}
-                  >
-                    <span className="v5-conversation-title">{item.conversation.title}</span>
-                    <span className="v5-conversation-meta">
-                      {item.primaryProjectCode ?? t(locale, '项目', 'Project')}
-                      {' · '}
-                      {conversationStateLabel(item.conversation.state, locale)}
-                      {item.pendingInputCount > 0 ? ` · ${t(locale, `${item.pendingInputCount} 条待处理`, `${item.pendingInputCount} pending`)}` : ''}
-                    </span>
-                  </button>
-                </li>
-              ))}
+              {conversations.map((item) => {
+                const initial = (item.conversation.title.trim()[0] ?? item.primaryProjectCode?.[0] ?? '·').toUpperCase()
+                const stateLabel = conversationStateLabel(item.conversation.state, locale)
+                const pendingLabel = item.pendingInputCount > 0
+                  ? ` · ${t(locale, `${item.pendingInputCount} 条待处理`, `${item.pendingInputCount} pending`)}`
+                  : ''
+                return (
+                  <li key={item.conversation.id}>
+                    <button
+                      className={`v5-conversation-link ${item.conversation.id === conversationId ? 'is-active' : ''}`}
+                      onClick={() => navigateFromNav(item.conversation.id)}
+                      aria-current={item.conversation.id === conversationId ? 'page' : undefined}
+                      aria-label={`${item.conversation.title} · ${item.primaryProjectCode ?? t(locale, '项目', 'Project')} · ${stateLabel}${pendingLabel}`}
+                      title={`${item.conversation.title} · ${stateLabel}`}
+                    >
+                      <span className="v5-conversation-initial" aria-hidden="true">{initial}</span>
+                      <span className="v5-conversation-title">{item.conversation.title}</span>
+                      <span className="v5-conversation-meta">
+                        {item.primaryProjectCode ?? t(locale, '项目', 'Project')}
+                        {' · '}
+                        {stateLabel}
+                        {pendingLabel}
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>
@@ -520,6 +731,42 @@ export function ConversationPage({
           )}
         </div>
         <div className="v5-sidebar-footer">
+          <div className="v5-sidebar-prefs" role="group" aria-label={t(locale, '外观', 'Appearance')}>
+            <button
+              type="button"
+              className="v5-outline-button v5-small studio-pref-button"
+              onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+              aria-label={theme === 'dark'
+                ? t(locale, '切换为浅色主题', 'Switch to light theme')
+                : t(locale, '切换为深色主题', 'Switch to dark theme')}
+              title={theme === 'dark'
+                ? t(locale, '切换为浅色主题', 'Switch to light theme')
+                : t(locale, '切换为深色主题', 'Switch to dark theme')}
+              data-testid="studio-theme-toggle"
+              data-theme-current={theme}
+            >
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              <span className="studio-pref-label">
+                {theme === 'dark' ? t(locale, '浅色', 'Light') : t(locale, '深色', 'Dark')}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="v5-outline-button v5-small studio-pref-button"
+              onClick={() => setFontScale((current) => (current === 'standard' ? 'large' : 'standard'))}
+              aria-label={fontScale === 'standard'
+                ? t(locale, '切换字号：当前标准', 'Toggle font size: currently standard')
+                : t(locale, '切换字号：当前大', 'Toggle font size: currently large')}
+              title={t(locale, '字号：标准 / 大', 'Font size: standard / large')}
+              data-testid="studio-font-toggle"
+              data-font-scale={fontScale}
+            >
+              <Type size={14} />
+              <span className="studio-pref-label">
+                {t(locale, `字号 ${fontScale === 'standard' ? '标准' : '大'}`, `Font ${fontScale === 'standard' ? 'Standard' : 'Large'}`)}
+              </span>
+            </button>
+          </div>
           {onOpenLegacy && (
             <button className="v5-text-button" onClick={onOpenLegacy}>
               <ArrowLeft size={14} /> {t(locale, '打开旧工作台', 'Open legacy workspace')}
@@ -536,13 +783,31 @@ export function ConversationPage({
       </aside>
 
       <main className="v5-main">
+        <div className="v5-mobile-nav-bar">
+          <button
+            type="button"
+            className="v5-outline-button v5-small studio-nav-drawer-toggle"
+            aria-label={drawerToggleLabel}
+            aria-expanded={mobileNavOpen}
+            aria-controls="studio-v5-sidebar"
+            title={t(locale, '收起或展开侧栏 (Ctrl+B)', 'Collapse or expand sidebar (Ctrl+B)')}
+            data-testid="studio-nav-drawer-toggle"
+            onClick={() => setMobileNavOpen((open) => !open)}
+          >
+            {mobileNavOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+            <span>{t(locale, '导航', 'Navigation')}</span>
+          </button>
+          <span className="v5-mobile-nav-title">
+            {conversationId ? t(locale, '会话', 'Conversation') : t(locale, '新会话', 'New conversation')}
+          </span>
+        </div>
         {!conversationId ? (
           <ConversationHome
             locale={locale}
             projects={projects}
             conversations={conversations}
-            onOpen={onNavigate}
-            onCreated={(id) => onNavigate(id)}
+            onOpen={navigateFromNav}
+            onCreated={(id) => navigateFromNav(id)}
             onRegisterRepo={onRegisterRepo}
             onRefreshProjects={onRefreshProjects}
           />
@@ -575,7 +840,16 @@ export function ConversationPage({
             <button className="v5-primary" onClick={() => void refreshProjection()}>{t(locale, '重试', 'Retry')}</button>
             <button className="v5-text-button" onClick={() => onNavigate(undefined)}>{t(locale, '返回会话列表', 'Back to conversations')}</button>
           </div>
-        ) : displayProjection ? (
+        ) : displayProjection ? displayProjection.studio ? (
+          <StudioConversationView
+            locale={locale}
+            projection={displayProjection}
+            projects={projects}
+            onRefresh={() => refreshProjection({ quiet: true })}
+            onAnnounce={setAnnouncement}
+            onOpenConversation={onNavigate}
+          />
+        ) : (
           <ConversationWorkspace
             locale={locale}
             view={displayProjection}
@@ -621,6 +895,16 @@ export function ConversationPage({
           />
         ) : null}
       </main>
+      {quickSwitchOpen && (
+        <StudioQuickSwitch
+          open
+          locale={locale}
+          conversations={conversations}
+          projects={projects}
+          onClose={() => setQuickSwitchOpen(false)}
+          onNavigate={navigateFromNav}
+        />
+      )}
       <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
     </div>
   )
@@ -937,6 +1221,7 @@ function ConversationHome({
         {error && <div className="v5-inline-error" role="alert">{error}</div>}
         {receipt && <div className="v5-inline-ok" role="status">{receipt}</div>}
       </section>
+      <StudioHomeEntry locale={locale} projects={projects} onCreated={onCreated} onOpenConversation={onOpen} />
       <section className="v5-home-recent" aria-label={t(locale, '最近会话', 'Recent conversations')}>
         <h2>{t(locale, '最近会话', 'Recent conversations')}</h2>
         {conversations.length === 0 ? (
