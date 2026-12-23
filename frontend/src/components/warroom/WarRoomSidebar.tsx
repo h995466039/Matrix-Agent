@@ -106,7 +106,7 @@ export function WarRoomSidebar(props: WarRoomSidebarProps) {
       }}>
       <div className="rail-body">
         <div className="rail-brand">
-          <button className="relay-logo" onClick={closeAfter(props.onHome)}><BrandMark size={31} />Matrix Agent<small>{t('V4', 'V4')}</small></button>
+          <button className="relay-logo" onClick={closeAfter(props.onHome)}><BrandMark size={24} /><span>Matrix Agent</span></button>
           <button ref={close} className="desk-icon" onClick={props.onToggleCollapse} title={collapse} aria-label={collapse}><PanelLeftClose size={17} /></button>
         </div>
         <StationDock rail page={props.page} pendingDecisionsCount={props.pendingDecisionsCount}

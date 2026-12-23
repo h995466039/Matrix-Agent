@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import {
-  Activity, ArrowDownUp, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, ChevronRight,
-  CircleAlert, CircleCheckBig, Cpu, FolderGit2, GitBranch, Inbox, Layers, LayoutDashboard,
-  ListChecks, ListPlus, LoaderCircle, Network, PanelLeftOpen, Pencil, Plus, Radar, Radio,
-  Search, Settings2, Terminal, WifiOff, X, type LucideIcon,
+  ArrowDownUp, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, ChevronRight,
+  CircleAlert, CircleCheckBig, Cpu, FolderGit2, GitBranch, Layers, LayoutDashboard,
+  ListChecks, ListPlus, LoaderCircle, Network, PanelLeftOpen, Pencil, Plus, Radar,
+  Search, Settings2, Terminal, WifiOff, X,
 } from 'lucide-react'
 import { useDialog } from '../../hooks'
 import type { CockpitRequest, CockpitRun, CockpitSnapshot, ThreadHealth } from '../../types'
 import type { CockpitView, TaskFilter } from '../../state/useCockpitView'
-import { CockpitStage } from './CockpitStage'
+import { CockpitStage, RequestQueue } from './CockpitStage'
 import { OperationsWatch } from './OperationsWatch'
 import type { EngineCapacity } from '../../api'
 import { useLocale } from '../../LocaleContext'
@@ -173,7 +173,8 @@ function matchesFilter(m: Mission, filter: TaskFilter) {
   }
 }
 
-function TaskBoard({ missions, spaces, projects, view, onSelectMission, onNewTask }: Pick<HomeProps, 'missions' | 'spaces' | 'projects' | 'view' | 'onSelectMission' | 'onNewTask'>) {
+function TaskBoard({ missions, spaces, projects, view, onSelectMission, onNewTask, activeMissionId }: Pick<HomeProps,
+  'missions' | 'spaces' | 'projects' | 'view' | 'onSelectMission' | 'onNewTask'> & { activeMissionId?: string }) {
   const { t, locale } = useLocale()
   const { spaceId, search, updateBoard, board: { repoId, filter, oldest, limit, query } } = view
   const space = spaces.find(item => item.id === spaceId)
@@ -219,7 +220,8 @@ function TaskBoard({ missions, spaces, projects, view, onSelectMission, onNewTas
     {!result.length && <div className="board-empty"><Search size={21} />{t('没有符合条件的任务', 'No matching tasks')}<button className="desk-link" onClick={reset}>{t('清除筛选', 'Clear filters')}</button></div>}
     {result.slice(0, limit).map(m => {
       const parent = parents.get(m.spaceId ?? '')
-      return <button key={m.id} className="board-line" onClick={() => onSelectMission(m.id)} title={m.brief || m.name}>
+      return <button key={m.id} className="board-line" aria-current={m.id === activeMissionId ? 'true' : undefined}
+        onClick={() => onSelectMission(m.id)} title={m.brief || m.name}>
         <TaskIcon mission={m} />
         <span className="line-title"><strong>{name(m)}</strong><small>{parent ? name(parent) : m.code} <b>·</b> {m.projectIds.length} {t('个仓库', 'repos')}{!!m.openQuestions && !isClosed(m) && <> <b>·</b> {t(`${m.openQuestions} 个问题待答`, `${m.openQuestions} open questions`)}</>}</small></span>
         <span className="board-phase" data-tone={needsAttention(m) ? 'attention' : isRunning(m) ? 'live' : m.phase}>{phase(m)}</span>
@@ -233,9 +235,9 @@ function TaskBoard({ missions, spaces, projects, view, onSelectMission, onNewTas
 
 function Setup({ projects, spaces, onCreateSpace, onOpenRepos, onRegisterRepo, launch }: Pick<HomeProps, 'spaces' | 'projects' | 'onCreateSpace' | 'onOpenRepos' | 'onRegisterRepo'> & { launch: () => void }) {
   const { t } = useLocale()
-  const progress = spaces.length ? 2 : projects.length ? 1 : 0
+  const progress = !projects.length ? 0 : spaces.length ? 2 : 1
   const steps = [
-    { icon: FolderGit2, title: t('接入本机仓库', 'Connect a repository'), hint: projects.length ? t(`已注册 ${projects.length} 个 Git 仓库`, `${projects.length} Git repositories`) : t('选择本机 Git 仓库，配置可用的执行引擎。', 'Select a local Git repository and its engines.'), action: projects.length ? onOpenRepos : onRegisterRepo },
+    { icon: FolderGit2, title: t('接入仓库', 'Connect repo'), hint: projects.length ? t(`已注册 ${projects.length} 个 Git 仓库`, `${projects.length} Git repositories`) : t('选择本机 Git 仓库，配置可用的执行引擎。', 'Select a local Git repository and its engines.'), action: projects.length ? onOpenRepos : onRegisterRepo },
     { icon: Layers, title: t('创建协作空间', 'Create a space'), hint: spaces.length ? t(`已创建 ${spaces.length} 个协作空间`, `${spaces.length} spaces`) : t('将需要一起开发的项目放在同一个空间。', 'Group repositories that work together.'), action: onCreateSpace },
     { icon: ListPlus, title: t('发起第一个任务', 'Start your first task'), hint: t('描述目标，让协调员分配任务并跟踪进度。', 'Describe the goal, then follow the work across repositories.'), action: launch },
   ]
@@ -243,7 +245,7 @@ function Setup({ projects, spaces, onCreateSpace, onOpenRepos, onRegisterRepo, l
     <header><ListChecks size={19} /><h2>{t('快速接入', 'Quick start')}</h2>
       <div className="desk-setup-progress"><span>{progress} / 3</span>{steps.map((s, i) => <i key={s.title} data-filled={i < progress} />)}</div>
     </header>
-    <ol className="start-list">{steps.map(({ icon: Icon, title, hint, action }, i) => <li key={title}>
+    <ol className="start-list home-steps">{steps.map(({ icon: Icon, title, hint, action }, i) => <li key={title}>
       <button data-step={i === progress ? 'active' : i < progress ? 'done' : 'next'} disabled={i > progress} onClick={action}>
         <span className="start-icon">{i < progress ? <Check size={20} /> : <Icon size={20} />}</span>
         <span className="line-title"><strong>{title}</strong><small>{hint}</small></span>
@@ -276,15 +278,14 @@ function ResourcePanel({ spaces, projects, onOpenRepos, onEditSpace, onNewTask, 
 }
 
 export function WorkspaceHome(props: HomeProps) {
-  const { projects, spaces, missions, loadState, pending, onRetry, onNewTask, onCreateSpace, onRegisterRepo, onOpenRepos, onOpenDecisions, onOpenPortfolio } = props
+  const { projects, spaces, missions, loadState, onRetry, onNewTask, onCreateSpace, onRegisterRepo, onOpenPortfolio } = props
   const { t } = useLocale()
   const [choosing, setChoosing] = useState(false)
   const { scroll, surface, spaceId } = props.view
   useLayoutEffect(() => {
     if (loadState === 'ready') surface.current?.scrollTo(0, scroll.current)
   }, [loadState, scroll, surface])
-  const running = missions.filter(isRunning).length
-  const ready = spaces.length > 0
+  const ready = projects.length > 0 && spaces.length > 0
   const orbit = <EngineOrbit history={props.flightLog} stale={!!missions.length && props.stale}
     engines={props.cockpit?.resources.engines ?? props.engines.map(engine => {
       const slots = props.capacity.find(entry => entry.harness === engine.harness)
@@ -296,13 +297,6 @@ export function WorkspaceHome(props: HomeProps) {
     if (spaces.length > 1) return setChoosing(true)
     onNewTask(spaces[0]!.id)
   }
-  const metrics: { title: string; count: number; Icon: LucideIcon; action: () => void }[] = [
-    { title: t('协作空间', 'Spaces'), count: spaces.length, Icon: Layers, action: onOpenPortfolio },
-    { title: t('项目仓库', 'Repositories'), count: projects.length, Icon: FolderGit2, action: onOpenRepos },
-    { title: t('运行中任务', 'Running tasks'), count: running, Icon: Activity, action: launch },
-    { title: t('待处理事项', 'Inbox'), count: pending, Icon: Inbox, action: onOpenDecisions },
-  ]
-  const step = !projects.length ? 1 : !ready ? 2 : 3
   if (loadState === 'failed') return <div className="desk-fallback" role="alert">
     <CircleAlert size={28} /><h2>{t('无法连接本机服务', 'Local service unavailable')}</h2>
     <p>{t('请检查后端服务是否已启动，再重新连接。', 'Check that the backend is running, then reconnect.')}</p>
@@ -315,54 +309,48 @@ export function WorkspaceHome(props: HomeProps) {
       <CockpitStage {...props} launch={launch}
         orbit={orbit}
         admin={<><EnginePanel {...props} capacity={props.cockpit?.resources.engines ?? props.capacity} /><ResourcePanel {...props} /></>}>
-        <TaskBoard {...props} />
-        <OperationsWatch rows={props.threadHealth.filter(row => scope.has(row.missionId))} missions={missions} onOpen={props.onSelectMission} />
-        <div className="board-note"><CircleCheckBig size={14} />{t('已接受的交付仅记录决定，不会自动合并分支。', 'Accepting a delivery records the decision without merging branches.')}</div>
+        {activeMissionId => <>
+          <TaskBoard {...props} activeMissionId={activeMissionId} />
+          <OperationsWatch rows={props.threadHealth.filter(row => scope.has(row.missionId))} missions={missions} onOpen={props.onSelectMission} />
+          <div className="board-note"><CircleCheckBig size={14} />{t('已接受的交付仅记录决定，不会自动合并分支。', 'Accepting a delivery records the decision without merging branches.')}</div>
+        </>}
       </CockpitStage>
       {choosing && <SpacePicker spaces={spaces} onPick={onNewTask} onClose={() => setChoosing(false)} />}
     </div>
   }
   return <div className="desk-scroll control-scroll">
-    <div className="control-home desk-enter">
-      <section className="orbit-hero">
-        <div className="orbit-copy">
-          <div className="orbit-kicker"><Radio size={15} />MATRIX AGENT / RELAY CONTROL</div>
-          <h1>{t('协作驾驶舱', 'Mission control')}</h1>
-          <p>{!ready ? t('连接本地代码仓库，开启多项目协作。', 'Connect local Git repositories and coordinate work across projects.')
-            : t('从交付目标拟定分工，或直接发起任务。', 'Plan a handoff or start a task directly.')}</p>
-          <div className="hero-actions">
-            <button className="desk-primary" onClick={launch}><Plus size={17} />{ready ? t('新建任务', 'New task') : projects.length ? t('创建协作空间', 'Create a space') : t('接入本机仓库', 'Connect a repository')}</button>
-            {projects.length > 0 && !ready ? <button className="desk-quiet" onClick={onRegisterRepo}><FolderGit2 size={16} />{t('继续添加仓库', 'Add another repo')}</button>
-              : <button className="desk-quiet" onClick={ready ? props.onBlueprint : onOpenPortfolio}>{ready ? <Layers size={16} /> : <Network size={16} />}{ready ? t('先拟分工', 'Draft a blueprint') : t('查看空间全景', 'Space map')}</button>}
-          </div>
-          <ol className="home-steps" aria-label={t('首次接入步骤', 'Getting started steps')}>
-            <li data-active={step === 1}><b>1</b><button type="button" onClick={onRegisterRepo} disabled={step !== 1}>{t('接入仓库', 'Connect repositories')}</button></li>
-            <li data-active={step === 2}><b>2</b><button type="button" onClick={onCreateSpace} disabled={step !== 2}>{t('创建协作空间', 'Create a space')}</button></li>
-            <li data-active={step === 3}><b>3</b><button type="button" onClick={launch} disabled={step !== 3}>{t('发起任务', 'Start a task')}</button></li>
-          </ol>
-          <div className="home-demo" aria-label={t('接力线示意', 'Relay line example')}>
-            <em>{t('示意', 'Example')}</em>
-            <span className="relay-tag relay-tag--demo">
-              <span className="relay-glyph is-hollow" aria-hidden="true"><i className="relay-glyph__from" /><span className="relay-glyph__wire" /><i className="relay-glyph__to" /></span>
-              <span className="relay-tag__route">WEB <b aria-hidden="true">→</b> API</span>
-              <span className="relay-tag__phrase">{t('确认续期方式', 'Confirm renewal')}</span>
-              <span className="relay-tag__status">{t('待答复', 'Awaiting reply')}</span>
-            </span>
-            <span className="home-demo__note">{t('真实项目中，只有实际发送才会出现定向信号。', 'In a real task, a directed signal appears only after an actual send.')}</span>
-          </div>
+    <div className="workspace-empty-home">
+      <section className="workspace-overview" aria-labelledby="workspace-overview-title">
+        <div className="workspace-overview__copy">
+          <h1 id="workspace-overview-title">{t('协作驾驶舱', 'Mission control')}</h1>
+          <p>{!projects.length ? t('选择本机 Git 仓库，开始第一个任务。', 'Choose a local Git repository to start your first task.')
+            : ready ? t('新建任务，或先拟定跨仓库分工。', 'Start a task or plan how to split it across repositories.')
+              : t('把需要协作的仓库放进同一个空间。', 'Group the repositories for this task in a space.')}</p>
+        </div>
+        <div className="workspace-overview__actions">
+          <button className="desk-primary" onClick={launch}><Plus size={17} />{ready ? t('新建任务', 'New task') : projects.length ? t('创建协作空间', 'Create a space') : t('接入本机仓库', 'Connect a repository')}</button>
+          {projects.length > 0 && !ready ? <button className="desk-quiet" onClick={onRegisterRepo}><FolderGit2 size={16} />{t('继续添加仓库', 'Add another repo')}</button>
+            : <button className="desk-quiet" onClick={ready ? props.onBlueprint : onOpenPortfolio}>{ready ? <Layers size={16} /> : <Network size={16} />}{ready ? t('先拟分工', 'Draft a blueprint') : t('查看空间全景', 'Space map')}</button>}
         </div>
       </section>
-      {metrics.some(item => item.count > 0) && <div className="telemetry">
-        {metrics.filter(item => item.count > 0).map(({ title, count, Icon, action }, index) => <button key={title} onClick={action} data-index={index}>
-          <span className="metric-glyph"><Icon size={20} /></span><span><small>{title}</small><strong>{count}</strong></span><ArrowUpRight size={15} />
-        </button>)}
-      </div>}
-      <div className="control-columns">
-        <div>
-          <OperationsWatch rows={props.threadHealth} missions={missions} onOpen={props.onSelectMission} />
+      <div className="workspace-empty-grid">
+        <div className="workspace-empty-main">
+          <RequestQueue {...props} />
           <Setup {...props} launch={launch} />
+          <div className="home-demo" aria-label={t('接力线示意', 'Relay example')}>
+            <em>{t('示意', 'Example')}</em>
+            <span className="relay-tag relay-tag--demo">
+              <strong>WEB → API</strong>
+              <span>{t('确认续期方式', 'Confirm renewal')}</span>
+              <span>{t('待答复', 'Awaiting reply')}</span>
+            </span>
+          </div>
+          <OperationsWatch rows={props.threadHealth} missions={missions} onOpen={props.onSelectMission} />
         </div>
-        <div className="control-stack"><EnginePanel {...props} />{projects.length > 0 && <ResourcePanel {...props} />}</div>
+        <aside className="workspace-empty-side">
+          <EnginePanel {...props} />
+          {projects.length > 0 && <ResourcePanel {...props} />}
+        </aside>
       </div>
     </div>
     {choosing && <SpacePicker spaces={spaces} onPick={onNewTask} onClose={() => setChoosing(false)} />}

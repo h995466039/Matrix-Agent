@@ -17,19 +17,18 @@ export function DesktopTitleBar({ activeRuns, onRequestClose }: DesktopTitleBarP
     <div className="desktop-titlebar" data-tauri-drag-region>
       <span className="desktop-titlebar__brand" data-tauri-drag-region>
         <BrandMark size={16} />
-        MATRIX AGENT
+        Matrix Agent
       </span>
       <span className="desktop-titlebar__title" data-tauri-drag-region>
-        {t('多项目 AI 协作工作台', 'Multi-project AI collaboration')}
+        {t('本机工作台', 'Local workspace')}
       </span>
       <span className="desktop-titlebar__spacer" data-tauri-drag-region />
       {activeRuns > 0 ? (
-        <span className="desktop-titlebar__active">
-          {t(`${activeRuns} 个活动节点`, `${activeRuns} active runs`)}
+        <span className="desktop-titlebar__active" data-tauri-drag-region>
+          {t(`${activeRuns} 个活动回合`, `${activeRuns} active runs`)}
         </span>
       ) : null}
-      {bridge ? (
-        <div className="desktop-titlebar__controls">
+      <div className="desktop-titlebar__controls">
           <button
             type="button"
             className="desktop-titlebar__button"
@@ -54,12 +53,7 @@ export function DesktopTitleBar({ activeRuns, onRequestClose }: DesktopTitleBarP
           >
             <X size={13} aria-hidden="true" />
           </button>
-        </div>
-      ) : (
-        <span className="desktop-titlebar__preview">
-          {t('浏览器预览', 'Browser preview')}
-        </span>
-      )}
+      </div>
     </div>
   )
 }
