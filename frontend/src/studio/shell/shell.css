@@ -1,0 +1,310 @@
+/* Shell-specific layout and small extensions layered on prototype.css. */
+
+#bar {
+  position: relative;
+  z-index: 6;
+}
+
+#bar .title-left strong {
+  white-space: nowrap;
+}
+
+#shell > #hNav {
+  overflow: hidden;
+}
+
+#shell > #hNav > #navTree {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#navRail .rail-projects {
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+#navRail .rail-projects::-webkit-scrollbar {
+  display: none;
+}
+
+#hNav .bot-name .avatar {
+  color: var(--accent);
+}
+
+#hNav #agentList > .studio-empty,
+#hNav #repoList > .studio-empty,
+#hNav #botList > .studio-empty {
+  display: block;
+}
+
+/* Dock the bench at the user's saved width; compact overlay widths stay in prototype.css. */
+@media (min-width: 1131px) {
+  #shell > #hBench {
+    width: var(--studio-bench-width, clamp(386px, 31.5vw, 620px));
+  }
+}
+
+@media (min-width: 1131px) and (max-width: 1230px) {
+  #shell > #hBench {
+    width: var(--studio-bench-width, 350px);
+  }
+}
+
+/* Title bar tabs stay reachable with many tabs open. */
+#bar .title-center > .title-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+#bar .title-center > .title-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.title-center,
+.chrome-right {
+  position: relative;
+}
+
+.studio-menu {
+  position: absolute;
+  top: 100%;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 232px;
+  max-width: min(340px, calc(100vw - 24px));
+  max-height: min(440px, 64vh);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--elevated);
+  color: var(--fg);
+  box-shadow: 0 12px 34px #0007;
+  animation: studio-pop 0.14s var(--ease);
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.studio-menu--tabs {
+  right: 2px;
+}
+
+.studio-menu--projects {
+  right: 10px;
+}
+
+.studio-menu .modal-row {
+  min-height: 32px;
+  padding: 7px 9px;
+  gap: 8px;
+  font-size: 13px;
+  white-space: normal;
+}
+
+.studio-menu .modal-row > svg {
+  color: var(--muted);
+}
+
+.studio-menu .modal-row[aria-current='true'] > svg:first-child,
+.studio-menu .modal-row[aria-current='true'] > span > svg {
+  color: var(--accent);
+}
+
+.studio-menu .modal-row b {
+  font-weight: 550;
+}
+
+.studio-menu .modal-row kbd {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.studio-menu .studio-empty {
+  display: block;
+  padding: 10px;
+}
+
+@keyframes studio-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+}
+
+/* Toast anchored bottom-right with tone accents. */
+#toast.studio-toast {
+  left: auto;
+  right: 16px;
+  bottom: 40px;
+  translate: none;
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 10px 12px;
+  animation: studio-toast-in 0.2s var(--ease);
+}
+
+@keyframes studio-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.studio-toast__icon {
+  flex: none;
+  display: inline-flex;
+  margin-top: 1px;
+  color: var(--blue);
+}
+
+.studio-toast__icon[data-tone='ok'] {
+  color: var(--ok);
+}
+
+.studio-toast__icon[data-tone='warn'] {
+  color: var(--warn);
+}
+
+.studio-toast__icon[data-tone='error'] {
+  color: #ff8b93;
+}
+
+.studio-toast__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.studio-toast__body strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.studio-toast__body span {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #c3ccd6;
+  overflow-wrap: anywhere;
+}
+
+.studio-toast__close {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  color: #9aa5b1;
+  pointer-events: auto;
+}
+
+.studio-toast__close:hover:not(:disabled) {
+  color: #fff;
+  background: #ffffff1a;
+}
+
+/* Pending side sheet */
+#panel .studio-pending-count {
+  margin-left: 2px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: light-dark(#ffead1, #4b3823);
+  color: var(--warn);
+  font: 600 11px/18px var(--mono);
+  text-align: center;
+}
+
+.studio-pending-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.studio-pending-empty svg {
+  color: var(--ok);
+}
+
+.studio-pending-hint {
+  padding-top: 0;
+}
+
+.studio-pending-foot {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.studio-spin {
+  animation: studio-spin 0.9s linear infinite;
+}
+
+@keyframes studio-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+#matches .switch-mark .avatar {
+  color: var(--accent);
+}
+
+/* Status bar hints */
+#status .studio-online {
+  gap: 6px;
+}
+
+#status .studio-online[data-online='false'] {
+  color: var(--warn);
+}
+
+.studio-status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+#status .studio-online[data-online='false'] .studio-status-dot {
+  background: var(--warn);
+  box-shadow: none;
+}
+
+#status .studio-tree .mono {
+  max-width: 190px;
+}
+
+#status .studio-version {
+  flex: none;
+  padding-inline: 3px;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+
+@media (max-width: 600px) {
+  #status .studio-version {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-menu,
+  #toast.studio-toast,
+  .studio-spin {
+    animation: none;
+  }
+}

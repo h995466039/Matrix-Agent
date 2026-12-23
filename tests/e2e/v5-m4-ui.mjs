@@ -122,6 +122,9 @@ try {
     viewport: { width: 1440, height: 960 },
     reducedMotion: 'reduce',
   })
+  await context.addInitScript(() => {
+    try { window.localStorage.setItem('relay.ui', 'v5') } catch {}
+  })
   const page = await context.newPage()
   debugPage = page
   page.setDefaultTimeout(25_000)

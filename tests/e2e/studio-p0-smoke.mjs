@@ -362,6 +362,7 @@ process.stdin.on('end', () => { void shutdown() })
     await context.addInitScript(() => {
       try {
         window.localStorage.setItem('relay.locale', 'en')
+        window.localStorage.setItem('relay.ui', 'v5')
       } catch {
         // ignore storage failures
       }

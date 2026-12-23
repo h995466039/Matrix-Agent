@@ -1,0 +1,2268 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileCode2,
+  FileText,
+  Folder,
+  FolderGit2,
+  Globe,
+  KeyRound,
+  ListTree,
+  Loader2,
+  Lock,
+  Play,
+  Plus,
+  Plug,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Tag,
+  Terminal,
+  Trash2,
+  Upload,
+  Wrench,
+  X,
+} from 'lucide-react'
+import {
+  p2Api,
+  type McpCallResult,
+  type McpRefreshResult,
+  type McpServerInput,
+  type McpServerItem,
+  type McpTool,
+  type SkillCandidate,
+  type SkillFormInput,
+  type SkillItem,
+  type SkillValidateResult,
+} from '../../features/studio/p2/p2Api'
+import { useActiveProjection, useStudio, useStudioActions } from '../store'
+import { errorText, isDraftKey, targetKeyOf } from '../types'
+import { PageDialog, Pill, PrefSwitch, formatDateTime } from './ui'
+
+const ORIGIN_LABELS: Record<string, string> = {
+  builtin: '内置',
+  local: '自建',
+  import: '导入',
+}
+
+const ORIGIN_ORDER = ['builtin', 'local', 'import', 'other'] as const
+
+const SKILL_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: '已安装' },
+  { value: 'available', label: '当前可用' },
+  { value: 'project', label: '项目级' },
+  { value: 'disabled', label: '已停用' },
+  { value: 'discover', label: '可安装（发现）' },
+]
+
+const MCP_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: '已安装' },
+  { value: 'available', label: '当前可用' },
+  { value: 'project', label: '项目级' },
+  { value: 'disabled', label: '已停用' },
+]
+
+const MAX_SKILL_BYTES = 65536
+
+function skillOriginKey(origin: string): (typeof ORIGIN_ORDER)[number] {
+  if (origin === 'builtin' || origin === 'local' || origin === 'import') return origin
+  return 'other'
+}
+
+function skillGlyphAttr(key: string): string {
+  if (key === 'review') return 'checks'
+  if (key === 'test') return 'test'
+  if (key === 'trace') return 'trace'
+  if (key === 'plan') return 'list'
+  return 'file'
+}
+
+function SkillGlyph({ skillKey, size = 19 }: { skillKey: string; size?: number }) {
+  if (skillKey === 'review') return <CheckCircle2 size={size} />
+  if (skillKey === 'test') return <Check size={size} />
+  if (skillKey === 'trace') return <ListTree size={size} />
+  if (skillKey === 'plan') return <FileCode2 size={size} />
+  return <FileText size={size} />
+}
+
+function sourceBytes(text: string): number {
+  try {
+    return new TextEncoder().encode(text).length
+  } catch {
+    return text.length
+  }
+}
+
+function yamlScalar(text: string): string {
+  return /^[\s:#&*!>|%'"@`[\]{}-]|: | #/.test(text) ? JSON.stringify(text) : text
+}
+
+function manifestFromForm(key: string, name: string, description: string, body: string): string {
+  return [
+    '---',
+    `name: ${key}`,
+    `title: ${yamlScalar(name)}`,
+    `description: ${yamlScalar(description)}`,
+    '---',
+    '',
+    body,
+  ].join('\n')
+}
+
+function parseManifestClient(
+  source: string,
+): { key: string; name: string; description: string; body: string } | null {
+  const text = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim()
+  const match = text.match(/^---\n([\s\S]*?)\n---(?:\n([\s\S]*))?$/)
+  if (!match) return null
+  const meta = new Map<string, string>()
+  for (const line of (match[1] ?? '').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue
+    const entry = line.match(/^([\w-]+):\s*(.*)$/)
+    if (!entry) return null
+    const field = entry[1] ?? ''
+    let value = (entry[2] ?? '').trim()
+    if (/^".*"$/.test(value)) {
+      try {
+        const parsed = JSON.parse(value) as unknown
+        value = typeof parsed === 'string' ? parsed : value
+      } catch {
+        return null
+      }
+    } else {
+      value = value.replace(/^'(.*)'$/, '$1')
+    }
+    meta.set(field, value)
+  }
+  const key = (meta.get('name') ?? '').trim()
+  if (!key) return null
+  return {
+    key,
+    name: (meta.get('title') ?? '').trim() || key,
+    description: (meta.get('description') ?? '').trim(),
+    body: (match[2] ?? '').trim(),
+  }
+}
+
+function parseArgs(text: string): string[] {
+  const result: string[] = []
+  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text.trim())) !== null) {
+    result.push(match[1] ?? match[2] ?? match[3] ?? '')
+  }
+  return result
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !!url.hostname
+  } catch {
+    return false
+  }
+}
+
+function serverAddress(server: McpServerItem): string {
+  if (server.transport === 'http') return server.url || '未配置 URL'
+  const command = server.command || ''
+  const args = server.args ?? []
+  return [command, ...args].filter(Boolean).join(' ') || '未配置启动命令'
+}
+
+function credentialStateLabel(state?: string | null): string {
+  if (state === 'ready') return '已配置'
+  if (state === 'missing') return '缺少凭据'
+  if (state === 'unneeded') return '无需凭据'
+  return state || '未知'
+}
+
+function toolSchemaFields(tool: McpTool): string {
+  const schema = tool.inputSchema
+  if (!schema || typeof schema !== 'object') return ''
+  const properties = (schema as { properties?: unknown }).properties
+  if (!properties || typeof properties !== 'object') return ''
+  return Object.keys(properties as Record<string, unknown>).join(', ')
+}
+
+function toolSignature(tool: McpTool): string {
+  const fields = toolSchemaFields(tool)
+  return `${tool.name}(${fields})`
+}
+
+interface McpCallState {
+  serverId: string
+  tool: string
+  argsText: string
+  targetKey: string
+  projectIds: string[]
+  loading: boolean
+  error: string
+  result: McpCallResult | null
+}
+
+export default function LibraryPage() {
+  const actions = useStudioActions()
+  const activeTab = useStudio((s) => s.activeTab)
+  const targets = useStudio((s) => s.targets)
+  const projects = useStudio((s) => s.projects)
+  const capabilities = useStudio((s) => s.capabilities)
+  const projection = useActiveProjection()
+  const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
+  const skillsEnabled = capabilities?.features?.skills !== false
+  const mcpEnabled = capabilities?.features?.mcpClient !== false
+
+  const [section, setSection] = useState<'skills' | 'mcp'>('skills')
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+
+  // Skills
+  const [skills, setSkills] = useState<SkillItem[]>([])
+  const [skillsLoading, setSkillsLoading] = useState(false)
+  const [skillsError, setSkillsError] = useState('')
+  const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null)
+  const [bodies, setBodies] = useState<Record<string, string>>({})
+  const [candidates, setCandidates] = useState<SkillCandidate[]>([])
+  const [discoverLoading, setDiscoverLoading] = useState(false)
+  const [discoverError, setDiscoverError] = useState('')
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null)
+  const [busy, setBusy] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'skill'; id: string } | null>(null)
+
+  // Skill editor
+  const [editor, setEditor] = useState<{ mode: 'form' | 'source'; fileName?: string } | null>(null)
+  const [formKey, setFormKey] = useState('')
+  const [formName, setFormName] = useState('')
+  const [formDescription, setFormDescription] = useState('')
+  const [formBody, setFormBody] = useState('')
+  const [sourceText, setSourceText] = useState('')
+  const [validation, setValidation] = useState<SkillValidateResult | null>(null)
+  const [editorError, setEditorError] = useState('')
+  const [editorNotice, setEditorNotice] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // MCP
+  const [servers, setServers] = useState<McpServerItem[]>([])
+  const [mcpLoading, setMcpLoading] = useState(false)
+  const [mcpError, setMcpError] = useState('')
+  const [selectedServerId, setSelectedServerId] = useState<string | null>(null)
+  const [mcpBusy, setMcpBusy] = useState('')
+  const [probeResults, setProbeResults] = useState<Record<string, McpRefreshResult>>({})
+  const [mcpEditor, setMcpEditor] = useState(false)
+  const [mcpFormError, setMcpFormError] = useState('')
+  const [mcpName, setMcpName] = useState('')
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio')
+  const [mcpCommand, setMcpCommand] = useState('')
+  const [mcpArgs, setMcpArgs] = useState('')
+  const [mcpUrl, setMcpUrl] = useState('')
+  const [mcpCredentialRef, setMcpCredentialRef] = useState('')
+  const [mcpFormEnabled, setMcpFormEnabled] = useState(true)
+  const [callState, setCallState] = useState<McpCallState | null>(null)
+
+  const loadSkills = useCallback(
+    async (quiet = false) => {
+      if (!conversationId) {
+        setSkills([])
+        setSkillsError('')
+        return
+      }
+      if (!quiet) setSkillsLoading(true)
+      try {
+        const result = await p2Api.listSkills(conversationId)
+        setSkills(Array.isArray(result.items) ? result.items : [])
+        setSkillsError('')
+      } catch (caught) {
+        const message = errorText(caught)
+        setSkillsError(message)
+        if (!quiet) actions.showToast('加载技能失败', message, 'error')
+      } finally {
+        if (!quiet) setSkillsLoading(false)
+      }
+    },
+    [conversationId, actions],
+  )
+
+  const loadMcp = useCallback(
+    async (quiet = false) => {
+      if (!conversationId) {
+        setServers([])
+        setMcpError('')
+        return
+      }
+      if (!quiet) setMcpLoading(true)
+      try {
+        const result = await p2Api.listMcpServers(conversationId)
+        setServers(Array.isArray(result.items) ? result.items : [])
+        setMcpError('')
+      } catch (caught) {
+        const message = errorText(caught)
+        setMcpError(message)
+        if (!quiet) actions.showToast('加载 MCP 服务器失败', message, 'error')
+      } finally {
+        if (!quiet) setMcpLoading(false)
+      }
+    },
+    [conversationId, actions],
+  )
+
+  const loadDiscover = useCallback(async () => {
+    setDiscoverLoading(true)
+    setDiscoverError('')
+    try {
+      const result = await p2Api.discoverSkills()
+      setCandidates(Array.isArray(result.items) ? result.items : [])
+    } catch (caught) {
+      const message = errorText(caught)
+      setDiscoverError(message)
+      actions.showToast('发现技能失败', message, 'error')
+    } finally {
+      setDiscoverLoading(false)
+    }
+  }, [actions])
+
+  useEffect(() => {
+    void loadSkills()
+  }, [loadSkills])
+
+  useEffect(() => {
+    void loadMcp()
+  }, [loadMcp])
+
+  const projectNameOf = (projectId: string): string => {
+    const project = projects.find((item) => item.id === projectId)
+    return project ? `${project.name} · ${project.code}` : projectId
+  }
+
+  /* ------------------------------ derived lists ---------------------------- */
+
+  const filteredSkills = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return skills.filter((skill) => {
+      if (filter === 'available' && !(skill.enabled && skill.available !== false)) return false
+      if (filter === 'project' && !skill.projectId) return false
+      if (filter === 'disabled' && skill.enabled) return false
+      if (!term) return true
+      return [
+        skill.name,
+        skill.key,
+        skill.description,
+        ORIGIN_LABELS[skill.origin] ?? skill.origin,
+        skill.id,
+        skill.reason ?? '',
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(term)
+    })
+  }, [skills, filter, query])
+
+  const selectedSkill = useMemo(
+    () =>
+      filteredSkills.find((skill) => skill.id === selectedSkillId) ?? filteredSkills[0] ?? null,
+    [filteredSkills, selectedSkillId],
+  )
+
+  const filteredCandidates = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    if (!term) return candidates
+    return candidates.filter((candidate) =>
+      [candidate.name, candidate.key, candidate.description, candidate.candidateId]
+        .join(' ')
+        .toLowerCase()
+        .includes(term),
+    )
+  }, [candidates, query])
+
+  const selectedCandidate = useMemo(
+    () =>
+      filteredCandidates.find((item) => item.candidateId === selectedCandidateId) ??
+      filteredCandidates[0] ??
+      null,
+    [filteredCandidates, selectedCandidateId],
+  )
+
+  const filteredServers = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return servers.filter((server) => {
+      if (filter === 'available' && !(server.enabled && server.available !== false)) return false
+      if (filter === 'project' && !server.projectId) return false
+      if (filter === 'disabled' && server.enabled) return false
+      if (!term) return true
+      return [
+        server.name,
+        server.transport,
+        serverAddress(server),
+        server.reason ?? '',
+        server.id,
+        ...(server.tools ?? []).flatMap((tool) => [tool.name, tool.description ?? '']),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(term)
+    })
+  }, [servers, filter, query])
+
+  const selectedServer = useMemo(
+    () =>
+      filteredServers.find((server) => server.id === selectedServerId) ??
+      filteredServers[0] ??
+      null,
+    [filteredServers, selectedServerId],
+  )
+
+  /* ------------------------------ navigation ------------------------------- */
+
+  const switchSection = (next: 'skills' | 'mcp') => {
+    if (next === section) return
+    setSection(next)
+    setQuery('')
+    setFilter('all')
+    setEditor(null)
+    setValidation(null)
+    setEditorError('')
+    setEditorNotice('')
+    setMcpEditor(false)
+    setMcpFormError('')
+    setCallState(null)
+    setDeleteTarget(null)
+  }
+
+  const changeFilter = (next: string) => {
+    setFilter(next)
+    setEditor(null)
+    setValidation(null)
+    setEditorError('')
+    setEditorNotice('')
+    setDeleteTarget(null)
+    if (section === 'skills' && next === 'discover' && skillsEnabled) void loadDiscover()
+  }
+
+  const refreshCurrent = () => {
+    if (section === 'skills') {
+      if (filter === 'discover') void loadDiscover()
+      else if (conversationId) void loadSkills(true)
+      else void loadDiscover()
+    } else if (conversationId) {
+      void loadMcp(true)
+    }
+  }
+
+  /* ------------------------------ skill actions ---------------------------- */
+
+  async function copySkillCommand(key: string) {
+    const command = `/${key}`
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(command)
+      actions.showToast('已复制命令', command, 'ok')
+    } catch {
+      actions.showToast('复制失败', `请手动输入 ${command}`, 'warn')
+    }
+  }
+
+  async function toggleSkill(skill: SkillItem, next: boolean) {
+    if (busy) return
+    setBusy(`toggle:${skill.id}`)
+    try {
+      await p2Api.patchSkill(skill.id, { expectedVersion: skill.version, enabled: next })
+      setSkills((current) =>
+        current.map((item) =>
+          item.id === skill.id
+            ? { ...item, enabled: next, version: item.version + 1 }
+            : item,
+        ),
+      )
+      actions.showToast(next ? '技能已启用' : '技能已停用', skill.name, 'ok')
+      await loadSkills(true)
+    } catch (caught) {
+      const message = errorText(caught)
+      actions.showToast('操作失败', message, 'error')
+      void loadSkills(true)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function confirmDeleteSkill(skill: SkillItem) {
+    if (busy) return
+    setBusy(`delete:${skill.id}`)
+    try {
+      await p2Api.deleteSkill(skill.id, skill.version)
+      setDeleteTarget(null)
+      if (selectedSkillId === skill.id) setSelectedSkillId(null)
+      actions.showToast('技能已删除', skill.name, 'ok')
+      await loadSkills(true)
+    } catch (caught) {
+      actions.showToast('删除失败', errorText(caught), 'error')
+      void loadSkills(true)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function installCandidate(candidate: SkillCandidate) {
+    if (busy) return
+    setBusy(`install:${candidate.candidateId}`)
+    try {
+      const result = await p2Api.installSkill(candidate.candidateId, candidate.digest)
+      actions.showToast('技能已安装', `${result.item.name} · /${result.item.key}`, 'ok')
+      if (result.item.body) {
+        const body = result.item.body
+        setBodies((current) => ({ ...current, [result.item.id]: body }))
+      }
+      setCandidates((current) =>
+        current.filter((item) => item.candidateId !== candidate.candidateId),
+      )
+      if (conversationId) {
+        setSelectedSkillId(result.item.id)
+        await loadSkills(true)
+        setFilter('all')
+      }
+    } catch (caught) {
+      const message = errorText(caught)
+      actions.showToast('安装失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void loadDiscover()
+    } finally {
+      setBusy('')
+    }
+  }
+
+  /* ------------------------------ skill editor ----------------------------- */
+
+  const openSkillEditor = (mode: 'form' | 'source') => {
+    setEditor({ mode })
+    setFormKey('')
+    setFormName('')
+    setFormDescription('')
+    setFormBody('')
+    setSourceText('')
+    setValidation(null)
+    setEditorError('')
+    setEditorNotice('')
+    setDeleteTarget(null)
+  }
+
+  const closeSkillEditor = () => {
+    setEditor(null)
+    setValidation(null)
+    setEditorError('')
+    setEditorNotice('')
+  }
+
+  const switchEditorMode = () => {
+    if (!editor) return
+    setValidation(null)
+    setEditorError('')
+    setEditorNotice('')
+    if (editor.mode === 'form') {
+      const hasForm =
+        formKey.trim() || formName.trim() || formDescription.trim() || formBody.trim()
+      if (hasForm) {
+        setSourceText(
+          manifestFromForm(
+            formKey.trim(),
+            formName.trim(),
+            formDescription.trim(),
+            formBody.trim(),
+          ),
+        )
+      }
+      setEditor({ mode: 'source', fileName: editor.fileName })
+    } else {
+      const parsed = parseManifestClient(sourceText)
+      if (parsed) {
+        setFormKey(parsed.key)
+        setFormName(parsed.name)
+        setFormDescription(parsed.description)
+        setFormBody(parsed.body)
+      }
+      setEditor({ mode: 'form' })
+    }
+  }
+
+  async function onSkillFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!/\.(md|markdown)$/i.test(file.name)) {
+      setEditorError('请选择 .md 或 .markdown 文件。')
+      return
+    }
+    if (file.size > MAX_SKILL_BYTES) {
+      setEditorError('文件超过 64 KiB 上限，请精简内容后再导入。')
+      return
+    }
+    try {
+      const text = await file.text()
+      if (sourceBytes(text) > MAX_SKILL_BYTES) {
+        setEditorError('文件内容超过 64 KiB 上限，请精简内容后再导入。')
+        return
+      }
+      setSourceText(text)
+      setEditor((current) =>
+        current
+          ? { ...current, fileName: file.name }
+          : { mode: 'source', fileName: file.name },
+      )
+      setValidation(null)
+      setEditorError('')
+      setEditorNotice(`已读取 ${file.name}（${file.size} 字节），请校验后创建。`)
+    } catch {
+      setEditorError('无法读取文件，请直接粘贴 skill 源码。')
+    }
+  }
+
+  async function validateSkillInput(): Promise<SkillValidateResult | null> {
+    setEditorError('')
+    setEditorNotice('')
+    let source = ''
+    let fileName: string | undefined
+    if (editor?.mode === 'form') {
+      const key = formKey.trim()
+      const name = formName.trim()
+      const description = formDescription.trim()
+      const body = formBody.trim()
+      if (!key || !name || !description || !body) {
+        setEditorError('请填写命令名、技能名称、描述和执行指令。')
+        setValidation(null)
+        return null
+      }
+      source = manifestFromForm(key, name, description, body)
+    } else {
+      source = sourceText
+      fileName = editor?.fileName
+      if (!source.trim()) {
+        setEditorError('请粘贴 SKILL.md 源码或选择 .md 文件。')
+        setValidation(null)
+        return null
+      }
+    }
+    if (sourceBytes(source) > MAX_SKILL_BYTES) {
+      setEditorError('SKILL.md 内容超过 64 KiB 上限。')
+      setValidation(null)
+      return null
+    }
+    try {
+      const result = await p2Api.validateSkill(source, fileName)
+      setValidation(result)
+      if (!result.valid) {
+        setEditorError('校验未通过，请检查内容后重试。')
+        return null
+      }
+      return result
+    } catch (caught) {
+      const message = errorText(caught)
+      setValidation(null)
+      setEditorError(message)
+      return null
+    }
+  }
+
+  async function handleValidateClick() {
+    if (busy) return
+    setBusy('skill-validate')
+    try {
+      const result = await validateSkillInput()
+      if (result) {
+        const key = result.parsed?.key ? `/${result.parsed.key}` : ''
+        const name = result.parsed?.name ? ` · ${result.parsed.name}` : ''
+        actions.showToast('校验通过', `${key}${name}`.trim() || 'SKILL.md 格式正确', 'ok')
+      } else {
+        actions.showToast('校验未通过', '请按提示修正后再创建技能。', 'warn')
+      }
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function submitSkillEditor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    setBusy('skill-create')
+    try {
+      const result = await validateSkillInput()
+      if (!result) {
+        actions.showToast('校验未通过', '请先修正错误再创建技能。', 'warn')
+        return
+      }
+      const parsed = result.parsed
+      const fallback =
+        editor?.mode === 'form'
+          ? {
+              key: formKey,
+              name: formName,
+              description: formDescription,
+              body: formBody,
+            }
+          : { key: '', name: '', description: '', body: '' }
+      const key = (parsed?.key ?? fallback.key).trim()
+      const name = (parsed?.name ?? fallback.name).trim()
+      const description = (parsed?.description ?? fallback.description).trim()
+      const body = (parsed?.body ?? fallback.body).trim()
+      if (!key || !name || !description || !body) {
+        setEditorError('校验结果缺少命令名、技能名称、描述或正文，请检查 SKILL.md。')
+        return
+      }
+      const input: SkillFormInput = { key, name, description, body, enabled: true }
+      const created = await p2Api.createSkill(input)
+      actions.showToast('技能已创建', `${created.item.name} · /${created.item.key}`, 'ok')
+      if (created.item.body) {
+        const createdBody = created.item.body
+        setBodies((current) => ({ ...current, [created.item.id]: createdBody }))
+      }
+      setSelectedSkillId(created.item.id)
+      setEditor(null)
+      setValidation(null)
+      setEditorError('')
+      setEditorNotice('')
+      if (conversationId) {
+        if (filter === 'discover') setFilter('all')
+        await loadSkills(true)
+      }
+    } catch (caught) {
+      const message = errorText(caught)
+      setEditorError(message)
+      actions.showToast('创建失败', message, 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  /* ------------------------------- MCP actions ----------------------------- */
+
+  const openMcpCreate = () => {
+    setMcpEditor(true)
+    setMcpFormError('')
+    setMcpName('')
+    setMcpTransport('stdio')
+    setMcpCommand('')
+    setMcpArgs('')
+    setMcpUrl('')
+    setMcpCredentialRef('')
+    setMcpFormEnabled(true)
+    setCallState(null)
+  }
+
+  async function submitMcpServer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (mcpBusy) return
+    const name = mcpName.trim()
+    if (!name || name.length > 64) {
+      setMcpFormError('请填写 1 到 64 个字符的服务器名称。')
+      return
+    }
+    let payload: McpServerInput
+    if (mcpTransport === 'http') {
+      const url = mcpUrl.trim()
+      if (!isHttpUrl(url)) {
+        setMcpFormError('请填写完整的 HTTP(S) 地址，例如 https://docs.example.com/mcp。')
+        return
+      }
+      payload = {
+        name,
+        transport: 'http',
+        url,
+        ...(mcpCredentialRef.trim() ? { credentialRef: mcpCredentialRef.trim() } : {}),
+        enabled: mcpFormEnabled,
+      }
+    } else {
+      const command = mcpCommand.trim()
+      if (!command) {
+        setMcpFormError('请填写启动命令，例如 node。')
+        return
+      }
+      payload = {
+        name,
+        transport: 'stdio',
+        command,
+        args: parseArgs(mcpArgs),
+        ...(mcpCredentialRef.trim() ? { credentialRef: mcpCredentialRef.trim() } : {}),
+        enabled: mcpFormEnabled,
+      }
+    }
+    setMcpBusy('create')
+    setMcpFormError('')
+    try {
+      const result = await p2Api.createMcpServer(payload)
+      actions.showToast('MCP 服务器已添加', `${result.item.name} · ${result.item.transport}`, 'ok')
+      setMcpEditor(false)
+      setSelectedServerId(result.item.id)
+      await loadMcp(true)
+    } catch (caught) {
+      const message = errorText(caught)
+      setMcpFormError(message)
+      actions.showToast('添加失败', message, 'error')
+    } finally {
+      setMcpBusy('')
+    }
+  }
+
+  async function toggleServer(server: McpServerItem, next: boolean) {
+    if (mcpBusy) return
+    setMcpBusy(`toggle:${server.id}`)
+    try {
+      await p2Api.patchMcpServer(server.id, { expectedVersion: server.version, enabled: next })
+      actions.showToast(next ? 'MCP 服务器已启用' : 'MCP 服务器已停用', server.name, 'ok')
+      await loadMcp(true)
+    } catch (caught) {
+      actions.showToast('操作失败', errorText(caught), 'error')
+      void loadMcp(true)
+    } finally {
+      setMcpBusy('')
+    }
+  }
+
+  async function toggleTool(server: McpServerItem, toolName: string, next: boolean) {
+    if (mcpBusy) return
+    const currentAllowed = (server.tools ?? [])
+      .filter((tool) => tool.allowed)
+      .map((tool) => tool.name)
+    const nextAllowed = next
+      ? Array.from(new Set([...currentAllowed, toolName]))
+      : currentAllowed.filter((name) => name !== toolName)
+    setMcpBusy(`tool:${server.id}:${toolName}`)
+    try {
+      await p2Api.patchMcpServer(server.id, {
+        expectedVersion: server.version,
+        toolsRevision: server.toolsRevision,
+        allowed: nextAllowed,
+      })
+      actions.showToast(
+        next ? '工具已授权' : '工具已撤权',
+        `${server.name} · ${toolName}`,
+        'ok',
+      )
+      if (!next && callState && callState.serverId === server.id && callState.tool === toolName) {
+        setCallState(null)
+      }
+      await loadMcp(true)
+    } catch (caught) {
+      const message = errorText(caught)
+      actions.showToast('更新授权失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void loadMcp(true)
+    } finally {
+      setMcpBusy('')
+    }
+  }
+
+  async function refreshMcp(server: McpServerItem, mode: 'probe' | 'sync') {
+    if (mcpBusy) return
+    setMcpBusy(`${mode}:${server.id}`)
+    try {
+      const result =
+        mode === 'probe'
+          ? await p2Api.probeMcpServer(server.id, server.version)
+          : await p2Api.syncMcpServer(server.id, server.version)
+      setProbeResults((current) => ({ ...current, [server.id]: result }))
+      const ok = result.state === 'ok'
+      actions.showToast(
+        mode === 'probe' ? '连接检测完成' : '工具同步完成',
+        `${ok ? '连接正常' : result.state} · ${result.tools?.length ?? 0} 个工具 · 工具修订 ${result.toolsRevision}${result.reason ? ` · ${result.reason}` : ''}`,
+        ok ? 'ok' : 'warn',
+      )
+      await loadMcp(true)
+    } catch (caught) {
+      const message = errorText(caught)
+      actions.showToast(mode === 'probe' ? '检测失败' : '同步失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void loadMcp(true)
+    } finally {
+      setMcpBusy('')
+    }
+  }
+
+  const openCall = (server: McpServerItem, tool: McpTool) => {
+    const preferred = targets.find((target) => target.kind === 'agent') ?? targets[0]
+    const memberProjectIds = Array.from(
+      new Set((projection?.members ?? []).map((member) => member.projectId)),
+    )
+    setCallState({
+      serverId: server.id,
+      tool: tool.name,
+      argsText: '{}',
+      targetKey: preferred ? targetKeyOf(preferred) : '',
+      projectIds: memberProjectIds,
+      loading: false,
+      error: '',
+      result: null,
+    })
+  }
+
+  async function submitCall(server: McpServerItem) {
+    if (!callState || !conversationId || callState.loading) return
+    let parsedArgs: unknown
+    try {
+      parsedArgs = JSON.parse(callState.argsText.trim() || '{}')
+    } catch (caught) {
+      setCallState((current) =>
+        current
+          ? {
+              ...current,
+              error: `参数 JSON 解析失败：${caught instanceof Error ? caught.message : String(caught)}`,
+            }
+          : current,
+      )
+      return
+    }
+    if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) {
+      setCallState((current) =>
+        current ? { ...current, error: '参数必须是 JSON 对象，例如 {"query":"订单"}。' } : current,
+      )
+      return
+    }
+    const target = targets.find((item) => targetKeyOf(item) === callState.targetKey)
+    if (!target) {
+      setCallState((current) => (current ? { ...current, error: '请选择调用目标。' } : current))
+      return
+    }
+    const toolName = callState.tool
+    const projectIds = callState.projectIds
+    setCallState((current) => (current ? { ...current, loading: true, error: '', result: null } : current))
+    try {
+      const created = await p2Api.createMcpCall(conversationId, {
+        serverId: server.id,
+        expectedVersion: server.version,
+        toolsRevision: server.toolsRevision,
+        tool: toolName,
+        arguments: parsedArgs as Record<string, unknown>,
+        target: { kind: target.kind, id: target.id, version: target.version },
+        projectIds,
+      })
+      const detail = await p2Api
+        .getMcpCall(conversationId, created.callId)
+        .catch(() => null)
+      setCallState((current) =>
+        current && current.serverId === server.id && current.tool === toolName
+          ? {
+              ...current,
+              loading: false,
+              result: detail ?? { callId: created.callId, state: created.state },
+            }
+          : current,
+      )
+      actions.showToast('已提交工具调用', `${created.callId} · ${created.state}`, 'ok')
+    } catch (caught) {
+      const message = errorText(caught)
+      setCallState((current) =>
+        current ? { ...current, loading: false, error: message } : current,
+      )
+      actions.showToast('调用失败', message, 'error')
+    }
+  }
+
+  async function refreshCallResult() {
+    if (!callState?.result || !conversationId || callState.loading) return
+    const callId = callState.result.callId
+    setCallState((current) => (current ? { ...current, loading: true, error: '' } : current))
+    try {
+      const detail = await p2Api.getMcpCall(conversationId, callId)
+      setCallState((current) =>
+        current ? { ...current, loading: false, result: detail } : current,
+      )
+    } catch (caught) {
+      setCallState((current) =>
+        current ? { ...current, loading: false, error: errorText(caught) } : current,
+      )
+    }
+  }
+
+  /* -------------------------------- rendering ------------------------------ */
+
+  const filteredIndexBusy =
+    section === 'skills'
+      ? filter === 'discover'
+        ? discoverLoading
+        : skillsLoading
+      : mcpLoading
+
+  const refreshTitle =
+    section === 'skills'
+      ? filter === 'discover'
+        ? '刷新发现'
+        : '刷新技能'
+      : '刷新 MCP 服务器'
+
+  const renderIndex = (): ReactNode => {
+    if (section === 'skills') {
+      if (!skillsEnabled) {
+        return (
+          <div className="lib-empty">
+            <Lock size={18} />
+            当前后端未开启 Skills 能力
+          </div>
+        )
+      }
+      if (filter === 'discover') {
+        if (discoverLoading) {
+          return (
+            <div className="lib-empty">
+              <Loader2 className="page-spin" size={16} />
+              正在发现可安装技能…
+            </div>
+          )
+        }
+        if (discoverError) {
+          return <div className="lib-empty">发现失败：{discoverError}</div>
+        }
+        if (filteredCandidates.length === 0) {
+          return <div className="lib-empty">没有待安装的技能</div>
+        }
+        return (
+          <>
+            <h3>本机发现 · {filteredCandidates.length}</h3>
+            {filteredCandidates.map((candidate) => {
+              const current =
+                !editor && selectedCandidate?.candidateId === candidate.candidateId
+              return (
+                <button
+                  type="button"
+                  key={candidate.candidateId}
+                  className="lib-entry"
+                  aria-current={current ? 'true' : undefined}
+                  title={`${candidate.name} · /${candidate.key}`}
+                  onClick={() => {
+                    setSelectedCandidateId(candidate.candidateId)
+                    setEditor(null)
+                    setValidation(null)
+                    setEditorError('')
+                    setEditorNotice('')
+                    setDeleteTarget(null)
+                  }}
+                >
+                  <span className="lib-glyph" data-icon="list">
+                    <Download size={19} />
+                  </span>
+                  <span className="stack flex">
+                    <b className="ellipsis">{candidate.name}</b>
+                    <small className="ellipsis">/{candidate.key} · 可安装</small>
+                  </span>
+                  <small className="ok">发现</small>
+                </button>
+              )
+            })}
+          </>
+        )
+      }
+      if (!conversationId) {
+        return (
+          <div className="lib-empty">打开一个会话后加载已安装技能；仍可发现、校验或创建技能。</div>
+        )
+      }
+      if (skillsLoading && skills.length === 0) {
+        return (
+          <div className="lib-empty">
+            <Loader2 className="page-spin" size={16} />
+            加载技能…
+          </div>
+        )
+      }
+      if (filteredSkills.length === 0) {
+        return (
+          <div className="lib-empty">
+            {skillsError ? `加载失败：${skillsError}` : query ? '没有匹配的技能' : '暂无技能'}
+          </div>
+        )
+      }
+      return (
+        <>
+          {ORIGIN_ORDER.map((origin) => {
+            const items = filteredSkills.filter(
+              (skill) => skillOriginKey(skill.origin) === origin,
+            )
+            if (items.length === 0) return null
+            return (
+              <div key={origin} style={{ display: 'contents' }}>
+                <h3>
+                  {ORIGIN_LABELS[origin] ?? '其他'} · {items.length}
+                </h3>
+                {items.map((skill) => {
+                  const current = !editor && selectedSkill?.id === skill.id
+                  return (
+                    <button
+                      type="button"
+                      key={skill.id}
+                      className="lib-entry"
+                      aria-current={current ? 'true' : undefined}
+                      title={`${skill.name} · /${skill.key} · v${skill.version}`}
+                      onClick={() => {
+                        setSelectedSkillId(skill.id)
+                        setEditor(null)
+                        setValidation(null)
+                        setEditorError('')
+                        setEditorNotice('')
+                        setDeleteTarget(null)
+                      }}
+                    >
+                      <span className="lib-glyph" data-icon={skillGlyphAttr(skill.key)}>
+                        <SkillGlyph skillKey={skill.key} />
+                      </span>
+                      <span className="stack flex">
+                        <b className="ellipsis">{skill.name}</b>
+                        <small className="ellipsis">
+                          /{skill.key} · v{skill.version}
+                        </small>
+                      </span>
+                      {!skill.enabled ? (
+                        <small>已停用</small>
+                      ) : skill.available === false ? (
+                        <small className="warn" title={skill.reason ?? ''}>
+                          不可用
+                        </small>
+                      ) : (
+                        <small className="ok">可用</small>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </>
+      )
+    }
+
+    if (!mcpEnabled) {
+      return (
+        <div className="lib-empty">
+          <Lock size={18} />
+          当前后端未开启 MCP 客户端能力
+        </div>
+      )
+    }
+    if (!conversationId) {
+      return <div className="lib-empty">打开一个会话后加载并管理 MCP 服务器。</div>
+    }
+    if (mcpLoading && servers.length === 0) {
+      return (
+        <div className="lib-empty">
+          <Loader2 className="page-spin" size={16} />
+          加载 MCP 服务器…
+        </div>
+      )
+    }
+    if (filteredServers.length === 0) {
+      return (
+        <div className="lib-empty">
+          {mcpError ? `加载失败：${mcpError}` : query ? '没有匹配的服务器' : '暂无 MCP 服务器'}
+        </div>
+      )
+    }
+    return (
+      <>
+        <h3>MCP 服务器 · {filteredServers.length}</h3>
+        {filteredServers.map((server) => {
+          const current = !mcpEditor && selectedServer?.id === server.id
+          return (
+            <button
+              type="button"
+              key={server.id}
+              className="lib-entry"
+              aria-current={current ? 'true' : undefined}
+              title={`${server.name} · ${server.transport}`}
+              onClick={() => {
+                setSelectedServerId(server.id)
+                setMcpEditor(false)
+                setMcpFormError('')
+                setCallState(null)
+              }}
+            >
+              <span
+                className="lib-glyph"
+                data-icon={server.transport === 'http' ? 'globe' : 'terminal'}
+              >
+                {server.transport === 'http' ? <Globe size={19} /> : <Terminal size={19} />}
+              </span>
+              <span className="stack flex">
+                <b className="ellipsis">{server.name}</b>
+                <small className="ellipsis">
+                  {server.transport === 'http' ? 'HTTP' : 'stdio'} · {(server.tools ?? []).length}{' '}
+                  个工具
+                </small>
+              </span>
+              {!server.enabled ? (
+                <small>已停用</small>
+              ) : server.available === false ? (
+                <small className="warn" title={server.reason ?? ''}>
+                  不可用
+                </small>
+              ) : (
+                <small className="ok">已就绪</small>
+              )}
+            </button>
+          )
+        })}
+      </>
+    )
+  }
+
+  const renderSkillEditor = (activeEditor: { mode: 'form' | 'source'; fileName?: string }) => (
+    <form className="lib-form" onSubmit={submitSkillEditor} autoComplete="off">
+      <div className="lib-content">
+        <div className="lib-heading">
+          <h2>{activeEditor.mode === 'form' ? '新建技能' : '导入 / 粘贴 SKILL.md'}</h2>
+          <div className="row">
+            <button type="button" className="btn" onClick={switchEditorMode}>
+              <FileCode2 size={14} />
+              {activeEditor.mode === 'form' ? '改用 SKILL.md 源码' : '改用表单编辑'}
+            </button>
+          </div>
+        </div>
+        {editorNotice ? (
+          <p className="cat-notice" role="status">
+            {editorNotice}
+          </p>
+        ) : null}
+        {editorError ? (
+          <p className="cat-notice warn" role="alert">
+            {editorError}
+          </p>
+        ) : null}
+        {activeEditor.mode === 'form' ? (
+          <div className="lib-grid">
+            <label className="lib-field">
+              <span>技能名称</span>
+              <input
+                value={formName}
+                onChange={(event) => {
+                  setFormName(event.target.value)
+                  setValidation(null)
+                }}
+                placeholder="例如 发布检查"
+                maxLength={64}
+              />
+            </label>
+            <label className="lib-field">
+              <span>命令名（key）</span>
+              <input
+                value={formKey}
+                onChange={(event) => {
+                  setFormKey(event.target.value)
+                  setValidation(null)
+                }}
+                placeholder="例如 release-check"
+                maxLength={48}
+              />
+            </label>
+            <label className="lib-field lib-wide">
+              <span>描述</span>
+              <input
+                value={formDescription}
+                onChange={(event) => {
+                  setFormDescription(event.target.value)
+                  setValidation(null)
+                }}
+                placeholder="简述技能用途及使用时机"
+                maxLength={300}
+              />
+            </label>
+            <label className="lib-field lib-wide">
+              <span>执行指令（body）</span>
+              <textarea
+                value={formBody}
+                onChange={(event) => {
+                  setFormBody(event.target.value)
+                  setValidation(null)
+                }}
+                spellCheck={false}
+                placeholder="输入 Markdown 指令，说明操作步骤和输出要求"
+              />
+            </label>
+          </div>
+        ) : (
+          <>
+            <div className="lib-mode">
+              <FileText size={15} />
+              <b>SKILL.md</b>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload size={14} />
+                选择 .md 文件
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".md,.markdown,text/markdown"
+                hidden
+                onChange={(event) => void onSkillFileChange(event)}
+              />
+              {activeEditor.fileName ? (
+                <small>{activeEditor.fileName}</small>
+              ) : (
+                <small>文件上限 64 KiB</small>
+              )}
+            </div>
+            <div className="lib-grid">
+              <label className="lib-field lib-wide">
+                <span>SKILL.md 源码</span>
+                <textarea
+                  name="source"
+                  value={sourceText}
+                  onChange={(event) => {
+                    setSourceText(event.target.value)
+                    setValidation(null)
+                    setEditorNotice('')
+                  }}
+                  spellCheck={false}
+                  placeholder={
+                    '---\nname: release-check\ntitle: 发布检查\ndescription: 确认回归结果与回退条件\n---\n\n检查清单与执行步骤…'
+                  }
+                />
+              </label>
+            </div>
+            <small className="lib-note muted">
+              元数据以两行 --- 包裹：name（命令名）、title（显示名，可选）、description（描述）；正文为执行指令。文件与内容上限 64 KiB。
+            </small>
+          </>
+        )}
+
+        {validation ? (
+          <div className="page-validation" role="status">
+            <Pill tone={validation.valid ? 'ok' : 'warn'}>
+              {validation.valid ? '校验通过' : '校验未通过'}
+            </Pill>
+            {validation.parsed?.key ? <span>命令 /{validation.parsed.key}</span> : null}
+            {validation.parsed?.name ? <span>{validation.parsed.name}</span> : null}
+            {validation.preview ? (
+              <pre className="lib-source page-validation-preview">{validation.preview}</pre>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      <div className="lib-footer">
+        <small className="lib-note" role="status">
+          {busy === 'skill-create' || busy === 'skill-validate'
+            ? '正在处理…'
+            : '创建前会先校验格式；校验不通过时不会保存，编辑内容会保留。'}
+        </small>
+        <button
+          type="button"
+          className="btn"
+          onClick={closeSkillEditor}
+          disabled={busy === 'skill-create' || busy === 'skill-validate'}
+        >
+          放弃
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void handleValidateClick()}
+          disabled={!!busy}
+        >
+          {busy === 'skill-validate' ? (
+            <Loader2 className="page-spin" size={14} />
+          ) : (
+            <CheckCircle2 size={14} />
+          )}
+          校验
+        </button>
+        <button type="submit" className="btn primary" disabled={!!busy}>
+          {busy === 'skill-create' ? <Loader2 className="page-spin" size={14} /> : null}
+          {busy === 'skill-create' ? '创建中…' : '校验并创建'}
+        </button>
+      </div>
+    </form>
+  )
+
+  const renderSkillDetail = (): ReactNode => {
+    if (!selectedSkill) {
+      return (
+        <div className="lib-content">
+          <div className="lib-empty">
+            {!skillsEnabled
+              ? '当前后端未开启 Skills 能力。'
+              : !conversationId
+                ? '打开一个会话后查看当前可用技能，或使用左侧「可安装（发现）」「新建技能」管理全局技能。'
+                : skillsLoading
+                  ? '正在加载技能…'
+                  : query
+                    ? '没有匹配的技能'
+                    : '暂无技能'}
+          </div>
+        </div>
+      )
+    }
+    const skill = selectedSkill
+    const body = bodies[skill.id] ?? skill.body
+    const removing = deleteTarget?.kind === 'skill' && deleteTarget.id === skill.id
+    const availabilityText = !skill.enabled
+      ? '已停用'
+      : skill.available === false
+        ? '不可用'
+        : '可用'
+    return (
+      <>
+        <div className="lib-content">
+          {skillsError ? (
+            <p className="cat-notice warn" role="alert">
+              刷新技能列表失败：{skillsError}
+            </p>
+          ) : null}
+          <div className="lib-heading">
+            <span className="lib-glyph" data-icon={skillGlyphAttr(skill.key)}>
+              <SkillGlyph skillKey={skill.key} size={29} />
+            </span>
+            <div className="stack flex">
+              <h2>
+                {skill.name} <code>/{skill.key}</code>
+              </h2>
+              <span>{skill.description}</span>
+            </div>
+            <div className="row">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void copySkillCommand(skill.key)}
+              >
+                <Copy size={14} />
+                复制 /{skill.key}
+              </button>
+            </div>
+          </div>
+          <dl className="lib-facts">
+            <div>
+              <dt>
+                <Folder size={14} />
+                来源
+              </dt>
+              <dd>
+                {ORIGIN_LABELS[skill.origin] ?? skill.origin} · v{skill.version}
+              </dd>
+            </div>
+            <div>
+              <dt>
+                <FolderGit2 size={14} />
+                作用范围
+              </dt>
+              <dd>{skill.projectId ? projectNameOf(skill.projectId) : '全局'}</dd>
+            </div>
+            <div>
+              <dt>
+                <Tag size={14} />
+                当前状态
+              </dt>
+              <dd>{availabilityText}</dd>
+            </div>
+          </dl>
+          {skill.reason ? (
+            <p className={`cat-notice ${skill.available === false ? 'warn' : ''}`}>
+              {skill.available === false ? `当前会话不可用：${skill.reason}` : skill.reason}
+            </p>
+          ) : null}
+          <div className="lib-controls">
+            <PrefSwitch
+              checked={skill.enabled}
+              onChange={(next) => void toggleSkill(skill, next)}
+              label={`${skill.enabled ? '停用' : '启用'}技能 ${skill.name}`}
+              disabled={!!busy}
+            />
+            <span>{skill.enabled ? '已启用' : '已停用'}</span>
+            <span className={skill.available === false ? 'warn' : ''}>
+              {skill.enabled
+                ? skill.available === false
+                  ? '当前会话不可用'
+                  : '当前会话可用'
+                : ''}
+            </span>
+          </div>
+          <div className="lib-section">
+            <div className="between">
+              <h3>
+                <FileText size={16} />
+                执行指令
+              </h3>
+              {skill.updatedAt ? <small>更新于 {formatDateTime(skill.updatedAt)}</small> : null}
+            </div>
+            {body ? (
+              <pre className="lib-source">{body}</pre>
+            ) : (
+              <div className="lib-empty page-lib-hint">
+                <p>
+                  在输入框键入 <code>/{skill.key}</code> 选择该技能；发送时后端会注入当前版本的指令正文。
+                </p>
+                <small>
+                  版本 v{skill.version}
+                  {skill.projectId ? ` · 仅适用于 ${projectNameOf(skill.projectId)}` : ' · 全局适用'}
+                </small>
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="lib-footer">
+          <small role="status">
+            {busy.startsWith('toggle:') || busy.startsWith('delete:')
+              ? '正在处理…'
+              : skill.origin === 'builtin'
+                ? '内置技能不可删除，可停用。'
+                : '技能启停立即生效，作用于后续发送。'}
+          </small>
+          {removing ? (
+            <>
+              <small className="warn">确认删除「{skill.name}」？</small>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDeleteTarget(null)}
+                disabled={!!busy}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn lib-remove"
+                onClick={() => void confirmDeleteSkill(skill)}
+                disabled={!!busy}
+              >
+                {busy === `delete:${skill.id}` ? '删除中…' : '确认删除'}
+              </button>
+            </>
+          ) : skill.origin !== 'builtin' ? (
+            <button
+              type="button"
+              className="btn lib-remove"
+              onClick={() => setDeleteTarget({ kind: 'skill', id: skill.id })}
+              disabled={!!busy}
+            >
+              <Trash2 size={14} />
+              删除
+            </button>
+          ) : null}
+        </div>
+      </>
+    )
+  }
+
+  const renderCandidateDetail = (): ReactNode => {
+    if (!selectedCandidate) {
+      return (
+        <div className="lib-content">
+          <div className="lib-empty">
+            {discoverLoading
+              ? '正在发现可安装技能…'
+              : '本机没有待安装的技能'}
+            <button type="button" className="btn" onClick={() => changeFilter('all')}>
+              查看已安装
+            </button>
+          </div>
+        </div>
+      )
+    }
+    const candidate = selectedCandidate
+    const installing = busy === `install:${candidate.candidateId}`
+    return (
+      <>
+        <div className="lib-content">
+          <div className="lib-heading">
+            <span className="lib-glyph" data-icon="list">
+              <Download size={29} />
+            </span>
+            <div className="stack flex">
+              <h2>
+                {candidate.name} <code>/{candidate.key}</code>
+              </h2>
+              <span>{candidate.description}</span>
+            </div>
+            <div className="row">
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void installCandidate(candidate)}
+                disabled={!!busy}
+              >
+                {installing ? (
+                  <Loader2 className="page-spin" size={14} />
+                ) : (
+                  <Plus size={14} />
+                )}
+                {installing ? '安装中…' : '安装技能'}
+              </button>
+            </div>
+          </div>
+          <dl className="lib-facts">
+            <div>
+              <dt>
+                <Folder size={14} />
+                来源
+              </dt>
+              <dd>目录发现 · 待安装</dd>
+            </div>
+            <div>
+              <dt>
+                <FolderGit2 size={14} />
+                命令
+              </dt>
+              <dd>/{candidate.key}</dd>
+            </div>
+            <div>
+              <dt>
+                <KeyRound size={14} />
+                摘要
+              </dt>
+              <dd>
+                <code>{candidate.digest.slice(0, 16)}…</code>
+              </dd>
+            </div>
+          </dl>
+          <p className="cat-notice">
+            安装前会重新核对来源与摘要；如果目录发生变化，会提示重新发现后再安装。
+          </p>
+          <pre className="lib-source">
+            {[
+              `candidateId: ${candidate.candidateId}`,
+              `key: ${candidate.key}`,
+              `name: ${candidate.name}`,
+              `digest: ${candidate.digest}`,
+            ].join('\n')}
+          </pre>
+        </div>
+        <div className="lib-footer">
+          <small role="status">
+            {installing ? '安装中…' : '安装后可在已安装列表中启停、删除或在会话中使用。'}
+          </small>
+        </div>
+      </>
+    )
+  }
+
+  const renderMcpEditor = () => (
+    <form className="lib-form" onSubmit={submitMcpServer} autoComplete="off">
+      <div className="lib-content">
+        <div className="lib-heading">
+          <h2>添加 MCP 服务器</h2>
+        </div>
+        {mcpFormError ? (
+          <p className="cat-notice warn" role="alert">
+            {mcpFormError}
+          </p>
+        ) : null}
+        <div className="lib-grid">
+          <label className="lib-field">
+            <span>服务器名称</span>
+            <input
+              value={mcpName}
+              onChange={(event) => setMcpName(event.target.value)}
+              placeholder="例如 团队文档"
+              maxLength={64}
+              required
+            />
+          </label>
+          <label className="lib-field">
+            <span>传输方式</span>
+            <select
+              value={mcpTransport}
+              onChange={(event) => setMcpTransport(event.target.value as 'stdio' | 'http')}
+            >
+              <option value="stdio">本机 · stdio</option>
+              <option value="http">远程 · HTTP</option>
+            </select>
+          </label>
+          {mcpTransport === 'http' ? (
+            <label className="lib-field lib-wide">
+              <span>HTTP 地址</span>
+              <input
+                value={mcpUrl}
+                onChange={(event) => setMcpUrl(event.target.value)}
+                placeholder="https://docs.example.com/mcp"
+                maxLength={2048}
+                required
+              />
+            </label>
+          ) : (
+            <>
+              <label className="lib-field">
+                <span>启动命令</span>
+                <input
+                  value={mcpCommand}
+                  onChange={(event) => setMcpCommand(event.target.value)}
+                  placeholder="node"
+                  maxLength={400}
+                  required
+                />
+              </label>
+              <label className="lib-field">
+                <span>启动参数</span>
+                <input
+                  value={mcpArgs}
+                  onChange={(event) => setMcpArgs(event.target.value)}
+                  placeholder="./mcp/docs.js --stdio"
+                  maxLength={1000}
+                />
+              </label>
+            </>
+          )}
+          <label className="lib-field lib-wide">
+            <span>凭据引用（可选）</span>
+            <input
+              value={mcpCredentialRef}
+              onChange={(event) => setMcpCredentialRef(event.target.value)}
+              placeholder="例如 env:MCP_TOKEN；不要粘贴明文密钥"
+              maxLength={240}
+            />
+          </label>
+        </div>
+        <div className="page-inline-checks" style={{ marginTop: 12 }}>
+          <label className="cat-check">
+            <input
+              type="checkbox"
+              checked={mcpFormEnabled}
+              onChange={(event) => setMcpFormEnabled(event.target.checked)}
+            />
+            启用服务器
+          </label>
+        </div>
+        <small className="lib-note muted">
+          stdio 参数以空格分隔，包含空格的参数请用引号包裹。新服务器默认没有工具授权；创建后请检测连接并逐项授权。
+        </small>
+      </div>
+      <div className="lib-footer">
+        <small className="lib-note" role="status">
+          {mcpBusy === 'create' ? '正在创建…' : '保存后可在详情中检测连接、同步并授权工具。'}
+        </small>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setMcpEditor(false)
+            setMcpFormError('')
+          }}
+          disabled={mcpBusy === 'create'}
+        >
+          放弃
+        </button>
+        <button type="submit" className="btn primary" disabled={mcpBusy === 'create'}>
+          {mcpBusy === 'create' ? <Loader2 className="page-spin" size={14} /> : null}
+          {mcpBusy === 'create' ? '创建中…' : '保存服务器'}
+        </button>
+      </div>
+    </form>
+  )
+
+  const renderMcpDetail = (): ReactNode => {
+    if (!selectedServer) {
+      return (
+        <div className="lib-content">
+          <div className="lib-empty">
+            {!mcpEnabled
+              ? '当前后端未开启 MCP 客户端能力。'
+              : !conversationId
+                ? '打开一个会话后查看并管理 MCP 服务器，配置传输方式、检测连接与逐项授权工具。'
+                : mcpLoading
+                  ? '正在加载 MCP 服务器…'
+                  : query
+                    ? '没有匹配的服务器'
+                    : '暂无 MCP 服务器。点击左侧「添加服务器」配置 stdio 或 HTTP。'}
+          </div>
+        </div>
+      )
+    }
+    const server = selectedServer
+    const tools = server.tools ?? []
+
+    const allowedCount = tools.filter((tool) => tool.allowed).length
+    const probe = probeResults[server.id]
+    const statusTone: 'ok' | 'warn' | 'muted' = !server.enabled
+      ? 'muted'
+      : server.available === false || server.credentialState === 'missing'
+        ? 'warn'
+        : 'ok'
+    const statusText = !server.enabled
+      ? '已停用'
+      : server.available === false
+        ? '不可用'
+        : server.credentialState === 'missing'
+          ? '缺少凭据'
+          : '已就绪'
+    const activeCall = callState && callState.serverId === server.id ? callState : null
+    return (
+      <>
+        <div className="lib-content">
+          {mcpError ? (
+            <p className="cat-notice warn" role="alert">
+              刷新 MCP 服务器失败：{mcpError}
+            </p>
+          ) : null}
+          <div className="lib-heading">
+            <span
+              className="lib-glyph"
+              data-icon={server.transport === 'http' ? 'globe' : 'terminal'}
+            >
+              {server.transport === 'http' ? <Globe size={29} /> : <Terminal size={29} />}
+            </span>
+            <div className="stack flex">
+              <h2>{server.name}</h2>
+              <span>
+                {server.transport === 'http' ? '远程 HTTP' : '本机 stdio'} · {server.id}
+              </span>
+            </div>
+            <div className="row">
+              <Pill tone={statusTone}>{statusText}</Pill>
+            </div>
+          </div>
+
+          <dl className="lib-facts">
+            <div>
+              <dt>
+                <Folder size={14} />
+                传输方式
+              </dt>
+              <dd>{server.transport === 'http' ? 'HTTP' : 'stdio'}</dd>
+            </div>
+            <div>
+              <dt>
+                <KeyRound size={14} />
+                凭据状态
+              </dt>
+              <dd>{credentialStateLabel(server.credentialState)}</dd>
+            </div>
+            <div>
+              <dt>
+                <ListTree size={14} />
+                版本
+              </dt>
+              <dd>
+                v{server.version} · 工具修订 {server.toolsRevision} · 连接修订{' '}
+                {server.connectionRevision}
+              </dd>
+            </div>
+          </dl>
+
+          {server.reason ? (
+            <p className={`cat-notice ${server.available === false ? 'warn' : ''}`}>
+              {server.available === false ? `当前不可用：${server.reason}` : server.reason}
+            </p>
+          ) : null}
+
+          <div className="lib-server">
+            {server.transport === 'http' ? <Globe size={16} /> : <Terminal size={16} />}
+            <code>{serverAddress(server)}</code>
+          </div>
+
+          <div className="lib-controls">
+            <PrefSwitch
+              checked={server.enabled}
+              onChange={(next) => void toggleServer(server, next)}
+              label={`${server.enabled ? '停用' : '启用'} MCP 服务器 ${server.name}`}
+              disabled={!!mcpBusy}
+            />
+            <span>{server.enabled ? '已启用' : '已停用'}</span>
+            <span className={server.available === false ? 'warn' : ''}>
+              {server.enabled ? (server.available === false ? '当前会话不可用' : '当前会话可用') : ''}
+            </span>
+            <span className="flex" />
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void refreshMcp(server, 'probe')}
+              disabled={!server.enabled || !!mcpBusy}
+            >
+              {mcpBusy === `probe:${server.id}` ? (
+                <Loader2 className="page-spin" size={14} />
+              ) : (
+                <Plug size={14} />
+              )}
+              {mcpBusy === `probe:${server.id}` ? '检测中…' : '检测连接'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void refreshMcp(server, 'sync')}
+              disabled={!server.enabled || !!mcpBusy}
+            >
+              {mcpBusy === `sync:${server.id}` ? (
+                <Loader2 className="page-spin" size={14} />
+              ) : (
+                <RefreshCw size={14} />
+              )}
+              {mcpBusy === `sync:${server.id}` ? '同步中…' : '同步工具'}
+            </button>
+          </div>
+
+          {probe ? (
+            <p className="cat-notice">
+              最近检测：{probe.state === 'ok' ? '连接正常' : probe.state}
+              {probe.checkedAt ? ` · ${formatDateTime(probe.checkedAt)}` : ''} · 工具{' '}
+              {probe.tools?.length ?? 0} 个 · 工具修订 {probe.toolsRevision}
+              {probe.reason ? ` · ${probe.reason}` : ''}
+            </p>
+          ) : null}
+
+          <div className="lib-section">
+            <div className="between">
+              <h3>
+                <Wrench size={16} />
+                工具授权 <small>{allowedCount} / {tools.length} 已授权</small>
+              </h3>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void refreshMcp(server, 'sync')}
+                disabled={!server.enabled || !!mcpBusy}
+              >
+                <RefreshCw size={14} />
+                同步工具
+              </button>
+            </div>
+            {tools.length === 0 ? (
+              <div className="lib-empty page-lib-hint">
+                <p>尚未发现工具。启用服务器后点击「检测连接」或「同步工具」获取工具列表。</p>
+                <small>新增工具默认未授权，需要逐项开启。</small>
+              </div>
+            ) : (
+              tools.map((tool) => {
+                const allowed = !!tool.allowed
+                const toolBusy = mcpBusy === `tool:${server.id}:${tool.name}`
+                const schema = toolSchemaFields(tool)
+                return (
+                  <div className="lib-tool" key={tool.name}>
+                    <div className="stack flex">
+                      <code>
+                        {tool.name}
+                        {schema ? <span>({schema})</span> : null}
+                      </code>
+                      <small>
+                        {tool.description || '暂无描述'}
+                        {allowed ? ' · 已授权' : ' · 未授权'}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => openCall(server, tool)}
+                      disabled={!allowed || !conversationId || targets.length === 0 || !!mcpBusy}
+                      title={
+                        !allowed
+                          ? '请先授权该工具'
+                          : targets.length === 0
+                            ? '没有可用的调用目标'
+                            : !conversationId
+                              ? '需要活动会话'
+                              : `调用 ${toolSignature(tool)}`
+                      }
+                    >
+                      <Play size={13} />
+                      调用
+                    </button>
+                    <PrefSwitch
+                      checked={allowed}
+                      onChange={(next) => void toggleTool(server, tool.name, next)}
+                      label={`${allowed ? '撤销' : '授权'}工具 ${tool.name}`}
+                      disabled={!server.enabled || !!mcpBusy}
+                    />
+                    {toolBusy ? <Loader2 className="page-spin" size={14} /> : null}
+                  </div>
+                )
+              })
+            )}
+          </div>
+
+          {activeCall ? (
+            <div className="dt-detail page-mcp-call">
+              <div className="between">
+                <h3>
+                  调用工具 · <code>{activeCall.tool}</code>
+                </h3>
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="关闭调用面板"
+                  title="关闭调用面板"
+                  onClick={() => setCallState(null)}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              {activeCall.error ? (
+                <p className="page-notice page-notice--error" role="alert">
+                  {activeCall.error}
+                </p>
+              ) : null}
+              <div className="page-form-grid">
+                <label className="cat-field">
+                  <span>调用目标</span>
+                  <select
+                    value={activeCall.targetKey}
+                    onChange={(event) =>
+                      setCallState((current) =>
+                        current ? { ...current, targetKey: event.target.value } : current,
+                      )
+                    }
+                    disabled={activeCall.loading}
+                  >
+                    {targets.length === 0 ? <option value="">没有可用目标</option> : null}
+                    {targets.map((target) => (
+                      <option key={targetKeyOf(target)} value={targetKeyOf(target)}>
+                        {target.name} · {target.kind}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="cat-field">
+                  <span>关联项目</span>
+                  <div className="page-inline-checks" role="group" aria-label="调用关联项目">
+                    {projects.length === 0 ? (
+                      <small>没有项目（可空）</small>
+                    ) : (
+                      projects.map((project) => (
+                        <label className="cat-check" key={project.id}>
+                          <input
+                            type="checkbox"
+                            checked={activeCall.projectIds.includes(project.id)}
+                            disabled={activeCall.loading}
+                            onChange={(event) =>
+                              setCallState((current) =>
+                                current
+                                  ? {
+                                      ...current,
+                                      projectIds: event.target.checked
+                                        ? current.projectIds.includes(project.id)
+                                          ? current.projectIds
+                                          : [...current.projectIds, project.id]
+                                        : current.projectIds.filter((id) => id !== project.id),
+                                    }
+                                  : current,
+                              )
+                            }
+                          />
+                          {project.name} <small>{project.code}</small>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+                <label className="cat-field page-span-2">
+                  <span>参数（JSON 对象）</span>
+                  <textarea
+                    className="page-mono-input"
+                    rows={3}
+                    value={activeCall.argsText}
+                    onChange={(event) =>
+                      setCallState((current) =>
+                        current
+                          ? { ...current, argsText: event.target.value, error: '', result: null }
+                          : current,
+                      )
+                    }
+                    disabled={activeCall.loading}
+                    spellCheck={false}
+                    placeholder='{"query": "订单"}'
+                  />
+                </label>
+              </div>
+              <div className="dt-wrap page-auto-run-actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => void submitCall(server)}
+                  disabled={
+                    activeCall.loading ||
+                    !activeCall.targetKey ||
+                    !conversationId ||
+                    !server.enabled ||
+                    server.available === false
+                  }
+                >
+                  {activeCall.loading ? (
+                    <Loader2 className="page-spin" size={14} />
+                  ) : (
+                    <Play size={14} />
+                  )}
+                  {activeCall.loading ? '调用中…' : '执行调用'}
+                </button>
+                {activeCall.result ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void refreshCallResult()}
+                    disabled={activeCall.loading}
+                  >
+                    <RefreshCw size={14} />
+                    刷新结果
+                  </button>
+                ) : null}
+                <small className="page-inline-note">
+                  调用前会校验工具授权、连接修订与目标范围。
+                </small>
+              </div>
+              {activeCall.result ? (
+                <div className="page-mcp-result">
+                  <div className="chip-row">
+                    <Pill
+                      tone={
+                        activeCall.result.state === 'failed' || activeCall.result.error
+                          ? 'warn'
+                          : activeCall.result.state === 'completed' || activeCall.result.state === 'succeeded'
+                            ? 'ok'
+                            : 'info'
+                      }
+                    >
+                      {activeCall.result.state}
+                    </Pill>
+                    <small className="page-inline-note">
+                      调用 {activeCall.result.callId}
+                      {typeof activeCall.result.revision === 'number'
+                        ? ` · 修订 ${activeCall.result.revision}`
+                        : ''}
+                    </small>
+                  </div>
+                  {activeCall.result.error ? (
+                    <p className="page-notice page-notice--error">
+                      {activeCall.result.error.message ||
+                        JSON.stringify(activeCall.result.error)}
+                    </p>
+                  ) : null}
+                  {activeCall.result.preview ? (
+                    <pre className="lib-source">{activeCall.result.preview}</pre>
+                  ) : !activeCall.result.error ? (
+                    <p className="page-muted">调用已受理，可点击「刷新结果」查看输出。</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <div className="lib-footer">
+          <small role="status">
+            {mcpBusy
+              ? '处理中…'
+              : '新工具默认未授权；授权后可在此试用并查看结果，结果需手动引用到会话。'}
+          </small>
+        </div>
+      </>
+    )
+  }
+
+  const renderMain = (): ReactNode => {
+    if (section === 'skills') {
+      if (editor) return renderSkillEditor(editor)
+      if (filter === 'discover') return renderCandidateDetail()
+      return renderSkillDetail()
+    }
+    if (mcpEditor) return renderMcpEditor()
+    return renderMcpDetail()
+  }
+
+  return (
+    <PageDialog className="preferences skill-library" labelledBy="prefTitle">
+      <div className="modal-body">
+        <div className="lib-shell">
+          <nav className="lib-nav" aria-label="技能库">
+            <h2 id="prefTitle">技能库</h2>
+            <button type="button" className="lib-return" onClick={actions.closePage}>
+              <ArrowLeft size={16} />
+              返回工作区
+              <kbd>Esc</kbd>
+            </button>
+            <div className="lib-tabs" role="group" aria-label="技能库分类">
+              <button
+                type="button"
+                aria-pressed={section === 'skills'}
+                onClick={() => switchSection('skills')}
+              >
+                <Sparkles size={16} />
+                Skills
+              </button>
+              <button
+                type="button"
+                aria-pressed={section === 'mcp'}
+                onClick={() => switchSection('mcp')}
+              >
+                <Plug size={16} />
+                MCP 服务器
+              </button>
+            </div>
+            <label className="pref-search">
+              <Search size={16} />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={section === 'skills' ? '搜索技能或命令' : '搜索服务器或工具'}
+                aria-label={section === 'skills' ? '搜索技能或命令' : '搜索服务器或工具'}
+                autoComplete="off"
+              />
+            </label>
+            <div className="lib-filters">
+              <select
+                value={filter}
+                onChange={(event) => changeFilter(event.target.value)}
+                aria-label="筛选范围"
+              >
+                {(section === 'skills' ? SKILL_FILTERS : MCP_FILTERS).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="icon"
+                aria-label={refreshTitle}
+                title={refreshTitle}
+                onClick={refreshCurrent}
+                disabled={filteredIndexBusy}
+              >
+                <RefreshCw size={15} className={filteredIndexBusy ? 'page-spin' : undefined} />
+              </button>
+              {!conversationId ? <small className="page-inline-note">未打开会话</small> : null}
+            </div>
+            <div
+              className="lib-index"
+              aria-label={section === 'skills' ? '技能目录' : 'MCP 服务器目录'}
+            >
+              {renderIndex()}
+            </div>
+            <div className="lib-add">
+              {section === 'skills' ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => openSkillEditor('source')}
+                    disabled={!skillsEnabled || !!busy}
+                  >
+                    <Upload size={15} />
+                    导入 .md
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => openSkillEditor('form')}
+                    disabled={!skillsEnabled || !!busy}
+                  >
+                    <Plus size={15} />
+                    新建技能
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={openMcpCreate}
+                  disabled={!mcpEnabled || !conversationId || !!mcpBusy || mcpEditor}
+                >
+                  <Plus size={15} />
+                  添加服务器
+                </button>
+              )}
+            </div>
+          </nav>
+          <div className="lib-main">{renderMain()}</div>
+        </div>
+      </div>
+    </PageDialog>
+  )
+}

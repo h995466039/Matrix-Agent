@@ -1,0 +1,593 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  FileCode,
+  Files,
+  FileText,
+  LoaderCircle,
+  RefreshCw,
+} from 'lucide-react'
+import {
+  getAttemptDiff,
+  getEvidenceFile,
+  getEvidenceFiles,
+  p1ErrorMessage,
+  type P1DiffRow,
+  type P1EvidenceFile,
+  type P1EvidenceFileItem,
+} from '../../features/studio/p1/p1Api'
+import {
+  deliveryFileRefs,
+  evidenceTargets,
+  formatBytes,
+  shortHash,
+  shortId,
+  type DeliveryFileRef,
+} from '../views/viewUtils'
+import type { BenchPaneProps } from './DetailsTab'
+
+interface FileChoice {
+  key: string
+  path: string
+  sizeBytes: number | null
+  binary: boolean
+  change: string | null
+  additions: number
+  deletions: number
+  ref: DeliveryFileRef | null
+}
+
+function changeTone(status: string | null | undefined): string {
+  switch (status) {
+    case 'added':
+      return 'ok'
+    case 'deleted':
+      return 'error'
+    case 'renamed':
+      return 'info'
+    default:
+      return 'idle'
+  }
+}
+
+export default function FileTab({ projection, conversationId }: BenchPaneProps) {
+  const targets = evidenceTargets(projection)
+  const [targetKey, setTargetKey] = useState<string | null>(null)
+  const target = targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null
+  const activeTargetKey = target?.key ?? null
+
+  const [items, setItems] = useState<P1EvidenceFileItem[]>([])
+  const [nextCursor, setNextCursor] = useState<string | null>(null)
+  const [fallbackRefs, setFallbackRefs] = useState<DeliveryFileRef[]>([])
+  const [listLoading, setListLoading] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
+  const [listNotice, setListNotice] = useState<string | null>(null)
+  const [usingFallback, setUsingFallback] = useState(false)
+
+  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const [fileData, setFileData] = useState<P1EvidenceFile | null>(null)
+  const [fileLoading, setFileLoading] = useState(false)
+  const [fileMoreLoading, setFileMoreLoading] = useState(false)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const [contentNotice, setContentNotice] = useState<string | null>(null)
+  const [previewRows, setPreviewRows] = useState<P1DiffRow[] | null>(null)
+
+  const [reloadKey, setReloadKey] = useState(0)
+  const listSeq = useRef(0)
+  const fileSeq = useRef(0)
+
+  const apiChoices: FileChoice[] = items.map((item) => ({
+    key: `api:${item.path}`,
+    path: item.path,
+    sizeBytes: item.sizeBytes,
+    binary: item.binary,
+    change: item.change,
+    additions: 0,
+    deletions: 0,
+    ref: null,
+  }))
+  const fallbackChoices: FileChoice[] = fallbackRefs.map((ref) => ({
+    key: `ref:${ref.key}`,
+    path: ref.path,
+    sizeBytes: null,
+    binary: false,
+    change: ref.status,
+    additions: ref.additions,
+    deletions: ref.deletions,
+    ref,
+  }))
+  const choices = usingFallback || apiChoices.length === 0
+    ? fallbackChoices.length > 0
+      ? fallbackChoices
+      : apiChoices
+    : apiChoices
+  const selectedChoice = choices.find((choice) => choice.path === selectedPath) ?? choices[0] ?? null
+  const activePath = selectedChoice?.path ?? null
+  const activeIsFallback = selectedChoice?.ref != null
+
+  useEffect(() => {
+    const seq = ++listSeq.current
+    setItems([])
+    setNextCursor(null)
+    setFallbackRefs([])
+    setUsingFallback(false)
+    setListError(null)
+    setListNotice(null)
+    setSelectedPath(null)
+    setFileData(null)
+    setFileError(null)
+    setContentNotice(null)
+    setPreviewRows(null)
+    if (!conversationId || !target) {
+      setListLoading(false)
+      return
+    }
+    const fallback = () =>
+      deliveryFileRefs(projection).filter(
+        (ref) =>
+          ref.projectId === target.projectId &&
+          (!ref.commit || ref.commit === target.commit),
+      )
+    setListLoading(true)
+    getEvidenceFiles(conversationId, {
+      projectId: target.projectId,
+      commit: target.commit,
+      ...(target.attemptId ? { attemptId: target.attemptId } : {}),
+      limit: 100,
+    })
+      .then((result) => {
+        if (seq !== listSeq.current) return
+        setItems(result.items)
+        setNextCursor(result.nextCursor)
+        if (result.items.length === 0) {
+          const refs = fallback()
+          setFallbackRefs(refs)
+          if (refs.length > 0) {
+            setUsingFallback(true)
+            setListNotice('证据接口没有返回文件条目，已回退到交付证据中的文件清单。')
+          }
+        }
+      })
+      .catch((caught) => {
+        if (seq !== listSeq.current) return
+        const refs = fallback()
+        if (refs.length > 0) {
+          setFallbackRefs(refs)
+          setUsingFallback(true)
+          setListNotice(
+            `文件接口不可用（${p1ErrorMessage(caught, 'zh')}），已回退到交付证据中的文件清单。`,
+          )
+        } else {
+          setListError(p1ErrorMessage(caught, 'zh'))
+        }
+      })
+      .finally(() => {
+        if (seq === listSeq.current) setListLoading(false)
+      })
+  }, [conversationId, activeTargetKey, reloadKey])
+
+  useEffect(() => {
+    const seq = ++fileSeq.current
+    setFileData(null)
+    setFileError(null)
+    setContentNotice(null)
+    setPreviewRows(null)
+    if (!conversationId || !target || !selectedChoice || !activePath) {
+      setFileLoading(false)
+      return
+    }
+    if (activeIsFallback && selectedChoice.ref) {
+      const ref = selectedChoice.ref
+      if (!ref.attemptId || !ref.patchHash) {
+        setContentNotice('交付证据只提供文件元数据，没有可读取的快照内容。')
+        setFileLoading(false)
+        return
+      }
+      setFileLoading(true)
+      getAttemptDiff(conversationId, ref.attemptId, {
+        path: ref.path,
+        patchHash: ref.patchHash,
+        limit: 300,
+      })
+        .then((page) => {
+          if (seq !== fileSeq.current) return
+          setPreviewRows(page.rows)
+        })
+        .catch((caught) => {
+          if (seq !== fileSeq.current) return
+          setContentNotice(
+            `无法读取补丁内容：${p1ErrorMessage(caught, 'zh')}。仅显示交付文件元数据。`,
+          )
+        })
+        .finally(() => {
+          if (seq === fileSeq.current) setFileLoading(false)
+        })
+      return
+    }
+    setFileLoading(true)
+    getEvidenceFile(conversationId, {
+      projectId: target.projectId,
+      commit: target.commit,
+      path: activePath,
+      limit: 400,
+    })
+      .then((result) => {
+        if (seq !== fileSeq.current) return
+        setFileData(result)
+      })
+      .catch((caught) => {
+        if (seq !== fileSeq.current) return
+        const message = p1ErrorMessage(caught, 'zh')
+        const ref = deliveryFileRefs(projection).find(
+          (entry) =>
+            entry.path === activePath &&
+            entry.projectId === target.projectId &&
+            (!entry.commit || entry.commit === target.commit),
+        )
+        if (ref?.attemptId && ref.patchHash) {
+          getAttemptDiff(conversationId, ref.attemptId, {
+            path: ref.path,
+            patchHash: ref.patchHash,
+            limit: 300,
+          })
+            .then((page) => {
+              if (seq !== fileSeq.current) return
+              setPreviewRows(page.rows)
+              setContentNotice(`文件快照不可用（${message}），已回退到补丁证据预览。`)
+            })
+            .catch(() => {
+              if (seq === fileSeq.current) setFileError(message)
+            })
+        } else {
+          setFileError(message)
+        }
+      })
+      .finally(() => {
+        if (seq === fileSeq.current) setFileLoading(false)
+      })
+  }, [conversationId, activeTargetKey, activePath, activeIsFallback, reloadKey])
+
+  const loadMoreList = () => {
+    if (!conversationId || !target || !nextCursor) return
+    const seq = listSeq.current
+    setListLoading(true)
+    getEvidenceFiles(conversationId, {
+      projectId: target.projectId,
+      commit: target.commit,
+      ...(target.attemptId ? { attemptId: target.attemptId } : {}),
+      cursor: nextCursor,
+      limit: 100,
+    })
+      .then((result) => {
+        if (seq !== listSeq.current) return
+        setItems((previous) => [...previous, ...result.items])
+        setNextCursor(result.nextCursor)
+      })
+      .catch((caught) => {
+        if (seq === listSeq.current) setListError(p1ErrorMessage(caught, 'zh'))
+      })
+      .finally(() => {
+        if (seq === listSeq.current) setListLoading(false)
+      })
+  }
+
+  const loadMoreFile = () => {
+    if (!conversationId || !target || !fileData || fileData.nextLine == null) return
+    const seq = fileSeq.current
+    setFileMoreLoading(true)
+    getEvidenceFile(conversationId, {
+      projectId: target.projectId,
+      commit: target.commit,
+      path: fileData.path,
+      startLine: fileData.nextLine,
+      limit: 400,
+    })
+      .then((page) => {
+        if (seq !== fileSeq.current) return
+        setFileData((previous) =>
+          previous
+            ? {
+                ...page,
+                lines: [...previous.lines, ...page.lines],
+              }
+            : page,
+        )
+      })
+      .catch((caught) => {
+        if (seq === fileSeq.current) setFileError(p1ErrorMessage(caught, 'zh'))
+      })
+      .finally(() => {
+        if (seq === fileSeq.current) setFileMoreLoading(false)
+      })
+  }
+
+  if (!projection || !conversationId) {
+    return (
+      <div className="bench-pane">
+        <div className="bench-empty">
+          <span className="bench-empty-icon">
+            <Files size={20} />
+          </span>
+          <strong>尚无文件可查看</strong>
+          <p>选择一个会话后，可以在这里浏览各项目提交的证据文件内容与元数据。</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (targets.length === 0) {
+    return (
+      <div className="bench-pane">
+        <div className="bench-empty">
+          <span className="bench-empty-icon">
+            <Files size={20} />
+          </span>
+          <strong>尚无文件证据</strong>
+          <p>写入步骤完成并产生提交后，变更文件会出现在这里；交付证据中的文件也会作为回退来源。</p>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="bench-pane bench-files">
+      <div className="bench-toolbar">
+        <label className="bench-select">
+          <span>版本</span>
+          <select value={activeTargetKey ?? ''} onChange={(event) => setTargetKey(event.target.value)}>
+            {targets.map((entry) => (
+              <option key={entry.key} value={entry.key}>
+                {entry.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="bench-icon-btn"
+          onClick={() => setReloadKey((key) => key + 1)}
+          title="重新加载文件清单"
+          aria-label="重新加载文件清单"
+        >
+          <RefreshCw size={14} />
+        </button>
+      </div>
+
+      <div className="bench-file-panel">
+        <div className="bench-section-head bench-file-head">
+          <h3>
+            <Files size={14} />
+            变更文件
+          </h3>
+          <span className="bench-muted">
+            {choices.length} 个{usingFallback ? ' · 交付回退' : ''}
+          </span>
+        </div>
+        {listNotice ? <div className="bench-notice">{listNotice}</div> : null}
+        {listError ? (
+          <div className="bench-error">
+            <span>{listError}</span>
+            <button
+              type="button"
+              className="bench-btn bench-btn--sm"
+              onClick={() => setReloadKey((key) => key + 1)}
+            >
+              重试
+            </button>
+          </div>
+        ) : null}
+        {listLoading && choices.length === 0 ? (
+          <div className="bench-loading">
+            <LoaderCircle size={15} className="bench-spin" />
+            正在加载文件清单…
+          </div>
+        ) : null}
+        {!listLoading && !listError && choices.length === 0 ? (
+          <p className="bench-muted bench-note">此提交没有登记的文件证据。</p>
+        ) : null}
+        {choices.length > 0 ? (
+          <div className="bench-file-list" role="listbox" aria-label="证据文件">
+            {choices.map((choice) => (
+              <button
+                key={choice.key}
+                type="button"
+                role="option"
+                aria-selected={activePath === choice.path}
+                className={`bench-file-item${activePath === choice.path ? ' is-active' : ''}`}
+                onClick={() => setSelectedPath(choice.path)}
+                title={choice.path}
+              >
+                <FileText size={13} />
+                <span className="ellipsis bench-file-path">{choice.path}</span>
+                {choice.change ? (
+                  <span className={`bench-tag bench-tag--${changeTone(choice.change)}`}>
+                    {choice.change}
+                  </span>
+                ) : null}
+                {choice.additions || choice.deletions ? (
+                  <span className="counts">
+                    <b>+{choice.additions}</b>
+                    <b>−{choice.deletions}</b>
+                  </span>
+                ) : null}
+                {choice.sizeBytes != null ? (
+                  <span className="bench-muted bench-file-size">{formatBytes(choice.sizeBytes)}</span>
+                ) : null}
+                {choice.binary ? <span className="bench-tag bench-tag--warn">binary</span> : null}
+              </button>
+            ))}
+            {nextCursor ? (
+              <button
+                type="button"
+                className="bench-btn bench-btn--sm bench-file-more"
+                onClick={loadMoreList}
+                disabled={listLoading}
+              >
+                {listLoading ? <LoaderCircle size={13} className="bench-spin" /> : null}
+                加载更多文件…
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {selectedChoice ? (
+        <>
+          <div className="pathbar between bench-pathbar">
+            <span className="path bench-row">
+              <FileCode size={14} />
+              <span className="ellipsis" title={selectedChoice.path}>
+                {selectedChoice.path}
+              </span>
+              {selectedChoice.change ? (
+                <span className={`bench-tag bench-tag--${changeTone(selectedChoice.change)}`}>
+                  {selectedChoice.change}
+                </span>
+              ) : null}
+            </span>
+            <span className="bench-muted bench-mono">
+              {target?.projectCode} · {shortHash(target?.commit)}
+            </span>
+          </div>
+
+          {contentNotice ? <div className="bench-notice">{contentNotice}</div> : null}
+          {fileError ? (
+            <div className="bench-error">
+              <span>{fileError}</span>
+              <button
+                type="button"
+                className="bench-btn bench-btn--sm"
+                onClick={() => setReloadKey((key) => key + 1)}
+              >
+                重试
+              </button>
+            </div>
+          ) : null}
+          {fileLoading ? (
+            <div className="bench-loading">
+              <LoaderCircle size={16} className="bench-spin" />
+              正在读取 {selectedChoice.path}…
+            </div>
+          ) : null}
+
+          {!fileLoading && !fileError && fileData ? (
+            <>
+              <section className="source" aria-label="文件内容">
+                {fileData.lines.length === 0 ? (
+                  <div className="bench-muted bench-pad">文件为空。</div>
+                ) : (
+                  fileData.lines.map((line) => (
+                    <div key={line.number} className="code-row">
+                      <span className="number">{line.number}</span>
+                      <span className="sign" />
+                      <code>{line.text || ' '}</code>
+                    </div>
+                  ))
+                )}
+              </section>
+              <div className="codefooter between">
+                <code title={fileData.checksumSha256}>
+                  sha256 {shortHash(fileData.checksumSha256, 16)}
+                </code>
+                <span className="bench-row">
+                  {fileData.truncated ? <span className="bench-muted">已截断</span> : null}
+                  {fileData.nextLine != null ? (
+                    <button
+                      type="button"
+                      className="bench-btn bench-btn--sm"
+                      onClick={loadMoreFile}
+                      disabled={fileMoreLoading}
+                    >
+                      {fileMoreLoading ? <LoaderCircle size={13} className="bench-spin" /> : null}
+                      加载更多行…
+                    </button>
+                  ) : null}
+                  <span className="bench-muted">{fileData.lines.length} 行</span>
+                </span>
+              </div>
+            </>
+          ) : null}
+
+          {!fileLoading && previewRows ? (
+            <>
+              <section className="source" aria-label="补丁预览">
+                <div className="hunk">@@ {selectedChoice.path} @@ · 交付补丁证据</div>
+                {previewRows.length === 0 ? (
+                  <div className="bench-muted bench-pad">该补丁没有可显示的行。</div>
+                ) : (
+                  previewRows.map((row, index) => {
+                    const kindClass =
+                      row.kind === 'add' ? 'added' : row.kind === 'delete' ? 'removed' : ''
+                    const sign = row.kind === 'add' ? '+' : row.kind === 'delete' ? '−' : ''
+                    return (
+                      <div
+                        key={`${row.oldLine ?? 'x'}-${row.newLine ?? 'x'}-${index}`}
+                        className={`code-row ${kindClass}`}
+                      >
+                        <span className="number">{row.newLine ?? row.oldLine ?? ''}</span>
+                        <span className="sign">{sign}</span>
+                        <code>{row.text || ' '}</code>
+                      </div>
+                    )
+                  })
+                )}
+              </section>
+              <div className="codefooter between">
+                <code>{selectedChoice.path}</code>
+                <span className="bench-muted">补丁预览 · {previewRows.length} 行</span>
+              </div>
+            </>
+          ) : null}
+
+          {!fileLoading && !fileError && !fileData && !previewRows && contentNotice ? (
+            <div className="bench-meta-card">
+              <dl className="bench-kv">
+                <div>
+                  <dt>文件</dt>
+                  <dd className="bench-mono">{selectedChoice.path}</dd>
+                </div>
+                <div>
+                  <dt>状态</dt>
+                  <dd>{selectedChoice.change || '—'}</dd>
+                </div>
+                <div>
+                  <dt>变更</dt>
+                  <dd>
+                    <span className="counts">
+                      <b>+{selectedChoice.additions}</b>
+                      <b>−{selectedChoice.deletions}</b>
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>执行尝试</dt>
+                  <dd className="bench-mono">
+                    {selectedChoice.ref?.attemptId
+                      ? shortId(selectedChoice.ref.attemptId, 14)
+                      : '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>补丁摘要</dt>
+                  <dd className="bench-mono" title={selectedChoice.ref?.patchHash || ''}>
+                    {shortHash(selectedChoice.ref?.patchHash, 14)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>步骤</dt>
+                  <dd>{selectedChoice.ref?.stepTitle || '—'}</dd>
+                </div>
+              </dl>
+            </div>
+          ) : null}
+
+          {!fileLoading && !fileError && !fileData && !previewRows && !contentNotice ? (
+            <div className="bench-empty bench-empty--compact">
+              <strong>没有可显示的文本内容</strong>
+              <p>文件可能是二进制、证据已过期，或当前版本只提供元数据。</p>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  )
+}
