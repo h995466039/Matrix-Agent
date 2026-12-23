@@ -377,7 +377,7 @@ async function main() {
   page.on('console', (message) => {
     if (message.type() === 'error') report.consoleErrors.push(message.text())
   })
-  await page.waitForSelector('.desktop-titlebar', { state: 'visible', timeout: 20_000 })
+  await page.waitForSelector('#bar', { state: 'visible', timeout: 20_000 })
   await page.waitForFunction(
     () =>
       document.body.innerText.trim().length > 30 &&
@@ -399,15 +399,16 @@ async function main() {
       hasSaveTextFile: typeof window.relayDesktop?.saveTextFile === 'function',
       hasNotify: typeof window.relayDesktop?.notify === 'function',
     },
-    titlebarCount: document.querySelectorAll('.desktop-titlebar').length,
-    titlebarText: document.querySelector('.desktop-titlebar')?.innerText ?? '',
-    controlsCount: document.querySelectorAll('.desktop-titlebar__button').length,
+    titlebarCount: document.querySelectorAll('#bar').length,
+    titlebarText: document.querySelector('#bar')?.innerText ?? '',
+    controlsCount: document.querySelectorAll('#bar .traffic button').length,
     buttonCount: document.querySelectorAll('button').length,
     bodyLength: document.body.innerText.trim().length,
     bodyText: document.body.innerText.trim().slice(0, 1500),
   }))
   report.ui = ui
-  assert.equal(ui.url, `http://127.0.0.1:${apiPort}/`)
+  assert.equal(ui.url.split('#')[0], `http://127.0.0.1:${apiPort}/`)
+  assert.match(ui.url, /#\/conversations/)
   assert.equal(ui.bridge.isDesktop, true)
   assert.equal(ui.bridge.platform, 'windows')
   assert.equal(ui.bridge.hasMinimize, true)
@@ -416,7 +417,7 @@ async function main() {
   assert.equal(ui.bridge.hasSaveTextFile, true)
   assert.equal(ui.bridge.hasNotify, true)
   assert.equal(ui.titlebarCount, 1)
-  assert.match(ui.titlebarText, /MATRIX AGENT/i)
+  assert.match(ui.titlebarText, /Matrix/i)
   assert.equal(ui.controlsCount, 3)
   assert.ok(ui.buttonCount >= 3)
   assert.ok(ui.bodyLength > 100, 'rendered UI text is unexpectedly short')
@@ -441,17 +442,17 @@ async function main() {
   const windowHandle = initial.handle
   report.window = { initial, handle: windowHandle }
 
-  await page.locator('.desktop-titlebar__button').nth(1).click()
+  await page.locator('#bar .traffic button[data-name="max"]').click()
   await sleep(700)
   report.window.maximized = windowState(child.pid, windowHandle)
   assert.equal(report.window.maximized.maximized, true, 'maximize button did not maximize window')
 
-  await page.locator('.desktop-titlebar__button').nth(1).click()
+  await page.locator('#bar .traffic button[data-name="max"]').click()
   await sleep(700)
   report.window.restored = windowState(child.pid, windowHandle)
   assert.equal(report.window.restored.maximized, false, 'restore button did not restore window')
 
-  await page.locator('.desktop-titlebar__button').nth(0).click()
+  await page.locator('#bar .traffic button[data-name="min"]').click()
   await sleep(700)
   report.window.minimized = windowState(child.pid, windowHandle)
   assert.equal(report.window.minimized.minimized, true, 'minimize button did not minimize window')
@@ -463,7 +464,7 @@ async function main() {
   recordCheck('windowControls')
 
   stage = 'close through titlebar and verify cleanup'
-  await page.locator('.desktop-titlebar__button').nth(2).click({ noWaitAfter: true }).catch((error) => {
+  await page.locator('#bar .traffic button[data-name="close"]').click({ noWaitAfter: true }).catch((error) => {
     if (!report.runtime.appExit) throw error
   })
   const appExit = await waitFor(
