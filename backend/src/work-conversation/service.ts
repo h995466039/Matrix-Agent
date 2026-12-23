@@ -2241,7 +2241,8 @@ export class WorkConversationService {
     limit?: number
   }): { items: WorkConversationListItem[]; nextCursor: string | null } {
     const clauses: string[] = [
-      'EXISTS (SELECT 1 FROM user_input_queue input WHERE input.work_conversation_id = c.id)',
+      `(EXISTS (SELECT 1 FROM user_input_queue input WHERE input.work_conversation_id = c.id)
+        OR EXISTS (SELECT 1 FROM studio_turns turn WHERE turn.cid = c.id))`,
     ]
     const params: Array<string | number> = []
     if (filters.projectId) {

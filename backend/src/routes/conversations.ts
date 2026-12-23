@@ -278,7 +278,7 @@ export function registerConversationRoutes(
 
   app.get(`${prefix}/conversations`, async (request) => {
     const query = parseWith(listQuerySchema, request.query)
-    return ok(service.listConversations(query))
+    return ok(services.studio.decorateList(service.listConversations(query)))
   })
 
   app.post(`${prefix}/conversations`, async (request, reply) => {
@@ -351,14 +351,22 @@ export function registerConversationRoutes(
   app.get(`${prefix}/conversations/:conversationId`, async (request, reply) => {
     const { conversationId } = request.params as { conversationId: string }
     reply.header('Cache-Control', 'no-store')
-    return okCompressed(request, reply, service.getConversation(conversationId))
+    return okCompressed(
+      request,
+      reply,
+      services.studio.decorateProjection(service.getConversation(conversationId)),
+    )
   })
 
   app.get(`${prefix}/conversations/:conversationId/collaboration`, async (request, reply) => {
     const { conversationId } = request.params as { conversationId: string }
     const query = parseWith(collaborationQuerySchema, request.query)
     reply.header('Cache-Control', 'no-store')
-    return ok(service.getConversationCollaboration(conversationId, query.at))
+    const result = service.getConversationCollaboration(conversationId, query.at)
+    if (result.mode === 'live') {
+      result.projection = services.studio.decorateProjection(result.projection)
+    }
+    return ok(result)
   })
 
   app.get(`${prefix}/conversations/:conversationId/items`, async (request, reply) => {
@@ -389,6 +397,10 @@ export function registerConversationRoutes(
 
   app.patch(`${prefix}/inputs/:inputId`, async (request, reply) => {
     const { inputId } = request.params as { inputId: string }
+    services.studio.checkLegacyInputPatch(
+      inputId,
+      request.body && typeof request.body === 'object' ? (request.body as Record<string, unknown>) : {},
+    )
     const body = parseWith(inputPatchSchema, request.body)
     return withIdempotency(request, reply, services.idempotency, 200, () =>
       service.patchInput(inputId, {

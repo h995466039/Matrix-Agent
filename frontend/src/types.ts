@@ -4,6 +4,7 @@
  * UI-only types belong in the component that owns them.
  */
 export type * from '../../backend/src/types/domain.js'
+export type * from '../../backend/src/types/studio.js'
 export type * from '../../backend/src/types/work-conversation.js'
 export type * from '../../backend/src/types/conversation.js'
 export type * from '../../backend/src/delivery/types.js'

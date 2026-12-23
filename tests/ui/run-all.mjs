@@ -47,6 +47,13 @@ async function runBrowser(ctx, browser) {
   const context = await browser.newContext({
     baseURL: server.baseUrl, viewport: { width: 1360, height: 840 }, reducedMotion: 'reduce',
   })
+  // These legacy workbench cases assume "/" opens the station workspace; in V5
+  // the conversation page owns "/" and the station workspace lives at "#/now".
+  await context.addInitScript(() => {
+    if (location.protocol.startsWith('http') && !location.hash) {
+      history.replaceState(null, '', `${location.pathname}${location.search}#/now`)
+    }
+  })
   const page = await context.newPage()
   page.setDefaultTimeout(15_000)
   result.pageErrors = []

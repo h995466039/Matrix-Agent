@@ -1,0 +1,248 @@
+/**
+ * Matrix Studio wire contract (protocol 1).
+ *
+ * Shared with the browser through frontend/src/types.ts. Keep this file free
+ * of Node-only imports.
+ */
+
+export type StudioTargetKind = 'model' | 'engine' | 'agent' | 'bot' | 'team'
+export type StudioRoute = 'reply' | 'task'
+export type StudioIntent = 'auto' | 'ask' | 'inspect' | 'plan'
+export type StudioReplyIntent = 'ask' | 'plan'
+export type StudioReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
+export type StudioTiming = 'auto' | 'after_turn' | 'steer'
+export type StudioContextMode = 'thread' | 'latest' | 'fresh' | 'anchor'
+
+export interface StudioTargetKey {
+  kind: StudioTargetKind
+  id: string
+  version: number
+}
+
+export type StudioSelectedTarget = StudioTargetKey & { modelId?: string }
+
+export interface StudioModelDescriptor {
+  id: string
+  version: number
+  name: string
+  routes: StudioRoute[]
+  stream: 'token' | 'step' | 'final-only'
+  canAbort: boolean
+  mimeTypes: string[]
+  maxBytes: number
+  contextWindow: number | null
+  reasoningOptions?: StudioReasoningEffort[]
+}
+
+export interface StudioTargetBinding {
+  projectId: string
+  memberId: string | null
+}
+
+export interface StudioTarget extends StudioTargetKey {
+  name: string
+  bio: string
+  harness: 'PI' | 'DSH' | 'OPENCODE' | null
+  routes: StudioRoute[]
+  reason: string | null
+  defaultModelId: string | null
+  reasoningOptions?: StudioReasoningEffort[]
+  models: StudioModelDescriptor[]
+  bindings: StudioTargetBinding[]
+}
+
+export interface StudioFeatures {
+  reply: boolean
+  task: boolean
+  attachProjects: boolean
+  stop: boolean
+  regenerate: boolean
+  directorySearch: boolean
+  evidence: boolean
+  scopedPlan: boolean
+  stepRetry: boolean
+  catalogWrite: boolean
+  directEngine: boolean
+  turnReasoning: boolean
+  visionInput: boolean
+  spaceBinding: boolean
+  fork: boolean
+  workflows: boolean
+  automations: boolean
+  skills: boolean
+  mcpClient: boolean
+  terminal: boolean
+  ssh: boolean
+  git: boolean
+  browser: boolean
+}
+
+export interface StudioLimits {
+  projects: number
+  body: number
+  refs: number
+  attachments: number
+}
+
+export interface StudioCapabilities {
+  protocol: number
+  features: StudioFeatures
+  limits: StudioLimits
+  catalogRevision: number
+}
+
+export interface StudioTurnContext {
+  mode: StudioContextMode
+  itemId?: string
+  itemRevision?: number
+}
+
+export interface StudioSourceRange {
+  projectId: string
+  path: string
+  commit: string
+  startLine: number
+  endLine: number
+}
+
+export type StudioRef =
+  | { kind: 'project'; projectId: string }
+  | { kind: 'conversation'; conversationId: string }
+  | { kind: 'mention'; target: StudioTargetKey }
+  | { kind: 'record'; itemId: string; itemRevision: number; seq: number }
+  | { kind: 'tool-excerpt'; excerptId: string; revision: number }
+  | { kind: 'node'; nodeId: string; itemId: string; itemRevision: number }
+  | ({ kind: 'file' } & StudioSourceRange)
+  | ({
+      kind: 'diff-line'
+      attemptId: string
+      baseCommit: string
+      patchHash: string
+      side: 'old' | 'new'
+    } & StudioSourceRange)
+
+export interface StudioSkillBinding {
+  id: string
+  key: string
+  version: number
+}
+
+export interface StudioInput {
+  clientId: string
+  body: string
+  target: StudioSelectedTarget
+  reasoningEffort?: StudioReasoningEffort
+  projectIds: string[]
+  route: StudioRoute
+  intent?: StudioIntent
+  timing?: StudioTiming
+  targetAttemptId?: string
+  context?: StudioTurnContext
+  refs?: StudioRef[]
+  attachmentIds?: string[]
+  skill?: 'plan' | 'review' | 'test' | 'trace'
+  skillBindings?: StudioSkillBinding[]
+}
+
+export interface StudioReceiptBase {
+  conversationId: string
+  conversationRevision: number
+  clientId: string
+  turnId: string
+  userItemId: string
+  userSeq: number
+  target: StudioTargetKey
+  projectIds: string[]
+  modelId: string | null
+  modelVersion?: number | null
+  harness?: StudioTarget['harness']
+  reasoningEffort?: StudioReasoningEffort | null
+  intent: StudioIntent
+  acceptedAt: string
+}
+
+export interface StudioReplyReceipt extends StudioReceiptBase {
+  route: 'reply'
+  generationId: string
+  state: 'queued'
+  effectiveTiming: 'immediate'
+}
+
+export interface StudioTaskReceipt extends StudioReceiptBase {
+  route: 'task'
+  inputId: string
+  recipient:
+    | { mode: 'auto' }
+    | { mode: 'coordinator' }
+    | { mode: 'member'; memberId: string }
+  state: 'accepted' | 'queued'
+  effectiveTiming: 'immediate' | 'after_turn' | 'steer'
+}
+
+export type StudioReceipt = StudioReplyReceipt | StudioTaskReceipt
+
+export type StudioGenerationState =
+  | 'queued'
+  | 'streaming'
+  | 'stopping'
+  | 'completed'
+  | 'stopped'
+  | 'failed'
+  | 'interrupted'
+  | 'unknown'
+
+export interface StudioUsage {
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedInputTokens: number | null
+  generationMs: number | null
+  contextWindow: number | null
+  source: 'provider' | 'estimate' | 'unknown'
+}
+
+export interface StudioGenerationError {
+  code: string
+  message: string
+  retryable: boolean
+}
+
+export interface StudioGeneration {
+  id: string
+  turnId: string
+  itemId: string
+  retryOf: string | null
+  revision: number
+  state: StudioGenerationState
+  startedAt: string | null
+  endedAt: string | null
+  usage: StudioUsage
+  error: StudioGenerationError | null
+}
+
+export interface StudioView {
+  protocol: 1
+  activeGeneration: StudioGeneration | null
+  latestGeneration: StudioGeneration | null
+  latestTurnId: string | null
+  canReply: boolean
+  canTask: boolean
+  canAttachProjects: boolean
+  canRegenerate: boolean
+  canStopGeneration: boolean
+  pendingReasons: Array<'authorize' | 'decision' | 'failure' | 'recovery' | 'delivery'>
+  permissions: Array<{
+    projectId: string
+    access: 'read' | 'write'
+    planId: string | null
+    allowedPaths: string[]
+    reason: string
+  }>
+  planScope: null
+}
+
+export interface StudioConversationSummary {
+  lastTargetName: string
+  projectCodes: string[]
+  activeGenerationId: string | null
+  pendingReasons: string[]
+}

@@ -694,8 +694,11 @@ export interface ConversationReplayInfo {
   unavailableReason?: string
 }
 
+import type { StudioConversationSummary, StudioView } from './studio.js'
+
 export interface ConversationProjection {
   conversation: WorkConversation
+  studio?: StudioView
   members: ConversationMember[]
   plan?: WorkConversationPlan | null
   phase: ConversationPhase
@@ -762,6 +765,7 @@ export interface HarnessCapabilityMatrix {
 
 export interface WorkConversationListItem {
   conversation: WorkConversation
+  studio?: StudioConversationSummary
   primaryProjectId: string | null
   primaryProjectCode: string | null
   memberCount: number

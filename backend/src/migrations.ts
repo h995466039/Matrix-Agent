@@ -12,10 +12,11 @@ import {
   migrateWorkConversationsV28,
   migrateWorkConversationsV29,
 } from './work-conversation/schema.js'
+import { migrateStudioV30 } from './studio/schema.js'
 import { DEFAULT_COORDINATOR_JSON } from './coordinator-defaults.js'
 import { makeId, nowIso, parseJson } from './util.js'
 
-export const SCHEMA_VERSION = 29
+export const SCHEMA_VERSION = 30
 
 interface MissionRow {
   id: string
@@ -1186,6 +1187,12 @@ export function runMigrations(db: RelayDatabase): void {
     db.transaction(() => {
       migrateWorkConversationsV29(db)
       db.exec('PRAGMA user_version = 29')
+    })
+  }
+  if (version < 30) {
+    db.transaction(() => {
+      migrateStudioV30(db)
+      db.exec('PRAGMA user_version = 30')
     })
   }
   db.prepare(
