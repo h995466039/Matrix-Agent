@@ -9,7 +9,6 @@
 | 接真实 V5 | [启动与脚本](#start) · [认证、错误与重试](#http) · [会话、输入与附件](#v5) · [事件与回放](#sync) · [工程动作](#delivery) |
 | 接 Studio 提案 | [握手与连续对话](#studio) · [项目、空间与工作树](#workspace) · [工程协作与签收](#delivery) · [模型和角色](#catalog) · [编排与定时](#workflow) · [工具与技能](#tools) |
 | 开工与验收 | [组件和后端分工](#owners) · [mock、工程验收与回归](#acceptance) |
-| 追溯旧行为 | [原 V5.1 规格全文](spec.v5.md) · [V5 实施交接](docs/V5_HANDOVER.md) · [V5 测试证据](docs/v5-audit/README.md) · [V4 交接](docs/V4_HANDOVER.md) · [V4 验收截图](docs/v4-audit/README.md) |
 
 **现有 V5** 以 `MatrixAgent` 分支 `32bdf57d4900e4de6821d51ffa57c0294b894539` 的 Fastify 路由、共享类型和 SQLite `user_version=29` 为准。已注册 HTTP 路由还需满足本机仓库、引擎和权限条件。V5.1 归档记录原设计，动作入参以现行校验器为准。[注册入口](backend/src/routes/index.ts) · [迁移](backend/src/migrations.ts#L1185) · [类型](backend/src/types/work-conversation.ts) · [实现差异](docs/design/MATRIX_STUDIO_BACKEND.md#actions)
 

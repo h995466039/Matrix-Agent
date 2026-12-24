@@ -22,7 +22,7 @@
 | `RELAY_COORDINATOR` | `on` | 设为 `off` 关闭默认协调者 |
 | `RELAY_PI_COMMAND` | `pi` | 覆盖 PI 可执行路径（支持带空格路径或 `.cmd`） |
 | `RELAY_DSH_COMMAND` | `dsh-tui`（已安装时优先，否则 `dsh`） | 覆盖 DSH 可执行路径；指向 `dsh-tui` 时自动走 `dsh-tui dsh ...` 透传 |
-| `DSH_PERMISSION_MODE` | 所有平台 `danger-full-access` | V5 授权写回合的 `--permission-mode`；只读回合固定 `read-only` 且 `--approval-policy never` |
+| `DSH_PERMISSION_MODE` | 所有平台 `workspace-write` | V5 授权写回合的 `--permission-mode`（可由本变量显式覆盖）；只读回合固定 `read-only` 且 `--approval-policy never` |
 | `RELAY_OPENCODE_COMMAND` | `opencode` | 覆盖 OpenCode 可执行路径 |
 | `RELAY_PROBE_ON_START` | `true` | 启动时是否异步执行一次 CLI 探针（不阻塞启动） |
 | `RELAY_PROBE_INTERVAL_SEC` | `60` | 周期探针间隔（秒），设为 `0` 关闭 |
@@ -94,7 +94,7 @@ npx tsx scripts/probe-cli.ts --server http://127.0.0.1:4080
 
 > **真实运行认证提示**：`--version` 探针无需模型密钥；但派发真实编码任务前，需在对应本机环境中完成 `pi auth` / 环境变量、DSH `DEEPSEEK_API_KEY`（或 profile 凭据）及 `opencode auth` 配置。
 >
-> **V5 真实 DSH 验证**：本机安装 `dsh-tui` 后，在仓库根目录运行 `RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh`（服务链路）与 `RELAY_REAL_ENGINES=1 PLAYWRIGHT_CHANNEL=chrome npm run test:v5-real-dsh-browser`（headed Chrome 实机链路）。两者都通过透明 shim 转调真实 `dsh-tui`，覆盖自动协调选仓/排除理由、逐仓只读调查、方案/显式授权、ORDERS/WEB 真实写入、PAY 只读契约核对、联调、签收与重启恢复；报告、调用轨迹与页面截图分别写入 `docs/v5-audit/real-dsh/` 与 `docs/v5-audit/real-dsh-browser/`。
+> **V5 真实 DSH 验证**：本机安装 `dsh-tui` 后，在仓库根目录运行 `RELAY_REAL_ENGINES=1 npm run test:v5-real-dsh`（服务链路）与 `RELAY_REAL_ENGINES=1 PLAYWRIGHT_CHANNEL=chrome npm run test:v5-real-dsh-browser`（headed Chrome 实机链路）。两者都通过透明 shim 转调真实 `dsh-tui`，覆盖自动协调选仓/排除理由、逐仓只读调查、方案/显式授权、ORDERS/WEB 真实写入、PAY 只读契约核对、联调、签收与重启恢复；报告、调用轨迹与页面截图由测试写入其输出目录。
 
 ## V5 自动协调（schema v29）
 
@@ -150,6 +150,6 @@ nssm start RelayControlPlane
 ## 当前版本能力边界（M1–M3 实装说明）
 
 - `PI`：`pi --mode json --session-id <id> --approve @<promptFile>`，通过临时 prompt 文件避开 Windows 32K 命令行长度上限；支持结构化事件与 usage；不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
-- `DSH`：默认优先 `dsh-tui dsh --profile headless --json ... -`（未安装 `dsh-tui` 或旧配置 `endpoint: dsh` 时回退 `dsh ...`），任务经 `stdin` 输入，校验退出码与 `final.reason`。V5 只读回合显式 `--permission-mode read-only --approval-policy never`；授权写回合在隔离 worktree 内显式传 `--permission-mode`（所有平台默认 `danger-full-access`，可由 `DSH_PERMISSION_MODE` 覆盖）与 `--approval-policy never`，不会沿用上一轮只读模式。`--session-id` 原生续接已由真实 V5 A02 验证；首版未接入 PTY，不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
+- `DSH`：默认优先 `dsh-tui dsh --profile headless --json ... -`（未安装 `dsh-tui` 或旧配置 `endpoint: dsh` 时回退 `dsh ...`），任务经 `stdin` 输入，校验退出码与 `final.reason`。V5 只读回合显式 `--permission-mode read-only --approval-policy never`；授权写回合在隔离 worktree 内显式传 `--permission-mode`（所有平台默认 `workspace-write`，可由 `DSH_PERMISSION_MODE` 覆盖）与 `--approval-policy never`，不会沿用上一轮只读模式。`--session-id` 原生续接已由真实 V5 A02 验证；首版未接入 PTY，不支持运行中 `guide`/`pause`/`resume`（返回 `422 CAPABILITY_UNSUPPORTED`）。
 - `OPENCODE`：`opencode run --format json --auto <prompt>`，当前走 CLI JSON 模式而非 `local-api`；不支持运行中 `guide`/`pause`/`resume`，且对单 argv prompt 长度实施安全上限校验（Windows 24KB / POSIX 60KB）。
 - **审批与交叉审查**：写锁强制释放（`lockRelease`）保持原事务联动；`contractChange`、`stagePromote`、`externalPush` 通过 `holdForApproval` 挂起运行并生成高风险审批，批准后恢复 `waiting`，驳回后终止。异构建交叉审查在验收后自动创建 `review` Turn，读取 `.relay/reviews/<runId>.patch` 并把结论回写原 Run 的 `crossReview`。

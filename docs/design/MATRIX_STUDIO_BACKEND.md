@@ -411,7 +411,7 @@ function acceptBody(view) {
 | 附件归属 | 上传作者由服务填 `user`，校验和由服务计算。元数据和内容读取按附件 ID 查找，使用全局 HTTP 鉴权，当前处理器未单独校验参与者身份 |
 | 严格对象 | `decide, takeover, handback, project_note, retry_job, run_joint_test, accept_delivery, rework, continue_revision` 会拒绝额外字段。其余动作会剥离未识别字段，统一追加无关参数可能被拒绝或忽略 |
 
-[规范 §5.3](../../spec.v5.md#L548) · [交接记录](../V5_HANDOVER.md) · [动作校验](../../backend/src/routes/conversations.ts#L103) · [协作动作测试](../../backend/test/m4-collaboration.test.ts)
+规范 §5.3 · 交接记录 · [动作校验](../../backend/src/routes/conversations.ts#L103) · [协作动作测试](../../backend/test/m4-collaboration.test.ts)
 
 <a id="v5-smoke"></a>
 

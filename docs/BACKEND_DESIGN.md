@@ -4,7 +4,7 @@
 > **目标栈**：Node.js 24.9+（TypeScript）+ Fastify + 内置 `node:sqlite`（WAL 模式）+ Server-Sent Events（SSE）+ Git Worktree + 本地 Harness CLI 调度  
 > **定位**：面向公司本机多仓库协作开发的 **Harness 无关控制平面后端**，统一编排 `DSH`、`OPENCODE`、`PI` 三种编码执行引擎。
 >
-> **协作模型更新（schema v10）**：跨仓协作的默认入口已调整为「协作空间 → 任务 → System 1 协调员分类 → 仓库分析/步骤提案 → 方案对齐（自动计划修订）→ 步骤执行 → 步骤接受 → 进度同步 → `verify` 回合协同验证」。计划、步骤、接口契约、决策、进度与验证记录见 [`COLLABORATION_SPACES.md`](./COLLABORATION_SPACES.md)；产品与界面重设计见 [`PRODUCT_REDESIGN.md`](./PRODUCT_REDESIGN.md)。本文中的 Mission / Run / Thread / Worktree / Approval 仍是底层执行与审计基础。
+> **协作模型更新（schema v10）**：跨仓协作的默认入口已调整为「协作空间 → 任务 → System 1 协调员分类 → 仓库分析/步骤提案 → 方案对齐（自动计划修订）→ 步骤执行 → 步骤接受 → 进度同步 → `verify` 回合协同验证」。计划、步骤、接口契约、决策、进度与验证记录见 `COLLABORATION_SPACES.md`；产品与界面重设计见 `PRODUCT_REDESIGN.md`。本文中的 Mission / Run / Thread / Worktree / Approval 仍是底层执行与审计基础。
 
 ---
 
@@ -415,7 +415,7 @@ export interface HarnessAdapter {
 
 ## 10. Implementation Status (Collaboration v2)
 
-协作核心第一阶段已按 `docs/superpowers/specs/2026-12-04-cross-repo-collaboration-core-design.md` 落地：
+协作核心第一阶段已按跨仓协作核心设计落地：
 
 - **数据与迁移**：新增 `mission_threads`、`mission_edges`、`mission_messages`；`runs` 增加 `thread_id / turn_index / turn_kind / turn_state / trigger_message_id / parent_run_id / review_required / checkpoint_commit / handoff_artifact_id / outbox_json / delivery_cursor`。`PRAGMA user_version` 1 → 2，自动回填旧 Mission/Project/Dependency/Run。
 - **Thread / Turn**：Mission 创建时按仓库生成 Thread；Thread 持久复用 Worktree/分支；每轮结束创建 checkpoint commit；`work / reply / review` 三种 Turn。
@@ -450,4 +450,4 @@ export interface HarnessAdapter {
 - **线程绑定**：`mission_threads.agent_id` 持久化 Agent 绑定，`PATCH /threads/:id` 可切换；协作房间展示 Agent 徽标与选择器。
 - **主题与视觉**：由 `frontend/src/styles/workspace.css` 定义双主题，`control.css` 组织全局驾驶舱，`progress.css` 组织交付卡和回合记录。主视觉、透明中枢与内置 Agent 头像由本机托管，动效遵循系统和平台减弱动效偏好。
 - **静态托管**：`@fastify/static` 使用通配路由；`assets/` 返回一年 immutable 缓存，`index.html` 返回 `no-cache`。`npm start` 检查前端 `src`、`public`、构建配置和后端源码变化。
-- **当前验收**：见[测试计划](../tests/TEST_PLAN.md)和[驾驶舱改造记录](COCKPIT_REVIEW.md)。
+- **当前验收**：见[测试计划](../tests/TEST_PLAN.md)和驾驶舱改造记录。

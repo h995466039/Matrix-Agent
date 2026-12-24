@@ -2,7 +2,7 @@
 //
 //   RELAY_REAL_ENGINES=1 node tests/e2e/real-managed-coordinator.mjs
 //   RELAY_MANAGED_CASE=research|build|all (default all)
-//   RELAY_REPORT_DIR=... (default docs/v4-audit/real-managed-coordinator)
+//   RELAY_REPORT_DIR=... (default os.tmpdir()/matrix-agent-audit/real-managed-coordinator)
 //
 // Uses RELAY_COORDINATOR=on with a real PI coordinator (no tools, JSON PM/1
 // protocol) and real PI/DSH repository workers. Raw CLI diagnostics/private
@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   apiFactory, ensureBackend, launchBrowser, makeRepo, makeRoot, ok, removeRoot,
@@ -24,7 +25,7 @@ if (process.env.RELAY_REAL_ENGINES !== '1') {
 
 const root = makeRoot('relay-ui')
 const reportDir = resolve(process.env.RELAY_REPORT_DIR ??
-  join(process.cwd(), 'docs', 'v4-audit', 'real-managed-coordinator'))
+  join(tmpdir(), 'matrix-agent-audit', 'real-managed-coordinator'))
 mkdirSync(reportDir, { recursive: true })
 const timeoutMs = Number(process.env.RELAY_REAL_MANAGED_TIMEOUT_MS ?? 1_200_000)
 const caseMode = process.env.RELAY_MANAGED_CASE ?? 'all'

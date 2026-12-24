@@ -81,7 +81,7 @@ measurements, not real engine runtimes, remote latency or user testing.
   HTTP responses, alongside server logs, API driver reports, failure screenshots
   and `todo-pomodoro-report.json` for the three-repo case. The only expected HTTP
   failures are the explicit auth challenge and the workspace draft-retry test.
-- The [cockpit usage audit](../../docs/COCKPIT_USAGE_AUDIT.md) distinguishes
+- The cockpit usage audit distinguishes
   asserted behavior from UI observations. `queuedSpaceInspector`, `invocations`
   and `pendingUnlock` in `summary.json` record what was shown alongside the
   screenshots. A pass does not certify that the labels are correct.

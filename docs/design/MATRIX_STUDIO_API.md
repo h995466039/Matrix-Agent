@@ -12,7 +12,7 @@
 
 **现有**表示源码已有入口。**离线稿**表示演示数据与模拟行为。**客户端**表示由前端或 Tauri 壳负责。**提案**表示待实现的契约，未确定的路径、字段与回执标为待定。
 
-当前接口以 [路由](../../backend/src/routes/index.ts)、[会话服务](../../backend/src/work-conversation/service.ts) 和 [共享类型](../../backend/src/types/work-conversation.ts) 为准。业务操作见 [产品设计](./MATRIX_STUDIO_PRODUCT.md#conversation)，进程和存储见 [架构设计](./MATRIX_STUDIO_ARCHITECTURE.md)。联调顺序见 [主规格](../../spec.md) 和 [后端能力清单](./MATRIX_STUDIO_BACKEND.md)，历史约定见 [V5 规范](../../spec.v5.md)。
+当前接口以 [路由](../../backend/src/routes/index.ts)、[会话服务](../../backend/src/work-conversation/service.ts) 和 [共享类型](../../backend/src/types/work-conversation.ts) 为准。业务操作见 [产品设计](./MATRIX_STUDIO_PRODUCT.md#conversation)，进程和存储见 [架构设计](./MATRIX_STUDIO_ARCHITECTURE.md)。联调顺序见 [主规格](../../spec.md) 和 [后端能力清单](./MATRIX_STUDIO_BACKEND.md)，历史约定见 V5 规范。
 
 <a id="http"></a>
 

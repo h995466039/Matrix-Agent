@@ -60,7 +60,7 @@ npm --prefix frontend run build
 ### 驾驶舱演进落点
 
 全局控制塔的事实模型、`CockpitSnapshot`、调度门槛和前端重构路线见
-[`COCKPIT_EVOLUTION_BLUEPRINT.md`](COCKPIT_EVOLUTION_BLUEPRINT.md)。新增全局驾驶舱能力时，
+`COCKPIT_EVOLUTION_BLUEPRINT.md`（历史文件已清理）。新增全局驾驶舱能力时，
 先扩展后端只读投影和事件契约，再接入 `frontend/src/state/cockpit.ts` 与
 `frontend/src/components/cockpit/`，不要在 `App.tsx` 或现有任务画布中继续拼接跨任务状态。
 

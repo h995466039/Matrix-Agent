@@ -55,4 +55,4 @@ powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artif
 
 ## RC2 独立复验
 
-逐项比对 RC1 与 RC2 的 3,788 个 ZIP 条目，仅 `Matrix Agent.exe` 内容不同。RC2 全新解压后，`desktop-portable-single-instance.mjs` 9 项通过，`desktop-portable-smoke.mjs` 通过。本次未重跑云端对话或 04 的八组全部场景。旧 04 历史记录见 [STUDIO_TRIAL_04_RELEASE.zh-CN.md](STUDIO_TRIAL_04_RELEASE.zh-CN.md)。
+逐项比对 RC1 与 RC2 的 3,788 个 ZIP 条目，仅 `Matrix Agent.exe` 内容不同。RC2 全新解压后，`desktop-portable-single-instance.mjs` 9 项通过，`desktop-portable-smoke.mjs` 通过。本次未重跑云端对话或早期版本的八组全部场景。

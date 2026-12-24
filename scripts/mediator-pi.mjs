@@ -5,7 +5,7 @@
  *   RELAY_MEDIATOR_COMMAND=<absolute path to this file>
  *   RELAY_MEDIATOR_MODEL=deepseek/deepseek-flash     optional, else PI default
  *
- * Contract (see docs/COCKPIT_REVIEW.md):
+ * Contract:
  *   argv[2] = manifest.json  { schemaVersion, language, mission, messages[] }
  *   stdout  = { schemaVersion, messages: [{ index, plain, facts[], ask? }] }
  *

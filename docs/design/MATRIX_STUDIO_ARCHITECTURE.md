@@ -9,7 +9,7 @@
 | 桌面程序启动了什么，页面状态存在哪里 | [运行边界](#runtime) · [客户端](#client) · [数据模型](#storage) |
 | 一条消息如何交接，运行中断后谁负责恢复 | [队列与恢复](#dispatch) · [工作树、审批和验收](#execution) |
 | 如何加入无仓回复、新工具和后台任务 | [Studio 适配](#studio) · [空间与工具](#tools) · [迁移与回退](#migration) |
-| 查请求、响应或启动联调 | [接口文档](./MATRIX_STUDIO_API.md) · [联调入口](../../spec.md) · [V5 历史规范](../../spec.v5.md) |
+| 查请求、响应或启动联调 | [接口文档](./MATRIX_STUDIO_API.md) · [联调入口](../../spec.md) · V5 历史规范 |
 
 <a id="runtime"></a>
 
