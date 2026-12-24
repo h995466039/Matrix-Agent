@@ -9,6 +9,8 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
@@ -25,7 +27,9 @@ import {
   CircleHelp,
   Cloud,
   Cpu,
+  FileText,
   FlaskConical,
+  Folder,
   FolderGit2,
   GitFork,
   ListChecks,
@@ -38,6 +42,7 @@ import {
   Search,
   ShieldCheck,
   Slash,
+  Sparkles,
   Terminal,
   Users,
   Workflow,
@@ -46,8 +51,11 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection, Project, StudioTarget, StudioTargetKind } from '../../types'
+import type { SkillItem } from '../../features/studio/p2/p2Api'
+import { fetchAttachmentContent } from '../../api'
 import { useModelCatalog, useStudio, useStudioActions, useStudioStore } from '../store'
 import {
+  errorText,
   formatShortTime,
   isDraftKey,
   isTargetReplyCapable,
@@ -58,12 +66,45 @@ import {
 } from '../types'
 import {
   attachmentCloudNotice,
+  attachmentPreviewUrl,
   attachmentStateLabel,
   forgetDraftAttachment,
   MAX_ATTACHMENT_COUNT,
   selectAttachmentFiles,
+  uploadDraftAttachments,
   type StudioDraftAttachment,
 } from '../attachments'
+import {
+  imageSupportForModel,
+  isImageAttachment,
+  normalizeImageMime,
+  validateAttachmentSend,
+} from './attachmentPolicy'
+import {
+  buildFileReferenceToken,
+  detectComposerTrigger,
+  referenceInsertText,
+  referenceQueryForProject,
+  type WorkspaceReferenceHit,
+} from './references'
+import {
+  enabledAvailableSkills,
+  filterActiveSkillBindings,
+  planSkillInsertion,
+  removeSkillBinding,
+  resolveTypedSlashSkills,
+  type DraftSkillBindingLike,
+} from './skillDraft'
+import {
+  getComposerSkillDetail,
+  listComposerSkills,
+  searchProjectReferenceFiles,
+} from './composerApi'
+import {
+  FollowUpQueueCard,
+  useFollowUpQueue,
+  type FollowUpQueueApi,
+} from './FollowUpQueue'
 import { GenerationBar, QueueStrip } from './StatusBars'
 import {
   CONTEXT_HINT,
@@ -171,12 +212,13 @@ interface CommandDef {
 interface SuggestOption {
   key: string
   group: string
-  kind: 'command' | 'mention'
+  kind: 'command' | 'mention' | 'skill' | 'file' | 'directory'
   label: string
   hint: string
   insert: string
   command?: CommandName
   projectId?: string
+  skill?: SkillItem
   icon: LucideIcon
 }
 
@@ -328,13 +370,146 @@ function targetMentionIcon(kind: StudioTargetKind): LucideIcon {
 }
 
 function detectTrigger(value: string, caret: number): Omit<TriggerState, 'index'> | null {
-  const before = value.slice(0, caret)
-  const match = /(^|\s)([/@])([^\s/@]*)$/.exec(before)
-  if (!match) return null
-  const symbol = match[2]
-  const query = match[3] ?? ''
-  const start = before.length - query.length - 1
-  return { type: symbol === '@' ? 'mention' : 'slash', query, start, end: caret }
+  return detectComposerTrigger(value, caret)
+}
+
+function filesFromClipboard(data: DataTransfer | null): File[] {
+  if (!data) return []
+  const picked: File[] = []
+  const seen = new Set<string>()
+  const add = (file: File | null) => {
+    if (!file) return
+    const mime = normalizeImageMime(file.type)
+    if (!mime) return
+    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg'
+    const name =
+      file.name && /\.[a-z0-9]+$/i.test(file.name)
+        ? file.name
+        : `pasted-image-${Date.now()}-${picked.length + 1}${ext}`
+    picked.push(
+      file.name === name ? file : new File([file], name, { type: mime, lastModified: file.lastModified }),
+    )
+  }
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== 'file') continue
+    if (!normalizeImageMime(item.type)) continue
+    add(item.getAsFile())
+  }
+  if (!picked.length) {
+    for (const file of Array.from(data.files ?? [])) add(file)
+  }
+  return picked
+}
+
+function fileFromDrop(file: File, index: number): File {
+  const mime = normalizeImageMime(file.type)
+  if (!mime) return file
+  if (file.name && /\.[a-z0-9]+$/i.test(file.name)) return file
+  const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : '.jpg'
+  return new File([file], file.name || `dropped-image-${Date.now()}-${index + 1}${ext}`, {
+    type: mime,
+    lastModified: file.lastModified,
+  })
+}
+
+function activeAttemptIdOf(projection: ConversationProjection | null): string | null {
+  if (!projection) return null
+  const activeIds = Array.isArray(projection.activeAttemptIds)
+    ? projection.activeAttemptIds.filter((id) => typeof id === 'string' && id.length > 0)
+    : []
+  if (activeIds.length) return activeIds[0] ?? null
+  const pending = (projection.attempts ?? []).find((attempt) => attempt.outcome === 'pending')
+  return pending?.id ?? null
+}
+
+function lastUserMessageOf(projection: ConversationProjection | null): string | null {
+  if (!projection) return null
+  const items = [...(projection.items ?? [])].toSorted((left, right) => left.seq - right.seq)
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!
+    if (item.sourceType !== 'studio_user' && item.sourceType !== 'user_input') continue
+    const body = (item.body ?? '').trim()
+    if (body) return body
+  }
+  return null
+}
+
+function AttachmentChip({
+  attachment,
+  readOnly,
+  onRemove,
+}: {
+  attachment: StudioDraftAttachment
+  readOnly: boolean
+  onRemove: (id: string) => void
+}) {
+  const image = isImageAttachment(attachment)
+  const localUrl = image ? attachmentPreviewUrl(attachment.id) : null
+  const [fetchedUrl, setFetchedUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!image || localUrl || !attachment.serverId) {
+      setFetchedUrl(null)
+      return
+    }
+    let cancelled = false
+    let created: string | null = null
+    void fetchAttachmentContent(attachment.serverId)
+      .then((blob) => {
+        if (cancelled) return
+        created = URL.createObjectURL(blob)
+        setFetchedUrl(created)
+      })
+      .catch(() => {
+        // Keep the filename/error chip when the authenticated thumbnail fetch fails.
+      })
+    return () => {
+      cancelled = true
+      if (created) URL.revokeObjectURL(created)
+    }
+  }, [attachment.serverId, image, localUrl])
+  const preview = localUrl ?? fetchedUrl
+  const stateLabel = attachmentStateLabel(attachment)
+  const title = `${attachment.name} · ${stateLabel}${attachment.error ? ` · ${attachment.error}` : ''}`
+  return (
+    <span
+      className={`ref conv-ref conv-ref--attachment${image ? ' conv-ref--image' : ''}${
+        attachment.state === 'error' ? ' conv-ref--error' : ''
+      }`}
+      title={title}
+      data-attachment-kind={image ? 'image' : 'text'}
+      data-attachment-state={attachment.state ?? 'local'}
+    >
+      {image ? (
+        <span className="conv-ref-thumb" aria-hidden="true">
+          {preview ? <img src={preview} alt="" /> : <Paperclip size={12} />}
+        </span>
+      ) : (
+        <Paperclip size={12} aria-hidden="true" />
+      )}
+      <span className="ellipsis">{attachment.name}</span>
+      {attachment.size != null ? <small>{formatBytes(attachment.size)}</small> : null}
+      <small className="conv-ref-state">{stateLabel}</small>
+      {attachment.error ? (
+        <small className="conv-ref-error" title={attachment.error}>
+          {attachment.error}
+        </small>
+      ) : null}
+      {!readOnly ? (
+        <button
+          type="button"
+          className="conv-ref-x"
+          onClick={() => onRemove(attachment.id)}
+          aria-label={`移除附件 ${attachment.name}`}
+          title="移除附件"
+        >
+          <X size={11} aria-hidden="true" />
+        </button>
+      ) : null}
+    </span>
+  )
 }
 
 function handlePopKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -373,6 +548,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const conversations = useStudio((state) => state.conversations)
   const sending = useStudio((state) => state.sending)
   const lastError = useStudio((state) => state.lastError)
+  const capabilities = useStudio((state) => state.capabilities)
   const modelCatalog = useModelCatalog()
   const draft = storedDraft ?? EMPTY_DRAFT
 
@@ -385,6 +561,12 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const suppressRef = useRef<SuppressState | null>(null)
   const composingRef = useRef(false)
   const compositionEndAtRef = useRef(0)
+  const skillsRef = useRef<SkillItem[]>([])
+  const skillsLoadedRef = useRef(false)
+  const skillsSeqRef = useRef(0)
+  const skillsPromiseRef = useRef<Promise<SkillItem[]> | null>(null)
+  const skillBodiesRef = useRef<Record<string, string>>({})
+  const skillBodyPromisesRef = useRef(new Map<string, Promise<string | undefined>>())
 
   const [suggest, setSuggest] = useState<TriggerState | null>(null)
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
@@ -393,6 +575,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
   const [attachmentError, setAttachmentError] = useState('')
+  const [dragActive, setDragActive] = useState(false)
+  const [skills, setSkills] = useState<SkillItem[]>([])
+  const [skillsLoading, setSkillsLoading] = useState(false)
+  const [skillsError, setSkillsError] = useState('')
+  const [referenceResults, setReferenceResults] = useState<Record<string, WorkspaceReferenceHit[]>>({})
+  const [referenceLoading, setReferenceLoading] = useState(false)
+  const [referenceError, setReferenceError] = useState('')
 
   const loading = !isDraft && !projection
   const projectionReadOnly = !isDraft && isReadOnlyProjection(projection)
@@ -467,6 +656,16 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : !isDraft && !draftScopeKnown
       ? memberProjects
       : []
+  // @ file references and skill scope follow the conversation's real member
+  // projects; a brand-new draft uses its selected projectIds instead.
+  const referenceProjects = useMemo(() => {
+    if (isDraft) return selectedProjects
+    const ids = new Set<string>()
+    for (const project of memberProjects) ids.add(project.id)
+    for (const project of selectedProjects) ids.add(project.id)
+    if (!ids.size) return memberProjects
+    return projects.filter((project) => ids.has(project.id))
+  }, [isDraft, memberProjects, projects, selectedProjects])
   const unattachedDraftProjectIds = useMemo(
     () =>
       !isDraft && projection
@@ -523,6 +722,52 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     [targets, modelCatalog],
   )
   const offerOpenCodeGo = !otherRealModelAvailable && Boolean(openCodeGoTarget)
+  const imageSupport = useMemo(
+    () =>
+      imageSupportForModel({
+        isOpenCodeGo: targetSource.isOpenCodeGo,
+        modelMimeTypes: selectedModel?.mimeTypes ?? [],
+        modelMaxBytes: selectedModel?.maxBytes ?? 0,
+        visionEnabled: capabilities?.features?.visionInput !== false,
+        modelName: selectedModel?.name ?? target?.name,
+      }),
+    [capabilities?.features?.visionInput, selectedModel, target?.name, targetSource.isOpenCodeGo],
+  )
+  const hasImageAttachments = useMemo(
+    () => attachments.some((attachment) => isImageAttachment(attachment)),
+    [attachments],
+  )
+  const attachmentSend = useMemo(
+    () =>
+      validateAttachmentSend({
+        body: draft.body,
+        attachments,
+        imageSupport,
+        route: effectiveRoute,
+      }),
+    [attachments, draft.body, effectiveRoute, imageSupport],
+  )
+  const attachmentBlockReason =
+    attachments.length > 0 && attachmentSend.hasContent && !attachmentSend.ok
+      ? attachmentSend.reason
+      : hasImageAttachments && !imageSupport.allowed
+        ? imageSupport.reason
+        : ''
+  const followUp: FollowUpQueueApi = useFollowUpQueue({
+    tabKey: activeTab,
+    projection: isDraft ? null : projection,
+    sending,
+  })
+  const skillProjectIds = useMemo(
+    () => referenceProjects.map((project) => project.id),
+    [referenceProjects],
+  )
+  const skillTargetKey = target ? targetKeyOf(target) : draft.targetKey ?? ''
+  const skillsEnabled = capabilities?.features?.skills !== false
+  const activeSkillBindings = useMemo(
+    () => filterActiveSkillBindings(draft.skillBindings, draft.body),
+    [draft.skillBindings, draft.body],
+  )
   const reasoningSource = selectedModel?.reasoningOptions ?? target?.reasoningOptions
   const reasoningAdjustable =
     Array.isArray(reasoningSource) && reasoningSource.some((effort) => effort !== 'auto')
@@ -616,7 +861,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     if (!suggestType) return EMPTY_OPTIONS
     const query = suggestQuery.trim().toLowerCase()
     if (suggestType === 'slash') {
-      return COMMANDS.filter(
+      const commandOptions: SuggestOption[] = COMMANDS.filter(
         (command) =>
           !query ||
           command.name.slice(1).includes(query) ||
@@ -632,6 +877,19 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         command: command.name,
         icon: command.icon,
       }))
+      const skillOptions: SuggestOption[] = skillsEnabled
+        ? enabledAvailableSkills(skills, query).map((skill) => ({
+            key: `skill:${skill.id}`,
+            group: '技能',
+            kind: 'skill' as const,
+            label: `/${skill.key}`,
+            hint: [skill.name, skill.description].filter(Boolean).join(' · '),
+            insert: '',
+            skill,
+            icon: Sparkles,
+          }))
+        : []
+      return [...commandOptions, ...skillOptions]
     }
     const projectOptions: SuggestOption[] = projects
       .filter((project) =>
@@ -653,6 +911,30 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         projectId: project.id,
         icon: FolderGit2,
       }))
+    const fileOptions: SuggestOption[] = []
+    if (query) {
+      for (const project of referenceProjects) {
+        const hits = referenceResults[project.id] ?? []
+        const hitProjectLabel = project.code || project.name || ''
+        for (const hit of hits) {
+          const token = buildFileReferenceToken(project, hit)
+          if (!token) continue
+          fileOptions.push({
+            key: `ref:${project.id}:${hit.kind}:${hit.path}`,
+            group: `${hit.kind === 'directory' ? '目录' : '文件'} · ${hitProjectLabel}`,
+            kind: hit.kind === 'directory' ? 'directory' : 'file',
+            label: token,
+            hint:
+              hit.kind === 'directory'
+                ? `目录 · ${hit.path}`
+                : [formatBytes(hit.size), hit.path].filter(Boolean).join(' · '),
+            insert: referenceInsertText(token),
+            projectId: project.id,
+            icon: hit.kind === 'directory' ? Folder : FileText,
+          })
+        }
+      }
+    }
     const targetOptions: SuggestOption[] = targets
       .filter((entry) =>
         !query
@@ -696,14 +978,156 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           icon: MessageSquare,
         }
       })
-    return [...projectOptions, ...targetOptions, ...conversationOptions]
-  }, [suggestType, suggestQuery, projects, targets, conversations])
+    return [...projectOptions, ...fileOptions, ...targetOptions, ...conversationOptions]
+  }, [
+    suggestType,
+    suggestQuery,
+    projects,
+    targets,
+    conversations,
+    referenceProjects,
+    referenceResults,
+    skills,
+    skillsEnabled,
+  ])
 
   const activeIndex =
     suggest && options.length
       ? Math.min(Math.max(0, suggest.index), options.length - 1)
       : 0
   const activeOption = suggest && options.length ? options[activeIndex] ?? null : null
+
+  const loadSkillTemplate = useCallback(
+    async (skill: SkillItem): Promise<string | undefined> => {
+      const cached = skillBodiesRef.current[skill.id]
+      if (cached !== undefined) return cached
+      if (typeof skill.body === 'string' && skill.body) {
+        skillBodiesRef.current[skill.id] = skill.body
+        return skill.body
+      }
+      const pendingExisting = skillBodyPromisesRef.current.get(skill.id)
+      if (pendingExisting) return pendingExisting
+      const pending = getComposerSkillDetail(skill.id, {
+        conversationId: isDraft ? null : activeTab,
+        projectIds: skillProjectIds,
+        targetKey: skillTargetKey || null,
+      })
+        .then((detail) => {
+          const body = typeof detail.body === 'string' ? detail.body : ''
+          skillBodiesRef.current[skill.id] = body
+          return body as string | undefined
+        })
+        .catch(() => {
+          skillBodiesRef.current[skill.id] = skill.description ?? ''
+          return undefined
+        })
+        .finally(() => {
+          skillBodyPromisesRef.current.delete(skill.id)
+        })
+      skillBodyPromisesRef.current.set(skill.id, pending)
+      return pending
+    },
+    [activeTab, isDraft, skillProjectIds, skillTargetKey],
+  )
+
+  const loadSkills = useCallback(async (): Promise<SkillItem[]> => {
+    if (!skillsEnabled) {
+      skillsRef.current = []
+      skillsLoadedRef.current = true
+      setSkills([])
+      setSkillsLoading(false)
+      setSkillsError('')
+      return []
+    }
+    const seq = ++skillsSeqRef.current
+    setSkillsLoading(true)
+    setSkillsError('')
+    try {
+      const items = await listComposerSkills({
+        conversationId: isDraft ? null : activeTab,
+        projectIds: skillProjectIds,
+        targetKey: skillTargetKey || null,
+      })
+      if (seq !== skillsSeqRef.current) return items
+      skillsRef.current = items
+      skillsLoadedRef.current = true
+      setSkills(items)
+      setSkillsLoading(false)
+      for (const skill of enabledAvailableSkills(items).slice(0, 24)) {
+        void loadSkillTemplate(skill)
+      }
+      return items
+    } catch (caught) {
+      if (seq === skillsSeqRef.current) {
+        skillsLoadedRef.current = false
+        setSkillsLoading(false)
+        setSkillsError(errorText(caught))
+      }
+      return []
+    }
+  }, [
+    activeTab,
+    isDraft,
+    loadSkillTemplate,
+    skillProjectIds,
+    skillTargetKey,
+    skillsEnabled,
+  ])
+
+  useEffect(() => {
+    skillsLoadedRef.current = false
+    skillBodiesRef.current = {}
+    skillBodyPromisesRef.current.clear()
+    const promise = loadSkills()
+    skillsPromiseRef.current = promise
+    return () => {
+      skillsSeqRef.current += 1
+    }
+  }, [loadSkills])
+
+  useEffect(() => {
+    if (suggestType !== 'mention' || !suggestQuery.trim() || referenceProjects.length === 0) {
+      setReferenceResults({})
+      setReferenceLoading(false)
+      setReferenceError('')
+      return
+    }
+    const controller = new AbortController()
+    const errors: string[] = []
+    const timer = window.setTimeout(() => {
+      setReferenceLoading(true)
+      setReferenceError('')
+      const projectsToSearch = referenceProjects
+      const query = suggestQuery
+      void Promise.all(
+        projectsToSearch.map(async (project) => {
+          const projectQuery = referenceQueryForProject(query, project)
+          if (!projectQuery) return [project.id, [] as WorkspaceReferenceHit[]] as const
+          try {
+            const result = await searchProjectReferenceFiles({
+              projectId: project.id,
+              query: projectQuery,
+              limit: 8,
+              signal: controller.signal,
+            })
+            return [project.id, result.items] as const
+          } catch (caught) {
+            if (!controller.signal.aborted) errors.push(errorText(caught))
+            return [project.id, [] as WorkspaceReferenceHit[]] as const
+          }
+        }),
+      ).then((entries) => {
+        if (controller.signal.aborted) return
+        setReferenceResults(Object.fromEntries(entries))
+        setReferenceLoading(false)
+        setReferenceError(errors[0] ?? '')
+      })
+    }, 160)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [referenceProjects, suggestQuery, suggestType])
 
   const closeMenu = useCallback(
     (restoreFocus = false) => {
@@ -911,7 +1335,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     setOpenMenu('project')
   }
 
-  const submit = () => {
+  const submit = async (submitOptions: { steer?: boolean } = {}) => {
     const studioState = store.getState()
     const storedLatest = studioState.drafts[activeTab] as
       | (DraftState & { projectScopeKnown?: boolean })
@@ -922,7 +1346,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         ? restoredConversationTurn(submitProjection)
         : null
     const latestBase = storedLatest ?? draft
-    const latest = submitRestored
+    let latest: DraftState & { projectScopeKnown?: boolean } = submitRestored
       ? {
           ...latestBase,
           ...(submitRestored.projectScopeKnown
@@ -936,15 +1360,44 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         }
       : latestBase
     const body = (latest.body ?? '').trim()
+    const submitAttachments = (latest.attachments ?? []) as StudioDraftAttachment[]
     if (readOnly) {
       actions.showToast('当前会话只读', readOnlyReason || undefined, 'warn')
       return
     }
-    if (sending) return
-    if (!body) {
+    if (!body && submitAttachments.length === 0) {
       actions.showToast('还没有内容', '先写下要发送的消息。', 'warn')
       textareaRef.current?.focus({ preventScroll: true })
       return
+    }
+    if (body.split(/\r?\n/).some((line) => /^\s*\/[a-z]/.test(line))) {
+      if (!skillsLoadedRef.current) {
+        const pending = skillsPromiseRef.current ?? loadSkills()
+        try {
+          await pending
+        } catch {
+          // resolveTypedSlashSkills reports the real unsupported/disabled reason.
+        }
+      }
+      const slashResolution = resolveTypedSlashSkills({
+        body,
+        skills: skillsRef.current,
+        existingBindings: latest.skillBindings ?? [],
+        knownCommands: COMMANDS.map((command) => command.name),
+      })
+      if (!slashResolution.ok) {
+        actions.showToast(
+          slashResolution.code === 'unsupported' ? '不支持的斜杠命令' : '技能不可用',
+          slashResolution.message,
+          'warn',
+        )
+        textareaRef.current?.focus({ preventScroll: true })
+        return
+      }
+      if (slashResolution.addedBindings.length > 0) {
+        latest = { ...latest, skillBindings: slashResolution.skillBindings }
+        actions.updateDraft(activeTab, { skillBindings: slashResolution.skillBindings })
+      }
     }
     const sendResolution = resolveTargetSelection({
       targets: studioState.targets,
@@ -974,6 +1427,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       textareaRef.current?.focus({ preventScroll: true })
       return
     }
+    const activeTaskId = activeAttemptIdOf(submitProjection)
+    if (submitOptions.steer) {
+      if (
+        routeForSend !== 'task' ||
+        !isTargetTaskCapable(targetForSend) ||
+        !activeTaskId
+      ) {
+        actions.showToast(
+          '不支持插话',
+          routeForSend !== 'task'
+            ? 'Ctrl/Cmd+Enter 插话仅用于工程任务路线；普通回复请直接 Enter 发送。未发送。'
+            : '当前没有正在执行的工程任务尝试，无法 steer；未发送。',
+          'warn',
+        )
+        textareaRef.current?.focus({ preventScroll: true })
+        return
+      }
+    }
     if (!isDraft) {
       const sendProjection = studioState.projections[activeTab] ?? projection
       if (sendProjection) {
@@ -999,6 +1470,47 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       openProjectMenu()
       return
     }
+    const modelsForSend =
+      targetForSend.kind !== 'team' ? targetForSend.models ?? [] : []
+    const modelForSend =
+      modelsForSend.find((model) => model.id === latest.modelId) ??
+      modelsForSend.find((model) => model.id === targetForSend.defaultModelId) ??
+      modelsForSend[0] ??
+      null
+    const submitTargetSource = describeTargetSource(
+      targetForSend,
+      modelCatalog,
+      modelForSend?.id ?? null,
+      routeForSend,
+    )
+    const submitImageSupport = imageSupportForModel({
+      isOpenCodeGo: submitTargetSource.isOpenCodeGo,
+      modelMimeTypes: modelForSend?.mimeTypes ?? [],
+      modelMaxBytes: modelForSend?.maxBytes ?? 0,
+      visionEnabled: capabilities?.features?.visionInput !== false,
+      modelName: modelForSend?.name ?? targetForSend.name,
+    })
+    const attachmentCheck = validateAttachmentSend({
+      body,
+      attachments: submitAttachments,
+      imageSupport: submitImageSupport,
+      route: routeForSend,
+    })
+    if (!attachmentCheck.hasContent) {
+      actions.showToast('还没有内容', '先写下要发送的消息。', 'warn')
+      textareaRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (!attachmentCheck.ok) {
+      const message = attachmentCheck.reason || '附件不能随当前模型发送。'
+      actions.showToast(
+        attachmentCheck.hasImages ? '图片附件无法发送' : '附件无法发送',
+        message,
+        'warn',
+      )
+      textareaRef.current?.focus({ preventScroll: true })
+      return
+    }
     const overrides: Partial<DraftState> = {}
     const sendTargetKey = targetKeyOf(targetForSend)
     if (latest.targetKey !== sendTargetKey) overrides.targetKey = sendTargetKey
@@ -1012,23 +1524,90 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           ? latest.intent
           : 'auto'
     if (desiredIntent !== latest.intent) overrides.intent = desiredIntent
-    const modelsForSend =
-      targetForSend.kind !== 'team' ? targetForSend.models ?? [] : []
     if (targetForSend.kind === 'team') {
       if (latest.modelId !== null) overrides.modelId = null
-    } else {
-      const modelForSend =
-        modelsForSend.find((model) => model.id === latest.modelId) ??
-        modelsForSend.find((model) => model.id === targetForSend.defaultModelId) ??
-        modelsForSend[0] ??
-        null
-      if (modelForSend && modelForSend.id !== latest.modelId) {
-        overrides.modelId = modelForSend.id
-      }
+    } else if (modelForSend && modelForSend.id !== latest.modelId) {
+      overrides.modelId = modelForSend.id
     }
+    const latestActiveGen = submitProjection?.studio?.activeGeneration
+    const latestGen = submitProjection?.studio?.latestGeneration
+    const activeReplyGenId =
+      latestActiveGen?.id ??
+      (latestGen && ['queued', 'streaming', 'stopping'].includes(latestGen.state)
+        ? latestGen.id
+        : null)
+    const pendingFollowUps =
+      !isDraft &&
+      routeForSend === 'reply' &&
+      followUp.queue.items.length > 0 &&
+      !followUp.queue.paused
+    const queueMode =
+      !submitOptions.steer &&
+      !isDraft &&
+      routeForSend === 'reply' &&
+      (Boolean(activeReplyGenId) || studioState.sending || pendingFollowUps)
+    if (queueMode) {
+      if (submitAttachments.length > 0) {
+        const notReady = submitAttachments.some(
+          (attachment) =>
+            !(
+              (attachment.state === 'uploaded' || attachment.state === 'ready') &&
+              attachment.serverId &&
+              attachment.uploadConversationId === activeTab
+            ),
+        )
+        if (notReady) {
+          actions.showToast(
+            '附件尚未上传完成',
+            '请等待附件上传完成或移除上传失败的附件后再加入排队。',
+            'warn',
+          )
+          return
+        }
+      }
+      const queuedAttachments = submitAttachments.map((attachment) => ({ ...attachment }))
+      followUp.enqueue(
+        {
+          body,
+          targetKey: sendTargetKey,
+          modelId:
+            overrides.modelId !== undefined
+              ? overrides.modelId
+              : latest.modelId ?? targetForSend.defaultModelId ?? null,
+          reasoningEffort: latest.reasoningEffort ?? 'auto',
+          intent: desiredIntent,
+          projectIds: latest.projectIds ?? [],
+          contextMode: latest.contextMode ?? 'thread',
+          attachments: queuedAttachments,
+          skillBindings: filterActiveSkillBindings(latest.skillBindings, body),
+        },
+        activeReplyGenId,
+      )
+      for (const attachment of submitAttachments) forgetDraftAttachment(attachment.id)
+      actions.updateDraft(activeTab, { body: '', attachments: [], skillBindings: [] })
+      suppressRef.current = null
+      setSuggest(null)
+      actions.showToast(
+        '已加入排队跟进',
+        '当前回复完成后自动发送下一条；可在输入框上方编辑、排序或立即发送。',
+        'info',
+      )
+      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+      return
+    }
+    if (!submitOptions.steer && studioState.sending && isDraft) return
     suppressRef.current = null
     setSuggest(null)
     setOpenMenu(null)
+    if (submitOptions.steer && activeTaskId) {
+      void actions.send(activeTab, body, {
+        ...overrides,
+        route: 'task',
+        timing: 'steer',
+        targetAttemptId: activeTaskId,
+      })
+      return
+    }
     void actions.send(
       activeTab,
       body,
@@ -1041,10 +1620,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     const latest = store.getState().drafts[activeTab] ?? draft
     const el = textareaRef.current
     const value = el?.value ?? latest.body
-    const start = Math.max(0, Math.min(suggest.start, value.length))
-    const end = Math.max(start, Math.min(suggest.end, value.length))
+    const triggerStart = suggest.start
+    const triggerEnd = suggest.end
+    const start = Math.max(0, Math.min(triggerStart, value.length))
+    const end = Math.max(start, Math.min(triggerEnd, value.length))
     const before = value.slice(0, start)
     const after = value.slice(end)
+    const triggerText = value.slice(start, end)
     suppressRef.current = null
     setSuggest(null)
 
@@ -1052,6 +1634,47 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       const nextBody = before + insert + after
       pendingCaretRef.current = before.length + insert.length
       actions.updateDraft(activeTab, { body: nextBody, ...patch })
+    }
+
+    if (option.kind === 'skill' && option.skill) {
+      const skill = option.skill
+      const applySkill = (template: string | undefined) => {
+        const latestNow = store.getState().drafts[activeTab] ?? draft
+        const currentEl = textareaRef.current
+        const currentValue = currentEl?.value ?? latestNow.body
+        const sameTrigger =
+          currentValue.slice(start, end) === triggerText && currentValue.length >= start
+        const planned = planSkillInsertion({
+          body: currentValue,
+          skill,
+          template: template ?? skill.body ?? '',
+          existingBindings: latestNow.skillBindings ?? [],
+          ...(sameTrigger ? { start, end } : {}),
+        })
+        if (!planned.ok) {
+          actions.showToast('无法使用技能', planned.message, 'warn')
+          return
+        }
+        pendingCaretRef.current = sameTrigger
+          ? start + planned.command.length
+          : planned.body.length
+        actions.updateDraft(activeTab, {
+          body: planned.body,
+          skillBindings: planned.skillBindings,
+        })
+      }
+      const cached = skillBodiesRef.current[skill.id]
+      if (cached !== undefined) {
+        applySkill(cached)
+      } else {
+        void loadSkillTemplate(skill).then((template) => applySkill(template))
+      }
+      return
+    }
+
+    if (option.kind === 'file' || option.kind === 'directory') {
+      applyBody(option.insert)
+      return
     }
 
     if (option.kind === 'mention') {
@@ -1085,7 +1708,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         break
       }
       case '/clear': {
+        for (const attachment of (latest.attachments ?? []) as StudioDraftAttachment[]) {
+          forgetDraftAttachment(attachment.id)
+        }
         actions.clearDraft(activeTab)
+        setAttachmentError('')
         window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
         break
       }
@@ -1214,9 +1841,29 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       }
     }
 
+    if (event.key === 'ArrowUp' && !suggest && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const el = textareaRef.current
+      const currentValue = el?.value ?? draft.body
+      if (!currentValue) {
+        const recalled = lastUserMessageOf(isDraft ? null : projection)
+        if (recalled) {
+          event.preventDefault()
+          pendingCaretRef.current = recalled.length
+          actions.updateDraft(activeTab, { body: recalled })
+          return
+        }
+      }
+    }
+
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+      event.preventDefault()
+      void submit({ steer: true })
+      return
+    }
+
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault()
-      submit()
+      void submit()
     }
   }
 
@@ -1258,19 +1905,54 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     })
   }
 
-  const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget
-    const list = input.files
-    if (!list || !list.length) return
+  const uploadAttachmentsInConversation = async (
+    conversationId: string,
+    list: StudioDraftAttachment[],
+  ) => {
+    try {
+      await uploadDraftAttachments({
+        conversationId,
+        attachments: list,
+        onProgress: (next) => {
+          const latestDraftNow = store.getState().drafts[activeTab] as
+            | { attachments?: StudioDraftAttachment[] }
+            | undefined
+          if (!latestDraftNow) return
+          const byId = new Map(next.map((attachment) => [attachment.id, attachment]))
+          const merged = ((latestDraftNow.attachments ?? []) as StudioDraftAttachment[]).map(
+            (attachment) => byId.get(attachment.id) ?? attachment,
+          )
+          actions.updateDraft(activeTab, { attachments: merged })
+        },
+      })
+      setAttachmentError('')
+    } catch (caught) {
+      const message = errorText(caught)
+      setAttachmentError(message)
+      actions.showToast('附件上传失败', message, 'error')
+    }
+  }
+
+  const addAttachmentFiles = (files: File[]) => {
+    if (readOnly || files.length === 0) return
     const current = store.getState().drafts[activeTab] ?? draft
     const result = selectAttachmentFiles({
-      files: Array.from(list),
+      files,
       existing: (current.attachments ?? []) as StudioDraftAttachment[],
       textOnly: targetSource.isOpenCodeGo,
-      maxCount: store.getState().capabilities?.limits?.attachments ?? MAX_ATTACHMENT_COUNT,
+      maxCount: capabilities?.limits?.attachments ?? MAX_ATTACHMENT_COUNT,
+      imagePolicy: {
+        allowed: imageSupport.allowed,
+        mimes: imageSupport.mimes,
+        maxBytes: imageSupport.maxBytes,
+        reason: imageSupport.reason,
+      },
     })
     if (result.acceptedCount > 0) {
       actions.updateDraft(activeTab, { attachments: result.attachments })
+      if (!isDraft) {
+        void uploadAttachmentsInConversation(activeTab, result.attachments)
+      }
     }
     if (result.issues.length) {
       const detail = result.issues.map((issue) => `${issue.name}：${issue.reason}`).join('；')
@@ -1279,8 +1961,48 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     } else {
       setAttachmentError('')
     }
-    input.value = ''
     window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+  }
+
+  const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const list = input.files
+    if (!list || !list.length) return
+    addAttachmentFiles(Array.from(list))
+    input.value = ''
+  }
+
+  const handlePaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    if (readOnly) return
+    const files = filesFromClipboard(event.clipboardData)
+    if (!files.length) return
+    event.preventDefault()
+    addAttachmentFiles(files)
+  }
+
+  const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (readOnly) return
+    const types = Array.from(event.dataTransfer?.types ?? [])
+    if (!types.includes('Files')) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    if (!dragActive) setDragActive(true)
+  }
+
+  const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null
+    if (next && event.currentTarget.contains(next)) return
+    setDragActive(false)
+  }
+
+  const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    setDragActive(false)
+    if (readOnly) return
+    const files = Array.from(event.dataTransfer?.files ?? []).map((file, index) =>
+      fileFromDrop(file, index),
+    )
+    if (files.length) addAttachmentFiles(files)
   }
 
   const removeAttachment = (id: string) => {
@@ -1289,6 +2011,16 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     forgetDraftAttachment(id)
     actions.updateDraft(activeTab, { attachments: next })
     if (next.length === 0) setAttachmentError('')
+  }
+
+  const removeSkillPill = (bindingId: string) => {
+    const current = store.getState().drafts[activeTab] ?? draft
+    const next = removeSkillBinding(current.skillBindings, bindingId, current.body)
+    pendingCaretRef.current = next.body.length
+    actions.updateDraft(activeTab, {
+      body: next.body,
+      skillBindings: next.skillBindings as DraftSkillBindingLike[],
+    })
   }
 
   const toggleMenu = (key: MenuKey) => {
@@ -1475,21 +2207,37 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : !target && !readOnly
       ? '没有可用目标，请先在设置中配置模型、引擎、Agent 或 Bot。'
       : ''
+  const replyQueueMode =
+    !isDraft &&
+    effectiveRoute === 'reply' &&
+    (Boolean(followUp.activeGenerationId) ||
+      sending ||
+      (followUp.queue.items.length > 0 && !followUp.queue.paused))
+  const contentReady = attachmentSend.hasContent && attachmentSend.ok
   const sendDisabled =
-    readOnly || sending || !draft.body.trim() || !target || needsProjectAttach || routeTaskBlocked
+    readOnly ||
+    !contentReady ||
+    !target ||
+    needsProjectAttach ||
+    routeTaskBlocked ||
+    (sending && !replyQueueMode)
   const sendTitle = readOnly
     ? readOnlyReason || '当前会话只读'
-    : sending
-      ? '正在发送…'
-      : !target
-        ? '没有可用目标'
-        : needsProjectAttach
-          ? '所选项目尚未加入当前会话，请先应用项目范围'
-          : routeTaskBlocked
-            ? `${targetAvailability.label}：已阻止工程任务发送；原草稿已保留，请先点击“切换为普通回复”`
-            : !draft.body.trim()
-              ? '输入内容后发送 · Enter'
-              : '发送 · Enter'
+    : attachmentBlockReason
+      ? attachmentBlockReason
+      : sending && !replyQueueMode
+        ? '正在发送…'
+        : !target
+          ? '没有可用目标'
+          : needsProjectAttach
+            ? '所选项目尚未加入当前会话，请先应用项目范围'
+            : routeTaskBlocked
+              ? `${targetAvailability.label}：已阻止工程任务发送；原草稿已保留，请先点击“切换为普通回复”`
+              : !attachmentSend.hasContent
+                ? '输入内容后发送 · Enter'
+                : replyQueueMode
+                  ? '加入排队 · Enter'
+                  : '发送 · Enter'
 
   return (
     <div id="bottom" className="conv-bottom">
@@ -1507,6 +2255,17 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       ) : null}
       <GenerationBar projection={projection} tabKey={activeTab} />
       <QueueStrip projection={projection} />
+      <FollowUpQueueCard
+        queue={followUp.queue}
+        sendingNow={followUp.sendingNow}
+        readOnly={readOnly}
+        onEdit={followUp.edit}
+        onRemove={followUp.remove}
+        onMove={followUp.move}
+        onSendNow={followUp.sendNow}
+        onResume={followUp.resume}
+        onClear={followUp.clear}
+      />
       {!readOnly && target && routeTaskBlocked ? (
         <div
           className="cat-problem conv-problem conv-availability-note"
@@ -1678,7 +2437,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         </div>
       ) : null}
 
-      <div className="compose conv-compose" ref={composeRef}>
+      <div
+        className={`compose conv-compose${dragActive ? ' conv-compose--drag' : ''}`}
+        ref={composeRef}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         {suggest ? (
           <div className="conv-suggest">
             <div
@@ -1705,6 +2470,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                         aria-selected={index === activeIndex}
                         tabIndex={-1}
                         className="conv-suggest-option"
+                        data-suggest-kind={option.kind}
+                        {...(option.skill ? { 'data-skill-key': option.skill.key } : {})}
+                        {...(option.projectId && (option.kind === 'file' || option.kind === 'directory')
+                          ? { 'data-ref-project': option.projectId }
+                          : {})}
                         onMouseDown={(event) => event.preventDefault()}
                         onMouseMove={() => {
                           if (suggest.index !== index) {
@@ -1725,10 +2495,31 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               ) : (
                 <p className="conv-suggest-empty">
                   {suggest.type === 'slash'
-                    ? `没有匹配 “/${suggest.query}” 的命令`
-                    : `没有匹配 “@${suggest.query}” 的项目、对象或会话`}
+                    ? `没有匹配 “/${suggest.query}” 的命令或已启用技能`
+                    : `没有匹配 “@${suggest.query}” 的项目、对象、会话或项目文件`}
                 </p>
               )}
+              {suggest.type === 'slash' && skillsLoading ? (
+                <div className="conv-suggest-group conv-suggest-note">正在加载真实技能库…</div>
+              ) : null}
+              {suggest.type === 'slash' && skillsError ? (
+                <div className="conv-suggest-group conv-suggest-note conv-suggest-note--warn">
+                  技能加载失败：{skillsError}
+                </div>
+              ) : null}
+              {suggest.type === 'mention' && referenceLoading ? (
+                <div className="conv-suggest-group conv-suggest-note">正在搜索项目文件…</div>
+              ) : null}
+              {suggest.type === 'mention' && referenceError ? (
+                <div className="conv-suggest-group conv-suggest-note conv-suggest-note--warn">
+                  项目文件搜索失败：{referenceError}
+                </div>
+              ) : null}
+              {suggest.type === 'mention' && suggestQuery.trim() && referenceProjects.length === 0 ? (
+                <div className="conv-suggest-group conv-suggest-note">
+                  先在项目范围选择项目后可搜索真实文件/目录
+                </div>
+              ) : null}
             </div>
             <div className="conv-suggest-foot" aria-hidden="true">
               <span>↑↓ 选择</span>
@@ -1772,30 +2563,42 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               ))}
               <code>@</code>
               <span>
-                <b>引用</b> · 提及项目（同时加入本条范围）、对象或最近会话
+                <b>引用</b> · 提及项目（同时加入本条范围）、对象、最近会话；输入内容后真实搜索会话项目文件/目录，插入 @PROJECT/path
+              </span>
+              <code>Ctrl/⌘ Enter</code>
+              <span>
+                <b>插话</b> · 仅工程任务进行中且草稿路线为工程任务时，以 timing=steer + 当前活动 attempt id 发送；无活动任务或普通回复会明确提示不支持且不发送
+              </span>
+              <code>↑</code>
+              <span>
+                <b>召回</b> · 输入框为空时召回上一条用户消息
               </span>
             </div>
             <p className="conv-help-foot">
-              Enter 发送 · Shift Enter 换行 · 输入法合成期间不会发送 · Esc 关闭建议
+              Enter 发送（普通回复生成中会进入排队跟进） · Shift Enter 换行 · 输入法合成期间不会发送 · Esc 关闭建议
             </p>
           </div>
         ) : null}
 
-        {attachments.length ? (
-          <div className="refs conv-refs" aria-label="草稿附件">
-            {attachments.map((attachment) => (
-              <span className="ref conv-ref" key={attachment.id} title={`${attachment.name} · ${attachmentStateLabel(attachment)}`}>
-                <Paperclip size={12} aria-hidden="true" />
-                <span className="ellipsis">{attachment.name}</span>
-                {attachment.size != null ? <small>{formatBytes(attachment.size)}</small> : null}
-                <small className="conv-ref-state">{attachmentStateLabel(attachment)}</small>
+        {activeSkillBindings.length ? (
+          <div className="refs conv-refs conv-skill-refs" aria-label="已绑定技能">
+            {activeSkillBindings.map((binding) => (
+              <span
+                className="ref conv-ref conv-skill-pill"
+                key={`${binding.id}:${binding.version}:${binding.insertedText}`}
+                title={`已绑定技能 /${binding.key} v${binding.version}`}
+                data-skill-pill={binding.key}
+              >
+                <Sparkles size={12} aria-hidden="true" />
+                <span className="ellipsis">/{binding.key}</span>
+                <small>v{binding.version}</small>
                 {!readOnly ? (
                   <button
                     type="button"
                     className="conv-ref-x"
-                    onClick={() => removeAttachment(attachment.id)}
-                    aria-label={`移除附件 ${attachment.name}`}
-                    title="移除附件"
+                    onClick={() => removeSkillPill(binding.id)}
+                    aria-label={`移除技能 ${binding.key}`}
+                    title="移除技能绑定"
                   >
                     <X size={11} aria-hidden="true" />
                   </button>
@@ -1805,8 +2608,29 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           </div>
         ) : null}
         {attachments.length ? (
+          <div className="refs conv-refs" aria-label="草稿附件">
+            {attachments.map((attachment) => (
+              <AttachmentChip
+                key={attachment.id}
+                attachment={attachment}
+                readOnly={readOnly}
+                onRemove={removeAttachment}
+              />
+            ))}
+          </div>
+        ) : null}
+        {attachments.length ? (
           <div className="conv-attach-note" role="status">
-            {attachmentCloudNotice(Boolean(targetSource.isOpenCodeGo), target?.name ?? '')}
+            {attachmentCloudNotice(
+              Boolean(targetSource.isOpenCodeGo),
+              target?.name ?? '',
+              hasImageAttachments,
+            )}
+          </div>
+        ) : null}
+        {attachmentBlockReason ? (
+          <div className="conv-attach-note conv-attach-error" role="alert">
+            {attachmentBlockReason}
           </div>
         ) : null}
         {attachmentError ? (
@@ -1823,6 +2647,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           onKeyDown={handleKeyDown}
           onSelect={handleSelect}
           onClick={handleSelect}
+          onPaste={handlePaste}
           onCompositionStart={handleCompositionStart}
           onCompositionEnd={handleCompositionEnd}
           onBlur={handleBlur}
@@ -2210,9 +3035,9 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             disabled={sendDisabled}
             title={sendTitle}
             aria-label={sendTitle}
-            onClick={submit}
+            onClick={() => void submit()}
           >
-            {sending ? (
+            {sending && !replyQueueMode ? (
               <span className="spinner conv-send-spinner" aria-hidden="true" />
             ) : (
               <ArrowUp size={19} aria-hidden="true" />
@@ -2449,7 +3274,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           ) : null}
         </div>
         <div className="row conv-under-hint">
-          <small>Enter 发送 · Shift Enter 换行</small>
+          <small>Enter 发送 · Ctrl/⌘ Enter 插话 · Shift Enter 换行</small>
         </div>
       </div>
     </div>

@@ -17,6 +17,8 @@ import Toast from './Toast'
 import QuickSwitch from './QuickSwitch'
 import PendingPanel from './PendingPanel'
 import AddProjectDialog from './AddProjectDialog'
+import CloseConfirmDialog from './CloseConfirmDialog'
+import { useDesktopActivity } from './useDesktopActivity'
 import ConversationArea from '../conversation/ConversationArea'
 import WorkbenchPanel from '../bench/WorkbenchPanel'
 import {
@@ -108,6 +110,12 @@ export default function StudioShell() {
   const fontScale = useStudio((state) => state.fontScale)
   const theme = useStudio((state) => state.theme)
   const actions = useStudioActions()
+  const {
+    tasks: activeTasks,
+    closePromptOpen,
+    cancelClosePrompt,
+    confirmClosePrompt,
+  } = useDesktopActivity()
 
   const narrow = useMediaQuery('(max-width: 830px)')
   const compact = useMediaQuery('(max-width: 1130px)')
@@ -511,6 +519,13 @@ export default function StudioShell() {
       {quickSwitchOpen ? <QuickSwitch /> : null}
       {pendingOpen ? <PendingPanel /> : null}
       {addProjectOpen ? <AddProjectDialog onClose={() => setAddProjectOpen(false)} /> : null}
+      {closePromptOpen ? (
+        <CloseConfirmDialog
+          tasks={activeTasks}
+          onCancel={cancelClosePrompt}
+          onConfirm={confirmClosePrompt}
+        />
+      ) : null}
       <Toast />
     </div>
   )

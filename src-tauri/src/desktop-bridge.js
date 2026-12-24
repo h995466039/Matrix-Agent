@@ -23,6 +23,37 @@
     close: function () {
       invoke('desktop_close').catch(function () {})
     },
+    requestClose: function () {
+      invoke('desktop_request_close').catch(function () {})
+    },
+    setBusy: function (busy) {
+      invoke('desktop_set_busy', { busy: Boolean(busy) }).catch(function () {})
+    },
+    confirmClose: function () {
+      return invoke('desktop_confirm_close')
+        .then(function (closed) { return Boolean(closed) })
+        .catch(function () { return false })
+    },
+    cancelClose: function () {
+      invoke('desktop_close_cancelled').catch(function () {})
+    },
+    onCloseRequested: function (handler) {
+      if (typeof handler !== 'function') return function () {}
+      var listener = function () {
+        try {
+          handler()
+        } catch (error) {
+          // A broken listener must never block a later close request.
+        }
+      }
+      window.addEventListener('relay-desktop-close-requested', listener)
+      return function () {
+        window.removeEventListener('relay-desktop-close-requested', listener)
+      }
+    },
+    diagnostics: function () {
+      return invoke('desktop_diagnostics').catch(function () { return null })
+    },
     saveTextFile: function (name, content) {
       return invoke('desktop_save_text_file', { name: String(name), content: String(content) })
         .then(function (saved) { return Boolean(saved) })

@@ -1256,3 +1256,74 @@ test('workspace entry mutations enforce scope, read-only conversations, write lo
   const readStillWorks = await readFileRequest(app, conversationId, project.id, 'src/app.ts')
   assert.equal(readStillWorks.statusCode, 200, readStillWorks.body)
 })
+
+test('project-level workspace search works without a conversation and returns real files and directories safely', async context => {
+  const env = await setup(context)
+  const { app, project, foreignProject, hasJunction } = env
+  const projectSearch = (projectId: string, params: Record<string, string | number | undefined>) =>
+    app.inject({
+      method: 'GET',
+      url: `/api/v1/studio/projects/${projectId}/workspace/search${query(params)}`,
+    })
+
+  const src = await projectSearch(project.id, { q: 'src' })
+  assert.equal(src.statusCode, 200, src.body)
+  const data = src.json().data
+  assert.equal(data.workspace.projectCode, 'ORDERS')
+  const paths = data.items.map((item: { path: string }) => item.path)
+  assert.ok(paths.includes('src'))
+  assert.ok(paths.includes('src/app.ts'))
+  assert.ok(paths.includes('src/nested'))
+  const srcDir = data.items.find((item: { path: string }) => item.path === 'src')
+  assert.equal(srcDir.kind, 'directory')
+  const appFile = data.items.find((item: { path: string }) => item.path === 'src/app.ts')
+  assert.equal(appFile.kind, 'file')
+  assert.equal(typeof appFile.size, 'number')
+
+  // Protected, skipped, sensitive and escaped paths never appear.
+  for (const secretQuery of ['secret', '.env', 'node_modules', '.relay']) {
+    const hidden = await projectSearch(project.id, { q: secretQuery })
+    assert.equal(hidden.statusCode, 200, hidden.body)
+    assert.deepEqual(hidden.json().data.items, [], secretQuery)
+  }
+  const gitLike = await projectSearch(project.id, { q: '.git' })
+  assert.equal(gitLike.statusCode, 200, gitLike.body)
+  assert.ok(
+    gitLike
+      .json()
+      .data.items.every((item: { path: string }) => !item.path.startsWith('.git/')),
+  )
+  if (hasJunction) {
+    const escaped = await projectSearch(project.id, { q: 'escape' })
+    assert.equal(escaped.statusCode, 200, escaped.body)
+    assert.deepEqual(escaped.json().data.items, [])
+  }
+
+  const limited = await projectSearch(project.id, { q: 'nested', limit: 1 })
+  assert.equal(limited.statusCode, 200, limited.body)
+  assert.equal(limited.json().data.items.length, 1)
+  assert.equal(limited.json().data.truncated, true)
+
+  const empty = await projectSearch(project.id, { q: '   ' })
+  assert.equal(empty.statusCode, 400, empty.body)
+  assert.equal(empty.json().error.code, 'VALIDATION_ERROR')
+
+  const missing = await projectSearch('PRJ-MISSING', { q: 'src' })
+  assert.equal(missing.statusCode, 404, missing.body)
+  assert.equal(missing.json().error.code, 'RESOURCE_NOT_FOUND')
+
+  const extra = await projectSearch(project.id, { q: 'src', extra: '1' })
+  assert.equal(extra.statusCode, 400, extra.body)
+
+  // The foreign project is also searchable by its own id (no conversation
+  // membership involved), without cross-project leakage.
+  const foreign = await projectSearch(foreignProject.id, { q: 'README' })
+  assert.equal(foreign.statusCode, 200, foreign.body)
+  assert.ok(
+    foreign.json().data.items.some((item: { path: string; kind: string }) =>
+      item.path === 'README.md' && item.kind === 'file'),
+  )
+  assert.ok(
+    !foreign.json().data.items.some((item: { path: string }) => item.path.startsWith('src')),
+  )
+})

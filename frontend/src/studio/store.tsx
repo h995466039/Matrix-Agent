@@ -52,6 +52,7 @@ import {
   type StudioConversationView,
   type StudioFontScale,
   type StudioLens,
+  type SendOverrides,
   type StudioPage,
   type StudioState,
   type StudioTheme,
@@ -77,6 +78,10 @@ import {
   uploadDraftAttachments,
   type StudioDraftAttachment,
 } from './attachments'
+import {
+  imageSupportForModel,
+  validateAttachmentSend,
+} from './conversation/attachmentPolicy'
 const PREFS_KEY = 'relay.studio.ui.prefs.v2'
 const DRAFTS_KEY = 'relay.studio.ui.drafts.v2'
 
@@ -1090,7 +1095,12 @@ export class StudioStore {
     })
   }
 
-  private buildInput(draft: DraftRecord, body: string, target: StudioTarget): StudioInput {
+  private buildInput(
+    draft: DraftRecord,
+    body: string,
+    target: StudioTarget,
+    targetAttemptId?: string,
+  ): StudioInput {
     const route = draft.route === 'task' && isTargetTaskCapable(target) ? 'task' : 'reply'
     const selectedModelId = target.kind === 'model' ? null : (draft.modelId ?? target.defaultModelId ?? null)
     const selected: StudioSelectedTarget = {
@@ -1101,6 +1111,7 @@ export class StudioStore {
     }
     const clientId = newClientKey('studio-client')
     const skillBindings = payloadSkillBindings(draft.skillBindings, body)
+    const timing = draft.timing ?? 'auto'
     const input: StudioInput = {
       clientId,
       body,
@@ -1110,7 +1121,8 @@ export class StudioStore {
       intent: route === 'reply'
         ? (draft.intent === 'plan' ? 'plan' : 'ask')
         : (['auto', 'inspect', 'plan'].includes(draft.intent) ? draft.intent : 'auto'),
-      timing: draft.timing,
+      timing,
+      ...(timing === 'steer' && targetAttemptId ? { targetAttemptId } : {}),
       context: { mode: draft.contextMode },
       ...(draft.reasoningEffort !== 'auto' ? { reasoningEffort: draft.reasoningEffort } : {}),
       ...(skillBindings.length ? { skillBindings } : {}),
@@ -1647,17 +1659,19 @@ export class StudioStore {
     })
   }
 
-  send = async (key: string, body?: string, overrides?: Partial<DraftState>): Promise<void> => {
+  send = async (key: string, body?: string, overrides?: SendOverrides): Promise<boolean> => {
     const isDraft = isDraftKey(key)
+    const { targetAttemptId, ...draftOverrides } = overrides ?? {}
     const currentDraft: DraftRecord = {
       ...(this.state.drafts[key] ??
         (isDraft ? this.makeDraftRecord() : this.makeConversationDraft(key))),
-      ...overrides,
+      ...draftOverrides,
     } as DraftRecord
     const text = (body ?? currentDraft.body).trim()
-    if (!text) {
+    const draftAttachments = (currentDraft.attachments ?? []) as StudioDraftAttachment[]
+    if (!text && draftAttachments.length === 0) {
       this.pushToast('还没有内容', '先写下要发送的消息。', 'warn')
-      return
+      return false
     }
     const conversationId = isDraft ? null : key
     if (!isDraft && !this.state.projections[key]) {
@@ -1675,7 +1689,7 @@ export class StudioStore {
             '所选项目尚未加入当前会话，请先在“项目范围”中点击“应用范围”将其加入会话后再发送。'
           this.set({ lastError: message, sending: false })
           this.pushToast('项目尚未加入会话', message, 'warn')
-          return
+          return false
         }
       }
     }
@@ -1684,12 +1698,12 @@ export class StudioStore {
       const message = resolution.unavailableReason
       this.set({ lastError: message, sending: false })
       this.pushToast('原目标已停用或不可用', message, 'warn')
-      return
+      return false
     }
     const resolvedTarget = resolution.target
     if (!resolvedTarget) {
       this.pushToast('没有可用目标', '请先在设置中配置模型或 Agent。', 'warn')
-      return
+      return false
     }
     const targetAvailability = targetAvailabilityInfo(resolvedTarget)
     if (
@@ -1700,10 +1714,59 @@ export class StudioStore {
       const message = `${targetAvailability.label}：${targetAvailability.reason}；原草稿与工程任务意图已保留，已阻止发送。请先点击“切换为普通回复”后再发送。`
       this.set({ lastError: message, sending: false })
       this.pushToast('工程任务不可用', message, 'warn')
-      return
+      return false
     }
-    const input = this.buildInput({ ...currentDraft, body: text }, text, resolvedTarget)
-    const draftAttachments = (currentDraft.attachments ?? []) as StudioDraftAttachment[]
+    const effectiveRoute: 'reply' | 'task' =
+      currentDraft.route === 'task' && isTargetTaskCapable(resolvedTarget) ? 'task' : 'reply'
+    if (overrides?.timing === 'steer' || targetAttemptId) {
+      if (overrides?.timing !== 'steer' || !targetAttemptId || effectiveRoute !== 'task') {
+        const message =
+          'Ctrl/Cmd+Enter 插话仅支持工程任务进行中且已选择工程任务路线；当前未发送。'
+        this.set({ lastError: message, sending: false })
+        this.pushToast('不支持插话', message, 'warn')
+        return false
+      }
+    }
+    const modelsForSend =
+      resolvedTarget.kind !== 'team' ? resolvedTarget.models ?? [] : []
+    const selectedModelForSend =
+      modelsForSend.find((model) => model.id === currentDraft.modelId) ??
+      modelsForSend.find((model) => model.id === resolvedTarget.defaultModelId) ??
+      modelsForSend[0] ??
+      null
+    const imageSupport = imageSupportForModel({
+      isOpenCodeGo: targetUsesOpenCodeGoSource(
+        resolvedTarget,
+        this.state.modelCatalog,
+        currentDraft.modelId ?? null,
+      ),
+      modelMimeTypes: selectedModelForSend?.mimeTypes,
+      modelMaxBytes: selectedModelForSend?.maxBytes,
+      visionEnabled: this.state.capabilities?.features?.visionInput !== false,
+      modelName: selectedModelForSend?.name ?? resolvedTarget.name,
+    })
+    const attachmentCheck = validateAttachmentSend({
+      body: text,
+      attachments: draftAttachments,
+      imageSupport,
+      route: effectiveRoute,
+    })
+    if (!attachmentCheck.hasContent) {
+      this.pushToast('还没有内容', '先写下要发送的消息。', 'warn')
+      return false
+    }
+    if (!attachmentCheck.ok) {
+      const message = attachmentCheck.reason || '附件不能随当前模型发送。'
+      this.set({ lastError: message, sending: false })
+      this.pushToast('图片附件无法发送', message, 'warn')
+      return false
+    }
+    const input = this.buildInput(
+      { ...currentDraft, body: text },
+      text,
+      resolvedTarget,
+      targetAttemptId,
+    )
     const syncDraftAttachments = (next: StudioDraftAttachment[]) => {
       const latest = this.state.drafts[key] as DraftRecord | undefined
       if (latest) {
@@ -1905,6 +1968,7 @@ export class StudioStore {
         await this.refreshProjection(key)
         void this.refreshConversations()
       }
+      return true
     } catch (error) {
       this.set({ sending: false, lastError: errorText(error) })
       const message = errorText(error)
@@ -1929,6 +1993,7 @@ export class StudioStore {
           'error',
         )
       }
+      return false
     }
   }
 

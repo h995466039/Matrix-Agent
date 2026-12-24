@@ -26,6 +26,7 @@ import { registerStudioWorkspaceRoutes } from '../studio/workspace-routes.js'
 import { registerStudioSkillsRoutes } from '../studio/skills.js'
 import { registerStudioScopeRoutes } from '../studio/scope.js'
 import { registerStudioWorkflowRoutes } from '../studio/workflows.js'
+import { registerStudioReviewNotesRoutes } from '../studio/review-notes.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -60,4 +61,5 @@ export async function registerRoutes(
   registerStudioSkillsRoutes(app, services, API_PREFIX)
   registerStudioScopeRoutes(app, services, API_PREFIX)
   registerStudioWorkflowRoutes(app, services, API_PREFIX)
+  registerStudioReviewNotesRoutes(app, services, API_PREFIX)
 }

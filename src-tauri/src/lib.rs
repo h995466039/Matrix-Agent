@@ -3,10 +3,11 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 
@@ -21,6 +22,57 @@ const BRIDGE_SCRIPT: &str = include_str!("desktop-bridge.js");
 
 struct BackendState {
     child: Option<Child>,
+}
+
+/// Shared close-request gate. The frontend pushes whether generations or
+/// engineering attempts are still running; CloseRequested consults it before
+/// letting the window disappear. The frontend owns the actual confirmation UI
+/// (one modal for title bar, PageDialog, Alt+F4 and OS close requests).
+#[derive(Default)]
+struct CloseGuard {
+    busy: AtomicBool,
+    allow_close: AtomicBool,
+    prompting: AtomicBool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CloseGateDecision {
+    Allow,
+    Block,
+    Prompt,
+}
+
+impl CloseGuard {
+    fn request(&self) -> CloseGateDecision {
+        if self.allow_close.swap(false, Ordering::SeqCst) {
+            self.prompting.store(false, Ordering::SeqCst);
+            return CloseGateDecision::Allow;
+        }
+        if !self.busy.load(Ordering::SeqCst) {
+            return CloseGateDecision::Allow;
+        }
+        if self.prompting.swap(true, Ordering::SeqCst) {
+            return CloseGateDecision::Block;
+        }
+        CloseGateDecision::Prompt
+    }
+
+    fn prompt_failed(&self) {
+        self.prompting.store(false, Ordering::SeqCst);
+    }
+
+    fn begin_confirm(&self) {
+        self.allow_close.store(true, Ordering::SeqCst);
+        self.prompting.store(false, Ordering::SeqCst);
+    }
+
+    fn confirm_failed(&self) {
+        self.allow_close.store(false, Ordering::SeqCst);
+    }
+
+    fn cancel_prompt(&self) {
+        self.prompting.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Drop for BackendState {
@@ -413,10 +465,64 @@ fn desktop_close(window: tauri::WebviewWindow) {
 }
 
 #[tauri::command]
+fn desktop_request_close(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+}
+
+#[tauri::command]
+fn desktop_set_busy(guard: State<'_, Arc<CloseGuard>>, busy: bool) {
+    guard.busy.store(busy, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn desktop_confirm_close(app: tauri::AppHandle, guard: State<'_, Arc<CloseGuard>>) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    guard.begin_confirm();
+    match window.close() {
+        Ok(()) => true,
+        Err(_) => {
+            guard.confirm_failed();
+            false
+        }
+    }
+}
+
+#[tauri::command]
+fn desktop_close_cancelled(guard: State<'_, Arc<CloseGuard>>) {
+    guard.cancel_prompt();
+}
+
+#[tauri::command]
 fn desktop_shell_info() -> serde_json::Value {
     serde_json::json!({
         "platform": std::env::consts::OS,
         "version": env!("CARGO_PKG_VERSION")
+    })
+}
+
+#[tauri::command]
+fn desktop_diagnostics(app: tauri::AppHandle) -> serde_json::Value {
+    let layout = resolve_layout(&app).ok();
+    let layout_log_dir = layout.as_ref().and_then(|layout| layout.log_dir.clone());
+    let backend_log = layout_log_dir
+        .as_ref()
+        .map(|dir| dir.join("desktop-backend.log"));
+    let log_dir = layout_log_dir.or_else(|| {
+        app.path()
+            .app_log_dir()
+            .ok()
+            .map(simplify_path)
+    });
+    let text = |path: &Path| path.to_string_lossy().to_string();
+    serde_json::json!({
+        "platform": std::env::consts::OS,
+        "version": env!("CARGO_PKG_VERSION"),
+        "logDir": log_dir.as_deref().map(text),
+        "backendLog": backend_log.as_deref().map(text),
     })
 }
 
@@ -470,7 +576,12 @@ pub fn run() {
             desktop_minimize,
             desktop_toggle_maximize,
             desktop_close,
+            desktop_request_close,
+            desktop_set_busy,
+            desktop_confirm_close,
+            desktop_close_cancelled,
             desktop_shell_info,
+            desktop_diagnostics,
             desktop_save_text_file,
             desktop_notify,
         ])
@@ -485,6 +596,8 @@ pub fn run() {
                 }
             };
             app.manage(Mutex::new(backend));
+            let close_guard = Arc::new(CloseGuard::default());
+            app.manage(close_guard.clone());
 
             let window_result = (|| -> Result<(), String> {
                 let url = format!("http://127.0.0.1:{PORT}/")
@@ -508,9 +621,35 @@ pub fn run() {
                 if let Some(dir) = webview_data_dir {
                     builder = builder.data_directory(dir);
                 }
-                builder
+                let window = builder
                     .build()
                     .map_err(|error| format!("cannot create desktop window: {error}"))?;
+                let guard = close_guard.clone();
+                let app_for_close = app.handle().clone();
+                window.on_window_event(move |event| {
+                    let WindowEvent::CloseRequested { api, .. } = event else {
+                        return;
+                    };
+                    match guard.request() {
+                        CloseGateDecision::Allow => {}
+                        CloseGateDecision::Block => api.prevent_close(),
+                        CloseGateDecision::Prompt => {
+                            api.prevent_close();
+                            let dispatched = app_for_close
+                                .get_webview_window("main")
+                                .map(|window| {
+                                    window.eval(
+                                        "window.dispatchEvent(new Event('relay-desktop-close-requested'))",
+                                    )
+                                })
+                                .map(|result| result.is_ok())
+                                .unwrap_or(false);
+                            if !dispatched {
+                                guard.prompt_failed();
+                            }
+                        }
+                    }
+                });
                 Ok(())
             })();
             if let Err(message) = window_result {
@@ -534,4 +673,61 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_without_running_tasks_is_allowed_directly() {
+        let guard = CloseGuard::default();
+        assert_eq!(guard.request(), CloseGateDecision::Allow);
+        assert_eq!(guard.request(), CloseGateDecision::Allow);
+    }
+
+    #[test]
+    fn close_while_busy_prompts_once_and_confirm_allows_one_close() {
+        let guard = CloseGuard::default();
+        guard.busy.store(true, Ordering::SeqCst);
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+        // Repeated Alt+F4 / OS close while the modal is open must not re-prompt.
+        assert_eq!(guard.request(), CloseGateDecision::Block);
+        guard.begin_confirm();
+        assert_eq!(guard.request(), CloseGateDecision::Allow);
+        // A later close request is gated again while still busy.
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+    }
+
+    #[test]
+    fn cancel_prompt_keeps_window_open_and_allows_another_prompt() {
+        let guard = CloseGuard::default();
+        guard.busy.store(true, Ordering::SeqCst);
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+        guard.cancel_prompt();
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+    }
+
+    #[test]
+    fn tasks_finishing_remove_the_close_gate() {
+        let guard = CloseGuard::default();
+        guard.busy.store(true, Ordering::SeqCst);
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+        guard.cancel_prompt();
+        guard.busy.store(false, Ordering::SeqCst);
+        assert_eq!(guard.request(), CloseGateDecision::Allow);
+    }
+
+    #[test]
+    fn failed_prompt_or_confirm_does_not_leave_the_gate_open() {
+        let guard = CloseGuard::default();
+        guard.busy.store(true, Ordering::SeqCst);
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+        guard.prompt_failed();
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+        guard.begin_confirm();
+        guard.confirm_failed();
+        guard.cancel_prompt();
+        assert_eq!(guard.request(), CloseGateDecision::Prompt);
+    }
 }

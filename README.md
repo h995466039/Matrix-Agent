@@ -12,7 +12,7 @@
 
 > 一个已实测的真实案例：PI 在本地 Git 小仓只读规划，经授权后在隔离 worktree 修复 `slugify` 并补齐测试，交付完整文件证据；返工新增常量与断言后再次签收，源仓 HEAD 和原始缺陷保持不变。
 >
-> 无免费内置真实模型；OpenCode Go 消耗本人账号额度，附件正文会发往云端；DSH 默认 `workspace-write` 但 Windows ACL 可能导致命令被拒且不会自动提权，详见 [DSH_RUNTIME.md](docs/DSH_RUNTIME.md)。工作台已接入真实的本机终端（PTY/ConPTY）、Monaco 工作区编辑器、内嵌浏览器与基于系统 OpenSSH 的 SSH 主机/会话/本地转发，均由能力位控制且仅供本地操作员使用，不是强权限沙箱；MCP 调用、项目测试/预览/编辑/撤销、空间独立工作树与 fork 尚未开放，预演不自动执行，升级前需备份完整 `data/`。
+> 无免费内置真实模型；OpenCode Go 消耗本人账号额度，附件正文会发往云端；DSH 默认 `workspace-write` 但 Windows ACL 可能导致命令被拒且不会自动提权，详见 [DSH_RUNTIME.md](docs/DSH_RUNTIME.md)。工作台已接入真实 ConPTY/POSIX PTY 终端 + xterm、Monaco 工作区编辑器（文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化）、基于系统 Edge/Chrome CDP 画布的内嵌浏览器（多标签、持久隔离 profile、元素摘录、Console/Network，仅按精确 origin 允许本地 dev server，拦截下载、4080、私网与元数据地址）以及系统 OpenSSH 的 SSH 工作台（严格 `known_hosts`、连接测试、远程终端/文件读写/Git worktree 增删查看/端口转发，不支持保存密码，管道模式非完整交互 PTY，SSH 工作树未接入本地任务调度执行代理）。对话支持 `@` 项目文件引用、`/` 命令与技能绑定、PNG/JPEG/WebP 图片粘贴拖拽上传与视觉模型纯图发送（Go 文本模型明确拒绝图片）、生成中排队编辑/暂停/继续、任务 steer 与 ArrowUp 召回；Diff 支持行内批注与 Review 汇总；桌面提供后台通知、活动任务关闭确认与诊断。安全底座包含代理/operator 令牌分离、子进程环境过滤、日志脱敏与非回环强制 token。上述本地工具由能力位控制且仅供本地操作员使用，不是强权限沙箱；MCP 调用、项目测试执行、空间独立 worktree/fork 与受管预检尚未开放，预演不自动执行，升级前需备份完整 `data/`。
 
 ## 快速开始
 

@@ -12,7 +12,12 @@
     "allow-desktop-minimize",
     "allow-desktop-toggle-maximize",
     "allow-desktop-close",
+    "allow-desktop-request-close",
+    "allow-desktop-set-busy",
+    "allow-desktop-confirm-close",
+    "allow-desktop-close-cancelled",
     "allow-desktop-shell-info",
+    "allow-desktop-diagnostics",
     "allow-desktop-save-text-file",
     "allow-desktop-notify"
   ]

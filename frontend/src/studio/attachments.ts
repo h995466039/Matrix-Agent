@@ -1,139 +1,72 @@
 import { ApiClientError, getAuthToken, newClientKey } from '../api'
 import type { AttachmentRecord } from '../types'
 import type { DraftAttachment } from './types'
+import {
+  attachmentCloudNotice as attachmentCloudNoticePolicy,
+  attachmentStateLabel as attachmentStateLabelPolicy,
+  formatAttachmentSize as formatAttachmentSizePolicy,
+  isExecutableAttachmentName as isExecutableAttachmentNamePolicy,
+  imageMimeForFile,
+  normalizeImageMime,
+  restoreDraftAttachment as restoreDraftAttachmentPolicy,
+  selectAttachmentFiles as buildAttachmentSelection,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
+  MAX_INLINE_TEXT_ATTACHMENT_BYTES,
+  MAX_INLINE_TEXT_TOTAL_BYTES,
+  type AttachmentKind as AttachmentKindPolicy,
+  type AttachmentUploadState as AttachmentUploadStatePolicy,
+  type AttachmentValidationIssue as AttachmentValidationIssuePolicy,
+  type ImageAttachmentPolicy,
+  type SelectAttachmentResult as SelectAttachmentResultPolicy,
+  type StudioDraftAttachment as StudioDraftAttachmentPolicy,
+} from './conversation/attachmentPolicy'
 
 /**
  * Attachment UI/upload helpers. Selection is validated locally, then files are
  * uploaded to the real /attachments endpoint when a conversation exists. The
  * backend remains authoritative for MIME/type/size/content limits.
  */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
-export const MAX_ATTACHMENT_COUNT = 20
-export const MAX_INLINE_TEXT_ATTACHMENT_BYTES = 128 * 1024
-export const MAX_INLINE_TEXT_TOTAL_BYTES = 256 * 1024
+export {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
+  MAX_INLINE_TEXT_ATTACHMENT_BYTES,
+  MAX_INLINE_TEXT_TOTAL_BYTES,
+  formatAttachmentSizePolicy as formatAttachmentSize,
+  isExecutableAttachmentNamePolicy as isExecutableAttachmentName,
+  normalizeImageMime,
+}
+export type {
+  ImageAttachmentPolicy,
+}
+
+export type AttachmentKind = AttachmentKindPolicy
+export type AttachmentUploadState = AttachmentUploadStatePolicy
+export type StudioDraftAttachment = StudioDraftAttachmentPolicy
+export type AttachmentValidationIssue = AttachmentValidationIssuePolicy
+export type SelectAttachmentResult = SelectAttachmentResultPolicy
+
+export const MAX_IMAGE_ATTACHMENT_BYTES = 8 * 1024 * 1024
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? '/api/v1').replace(/\/+$/, '')
 
-const TEXT_EXTENSIONS = new Set([
-  '.txt', '.text', '.md', '.markdown', '.json', '.jsonl', '.csv', '.tsv', '.xml',
-  '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.log',
-  '.py', '.pyi', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.css', '.scss', '.less',
-  '.html', '.htm', '.vue', '.svelte', '.java', '.kt', '.kts', '.scala', '.groovy',
-  '.go', '.rs', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.cs', '.fs', '.fsx',
-  '.vb', '.php', '.rb', '.swift', '.m', '.mm', '.r', '.lua', '.pl', '.pm',
-  '.sh', '.bash', '.zsh', '.fish', '.ps1', '.sql', '.graphql', '.gql', '.proto',
-])
-
-const IMAGE_EXTENSIONS: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-}
-
-const EXECUTABLE_EXTENSIONS = new Set([
-  '.exe', '.dll', '.com', '.msi', '.scr', '.sys', '.drv', '.ocx', '.cpl',
-  '.bin', '.class', '.jar', '.wasm', '.so', '.dylib', '.o', '.obj', '.lib', '.a',
-  '.bat', '.cmd', '.vbs', '.jse', '.wsf', '.wsh', '.hta', '.apk', '.app', '.dmg',
-  '.iso', '.img', '.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.bz2', '.xz',
-])
-
-export type AttachmentKind = 'text' | 'image'
-export type AttachmentUploadState = 'local' | 'uploading' | 'uploaded' | 'error'
-
-export interface StudioDraftAttachment extends DraftAttachment {
-  idempotencyKey?: string
-  serverId?: string
-  uploadConversationId?: string
-  uploadKind?: AttachmentKind
-  state?: AttachmentUploadState | string
-  error?: string
-}
-
-export interface AttachmentValidationIssue {
-  name: string
-  reason: string
-}
-
-export interface SelectAttachmentResult {
-  attachments: StudioDraftAttachment[]
-  issues: AttachmentValidationIssue[]
-  acceptedCount: number
-}
-
 const pendingFiles = new Map<string, File>()
-
-function extensionOf(filename: string): string {
-  const match = /\.[^./\\]+$/.exec(filename.trim().toLowerCase())
-  return match?.[0] ?? ''
-}
-
-function mappedTextMime(filename: string): string | null {
-  const ext = extensionOf(filename)
-  if (!TEXT_EXTENSIONS.has(ext)) return null
-  if (ext === '.json' || ext === '.jsonl') return 'application/json'
-  if (ext === '.md' || ext === '.markdown') return 'text/markdown'
-  // Code files are uploaded as UTF-8 plain text; backend also verifies bytes.
-  return 'text/plain'
-}
-
-export function formatAttachmentSize(bytes: number | undefined): string {
-  if (bytes == null || !Number.isFinite(bytes)) return ''
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
-}
-
-export function isExecutableAttachmentName(filename: string): boolean {
-  return EXECUTABLE_EXTENSIONS.has(extensionOf(filename))
-}
-
-export function attachmentCloudNotice(textOnly: boolean, targetName: string): string {
-  if (textOnly) {
-    return `文本/代码附件将在发送时上传到本地 Relay，并作为用户提供的数据随消息发送到云端模型${targetName ? `（${targetName}）` : ''}；请勿放入密钥、令牌等敏感信息。`
-  }
-  return '附件将在发送时上传到本地 Relay；仅当前目标支持的附件类型会随消息提交。'
-}
+const previewUrls = new Map<string, string>()
 
 export function attachmentStateLabel(attachment: StudioDraftAttachment): string {
-  if (attachment.state === 'uploading') return '上传中'
-  if (attachment.state === 'uploaded' || attachment.state === 'ready') return '已上传'
-  if (attachment.state === 'error') return '上传失败'
-  return '待上传'
+  return attachmentStateLabelPolicy(attachment)
 }
 
-function makeIdempotencyKey(): string {
-  return newClientKey('att-upload')
+export function attachmentCloudNotice(
+  textOnly: boolean,
+  targetName: string,
+  hasImages = false,
+): string {
+  return attachmentCloudNoticePolicy(textOnly, targetName, hasImages)
 }
 
 export function restoreDraftAttachment(value: unknown): StudioDraftAttachment | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const record = value as Record<string, unknown>
-  if (typeof record.id !== 'string' || !record.id || typeof record.name !== 'string' || !record.name) {
-    return null
-  }
-  const attachment: StudioDraftAttachment = {
-    id: record.id,
-    name: record.name,
-    idempotencyKey:
-      typeof record.idempotencyKey === 'string' && record.idempotencyKey
-        ? record.idempotencyKey
-        : makeIdempotencyKey(),
-  }
-  if (typeof record.size === 'number' && Number.isFinite(record.size)) attachment.size = record.size
-  if (typeof record.mime === 'string' && record.mime) attachment.mime = record.mime
-  if (typeof record.state === 'string' && record.state) attachment.state = record.state
-  if (typeof record.serverId === 'string' && record.serverId) attachment.serverId = record.serverId
-  if (typeof record.uploadConversationId === 'string' && record.uploadConversationId) {
-    attachment.uploadConversationId = record.uploadConversationId
-  }
-  if (record.uploadKind === 'text' || record.uploadKind === 'image') {
-    attachment.uploadKind = record.uploadKind
-  } else if (typeof record.mime === 'string') {
-    attachment.uploadKind = record.mime.startsWith('image/') ? 'image' : 'text'
-  }
-  if (typeof record.error === 'string' && record.error) attachment.error = record.error
-  return attachment
+  return restoreDraftAttachmentPolicy(value)
 }
 
 export function selectAttachmentFiles(input: {
@@ -141,98 +74,50 @@ export function selectAttachmentFiles(input: {
   existing: StudioDraftAttachment[]
   textOnly: boolean
   maxCount?: number
+  imagePolicy?: ImageAttachmentPolicy
 }): SelectAttachmentResult {
-  const { files, existing, textOnly } = input
-  const maxCount = Math.max(1, input.maxCount ?? MAX_ATTACHMENT_COUNT)
-  const issues: AttachmentValidationIssue[] = []
-  const accepted: StudioDraftAttachment[] = []
-  let count = existing.length
-  let totalTextBytes = existing
-    .filter((attachment) => attachment.uploadKind !== 'image')
-    .reduce((sum, attachment) => sum + (attachment.size ?? 0), 0)
+  return buildAttachmentSelection({
+    ...input,
+    onAccepted: (id, file) => {
+      const actual = file as File
+      pendingFiles.set(id, actual)
+      const imageMime = imageMimeForFile(actual.name, actual.type)
+      if (imageMime && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          previewUrls.set(id, URL.createObjectURL(actual))
+        } catch {
+          // Preview is best-effort; upload still uses the real File.
+        }
+      }
+    },
+  })
+}
 
-  for (const file of files) {
-    if (count >= maxCount) {
-      issues.push({ name: file.name, reason: `最多只能添加 ${maxCount} 个附件。` })
-      continue
-    }
-    const ext = extensionOf(file.name)
-    if (isExecutableAttachmentName(file.name) || /msdownload|x-msdos-program|x-executable/.test(file.type)) {
-      issues.push({ name: file.name, reason: '不支持可执行或二进制文件（包括 .exe）。' })
-      continue
-    }
-    const imageMime = IMAGE_EXTENSIONS[ext]
-    let kind: AttachmentKind | null = null
-    let mime: string | null = null
-    if (imageMime) {
-      kind = 'image'
-      mime = imageMime
-    } else {
-      const textMime = mappedTextMime(file.name)
-      if (textMime) {
-        kind = 'text'
-        mime = textMime
-      }
-    }
-    if (!kind || !mime) {
-      issues.push({ name: file.name, reason: '仅支持常见纯文本/代码文件（如 .txt/.md/.json/.py/.ts）或受支持的图片。' })
-      continue
-    }
-    if (textOnly && kind === 'image') {
-      issues.push({ name: file.name, reason: '当前文本模型不支持图片附件，仅支持小型纯文本/代码附件。' })
-      continue
-    }
-    if (file.size <= 0) {
-      issues.push({ name: file.name, reason: '文件内容为空。' })
-      continue
-    }
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      issues.push({ name: file.name, reason: `文件超过 ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} 上限。` })
-      continue
-    }
-    if (kind === 'text') {
-      if (textOnly && file.size > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
-        issues.push({
-          name: file.name,
-          reason: `文本附件超过单文件 ${formatAttachmentSize(MAX_INLINE_TEXT_ATTACHMENT_BYTES)} 上限。`,
-        })
-        continue
-      }
-      if (totalTextBytes + file.size > MAX_INLINE_TEXT_TOTAL_BYTES) {
-        issues.push({
-          name: file.name,
-          reason: `文本附件总大小超过 ${formatAttachmentSize(MAX_INLINE_TEXT_TOTAL_BYTES)} 上限。`,
-        })
-        continue
-      }
-      totalTextBytes += file.size
-    }
-    const id = newClientKey('att')
-    pendingFiles.set(id, file)
-    accepted.push({
-      id,
-      name: file.name,
-      size: file.size,
-      mime,
-      state: 'local',
-      uploadKind: kind,
-      idempotencyKey: makeIdempotencyKey(),
-    })
-    count += 1
-  }
-  return {
-    attachments: [...existing, ...accepted],
-    issues,
-    acceptedCount: accepted.length,
-  }
+/** Local object URL for a pending image attachment (revoked on removal). */
+export function attachmentPreviewUrl(id: string): string | null {
+  return previewUrls.get(id) ?? null
 }
 
 export function forgetDraftAttachment(id: string): void {
   pendingFiles.delete(id)
+  const url = previewUrls.get(id)
+  if (url) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // ignore revoke failures
+    }
+    previewUrls.delete(id)
+  }
+}
+
+export function clearAttachmentRuntime(): void {
+  for (const id of Array.from(previewUrls.keys())) forgetDraftAttachment(id)
+  pendingFiles.clear()
 }
 
 function ensureIdempotencyKey(attachment: StudioDraftAttachment): string {
-  if (!attachment.idempotencyKey) attachment.idempotencyKey = makeIdempotencyKey()
+  if (!attachment.idempotencyKey) attachment.idempotencyKey = newClientKey('att-upload')
   return attachment.idempotencyKey
 }
 
@@ -341,10 +226,12 @@ export async function uploadDraftAttachments(input: {
       // attachment record from another conversation.
       attachment.serverId = undefined
       attachment.uploadConversationId = undefined
-      attachment.idempotencyKey = makeIdempotencyKey()
+      attachment.idempotencyKey = newClientKey('att-upload')
     }
     const file = pendingFiles.get(attachment.id)
     if (!file) {
+      // A restored uploaded attachment has a serverId and was skipped above.
+      // Anything else lost its in-memory File after a reload.
       attachment.state = 'error'
       attachment.error = '文件内容已不在当前页面内存中，请移除后重新选择该文件。'
       publish()
@@ -378,3 +265,5 @@ export async function uploadDraftAttachments(input: {
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
   return { attachments: next, attachmentIds }
 }
+
+export type { DraftAttachment }

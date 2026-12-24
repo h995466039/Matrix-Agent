@@ -53,6 +53,7 @@ import {
 } from '../../features/studio/p2/p2Api'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
+import { planSkillInsertion } from '../conversation/skillDraft'
 import { PageDialog, Pill, PrefSwitch, formatDateTime } from './ui'
 
 const ORIGIN_LABELS: Record<string, string> = {
@@ -589,21 +590,17 @@ export default function LibraryPage() {
     const key = activeTab ?? actions.newDraft()
     const currentDraft = drafts[key]
     const currentBody = currentDraft?.body ?? ''
-    const instruction = (template ?? '').trim() || (skill.description ?? '').trim()
-    const command = (instruction ? `/${skill.key} ${instruction}` : `/${skill.key}`).trim()
-    const separator = !currentBody ? '' : /\s$/.test(currentBody) ? '' : '\n'
-    const nextBody = `${currentBody}${separator}${command}`
-    const existingBindings = currentDraft?.skillBindings ?? []
-    const nextBindings = [
-      ...existingBindings,
-      {
-        id: skill.id,
-        key: skill.key,
-        version: skill.version,
-        insertedText: command,
-      },
-    ]
-    actions.updateDraft(key, { body: nextBody, skillBindings: nextBindings })
+    const planned = planSkillInsertion({
+      body: currentBody,
+      skill,
+      template,
+      existingBindings: currentDraft?.skillBindings ?? [],
+    })
+    if (!planned.ok) {
+      actions.showToast('无法使用技能', planned.message, 'warn')
+      return
+    }
+    actions.updateDraft(key, { body: planned.body, skillBindings: planned.skillBindings })
     actions.closePage()
     actions.showToast(
       '已填入会话草稿',

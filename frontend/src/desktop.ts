@@ -5,16 +5,28 @@
 // future Electron/WebView wrapper) can replace it with native shell APIs
 // without touching the pages.
 
+export interface DesktopDiagnostics {
+  platform?: string
+  version?: string
+  logDir?: string | null
+  backendLog?: string | null
+}
+
 export interface RelayDesktopBridge {
   isDesktop: true
   platform?: 'windows' | 'macos' | 'linux' | string
   minimize: () => void
   toggleMaximize: () => void
   close: () => void
+  requestClose?: () => void
+  setBusy?: (busy: boolean) => void
   confirmClose?: () => Promise<boolean>
+  cancelClose?: () => void
+  onCloseRequested?: (handler: () => void) => () => void
   copyText?: (text: string) => Promise<void>
   saveTextFile?: (name: string, content: string) => Promise<boolean>
   notify?: (title: string, body: string) => void
+  diagnostics?: () => Promise<DesktopDiagnostics | null>
 }
 
 declare global {
@@ -91,10 +103,64 @@ export function saveBlob(name: string, blob: Blob) {
   return true
 }
 
-export function notifyHuman(title: string, body: string) {
+/**
+ * Deliver a real system notification: the desktop host uses Tauri's native
+ * notification plugin, the browser falls back to the Notification API only
+ * when permission was already granted (otherwise stay silent). Returns whether
+ * a notification was actually handed to the OS/browser.
+ */
+export function notifyHuman(
+  title: string,
+  body: string,
+  onActivate?: () => void,
+): boolean {
   const bridge = desktopBridge()
   if (bridge?.notify) {
-    bridge.notify(title, body)
+    try {
+      bridge.notify(title, body)
+      return true
+    } catch {
+      // Fall through to the browser implementation.
+    }
+  }
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') return false
+  if (Notification.permission !== 'granted') return false
+  try {
+    const notification = new Notification(title, { body })
+    notification.addEventListener('click', () => {
+      try {
+        window.focus()
+        notification.close()
+      } catch {
+        // Best-effort focus/close.
+      }
+      onActivate?.()
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Subscribe to native close requests that need foreground confirmation. */
+export function onDesktopCloseRequested(handler: () => void): () => void {
+  const bridge = desktopBridge()
+  if (bridge?.onCloseRequested) {
+    return bridge.onCloseRequested(handler)
+  }
+  if (typeof window === 'undefined') return () => {}
+  const listener = () => handler()
+  window.addEventListener('relay-desktop-close-requested', listener)
+  return () => window.removeEventListener('relay-desktop-close-requested', listener)
+}
+
+export async function desktopDiagnostics(): Promise<DesktopDiagnostics | null> {
+  const bridge = desktopBridge()
+  if (!bridge?.diagnostics) return null
+  try {
+    return await bridge.diagnostics()
+  } catch {
+    return null
   }
 }
 

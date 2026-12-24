@@ -568,3 +568,118 @@ html[data-reduce-motion] .studio-menu,
 html[data-reduce-motion] .studio-spin {
   animation: none;
 }
+
+/* Close-window confirmation while generations / engineering attempts run. */
+.studio-close-confirm {
+  position: fixed;
+  z-index: 40;
+  margin: auto;
+  width: min(460px, calc(100% - 28px));
+  padding: 0;
+  border: 1px solid light-dark(#d8dee4, #393f45);
+  border-radius: 13px;
+  background: light-dark(#ffffff, #1a1e22);
+  color: var(--fg);
+  box-shadow: 0 18px 60px light-dark(#132e4c29, #0008);
+  overflow: hidden;
+}
+
+.studio-close-confirm[open] {
+  display: flex;
+  flex-direction: column;
+  animation: studio-pop 0.14s var(--ease);
+}
+
+.studio-close-confirm::backdrop {
+  background: light-dark(#1924304a, #05070888);
+}
+
+.studio-close-confirm .modal-head {
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.studio-close-confirm .modal-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 550;
+  gap: 9px;
+}
+
+.studio-close-confirm .modal-head h2 svg {
+  color: var(--warn);
+}
+
+.studio-close-confirm .modal-body {
+  padding: 17px 18px;
+}
+
+.studio-close-confirm .modal-body p {
+  margin: 0 0 12px;
+  line-height: 1.6;
+}
+
+.studio-close-confirm__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.studio-close-confirm__list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+
+.studio-close-confirm__list strong {
+  font-weight: 550;
+  color: var(--fg);
+}
+
+.studio-close-confirm__list span {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-close-confirm__list .studio-close-confirm__more {
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed;
+}
+
+.studio-close-confirm .modal-actions {
+  padding: 13px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.studio-close-confirm__quit {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
+.studio-close-confirm__quit:hover:not(:disabled) {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+html[data-reduce-motion] .studio-close-confirm[open] {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-close-confirm[open] {
+    animation: none;
+  }
+}

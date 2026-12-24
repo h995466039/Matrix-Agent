@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,8 +11,10 @@ import {
   History,
   LoaderCircle,
   Lock,
+  MessageSquare,
   Pencil,
   Play,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -21,6 +23,7 @@ import {
 import type { ConversationProjection } from '../../types'
 import {
   newIdempotencyKey,
+  p1ErrorMessage,
   performConversationAction,
 } from '../../features/studio/p1/p1Api'
 import {
@@ -32,7 +35,16 @@ import {
   SectionCard,
   ToneBadge,
 } from './SharedBits'
-import { useStudioActions } from '../store'
+import { useStudioActions, useStudioStore } from '../store'
+import {
+  buildReviewNotesDraftText,
+  listReviewNotes,
+  requestDiffFocus,
+  reviewNoteRangeLabel,
+  reviewNoteSideLabel,
+  type ReviewNote,
+  type ReviewNotesSummary,
+} from '../reviewNotesApi'
 import { FailureNote } from '../failurePresentation'
 import { useActionRunner } from './useActionRunner'
 import {
@@ -80,12 +92,206 @@ function CheckList({ checks }: { checks: Array<{ name?: string; passed?: boolean
   )
 }
 
+function ReviewNotesCard({
+  notes,
+  summary,
+  loading,
+  error,
+  onRefresh,
+  onOpen,
+  onQuote,
+}: {
+  notes: ReviewNote[]
+  summary: ReviewNotesSummary | null
+  loading: boolean
+  error: string | null
+  onRefresh: () => void
+  onOpen: (note?: ReviewNote) => void
+  onQuote: () => void
+}) {
+  const unresolved = notes.filter((note) => note.state === 'open')
+  return (
+    <SectionCard
+      className="ev-notes-card"
+      title="Diff 批注"
+      icon={<MessageSquare size={15} />}
+      extra={
+        summary
+          ? `${summary.unresolved} 未解决 · ${summary.total} 条${summary.stale ? ` · ${summary.stale} 已过期` : ''}`
+          : undefined
+      }
+      actions={
+        <div className="ev-note-actions">
+          <button
+            type="button"
+            className="ev-btn ev-btn--sm ev-btn--ghost"
+            onClick={onRefresh}
+            disabled={loading}
+            title="刷新批注"
+          >
+            <RefreshCw size={13} className={loading ? 'ev-spin' : undefined} />
+            刷新
+          </button>
+          <button
+            type="button"
+            className="ev-btn ev-btn--sm"
+            onClick={() => onOpen()}
+            title="在右侧工作台打开 Diff 标签"
+          >
+            <FileText size={13} />
+            打开 Diff
+          </button>
+          <button
+            type="button"
+            className="ev-btn ev-btn--sm ev-btn--primary"
+            onClick={onQuote}
+            disabled={unresolved.length === 0}
+            title="把全部未解决批注加入草稿（不会自动发送）"
+          >
+            <MessageSquare size={13} />
+            全部加入草稿
+          </button>
+        </div>
+      }
+    >
+      {error ? (
+        <div className="ev-inline-error" role="alert">
+          {error}
+          <button type="button" className="ev-btn ev-btn--sm ev-btn--ghost" onClick={onRefresh}>
+            重试
+          </button>
+        </div>
+      ) : null}
+      {loading && notes.length === 0 ? (
+        <p className="ev-muted ev-inline-empty">正在加载 Diff 批注…</p>
+      ) : unresolved.length === 0 ? (
+        <p className="ev-muted ev-inline-empty">
+          {summary && summary.resolved > 0
+            ? `共 ${summary.resolved} 条已解决批注，当前没有未解决项。`
+            : '尚无 Diff 行内批注。可在 Diff 标签选择代码行后添加批注。'}
+        </p>
+      ) : (
+        <>
+          {summary && summary.stale > 0 ? (
+            <p className="ev-note-stale-summary">
+              <AlertTriangle size={12} aria-hidden="true" />
+              其中 {summary.stale} 条基于旧版本（已过期），原文保留，请重新核对。
+            </p>
+          ) : null}
+          <ul className="ev-note-list">
+            {unresolved.map((note) => (
+              <li key={note.id} className={`ev-note-item${note.stale ? ' is-stale' : ''}`}>
+                <div className="ev-note-meta">
+                  <button
+                    type="button"
+                    className="ev-note-jump"
+                    onClick={() => onOpen(note)}
+                    title="在 Diff 标签打开对应位置"
+                  >
+                    <FileText size={12} aria-hidden="true" />
+                    <code>{note.path}</code>
+                    <span className="ev-note-range">
+                      {reviewNoteSideLabel(note.side)} {reviewNoteRangeLabel(note)}
+                    </span>
+                  </button>
+                  {note.stale ? (
+                    <ToneBadge tone="warn" icon={<AlertTriangle size={11} />}>
+                      已过期，基于旧版本
+                    </ToneBadge>
+                  ) : (
+                    <ToneBadge tone="info">未解决</ToneBadge>
+                  )}
+                </div>
+                <p>{note.body}</p>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </SectionCard>
+  )
+}
+
 export default function ReviewView({ projection, conversationId, onChanged }: ReviewViewProps) {
   const runner = useActionRunner(onChanged)
   const actions = useStudioActions()
+  const store = useStudioStore()
   const [reworkStepId, setReworkStepId] = useState('')
   const [reworkReason, setReworkReason] = useState('')
   const [revisionReason, setRevisionReason] = useState('')
+  const [notes, setNotes] = useState<ReviewNote[]>([])
+  const [notesSummary, setNotesSummary] = useState<ReviewNotesSummary | null>(null)
+  const [notesLoading, setNotesLoading] = useState(false)
+  const [notesError, setNotesError] = useState<string | null>(null)
+  const [notesRefreshKey, setNotesRefreshKey] = useState(0)
+  const notesRequestSeq = useRef(0)
+
+  const loadNotes = useCallback(async () => {
+    const seq = ++notesRequestSeq.current
+    if (!conversationId) {
+      setNotes([])
+      setNotesSummary(null)
+      setNotesError(null)
+      setNotesLoading(false)
+      return
+    }
+    setNotesLoading(true)
+    setNotesError(null)
+    try {
+      const data = await listReviewNotes(conversationId)
+      if (seq !== notesRequestSeq.current) return
+      setNotes(data.notes)
+      setNotesSummary(data.summary)
+    } catch (caught) {
+      if (seq !== notesRequestSeq.current) return
+      setNotesError(p1ErrorMessage(caught, 'zh'))
+    } finally {
+      if (seq === notesRequestSeq.current) setNotesLoading(false)
+    }
+  }, [conversationId])
+
+  useEffect(() => {
+    void loadNotes()
+  }, [loadNotes, notesRefreshKey])
+
+  const appendUnresolvedNotesToDraft = () => {
+    if (!conversationId) return
+    const unresolved = notes.filter((note) => note.state === 'open')
+    if (unresolved.length === 0) return
+    const text = buildReviewNotesDraftText(unresolved)
+    const currentBody = store.getState().drafts[conversationId]?.body ?? ''
+    const trimmed = currentBody.replace(/\s+$/, '')
+    actions.updateDraft(conversationId, { body: trimmed ? `${trimmed}\n\n${text}` : text })
+    actions.showToast(
+      '已引用批注到草稿',
+      `${unresolved.length} 条未解决批注 · 不会自动发送`,
+      'ok',
+    )
+  }
+
+  const openNoteInDiff = (note?: ReviewNote) => {
+    if (!conversationId) return
+    const target = note ?? notes.find((entry) => entry.state === 'open')
+    requestDiffFocus({
+      conversationId,
+      attemptId: target?.attemptId ?? null,
+      projectId: target?.projectId ?? null,
+      path: target?.path ?? null,
+    })
+    actions.setBenchTab('diff')
+  }
+
+  const notesCard = (
+    <ReviewNotesCard
+      notes={notes}
+      summary={notesSummary}
+      loading={notesLoading}
+      error={notesError}
+      onRefresh={() => setNotesRefreshKey((key) => key + 1)}
+      onOpen={openNoteInDiff}
+      onQuote={appendUnresolvedNotesToDraft}
+    />
+  )
 
   if (!projection || !conversationId) {
     return (
@@ -138,6 +344,7 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
             </ToneBadge>
           </div>
         </EmptyCard>
+        {notesCard}
         <DecisionsSection projection={projection} conversationId={conversationId} onChanged={onChanged} />
         <RecoverySection projection={projection} conversationId={conversationId} onChanged={onChanged} />
       </div>
@@ -533,6 +740,8 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
               </dl>
             </details>
           </section>
+
+          {notesCard}
 
           <div className="ev-two-col">
             <SectionCard

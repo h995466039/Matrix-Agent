@@ -331,6 +331,13 @@ const searchQuerySchema = z
   })
   .strict()
 
+const projectSearchQuerySchema = z
+  .object({
+    q: z.string().trim().min(1).max(120),
+    limit: z.coerce.number().int().min(1).max(WORKSPACE_LIMITS.maxSearchResults).optional(),
+  })
+  .strict()
+
 const saveFileSchema = z
   .object({
     projectId: projectIdSchema,
@@ -388,12 +395,17 @@ export class StudioWorkspaceService {
     this.locks = new StudioLockService(db)
   }
 
-  private requireProject(conversationId: string, projectId: string): ProjectRow {
-    requireStudioConversationRow(this.db, conversationId)
+  private findProject(projectId: string): ProjectRow {
     const project = this.db
       .prepare('SELECT id, code, name, path, branch, writer_lock FROM projects WHERE id = ?')
       .get(projectId) as unknown as ProjectRow | undefined
     if (!project) throw notFound('项目', projectId)
+    return project
+  }
+
+  private requireProject(conversationId: string, projectId: string): ProjectRow {
+    requireStudioConversationRow(this.db, conversationId)
+    const project = this.findProject(projectId)
     const member = this.db
       .prepare(
         'SELECT 1 AS ok FROM work_conversation_members WHERE work_conversation_id = ? AND project_id = ?',
@@ -698,20 +710,27 @@ export class StudioWorkspaceService {
     }
   }
 
-  searchFiles(conversationId: string, projectId: string, query: string, rawLimit?: number) {
-    const project = this.requireProject(conversationId, projectId)
-    const rootReal = this.resolveRoot(project)
+  private scanWorkspaceMatches(
+    project: ProjectRow,
+    rootReal: string,
+    query: string,
+    rawLimit: number | undefined,
+    options: { includeDirectories: boolean; defaultLimit: number },
+  ) {
     const needle = query.trim().toLowerCase()
     if (!needle) {
       throw validationError('搜索关键词不能为空。', 'The search query must not be empty.', { field: 'q' })
     }
-    const limit = rawLimit ?? 30
+    const limit = rawLimit ?? options.defaultLimit
     interface Match {
       path: string
       name: string
+      kind: 'file' | 'directory'
       size: number
       rank: number
     }
+    const rankOf = (baseLower: string): number =>
+      baseLower === needle ? 0 : baseLower.startsWith(needle) ? 1 : baseLower.includes(needle) ? 2 : 3
     const matches: Match[] = []
     let scanned = 0
     let truncated = false
@@ -742,8 +761,26 @@ export class StudioWorkspaceService {
         if (PROTECTED_DIRS.has(lowerName) || SEARCH_SKIP_DIRS.has(lowerName)) continue
         const childRel = current.rel ? `${current.rel}/${name}` : name
         if (dirent.isDirectory()) {
+          const childFull = path.join(current.dir, name)
+          let dirStat: fs.Stats
+          try {
+            // lstat also filters Windows junctions/reparse points.
+            dirStat = fs.lstatSync(childFull)
+          } catch {
+            continue
+          }
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue
+          if (options.includeDirectories && childRel.toLowerCase().includes(needle)) {
+            matches.push({
+              path: childRel,
+              name,
+              kind: 'directory',
+              size: 0,
+              rank: rankOf(lowerName),
+            })
+          }
           if (current.depth + 1 <= WORKSPACE_LIMITS.maxSearchDepth) {
-            childDirs.push({ dir: path.join(current.dir, name), rel: childRel, depth: current.depth + 1 })
+            childDirs.push({ dir: childFull, rel: childRel, depth: current.depth + 1 })
           } else {
             truncated = true
           }
@@ -759,9 +796,13 @@ export class StudioWorkspaceService {
         } catch {
           continue
         }
-        const baseLower = lowerName
-        const rank = baseLower === needle ? 0 : baseLower.startsWith(needle) ? 1 : baseLower.includes(needle) ? 2 : 3
-        matches.push({ path: childRel, name, size, rank })
+        matches.push({
+          path: childRel,
+          name,
+          kind: 'file',
+          size,
+          rank: rankOf(lowerName),
+        })
       }
       for (let index = childDirs.length - 1; index >= 0; index -= 1) {
         stack.push(childDirs[index]!)
@@ -776,13 +817,57 @@ export class StudioWorkspaceService {
     return {
       workspace: this.workspaceInfo(project, rootReal),
       query,
-      items: matches.slice(0, limit).map(({ path: itemPath, name, size }) => ({
+      matches: matches.slice(0, limit),
+      total: matches.length,
+      truncated: truncated || matches.length > limit,
+      scanned,
+    }
+  }
+
+  searchFiles(conversationId: string, projectId: string, query: string, rawLimit?: number) {
+    const project = this.requireProject(conversationId, projectId)
+    const rootReal = this.resolveRoot(project)
+    const result = this.scanWorkspaceMatches(project, rootReal, query, rawLimit, {
+      includeDirectories: false,
+      defaultLimit: 30,
+    })
+    return {
+      workspace: result.workspace,
+      query: result.query,
+      items: result.matches.map(({ path: itemPath, name, size }) => ({
         path: itemPath,
         name,
         size,
       })),
-      truncated: truncated || matches.length > limit,
-      scanned,
+      truncated: result.truncated,
+      scanned: result.scanned,
+    }
+  }
+
+  /**
+   * Project-level search used by the Composer `@` menu before a conversation
+   * exists. It reuses the same safety scanner (skipped directories, sensitive
+   * names, symlink/junction refusal) and additionally returns matching
+   * directories alongside supported text/code files.
+   */
+  searchProjectFiles(projectId: string, query: string, rawLimit?: number) {
+    const project = this.findProject(projectId)
+    const rootReal = this.resolveRoot(project)
+    const result = this.scanWorkspaceMatches(project, rootReal, query, rawLimit, {
+      includeDirectories: true,
+      defaultLimit: 12,
+    })
+    return {
+      workspace: result.workspace,
+      query: result.query,
+      items: result.matches.map(({ path: itemPath, name, kind, size }) => ({
+        path: itemPath,
+        name,
+        kind,
+        ...(kind === 'file' ? { size } : {}),
+      })),
+      truncated: result.truncated,
+      scanned: result.scanned,
     }
   }
 
@@ -1511,6 +1596,16 @@ export function registerStudioWorkspaceRoutes(
     const query = parseWith(searchQuerySchema, request.query)
     reply.header('Cache-Control', 'no-store')
     return ok(workspace.searchFiles(id, query.projectId, query.q, query.limit))
+  })
+
+  // No-conversation project search for the new-session Composer `@` menu. It
+  // is read-only, bounded by the same safe scanner, and never lists protected
+  // or sensitive entries.
+  app.get(`${prefix}/studio/projects/:projectId/workspace/search`, async (request, reply) => {
+    const { projectId } = request.params as { projectId: string }
+    const query = parseWith(projectSearchQuerySchema, request.query)
+    reply.header('Cache-Control', 'no-store')
+    return ok(workspace.searchProjectFiles(projectId, query.q, query.limit))
   })
 
   app.put(`${prefix}/studio/conversations/:id/workspace/file`, async (request, reply) => {

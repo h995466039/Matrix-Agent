@@ -75,6 +75,11 @@ export interface DraftState {
   skillBindings?: DraftSkillBinding[]
 }
 
+export type SendOverrides = Partial<DraftState> & {
+  /** Only valid together with timing='steer' for an active task attempt. */
+  targetAttemptId?: string
+}
+
 export interface StudioToast {
   id: number
   title: string
@@ -137,7 +142,7 @@ export interface StudioActions {
   setLens: (lens: StudioLens) => void
   updateDraft: (key: string, patch: Partial<DraftState>) => void
   clearDraft: (key: string) => void
-  send: (key: string, body?: string, overrides?: Partial<DraftState>) => Promise<void>
+  send: (key: string, body?: string, overrides?: SendOverrides) => Promise<boolean>
   stopGeneration: () => Promise<void>
   regenerate: (generationId?: string) => Promise<void>
   attachProjects: (projectIds: string[], purpose?: string) => Promise<void>
