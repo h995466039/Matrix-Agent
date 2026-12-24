@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { RelayDatabase } from '../db.js'
@@ -9,6 +10,7 @@ import { isInside, makeId, nowIso, parseJson, sha256 } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import type { WorkConversation, WorkConversationItem } from '../types/work-conversation.js'
+import type { WorkConversationService } from '../work-conversation/service.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
 import {
   ConversationJournal,
@@ -23,10 +25,16 @@ const EVIDENCE_FILES_DEFAULT_LIMIT = 50
 const EVIDENCE_FILE_DEFAULT_LIMIT = 200
 const DIFF_DEFAULT_LIMIT = 200
 const RECORDS_DEFAULT_LIMIT = 100
+// Recorded-attempt blob fallback is bounded so a huge object cannot exhaust
+// memory; requested line slices still enforce EVIDENCE_MAX_BYTES separately.
+const EVIDENCE_BLOB_READ_MAX_BYTES = 4 * 1024 * 1024
+const EVIDENCE_GIT_TIMEOUT_MS = 10_000
+const EVIDENCE_COMMIT_REF_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
 
 export interface StudioScopeServiceDeps {
   db: RelayDatabase
   events: EventBus
+  conversations?: WorkConversationService
 }
 
 interface EvidenceRow {
@@ -143,6 +151,12 @@ interface DiffPatchData {
   baseCommit: string | null
   commit: string | null
   projectId: string | null
+}
+
+interface RecordedEvidenceFile {
+  attemptId: string
+  deleted: boolean
+  binary: boolean
 }
 
 export interface EvidenceFilesQuery {
@@ -368,11 +382,13 @@ export class StudioScopeService {
   private readonly db: RelayDatabase
   private readonly events: EventBus
   private readonly journal: ConversationJournal
+  private readonly conversations?: WorkConversationService
 
   constructor(deps: StudioScopeServiceDeps) {
     this.db = deps.db
     this.events = deps.events
     this.journal = new ConversationJournal(deps.db, deps.events)
+    this.conversations = deps.conversations
   }
 
   evidenceFiles(
@@ -424,11 +440,7 @@ export class StudioScopeService {
       | EvidenceRow
       | undefined
     if (!row) {
-      throw evidenceExpired({
-        projectId: query.projectId,
-        commit: query.commit,
-        path: normalizedPath,
-      })
+      return this.evidenceFileFromRecordedChange(conversationId, query, normalizedPath)
     }
     if (row.expires_at && row.expires_at < nowIso()) {
       throw evidenceExpired({
@@ -470,6 +482,222 @@ export class StudioScopeService {
       truncated,
       checksumSha256,
     }
+  }
+
+  /**
+   * Delivered execute attempts persist changed paths in their `attempt_change`
+   * item and the resulting commit in `run_attempts.head_commit`; no per-file
+   * `studio_evidence` snapshot is written for them. Serve such files from the
+   * recorded commit blob only, after checking this conversation/project owns
+   * that attempt, commit and changed path. Never read the working tree or
+   * bypass an existing (possibly expired) evidence row.
+   */
+  private evidenceFileFromRecordedChange(
+    conversationId: string,
+    query: EvidenceFileQuery,
+    normalizedPath: string,
+  ): {
+    projectId: string
+    path: string
+    commit: string
+    lines: Array<{ number: number; text: string }>
+    nextLine: number | null
+    truncated: boolean
+    checksumSha256: string
+  } {
+    const recorded = this.recordedEvidenceFile(
+      conversationId,
+      query.projectId,
+      query.commit,
+      normalizedPath,
+    )
+    if (!recorded) {
+      throw evidenceExpired({
+        projectId: query.projectId,
+        commit: query.commit,
+        path: normalizedPath,
+        reason: 'not_recorded_in_attempt',
+      })
+    }
+    if (recorded.deleted) {
+      throw evidenceExpired({
+        projectId: query.projectId,
+        commit: query.commit,
+        path: normalizedPath,
+        attemptId: recorded.attemptId,
+        reason: 'deleted',
+      })
+    }
+    const projectPath = this.projectPathFor(query.projectId)
+    if (!projectPath || !EVIDENCE_COMMIT_REF_PATTERN.test(query.commit)) {
+      throw evidenceExpired({
+        projectId: query.projectId,
+        commit: query.commit,
+        path: normalizedPath,
+        attemptId: recorded.attemptId,
+        reason: 'commit_unavailable',
+      })
+    }
+    const blob = this.readRecordedCommitBlob(projectPath, query.projectId, query.commit, normalizedPath)
+    if (!blob) {
+      throw evidenceExpired({
+        projectId: query.projectId,
+        commit: query.commit,
+        path: normalizedPath,
+        attemptId: recorded.attemptId,
+        reason: 'blob_missing',
+      })
+    }
+    if (recorded.binary || blob.buffer.includes(0)) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        '二进制证据文件不能按文本读取。',
+        'Binary evidence files cannot be read as text.',
+        { projectId: query.projectId, path: normalizedPath, commit: query.commit, attemptId: recorded.attemptId },
+      )
+    }
+    const normalizedText = blob.buffer.toString('utf8').replace(/\r\n/g, '\n')
+    const lines = splitFileLines(normalizedText)
+    const startLine = query.startLine ?? 1
+    const limit = query.limit ?? EVIDENCE_FILE_DEFAULT_LIMIT
+    const startIndex = startLine - 1
+    const endIndex = Math.min(lines.length, startIndex + limit)
+    const slice = startIndex < lines.length && startIndex < endIndex ? lines.slice(startIndex, endIndex) : []
+    const sliceBytes = Buffer.byteLength(slice.join('\n'), 'utf8')
+    if (sliceBytes > EVIDENCE_MAX_BYTES) throw evidenceTooLarge(EVIDENCE_MAX_BYTES, sliceBytes)
+    const truncated = endIndex < lines.length
+    return {
+      projectId: query.projectId,
+      path: normalizedPath,
+      commit: query.commit,
+      lines: slice.map((text, index) => ({ number: startLine + index, text })),
+      nextLine: truncated ? endIndex + 1 : null,
+      truncated,
+      checksumSha256: blob.checksumSha256,
+    }
+  }
+
+  private recordedEvidenceFile(
+    conversationId: string,
+    projectId: string,
+    commit: string,
+    normalizedPath: string,
+  ): RecordedEvidenceFile | null {
+    if (!EVIDENCE_COMMIT_REF_PATTERN.test(commit)) return null
+    const attempts = this.db
+      .prepare(
+        `SELECT a.*, r.work_conversation_id AS run_conversation_id
+         FROM run_attempts a LEFT JOIN runs r ON r.id = a.run_id
+         WHERE a.project_id = ? AND a.head_commit = ?
+           AND (a.work_conversation_id = ? OR (a.work_conversation_id IS NULL AND r.work_conversation_id = ?))
+         ORDER BY a.started_at DESC, a.rowid DESC`,
+      )
+      .all(projectId, commit, conversationId, conversationId) as unknown as AttemptRow[]
+    if (attempts.length === 0) return null
+    const attemptsById = new Map(attempts.map((attempt) => [attempt.id, attempt]))
+    const items = this.db
+      .prepare(
+        `SELECT id, seq, source_type, source_id, source_key, body, payload_json, created_at
+         FROM work_conversation_items
+         WHERE work_conversation_id = ? AND kind = 'change' AND source_type = 'attempt_change'
+         ORDER BY seq DESC, rowid DESC`,
+      )
+      .all(conversationId) as unknown as ChangeItemRow[]
+    for (const item of items) {
+      const payload = parseJson<Record<string, unknown>>(item.payload_json, {})
+      const attemptId = this.payloadAttemptId(item, payload)
+      if (!attemptId || !attemptsById.has(attemptId)) continue
+      const payloadProjectId = nonEmptyString(payload.projectId)
+      if (payloadProjectId && payloadProjectId !== projectId) continue
+      const payloadCommit = nonEmptyString(payload.commit)
+      if (payloadCommit && payloadCommit !== commit) continue
+      const file = this.mapChangeFiles(payload.files).find((entry) => entry.path === normalizedPath)
+      if (file) {
+        const change = (file.change ?? '').toLowerCase()
+        return {
+          attemptId,
+          deleted: change === 'deleted' || change === 'delete' || change === 'removed',
+          binary: file.binary,
+        }
+      }
+      // Older recorded change items may carry only the unified patch; a path
+      // explicitly present in that recorded patch is also a changed path.
+      if (
+        typeof payload.patch === 'string' &&
+        payload.patch.trim() &&
+        parseUnifiedPatchRows(payload.patch, normalizedPath) !== null
+      ) {
+        return { attemptId, deleted: false, binary: false }
+      }
+    }
+    return null
+  }
+
+  private readRecordedCommitBlob(
+    projectPath: string,
+    projectId: string,
+    commit: string,
+    normalizedPath: string,
+  ): { buffer: Buffer; checksumSha256: string } | null {
+    const spec = `${commit}:${normalizedPath}`
+    const type = this.runEvidenceGit(projectPath, ['cat-file', '-t', spec])
+    if (type.error) {
+      throw evidenceExpired({ projectId, commit, path: normalizedPath, reason: 'git_unavailable' })
+    }
+    if (type.status !== 0) return null
+    if (type.stdout.toString('utf8').trim() !== 'blob') {
+      throw evidenceExpired({ projectId, commit, path: normalizedPath, reason: 'not_a_blob' })
+    }
+    const sizeResult = this.runEvidenceGit(projectPath, ['cat-file', '-s', spec])
+    if (sizeResult.error) {
+      throw evidenceExpired({ projectId, commit, path: normalizedPath, reason: 'git_unavailable' })
+    }
+    if (sizeResult.status !== 0) return null
+    const size = Number.parseInt(sizeResult.stdout.toString('utf8').trim(), 10)
+    if (!Number.isFinite(size) || size < 0) return null
+    if (size > EVIDENCE_BLOB_READ_MAX_BYTES) throw evidenceTooLarge(EVIDENCE_MAX_BYTES, size)
+    const content = this.runEvidenceGit(
+      projectPath,
+      ['cat-file', 'blob', spec],
+      EVIDENCE_BLOB_READ_MAX_BYTES + 1024,
+    )
+    if (content.error) {
+      if ((content.error as NodeJS.ErrnoException).code === 'ENOBUFS') {
+        throw evidenceTooLarge(EVIDENCE_MAX_BYTES, size)
+      }
+      throw evidenceExpired({ projectId, commit, path: normalizedPath, reason: 'git_unavailable' })
+    }
+    if (content.status !== 0) return null
+    const buffer = Buffer.isBuffer(content.stdout) ? content.stdout : Buffer.from(content.stdout ?? '')
+    return { buffer, checksumSha256: sha256(buffer) }
+  }
+
+  private runEvidenceGit(projectPath: string, args: string[], maxBuffer = 64 * 1024) {
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    for (const key of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_INDEX_FILE',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+      'GIT_COMMON_DIR',
+      'GIT_PAGER',
+    ]) {
+      delete env[key]
+    }
+    Object.assign(env, {
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_OPTIONAL_LOCKS: '0',
+      LC_ALL: 'C',
+    })
+    return spawnSync('git', ['-C', projectPath, '--no-pager', ...args], {
+      encoding: 'buffer',
+      maxBuffer,
+      timeout: EVIDENCE_GIT_TIMEOUT_MS,
+      windowsHide: true,
+      env,
+    })
   }
 
   attemptDiff(
@@ -1181,6 +1409,7 @@ export class StudioScopeService {
       { conversation: mapConversation(result.conversationRow) },
       { conversationId },
     )
+    this.conversations?.kickDispatch(conversationId)
     return {
       retryId: result.retryId,
       stepId: result.stepId,
@@ -1686,7 +1915,11 @@ export function registerStudioScopeRoutes(
   services: RelayServices,
   prefix: string,
 ): void {
-  const scope = new StudioScopeService({ db: services.db, events: services.events })
+  const scope = new StudioScopeService({
+    db: services.db,
+    events: services.events,
+    conversations: services.conversations,
+  })
 
   app.get(`${prefix}/studio/conversations/:id/evidence/files`, async (request, reply) => {
     const { id } = request.params as { id: string }

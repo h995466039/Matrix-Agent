@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Circle,
   Clock,
@@ -8,7 +9,6 @@ import {
   LoaderCircle,
   Lock,
   Pencil,
-  Play,
   RotateCcw,
   Shield,
   ShieldCheck,
@@ -26,7 +26,8 @@ import {
   retryStudioAttempt,
   returnStudioPlan,
 } from '../../features/studio/p1/p1Api'
-import { EmptyCard, InlineNotice, ProgressBar, ProjectChip, SectionCard, ToneBadge } from './SharedBits'
+import { EmptyCard, ProgressBar, ProjectChip, SectionCard, ToneBadge } from './SharedBits'
+import { FailureNote } from '../failurePresentation'
 import { useActionRunner, type ActionRunner } from './useActionRunner'
 import {
   acceptanceStateLabel,
@@ -182,16 +183,67 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
       })
   }
 
+  const memberByProject = new Map(projection.members.map((member) => [member.projectId, member]))
+  const permissions = projection.studio?.permissions ?? []
+  const grantMap = new Map<
+    string,
+    {
+      projectId: string
+      code: string
+      name: string
+      write: boolean
+      steps: WorkConversationPlanStep[]
+      paths: string[]
+    }
+  >()
+  for (const step of steps) {
+    const member = memberByProject.get(step.projectId)
+    const existing = grantMap.get(step.projectId) ?? {
+      projectId: step.projectId,
+      code: step.projectCode || member?.projectCode || shortId(step.projectId, 6),
+      name: member?.projectName || step.projectCode || shortId(step.projectId, 6),
+      write: false,
+      steps: [],
+      paths: [],
+    }
+    existing.steps.push(step)
+    if (step.access === 'write') existing.write = true
+    grantMap.set(step.projectId, existing)
+  }
+  for (const permission of permissions) {
+    const member = memberByProject.get(permission.projectId)
+    const existing = grantMap.get(permission.projectId) ?? {
+      projectId: permission.projectId,
+      code: member?.projectCode || shortId(permission.projectId, 6),
+      name: member?.projectName || member?.projectCode || shortId(permission.projectId, 6),
+      write: false,
+      steps: [],
+      paths: [],
+    }
+    if (permission.access === 'write') existing.write = true
+    if (permission.allowedPaths?.length) {
+      const seen = new Set(existing.paths)
+      for (const path of permission.allowedPaths) {
+        if (!seen.has(path)) {
+          seen.add(path)
+          existing.paths.push(path)
+        }
+      }
+    }
+    grantMap.set(permission.projectId, existing)
+  }
+  const grants = [...grantMap.values()]
+
   return (
-    <div className="ev-root" data-view="plan">
+    <div className="ev-root ev-plan-root" data-view="plan">
       <section className="ev-card ev-plan-head">
         <div className="ev-plan-top">
           <div className="ev-row ev-plan-badges">
             <span className="ev-card-icon">
               <ShieldCheck size={17} />
             </span>
-            <h2>工程方案</h2>
-            <ToneBadge tone="info">v{plan.version}</ToneBadge>
+            <h2>{plan.summary || '工程方案'}</h2>
+            <small className="ev-plan-version">方案 v{plan.version}</small>
             <ToneBadge tone={planStateTone(plan.state)}>{planStateLabel(plan.state)}</ToneBadge>
             {plan.authorized ? (
               <ToneBadge tone="ok" icon={<ShieldCheck size={12} />}>
@@ -215,34 +267,44 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
           </div>
         </div>
 
-        <p className="ev-plan-summary">{plan.summary || '（无方案摘要）'}</p>
-
-        <dl className="ev-meta-grid">
-          <div>
-            <dt>方案 ID</dt>
-            <dd className="ev-mono" title={plan.id}>
-              {plan.id}
-            </dd>
+        {grants.length > 0 ? (
+          <div className="ev-grants" aria-label="授权范围">
+            {grants.map((grant, index) => (
+              <section key={grant.projectId} className="ev-grant">
+                <div className="ev-grant-row">
+                  <span className={`ev-avatar ev-avatar--${chipTone(index) === 'lilac' ? 'lilac' : ''}`} aria-hidden="true">
+                    {grant.code.slice(0, 2)}
+                  </span>
+                  <strong>{grant.name}</strong>
+                  <ProjectChip code={grant.code} tone={chipTone(index)} />
+                  <span className={`ev-grant-boundary${grant.write ? ' is-write' : ''}`}>
+                    {grant.write ? '仅授权范围可写' : '只读'}
+                  </span>
+                </div>
+                {grant.paths.length > 0 ? (
+                  <div className="ev-path-chips">
+                    {grant.paths.slice(0, 6).map((path) => (
+                      <code key={path} title={path}>
+                        {path}
+                      </code>
+                    ))}
+                    {grant.paths.length > 6 ? <span className="ev-muted">+{grant.paths.length - 6}</span> : null}
+                  </div>
+                ) : null}
+                {grant.steps.length > 0 ? (
+                  <div className="ev-grant-command">
+                    {grant.steps.map((step) => (
+                      <div key={step.id} className="ev-grant-step">
+                        <code>{step.title || step.id}</code>
+                        <span>{step.description || step.acceptance?.[0] || '—'}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            ))}
           </div>
-          <div>
-            <dt>内容摘要</dt>
-            <dd className="ev-mono" title={plan.digest}>
-              {plan.digest || '—'}
-            </dd>
-          </div>
-          <div>
-            <dt>创建时间</dt>
-            <dd>{formatDateTime(plan.createdAt) || '—'}</dd>
-          </div>
-          <div>
-            <dt>授权</dt>
-            <dd>
-              {plan.authorized
-                ? `${formatDateTime(plan.authorizedAt) || '已授权'}${plan.authorizationId ? ` · ${shortId(plan.authorizationId, 12)}` : ''}`
-                : '尚未授权'}
-            </dd>
-          </div>
-        </dl>
+        ) : null}
 
         {runner.error ? (
           <div className="ev-inline-error" role="alert">
@@ -250,22 +312,7 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
           </div>
         ) : null}
 
-        {plan.authorized ? (
-          <InlineNotice tone="ok" icon={<ShieldCheck size={15} />}>
-            <strong>方案已授权</strong>
-            <span>
-              {plan.authorizedAt ? ` · ${formatDateTime(plan.authorizedAt)}` : ''}
-              {plan.authorizationId ? `（${plan.authorizationId}）` : ''}。执行步骤只会按已授权的项目与写入范围运行。
-            </span>
-          </InlineNotice>
-        ) : ['superseded', 'canceled', 'returned'].includes(state) ? null : (
-          <InlineNotice tone="warn" icon={<AlertTriangle size={15} />}>
-            <strong>方案尚未授权</strong>
-            <span> · 请先核对步骤、读写范围与验收标准，再授权执行或退回补充调查。</span>
-          </InlineNotice>
-        )}
-
-        <div className="ev-plan-actions">
+        <div className="ev-plan-actions approval-actions">
           <button
             type="button"
             className="ev-btn ev-btn--primary ev-btn--lg"
@@ -273,8 +320,8 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
             disabled={busy || authorizeBlocked !== null}
             title={authorizeBlocked ?? '授权该方案并开始执行已规划的步骤'}
           >
-            {runner.busy === 'authorize' ? <LoaderCircle size={15} className="ev-spin" /> : <Play size={15} />}
-            {plan.authorized ? '已授权' : '授权执行'}
+            {runner.busy === 'authorize' ? <LoaderCircle size={15} className="ev-spin" /> : <ArrowRight size={15} />}
+            {plan.authorized ? '已授权' : '审阅并授权'}
           </button>
           <button
             type="button"
@@ -285,10 +332,12 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
             aria-expanded={returnOpen}
           >
             <Undo2 size={15} />
-            退回方案
+            退回补充调查
           </button>
           <span className="ev-muted ev-plan-hint">
-            {plan.authorized ? '已授权方案不可退回；如需调整可开启下一修订。' : '退回后方案会标记为已取代，等待新的方案版本。'}
+            {plan.authorized
+              ? '已授权方案不可退回；执行步骤只会按已授权范围运行。'
+              : authorizeBlocked || returnBlocked || '授权后才会按上方范围写入；退回后会等待新的方案版本。'}
           </span>
         </div>
 
@@ -329,6 +378,36 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
             </div>
           </div>
         ) : null}
+
+        <details className="ev-details ev-plan-meta">
+          <summary>方案明细 · 版本、摘要与授权记录</summary>
+          <dl className="ev-meta-grid">
+            <div>
+              <dt>方案 ID</dt>
+              <dd className="ev-mono" title={plan.id}>
+                {plan.id}
+              </dd>
+            </div>
+            <div>
+              <dt>内容摘要</dt>
+              <dd className="ev-mono" title={plan.digest}>
+                {plan.digest || '—'}
+              </dd>
+            </div>
+            <div>
+              <dt>创建时间</dt>
+              <dd>{formatDateTime(plan.createdAt) || '—'}</dd>
+            </div>
+            <div>
+              <dt>授权</dt>
+              <dd>
+                {plan.authorized
+                  ? `${formatDateTime(plan.authorizedAt) || '已授权'}${plan.authorizationId ? ` · ${shortId(plan.authorizationId, 12)}` : ''}`
+                  : '尚未授权'}
+              </dd>
+            </div>
+          </dl>
+        </details>
       </section>
 
       <SectionCard
@@ -479,7 +558,9 @@ function PlanStepCard({
                 ))}
               </ul>
             ) : null}
-            {step.acceptanceNote ? <p className="ev-acceptance-note">{step.acceptanceNote}</p> : null}
+            {step.acceptanceNote ? (
+              <FailureNote className="ev-acceptance-note" text={step.acceptanceNote} />
+            ) : null}
           </div>
         ) : null}
 

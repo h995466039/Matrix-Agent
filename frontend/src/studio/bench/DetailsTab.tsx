@@ -4,6 +4,7 @@ import {
   Info,
   KeyRound,
   LoaderCircle,
+  MessageCircle,
   PanelRight,
   RefreshCw,
   ShieldCheck,
@@ -17,12 +18,15 @@ import {
   p1ErrorMessage,
 } from '../../features/studio/p1/p1Api'
 import { useProjects, useStudio, useStudioActions } from '../store'
+import { findTarget, pickDefaultTarget } from '../types'
 import ProjectActionsPanel from '../tools/ProjectActionsPanel'
 import { RunControls } from '../views/SharedBits'
+import TakeoverControls from '../conversation/TakeoverControls'
 import {
   deliveryStateLabel,
   deliveryStateTone,
   formatDateTime,
+  isReadOnlyConversation,
   jointStateLabel,
   jointStateTone,
   memberStateLabel,
@@ -41,20 +45,88 @@ export interface BenchPaneProps {
 export default function DetailsTab({ projection, conversationId, onChanged }: BenchPaneProps) {
   const { codeOf, nameOf } = useProjects()
   const loading = useStudio((state) => (conversationId ? Boolean(state.projectionLoading[conversationId]) : false))
+  const activeTab = useStudio((state) => state.activeTab)
+  const activeDraft = useStudio((state) => (state.activeTab ? (state.drafts[state.activeTab] ?? null) : null))
+  const targets = useStudio((state) => state.targets)
+  const projects = useStudio((state) => state.projects)
   const actions = useStudioActions()
   const [busyJob, setBusyJob] = useState<string | null>(null)
   const [jobError, setJobError] = useState<string | null>(null)
 
   if (!conversationId) {
+    const target = findTarget(targets, activeDraft?.targetKey) ?? pickDefaultTarget(targets)
+    const draftProjects = (activeDraft?.projectIds ?? [])
+      .map((id) => projects.find((project) => project.id === id))
+      .filter((project): project is NonNullable<typeof project> => Boolean(project))
+    const draftText = (activeDraft?.body ?? '').trim()
     return (
-      <div className="bench-pane">
-        <div className="bench-empty">
-          <span className="bench-empty-icon">
-            <PanelRight size={20} />
-          </span>
-          <strong>开始会话后查看工作台</strong>
-          <p>发送草稿或打开一个会话后，这里会显示会话概览、成员权限、待处理事项与项目操作。</p>
-        </div>
+      <div className="bench-pane bench-details">
+        <section className="bench-section">
+          <header className="bench-section-head">
+            <h3>
+              <MessageCircle size={14} />
+              会话详情
+            </h3>
+            <span className="bench-muted">{activeTab ? '新会话草稿' : '等待会话'}</span>
+          </header>
+          {target ? (
+            <div className="bench-overview-title">
+              <strong>{target.name}</strong>
+              <p className="bench-note bench-muted">{target.bio || '当前收件对象尚未填写说明。'}</p>
+              <span className="bench-tags">
+                {target.harness ? <span className="bench-tag bench-tag--info">{target.harness}</span> : null}
+                {target.routes.includes('reply') || target.routes.length === 0 ? (
+                  <span className="bench-tag bench-tag--idle">可对话</span>
+                ) : null}
+                {target.routes.includes('task') ? <span className="bench-tag bench-tag--lilac">可工程任务</span> : null}
+              </span>
+            </div>
+          ) : (
+            <p className="bench-muted bench-note">发送第一条消息后，这里会显示会话概览、成员、权限与执行状态。</p>
+          )}
+        </section>
+
+        <section className="bench-section">
+          <header className="bench-section-head">
+            <h3>项目范围</h3>
+            <span className="bench-muted">{draftProjects.length ? `${draftProjects.length} 个项目` : '尚未选择'}</span>
+          </header>
+          {draftProjects.length > 0 ? (
+            <ul className="bench-member-list">
+              {draftProjects.map((project) => (
+                <li key={project.id}>
+                  <span className="bench-avatar">{project.code.slice(0, 2).toUpperCase()}</span>
+                  <div className="bench-stack">
+                    <strong>{project.name || project.code}</strong>
+                    <small className="bench-muted">
+                      {project.code}
+                      {project.branch ? ` · ${project.branch}` : ''}
+                    </small>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="bench-muted bench-note">未绑定项目；可以直接问答，或在输入栏「添加项目」后开始工程任务。</p>
+          )}
+        </section>
+
+        <section className="bench-section">
+          <header className="bench-section-head">
+            <h3>当前草稿</h3>
+            <span className="bench-muted">{draftText ? `${draftText.length} 字` : '空'}</span>
+          </header>
+          {draftText ? (
+            <p className="bench-draft-preview">{draftText.slice(0, 220)}{draftText.length > 220 ? '…' : ''}</p>
+          ) : (
+            <p className="bench-muted bench-note">还没有草稿内容。发送后会在这里汇总当前回合、方案、交付与成员状态。</p>
+          )}
+        </section>
+
+        <p className="bench-footnote">
+          <Info size={12} />
+          工作台数据来自当前会话投影；展开导航可随时切换到 Diff、文件、轨迹、检查或工具。
+        </p>
       </div>
     )
   }
@@ -90,6 +162,7 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
     (attempt) => attempt.outcome === 'pending' || (projection.activeAttemptIds ?? []).includes(attempt.id),
   )
   const busyJobRunning = busyJob !== null
+  const viewReadOnly = isReadOnlyConversation(projection)
 
   const codeFor = (projectId: string): string =>
     members.find((member) => member.projectId === projectId)?.projectCode ??
@@ -102,7 +175,7 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
     codeFor(projectId)
 
   const retryJob = (job: (typeof retryableJobs)[number]) => {
-    if (busyJobRunning) return
+    if (busyJobRunning || viewReadOnly) return
     setBusyJob(job.id)
     setJobError(null)
     void performConversationAction(
@@ -245,6 +318,12 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
         <RunControls projection={projection} conversationId={conversationId} onChanged={onChanged} compact />
       </section>
 
+      <TakeoverControls
+        projection={projection}
+        conversationId={conversationId}
+        onChanged={onChanged}
+      />
+
       <section className="bench-section">
         <header className="bench-section-head">
           <h3>
@@ -369,8 +448,14 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
                     type="button"
                     className="bench-btn bench-btn--sm"
                     onClick={() => retryJob(job)}
-                    disabled={busyJobRunning}
-                    title={busyJobRunning ? '正在重试其他任务' : '重新排队该后台任务'}
+                    disabled={busyJobRunning || viewReadOnly}
+                    title={
+                      viewReadOnly
+                        ? '历史回放/只读状态下不可重试后台任务'
+                        : busyJobRunning
+                          ? '正在重试其他任务'
+                          : '重新排队该后台任务'
+                    }
                   >
                     {busyJob === job.id ? <LoaderCircle size={13} className="bench-spin" /> : <RefreshCw size={13} />}
                     重试

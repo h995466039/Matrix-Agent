@@ -521,6 +521,191 @@ export function conversationRevision(projection: ConversationProjection | null |
   return projection?.conversation.revision ?? 0
 }
 
+/** Disabled gates only carry a placeholder blocker; never surface it as a real block. */
+export function deliveryGateBlockers(
+  gate: ConversationProjection['deliveryGate'] | null | undefined,
+): string[] {
+  if (!gate || gate.enabled !== true) return []
+  return (gate.blockers ?? []).filter(
+    (blocker): blocker is string => typeof blocker === 'string' && blocker.trim().length > 0,
+  )
+}
+
+export function attemptSnapshotMode(attempt: RunAttempt | null | undefined): string {
+  const snapshot = attempt?.configSnapshot
+  return snapshot && typeof snapshot.turnMode === 'string' ? snapshot.turnMode : ''
+}
+
+export function attemptIsReadOnly(attempt: RunAttempt | null | undefined): boolean {
+  if (!attempt) return false
+  const mode = attemptSnapshotMode(attempt)
+  if (mode === 'execute' || mode === 'write') return false
+  if (mode === 'investigate' || mode === 'plan' || mode === 'answer') return true
+  return attempt.configSnapshot?.readOnly === true
+}
+
+export function attemptIsWrite(attempt: RunAttempt | null | undefined): boolean {
+  if (!attempt) return false
+  const mode = attemptSnapshotMode(attempt)
+  if (mode === 'execute' || mode === 'write') return true
+  if (mode === 'investigate' || mode === 'plan' || mode === 'answer') return false
+  return attempt.configSnapshot?.readOnly === false
+}
+
+export function attemptKindLabel(attempt: RunAttempt | null | undefined): string {
+  if (!attempt) return '执行尝试'
+  switch (attemptSnapshotMode(attempt)) {
+    case 'investigate':
+      return '只读调查'
+    case 'plan':
+      return '方案起草'
+    case 'answer':
+      return '只读回答'
+    case 'execute':
+      return '执行'
+    default:
+      return attemptIsReadOnly(attempt) ? '只读尝试' : '执行尝试'
+  }
+}
+
+export interface ProjectNodeStatus {
+  tone: Tone
+  label: string
+  detail: string
+  access: 'read' | 'write' | null
+  activeAttempt: RunAttempt | null
+  latestAttempt: RunAttempt | null
+  steps: WorkConversationPlanStep[]
+  doneSteps: number
+}
+
+export function projectNodeStatus(
+  node: ProjectNode,
+  projection: ConversationProjection,
+  activeIds: Set<string>,
+): ProjectNodeStatus {
+  const steps = stepsForProject(projection.plan, node.projectId)
+  const attempts = sortedAttempts(attemptsForNode(node, projection.attempts, steps))
+  const activeAttempt =
+    attempts.find((attempt) => attempt.outcome === 'pending' || activeIds.has(attempt.id)) ?? null
+  const latestAttempt = attempts[0] ?? null
+  const selection =
+    (projection.coordinator?.selected ?? []).find((entry) => entry.projectId === node.projectId) ?? null
+  const access: 'read' | 'write' | null =
+    steps.some((step) => step.access === 'write') || attempts.some((attempt) => attemptIsWrite(attempt))
+      ? 'write'
+      : steps.length > 0 ||
+          attempts.some((attempt) => attemptIsReadOnly(attempt)) ||
+          Boolean(selection)
+        ? 'read'
+        : null
+  const doneSteps = steps.filter(isStepDone).length
+  const base = { access, activeAttempt, latestAttempt, steps, doneSteps }
+
+  if (activeAttempt) {
+    const step = attemptStep(activeAttempt, projection.plan)
+    const kind = attemptKindLabel(activeAttempt)
+    return {
+      ...base,
+      tone: 'active',
+      label: `运行中 · #${activeAttempt.attemptNo}`,
+      detail: step?.title || `${activeAttempt.harness || 'agent'} ${kind}中`,
+    }
+  }
+  if (latestAttempt?.outcome === 'failed') {
+    const step = attemptStep(latestAttempt, projection.plan)
+    return {
+      ...base,
+      tone: 'warn',
+      label: `失败待处理 · #${latestAttempt.attemptNo}`,
+      detail: step?.title || '执行失败，等待重试或返工',
+    }
+  }
+  const failingStep = steps.find(
+    (step) =>
+      ['failed', 'blocked'].includes(step.state ?? '') ||
+      ['failed', 'rejected', 'rework'].includes(step.acceptanceState ?? ''),
+  )
+  if (failingStep) {
+    return {
+      ...base,
+      tone: 'warn',
+      label: stepStateLabel(failingStep.state),
+      detail: failingStep.title,
+    }
+  }
+  const runningStep = steps.find((step) => ['running', 'executing', 'in_progress'].includes(step.state ?? ''))
+  if (runningStep) {
+    return { ...base, tone: 'active', label: '执行中', detail: runningStep.title }
+  }
+  if (steps.length > 0 && doneSteps === steps.length) {
+    return { ...base, tone: 'ok', label: '已完成', detail: `${steps.length} 步已验收` }
+  }
+  // Planless V5 runs (for example coordinator-driven read-only investigations)
+  // have real attempts but no mission plan steps to drive the node status.
+  if (steps.length === 0 && latestAttempt) {
+    const harness = latestAttempt.harness || '引擎'
+    const kind = attemptKindLabel(latestAttempt)
+    if (['completed', 'passed', 'done'].includes(latestAttempt.outcome ?? '')) {
+      return {
+        ...base,
+        tone: 'ok',
+        label: attemptIsReadOnly(latestAttempt) ? '只读完成' : '已完成',
+        detail: `${harness} · ${kind}完成`,
+      }
+    }
+    if (latestAttempt.outcome === 'canceled') {
+      return {
+        ...base,
+        tone: 'idle',
+        label: '已取消',
+        detail: `${harness} · ${kind}已取消`,
+      }
+    }
+  }
+  if (steps.length === 0 && selection) {
+    const status = (selection.status || '').toLowerCase()
+    const job = (projection.coordinator?.jobs ?? []).find(
+      (entry) => entry.kind === 'investigate' && entry.projectCode === node.projectCode,
+    )
+    if (['completed', 'done', 'passed', 'succeeded'].includes(status)) {
+      return { ...base, tone: 'ok', label: '只读完成', detail: '只读调查完成' }
+    }
+    if (['failed', 'error', 'blocked'].includes(status)) {
+      return {
+        ...base,
+        tone: 'warn',
+        label: '调查失败',
+        detail: job?.error || selection.reason || '只读调查失败',
+      }
+    }
+    if (['running', 'active', 'in_progress'].includes(status)) {
+      return {
+        ...base,
+        tone: 'active',
+        label: '只读调查',
+        detail: selection.focus || job?.focus || '只读调查中',
+      }
+    }
+    if (['pending', 'queued', 'waiting'].includes(status)) {
+      return {
+        ...base,
+        tone: 'active',
+        label: '等待只读调查',
+        detail: selection.focus || '等待任务派发',
+      }
+    }
+  }
+  const pendingStep = steps.find((step) => !isStepDone(step))
+  const idleLabel = memberStateLabel(node.state)
+  return {
+    ...base,
+    tone: 'idle',
+    label: steps.length > 0 ? (idleLabel === '待命' ? '等待执行' : idleLabel) : idleLabel,
+    detail: pendingStep?.title || (node.memberId ? '等待任务派发' : '尚未分配执行成员'),
+  }
+}
+
 export function projectNodes(projection: ConversationProjection, lookup?: Partial<ProjectLookup>): ProjectNode[] {
   const members = projection.members ?? []
   const nodes: ProjectNode[] = members.map((member, index) => ({
@@ -1023,6 +1208,7 @@ export function parsePatchRows(patch: string | null | undefined, requestedPath: 
 // --------------------------------------------------------------- misc helpers
 
 export function isReadOnlyConversation(projection: ConversationProjection | null | undefined): boolean {
+  if (projection?.replay?.mode === 'replay') return true
   const state = projection?.conversation.state
   return state === 'canceled' || state === 'archived'
 }

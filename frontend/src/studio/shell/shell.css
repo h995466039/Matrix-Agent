@@ -52,17 +52,10 @@
   }
 }
 
-/* Title bar tabs stay reachable with many tabs open. */
+/* Title bar tabs stay reachable with many tabs open. The prototype hides
+   overflowing tabs and lists them from the "更多" menu instead of scrolling. */
 #bar .title-center > .title-tabs {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-
-#bar .title-center > .title-tabs::-webkit-scrollbar {
-  display: none;
+  flex: 0 1 auto;
 }
 
 .title-center,
@@ -86,8 +79,8 @@
   border-radius: 10px;
   background: var(--elevated);
   color: var(--fg);
-  box-shadow: 0 12px 34px #0007;
-  animation: studio-pop 0.14s var(--ease);
+  box-shadow: 0 10px 32px #0005;
+  animation: studio-pop 0.12s var(--ease);
   app-region: no-drag;
   -webkit-app-region: no-drag;
 }
@@ -98,6 +91,17 @@
 
 .studio-menu--projects {
   right: 10px;
+}
+
+.studio-menu .studio-menu__action {
+  margin-top: 3px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  padding-top: 8px;
+}
+
+.studio-menu .studio-menu__action svg {
+  color: var(--accent);
 }
 
 .studio-menu .modal-row {
@@ -134,30 +138,29 @@
 @keyframes studio-pop {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
   }
 }
 
-/* Toast anchored bottom-right with tone accents. */
+/* Toast sits above the status bar in the centre, as in the prototype; the
+   entrance itself is driven by the prototype-style reveal() WAAPI helper. */
 #toast.studio-toast {
-  left: auto;
-  right: 16px;
-  bottom: 40px;
-  translate: none;
+  left: 50%;
+  right: auto;
+  bottom: 52px;
+  translate: -50% 0;
   pointer-events: auto;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  max-width: min(380px, calc(100vw - 32px));
+  max-width: min(440px, calc(100vw - 32px));
   padding: 10px 12px;
-  animation: studio-toast-in 0.2s var(--ease);
-}
-
-@keyframes studio-toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
+  border: 1px solid #46505a;
+  border-radius: 9px;
+  background: #2b3138;
+  box-shadow: 0 10px 32px #0006;
 }
 
 .studio-toast__icon {
@@ -288,6 +291,28 @@
   max-width: 190px;
 }
 
+/* Real generation metrics in the prototype's `Catalog.status()` slot. */
+#status .studio-status-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+  min-width: 0;
+  padding: 3px 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#status .studio-status-metrics:hover:not(:disabled) {
+  color: var(--text);
+}
+
+#status .studio-status-metrics small {
+  font-size: 11px;
+}
+
 #status .studio-version {
   flex: none;
   padding-inline: 3px;
@@ -295,16 +320,251 @@
   font: 11px var(--mono);
 }
 
-@media (max-width: 600px) {
+/* Add-project dialog (real POST /projects). */
+#panel.project-create {
+  width: min(540px, calc(100% - 24px));
+}
+
+#panel.project-create[open] {
+  overflow: hidden;
+}
+
+.studio-project-create {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.studio-project-create .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 16px 18px;
+}
+
+.studio-project-create__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.studio-project-create .cat-field {
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.studio-project-create .cat-field input {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.studio-project-create .cat-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.studio-project-create .cat-notice {
+  margin: 0;
+}
+
+/* Navigation directory side sheets (all projects / chats / bots). */
+#panel.studio-directory .modal-head h2 {
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#panel.studio-directory .modal-head h2 > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#panel.studio-directory .find.studio-directory__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--muted);
+}
+
+#panel.studio-directory .find.studio-directory__search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+
+#panel.studio-directory .studio-directory__search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  outline: none;
+}
+
+#panel.studio-directory .studio-directory__search svg {
+  flex: none;
+  color: var(--muted);
+}
+
+#panel.studio-directory .modal-body {
+  padding: 5px 9px 9px;
+  overscroll-behavior: contain;
+}
+
+#panel.studio-directory .modal-body h3 {
+  padding: 9px 10px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+#panel.studio-directory .modal-row {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 10px;
+  gap: 10px;
+  white-space: normal;
+}
+
+#panel.studio-directory .modal-row > svg:first-child {
+  flex: none;
+  color: var(--accent);
+}
+
+#panel.studio-directory .modal-row .stack {
+  min-width: 0;
+  gap: 2px;
+  text-align: left;
+}
+
+#panel.studio-directory .modal-row b {
+  color: var(--fg);
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+#panel.studio-directory .modal-row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#panel.studio-directory .modal-row .tail {
+  flex: none;
+  width: auto;
+  max-width: 34%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#panel.studio-directory .modal-row:is([aria-current='true'], [aria-pressed='true']) {
+  background: var(--selected);
+  color: var(--fg);
+}
+
+#panel.studio-directory .modal-row:is([aria-current='true'], [aria-pressed='true']) > svg:last-child {
+  color: var(--accent);
+}
+
+.studio-directory__row {
+  gap: 2px;
+  align-items: center;
+}
+
+.studio-directory__row > .modal-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-directory__row > .icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+
+.studio-directory__selected {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+}
+
+#panel.studio-directory .modal-actions {
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 13px;
+}
+
+.studio-directory__count {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 520px) {
+  #panel.studio-directory .modal-head h2 {
+    max-width: 32%;
+  }
+  #panel.studio-directory .modal-row .tail {
+    max-width: 28%;
+  }
+  #panel.studio-directory .modal-actions {
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 1000px) {
   #status .studio-version {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  #status .studio-online {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  #status .studio-status-metrics {
+    gap: 7px;
+    padding-inline: 3px;
+  }
+  #status .studio-status-metrics small {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .studio-menu,
-  #toast.studio-toast,
   .studio-spin {
     animation: none;
   }
+}
+
+html[data-reduce-motion] .studio-menu,
+html[data-reduce-motion] .studio-spin {
+  animation: none;
 }

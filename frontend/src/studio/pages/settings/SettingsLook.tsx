@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check } from 'lucide-react'
+import type { StudioFontScale } from '../../types'
 import { useStudio, useStudioActions } from '../../store'
 import { PrefRow, PrefSection, PrefSwitch, usePersistentBoolean } from '../ui'
 
@@ -12,6 +13,12 @@ const THEMES: Array<{ value: ThemeChoice; label: string }> = [
   { value: 'light', label: '白色' },
   { value: 'dark', label: '深色' },
   { value: 'system', label: '跟随系统' },
+]
+
+const FONT_SCALE_OPTIONS: Array<{ value: StudioFontScale; label: string }> = [
+  { value: 'compact', label: '小' },
+  { value: 'standard', label: '标准' },
+  { value: 'large', label: '大' },
 ]
 
 function readThemeChoice(): ThemeChoice | null {
@@ -130,20 +137,16 @@ export function LookSettings() {
       <PrefSection title="阅读与交互">
         <PrefRow label="对话字号" description="调整消息和输入区的文字大小">
           <div className="pref-options" role="group" aria-label="对话字号">
-            <button
-              type="button"
-              aria-pressed={fontScale === 'standard'}
-              onClick={() => actions.setFontScale('standard')}
-            >
-              标准
-            </button>
-            <button
-              type="button"
-              aria-pressed={fontScale === 'large'}
-              onClick={() => actions.setFontScale('large')}
-            >
-              大
-            </button>
+            {FONT_SCALE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={fontScale === option.value}
+                onClick={() => actions.setFontScale(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
           </div>
         </PrefRow>
         <PrefRow
@@ -174,7 +177,7 @@ export function LayoutSettings() {
   const navWidth = useStudio((s) => s.navWidth)
   const benchWidth = useStudio((s) => s.benchWidth)
   const benchTab = useStudio((s) => s.benchTab)
-  const defaults = navWidth === 248 && benchWidth === 420
+  const defaults = navWidth === 0 && benchWidth === 0
 
   return (
     <>
@@ -195,15 +198,15 @@ export function LayoutSettings() {
         </PrefRow>
         <PrefRow
           label="侧栏宽度"
-          description={`拖动分隔线调整宽度；当前 左侧 ${navWidth}px · 右侧 ${benchWidth}px`}
+          description={`拖动分隔线调整宽度；当前 左侧 ${navWidth > 0 ? `${navWidth}px` : '自动'} · 右侧 ${benchWidth > 0 ? `${benchWidth}px` : '自动'}`}
         >
           <button
             type="button"
             className="btn"
             disabled={defaults}
             onClick={() => {
-              actions.setNavWidth(248)
-              actions.setBenchWidth(420)
+              actions.setNavWidth(0)
+              actions.setBenchWidth(0)
             }}
           >
             还原默认宽度

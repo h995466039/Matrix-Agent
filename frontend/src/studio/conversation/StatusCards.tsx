@@ -15,6 +15,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection } from '../../types'
 import { useStudioActions } from '../store'
 import { formatDateTime, firstLine, isReplayProjection } from './helpers'
+import { useReplayControls } from './useReplayControls'
 
 export interface StatusCardsProps {
   projection: ConversationProjection
@@ -32,6 +33,8 @@ interface CardSpec {
 
 export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
   const actions = useStudioActions()
+  const replayControls = useReplayControls(tabKey)
+  const replayBusy = replayControls.busy !== null
   const refresh = () => {
     void actions.refreshProjection(tabKey)
   }
@@ -79,11 +82,25 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
       ),
       actions: (
         <>
-          <button type="button" className="btn primary" onClick={refresh}>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={replayBusy}
+            onClick={() => void replayControls.returnLive()}
+          >
             <RotateCw size={13} aria-hidden="true" />
-            返回实时
+            {replayControls.busy === 'live' ? '正在返回…' : '返回实时'}
           </button>
-          {refreshBtn('刷新回放')}
+          <button
+            type="button"
+            className="icon conv-card-refresh"
+            title="刷新回放"
+            aria-label="刷新回放"
+            disabled={replayBusy}
+            onClick={refresh}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </button>
         </>
       ),
     })
@@ -117,7 +134,11 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
         </>
       ),
     })
-  } else if (state === 'paused' || projection.activeHoldId || projection.dispatchControl) {
+  } else if (
+    state === 'paused' ||
+    projection.activeHoldId ||
+    projection.dispatchControl?.action === 'hold'
+  ) {
     const hold = projection.dispatchControl
     const reason =
       hold?.reason?.trim() ||

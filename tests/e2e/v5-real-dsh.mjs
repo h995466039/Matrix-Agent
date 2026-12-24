@@ -466,8 +466,8 @@ const report = {
   transport: 'dsh-tui',
   command: traceShim.wrapper,
   realLauncherPath: traceShim.realLauncher,
-  permissionModeForWriteAttempts: 'danger-full-access',
-  permissionModeSource: 'product default (DSH_PERMISSION_MODE unset)',
+  permissionModeForWriteAttempts: 'workspace-write',
+  permissionModeSource: 'product default (DSH_PERMISSION_MODE unset; see docs/DSH_RUNTIME.md)',
   launcherVersion: null,
   runtimeVersion: null,
   harness: null,
@@ -934,11 +934,11 @@ try {
   assert.equal(
     writeCalls.every(
       (entry) =>
-        argValue(entry.args, '--permission-mode') === 'danger-full-access' &&
+        argValue(entry.args, '--permission-mode') === 'workspace-write' &&
         argValue(entry.args, '--approval-policy') === 'never',
     ),
     true,
-    'authorized writes default to danger-full-access and use approval-policy never',
+    'authorized writes default to workspace-write and use approval-policy never',
   )
   assert.equal(
     readOnlyCalls.every((entry) => argValue(entry.args, '--permission-mode') === 'read-only' && argValue(entry.args, '--approval-policy') === 'never'),

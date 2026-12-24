@@ -49,6 +49,13 @@ import {
 import { mapGenerationRow, type GenerationRow, type TurnRow } from './rows.js'
 import { validateSkillBindings } from './skills.js'
 import { StudioGenerationWorker } from './worker.js'
+import { OPENCODE_GO_MODEL_ID } from './opencode-go.js'
+import {
+  isExecutableFilename,
+  isTextAttachmentMime,
+  MAX_INLINE_TEXT_ATTACHMENT_BYTES,
+  MAX_INLINE_TEXT_TOTAL_BYTES,
+} from './attachments.js'
 
 interface StudioLogger {
   info: (obj: unknown, message?: string) => void
@@ -56,9 +63,14 @@ interface StudioLogger {
   error: (obj: unknown, message?: string) => void
 }
 
+interface StudioConfigReader {
+  harness(harness: 'PI' | 'DSH' | 'OPENCODE'): { enabled: boolean }
+}
+
 interface StudioServiceDeps {
   db: RelayDatabase
   events: EventBus
+  config?: StudioConfigReader
   conversations?: WorkConversationService
   logger?: StudioLogger
   chunkDelayMs?: number
@@ -180,24 +192,51 @@ export class StudioService {
     )
   }
 
-  createConversation(payload: {
+  async createConversation(payload: {
     title?: string
     projectIds?: string[]
     space?: { id: string; version: number }
     input?: StudioInput
-  }): {
+  }): Promise<{
     conversation: WorkConversation
     members: ConversationMember[]
     receipt: StudioReceipt | null
-  } {
-    if ((payload.projectIds?.length ?? 0) > 0 || payload.space) {
+  }> {
+    if (payload.space) {
       throw new ApiError(
         422,
         'STUDIO_FEATURE_DISABLED',
-        '当前阶段尚未开放项目关联，请先使用无项目对话。',
-        'Attaching projects is not enabled in this milestone; start with a project-less conversation.',
-        { feature: 'attachProjects', operation: 'create' },
+        '当前阶段尚未开放按空间创建会话。',
+        'Creating a conversation bound to a space is not enabled in this milestone.',
+        { feature: 'spaceBinding', operation: 'create' },
       )
+    }
+    const requestedProjectIds = Array.from(
+      new Set((payload.projectIds ?? []).map((id) => id.trim()).filter(Boolean)),
+    )
+    if (requestedProjectIds.length > STUDIO_LIMITS.projects) {
+      throw new ApiError(
+        422,
+        'VALIDATION_ERROR',
+        `单个会话最多关联 ${STUDIO_LIMITS.projects} 个项目。`,
+        `A conversation can link at most ${STUDIO_LIMITS.projects} projects.`,
+        { maxProjects: STUDIO_LIMITS.projects },
+      )
+    }
+    if (requestedProjectIds.length > 0) {
+      if (!STUDIO_FEATURES.attachProjects) {
+        throw new ApiError(
+          422,
+          'STUDIO_FEATURE_DISABLED',
+          '当前未开放关联项目。',
+          'Attaching projects is disabled.',
+          { feature: 'attachProjects', operation: 'create' },
+        )
+      }
+      for (const projectId of requestedProjectIds) this.requireProjectBrief(projectId)
+    }
+    if (payload.input?.route === 'task') {
+      return this.createConversationWithTask(payload, requestedProjectIds)
     }
     const now = nowIso()
     const conversationId = makeId('CNV')
@@ -206,7 +245,9 @@ export class StudioService {
       : payload.input?.body
         ? cleanTitle(payload.input.body, 40)
         : '新会话'
-    const normalized = payload.input ? this.normalizeInput(payload.input, null) : null
+    const normalized = payload.input
+      ? this.normalizeInput(payload.input, null, requestedProjectIds)
+      : null
     const result = this.db.transaction(() => {
       this.db
         .prepare(
@@ -219,18 +260,151 @@ export class StudioService {
       this.db
         .prepare('INSERT INTO studio_conversations(cid, protocol, created_at, upgraded_at) VALUES (?, 1, ?, NULL)')
         .run(conversationId, now)
+      let linkItems: WorkConversationItem[] = []
+      if (requestedProjectIds.length > 0) {
+        linkItems = this.linkProjectsInTx(
+          conversationId,
+          this.conversationRow(conversationId),
+          requestedProjectIds,
+          '创建会话时加入项目',
+          now,
+          false,
+        ).createdItems
+      }
+      // The conversation and its project members now exist inside this
+      // transaction, so first-input skill bindings get the exact same version,
+      // enabled and project-scope checks as inputs on existing conversations.
+      // Any failure rolls back the whole conversation without residue.
+      if ((normalized?.input.skillBindings?.length ?? 0) > 0) {
+        validateSkillBindings(this.db, conversationId, normalized?.input.skillBindings)
+      }
       const prepared = normalized ? this.createReplyTurnInTx(conversationId, normalized, now) : null
       const row = this.conversationRow(conversationId)
-      return { prepared, row }
+      return { prepared, row, linkItems }
     })
-    if (result.prepared) {
-      this.emitItems(conversationId, [result.prepared.userItem, result.prepared.answerItem], true)
-      this.worker.kick()
-    }
+    const emitted = [
+      ...result.linkItems,
+      ...(result.prepared ? [result.prepared.userItem, result.prepared.answerItem] : []),
+    ]
+    if (emitted.length) this.emitItems(conversationId, emitted, true)
+    if (result.prepared) this.worker.kick()
     return {
       conversation: mapConversation(result.row),
-      members: [],
+      members: this.membersFor(conversationId).map(mapMember),
       receipt: result.prepared?.receipt ?? null,
+    }
+  }
+
+  private async createConversationWithTask(
+    payload: { title?: string; input?: StudioInput },
+    initialProjectIds: string[],
+  ): Promise<{
+    conversation: WorkConversation
+    members: ConversationMember[]
+    receipt: StudioReceipt | null
+  }> {
+    if (!this.deps.conversations) {
+      throw new ApiError(500, 'INTERNAL_ERROR', 'Studio 任务桥接未初始化。', 'Studio task bridge is not configured.')
+    }
+    const input = payload.input
+    if (!input || input.route !== 'task') {
+      throw new ApiError(400, 'VALIDATION_ERROR', '工程任务首条输入必须使用 task 路线。', 'The first engineering input must use the task route.')
+    }
+    if (input.timing === 'steer' || input.targetAttemptId) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        '新建会话没有正在执行的尝试，不能插话。',
+        'A new conversation has no active attempt to steer.',
+      )
+    }
+    if ((input.attachmentIds ?? []).length > 0) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        '新建会话的首条输入不能引用附件；请先创建会话再上传附件。',
+        'A first input cannot reference attachments; create the conversation first, then upload attachments.',
+      )
+    }
+    const now = nowIso()
+    const conversationId = makeId('CNV')
+    const title = payload.title
+      ? cleanTitle(payload.title, 200)
+      : input.body.trim()
+        ? cleanTitle(input.body, 40)
+        : '新会话'
+    const linkItems = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO work_conversations(
+            id, code, title, title_en, space_id, primary_project_id, kind, state, revision,
+            active_mission_id, created_at, updated_at, archived_at, canceled_at
+          ) VALUES (?, ?, ?, ?, NULL, NULL, 'solo', 'active', 0, NULL, ?, ?, NULL, NULL)`,
+        )
+        .run(conversationId, conversationId, title, title, now, now)
+      this.db
+        .prepare('INSERT INTO studio_conversations(cid, protocol, created_at, upgraded_at) VALUES (?, 1, ?, NULL)')
+        .run(conversationId, now)
+      if (!initialProjectIds.length) return [] as WorkConversationItem[]
+      return this.linkProjectsInTx(
+        conversationId,
+        this.conversationRow(conversationId),
+        initialProjectIds,
+        '创建会话时加入项目',
+        now,
+        false,
+      ).createdItems
+    })
+    try {
+      const result = await this.submitTaskInput(conversationId, {
+        expectedConversationRevision: 0,
+        input,
+      })
+      if (linkItems.length) this.emitItems(conversationId, linkItems, false)
+      return {
+        conversation: mapConversation(this.conversationRow(conversationId)),
+        members: this.membersFor(conversationId).map(mapMember),
+        receipt: result.receipt,
+      }
+    } catch (error) {
+      this.cleanupCreatedConversation(conversationId)
+      throw error
+    }
+  }
+
+  private cleanupCreatedConversation(conversationId: string): void {
+    try {
+      this.db.transaction(() => {
+        const row = this.db
+          .prepare('SELECT active_mission_id FROM work_conversations WHERE id = ?')
+          .get(conversationId) as { active_mission_id: string | null } | undefined
+        if (!row) return
+        const missionId = row.active_mission_id
+        this.db
+          .prepare('DELETE FROM studio_turn_projects WHERE turn_id IN (SELECT id FROM studio_turns WHERE cid = ?)')
+          .run(conversationId)
+        this.db.prepare('DELETE FROM studio_turns WHERE cid = ?').run(conversationId)
+        this.db.prepare('DELETE FROM studio_generations WHERE cid = ?').run(conversationId)
+        this.db.prepare('DELETE FROM user_input_queue WHERE work_conversation_id = ?').run(conversationId)
+        this.db.prepare('DELETE FROM work_conversation_items WHERE work_conversation_id = ?').run(conversationId)
+        this.db.prepare('DELETE FROM work_conversation_members WHERE work_conversation_id = ?').run(conversationId)
+        this.db.prepare('DELETE FROM mission_links WHERE work_conversation_id = ?').run(conversationId)
+        this.db.prepare('DELETE FROM studio_conversations WHERE cid = ?').run(conversationId)
+        this.db.prepare('DELETE FROM work_conversations WHERE id = ?').run(conversationId)
+        if (missionId) {
+          const links = this.db
+            .prepare('SELECT COUNT(*) AS count FROM mission_links WHERE mission_id = ?')
+            .get(missionId) as { count: number }
+          if (Number(links.count) === 0) {
+            this.db.prepare('DELETE FROM mission_steps WHERE mission_id = ?').run(missionId)
+            this.db.prepare('DELETE FROM mission_interfaces WHERE mission_id = ?').run(missionId)
+            this.db.prepare('DELETE FROM mission_plans WHERE mission_id = ?').run(missionId)
+            this.db.prepare('DELETE FROM missions WHERE id = ?').run(missionId)
+          }
+        }
+      })
+    } catch (error) {
+      this.logger.warn({ err: error, conversationId }, 'Studio failed to clean up a rejected create')
     }
   }
 
@@ -346,102 +520,9 @@ export class StudioService {
           currentRevision: Number(current.revision),
         })
       }
-      const firstNew = projectRows.get(addedIds[0]!)!
-      let missionId = current.active_mission_id
-      if (!missionId) {
-        missionId = makeId('MSN')
-        const allProjectIds = [...existing.map((member) => member.project_id), ...addedIds]
-        this.db
-          .prepare(
-            `INSERT INTO missions(
-              id, code, name, name_en, status, intent, phase, summary, summary_en, brief, brief_en,
-              owner, owner_en, updated_at, space_id, project_ids_json, dependencies_json, gates_json,
-              coordinator_json, created_at
-            ) VALUES (?, ?, ?, ?, 'watching', 'research', 'analyzing', ?, ?, ?, ?, 'Matrix Agent', 'Matrix Agent',
-              ?, NULL, ?, '[]', '[]', '', ?)`,
-          )
-          .run(
-            missionId,
-            missionId,
-            current.title,
-            current.title,
-            `${firstNew.code} 会话工作回合`,
-            `${firstNew.code} conversation episode`,
-            current.title,
-            current.title,
-            now,
-            JSON.stringify(allProjectIds),
-            now,
-          )
-        this.db
-          .prepare(
-            `INSERT INTO mission_links(work_conversation_id, mission_id, episode, role, owner, created_at, updated_at)
-             VALUES (?, ?, COALESCE((SELECT MAX(episode) FROM mission_links WHERE work_conversation_id = ?), 0) + 1, 'primary', 'v5', ?, ?)`,
-          )
-          .run(conversationId, missionId, conversationId, now, now)
-      }
-      for (let index = 0; index < addedIds.length; index += 1) {
-        const project = projectRows.get(addedIds[index]!)!
-        const agent = project.defaultAgentId
-          ? (this.db.prepare('SELECT * FROM custom_agents WHERE id = ?').get(project.defaultAgentId) as
-              | Record<string, unknown>
-              | undefined)
-          : undefined
-        this.db
-          .prepare(
-            `INSERT INTO work_conversation_members(
-              id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-          )
-          .run(
-            makeId('MEM'),
-            conversationId,
-            project.id,
-            typeof agent?.id === 'string' ? agent.id : null,
-            typeof agent?.name === 'string' && agent.name.trim() ? agent.name : project.name,
-            typeof agent?.role === 'string' && agent.role.trim() ? agent.role : project.code,
-            now,
-            now,
-          )
-        const missionRow = this.db
-          .prepare('SELECT project_ids_json FROM missions WHERE id = ?')
-          .get(missionId) as { project_ids_json: string } | undefined
-        if (missionRow) {
-          const currentProjects = parseJson<string[]>(missionRow.project_ids_json, [])
-          if (!currentProjects.includes(project.id)) {
-            this.db
-              .prepare('UPDATE missions SET project_ids_json = ?, updated_at = ? WHERE id = ?')
-              .run(JSON.stringify([...currentProjects, project.id]), now, missionId)
-          }
-        }
-        const item = this.journal.appendItem(conversationId, {
-          kind: 'system',
-          sourceType: 'member_include',
-          sourceId: project.id,
-          sourceKey: `studio:include:${project.id}:${now}:${index}`,
-          authorRef: 'user',
-          body: `加入项目 ${project.code}（${project.name}）：${purpose}。`,
-          payload: {
-            projectId: project.id,
-            projectCode: project.code,
-            purpose,
-            access: 'read-only',
-            source: 'studio',
-          },
-          emit: false,
-        })
-        createdItems.push(item)
-      }
-      const primaryProjectId = current.primary_project_id ?? addedIds[0]!
-      const totalProjects = existing.length + addedIds.length
-      this.db
-        .prepare(
-          `UPDATE work_conversations
-           SET primary_project_id = ?, active_mission_id = ?, kind = ?, revision = revision + 1, updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(primaryProjectId, missionId, totalProjects > 1 ? 'team' : 'solo', now, conversationId)
-      return this.conversationRow(conversationId)
+      const linked = this.linkProjectsInTx(conversationId, current, addedIds, purpose, now, true)
+      createdItems.push(...linked.createdItems)
+      return linked.row
     })
     for (const item of createdItems) {
       this.events.emit('item.updated', { conversationId, item }, { conversationId })
@@ -452,6 +533,124 @@ export class StudioService {
       members: this.membersFor(conversationId).map(mapMember),
       addedProjectIds: addedIds,
     }
+  }
+
+  private linkProjectsInTx(
+    conversationId: string,
+    current: ConversationRow,
+    projectIds: string[],
+    purpose: string,
+    now: string,
+    bumpRevision: boolean,
+  ): { row: ConversationRow; createdItems: WorkConversationItem[] } {
+    const existing = this.membersFor(conversationId)
+    const firstNew = this.requireProjectBrief(projectIds[0]!)
+    let missionId = current.active_mission_id
+    if (!missionId) {
+      missionId = makeId('MSN')
+      const allProjectIds = [...existing.map((member) => member.project_id), ...projectIds]
+      this.db
+        .prepare(
+          `INSERT INTO missions(
+            id, code, name, name_en, status, intent, phase, summary, summary_en, brief, brief_en,
+            owner, owner_en, updated_at, space_id, project_ids_json, dependencies_json, gates_json,
+            coordinator_json, created_at
+          ) VALUES (?, ?, ?, ?, 'watching', 'research', 'analyzing', ?, ?, ?, ?, 'Matrix Agent', 'Matrix Agent',
+            ?, NULL, ?, '[]', '[]', '', ?)`,
+        )
+        .run(
+          missionId,
+          missionId,
+          current.title,
+          current.title,
+          `${firstNew.code} 会话工作回合`,
+          `${firstNew.code} conversation episode`,
+          current.title,
+          current.title,
+          now,
+          JSON.stringify(allProjectIds),
+          now,
+        )
+      this.db
+        .prepare(
+          `INSERT INTO mission_links(work_conversation_id, mission_id, episode, role, owner, created_at, updated_at)
+           VALUES (?, ?, COALESCE((SELECT MAX(episode) FROM mission_links WHERE work_conversation_id = ?), 0) + 1, 'primary', 'v5', ?, ?)`,
+        )
+        .run(conversationId, missionId, conversationId, now, now)
+    }
+    const createdItems: WorkConversationItem[] = []
+    for (let index = 0; index < projectIds.length; index += 1) {
+      const project = this.requireProjectBrief(projectIds[index]!)
+      const agent = project.defaultAgentId
+        ? (this.db.prepare('SELECT * FROM custom_agents WHERE id = ?').get(project.defaultAgentId) as
+            | Record<string, unknown>
+            | undefined)
+        : undefined
+      this.db
+        .prepare(
+          `INSERT INTO work_conversation_members(
+            id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+        )
+        .run(
+          makeId('MEM'),
+          conversationId,
+          project.id,
+          typeof agent?.id === 'string' ? agent.id : null,
+          typeof agent?.name === 'string' && agent.name.trim() ? agent.name : project.name,
+          typeof agent?.role === 'string' && agent.role.trim() ? agent.role : project.code,
+          now,
+          now,
+        )
+      const missionRow = this.db
+        .prepare('SELECT project_ids_json FROM missions WHERE id = ?')
+        .get(missionId) as { project_ids_json: string } | undefined
+      if (missionRow) {
+        const currentProjects = parseJson<string[]>(missionRow.project_ids_json, [])
+        if (!currentProjects.includes(project.id)) {
+          this.db
+            .prepare('UPDATE missions SET project_ids_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify([...currentProjects, project.id]), now, missionId)
+        }
+      }
+      const item = this.journal.appendItem(conversationId, {
+        kind: 'system',
+        sourceType: 'member_include',
+        sourceId: project.id,
+        sourceKey: `studio:include:${project.id}:${now}:${index}`,
+        authorRef: 'user',
+        body: `加入项目 ${project.code}（${project.name}）：${purpose}。`,
+        payload: {
+          projectId: project.id,
+          projectCode: project.code,
+          purpose,
+          access: 'read-only',
+          source: 'studio',
+        },
+        emit: false,
+      })
+      createdItems.push(item)
+    }
+    const primaryProjectId = current.primary_project_id ?? projectIds[0]!
+    const totalProjects = existing.length + projectIds.length
+    if (bumpRevision) {
+      this.db
+        .prepare(
+          `UPDATE work_conversations
+           SET primary_project_id = ?, active_mission_id = ?, kind = ?, revision = revision + 1, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(primaryProjectId, missionId, totalProjects > 1 ? 'team' : 'solo', now, conversationId)
+    } else {
+      this.db
+        .prepare(
+          `UPDATE work_conversations
+           SET primary_project_id = ?, active_mission_id = ?, kind = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(primaryProjectId, missionId, totalProjects > 1 ? 'team' : 'solo', now, conversationId)
+    }
+    return { row: this.conversationRow(conversationId), createdItems }
   }
 
   async submitTaskInput(
@@ -495,6 +694,7 @@ export class StudioService {
       expectedRevision: {
         conversationRevision: body.expectedConversationRevision,
         target: targetKeyOf(prepared.target),
+        targetHarness: prepared.target.kind === 'engine' ? prepared.target.harness : null,
         projectIds: prepared.projectIds,
       },
       author: 'user',
@@ -979,6 +1179,202 @@ export class StudioService {
     }
   }
 
+  private studioPlanContext(
+    conversationId: string,
+    missionId: string | null,
+  ): {
+    plan: { id: string; version: number; state: string; mission_id: string }
+    authorization: {
+      id: string
+      plan_id: string
+      plan_version: number
+      digest: string
+      scope_json: string
+      authorized_at: string
+    } | null
+    authorizationValid: boolean
+  } | null {
+    if (!missionId) return null
+    const plan = this.db
+      .prepare(
+        `SELECT id, version, state, mission_id FROM mission_plans
+         WHERE mission_id = ? ORDER BY version DESC, created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(missionId) as
+      | { id: string; version: number; state: string; mission_id: string }
+      | undefined
+    if (!plan) return null
+    const authorization = this.db
+      .prepare(
+        `SELECT id, plan_id, plan_version, digest, scope_json, authorized_at
+         FROM conversation_plan_authorizations
+         WHERE work_conversation_id = ? AND plan_id = ?
+         ORDER BY authorized_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(conversationId, plan.id) as
+      | {
+          id: string
+          plan_id: string
+          plan_version: number
+          digest: string
+          scope_json: string
+          authorized_at: string
+        }
+      | undefined
+    const auth = authorization ?? null
+    const authorizationValid =
+      !!auth && !['proposed', 'draft', 'superseded', 'canceled', 'returned', 'rejected'].includes(plan.state)
+    return { plan, authorization: auth, authorizationValid }
+  }
+
+  private studioPendingReasons(
+    conversationId: string,
+    activeMission: string | null,
+    planContext: ReturnType<StudioService['studioPlanContext']>,
+  ): StudioView['pendingReasons'] {
+    const pendingReasons = new Set<StudioView['pendingReasons'][number]>()
+    if (!activeMission) return []
+    const plan = planContext?.plan
+    const authorized = !!planContext?.authorizationValid
+    if (
+      plan &&
+      !authorized &&
+      !['superseded', 'rejected', 'implemented', 'authorized', 'executing', 'done'].includes(plan.state)
+    ) {
+      pendingReasons.add('authorize')
+    }
+    const decisions = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM conversation_cases
+         WHERE work_conversation_id = ? AND state IN ('sent', 'answered', 'escalated', 'decided')`,
+      )
+      .get(conversationId) as { count: number }
+    if (Number(decisions.count) > 0) pendingReasons.add('decision')
+    const recovery = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM run_attempts
+         WHERE work_conversation_id = ? AND recovery_review_state IN ('unreviewed', 'cleanup_required')`,
+      )
+      .get(conversationId) as { count: number }
+    if (Number(recovery.count) > 0) pendingReasons.add('recovery')
+    const delivery = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM delivery_revisions
+         WHERE work_conversation_id = ? AND state = 'pending'`,
+      )
+      .get(conversationId) as { count: number }
+    if (Number(delivery.count) > 0) pendingReasons.add('delivery')
+    const failedJobs = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM conversation_coordinator_jobs
+         WHERE work_conversation_id = ? AND state = 'failed'`,
+      )
+      .get(conversationId) as { count: number }
+    if (Number(failedJobs.count) > 0) pendingReasons.add('failure')
+    return [...pendingReasons]
+  }
+
+  private studioPermissions(
+    members: MemberRow[],
+    planContext: ReturnType<StudioService['studioPlanContext']>,
+  ): StudioView['permissions'] {
+    const auth = planContext?.authorizationValid ? planContext.authorization : null
+    const readProjects = new Set<string>()
+    const writeProjects = new Set<string>()
+    if (auth) {
+      const scope = parseJson<{ steps?: Array<{ projectId?: unknown; access?: unknown }> }>(
+        auth.scope_json,
+        {},
+      )
+      for (const step of Array.isArray(scope.steps) ? scope.steps : []) {
+        if (typeof step.projectId !== 'string' || !step.projectId) continue
+        if (step.access === 'write') {
+          writeProjects.add(step.projectId)
+          readProjects.delete(step.projectId)
+        } else if (!writeProjects.has(step.projectId)) {
+          readProjects.add(step.projectId)
+        }
+      }
+    }
+    return members.map((member) => {
+      const projectId = member.project_id
+      if (auth && writeProjects.has(projectId)) {
+        return {
+          projectId,
+          access: 'write' as const,
+          planId: auth.plan_id,
+          allowedPaths: [],
+          reason: `已授权方案 v${Number(planContext!.plan.version)} 的写入步骤（摘要 ${auth.digest.slice(0, 12)}）；未记录文件级白名单`,
+        }
+      }
+      if (auth && readProjects.has(projectId)) {
+        return {
+          projectId,
+          access: 'read' as const,
+          planId: auth.plan_id,
+          allowedPaths: [],
+          reason: `已授权方案 v${Number(planContext!.plan.version)} 的只读步骤`,
+        }
+      }
+      return {
+        projectId,
+        access: 'read' as const,
+        planId: null,
+        allowedPaths: [],
+        reason: '只读调查；写入需审阅并授权具体方案',
+      }
+    })
+  }
+
+  private studioPlanScope(
+    planContext: ReturnType<StudioService['studioPlanContext']>,
+  ): StudioView['planScope'] {
+    if (!planContext) return null
+    const steps = this.db
+      .prepare(
+        `SELECT s.id, s.project_id, s.access, COALESCE(r.base_commit, '') AS base_commit
+         FROM mission_steps s
+         LEFT JOIN runs r ON r.id = s.run_id
+         WHERE s.plan_id = ?
+         ORDER BY s.order_index ASC, s.rowid ASC`,
+      )
+      .all(planContext.plan.id) as Array<{
+      id: string
+      project_id: string
+      access: string | null
+      base_commit: string | null
+    }>
+    const contracts = this.db
+      .prepare(
+        `SELECT id, provider_step_id, consumer_step_id FROM mission_interfaces
+         WHERE plan_id = ? ORDER BY id ASC`,
+      )
+      .all(planContext.plan.id) as Array<{
+      id: string
+      provider_step_id: string | null
+      consumer_step_id: string | null
+    }>
+    return {
+      planId: planContext.plan.id,
+      version: Number(planContext.plan.version),
+      steps: steps.map((step) => ({
+        stepId: step.id,
+        projectId: step.project_id,
+        baseCommit: step.base_commit ?? '',
+        access: step.access === 'read' ? ('read' as const) : ('write' as const),
+        allowedPaths: [],
+        checkIds: [],
+        environment: 'isolated' as const,
+        contractIds: contracts
+          .filter(
+            (contract) =>
+              contract.provider_step_id === step.id || contract.consumer_step_id === step.id,
+          )
+          .map((contract) => contract.id),
+      })),
+    }
+  }
+
   private studioView(conversationId: string): StudioView {
     const row = this.conversationRow(conversationId)
     const latestTurn = this.latestTurnRow(conversationId)
@@ -986,49 +1382,7 @@ export class StudioService {
     const latestGeneration = latestTurn ? this.latestGenerationForTurn(conversationId, latestTurn.id) : undefined
     const members = this.membersFor(conversationId)
     const activeMission = row.active_mission_id
-    const pendingReasons = new Set<StudioView['pendingReasons'][number]>()
-    if (activeMission) {
-      const plan = this.db
-        .prepare(
-          `SELECT p.id, p.state,
-             EXISTS(SELECT 1 FROM conversation_plan_authorizations a
-               WHERE a.plan_id = p.id AND a.work_conversation_id = ?) AS authorized
-           FROM mission_plans p
-           WHERE p.mission_id = ? ORDER BY p.version DESC, p.created_at DESC LIMIT 1`,
-        )
-        .get(conversationId, activeMission) as { id: string; state: string; authorized: number } | undefined
-      if (plan && !plan.authorized && !['superseded', 'proposed', 'draft'].includes(plan.state)) {
-        pendingReasons.add('authorize')
-      }
-      const decisions = this.db
-        .prepare(
-          `SELECT COUNT(*) AS count FROM conversation_cases
-           WHERE work_conversation_id = ? AND state IN ('sent', 'answered', 'escalated', 'decided')`,
-        )
-        .get(conversationId) as { count: number }
-      if (Number(decisions.count) > 0) pendingReasons.add('decision')
-      const recovery = this.db
-        .prepare(
-          `SELECT COUNT(*) AS count FROM run_attempts
-           WHERE work_conversation_id = ? AND recovery_review_state IN ('unreviewed', 'cleanup_required')`,
-        )
-        .get(conversationId) as { count: number }
-      if (Number(recovery.count) > 0) pendingReasons.add('recovery')
-      const delivery = this.db
-        .prepare(
-          `SELECT COUNT(*) AS count FROM delivery_revisions
-           WHERE work_conversation_id = ? AND state = 'pending'`,
-        )
-        .get(conversationId) as { count: number }
-      if (Number(delivery.count) > 0) pendingReasons.add('delivery')
-      const failedJobs = this.db
-        .prepare(
-          `SELECT COUNT(*) AS count FROM conversation_coordinator_jobs
-           WHERE work_conversation_id = ? AND state = 'failed'`,
-        )
-        .get(conversationId) as { count: number }
-      if (Number(failedJobs.count) > 0) pendingReasons.add('failure')
-    }
+    const planContext = this.studioPlanContext(conversationId, activeMission)
     return {
       protocol: 1,
       activeGeneration: active ? mapGenerationRow(active) : null,
@@ -1043,15 +1397,9 @@ export class StudioService {
         isTerminalGeneration(latestGeneration.state) &&
         !active,
       canStopGeneration: STUDIO_FEATURES.stop && !!active,
-      pendingReasons: [...pendingReasons],
-      permissions: members.map((member) => ({
-        projectId: member.project_id,
-        access: 'read' as const,
-        planId: null,
-        allowedPaths: [],
-        reason: '只读调查；写入需审阅并授权具体方案',
-      })),
-      planScope: null,
+      pendingReasons: this.studioPendingReasons(conversationId, activeMission, planContext),
+      permissions: this.studioPermissions(members, planContext),
+      planScope: this.studioPlanScope(planContext),
     }
   }
 
@@ -1059,11 +1407,13 @@ export class StudioService {
     const latestTurn = this.latestTurnRow(conversationId)
     const active = this.activeGenerationFor(conversationId)
     const members = this.membersFor(conversationId)
+    const row = this.conversationRow(conversationId)
+    const planContext = this.studioPlanContext(conversationId, row.active_mission_id)
     return {
       lastTargetName: latestTurn ? targetNameFromTurn(latestTurn) : '',
       projectCodes: members.map((member) => member.project_code ?? ''),
       activeGenerationId: active?.id ?? null,
-      pendingReasons: [],
+      pendingReasons: this.studioPendingReasons(conversationId, row.active_mission_id, planContext),
     }
   }
 
@@ -1098,15 +1448,29 @@ export class StudioService {
         'A first input cannot reference attachments; create the conversation first, then upload and send.',
       )
     }
-    const rows: Array<{ id: string; mime: string; size_bytes: number; state: string; expires_at: string | null }> = []
+    const rows: Array<{
+      id: string
+      filename: string
+      mime: string
+      size_bytes: number
+      state: string
+      expires_at: string | null
+    }> = []
     for (const attachmentId of unique) {
       const row = this.db
         .prepare(
-          `SELECT id, mime, size_bytes, state, expires_at FROM attachments
+          `SELECT id, filename, mime, size_bytes, state, expires_at FROM attachments
            WHERE id = ? AND work_conversation_id = ? AND state <> 'deleted'`,
         )
         .get(attachmentId, conversationId) as
-        | { id: string; mime: string; size_bytes: number; state: string; expires_at: string | null }
+        | {
+            id: string
+            filename: string
+            mime: string
+            size_bytes: number
+            state: string
+            expires_at: string | null
+          }
         | undefined
       if (!row) throw notFound('附件', attachmentId)
       if (row.state !== 'ready') {
@@ -1120,8 +1484,60 @@ export class StudioService {
       }
       rows.push(row)
     }
+    const isOpenCodeGoText = target.kind === 'model' && target.id === OPENCODE_GO_MODEL_ID
     const images = rows.filter((row) => row.mime.toLowerCase().startsWith('image/'))
-    if (images.length) {
+    if (isOpenCodeGoText) {
+      if (images.length) {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `当前模型仅支持小型纯文本/代码附件，不支持图片附件。`,
+          `The selected text-only model does not support image attachments.`,
+          { target: targetKeyOf(target), mime: images[0]?.mime ?? null },
+        )
+      }
+      let totalBytes = 0
+      for (const row of rows) {
+        const mime = row.mime.toLowerCase()
+        if (isExecutableFilename(row.filename)) {
+          throw new ApiError(
+            422,
+            'ATTACHMENT_INVALID',
+            `附件 ${row.filename} 是可执行文件，不能发送给文本模型。`,
+            `Executable attachment ${row.filename} cannot be sent to the text-only model.`,
+            { attachmentId: row.id, filename: row.filename },
+          )
+        }
+        if (!isTextAttachmentMime(mime)) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            `模型 ${target.name} 仅支持小型纯文本/代码附件，不支持 ${mime}。`,
+            `Model ${target.name} only accepts small plain-text/code attachments, not ${mime}.`,
+            { attachmentId: row.id, mime },
+          )
+        }
+        if (Number(row.size_bytes) > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            `文本附件 ${row.filename} 超过单文件 ${MAX_INLINE_TEXT_ATTACHMENT_BYTES} 字节上限。`,
+            `Text attachment ${row.filename} exceeds the ${MAX_INLINE_TEXT_ATTACHMENT_BYTES}-byte inline limit.`,
+            { attachmentId: row.id, sizeBytes: Number(row.size_bytes), maxBytes: MAX_INLINE_TEXT_ATTACHMENT_BYTES },
+          )
+        }
+        totalBytes += Number(row.size_bytes)
+      }
+      if (totalBytes > MAX_INLINE_TEXT_TOTAL_BYTES) {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `文本附件总大小超过 ${MAX_INLINE_TEXT_TOTAL_BYTES} 字节上限。`,
+          `Text attachments exceed the ${MAX_INLINE_TEXT_TOTAL_BYTES}-byte total inline limit.`,
+          { totalBytes, maxTotalBytes: MAX_INLINE_TEXT_TOTAL_BYTES },
+        )
+      }
+    } else if (images.length) {
       if (!STUDIO_FEATURES.visionInput || !model || !model.mimeTypes.length) {
         throw new ApiError(
           422,
@@ -1147,13 +1563,18 @@ export class StudioService {
         }
       }
     }
-    if (!body && !images.length) {
+    const textAttachments = rows.filter((row) => isTextAttachmentMime(row.mime))
+    if (!body && !images.length && !textAttachments.length) {
       throw new ApiError(400, 'VALIDATION_ERROR', '纯图回复至少需要一张就绪图片。', 'A body-less reply requires at least one ready image.')
     }
     return rows.map((row) => ({ id: row.id, mime: row.mime, sizeBytes: Number(row.size_bytes) }))
   }
 
-  private normalizeInput(input: StudioInput, conversationId: string | null): NormalizedInput {
+  private normalizeInput(
+    input: StudioInput,
+    conversationId: string | null,
+    initialProjectIds: string[] = [],
+  ): NormalizedInput {
     if (input.route !== 'reply') {
       throw new ApiError(
         422,
@@ -1185,14 +1606,32 @@ export class StudioService {
         { allowedIntents: ['ask', 'plan'], intent },
       )
     }
-    if ((input.projectIds?.length ?? 0) > 0) {
+    const projectIds = Array.from(
+      new Set((input.projectIds ?? []).map((id) => id.trim()).filter(Boolean)),
+    )
+    if (projectIds.length > STUDIO_LIMITS.projects) {
       throw new ApiError(
         422,
-        'TARGET_SCOPE_MISMATCH',
-        '当前无项目会话不能指定项目范围。',
-        'A project-less conversation cannot select projects yet.',
-        { projectIds: input.projectIds },
+        'VALIDATION_ERROR',
+        `本轮最多选择 ${STUDIO_LIMITS.projects} 个项目。`,
+        `A turn may select at most ${STUDIO_LIMITS.projects} projects.`,
+        { maxProjects: STUDIO_LIMITS.projects, projectIds },
       )
+    }
+    if (projectIds.length > 0) {
+      const allowed = conversationId
+        ? new Set(this.membersFor(conversationId).map((member) => member.project_id))
+        : new Set(initialProjectIds)
+      const invalidProjectIds = projectIds.filter((projectId) => !allowed.has(projectId))
+      if (invalidProjectIds.length > 0) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          '所选项目不属于当前会话，请先为会话添加项目。',
+          'Selected projects are not linked to this conversation.',
+          { invalidProjectIds, projectIds },
+        )
+      }
     }
     if ((input.refs?.length ?? 0) > 0) {
       if (!conversationId) {
@@ -1205,10 +1644,7 @@ export class StudioService {
       }
       this.mapStudioRefs(input.refs ?? [], conversationId, [])
     }
-    if ((input.skillBindings?.length ?? 0) > 0) {
-      if (!conversationId) {
-        throw new ApiError(400, 'VALIDATION_ERROR', '新建会话的首条输入不能绑定技能。', 'A first input cannot bind skills.')
-      }
+    if ((input.skillBindings?.length ?? 0) > 0 && conversationId) {
       validateSkillBindings(this.db, conversationId, input.skillBindings)
     }
     const target = requireTarget(this.db, input.target, conversationId ?? undefined)
@@ -1277,7 +1713,7 @@ export class StudioService {
     const cleanInput: StudioInput = {
       ...input,
       body,
-      projectIds: [],
+      projectIds,
       intent,
       context: context as unknown as StudioInput['context'],
     }
@@ -1292,6 +1728,7 @@ export class StudioService {
       modelVersion: target.kind === 'team' ? null : (model?.version ?? null),
       reasoningEffort: input.reasoningEffort ?? null,
       models: target.models,
+      projectIds,
       body: cleanInput.body,
       attachmentIds: attachments.map((attachment) => attachment.id),
     }
@@ -1331,7 +1768,7 @@ export class StudioService {
         target: targetKey,
         targetName: normalized.target.name,
         modelId: normalized.modelId,
-        projectIds: [],
+        projectIds: normalized.input.projectIds ?? [],
         context: normalized.context,
         refs: normalized.input.refs ?? [],
         attachmentIds: normalized.input.attachmentIds ?? [],
@@ -1381,7 +1818,7 @@ export class StudioService {
       userItemId: userItem.id,
       userSeq: userItem.seq,
       target: targetKey,
-      projectIds: [],
+      projectIds: normalized.input.projectIds ?? [],
       modelId: normalized.modelId,
       modelVersion: normalized.modelVersion,
       harness: normalized.target.harness,
@@ -1673,15 +2110,33 @@ export class StudioService {
           { projectId, target: targetKeyOf(target), memberId: member.id },
         )
       }
-      if (target.kind === 'engine' && target.harness) {
+      if (target.kind === 'engine') {
         const project = this.requireProjectBrief(projectId)
-        if (project.allowedHarnesses.length && !project.allowedHarnesses.includes(target.harness)) {
+        if (!target.harness) {
+          throw new ApiError(
+            422,
+            'TARGET_SCOPE_MISMATCH',
+            `引擎目标 ${target.name} 未声明 harness，不能执行工程任务。`,
+            `Engine target ${target.name} has no harness and cannot run engineering tasks.`,
+            { projectId, target: targetKeyOf(target) },
+          )
+        }
+        if (!project.allowedHarnesses.includes(target.harness)) {
           throw new ApiError(
             422,
             'TARGET_SCOPE_MISMATCH',
             `项目 ${project.code} 不允许使用引擎 ${target.harness}。`,
             `Project ${project.code} does not allow engine ${target.harness}.`,
-            { projectId, harness: target.harness },
+            { projectId, harness: target.harness, allowedHarnesses: project.allowedHarnesses },
+          )
+        }
+        if (this.deps.config && !this.deps.config.harness(target.harness).enabled) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            `引擎 ${target.harness} 已在平台配置中禁用。`,
+            `Engine ${target.harness} is disabled in the platform configuration.`,
+            { projectId, harness: target.harness, reason: 'harness_disabled' },
           )
         }
       }

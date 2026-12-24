@@ -6,8 +6,11 @@ import { ApiError, notFound, type ErrorCode } from '../errors.js'
 import { makeId, nowIso, parseJson } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
+import type { StudioInput, StudioReceipt, StudioSelectedTarget } from '../types/studio.js'
 import { withStudioIdempotency, requireStudioConversationRow } from './http.js'
 import { seedStudioCatalog } from './catalog.js'
+import type { StudioService } from './service.js'
+import type { WorkConversationService } from '../work-conversation/service.js'
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -42,6 +45,8 @@ CREATE TABLE IF NOT EXISTS studio_workflow_runs (
   workers_json TEXT NOT NULL DEFAULT '{}',
   approval TEXT NOT NULL DEFAULT 'auto',
   execute INTEGER NOT NULL DEFAULT 0,
+  preview INTEGER NOT NULL DEFAULT 0,
+  preview_reason TEXT,
   state TEXT NOT NULL,
   revision INTEGER NOT NULL DEFAULT 1,
   steps_json TEXT NOT NULL DEFAULT '[]',
@@ -102,6 +107,10 @@ CREATE TABLE IF NOT EXISTS studio_automation_runs (
   precheck_result_json TEXT,
   conversation_id TEXT,
   turn_id TEXT,
+  input_id TEXT,
+  scheduler_kind TEXT,
+  scheduler_generation_id TEXT,
+  preview INTEGER NOT NULL DEFAULT 0,
   reused INTEGER NOT NULL DEFAULT 0,
   error TEXT,
   owner_json TEXT NOT NULL DEFAULT '{}',
@@ -116,6 +125,24 @@ CREATE TABLE IF NOT EXISTS studio_automation_runs (
 CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_automation ON studio_automation_runs(automation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_automation_runs(conversation_id);
 `)
+
+  // Existing databases created before the preview/scheduler linkage columns.
+  const columns: Array<[string, string, string]> = [
+    ['studio_workflow_runs', 'preview', 'INTEGER NOT NULL DEFAULT 0'],
+    ['studio_workflow_runs', 'preview_reason', 'TEXT'],
+    ['studio_automation_runs', 'input_id', 'TEXT'],
+    ['studio_automation_runs', 'scheduler_kind', 'TEXT'],
+    ['studio_automation_runs', 'scheduler_generation_id', 'TEXT'],
+    ['studio_automation_runs', 'preview', 'INTEGER NOT NULL DEFAULT 0'],
+  ]
+  for (const [table, column, definition] of columns) {
+    const existing = db
+      .prepare(`SELECT 1 AS found FROM pragma_table_info('${table}') WHERE name = ?`)
+      .get(column) as { found: number } | undefined
+    if (!existing) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -123,8 +150,12 @@ CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_aut
 // ---------------------------------------------------------------------------
 
 const WORKFLOW_GRAPH_INVALID = 'WORKFLOW_GRAPH_INVALID' as ErrorCode
-const ACTIVE_RUN_STATES = ['planning', 'running', 'paused', 'waiting_decision', 'waiting_reply'] as const
+const ACTIVE_RUN_STATES = ['planning', 'queued', 'running', 'paused', 'waiting_decision', 'waiting_reply'] as const
 const TERMINAL_RUN_STATES = new Set(['completed', 'stopped', 'failed', 'rejected', 'canceled'])
+const WORKFLOW_PREVIEW_REASON =
+  '目标驱动规则编排仅用于预演：不会真实派发或执行步骤，也不会产生真实执行结果。请将预演计划导入手动工作流编辑器，核对目标与项目并保存后，再由受控任务调度器运行。'
+const AUTOMATION_PRECHECK_UNAVAILABLE =
+  '受管预检执行器尚未接入受控调度：为避免在未隔离工作区运行命令或伪造预检结果，本次正式运行未启动。'
 
 type TargetKind = 'model' | 'engine' | 'agent' | 'bot' | 'team'
 
@@ -140,6 +171,8 @@ interface TargetRow {
   version: number
   name: string
   enabled: number
+  config_json: string
+  default_model_id: string | null
 }
 
 interface DefinitionStep {
@@ -158,6 +191,18 @@ interface AttemptMessage {
   time: string
 }
 
+interface StepDispatch {
+  route: 'task' | 'reply'
+  conversationId: string
+  clientId: string
+  turnId: string
+  inputId?: string
+  generationId?: string
+  projectId?: string
+  target: TargetKey
+  submittedAt: string
+}
+
 interface RunAttempt {
   attemptId: string
   state: string
@@ -166,6 +211,9 @@ interface RunAttempt {
   tools: unknown[]
   output: unknown
   error: string | null
+  dispatch?: StepDispatch
+  dispatchStartedAt?: string
+  schedulerAttemptId?: string | null
 }
 
 interface RunStep {
@@ -208,6 +256,8 @@ interface WorkflowRunRow {
   workers_json: string
   approval: string
   execute: number
+  preview: number
+  preview_reason: string | null
   state: string
   revision: number
   steps_json: string
@@ -275,6 +325,10 @@ interface AutomationRunRow {
   precheck_result_json: string | null
   conversation_id: string | null
   turn_id: string | null
+  input_id: string | null
+  scheduler_kind: string | null
+  scheduler_generation_id: string | null
+  preview: number
   reused: number
   error: string | null
   owner_json: string
@@ -318,6 +372,10 @@ interface AutomationRunDetail {
   precheckResult: PrecheckResult | null
   conversationId: string | null
   turnId: string | null
+  inputId: string | null
+  schedulerKind: string | null
+  generationId: string | null
+  preview: boolean
   reused: boolean
   error: string | null
   startedAt: string
@@ -548,6 +606,9 @@ function mapWorkflowRunRow(row: WorkflowRunRow): Record<string, unknown> {
     workers: parseJson<Record<string, unknown>>(row.workers_json, {}),
     approval: row.approval,
     execute: Boolean(row.execute),
+    preview: Boolean(row.preview),
+    previewReason: row.preview_reason,
+    executionMode: Boolean(row.preview) ? 'preview' : 'scheduler',
     state: row.state,
     revision: Number(row.revision),
     steps,
@@ -609,6 +670,10 @@ function mapAutomationRunRow(row: AutomationRunRow): AutomationRunDetail {
     precheckResult: parseJson<PrecheckResult | null>(row.precheck_result_json, null),
     conversationId: row.conversation_id,
     turnId: row.turn_id,
+    inputId: row.input_id,
+    schedulerKind: row.scheduler_kind,
+    generationId: row.scheduler_generation_id,
+    preview: Boolean(row.preview) || row.state === 'previewed',
     reused: Boolean(row.reused),
     error: row.error,
     startedAt: row.started_at,
@@ -660,7 +725,7 @@ function isGate(step: { gate?: boolean | string }): boolean {
 function findTargetRow(db: RelayDatabase, key: TargetKey): TargetRow | undefined {
   return db
     .prepare(
-      `SELECT id, kind, version, name, enabled FROM studio_targets
+      `SELECT id, kind, version, name, enabled, config_json, default_model_id FROM studio_targets
        WHERE kind = ? AND id = ? AND version = ? AND enabled = 1`,
     )
     .get(key.kind, key.id, key.version) as TargetRow | undefined
@@ -685,12 +750,79 @@ function pickCatalogTarget(
 ): TargetRow | undefined {
   return db
     .prepare(
-      `SELECT id, kind, version, name, enabled FROM studio_targets
+      `SELECT id, kind, version, name, enabled, config_json, default_model_id FROM studio_targets
        WHERE enabled = 1 AND kind = ?
        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC, version DESC LIMIT 1`,
     )
     .get(kind, preferredId) as TargetRow | undefined
 }
+
+function targetRoutes(row: TargetRow): string[] {
+  const config = parseJson<{ routes?: unknown }>(row.config_json, {})
+  return Array.isArray(config.routes)
+    ? config.routes.filter((route): route is string => typeof route === 'string')
+    : []
+}
+
+function targetReplyModelId(target: TargetRow): string | null {
+  if (target.kind === 'model') return target.id
+  const config = parseJson<{ models?: Array<{ id?: unknown }> }>(target.config_json, {})
+  const first = Array.isArray(config.models)
+    ? config.models.find((item) => item && typeof item.id === 'string' && item.id.trim())
+    : undefined
+  const modelId = target.default_model_id || (typeof first?.id === 'string' ? first.id.trim() : null)
+  if (modelId) return modelId
+  return target.kind === 'team' ? 'mdl-chat' : null
+}
+
+function replyTargetIsFixture(db: RelayDatabase, target: TargetRow): boolean {
+  const modelId = targetReplyModelId(target)
+  if (!modelId) return false
+  const row = db
+    .prepare('SELECT provider, endpoint_ref FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1')
+    .get(modelId) as { provider: string; endpoint_ref: string } | undefined
+  if (!row) return modelId === 'mdl-chat' || modelId === 'mdl-vision'
+  return row.provider === 'fixture' || String(row.endpoint_ref ?? '').startsWith('fixture://')
+}
+
+function generationIsFixture(db: RelayDatabase, generationId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT turn.target_snapshot_json AS snapshot_json
+       FROM studio_generations gen JOIN studio_turns turn ON turn.id = gen.turn_id
+       WHERE gen.id = ?`,
+    )
+    .get(generationId) as { snapshot_json: string } | undefined
+  if (!row) return false
+  const snapshot = parseJson<{
+    modelId?: unknown
+    kind?: unknown
+    models?: Array<{ id?: unknown }>
+  }>(row.snapshot_json, {})
+  let modelId =
+    typeof snapshot.modelId === 'string' && snapshot.modelId.trim() ? snapshot.modelId.trim() : null
+  if (!modelId) {
+    const first = Array.isArray(snapshot.models)
+      ? snapshot.models.find((item) => item && typeof item.id === 'string' && item.id.trim())
+      : undefined
+    modelId = typeof first?.id === 'string' ? first.id.trim() : null
+  }
+  if (!modelId && snapshot.kind === 'team') modelId = 'mdl-chat'
+  if (!modelId) return true
+  const model = db
+    .prepare('SELECT provider, endpoint_ref FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1')
+    .get(modelId) as { provider: string; endpoint_ref: string } | undefined
+  if (!model) return modelId === 'mdl-chat' || modelId === 'mdl-vision'
+  return model.provider === 'fixture' || String(model.endpoint_ref ?? '').startsWith('fixture://')
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /UNIQUE constraint failed|SQLITE_CONSTRAINT_UNIQUE/i.test(message)
+}
+
+const FIXTURE_REPLY_UNSUPPORTED =
+  '执行对象使用内置 fixture 演示模型模板；fixture 输出仅用于演示，不能计为真实流程成功。请配置真实模型供应商后重试，或改用支持 task 路线的 Agent/Engine。'
 
 function getSpace(db: RelayDatabase, spaceId: string): { id: string; projectIds: string[] } | undefined {
   const row = db
@@ -842,52 +974,92 @@ function validateWorkflowTargetsAndScope(
   }
 }
 
-function dispatchReadySteps(
+function stepDepsReady(step: RunStep, steps: RunStep[]): boolean {
+  return (step.dependsOn ?? []).every((dependency) => {
+    const upstream = steps.find((candidate) => candidate.stepId === dependency)
+    return upstream?.state === 'completed'
+  })
+}
+
+function propagateBlockedSteps(
   steps: RunStep[],
   events: Array<{ kind: string; stepId?: string; attemptId?: string; text: string }>,
-): boolean {
-  let anyWaitingDecision = false
-  for (const step of steps) {
-    if (step.state !== 'pending') continue
-    const deps = step.dependsOn ?? []
-    const ready = deps.every((dependency) => {
-      const upstream = steps.find((candidate) => candidate.stepId === dependency)
-      return upstream?.state === 'completed'
-    })
-    if (!ready) continue
-    if (isGate(step)) {
-      const attempt = makeAttempt('waiting_decision')
-      if (!Array.isArray(step.attempts)) step.attempts = []
-      step.attempts.push(attempt)
-      step.state = 'waiting_decision'
-      anyWaitingDecision = true
+): void {
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const step of steps) {
+      if (step.state !== 'pending') continue
+      const blockedBy = (step.dependsOn ?? [])
+        .map((depId) => steps.find((candidate) => candidate.stepId === depId))
+        .find(
+          (upstream) =>
+            upstream &&
+            ['failed', 'stopped', 'rejected', 'skipped', 'canceled'].includes(upstream.state),
+        )
+      if (!blockedBy) continue
+      step.state = 'skipped'
+      step.error = `上游步骤 ${blockedBy.stepId} 未成功，受控调度器不会派发此步骤。`
       events.push({
-        kind: 'gate',
+        kind: 'skipped',
         stepId: step.stepId,
-        attemptId: attempt.attemptId,
-        text: `等待审批：${step.title ?? step.stepId}`,
+        text: step.error,
       })
-    } else {
-      const attempt = makeAttempt('running')
-      if (!Array.isArray(step.attempts)) step.attempts = []
-      step.attempts.push(attempt)
-      step.state = 'running'
-      events.push({
-        kind: 'dispatch',
-        stepId: step.stepId,
-        attemptId: attempt.attemptId,
-        text: `已派发步骤 ${step.stepId}`,
-      })
+      changed = true
     }
   }
-  return anyWaitingDecision
 }
 
 function deriveRunState(steps: RunStep[]): string {
   if (steps.some((step) => step.state === 'waiting_decision')) return 'waiting_decision'
-  if (steps.some((step) => step.state === 'running' || step.state === 'waiting_reply')) return 'running'
+  if (
+    steps.some((step) =>
+      ['running', 'waiting_reply', 'stopping'].includes(step.state),
+    )
+  ) {
+    return 'running'
+  }
+  if (steps.some((step) => step.state === 'queued' || step.state === 'dispatching')) return 'queued'
   if (steps.length > 0 && steps.every((step) => step.state === 'completed')) return 'completed'
-  return 'running'
+  if (steps.some((step) => step.state === 'failed')) return 'failed'
+  if (steps.some((step) => step.state === 'stopped')) return 'stopped'
+  if (steps.every((step) => step.state === 'skipped')) return 'failed'
+  return 'queued'
+}
+
+function buildWorkflowStepPrompt(input: {
+  goal: string
+  step: RunStep
+  steps: RunStep[]
+  message?: string
+}): string {
+  const { step } = input
+  const upstream = (step.dependsOn ?? [])
+    .map((depId) => input.steps.find((candidate) => candidate.stepId === depId))
+    .filter((candidate): candidate is RunStep => !!candidate && candidate.state === 'completed')
+  const lines = [
+    `编排步骤 ${step.stepId}：${step.title ?? step.stepId}`,
+    `预期输出：${typeof step.output === 'string' ? step.output : step.output === null || step.output === undefined ? '' : JSON.stringify(step.output)}`,
+    input.goal ? `编排目标：${input.goal}` : '',
+  ]
+  if (upstream.length) {
+    lines.push('上游步骤已完成的公开结果：')
+    for (const dep of upstream) {
+      const value =
+        typeof dep.output === 'string' ? dep.output : JSON.stringify(dep.output ?? null)
+      lines.push(`- ${dep.stepId}：${value}`)
+    }
+  }
+  if (input.message) lines.push(`补充指令：${input.message}`)
+  lines.push('请仅基于当前允许的只读范围执行本步骤，并如实报告结论与证据。')
+  return lines.filter((line) => line.length > 0).join('\n')
+}
+
+function extractGenerationError(raw: string | null): string {
+  const parsed = parseJson<{ message?: unknown }>(raw ?? '', {})
+  return typeof parsed.message === 'string' && parsed.message.trim()
+    ? parsed.message
+    : '受控生成未完成。'
 }
 
 function idleConversation(db: RelayDatabase, conversationId: string): boolean {
@@ -1105,11 +1277,107 @@ const deleteAutomationSchema = z
 // Service
 // ---------------------------------------------------------------------------
 
-type ServiceDeps = { db: RelayDatabase; events: EventBus }
+type ServiceDeps = {
+  db: RelayDatabase
+  events: EventBus
+  studio?: StudioService
+  conversations?: WorkConversationService
+}
+
+export const STUDIO_RUNTIME_TICK_ENV = 'RELAY_STUDIO_RUNTIME_TICK_MS'
+const RUNTIME_ADVANCE_INTERVAL_MS = 500
+
+export interface WorkflowRuntimeStatus {
+  scheduleEnabled: boolean
+  scheduleIntervalMs: number | null
+  activation: 'env-opt-in' | 'server-option' | 'disabled'
+  envVar: typeof STUDIO_RUNTIME_TICK_ENV
+  configuredValue: string | null
+  invalidValue: boolean
+  manualAdvanceEnabled: boolean
+  advanceIntervalMs: number
+  schedulerRunning: boolean
+  advanceTimerRunning: boolean
+  note: string
+}
+
+function resolveRuntimeScheduleConfig(
+  options: { tickIntervalMs?: number } = {},
+): Pick<
+  WorkflowRuntimeStatus,
+  'scheduleEnabled' | 'scheduleIntervalMs' | 'activation' | 'configuredValue' | 'invalidValue'
+> {
+  const envVar = STUDIO_RUNTIME_TICK_ENV
+  if (options.tickIntervalMs !== undefined) {
+    if (Number.isFinite(options.tickIntervalMs) && options.tickIntervalMs > 0) {
+      return {
+        scheduleEnabled: true,
+        scheduleIntervalMs: Math.max(50, Math.floor(options.tickIntervalMs)),
+        activation: 'server-option',
+        configuredValue: String(options.tickIntervalMs),
+        invalidValue: false,
+      }
+    }
+  }
+  const raw = process.env[envVar]
+  if (raw === undefined || raw.trim() === '') {
+    return {
+      scheduleEnabled: false,
+      scheduleIntervalMs: null,
+      activation: 'disabled',
+      configuredValue: null,
+      invalidValue: false,
+    }
+  }
+  const parsed = Number(raw.trim())
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      scheduleEnabled: false,
+      scheduleIntervalMs: null,
+      activation: 'disabled',
+      configuredValue: raw,
+      invalidValue: true,
+    }
+  }
+  return {
+    scheduleEnabled: true,
+    scheduleIntervalMs: Math.max(50, Math.floor(parsed)),
+    activation: 'env-opt-in',
+    configuredValue: raw,
+    invalidValue: false,
+  }
+}
+
+type RunEventInput = { kind: string; stepId?: string; attemptId?: string; text: string }
 
 export class StudioWorkflowService {
   readonly db: RelayDatabase
   readonly events: EventBus
+  private readonly studio?: StudioService
+  private readonly conversations?: WorkConversationService
+  private readonly runLocks = new Map<string, Promise<unknown>>()
+  private runtimeChain: Promise<void> = Promise.resolve()
+  private runtime: WorkflowRuntimeStatus = {
+    scheduleEnabled: false,
+    scheduleIntervalMs: null,
+    activation: 'disabled',
+    envVar: STUDIO_RUNTIME_TICK_ENV,
+    configuredValue: null,
+    invalidValue: false,
+    manualAdvanceEnabled: true,
+    advanceIntervalMs: RUNTIME_ADVANCE_INTERVAL_MS,
+    schedulerRunning: false,
+    advanceTimerRunning: false,
+    note: '定时规则默认不自动触发；设置 RELAY_STUDIO_RUNTIME_TICK_MS 为毫秒数并重启后端后，仅在应用运行期间触发。',
+  }
+
+  runtimeStatus(): WorkflowRuntimeStatus {
+    return { ...this.runtime }
+  }
+
+  updateRuntimeStatus(patch: Partial<WorkflowRuntimeStatus>): void {
+    this.runtime = { ...this.runtime, ...patch }
+  }
 
   constructor(deps: ServiceDeps | RelayDatabase, events?: EventBus) {
     if ('prepare' in deps) {
@@ -1119,9 +1387,37 @@ export class StudioWorkflowService {
     } else {
       this.db = deps.db
       this.events = deps.events
+      this.studio = deps.studio
+      this.conversations = deps.conversations
     }
     ensureStudioWorkflowSchema(this.db)
     seedStudioCatalog(this.db)
+  }
+
+  private async withRunLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.runLocks.get(runId) ?? Promise.resolve()
+    const next = previous.catch(() => undefined).then(fn)
+    this.runLocks.set(runId, next)
+    try {
+      return await next
+    } finally {
+      if (this.runLocks.get(runId) === next) this.runLocks.delete(runId)
+    }
+  }
+
+  private requireScheduler(): { studio: StudioService; conversations?: WorkConversationService } {
+    if (!this.studio) {
+      throw new ApiError(
+        503,
+        'CAPABILITY_UNSUPPORTED',
+        '受控任务调度器未接入，无法真实派发或执行该操作；不会把步骤或运行标记为已完成。',
+        'The controlled task scheduler is not connected; this action cannot be dispatched or executed for real.',
+      )
+    }
+    return {
+      studio: this.studio,
+      ...(this.conversations ? { conversations: this.conversations } : {}),
+    }
   }
 
   private emitRunUpdated(
@@ -1158,7 +1454,24 @@ export class StudioWorkflowService {
 
   // ---- workflow plans -----------------------------------------------------
 
-  createWorkflowPlan(body: WorkflowPlanInput): { runId: string; revision: number; state: string } {
+  createWorkflowPlan(body: WorkflowPlanInput): {
+    runId: string
+    revision: number
+    state: string
+    preview: true
+    previewReason: string
+    executeRequested: boolean
+    dispatched: false
+  } {
+    if (body.execute) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        '目标驱动编排暂不支持真实执行（execute=true），本次未创建运行记录、未派发任何步骤。请使用 execute=false 生成规则预演计划，再导入现有手动工作流步骤编辑器核对目标与项目并保存，经现有真实审批流程执行。',
+        'Goal-driven workflow execution (execute=true) is not supported; no run record was created and nothing was dispatched. Use execute=false to generate a rule preview plan, then import it into a manual workflow definition and run it through the existing approval flow.',
+        { field: 'execute' },
+      )
+    }
     const existingConversationId = body.conversationId
     if (existingConversationId) {
       requireStudioConversationRow(this.db, existingConversationId)
@@ -1238,6 +1551,11 @@ export class StudioWorkflowService {
       }
     }
     const workerId = workerRow.id
+    const workerOwner: TargetKey = {
+      kind: workerRow.kind,
+      id: workerRow.id,
+      version: workerRow.version,
+    }
     const now = nowIso()
 
     // Build deterministic plan graph.
@@ -1247,6 +1565,7 @@ export class StudioWorkflowService {
       stepId: 'S1',
       title: '定位目标与范围',
       workerId,
+      owner: workerOwner,
       projectId: firstProject,
       dependsOn: [],
       gate: false,
@@ -1264,6 +1583,7 @@ export class StudioWorkflowService {
         stepId,
         title: `调查 ${project.code} 相关路径`,
         workerId,
+        owner: workerOwner,
         projectId,
         dependsOn: ['S1'],
         gate: false,
@@ -1279,6 +1599,7 @@ export class StudioWorkflowService {
         stepId: 'GATE',
         title: '汇总前审批',
         workerId,
+        owner: workerOwner,
         projectId: firstProject,
         dependsOn: [...branchIds],
         gate: true,
@@ -1292,6 +1613,7 @@ export class StudioWorkflowService {
       stepId: 'SUM',
       title: '汇总结果与建议',
       workerId,
+      owner: workerOwner,
       projectId: firstProject,
       dependsOn: needsGate ? ['GATE'] : [...branchIds],
       gate: false,
@@ -1302,54 +1624,15 @@ export class StudioWorkflowService {
     })
 
     const events: Array<{ kind: string; stepId?: string; attemptId?: string; text: string }> = [
-      { kind: 'planning', text: `已生成编排计划：${body.goal}` },
+      { kind: 'planning', text: `已生成规则预演计划：${body.goal}` },
+      {
+        kind: 'preview',
+        text: `预演模式：未派发任何步骤。${WORKFLOW_PREVIEW_REASON}`,
+      },
     ]
-    let state: string
-    let startedAt: string | null = null
-    const execute = body.execute ? 1 : 0
-
-    if (!body.execute) {
-      state = 'planned'
-    } else if (needsGate) {
-      // Deterministic in-process pre-gate execution: complete non-gate predecessors,
-      // then park the run at the human decision gate.
-      for (const step of steps) {
-        if (step.stepId === 'GATE' || step.stepId === 'SUM') continue
-        const output = { summary: `${step.title ?? step.stepId} 已完成`, stepId: step.stepId }
-        const attempt = makeAttempt('completed', output)
-        step.attempts.push(attempt)
-        step.state = 'completed'
-        step.output = output
-      }
-      const gateStep = steps.find((step) => step.stepId === 'GATE')!
-      const gateAttempt = makeAttempt('waiting_decision')
-      gateStep.attempts.push(gateAttempt)
-      gateStep.state = 'waiting_decision'
-      state = 'waiting_decision'
-      startedAt = now
-      events.push({
-        kind: 'gate',
-        stepId: 'GATE',
-        attemptId: gateAttempt.attemptId,
-        text: '等待汇总前审批',
-      })
-    } else {
-      // Dispatch every ready root step.
-      const rootSteps = steps.filter((step) => step.dependsOn.length === 0)
-      for (const step of rootSteps) {
-        const attempt = makeAttempt('running')
-        step.attempts.push(attempt)
-        step.state = 'running'
-        events.push({
-          kind: 'dispatch',
-          stepId: step.stepId,
-          attemptId: attempt.attemptId,
-          text: `已派发步骤 ${step.stepId}`,
-        })
-      }
-      state = 'running'
-      startedAt = now
-    }
+    const state = 'previewed'
+    const startedAt: string | null = null
+    const execute = 0
 
     const runId = makeId('WF')
     const scopeStored = {
@@ -1368,9 +1651,9 @@ export class StudioWorkflowService {
         .prepare(
           `INSERT INTO studio_workflow_runs(
             id, workflow_id, conversation_id, goal, space_id, space_version, definition_version,
-            scope_json, workers_json, approval, execute, state, revision, steps_json, summary, error,
-            created_at, updated_at, started_at, ended_at
-          ) VALUES (?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
+            scope_json, workers_json, approval, execute, preview, preview_reason, state, revision,
+            steps_json, summary, error, created_at, updated_at, started_at, ended_at
+          ) VALUES (?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?, ?, 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
         )
         .run(
           runId,
@@ -1382,6 +1665,7 @@ export class StudioWorkflowService {
           JSON.stringify(workersStored),
           body.approval,
           execute,
+          WORKFLOW_PREVIEW_REASON,
           state,
           JSON.stringify(steps),
           now,
@@ -1393,7 +1677,15 @@ export class StudioWorkflowService {
       }
     })
     this.emitRunUpdated(runId, 1, state, finalConversationId, { conversationId: finalConversationId })
-    return { runId, revision: 1, state }
+    return {
+      runId,
+      revision: 1,
+      state,
+      preview: true,
+      previewReason: WORKFLOW_PREVIEW_REASON,
+      executeRequested: body.execute,
+      dispatched: false,
+    }
   }
 
   // ---- workflow definitions ----------------------------------------------
@@ -1534,20 +1826,620 @@ export class StudioWorkflowService {
 
   // ---- workflow runs ------------------------------------------------------
 
-  createWorkflowRun(
+  private requireRunRow(runId: string): WorkflowRunRow {
+    const row = this.db.prepare('SELECT * FROM studio_workflow_runs WHERE id = ?').get(runId) as
+      | WorkflowRunRow
+      | undefined
+    if (!row) throw notFound('工作流运行', runId)
+    return row
+  }
+
+  private writeRunSnapshotRaw(
+    runId: string,
+    steps: RunStep[],
+    state: string,
+    error: string | null,
+    endedAt: string | null,
+    revision: number,
+    summary: string | null,
+  ): void {
+    const now = nowIso()
+    this.db
+      .prepare(
+        `UPDATE studio_workflow_runs
+         SET steps_json = ?, state = ?, summary = ?, error = ?, ended_at = ?, updated_at = ?,
+             revision = ?
+         WHERE id = ?`,
+      )
+      .run(JSON.stringify(steps), state, summary, error, endedAt, now, revision, runId)
+  }
+
+  private persistRun(
+    runId: string,
+    row: WorkflowRunRow,
+    steps: RunStep[],
+    state: string,
+    events: RunEventInput[],
+    opts: { endedAt?: string | null; error?: string | null; summary?: string | null } = {},
+  ): number {
+    const now = nowIso()
+    const nextRevision = Number(row.revision) + 1
+    const endedAt = TERMINAL_RUN_STATES.has(state)
+      ? (opts.endedAt !== undefined ? opts.endedAt : row.ended_at ?? now)
+      : null
+    const error = opts.error !== undefined ? opts.error : row.error
+    const summary =
+      opts.summary !== undefined
+        ? opts.summary
+        : state === 'completed'
+          ? this.summaryFromSteps(steps)
+          : row.summary
+    this.db
+      .prepare(
+        `UPDATE studio_workflow_runs
+         SET steps_json = ?, state = ?, summary = ?, error = ?, revision = ?,
+             updated_at = ?, ended_at = ?
+         WHERE id = ? AND revision = ?`,
+      )
+      .run(
+        JSON.stringify(steps),
+        state,
+        summary,
+        error,
+        nextRevision,
+        now,
+        endedAt,
+        runId,
+        Number(row.revision),
+      )
+    for (const event of events) {
+      appendRunEvent(
+        this.db,
+        runId,
+        nextRevision,
+        event.kind,
+        event.text,
+        now,
+        event.stepId ?? null,
+        event.attemptId ?? null,
+      )
+    }
+    return nextRevision
+  }
+
+  private summaryFromSteps(steps: RunStep[]): string | null {
+    const outputs = steps
+      .filter((step) => step.state === 'completed' && step.output !== null && step.output !== undefined)
+      .map((step) => {
+        const value =
+          typeof step.output === 'string' ? step.output : JSON.stringify(step.output)
+        return `${step.title ?? step.stepId}：${value}`
+      })
+      .filter((entry) => entry.trim().length > 0)
+    if (!outputs.length) return null
+    return outputs.join('\n').slice(0, 4000)
+  }
+
+  private markAttemptFailed(
+    step: RunStep,
+    attempt: RunAttempt,
+    message: string,
+    events: RunEventInput[],
+    state: 'failed' | 'stopped' = 'failed',
+  ): void {
+    attempt.state = state === 'stopped' ? 'stopped' : 'failed'
+    attempt.error = message
+    step.state = state
+    step.error = message
+    events.push({
+      kind: state === 'stopped' ? 'stop' : 'failed',
+      stepId: step.stepId,
+      attemptId: attempt.attemptId,
+      text:
+        state === 'stopped'
+          ? `步骤 ${step.stepId} 已停止：${message}`
+          : `步骤 ${step.stepId} 未能执行：${message}`,
+    })
+  }
+
+  private async submitStepAttempt(
+    row: WorkflowRunRow,
+    step: RunStep,
+    attempt: RunAttempt,
+    steps: RunStep[],
+    events: RunEventInput[],
+    message?: string,
+  ): Promise<void> {
+    const { studio } = this.requireScheduler()
+    const owner = step.owner
+    if (!owner) {
+      this.markAttemptFailed(step, attempt, '步骤缺少执行者定义，未提交受控调度器。', events)
+      return
+    }
+    let target: TargetRow
+    try {
+      target = requireTargetRow(this.db, owner, `步骤 ${step.stepId}`)
+    } catch (error) {
+      this.markAttemptFailed(
+        step,
+        attempt,
+        error instanceof Error ? error.message : String(error),
+        events,
+      )
+      return
+    }
+    const routes = targetRoutes(target)
+    const preferTask =
+      (owner.kind === 'agent' || owner.kind === 'engine') && routes.includes('task')
+    const route: 'task' | 'reply' | null =
+      preferTask ? 'task' : routes.includes('reply') ? 'reply' : null
+    if (!route) {
+      this.markAttemptFailed(
+        step,
+        attempt,
+        `执行者 ${target.name}（${owner.kind}:${owner.id}）不支持受控调度器可执行的 reply/task 路线，未执行。`,
+        events,
+      )
+      return
+    }
+    if (route === 'reply' && replyTargetIsFixture(this.db, target)) {
+      this.markAttemptFailed(step, attempt, FIXTURE_REPLY_UNSUPPORTED, events)
+      return
+    }
+    const conversation = this.db
+      .prepare('SELECT id, revision, state FROM work_conversations WHERE id = ?')
+      .get(row.conversation_id) as
+      | { id: string; revision: number; state: string }
+      | undefined
+    if (!conversation) {
+      this.markAttemptFailed(step, attempt, `会话 ${row.conversation_id} 不存在，未提交受控调度器。`, events)
+      return
+    }
+    const clientId = makeId('WFC')
+    const body = buildWorkflowStepPrompt({
+      goal: row.goal,
+      step,
+      steps,
+      ...(message ? { message } : {}),
+    })
+    const selectedTarget: StudioSelectedTarget = {
+      kind: owner.kind,
+      id: owner.id,
+      version: owner.version,
+    }
+    const input: StudioInput =
+      route === 'task'
+        ? {
+            clientId,
+            body,
+            target: selectedTarget,
+            route: 'task',
+            intent: 'inspect',
+            projectIds: [step.projectId ?? ''],
+          }
+        : {
+            clientId,
+            body,
+            target: selectedTarget,
+            route: 'reply',
+            intent: 'ask',
+            projectIds: [],
+          }
+    let receipt: StudioReceipt
+    try {
+      const result = await studio.submitInput(row.conversation_id, {
+        expectedConversationRevision: Number(conversation.revision),
+        input,
+      })
+      receipt = result.receipt
+    } catch (error) {
+      this.markAttemptFailed(
+        step,
+        attempt,
+        error instanceof Error ? error.message : String(error),
+        events,
+      )
+      return
+    }
+    const submittedAt = nowIso()
+    attempt.state = 'queued'
+    attempt.error = null
+    if (receipt.route === 'task') {
+      attempt.dispatch = {
+        route: 'task',
+        conversationId: row.conversation_id,
+        clientId,
+        turnId: receipt.turnId,
+        inputId: receipt.inputId,
+        ...(step.projectId ? { projectId: step.projectId } : {}),
+        target: owner,
+        submittedAt,
+      }
+    } else {
+      attempt.dispatch = {
+        route: 'reply',
+        conversationId: row.conversation_id,
+        clientId,
+        turnId: receipt.turnId,
+        generationId: receipt.generationId,
+        target: owner,
+        submittedAt,
+      }
+    }
+    step.state = 'queued'
+    step.error = null
+    events.push({
+      kind: 'dispatch',
+      stepId: step.stepId,
+      attemptId: attempt.attemptId,
+      text: `已提交受控任务调度器（${receipt.route}）：步骤 ${step.stepId} · ${
+        receipt.route === 'task' ? `输入 ${receipt.inputId}` : `生成 ${receipt.generationId}`
+      }`,
+    })
+  }
+
+  private async dispatchReadySteps(
+    row: WorkflowRunRow,
+    steps: RunStep[],
+    events: RunEventInput[],
+  ): Promise<boolean> {
+    if (['paused', 'stopped', 'rejected', 'canceled'].includes(row.state)) return false
+    let changed = false
+    for (const step of steps) {
+      if (step.state !== 'pending') continue
+      if (!stepDepsReady(step, steps)) continue
+      if (isGate(step)) {
+        const attempt = makeAttempt('waiting_decision')
+        if (!Array.isArray(step.attempts)) step.attempts = []
+        step.attempts.push(attempt)
+        step.state = 'waiting_decision'
+        step.error = null
+        changed = true
+        events.push({
+          kind: 'gate',
+          stepId: step.stepId,
+          attemptId: attempt.attemptId,
+          text: `等待人工审批：${step.title ?? step.stepId}`,
+        })
+        continue
+      }
+      const attempt = makeAttempt('dispatching')
+      attempt.dispatchStartedAt = nowIso()
+      if (!Array.isArray(step.attempts)) step.attempts = []
+      step.attempts.push(attempt)
+      step.state = 'queued'
+      step.error = null
+      changed = true
+      await this.submitStepAttempt(row, step, attempt, steps, events)
+    }
+    propagateBlockedSteps(steps, events)
+    return changed
+  }
+
+  private syncAttemptFromScheduler(
+    runState: string,
+    step: RunStep,
+    attempt: RunAttempt,
+  ): { changed: boolean; event?: RunEventInput } {
+    if (!['dispatching', 'queued', 'running', 'stopping'].includes(attempt.state)) {
+      return { changed: false }
+    }
+    const oldStepState = step.state
+    const oldAttemptState = attempt.state
+    const oldOutput = JSON.stringify(attempt.output ?? null)
+    const oldError = attempt.error ?? null
+    const oldSchedulerAttemptId = attempt.schedulerAttemptId ?? null
+    const dispatch = attempt.dispatch
+    if (!dispatch) {
+      if (attempt.state === 'dispatching' && attempt.dispatchStartedAt) {
+        const started = Date.parse(attempt.dispatchStartedAt)
+        if (Number.isFinite(started) && Date.now() - started > 60_000) {
+          step.state = 'failed'
+          attempt.state = 'failed'
+          const message =
+            '调度提交超过 60 秒未收到回执，可能因服务中断未完成；不会假定成功，请人工重试。'
+          step.error = message
+          attempt.error = message
+          return {
+            changed: true,
+            event: {
+              kind: 'failed',
+              stepId: step.stepId,
+              attemptId: attempt.attemptId,
+              text: `步骤 ${step.stepId} 未能执行：${message}`,
+            },
+          }
+        }
+      }
+      return { changed: false }
+    }
+
+    let nextStepState: string = oldStepState
+    let nextAttemptState: string = oldAttemptState
+    let nextOutput: unknown = attempt.output ?? null
+    let nextError: string | null = oldError
+
+    if (dispatch.route === 'task' && dispatch.inputId) {
+      const input = this.db
+        .prepare('SELECT * FROM user_input_queue WHERE id = ?')
+        .get(dispatch.inputId) as
+        | {
+            state: string
+            reason: string
+            delivery_stage: string
+            delivered_attempt_id: string | null
+          }
+        | undefined
+      if (!input) {
+        nextStepState = 'failed'
+        nextAttemptState = 'failed'
+        nextError = `受控调度器未找到输入记录 ${dispatch.inputId}。`
+      } else if (input.state === 'accepted' || input.state === 'queued') {
+        nextStepState = attempt.state === 'running' ? 'running' : 'queued'
+        nextAttemptState = attempt.state === 'running' ? 'running' : 'queued'
+      } else if (input.state === 'delivered' || input.state === 'applied') {
+        if (!input.delivered_attempt_id) {
+          if (input.state === 'delivered') {
+            nextStepState = 'queued'
+            nextAttemptState = 'queued'
+          } else {
+            nextStepState = 'failed'
+            nextAttemptState = 'failed'
+            nextError = '受控调度器已受理输入，但没有记录执行尝试，无法确认结果。'
+          }
+        } else {
+          const attemptRow = this.db
+            .prepare('SELECT * FROM run_attempts WHERE id = ?')
+            .get(input.delivered_attempt_id) as
+            | {
+                outcome: string
+                recovery_state: string
+                run_id: string
+              }
+            | undefined
+          if (!attemptRow) {
+            nextStepState = 'failed'
+            nextAttemptState = 'failed'
+            nextError = `受控调度器缺少执行尝试 ${input.delivered_attempt_id}。`
+          } else if (attemptRow.outcome === 'pending') {
+            nextStepState = 'running'
+            nextAttemptState = 'running'
+          } else if (attemptRow.outcome === 'completed' || attemptRow.outcome === 'passed') {
+            const reply = this.db
+              .prepare(
+                `SELECT body FROM work_conversation_items
+                 WHERE work_conversation_id = ? AND source_type = 'attempt_reply' AND source_id = ?
+                 ORDER BY seq DESC, rowid DESC LIMIT 1`,
+              )
+              .get(dispatch.conversationId, input.delivered_attempt_id) as
+              | { body: string | null }
+              | undefined
+            nextStepState = 'completed'
+            nextAttemptState = 'completed'
+            nextOutput = reply?.body ?? null
+            nextError = null
+          } else if (attemptRow.outcome === 'canceled') {
+            const stopped = runState === 'stopped'
+            nextStepState = stopped ? 'stopped' : 'failed'
+            nextAttemptState = stopped ? 'stopped' : 'failed'
+            nextError = input.reason || '受控调度器尝试已停止或取消。'
+          } else {
+            const runRow = this.db
+              .prepare('SELECT blocked_reason, last_event FROM runs WHERE id = ?')
+              .get(attemptRow.run_id) as
+              | { blocked_reason: string | null; last_event: string | null }
+              | undefined
+            nextStepState = 'failed'
+            nextAttemptState = 'failed'
+            const recoveryNote =
+              attemptRow.recovery_state === 'interrupted' || attemptRow.recovery_state === 'unknown'
+                ? `（恢复状态：${attemptRow.recovery_state}，结果需人工核对）`
+                : ''
+            nextError =
+              (runRow?.blocked_reason || runRow?.last_event || '受控调度器执行尝试失败。') +
+              recoveryNote
+          }
+        }
+      } else if (input.state === 'rejected') {
+        nextStepState = 'failed'
+        nextAttemptState = 'failed'
+        nextError = input.reason || '受控调度器拒绝了该任务输入。'
+      } else if (input.state === 'canceled') {
+        nextStepState = runState === 'stopped' ? 'stopped' : 'failed'
+        nextAttemptState = nextStepState
+        nextError = input.reason || '任务输入已被撤回或取消。'
+      } else if (input.state === 'unknown') {
+        nextStepState = 'failed'
+        nextAttemptState = 'unknown'
+        nextError = `输入结果未知：${input.reason || '需要人工核对，不会自动重发'}。`
+      }
+    } else if (dispatch.route === 'reply' && dispatch.generationId) {
+      const generation = this.db
+        .prepare('SELECT state, error_json FROM studio_generations WHERE id = ?')
+        .get(dispatch.generationId) as
+        | { state: string; error_json: string | null }
+        | undefined
+      if (!generation) {
+        nextStepState = 'failed'
+        nextAttemptState = 'failed'
+        nextError = `受控生成记录 ${dispatch.generationId} 不存在。`
+      } else if (generation.state === 'queued') {
+        nextStepState = 'queued'
+        nextAttemptState = 'queued'
+      } else if (generation.state === 'streaming' || generation.state === 'stopping') {
+        nextStepState = 'running'
+        nextAttemptState = 'running'
+      } else if (generation.state === 'completed') {
+        if (generationIsFixture(this.db, dispatch.generationId)) {
+          nextStepState = 'failed'
+          nextAttemptState = 'failed'
+          nextError = FIXTURE_REPLY_UNSUPPORTED
+        } else {
+          const reply = this.db
+            .prepare(
+              `SELECT body FROM work_conversation_items
+               WHERE work_conversation_id = ? AND source_type = 'studio_reply' AND source_id = ?
+               ORDER BY seq DESC, rowid DESC LIMIT 1`,
+            )
+            .get(dispatch.conversationId, dispatch.generationId) as
+            | { body: string | null }
+            | undefined
+          nextStepState = 'completed'
+          nextAttemptState = 'completed'
+          nextOutput = reply?.body ?? null
+          nextError = null
+        }
+      } else if (generation.state === 'stopped') {
+        nextStepState = runState === 'stopped' ? 'stopped' : 'failed'
+        nextAttemptState = nextStepState
+        nextError = '受控回复生成已停止。'
+      } else if (generation.state === 'unknown') {
+        nextStepState = 'failed'
+        nextAttemptState = 'unknown'
+        nextError = '生成结果未知，需要人工核对；不会自动重发。'
+      } else {
+        nextStepState = 'failed'
+        nextAttemptState = 'failed'
+        nextError =
+          generation.state === 'interrupted'
+            ? '生成在服务重启或中断后结束，需要重新发起。'
+            : extractGenerationError(generation.error_json)
+      }
+    } else {
+      nextStepState = 'failed'
+      nextAttemptState = 'failed'
+      nextError = '调度器回执缺少输入或生成标识，无法确认结果。'
+    }
+
+    step.state = nextStepState
+    attempt.state = nextAttemptState
+    step.output = nextOutput
+    attempt.output = nextOutput
+    step.error = nextError
+    attempt.error = nextError
+    if (dispatch.route === 'task' && dispatch.inputId) {
+      // Keep the real scheduler attempt linkage visible on the workflow attempt.
+      attempt.schedulerAttemptId = (() => {
+        const input = this.db
+          .prepare('SELECT delivered_attempt_id FROM user_input_queue WHERE id = ?')
+          .get(dispatch.inputId) as { delivered_attempt_id: string | null } | undefined
+        return input?.delivered_attempt_id ?? (attempt.schedulerAttemptId ?? null)
+      })()
+    }
+
+    const changed =
+      oldStepState !== nextStepState ||
+      oldAttemptState !== nextAttemptState ||
+      oldOutput !== JSON.stringify(nextOutput ?? null) ||
+      oldError !== nextError ||
+      oldSchedulerAttemptId !== (attempt.schedulerAttemptId ?? null)
+    if (!changed) return { changed: false }
+    let event: RunEventInput | undefined
+    if (nextStepState === 'running' && oldStepState !== 'running') {
+      event = {
+        kind: 'worker',
+        stepId: step.stepId,
+        attemptId: attempt.attemptId,
+        text: `受控调度器已开始处理步骤 ${step.stepId}（真实执行尝试 ${attempt.attemptId}）`,
+      }
+    } else if (nextStepState === 'completed') {
+      event = {
+        kind: 'result',
+        stepId: step.stepId,
+        attemptId: attempt.attemptId,
+        text: `受控调度器确认步骤 ${step.stepId} 已完成。`,
+      }
+    } else if (nextStepState === 'failed' || nextStepState === 'stopped') {
+      event = {
+        kind: nextStepState === 'stopped' ? 'stop' : 'failed',
+        stepId: step.stepId,
+        attemptId: attempt.attemptId,
+        text: `步骤 ${step.stepId} ${nextStepState === 'stopped' ? '已停止' : '失败'}：${nextError ?? '未知原因'}`,
+      }
+    }
+    return { changed: true, ...(event ? { event } : {}) }
+  }
+
+  private async syncRunLocked(runId: string): Promise<WorkflowRunRow> {
+    const row = this.requireRunRow(runId)
+    if (row.preview) return row
+    const steps = parseJson<RunStep[]>(row.steps_json, [])
+    const events: RunEventInput[] = []
+    for (const step of steps) {
+      if (!Array.isArray(step.attempts) || step.attempts.length === 0) continue
+      const attempt = step.attempts[step.attempts.length - 1]!
+      const synced = this.syncAttemptFromScheduler(row.state, step, attempt)
+      if (synced.event) events.push(synced.event)
+    }
+    if (!['paused', 'stopped', 'rejected', 'canceled'].includes(row.state)) {
+      await this.dispatchReadySteps(row, steps, events)
+    }
+    propagateBlockedSteps(steps, events)
+    const nextState = ['paused', 'stopped', 'rejected', 'canceled'].includes(row.state)
+      ? row.state
+      : deriveRunState(steps)
+    const endedAt =
+      nextState === 'completed' || nextState === 'failed' || nextState === 'stopped'
+        ? row.ended_at ?? nowIso()
+        : null
+    const firstFailed = steps.find((step) => step.state === 'failed')
+    const nextError =
+      nextState === 'completed'
+        ? null
+        : nextState === 'failed'
+          ? firstFailed?.error ?? row.error ?? '受控调度器执行失败。'
+          : row.error
+    const changed =
+      JSON.stringify(steps) !== row.steps_json ||
+      nextState !== row.state ||
+      (nextError ?? null) !== (row.error ?? null) ||
+      (endedAt ?? null) !== (row.ended_at ?? null) ||
+      events.length > 0
+    if (!changed) return row
+    const newRevision = this.persistRun(runId, row, steps, nextState, events, {
+      endedAt,
+      error: nextError,
+    })
+    this.emitRunUpdated(runId, newRevision, nextState, row.conversation_id)
+    return this.requireRunRow(runId)
+  }
+
+  async syncRun(runId: string): Promise<Record<string, unknown>> {
+    return this.withRunLock(runId, async () => {
+      await this.syncRunLocked(runId)
+      return mapWorkflowRunRow(this.requireRunRow(runId))
+    })
+  }
+
+  async createWorkflowRun(
     workflowId: string,
     body: z.infer<typeof workflowRunSchema>,
-  ): { runId: string; revision: number; state: string; steps: RunStep[] } {
+  ): Promise<{
+    runId: string
+    revision: number
+    state: string
+    steps: RunStep[]
+    preview: false
+    executionMode: 'scheduler'
+  }> {
     const workflow = this.requireWorkflowRow(workflowId)
     if (Number(body.expectedVersion) !== Number(workflow.version)) {
       throw versionConflict('工作流', workflowId, Number(body.expectedVersion), Number(workflow.version))
     }
-    requireStudioConversationRow(this.db, body.conversationId)
+    const conversation = requireStudioConversationRow(this.db, body.conversationId)
+    if (conversation.state === 'canceled' || conversation.state === 'archived') {
+      throw new ApiError(
+        409,
+        'CONVERSATION_READ_ONLY',
+        '会话已取消或归档，不能作为工作流运行来源。',
+        'The conversation is canceled or archived and cannot run workflows.',
+        { conversationId: body.conversationId, state: conversation.state },
+      )
+    }
     const definitionSteps = parseJson<DefinitionStep[]>(workflow.steps_json, [])
     validateWorkflowGraph(definitionSteps)
+    this.requireScheduler()
 
-    const now = nowIso()
-    const runId = makeId('WF-R')
     const steps: RunStep[] = definitionSteps.map((step) => ({
       stepId: step.id,
       title: step.title,
@@ -1561,59 +2453,117 @@ export class StudioWorkflowService {
       output: null,
       error: null,
     }))
-    const events: Array<{ kind: string; stepId?: string; attemptId?: string; text: string }> = []
-    dispatchReadySteps(steps, events)
 
+    const members = this.db
+      .prepare('SELECT project_id FROM work_conversation_members WHERE work_conversation_id = ?')
+      .all(body.conversationId) as Array<{ project_id: string }>
+    const memberProjects = new Set(members.map((member) => member.project_id))
+    const missingProjects: Array<{ stepId: string; projectId: string }> = []
+    for (const step of steps) {
+      if (isGate(step)) continue
+      const owner = step.owner
+      if (!owner) continue
+      const target = requireTargetRow(this.db, owner, `步骤 ${step.stepId}`)
+      const routes = targetRoutes(target)
+      const preferTask =
+        (owner.kind === 'agent' || owner.kind === 'engine') && routes.includes('task')
+      const route = preferTask ? 'task' : routes.includes('reply') ? 'reply' : null
+      if (!route) {
+        throw new ApiError(
+          422,
+          'ROUTE_UNSUPPORTED' as ErrorCode,
+          `步骤 ${step.stepId} 的执行者 ${target.name} 不支持受控调度器可执行的 reply/task 路线。`,
+          `Executor ${target.name} for step ${step.stepId} supports neither reply nor task routes.`,
+          { stepId: step.stepId, target: owner },
+        )
+      }
+      if (route === 'task' && step.projectId && !memberProjects.has(step.projectId)) {
+        missingProjects.push({ stepId: step.stepId, projectId: step.projectId })
+      }
+    }
+    if (missingProjects.length) {
+      throw scopeError(
+        `会话未关联步骤所需的项目（${missingProjects
+          .map((item) => item.projectId)
+          .join('、')}）。受控调度器不会自动扩展会话项目范围，请先在会话中加入项目后再运行。`,
+        'The conversation does not include the projects required by some steps; add them before running.',
+        { conversationId: body.conversationId, missingProjects },
+      )
+    }
+
+    const now = nowIso()
+    const runId = makeId('WF-R')
     const projectIds = parseJson<string[]>(workflow.project_ids_json, [])
-    const state = 'running'
     this.db.transaction(() => {
       this.db
         .prepare(
           `INSERT INTO studio_workflow_runs(
             id, workflow_id, conversation_id, goal, space_id, space_version, definition_version,
-            scope_json, workers_json, approval, execute, state, revision, steps_json, summary, error,
-            created_at, updated_at, started_at, ended_at
-          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 'auto', 1, ?, 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
+            scope_json, workers_json, approval, execute, preview, preview_reason, state, revision,
+            steps_json, summary, error, created_at, updated_at, started_at, ended_at
+          ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'auto', 1, 0, NULL, 'queued', 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
         )
         .run(
           runId,
           workflow.id,
           body.conversationId,
           workflow.goal ?? '',
-          workflow.space_id,
           Number(workflow.version),
           JSON.stringify({ projectIds }),
           JSON.stringify({ mode: 'workflow' }),
-          state,
           JSON.stringify(steps),
           now,
           now,
           now,
         )
+    })
+
+    const row = this.requireRunRow(runId)
+    const events: RunEventInput[] = []
+    await this.dispatchReadySteps(row, steps, events)
+    propagateBlockedSteps(steps, events)
+    const state = deriveRunState(steps)
+    const endedAt = TERMINAL_RUN_STATES.has(state) ? nowIso() : null
+    const firstFailed = steps.find((step) => step.state === 'failed')
+    const error =
+      state === 'failed'
+        ? firstFailed?.error ?? '受控调度器未能派发任何步骤。'
+        : null
+    const summary = state === 'completed' ? this.summaryFromSteps(steps) : null
+    this.db.transaction(() => {
+      this.writeRunSnapshotRaw(runId, steps, state, error, endedAt, 1, summary)
       for (const event of events) {
-        appendRunEvent(this.db, runId, 1, event.kind, event.text, now, event.stepId ?? null, event.attemptId ?? null)
+        appendRunEvent(
+          this.db,
+          runId,
+          1,
+          event.kind,
+          event.text,
+          now,
+          event.stepId ?? null,
+          event.attemptId ?? null,
+        )
       }
     })
     this.emitRunUpdated(runId, 1, state, body.conversationId)
-    return { runId, revision: 1, state, steps }
+    return {
+      runId,
+      revision: 1,
+      state,
+      steps,
+      preview: false,
+      executionMode: 'scheduler',
+    }
   }
 
-  private requireRunRow(runId: string): WorkflowRunRow {
-    const row = this.db.prepare('SELECT * FROM studio_workflow_runs WHERE id = ?').get(runId) as
-      | WorkflowRunRow
-      | undefined
-    if (!row) throw notFound('工作流运行', runId)
-    return row
+  async getRun(runId: string): Promise<Record<string, unknown>> {
+    return this.syncRun(runId)
   }
 
-  getRun(runId: string): Record<string, unknown> {
-    return mapWorkflowRunRow(this.requireRunRow(runId))
-  }
-
-  listWorkflowRuns(
+  async listWorkflowRuns(
     workflowId: string,
     query: z.infer<typeof listQuerySchema>,
-  ): { items: Array<Record<string, unknown>>; nextCursor: string | null } {
+  ): Promise<{ items: Array<Record<string, unknown>>; nextCursor: string | null }> {
     this.requireWorkflowRow(workflowId)
     const limit = query.limit
     const offset = query.cursor ? Number(query.cursor) : 0
@@ -1634,20 +2584,27 @@ export class StudioWorkflowService {
       items.pop()
       nextCursor = String(offset + limit)
     }
-    return { items: items.map(mapWorkflowRunRow), nextCursor }
+    for (const item of items) {
+      if (!item.preview) await this.syncRun(item.id)
+    }
+    return {
+      items: items.map((item) => mapWorkflowRunRow(this.requireRunRow(item.id))),
+      nextCursor,
+    }
   }
 
-  getWorkflowRun(workflowId: string, runId: string): Record<string, unknown> {
+  async getWorkflowRun(workflowId: string, runId: string): Promise<Record<string, unknown>> {
     const workflow = this.requireWorkflowRow(workflowId)
     const run = this.requireRunRow(runId)
     if (run.workflow_id !== workflow.id) throw notFound('工作流运行', runId)
-    return mapWorkflowRunRow(run)
+    return this.syncRun(runId)
   }
 
-  listRunEvents(
+  async listRunEvents(
     runId: string,
     query: z.infer<typeof eventsQuerySchema>,
-  ): { items: Array<Record<string, unknown>>; nextAfter: number } {
+  ): Promise<{ items: Array<Record<string, unknown>>; nextAfter: number }> {
+    await this.syncRun(runId)
     this.requireRunRow(runId)
     const after = Number(query.after ?? 0)
     const limit = Number(query.limit ?? 100)
@@ -1662,12 +2619,216 @@ export class StudioWorkflowService {
     return { items, nextAfter: last }
   }
 
-  applyRunAction(
+  private async stopAttempts(
+    row: WorkflowRunRow,
+    steps: RunStep[],
+    events: RunEventInput[],
+  ): Promise<void> {
+    const scheduler = this.studio ? this.requireScheduler() : null
+    const scheduledStops = new Set<string>()
+    if (scheduler?.conversations) {
+      const activeWorkflowTasks: Array<{
+        step: RunStep
+        attempt: RunAttempt
+        activeAttemptId: string
+      }> = []
+      for (const step of steps) {
+        if (!['queued', 'running', 'waiting_reply', 'stopping'].includes(step.state)) continue
+        const attempt = step.attempts?.[step.attempts.length - 1]
+        if (!attempt?.dispatch || attempt.dispatch.route !== 'task' || !attempt.dispatch.inputId) {
+          continue
+        }
+        const input = this.db
+          .prepare('SELECT state, delivered_attempt_id FROM user_input_queue WHERE id = ?')
+          .get(attempt.dispatch.inputId) as
+          | { state: string; delivered_attempt_id: string | null }
+          | undefined
+        if (input?.delivered_attempt_id) {
+          activeWorkflowTasks.push({
+            step,
+            attempt,
+            activeAttemptId: input.delivered_attempt_id,
+          })
+        }
+      }
+      if (activeWorkflowTasks.length > 0) {
+        const pendingRows = this.db
+          .prepare("SELECT id FROM run_attempts WHERE work_conversation_id = ? AND outcome = 'pending'")
+          .all(row.conversation_id) as Array<{ id: string }>
+        const activeIds = pendingRows.map((item) => item.id)
+        const workflowActiveIds = new Set(activeWorkflowTasks.map((item) => item.activeAttemptId))
+        if (
+          activeIds.length === workflowActiveIds.size &&
+          activeIds.every((id) => workflowActiveIds.has(id))
+        ) {
+          try {
+            const conversation = this.db
+              .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+              .get(row.conversation_id) as { revision: number }
+            await scheduler.conversations.performAction(row.conversation_id, {
+              action: 'stop_current_run',
+              attemptIds: activeIds,
+              expectedConversationRevision: Number(conversation.revision),
+              reason: '编排已停止',
+            })
+            for (const item of activeWorkflowTasks) {
+              item.step.state = 'stopping'
+              item.attempt.state = 'stopping'
+              scheduledStops.add(item.attempt.attemptId)
+              events.push({
+                kind: 'stop',
+                stepId: item.step.stepId,
+                attemptId: item.attempt.attemptId,
+                text: `已请求受控调度器停止尝试 ${item.activeAttemptId}，等待确认`,
+              })
+            }
+          } catch (error) {
+            events.push({
+              kind: 'stop',
+              text: `请求受控调度器停止真实尝试失败：${error instanceof Error ? error.message : String(error)}`,
+            })
+          }
+        } else if (activeIds.length > 0) {
+          for (const item of activeWorkflowTasks) {
+            events.push({
+              kind: 'stop',
+              stepId: item.step.stepId,
+              attemptId: item.attempt.attemptId,
+              text: '会话中还有其它在途尝试；未发送可能波及其它会话任务的停止信号，此步骤保持真实运行状态。',
+            })
+          }
+        }
+      }
+    }
+    for (const step of steps) {
+      if (!['queued', 'running', 'waiting_reply', 'stopping', 'dispatching'].includes(step.state)) {
+        continue
+      }
+      const attempt = step.attempts?.[step.attempts.length - 1]
+      if (!attempt) continue
+      const dispatch = attempt.dispatch
+      if (!dispatch) {
+        if (attempt.state === 'dispatching') {
+          step.state = 'stopped'
+          step.error = '编排停止时尚未收到调度回执；不假定已执行。'
+          attempt.state = 'stopped'
+          attempt.error = step.error
+        }
+        continue
+      }
+      if (!scheduler) {
+        events.push({
+          kind: 'stop',
+          stepId: step.stepId,
+          attemptId: attempt.attemptId,
+          text: `受控调度器未接入，无法请求停止步骤 ${step.stepId} 的真实尝试。`,
+        })
+        continue
+      }
+      if (dispatch.route === 'reply' && dispatch.generationId) {
+        try {
+          const generation = this.db
+            .prepare('SELECT state FROM studio_generations WHERE id = ?')
+            .get(dispatch.generationId) as { state: string } | undefined
+          if (generation && (generation.state === 'queued' || generation.state === 'streaming')) {
+            const outcome = scheduler.studio.stopGeneration(row.conversation_id, dispatch.generationId, {
+              reason: '编排已停止',
+            })
+            if (outcome.generation.state === 'stopped') {
+              step.state = 'stopped'
+              step.error = '受控回复生成已停止。'
+              attempt.state = 'stopped'
+              attempt.error = step.error
+              events.push({
+                kind: 'stop',
+                stepId: step.stepId,
+                attemptId: attempt.attemptId,
+                text: `已停止回复生成 ${dispatch.generationId}`,
+              })
+            } else {
+              step.state = 'stopping'
+              attempt.state = 'stopping'
+              events.push({
+                kind: 'stop',
+                stepId: step.stepId,
+                attemptId: attempt.attemptId,
+                text: `已请求受控生成器停止生成 ${dispatch.generationId}，等待确认`,
+              })
+            }
+          }
+        } catch (error) {
+          events.push({
+            kind: 'stop',
+            stepId: step.stepId,
+            attemptId: attempt.attemptId,
+            text: `停止回复生成失败：${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+        continue
+      }
+      if (dispatch.route === 'task' && dispatch.inputId) {
+        const input = this.db
+          .prepare('SELECT * FROM user_input_queue WHERE id = ?')
+          .get(dispatch.inputId) as
+          | {
+              state: string
+              revision: number
+              delivery_stage: string
+              delivered_attempt_id: string | null
+            }
+          | undefined
+        if (!input) continue
+        if (input.state === 'queued' && input.delivery_stage === 'idle' && scheduler.conversations) {
+          try {
+            const canceled = scheduler.conversations.deleteInput(dispatch.inputId, {
+              revision: Number(input.revision),
+            })
+            if (canceled.input.state === 'canceled') {
+              step.state = 'stopped'
+              step.error = '已撤回排队中的受控任务输入。'
+              attempt.state = 'stopped'
+              attempt.error = step.error
+              events.push({
+                kind: 'stop',
+                stepId: step.stepId,
+                attemptId: attempt.attemptId,
+                text: `已撤回排队中的受控调度器输入 ${dispatch.inputId}`,
+              })
+            }
+          } catch (error) {
+            events.push({
+              kind: 'stop',
+              stepId: step.stepId,
+              attemptId: attempt.attemptId,
+              text: `撤回排队输入失败：${error instanceof Error ? error.message : String(error)}`,
+            })
+          }
+          continue
+        }
+        if (input.delivered_attempt_id && scheduler.conversations) {
+          if (scheduledStops.has(attempt.attemptId)) continue
+          const active = this.db
+            .prepare('SELECT outcome FROM run_attempts WHERE id = ?')
+            .get(input.delivered_attempt_id) as { outcome: string } | undefined
+          if (active?.outcome === 'pending' && !scheduledStops.has(attempt.attemptId)) {
+            events.push({
+              kind: 'stop',
+              stepId: step.stepId,
+              attemptId: attempt.attemptId,
+              text: '受控调度器中的真实尝试仍在运行；未冒充为已停止，请待同步确认或另行处理该会话。',
+            })
+          }
+        }
+      }
+    }
+  }
+
+  async applyRunAction(
     runId: string,
     body: z.infer<typeof runActionSchema>,
-  ): { runId: string; revision: number; state: string } {
-    const now = nowIso()
-    const outcome = this.db.transaction(() => {
+  ): Promise<{ runId: string; revision: number; state: string }> {
+    return this.withRunLock(runId, async () => {
+      await this.syncRunLocked(runId)
       const row = this.requireRunRow(runId)
       if (Number(body.revision) !== Number(row.revision)) {
         throw new ApiError(
@@ -1682,26 +2843,40 @@ export class StudioWorkflowService {
           },
         )
       }
-      if (TERMINAL_RUN_STATES.has(row.state)) {
+      if (row.preview) {
         throw new ApiError(
           422,
           'INVALID_STATE_TRANSITION',
-          `运行已处于终态 ${row.state}，不能再执行动作 ${body.action}。`,
-          `The run is already terminal (${row.state}); action ${body.action} is not allowed.`,
-          { runId, state: row.state, action: body.action },
+          '这是规则预演计划，没有真实派发或执行；不支持运行控制动作。',
+          'This is a rule preview plan with no real dispatch or execution; run actions are unavailable.',
+          { runId, state: row.state },
+        )
+      }
+      const action = body.action
+      if (
+        TERMINAL_RUN_STATES.has(row.state) &&
+        !(action === 'retry' && row.state === 'failed')
+      ) {
+        throw new ApiError(
+          422,
+          'INVALID_STATE_TRANSITION',
+          `运行已处于终态 ${row.state}，不能再执行动作 ${action}。`,
+          `The run is already terminal (${row.state}); action ${action} is not allowed.`,
+          { runId, state: row.state, action },
         )
       }
       const steps = parseJson<RunStep[]>(row.steps_json, [])
-      const action = body.action
-      let newState = row.state
+      const now = nowIso()
+      const events: RunEventInput[] = []
+      let state = row.state
       let endedAt = row.ended_at
-      const extraEvents: Array<{ kind: string; stepId?: string; attemptId?: string; text: string }> = []
+      let error = row.error
       let eventKind = action
       let eventStepId: string | null = null
       let eventAttemptId: string | null = null
       let eventText = body.reason ?? action
 
-      const requireStepAndAttempt = (): { step: RunStep; attempt: RunAttempt; index: number } => {
+      const requireStepAndAttempt = () => {
         if (!body.stepId) {
           throw validationError(
             `动作 ${action} 必须提供 stepId。`,
@@ -1734,7 +2909,7 @@ export class StudioWorkflowService {
             },
           )
         }
-        return { step, attempt: current, index: attempts.length - 1 }
+        return { step, attempt: current }
       }
 
       if (action === 'message') {
@@ -1745,7 +2920,7 @@ export class StudioWorkflowService {
           })
         }
         const { step, attempt } = requireStepAndAttempt()
-        if (step.state !== 'waiting_reply' && step.state !== 'running') {
+        if (step.state !== 'running' && step.state !== 'waiting_reply') {
           throw new ApiError(
             422,
             'INVALID_STATE_TRANSITION',
@@ -1754,20 +2929,81 @@ export class StudioWorkflowService {
             { runId, stepId: step.stepId, state: step.state },
           )
         }
+        const dispatch = attempt.dispatch
+        if (!dispatch || dispatch.route !== 'task' || !dispatch.inputId) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            '当前步骤使用普通回复路线，受控调度器不支持向该生成插话，未发送消息。',
+            'This step uses the reply route; the controlled scheduler cannot steer that generation.',
+            { runId, stepId: step.stepId, route: dispatch?.route ?? null },
+          )
+        }
+        const inputRow = this.db
+          .prepare('SELECT delivered_attempt_id, state FROM user_input_queue WHERE id = ?')
+          .get(dispatch.inputId) as
+          | { delivered_attempt_id: string | null; state: string }
+          | undefined
+        const schedulerAttemptId = inputRow?.delivered_attempt_id ?? null
+        if (!schedulerAttemptId) {
+          throw new ApiError(
+            422,
+            'INVALID_STATE_TRANSITION',
+            '步骤尚未进入可插话的真实执行尝试，未发送消息。',
+            'The step has no active scheduler attempt to steer.',
+            { runId, stepId: step.stepId, inputId: dispatch.inputId, state: inputRow?.state ?? null },
+          )
+        }
+        const activeAttempt = this.db
+          .prepare('SELECT outcome FROM run_attempts WHERE id = ?')
+          .get(schedulerAttemptId) as { outcome: string } | undefined
+        if (!activeAttempt || activeAttempt.outcome !== 'pending') {
+          throw new ApiError(
+            409,
+            'VERSION_CONFLICT',
+            '目标执行尝试已结束或已更换，未投递插话；请刷新运行后重试。',
+            'The target scheduler attempt ended or changed; the steer was not delivered.',
+            { runId, stepId: step.stepId, schedulerAttemptId },
+          )
+        }
+        const { studio } = this.requireScheduler()
+        const owner = step.owner
+        if (!owner) {
+          throw validationError('步骤缺少执行者定义。', 'Step is missing an owner.')
+        }
+        const conversation = this.db
+          .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+          .get(row.conversation_id) as { revision: number }
+        const result = await studio.submitInput(row.conversation_id, {
+          expectedConversationRevision: Number(conversation.revision),
+          input: {
+            clientId: makeId('WFMSG'),
+            body: body.message,
+            target: { kind: owner.kind, id: owner.id, version: owner.version },
+            route: 'task',
+            intent: 'inspect',
+            timing: 'steer',
+            targetAttemptId: schedulerAttemptId,
+            projectIds: [step.projectId ?? ''],
+          },
+        })
+        if (result.receipt.route !== 'task' || result.receipt.effectiveTiming !== 'steer') {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            '受控调度器未接受插话时机，消息未投递。',
+            'The controlled scheduler did not accept steering timing.',
+          )
+        }
         if (!Array.isArray(attempt.messages)) attempt.messages = []
         attempt.messages.push({ role: 'user', text: body.message, time: now })
-        if (step.state === 'waiting_reply') {
-          step.state = 'running'
-          attempt.state = 'running'
-        }
-        if (row.state === 'waiting_reply') newState = 'running'
         eventKind = 'message'
         eventStepId = step.stepId
         eventAttemptId = attempt.attemptId
-        eventText = body.message
+        eventText = `已通过受控调度器提交插话：${body.message}`
       } else if (action === 'retry') {
         const { step, attempt } = requireStepAndAttempt()
-        if (row.state === 'paused' || row.state === 'planned') {
+        if (row.state === 'paused') {
           throw new ApiError(
             422,
             'INVALID_STATE_TRANSITION',
@@ -1785,19 +3021,39 @@ export class StudioWorkflowService {
             { runId, stepId: step.stepId, state: step.state },
           )
         }
-        const nextAttempt = makeAttempt('running')
+        for (const other of steps) {
+          if (other.state === 'skipped' && (other.error ?? '').includes('上游步骤')) {
+            other.state = 'pending'
+            other.error = null
+          }
+        }
+        const nextAttempt = makeAttempt('dispatching')
+        nextAttempt.dispatchStartedAt = now
         nextAttempt.inputs = Array.isArray(attempt.inputs) ? [...attempt.inputs] : []
-        if (body.message) nextAttempt.messages.push({ role: 'user', text: body.message, time: now })
+        if (body.message) {
+          nextAttempt.messages.push({ role: 'user', text: body.message, time: now })
+        }
         step.attempts.push(nextAttempt)
-        step.state = 'running'
+        step.state = 'queued'
         step.error = null
-        newState = deriveRunState(steps)
+        step.output = null
+        error = null
+        await this.submitStepAttempt(row, step, nextAttempt, steps, events, body.message)
+        await this.dispatchReadySteps({ ...row, state: 'running' }, steps, events)
+        propagateBlockedSteps(steps, events)
+        state = deriveRunState(steps)
+        endedAt = TERMINAL_RUN_STATES.has(state) ? (row.ended_at ?? now) : null
+        if (state === 'failed') {
+          error = steps.find((item) => item.state === 'failed')?.error ?? row.error
+        }
         eventKind = 'retry'
         eventStepId = step.stepId
         eventAttemptId = nextAttempt.attemptId
-        eventText = body.message ?? `重试步骤 ${step.stepId}`
+        eventText = body.message
+          ? `重试步骤 ${step.stepId} 并提交受控调度器：${body.message}`
+          : `重试步骤 ${step.stepId} 并提交受控调度器`
       } else if (action === 'pause') {
-        if (row.state !== 'running' && row.state !== 'planning') {
+        if (!['running', 'planning', 'queued'].includes(row.state)) {
           throw new ApiError(
             422,
             'INVALID_STATE_TRANSITION',
@@ -1806,9 +3062,11 @@ export class StudioWorkflowService {
             { runId, state: row.state },
           )
         }
-        newState = 'paused'
+        state = 'paused'
         eventKind = 'pause'
-        eventText = body.reason ?? '暂停运行'
+        eventText =
+          body.reason ??
+          '已暂停编排：不再派发新步骤；已在途的受控调度器尝试继续运行，不会被冒充为已停止。'
       } else if (action === 'resume') {
         if (row.state !== 'paused') {
           throw new ApiError(
@@ -1819,24 +3077,33 @@ export class StudioWorkflowService {
             { runId, state: row.state },
           )
         }
-        newState = 'running'
+        state = deriveRunState(steps)
+        await this.dispatchReadySteps({ ...row, state }, steps, events)
+        propagateBlockedSteps(steps, events)
+        state = deriveRunState(steps)
+        if (state === 'failed') {
+          error = steps.find((item) => item.state === 'failed')?.error ?? row.error
+        }
         eventKind = 'resume'
-        eventText = body.reason ?? '恢复运行'
+        eventText = body.reason ?? '已恢复编排并重新检查可派发步骤'
       } else if (action === 'stop') {
-        newState = 'stopped'
+        state = 'stopped'
         endedAt = now
         for (const step of steps) {
-          if (step.state === 'running' || step.state === 'waiting_reply' || step.state === 'waiting_decision') {
+          if (step.state === 'pending') {
             step.state = 'stopped'
+            step.error = '编排已停止，未派发该步骤。'
+          } else if (step.state === 'waiting_decision') {
+            step.state = 'stopped'
+            step.error = '编排已停止，未作出审批决定。'
             for (const attempt of step.attempts ?? []) {
-              if (['running', 'waiting_reply', 'waiting_decision', 'queued'].includes(attempt.state)) {
-                attempt.state = 'stopped'
-              }
+              if (attempt.state === 'waiting_decision') attempt.state = 'stopped'
             }
           }
         }
+        await this.stopAttempts({ ...row, state: 'stopped' }, steps, events)
         eventKind = 'stop'
-        eventText = body.reason ?? '停止运行'
+        eventText = body.reason ?? '已停止编排；仅记录真实停止回执，不冒充在途尝试已结束'
       } else if (action === 'approve' || action === 'reject') {
         const { step, attempt } = requireStepAndAttempt()
         if (row.state === 'paused') {
@@ -1863,75 +3130,55 @@ export class StudioWorkflowService {
           const output = { decision: 'approved', reason: body.reason ?? null, decidedAt: now }
           step.state = 'completed'
           step.output = output
+          step.error = null
           attempt.state = 'completed'
           attempt.output = output
-          dispatchReadySteps(steps, extraEvents)
-          newState = deriveRunState(steps)
-          if (newState === 'completed') endedAt = now
+          attempt.error = null
+          state = deriveRunState(steps)
+          await this.dispatchReadySteps({ ...row, state: 'running' }, steps, events)
+          propagateBlockedSteps(steps, events)
+          state = deriveRunState(steps)
+          endedAt = TERMINAL_RUN_STATES.has(state) ? now : null
+          if (state === 'failed') {
+            error = steps.find((item) => item.state === 'failed')?.error ?? row.error
+          } else if (state === 'completed') {
+            error = null
+          }
           eventKind = 'approve'
-          eventText = body.reason ?? `批准步骤 ${step.stepId}`
+          eventText = body.reason ?? `批准步骤 ${step.stepId}，后继步骤由受控调度器真实派发`
         } else {
           const output = { decision: 'rejected', reason: body.reason ?? null, decidedAt: now }
           step.state = 'rejected'
           step.output = output
+          step.error = null
           attempt.state = 'rejected'
           attempt.output = output
+          attempt.error = null
           for (const other of steps) {
             if (other === step) continue
-            if (other.state === 'running' || other.state === 'waiting_reply' || other.state === 'waiting_decision') {
+            if (other.state === 'pending') {
               other.state = 'stopped'
-              for (const otherAttempt of other.attempts ?? []) {
-                if (['running', 'waiting_reply', 'waiting_decision', 'queued'].includes(otherAttempt.state)) {
-                  otherAttempt.state = 'stopped'
-                }
-              }
+              other.error = '审批门退回，未派发下游步骤。'
             }
           }
-          newState = 'stopped'
+          await this.stopAttempts({ ...row, state: 'stopped' }, steps, events)
+          state = 'stopped'
           endedAt = now
+          error = body.reason ?? 'rejected'
           eventKind = 'reject'
           eventText = body.reason ?? `退回步骤 ${step.stepId}`
         }
       }
 
-      const newRevision = Number(row.revision) + 1
-      const error = action === 'reject' ? body.reason ?? 'rejected' : row.error
-      this.db
-        .prepare(
-          `UPDATE studio_workflow_runs
-           SET state = ?, revision = ?, steps_json = ?, error = ?, updated_at = ?, ended_at = ?
-           WHERE id = ? AND revision = ?`,
-        )
-        .run(newState, newRevision, JSON.stringify(steps), error, now, endedAt, runId, row.revision)
-      appendRunEvent(
-        this.db,
-        runId,
-        newRevision,
-        eventKind,
-        eventText,
-        now,
-        eventStepId,
-        eventAttemptId,
-      )
-      for (const extra of extraEvents) {
-        appendRunEvent(
-          this.db,
-          runId,
-          newRevision,
-          extra.kind,
-          extra.text,
-          now,
-          extra.stepId ?? null,
-          extra.attemptId ?? null,
-        )
-      }
-      return {
-        result: { runId, revision: newRevision, state: newState },
-        conversationId: row.conversation_id,
-      }
+      const newRevision = this.persistRun(runId, row, steps, state, [{
+        kind: eventKind,
+        ...(eventStepId ? { stepId: eventStepId } : {}),
+        ...(eventAttemptId ? { attemptId: eventAttemptId } : {}),
+        text: eventText,
+      }, ...events], { endedAt, error })
+      this.emitRunUpdated(runId, newRevision, state, row.conversation_id)
+      return { runId, revision: newRevision, state }
     })
-    this.emitRunUpdated(runId, outcome.result.revision, outcome.result.state, outcome.conversationId)
-    return outcome.result
   }
 
   // ---- automations --------------------------------------------------------
@@ -2286,11 +3533,12 @@ export class StudioWorkflowService {
         seq,
         automation.id,
         `automation:${automation.id}:${input.runId}`,
-        automation.instruction,
+        `定时任务「${automation.name}」触发本次执行。`,
         JSON.stringify({
           automationId: automation.id,
           runId: input.runId,
           turnId: input.turnId,
+          instruction: automation.instruction,
           owner: parseJson<TargetKey | null>(automation.owner_json, null),
           projectIds: parseJson<string[]>(automation.project_ids_json, []),
           spaceId: automation.space_id,
@@ -2394,7 +3642,149 @@ export class StudioWorkflowService {
     return conversationId
   }
 
-  private executeAutomationInTx(
+  private insertAutomationRunRow(
+    automation: AutomationRow,
+    input: {
+      runId: string
+      trigger: string
+      scheduledAt: string
+      state: string
+      precheckResult: PrecheckResult | null
+      conversationId: string | null
+      turnId: string | null
+      inputId: string | null
+      schedulerKind: string | null
+      generationId: string | null
+      preview: boolean
+      reused: boolean
+      error: string | null
+      clockIso: string
+      ended: boolean
+    },
+  ): AutomationRunRow {
+    this.db
+      .prepare(
+        `INSERT INTO studio_automation_runs(
+          id, automation_id, definition_version, trigger, scheduled_at, state, precheck_result_json,
+          conversation_id, turn_id, input_id, scheduler_kind, scheduler_generation_id, preview, reused,
+          error, owner_json, project_ids_json, space_id, started_at, ended_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.runId,
+        automation.id,
+        Number(automation.version),
+        input.trigger,
+        input.scheduledAt,
+        input.state,
+        input.precheckResult === null ? null : JSON.stringify(input.precheckResult),
+        input.conversationId,
+        input.turnId,
+        input.inputId,
+        input.schedulerKind,
+        input.generationId,
+        input.preview ? 1 : 0,
+        input.reused ? 1 : 0,
+        input.error,
+        automation.owner_json,
+        automation.project_ids_json,
+        automation.space_id,
+        input.clockIso,
+        input.ended ? input.clockIso : null,
+        input.clockIso,
+        input.clockIso,
+      )
+    return this.requireAutomationRunRow(input.runId)
+  }
+
+  private updateAutomationAfterFormal(
+    automation: AutomationRow,
+    opts: { clock: Date; clockIso: string; scheduledAt: string; updateNextRunAt: boolean },
+  ): void {
+    if (opts.updateNextRunAt) {
+      const fromDate = new Date(
+        Math.max(opts.clock.getTime(), Date.parse(opts.scheduledAt) || opts.clock.getTime()),
+      )
+      const next = computeNextRunAt(this.automationDefFromRow(automation), fromDate)
+      this.db
+        .prepare(
+          `UPDATE studio_automations
+           SET last_run_at = ?, next_run_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(opts.clockIso, next, opts.clockIso, automation.id)
+    } else {
+      this.db
+        .prepare('UPDATE studio_automations SET last_run_at = ?, updated_at = ? WHERE id = ?')
+        .run(opts.clockIso, opts.clockIso, automation.id)
+    }
+  }
+
+  private updateAutomationRunExecution(
+    runId: string,
+    input: {
+      state: string
+      precheckResult: PrecheckResult | null
+      conversationId: string | null
+      turnId: string | null
+      inputId: string | null
+      schedulerKind: string | null
+      generationId: string | null
+      reused: boolean
+      error: string | null
+      clockIso: string
+      ended: boolean
+    },
+  ): AutomationRunRow {
+    this.db
+      .prepare(
+        `UPDATE studio_automation_runs
+         SET state = ?, precheck_result_json = ?, conversation_id = ?, turn_id = ?,
+             input_id = ?, scheduler_kind = ?, scheduler_generation_id = ?, reused = ?,
+             error = ?, ended_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.state,
+        input.precheckResult === null ? null : JSON.stringify(input.precheckResult),
+        input.conversationId,
+        input.turnId,
+        input.inputId,
+        input.schedulerKind,
+        input.generationId,
+        input.reused ? 1 : 0,
+        input.error,
+        input.ended ? input.clockIso : null,
+        input.clockIso,
+        runId,
+      )
+    return this.requireAutomationRunRow(runId)
+  }
+
+  private reserveAutomationRun(
+    automation: AutomationRow,
+    input: { runId: string; trigger: string; scheduledAt: string; clockIso: string },
+  ): AutomationRunRow {
+    return this.insertAutomationRunRow(automation, {
+      runId: input.runId,
+      trigger: input.trigger,
+      scheduledAt: input.scheduledAt,
+      state: 'dispatching',
+      precheckResult: null,
+      conversationId: null,
+      turnId: null,
+      inputId: null,
+      schedulerKind: null,
+      generationId: null,
+      preview: false,
+      reused: false,
+      error: null,
+      clockIso: input.clockIso,
+      ended: false,
+    })
+  }
+
+  private async executeAutomation(
     automation: AutomationRow,
     opts: {
       runId: string
@@ -2405,119 +3795,344 @@ export class StudioWorkflowService {
       clock: Date
       clockIso: string
       updateNextRunAt: boolean
+      reserved?: boolean
+      updateTimestamps?: boolean
     },
-  ): { run: AutomationRunDetail; created: boolean } {
-    let state: string
-    let precheckResult: PrecheckResult | null = null
+  ): Promise<{ run: AutomationRunDetail; created: boolean }> {
+    const reserved = opts.reserved === true
+    const updateTimestamps = opts.updateTimestamps !== false
+    if (opts.dryRun) {
+      if (reserved) throw new Error('Preview runs cannot reuse a formal reservation.')
+      const row = this.insertAutomationRunRow(automation, {
+        runId: opts.runId,
+        trigger: opts.trigger,
+        scheduledAt: opts.scheduledAt,
+        state: 'previewed',
+        precheckResult: null,
+        conversationId: null,
+        turnId: null,
+        inputId: null,
+        schedulerKind: null,
+        generationId: null,
+        preview: true,
+        reused: false,
+        error: null,
+        clockIso: opts.clockIso,
+        ended: true,
+      })
+      return { run: mapAutomationRunRow(row), created: true }
+    }
+
+    const precheck = parseJson<PrecheckConfig | null>(automation.precheck_json, null)
+    if (precheck && typeof precheck.command === 'string' && precheck.command.trim().length > 0) {
+      const fields = {
+        state: 'skipped_precheck',
+        precheckResult: null,
+        conversationId: null,
+        turnId: null,
+        inputId: null,
+        schedulerKind: null,
+        generationId: null,
+        reused: false,
+        error: AUTOMATION_PRECHECK_UNAVAILABLE,
+        clockIso: opts.clockIso,
+        ended: true,
+      }
+      const row = reserved
+        ? this.updateAutomationRunExecution(opts.runId, fields)
+        : this.insertAutomationRunRow(automation, { runId: opts.runId, trigger: opts.trigger, scheduledAt: opts.scheduledAt, preview: false, ...fields })
+      if (updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+      return { run: mapAutomationRunRow(row), created: true }
+    }
+
+    let state = 'queued'
+    let error: string | null = null
     let conversationId: string | null = null
     let turnId: string | null = null
+    let inputId: string | null = null
+    let schedulerKind: string | null = null
+    let generationId: string | null = null
     let reused = false
-    let error: string | null = null
 
-    if (opts.dryRun) {
-      state = 'previewed'
-    } else {
-      const precheck = parseJson<PrecheckConfig | null>(automation.precheck_json, null)
-      if (precheck !== null) {
-        const command = typeof precheck.command === 'string' ? precheck.command : ''
-        const exitCode = /fail/i.test(command) ? 1 : 0
-        precheckResult = { exitCode, timedOut: false, durationMs: 0 }
-      }
-      if (precheckResult && precheckResult.exitCode !== 0) {
-        state = 'skipped_precheck'
-        error = `precheck exited with code ${precheckResult.exitCode}`
-      } else {
-        let prior = opts.previousRow
-        if (prior === undefined && Boolean(automation.reuse)) {
-          prior = this.db
-            .prepare(
-              `SELECT * FROM studio_automation_runs
-               WHERE automation_id = ? AND state = 'completed' AND conversation_id IS NOT NULL
-               ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-            )
-            .get(automation.id) as AutomationRunRow | undefined
-        }
-        if (prior && Boolean(automation.reuse) && this.canReuseConversation(prior, automation)) {
-          conversationId = prior.conversation_id!
-          reused = true
-          turnId = makeId('TURN')
-          this.appendAutomationItem(conversationId, automation, {
-            runId: opts.runId,
-            turnId,
-            scheduledAt: opts.scheduledAt,
-            nowIso: opts.clockIso,
-          })
-          this.db
-            .prepare('UPDATE work_conversations SET updated_at = ? WHERE id = ?')
-            .run(opts.clockIso, conversationId)
-        } else {
-          turnId = makeId('TURN')
-          conversationId = this.createAutomationConversation(automation, {
-            runId: opts.runId,
-            turnId,
-            scheduledAt: opts.scheduledAt,
-            nowIso: opts.clockIso,
-          })
-          reused = false
-        }
-        state = 'completed'
-      }
-    }
-
-    this.db
-      .prepare(
-        `INSERT INTO studio_automation_runs(
-          id, automation_id, definition_version, trigger, scheduled_at, state, precheck_result_json,
-          conversation_id, turn_id, reused, error, owner_json, project_ids_json, space_id,
-          started_at, ended_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        opts.runId,
-        automation.id,
-        Number(automation.version),
-        opts.trigger,
-        opts.scheduledAt,
-        state,
-        precheckResult === null ? null : JSON.stringify(precheckResult),
-        conversationId,
-        turnId,
-        reused ? 1 : 0,
-        error,
-        automation.owner_json,
-        automation.project_ids_json,
-        automation.space_id,
-        opts.clockIso,
-        opts.clockIso,
-        opts.clockIso,
-        opts.clockIso,
-      )
-    if (!opts.dryRun) {
-      if (opts.updateNextRunAt) {
-        const fromDate = new Date(
-          Math.max(opts.clock.getTime(), Date.parse(opts.scheduledAt) || opts.clock.getTime()),
+    try {
+      const { studio } = this.requireScheduler()
+      const owner = parseJson<TargetKey>(automation.owner_json, { kind: 'bot', id: '', version: 0 })
+      const target = requireTargetRow(this.db, owner, '定时任务执行对象')
+      const routes = targetRoutes(target)
+      const projectIds = parseJson<string[]>(automation.project_ids_json, [])
+      const preferTask =
+        (owner.kind === 'agent' || owner.kind === 'engine') && routes.includes('task')
+      const route: 'task' | 'reply' | null = preferTask
+        ? 'task'
+        : routes.includes('reply')
+          ? 'reply'
+          : null
+      if (!route) {
+        throw new ApiError(
+          422,
+          'ROUTE_UNSUPPORTED',
+          `执行对象 ${target.name} 不支持受控调度器可执行的 reply/task 路线，本次正式运行未启动。`,
+          `Executor ${target.name} supports neither reply nor task routes for the controlled scheduler.`,
+          { target: owner },
         )
-        const next = computeNextRunAt(this.automationDefFromRow(automation), fromDate)
-        this.db
-          .prepare(
-            `UPDATE studio_automations
-             SET last_run_at = ?, next_run_at = ?, updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(opts.clockIso, next, opts.clockIso, automation.id)
-      } else {
-        this.db
-          .prepare('UPDATE studio_automations SET last_run_at = ?, updated_at = ? WHERE id = ?')
-          .run(opts.clockIso, opts.clockIso, automation.id)
       }
+      if (route === 'reply' && replyTargetIsFixture(this.db, target)) {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          FIXTURE_REPLY_UNSUPPORTED,
+          'The executor uses the built-in fixture reply model; fixture output cannot count as real automation success.',
+          { target: owner },
+        )
+      }
+      if (route === 'task' && projectIds.length !== 1) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `受控任务路线的 Agent/Engine 执行对象一次只支持一个项目（当前 ${projectIds.length} 个）；本次正式运行未启动。`,
+          `Agent/engine task runs support exactly one project (received ${projectIds.length}).`,
+          { projectIds },
+        )
+      }
+      let prior = opts.previousRow
+      if (prior === undefined && Boolean(automation.reuse)) {
+        prior = this.db
+          .prepare(
+            `SELECT * FROM studio_automation_runs
+             WHERE automation_id = ? AND state = 'completed' AND conversation_id IS NOT NULL
+             ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          )
+          .get(automation.id) as AutomationRunRow | undefined
+      }
+      if (prior && Boolean(automation.reuse) && this.canReuseConversation(prior, automation)) {
+        conversationId = prior.conversation_id!
+        reused = true
+        this.appendAutomationItem(conversationId, automation, {
+          runId: opts.runId,
+          turnId: null,
+          scheduledAt: opts.scheduledAt,
+          nowIso: opts.clockIso,
+        })
+        this.db
+          .prepare('UPDATE work_conversations SET updated_at = ? WHERE id = ?')
+          .run(opts.clockIso, conversationId)
+      } else {
+        conversationId = this.createAutomationConversation(automation, {
+          runId: opts.runId,
+          turnId: null,
+          scheduledAt: opts.scheduledAt,
+          nowIso: opts.clockIso,
+        })
+        reused = false
+      }
+      const conversation = this.db
+        .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+        .get(conversationId) as { revision: number }
+      const selectedTarget: StudioSelectedTarget = {
+        kind: owner.kind,
+        id: owner.id,
+        version: owner.version,
+      }
+      const input: StudioInput =
+        route === 'task'
+          ? {
+              clientId: makeId('AU-IN'),
+              body: automation.instruction,
+              target: selectedTarget,
+              route: 'task',
+              intent: 'inspect',
+              projectIds,
+            }
+          : {
+              clientId: makeId('AU-IN'),
+              body: automation.instruction,
+              target: selectedTarget,
+              route: 'reply',
+              intent: 'ask',
+              projectIds: [],
+            }
+      const result = await studio.submitInput(conversationId, {
+        expectedConversationRevision: Number(conversation.revision),
+        input,
+      })
+      const receipt = result.receipt
+      turnId = receipt.turnId
+      schedulerKind = receipt.route
+      if (receipt.route === 'task') {
+        inputId = receipt.inputId
+      } else {
+        generationId = receipt.generationId
+      }
+      state = 'queued'
+    } catch (caught) {
+      state = 'failed'
+      error = caught instanceof Error ? caught.message : String(caught)
+      turnId = null
+      inputId = null
+      schedulerKind = null
+      generationId = null
     }
-    return { run: mapAutomationRunRow(this.requireAutomationRunRow(opts.runId)), created: true }
+
+    const fields = {
+      state,
+      precheckResult: null,
+      conversationId,
+      turnId,
+      inputId,
+      schedulerKind,
+      generationId,
+      reused,
+      error,
+      clockIso: opts.clockIso,
+      ended: state === 'failed',
+    }
+    const row = reserved
+      ? this.updateAutomationRunExecution(opts.runId, fields)
+      : this.insertAutomationRunRow(automation, {
+          runId: opts.runId,
+          trigger: opts.trigger,
+          scheduledAt: opts.scheduledAt,
+          preview: false,
+          ...fields,
+        })
+    if (updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+    return { run: mapAutomationRunRow(row), created: true }
   }
 
-  runAutomation(
+  private async syncAutomationRunRow(row: AutomationRunRow): Promise<AutomationRunRow> {
+    if (!['queued', 'running', 'dispatching'].includes(row.state)) return row
+    let nextState = row.state
+    let nextError = row.error
+    if (row.state === 'dispatching' && !row.scheduler_kind) {
+      const started = Date.parse(row.started_at)
+      if (Number.isFinite(started) && Date.now() - started > 60_000) {
+        nextState = 'failed'
+        nextError = '调度提交超过 60 秒未收到回执，可能因服务中断未完成；不会假定已执行或自动重试。'
+      } else {
+        return row
+      }
+    } else if (row.scheduler_kind === 'task' && row.input_id) {
+      const input = this.db
+        .prepare('SELECT * FROM user_input_queue WHERE id = ?')
+        .get(row.input_id) as
+        | {
+            state: string
+            reason: string
+            delivered_attempt_id: string | null
+          }
+        | undefined
+      if (!input) {
+        nextState = 'failed'
+        nextError = `受控调度器未找到输入记录 ${row.input_id}。`
+      } else if (input.state === 'accepted' || input.state === 'queued') {
+        nextState = 'queued'
+      } else if (input.state === 'delivered' || input.state === 'applied') {
+        if (!input.delivered_attempt_id) {
+          if (input.state === 'applied') {
+            nextState = 'failed'
+            nextError = '受控调度器已受理输入，但没有记录执行尝试，无法确认结果。'
+          } else {
+            nextState = 'queued'
+          }
+        } else {
+          const attempt = this.db
+            .prepare('SELECT outcome, recovery_state, run_id FROM run_attempts WHERE id = ?')
+            .get(input.delivered_attempt_id) as
+            | { outcome: string; recovery_state: string; run_id: string }
+            | undefined
+          if (!attempt) {
+            nextState = 'failed'
+            nextError = `受控调度器缺少执行尝试 ${input.delivered_attempt_id}。`
+          } else if (attempt.outcome === 'pending') {
+            nextState = 'running'
+          } else if (attempt.outcome === 'completed' || attempt.outcome === 'passed') {
+            nextState = 'completed'
+            nextError = null
+          } else if (attempt.outcome === 'canceled') {
+            nextState = 'canceled'
+            nextError = input.reason || '受控调度器尝试已停止或取消。'
+          } else {
+            const runRow = this.db
+              .prepare('SELECT blocked_reason, last_event FROM runs WHERE id = ?')
+              .get(attempt.run_id) as
+              | { blocked_reason: string | null; last_event: string | null }
+              | undefined
+            nextState = 'failed'
+            const recoveryNote =
+              attempt.recovery_state === 'interrupted' || attempt.recovery_state === 'unknown'
+                ? `（恢复状态：${attempt.recovery_state}，结果需人工核对）`
+                : ''
+            nextError =
+              (runRow?.blocked_reason || runRow?.last_event || '受控调度器执行尝试失败。') +
+              recoveryNote
+          }
+        }
+      } else if (input.state === 'rejected') {
+        nextState = 'failed'
+        nextError = input.reason || '受控调度器拒绝了本次任务输入。'
+      } else if (input.state === 'canceled') {
+        nextState = 'canceled'
+        nextError = input.reason || '任务输入已撤回或取消。'
+      } else if (input.state === 'unknown') {
+        nextState = 'unknown'
+        nextError = input.reason || '结果未知，需要人工核对。'
+      }
+    } else if (row.scheduler_kind === 'reply' && row.scheduler_generation_id) {
+      const generation = this.db
+        .prepare('SELECT state, error_json FROM studio_generations WHERE id = ?')
+        .get(row.scheduler_generation_id) as
+        | { state: string; error_json: string | null }
+        | undefined
+      if (!generation) {
+        nextState = 'failed'
+        nextError = `受控生成记录 ${row.scheduler_generation_id} 不存在。`
+      } else if (generation.state === 'queued') {
+        nextState = 'queued'
+      } else if (generation.state === 'streaming' || generation.state === 'stopping') {
+        nextState = 'running'
+      } else if (generation.state === 'completed') {
+        if (generationIsFixture(this.db, row.scheduler_generation_id)) {
+          nextState = 'failed'
+          nextError = FIXTURE_REPLY_UNSUPPORTED
+        } else {
+          nextState = 'completed'
+          nextError = null
+        }
+      } else if (generation.state === 'stopped') {
+        nextState = 'canceled'
+        nextError = '受控回复生成已停止。'
+      } else if (generation.state === 'unknown') {
+        nextState = 'unknown'
+        nextError = '生成结果未知，需要人工核对。'
+      } else {
+        nextState = 'failed'
+        nextError =
+          generation.state === 'interrupted'
+            ? '生成在服务重启或中断后结束，需要重新发起。'
+            : extractGenerationError(generation.error_json)
+      }
+    } else {
+      nextState = 'failed'
+      nextError = '自动化运行缺少受控调度器关联标识，无法确认结果。'
+    }
+    const terminal = ['completed', 'failed', 'canceled', 'unknown'].includes(nextState)
+    if (nextState === row.state && nextError === row.error) return row
+    const now = nowIso()
+    this.db
+      .prepare(
+        `UPDATE studio_automation_runs
+         SET state = ?, error = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nextState, nextError, terminal ? now : null, now, row.id)
+    this.emitRunUpdated(row.id, 1, nextState, row.conversation_id, { automationId: row.automation_id })
+    return this.requireAutomationRunRow(row.id)
+  }
+
+  async runAutomation(
     automationId: string,
     body: z.infer<typeof automationRunSchema>,
-  ): AutomationRunDetail {
+  ): Promise<AutomationRunDetail> {
     const automation = this.requireAutomationRow(automationId)
     if (Number(body.expectedVersion) !== Number(automation.version)) {
       throw versionConflict('定时任务', automationId, Number(body.expectedVersion), Number(automation.version))
@@ -2548,8 +4163,6 @@ export class StudioWorkflowService {
         ? existing.state === 'previewed'
         : existing.state !== 'previewed' && body.now !== undefined
       if (!canDedupe) {
-        // Never let previews and formal runs share a slot; manual triggers without an
-        // explicit clock also advance past same-millisecond collisions.
         let guard = 0
         while (existing && guard < 100) {
           clock = new Date(clock.getTime() + 1)
@@ -2561,11 +4174,34 @@ export class StudioWorkflowService {
       }
     }
     if (existing) {
-      return mapAutomationRunRow(existing)
+      const synced = await this.syncAutomationRunRow(existing)
+      return mapAutomationRunRow(synced)
     }
-    const outcome = this.db.transaction(() =>
-      this.executeAutomationInTx(automation, {
-        runId: makeId('AR'),
+    const precheck = parseJson<PrecheckConfig | null>(automation.precheck_json, null)
+    const needsFormalReservation =
+      !dryRun && !(precheck && typeof precheck.command === 'string' && precheck.command.trim().length > 0)
+    let reserved = false
+    const runId = makeId('AR')
+    if (needsFormalReservation) {
+      try {
+        this.reserveAutomationRun(automation, {
+          runId,
+          trigger: 'manual',
+          scheduledAt,
+          clockIso,
+        })
+        reserved = true
+      } catch (caught) {
+        if (isUniqueConstraintError(caught)) {
+          const raced = this.findAutomationRunBySchedule(automationId, scheduledAt)
+          if (raced) return mapAutomationRunRow(await this.syncAutomationRunRow(raced))
+        }
+        throw caught
+      }
+    }
+    try {
+      const outcome = await this.executeAutomation(automation, {
+        runId,
         trigger: 'manual',
         scheduledAt,
         dryRun,
@@ -2573,18 +4209,25 @@ export class StudioWorkflowService {
         clock,
         clockIso,
         updateNextRunAt: false,
-      }),
-    )
-    this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {
-      automationId,
-    })
-    return outcome.run
+        ...(reserved ? { reserved: true } : {}),
+      })
+      this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {
+        automationId,
+      })
+      return outcome.run
+    } catch (caught) {
+      if (isUniqueConstraintError(caught)) {
+        const raced = this.findAutomationRunBySchedule(automationId, scheduledAt)
+        if (raced) return mapAutomationRunRow(await this.syncAutomationRunRow(raced))
+      }
+      throw caught
+    }
   }
 
-  listAutomationRuns(
+  async listAutomationRuns(
     automationId: string,
     query: z.infer<typeof listQuerySchema>,
-  ): { items: AutomationRunDetail[]; nextCursor: string | null } {
+  ): Promise<{ items: AutomationRunDetail[]; nextCursor: string | null }> {
     this.requireAutomationRow(automationId)
     const limit = query.limit
     const offset = query.cursor ? Number(query.cursor) : 0
@@ -2607,19 +4250,71 @@ export class StudioWorkflowService {
       items.pop()
       nextCursor = String(offset + limit)
     }
-    return { items: items.map(mapAutomationRunRow), nextCursor }
+    for (const item of items) {
+      if (['queued', 'running', 'dispatching'].includes(item.state)) {
+        await this.syncAutomationRunRow(item)
+      }
+    }
+    return {
+      items: items.map((item) => mapAutomationRunRow(this.requireAutomationRunRow(item.id))),
+      nextCursor,
+    }
   }
 
-  getAutomationRun(automationId: string, runId: string): AutomationRunDetail {
+  async getAutomationRun(automationId: string, runId: string): Promise<AutomationRunDetail> {
     this.requireAutomationRow(automationId)
     const row = this.requireAutomationRunRow(runId)
     if (row.automation_id !== automationId) throw notFound('定时任务运行', runId)
-    return mapAutomationRunRow(row)
+    return mapAutomationRunRow(await this.syncAutomationRunRow(row))
   }
 
-  tick(now: Date | string = new Date()): { processed: number; runs: AutomationRunDetail[] } {
+  private enqueueRuntime<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.runtimeChain.catch(() => undefined).then(task)
+    this.runtimeChain = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  private async advanceRuntimeOnce(nowDate: Date): Promise<void> {
+    const pendingAutomationRuns = this.db
+      .prepare(
+        "SELECT * FROM studio_automation_runs WHERE state IN ('queued','running','dispatching')",
+      )
+      .all() as unknown as AutomationRunRow[]
+    for (const pending of pendingAutomationRuns) {
+      const current = this.requireAutomationRunRow(pending.id)
+      await this.syncAutomationRunRow(current)
+    }
+    const activeWorkflowRuns = this.db
+      .prepare(
+        `SELECT id FROM studio_workflow_runs
+         WHERE preview = 0 AND state IN ('planning','queued','running','paused','waiting_decision','waiting_reply')`,
+      )
+      .all() as Array<{ id: string }>
+    for (const run of activeWorkflowRuns) {
+      try {
+        await this.withRunLock(run.id, () => this.syncRunLocked(run.id))
+      } catch {
+        // A single run sync failure must not stop runtime advancement.
+      }
+    }
+  }
+
+  async advanceRuntime(now: Date | string = new Date()): Promise<void> {
+    const nowDate = now instanceof Date ? now : new Date(now)
+    return this.enqueueRuntime(() => this.advanceRuntimeOnce(nowDate))
+  }
+
+  async tick(now: Date | string = new Date()): Promise<{ processed: number; runs: AutomationRunDetail[] }> {
+    return this.enqueueRuntime(() => this.tickOnce(now))
+  }
+
+  private async tickOnce(now: Date | string): Promise<{ processed: number; runs: AutomationRunDetail[] }> {
     const nowDate = now instanceof Date ? now : new Date(now)
     const nowIsoValue = nowDate.toISOString()
+    await this.advanceRuntimeOnce(nowDate)
     const dueRows = this.db
       .prepare(
         `SELECT * FROM studio_automations
@@ -2631,49 +4326,85 @@ export class StudioWorkflowService {
     for (const due of dueRows) {
       const dueAt = due.next_run_at
       if (!dueAt) continue
-      const outcome = this.db.transaction(() => {
+      const claim = this.db.transaction(() => {
         const current = this.db.prepare('SELECT * FROM studio_automations WHERE id = ?').get(due.id) as
           | AutomationRow
           | undefined
-        if (!current || !Boolean(current.enabled) || current.next_run_at !== dueAt) {
-          return null
-        }
+        if (!current || !Boolean(current.enabled) || current.next_run_at !== dueAt) return null
         const existing = this.findAutomationRunBySchedule(current.id, dueAt)
+        const fromDate = new Date(Math.max(nowDate.getTime(), Date.parse(dueAt) || nowDate.getTime()))
+        const next = computeNextRunAt(this.automationDefFromRow(current), fromDate)
         if (existing) {
-          const fromDate = new Date(Math.max(nowDate.getTime(), Date.parse(dueAt) || nowDate.getTime()))
-          const next = computeNextRunAt(this.automationDefFromRow(current), fromDate)
           this.db
             .prepare(
               `UPDATE studio_automations
                SET next_run_at = ?, last_run_at = COALESCE(last_run_at, ?), updated_at = ?
-               WHERE id = ?`,
+               WHERE id = ? AND next_run_at = ?`,
             )
-            .run(next, nowIsoValue, nowIsoValue, current.id)
-          return { run: mapAutomationRunRow(existing), created: false, conversationId: existing.conversation_id }
+            .run(next, nowIsoValue, nowIsoValue, current.id, dueAt)
+          return { kind: 'existing' as const, existing }
         }
-        const result = this.executeAutomationInTx(current, {
-          runId: makeId('AR'),
+        const advanced = this.db
+          .prepare(
+            `UPDATE studio_automations
+             SET last_run_at = ?, next_run_at = ?, updated_at = ?
+             WHERE id = ? AND next_run_at = ?`,
+          )
+          .run(nowIsoValue, next, nowIsoValue, current.id, dueAt)
+        if (Number(advanced.changes) !== 1) return null
+        const runId = makeId('AR')
+        const row = this.reserveAutomationRun(current, {
+          runId,
+          trigger: 'scheduled',
+          scheduledAt: dueAt,
+          clockIso: nowIsoValue,
+        })
+        return { kind: 'reserved' as const, automation: current, runId, row }
+      })
+      if (!claim) continue
+      if (claim.kind === 'existing') {
+        const synced = await this.syncAutomationRunRow(claim.existing)
+        runs.push(mapAutomationRunRow(synced))
+        continue
+      }
+      let outcome: { run: AutomationRunDetail; created: boolean }
+      try {
+        outcome = await this.executeAutomation(claim.automation, {
+          runId: claim.runId,
           trigger: 'scheduled',
           scheduledAt: dueAt,
           dryRun: false,
           clock: nowDate,
           clockIso: nowIsoValue,
           updateNextRunAt: true,
+          reserved: true,
+          updateTimestamps: false,
         })
-        return { ...result, conversationId: result.run.conversationId }
-      })
-      if (!outcome) continue
-      if (outcome.created) {
-        this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.conversationId, {
-          automationId: outcome.run.automationId,
+      } catch (caught) {
+        const failed = this.updateAutomationRunExecution(claim.runId, {
+          state: 'failed',
+          precheckResult: null,
+          conversationId: null,
+          turnId: null,
+          inputId: null,
+          schedulerKind: null,
+          generationId: null,
+          reused: false,
+          error: caught instanceof Error ? caught.message : String(caught),
+          clockIso: nowIsoValue,
+          ended: true,
         })
+        outcome = { run: mapAutomationRunRow(failed), created: true }
       }
+      this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {
+        automationId: outcome.run.automationId,
+      })
       runs.push(outcome.run)
     }
     return { processed: runs.length, runs }
   }
-}
 
+}
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -2682,24 +4413,64 @@ export function registerStudioWorkflowRoutes(
   app: FastifyInstance,
   services: RelayServices,
   prefix = '/api/v1',
-  options: { tickIntervalMs?: number } = {},
+  options: { tickIntervalMs?: number; advanceIntervalMs?: number } = {},
 ): StudioWorkflowService {
   ensureStudioWorkflowSchema(services.db)
-  const service = new StudioWorkflowService({ db: services.db, events: services.events })
+  const service = new StudioWorkflowService({
+    db: services.db,
+    events: services.events,
+    studio: services.studio,
+    conversations: services.conversations,
+  })
+  const scheduleConfig = resolveRuntimeScheduleConfig(options)
+  const advanceIntervalMs =
+    options.advanceIntervalMs !== undefined &&
+    Number.isFinite(options.advanceIntervalMs) &&
+    options.advanceIntervalMs > 0
+      ? Math.max(50, Math.floor(options.advanceIntervalMs))
+      : RUNTIME_ADVANCE_INTERVAL_MS
+  const runtimeNote = scheduleConfig.scheduleEnabled
+    ? `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：仅在应用运行时按周期触发，停止服务后停止；手动提交的运行由应用内推进循环同步。`
+    : scheduleConfig.invalidValue
+      ? `环境变量 ${STUDIO_RUNTIME_TICK_ENV}=${scheduleConfig.configuredValue} 无效，定时自动触发保持关闭；请设为正整数毫秒并重启。手动提交的运行仍由应用内推进循环同步。`
+      : `定时规则默认不自动触发；手动提交的运行由应用内推进循环同步。设置环境变量 ${STUDIO_RUNTIME_TICK_ENV} 为正整数毫秒并重启后端后，仅在应用运行期间按周期触发。`
+  service.updateRuntimeStatus({
+    ...scheduleConfig,
+    advanceIntervalMs,
+    manualAdvanceEnabled: true,
+    note: runtimeNote,
+  })
 
-  if (options.tickIntervalMs && options.tickIntervalMs > 0) {
-    const timer = setInterval(() => {
-      try {
-        service.tick(new Date())
-      } catch {
-        // Ticker failures must never crash the control plane.
-      }
-    }, options.tickIntervalMs)
-    timer.unref?.()
-    app.addHook('onClose', async () => {
-      clearInterval(timer)
+  const advanceTimer = setInterval(() => {
+    void service.advanceRuntime(new Date()).catch(() => {
+      // Runtime advancement failures must never crash the control plane.
     })
+  }, advanceIntervalMs)
+  advanceTimer.unref?.()
+  service.updateRuntimeStatus({ advanceTimerRunning: true })
+
+  let scheduleTimer: NodeJS.Timeout | undefined
+  if (scheduleConfig.scheduleEnabled && scheduleConfig.scheduleIntervalMs) {
+    const intervalMs = scheduleConfig.scheduleIntervalMs
+    scheduleTimer = setInterval(() => {
+      void service.tick(new Date()).catch(() => {
+        // Ticker failures must never crash the control plane.
+      })
+    }, intervalMs)
+    scheduleTimer.unref?.()
+    service.updateRuntimeStatus({ schedulerRunning: true })
   }
+
+  app.addHook('onClose', async () => {
+    clearInterval(advanceTimer)
+    if (scheduleTimer) clearInterval(scheduleTimer)
+    service.updateRuntimeStatus({
+      advanceTimerRunning: false,
+      schedulerRunning: false,
+    })
+  })
+  ;(app as unknown as { studioWorkflowService?: StudioWorkflowService }).studioWorkflowService =
+    service
 
   // 1. Goal-driven workflow plan.
   app.post(`${prefix}/studio/workflow-plans`, async (request, reply) => {
@@ -2749,24 +4520,24 @@ export function registerStudioWorkflowRoutes(
   app.get(`${prefix}/studio/workflows/:wid/runs`, async (request) => {
     const { wid } = request.params as { wid: string }
     const query = parseWith(listQuerySchema, request.query ?? {})
-    return ok(service.listWorkflowRuns(wid, query))
+    return ok(await service.listWorkflowRuns(wid, query))
   })
 
   app.get(`${prefix}/studio/workflows/:wid/runs/:rid`, async (request) => {
     const { wid, rid } = request.params as { wid: string; rid: string }
-    return ok(service.getWorkflowRun(wid, rid))
+    return ok(await service.getWorkflowRun(wid, rid))
   })
 
   // 4. Workflow run detail / events.
   app.get(`${prefix}/studio/workflow-runs/:rid`, async (request) => {
     const { rid } = request.params as { rid: string }
-    return ok(service.getRun(rid))
+    return ok(await service.getRun(rid))
   })
 
   app.get(`${prefix}/studio/workflow-runs/:rid/events`, async (request) => {
     const { rid } = request.params as { rid: string }
     const query = parseWith(eventsQuerySchema, request.query ?? {})
-    return ok(service.listRunEvents(rid, query))
+    return ok(await service.listRunEvents(rid, query))
   })
 
   // 5. Workflow run actions.
@@ -2778,7 +4549,11 @@ export function registerStudioWorkflowRoutes(
     })
   })
 
-  // 6. Automations CRUD.
+  // 6. Automations CRUD and runtime status.
+  app.get(`${prefix}/studio/automations/runtime`, async () => {
+    return ok({ runtime: service.runtimeStatus() })
+  })
+
   app.get(`${prefix}/studio/automations`, async (request) => {
     const query = parseWith(listQuerySchema, request.query ?? {})
     return ok(service.listAutomations(query))
@@ -2824,12 +4599,12 @@ export function registerStudioWorkflowRoutes(
   app.get(`${prefix}/studio/automations/:automationId/runs`, async (request) => {
     const { automationId } = request.params as { automationId: string }
     const query = parseWith(listQuerySchema, request.query ?? {})
-    return ok(service.listAutomationRuns(automationId, query))
+    return ok(await service.listAutomationRuns(automationId, query))
   })
 
   app.get(`${prefix}/studio/automations/:automationId/runs/:runId`, async (request) => {
     const { automationId, runId } = request.params as { automationId: string; runId: string }
-    return ok(service.getAutomationRun(automationId, runId))
+    return ok(await service.getAutomationRun(automationId, runId))
   })
 
   return service

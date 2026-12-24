@@ -3,8 +3,27 @@ import type { EventBus } from '../events.js'
 import type { ConversationJournal } from '../work-conversation/store.js'
 import { mapConversation, type ConversationRow } from '../work-conversation/store.js'
 import { makeId, nowIso, parseJson } from '../util.js'
-import type { StudioSelectedTarget, StudioTargetKind } from '../types/studio.js'
-import { FixtureReplyAdapter, type ReplyAdapter } from './reply-adapter.js'
+import type { StudioSelectedTarget, StudioTargetKind, StudioUsage } from '../types/studio.js'
+import {
+  FixtureReplyAdapter,
+  OpenAICompatibleReplyAdapter,
+  ReplyAdapterError,
+  type ReplyAdapter,
+  type ReplyAdapterRequest,
+} from './reply-adapter.js'
+import {
+  prepareGenerationInput,
+  resolveGenerationModel,
+  StudioGenerationFailure,
+  type TurnTargetSnapshot,
+} from './generation-context.js'
+import { resolveStudioModel } from './provider-runtime.js'
+import {
+  OPENCODE_GO_MODEL_ID,
+  OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_REMOTE_MODEL,
+  OpenCodeGoReplyAdapter,
+} from './opencode-go-adapter.js'
 import type { GenerationRow, TurnRow } from './rows.js'
 
 interface StudioLogger {
@@ -13,29 +32,38 @@ interface StudioLogger {
   error: (obj: unknown, message?: string) => void
 }
 
-interface WorkerDeps {
+export interface WorkerDeps {
   db: RelayDatabase
   events: EventBus
   journal: ConversationJournal
   adapter?: ReplyAdapter
+  opencodeGoAdapter?: ReplyAdapter
   logger?: StudioLogger
   chunkDelayMs?: number
-}
-
-interface AnswerPayload {
-  turnId?: string
-  generationId?: string
-  targetName?: string
-  modelId?: string
-  state?: string
+  dataDir?: string
+  providerTimeoutMs?: number
+  providerMaxRetries?: number
 }
 
 const LEASE_MS = 60_000
+const EMPTY_USAGE: StudioUsage = {
+  inputTokens: null,
+  outputTokens: null,
+  cachedInputTokens: null,
+  generationMs: null,
+  contextWindow: null,
+  source: 'unknown',
+}
 
 export class StudioGenerationWorker {
   readonly workerId = makeId('SW')
-  private readonly adapter: ReplyAdapter
+  private readonly injectedAdapter: ReplyAdapter | undefined
+  private readonly injectedOpenCodeGoAdapter: ReplyAdapter | undefined
+  private readonly fixtureAdapter: FixtureReplyAdapter
   private readonly logger: StudioLogger
+  private readonly dataDir: string | undefined
+  private readonly providerTimeoutMs: number | undefined
+  private readonly providerMaxRetries: number | undefined
   private readonly active = new Map<string, Promise<void>>()
   private readonly controllers = new Map<string, AbortController>()
   private readonly launched = new Set<string>()
@@ -44,8 +72,13 @@ export class StudioGenerationWorker {
   private pumpScheduled = false
 
   constructor(private readonly deps: WorkerDeps) {
-    this.adapter = deps.adapter ?? new FixtureReplyAdapter({ chunkDelayMs: deps.chunkDelayMs })
+    this.injectedAdapter = deps.adapter
+    this.injectedOpenCodeGoAdapter = deps.opencodeGoAdapter
+    this.fixtureAdapter = new FixtureReplyAdapter({ chunkDelayMs: deps.chunkDelayMs })
     this.logger = deps.logger ?? { info: () => {}, warn: () => {}, error: () => {} }
+    this.dataDir = deps.dataDir
+    this.providerTimeoutMs = deps.providerTimeoutMs
+    this.providerMaxRetries = deps.providerMaxRetries
   }
 
   get db(): RelayDatabase {
@@ -100,7 +133,10 @@ export class StudioGenerationWorker {
       this.launched.add(row.id)
       const promise = this.process(row.id)
         .catch((error) => {
-          this.logger.error({ err: error, generationId: row.id }, 'Studio generation failed')
+          this.logger.error(
+            { err: sanitizeErrorForLog(error), generationId: row.id },
+            'Studio generation failed',
+          )
         })
         .finally(() => {
           this.launched.delete(row.id)
@@ -165,21 +201,7 @@ export class StudioGenerationWorker {
       })
       return
     }
-    const snapshot = parseJson<{
-      name?: string
-      kind?: string
-      id?: string
-      version?: number
-      modelId?: string | null
-      models?: Array<{ id: string; version: number; contextWindow: number | null }>
-      body?: string
-    }>(turn.target_snapshot_json, {})
-    const userItem = this.db
-      .prepare('SELECT body FROM work_conversation_items WHERE id = ?')
-      .get(turn.user_item_id) as { body: string | null } | undefined
-    const body = userItem?.body ?? snapshot.body ?? ''
-    const model = snapshot.models?.find((item) => item.id === snapshot.modelId) ??
-      snapshot.models?.[0] ?? { id: 'mdl-chat', version: 1, contextWindow: 131_072 }
+    const snapshot = parseJson<TurnTargetSnapshot>(turn.target_snapshot_json, {})
     const controller = new AbortController()
     this.controllers.set(generationId, controller)
     let accumulated = ''
@@ -208,34 +230,62 @@ export class StudioGenerationWorker {
       this.touchLease(generationId)
     }
     try {
+      const userItem = this.db
+        .prepare(
+          `SELECT body, seq, payload_json FROM work_conversation_items
+           WHERE id = ? AND work_conversation_id = ?`,
+        )
+        .get(turn.user_item_id, generation.cid) as
+        | { body: string | null; seq: number | bigint; payload_json: string }
+        | undefined
+      if (!userItem) {
+        throw new StudioGenerationFailure('TURN_NOT_FOUND', '找不到对应的 Studio 用户消息。', false)
+      }
+      const model = resolveGenerationModel(this.db, snapshot)
+      const input = prepareGenerationInput({
+        db: this.db,
+        generation,
+        turn,
+        snapshot,
+        userItem,
+        model,
+        ...(this.dataDir !== undefined ? { dataDir: this.dataDir } : {}),
+      })
+      const adapter = this.selectAdapter(input.model)
       const target: StudioSelectedTarget = {
         kind: (snapshot.kind ?? turn.target_kind) as StudioTargetKind,
         id: snapshot.id ?? turn.target_id,
         version: Number(snapshot.version ?? turn.target_version),
         ...(snapshot.modelId ? { modelId: snapshot.modelId } : {}),
       }
-      const result = await this.adapter.generate(
-        {
-          generationId,
-          target,
-          targetName: snapshot.name ?? turn.target_id,
-          model: {
-            id: model.id,
-            version: Number(model.version),
-            contextWindow: model.contextWindow ?? null,
-          },
-          body,
-          history: [],
+      const roleInstructions = resolveBotRoleInstructions(this.db, turn, snapshot)
+      const request: ReplyAdapterRequest = {
+        generationId,
+        target,
+        targetName: snapshot.name ?? turn.target_id,
+        model: {
+          id: input.model.id,
+          version: input.model.version,
+          contextWindow: input.model.contextWindow,
+          name: input.model.name,
+          mimeTypes: input.model.mimeTypes,
+          maxBytes: input.model.maxBytes,
+          reasoningOptions: input.model.reasoningOptions,
         },
-        controller.signal,
-        updateFromDelta,
-      )
+        body: input.body,
+        history: input.history,
+        ...(roleInstructions ? { roleInstructions } : {}),
+        ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+        ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+      }
+      const result = await adapter.generate(request, controller.signal, updateFromDelta)
       const current = this.generationRow(generationId)
       if (!current) return
       if (current.state === 'stopping' || current.state === 'stopped' || controller.signal.aborted) {
-        this.finalizeStopped(current, accumulated)
+        this.finalizeStopped(current, accumulated || result.text)
         return
       }
+      const usage = normalizeUsage(result.usage, input.model.contextWindow)
       const completedAt = nowIso()
       const updated = this.db
         .prepare(
@@ -246,7 +296,7 @@ export class StudioGenerationWorker {
         )
         .run(
           completedAt,
-          JSON.stringify(result.usage),
+          JSON.stringify(usage),
           result.requestId ?? null,
           generationId,
         )
@@ -260,7 +310,7 @@ export class StudioGenerationWorker {
       this.updateAnswerItem(generation, {
         state: 'completed',
         body: accumulated || result.text,
-        usage: result.usage,
+        usage,
       })
       this.touchConversation(generation.cid)
     } catch (error) {
@@ -275,14 +325,86 @@ export class StudioGenerationWorker {
         this.finalizeStopped(current, accumulated)
         return
       }
-      this.finalizeFailure(current, {
-        code: 'GENERATION_FAILED',
-        message: error instanceof Error ? error.message : '生成失败',
-        retryable: true,
-      })
+      this.finalizeFailure(current, classifyGenerationError(error))
     } finally {
       this.controllers.delete(generationId)
     }
+  }
+
+  private selectAdapter(model: { id: string; isFixture: boolean }): ReplyAdapter {
+    if (this.injectedAdapter) return this.injectedAdapter
+    if (model.id === OPENCODE_GO_MODEL_ID) {
+      // Dedicated locally logged-in OpenCode Go CLI path, checked before any
+      // fixture or resolveStudioModel fallback. Failures never downgrade.
+      return this.selectOpenCodeGoAdapter(model.id)
+    }
+    if (model.isFixture) return this.fixtureAdapter
+    let resolved: ReturnType<typeof resolveStudioModel>
+    try {
+      resolved = resolveStudioModel(this.db, model.id)
+    } catch (error) {
+      const record = isRecord(error) ? error : {}
+      const code =
+        typeof record.code === 'string' && record.code.trim()
+          ? record.code.trim()
+          : 'MODEL_UNAVAILABLE'
+      const message =
+        typeof record.message === 'string' && record.message.trim()
+          ? sanitizeMessage(record.message)
+          : `模型 ${model.id} 不可用。`
+      throw new StudioGenerationFailure(code, message, false)
+    }
+    if (
+      !resolved ||
+      typeof resolved.endpoint !== 'string' ||
+      !resolved.endpoint.trim() ||
+      typeof resolved.remoteModel !== 'string' ||
+      !resolved.remoteModel.trim()
+    ) {
+      throw new StudioGenerationFailure('MODEL_CONFIG_INVALID', '模型供应商配置不完整。', false)
+    }
+    const timeoutMs = this.providerTimeoutMs ?? environmentTimeoutMs()
+    const options: ConstructorParameters<typeof OpenAICompatibleReplyAdapter>[0] = {
+      endpoint: resolved.endpoint,
+      ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+      remoteModel: resolved.remoteModel,
+      ...(timeoutMs !== undefined ? { requestTimeoutMs: timeoutMs } : {}),
+      ...(this.providerMaxRetries !== undefined ? { maxRetries: this.providerMaxRetries } : {}),
+    }
+    try {
+      return new OpenAICompatibleReplyAdapter(options)
+    } catch (error) {
+      if (error instanceof ReplyAdapterError) throw error
+      throw new StudioGenerationFailure('MODEL_CONFIG_INVALID', '模型供应商配置无效。', false)
+    }
+  }
+
+  private selectOpenCodeGoAdapter(modelId: string): ReplyAdapter {
+    const row = this.db
+      .prepare(
+        `SELECT provider, remote_model, enabled FROM studio_models
+         WHERE id = ? ORDER BY version DESC LIMIT 1`,
+      )
+      .get(modelId) as
+      | { provider: string; remote_model: string; enabled: number }
+      | undefined
+    if (
+      !row ||
+      Number(row.enabled) !== 1 ||
+      row.provider !== OPENCODE_GO_PROVIDER ||
+      row.remote_model !== OPENCODE_GO_REMOTE_MODEL
+    ) {
+      throw new StudioGenerationFailure(
+        'MODEL_CONFIG_INVALID',
+        `模型 ${modelId} 的固定 OpenCode Go 配置不匹配。`,
+        false,
+      )
+    }
+    if (this.injectedOpenCodeGoAdapter) return this.injectedOpenCodeGoAdapter
+    const timeoutMs = this.providerTimeoutMs ?? environmentTimeoutMs()
+    return new OpenCodeGoReplyAdapter({
+      ...(timeoutMs !== undefined ? { requestTimeoutMs: timeoutMs } : {}),
+    })
   }
 
   private finalizeStopped(generation: GenerationRow, partial: string): void {
@@ -352,6 +474,131 @@ export class StudioGenerationWorker {
       .prepare('SELECT * FROM studio_generations WHERE id = ?')
       .get(generationId) as unknown as GenerationRow | undefined
   }
+}
+
+/**
+ * Resolve explicit role instructions from the exact selected Bot target version
+ * stored in the turn snapshot. `studio_targets` is append-only per version;
+ * never fall back to the latest profile or to display-only `bio`, so later role
+ * edits and other roles cannot contaminate an accepted turn.
+ */
+function resolveBotRoleInstructions(
+  db: RelayDatabase,
+  turn: TurnRow,
+  snapshot: TurnTargetSnapshot,
+): string | undefined {
+  const kind = snapshot.kind ?? turn.target_kind
+  if (kind !== 'bot') return undefined
+  const id = snapshot.id ?? turn.target_id
+  const version = Number(snapshot.version ?? turn.target_version)
+  if (typeof id !== 'string' || !id.trim() || !Number.isInteger(version) || version <= 0) {
+    return undefined
+  }
+  const row = db
+    .prepare(
+      `SELECT config_json FROM studio_targets
+       WHERE kind = 'bot' AND id = ? AND version = ?`,
+    )
+    .get(id, version) as { config_json?: string | null } | undefined
+  if (!row) return undefined
+  const config = parseJson<Record<string, unknown>>(row.config_json, {})
+  const raw = config.instructions
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function normalizeUsage(usage: StudioUsage | undefined, contextWindow: number | null): StudioUsage {
+  if (!usage) return { ...EMPTY_USAGE, contextWindow }
+  return {
+    inputTokens: typeof usage.inputTokens === 'number' ? usage.inputTokens : null,
+    outputTokens: typeof usage.outputTokens === 'number' ? usage.outputTokens : null,
+    cachedInputTokens: typeof usage.cachedInputTokens === 'number' ? usage.cachedInputTokens : null,
+    generationMs: typeof usage.generationMs === 'number' ? usage.generationMs : null,
+    contextWindow: usage.contextWindow ?? contextWindow,
+    source:
+      usage.source === 'provider' || usage.source === 'estimate' || usage.source === 'unknown'
+        ? usage.source
+        : 'unknown',
+  }
+}
+
+function classifyGenerationError(error: unknown): {
+  code: string
+  message: string
+  retryable: boolean
+} {
+  if (error instanceof ReplyAdapterError || error instanceof StudioGenerationFailure) {
+    return {
+      code: sanitizeCode(error.code),
+      message: sanitizeMessage(error.message),
+      retryable: error.retryable,
+    }
+  }
+  if (isRecord(error)) {
+    if (typeof error.code === 'string' && typeof error.retryable === 'boolean') {
+      return {
+        code: sanitizeCode(error.code),
+        message: sanitizeMessage(
+          typeof error.message === 'string' && error.message ? error.message : '生成失败。',
+        ),
+        retryable: error.retryable,
+      }
+    }
+    if (error.name === 'ApiError' || typeof error.code === 'string') {
+      return {
+        code: sanitizeCode(typeof error.code === 'string' ? error.code : 'GENERATION_FAILED'),
+        message: sanitizeMessage(
+          typeof error.message === 'string' && error.message ? error.message : '生成失败。',
+        ),
+        retryable: false,
+      }
+    }
+  }
+  return {
+    code: 'GENERATION_FAILED',
+    message: sanitizeMessage(error instanceof Error && error.message ? error.message : '生成失败。'),
+    retryable: true,
+  }
+}
+
+function sanitizeErrorForLog(error: unknown): Record<string, unknown> {
+  if (error instanceof Error) {
+    const record: Record<string, unknown> = isRecord(error) ? error : {}
+    return {
+      name: error.name,
+      ...(typeof record.code === 'string' ? { code: sanitizeCode(record.code) } : {}),
+      message: sanitizeMessage(error.message),
+    }
+  }
+  return { message: sanitizeMessage(typeof error === 'string' ? error : '生成失败。') }
+}
+
+function sanitizeCode(code: string): string {
+  const cleaned = code.replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 64)
+  return cleaned || 'GENERATION_FAILED'
+}
+
+function sanitizeMessage(message: string): string {
+  const cleaned = message
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, '[REDACTED]')
+    .replace(/((?:api[_-]?key|authorization)\s*[:=]\s*)\S+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return (cleaned || '生成失败。').slice(0, 500)
+}
+
+function environmentTimeoutMs(): number | undefined {
+  const raw = process.env.MATRIX_STUDIO_HTTP_TIMEOUT_MS
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return undefined
+  const parsed = Number(raw.trim())
+  if (!Number.isFinite(parsed)) return undefined
+  return Math.min(600_000, Math.max(50, parsed))
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
 }
 
 function abortError(): Error {

@@ -28,11 +28,12 @@ export function useConversationProjection(conversationId: string): ConversationP
   return active && active.conversation.id === conversationId ? active : stored
 }
 
-/** Conversation project members first (projectId/projectCode/projectName), otherwise the store project catalog. */
+/** Conversation project members only; never fall back to unrelated catalog projects. */
 export function useToolProjects(projection: ConversationProjection | null): ToolProject[] {
   const storeProjects = useStudio((state) => state.projects)
   return useMemo(() => {
-    const members = projection?.members ?? []
+    if (!projection) return []
+    const members = projection.members ?? []
     if (members.length > 0) {
       const seen = new Set<string>()
       const list: ToolProject[] = []
@@ -47,7 +48,12 @@ export function useToolProjects(projection: ConversationProjection | null): Tool
       }
       if (list.length > 0) return list
     }
-    return storeProjects.map((project) => ({ id: project.id, code: project.code, name: project.name }))
+    const primaryId = projection.conversation.primaryProjectId ?? null
+    if (primaryId) {
+      const primary = storeProjects.find((project) => project.id === primaryId)
+      if (primary) return [{ id: primary.id, code: primary.code, name: primary.name }]
+    }
+    return []
   }, [projection, storeProjects])
 }
 

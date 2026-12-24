@@ -36,6 +36,12 @@ export default function ConversationArea() {
   const isFresh = !!activeTab && isDraft && view === 'chat'
   const isReal = !!activeTab && !isDraft
 
+  // Replay mode belongs to the active conversation tab only. Leaving the tab
+  // exits replay state; selecting a snapshot does not change activeTab.
+  useEffect(() => {
+    actions.setReplayAt(null)
+  }, [activeTab, actions])
+
   useEffect(() => {
     if (!activeTab || isDraftKey(activeTab)) return
     if (projection || loading) return

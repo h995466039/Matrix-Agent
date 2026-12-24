@@ -1,4 +1,5 @@
 import type { ContextRef } from '../types.js'
+import type { ReworkPromptRequirement } from './rework-context.js'
 
 export interface PublicContextItem {
   seq: number
@@ -195,6 +196,7 @@ export function buildPlanExecutionPrompt(input: {
   access?: 'read' | 'write'
   userGoal: string
   sourceInputBody?: string
+  rework?: ReworkPromptRequirement | null
   rebuiltContext: boolean
   publicContext: PublicContextItem[]
   contextRefs?: ContextRef[]
@@ -217,6 +219,17 @@ export function buildPlanExecutionPrompt(input: {
     input.sourceInputBody?.trim() && input.sourceInputBody.trim() !== input.userGoal.trim()
       ? `授权来源消息：${input.sourceInputBody.trim().slice(0, 2000)}`
       : '',
+    ...(input.rework
+      ? [
+          '',
+          '## 本次返工要求（仅限本步骤）',
+          `返工决定：${input.rework.decisionId} · 被返工交付：v${input.rework.deliveryRevision}（${input.rework.deliveryRevisionId}）`,
+          `用户返工原因：${input.rework.reason}`,
+          readOnly
+            ? '必须在本只读步骤内核对并回应上述返工要求；不得修改文件或超出当前方案与本步骤已授权范围。'
+            : '必须在本步骤内落实上述返工要求并提交新的可验证变更；不得超出当前方案与本步骤已授权范围，不得修改其他项目或步骤。',
+        ]
+      : []),
     '',
     readOnly ? '## 核对要求' : '## 执行要求',
     readOnly

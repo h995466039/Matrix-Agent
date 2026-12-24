@@ -6,11 +6,14 @@ import type { ConfigService } from '../config-service.js'
 import type { Harness, HarnessDescriptor, SupportState } from '../types.js'
 import { resolveHarnessCommand } from '../command-resolver.js'
 import { dshHelpArgs, dshTransport, dshVersionArgs, isDshTuiCommand } from '../dsh-command.js'
-import { runCommandCapture } from '../process.js'
+import { runCommandCapture, type CommandCaptureResult } from '../process.js'
 import { nowIso, sha256 } from '../util.js'
 
 const HARNESSES: Harness[] = ['PI', 'DSH', 'OPENCODE']
 const CACHE_TTL_MS = 60_000
+// A cold PI CLI can occasionally leave the first `--help` process lingering
+// past its timeout or exit with empty output. Retry once, never unboundedly.
+const PI_HELP_MAX_ATTEMPTS = 2
 
 interface ProbeEvidence {
   harness: Harness
@@ -26,6 +29,9 @@ interface ProbeEvidence {
   runtimeVersion?: string
   rpcResponse?: unknown
   helpExcerpt?: string
+  helpAttempts?: number
+  helpTimedOut?: boolean
+  helpExitCode?: number | null
   error?: string
 }
 
@@ -177,6 +183,53 @@ function probePiRpc(
   })
 }
 
+interface PiHelpProbe {
+  result: CommandCaptureResult
+  text: string
+  attempts: number
+  ok: boolean
+}
+
+/**
+ * Capture PI `--help` with a single bounded retry. Only transient failures
+ * (timeout, non-zero exit, spawn error or empty output) are retried; a valid
+ * non-empty help response is never retried, even when required flags are
+ * absent. Callers must still verify every required flag before granting
+ * read-only isolation.
+ */
+async function probePiHelp(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+): Promise<PiHelpProbe> {
+  const attemptTimeoutMs = Math.min(timeoutMs, 8_000)
+  let last: CommandCaptureResult | null = null
+  let lastText = ''
+  for (let attempt = 1; attempt <= PI_HELP_MAX_ATTEMPTS; attempt += 1) {
+    const result = await runCommandCapture(command, ['--help'], {
+      cwd,
+      timeoutMs: attemptTimeoutMs,
+    })
+    const text = `${result.stdout}\n${result.stderr}`
+    const ok =
+      !result.errorCode &&
+      !result.timedOut &&
+      result.exitCode === 0 &&
+      text.trim().length > 0
+    last = result
+    lastText = text
+    if (ok) return { result, text, attempts: attempt, ok: true }
+    // ENOENT/EACCES and similar spawn failures are deterministic; do not retry.
+    if (result.errorCode) return { result, text, attempts: attempt, ok: false }
+  }
+  return {
+    result: last as CommandCaptureResult,
+    text: lastText,
+    attempts: PI_HELP_MAX_ATTEMPTS,
+    ok: false,
+  }
+}
+
 async function runProbe(
   harness: Harness,
   env: RuntimeEnvironment,
@@ -253,11 +306,11 @@ async function runProbe(
 
   let helpText = ''
   if (harness === 'PI') {
-    const help = await runCommandCapture(command, ['--help'], {
-      cwd: env.dataDir,
-      timeoutMs: Math.min(timeoutMs, 8_000),
-    })
-    helpText = `${help.stdout}\n${help.stderr}`
+    const help = await probePiHelp(command, env.dataDir, timeoutMs)
+    helpText = help.text
+    evidence.helpAttempts = help.attempts
+    evidence.helpTimedOut = help.result.timedOut
+    evidence.helpExitCode = help.result.exitCode
     const rpc = await probePiRpc(command, env.dataDir, Math.min(timeoutMs, 8_000))
     evidence.rpcResponse = rpc.response ?? null
     evidence.helpExcerpt = helpText.slice(0, 4000)
@@ -268,9 +321,12 @@ async function runProbe(
       ok: rpc.ok,
       detail: rpc.ok ? 'PI RPC JSONL get_state responded successfully.' : rpc.error ?? 'failed',
     })
-    const has = (flag: string) => helpText.includes(flag)
+    const helpOk = help.ok
+    const has = (flag: string) => helpOk && helpText.includes(flag)
     const rpcOk = rpc.ok
-    const toolsFlag = has('--tools')
+    const requiredReadOnlyFlags = ['--tools', '--no-mcp', '--no-extensions']
+    const missingReadOnlyFlags = requiredReadOnlyFlags.filter((flag) => !has(flag))
+    const readOnlyVerified = helpOk && missingReadOnlyFlags.length === 0
     descriptor.protocol = 'pi-rpc-jsonl'
     descriptor.probe.state = rpcOk ? 'ok' : 'failed'
     if (!rpcOk) descriptor.probe.reason = rpc.error ?? 'PI RPC handshake failed.'
@@ -283,23 +339,26 @@ async function runProbe(
     descriptor.capabilities.continueNativeSession =
       rpcOk && has('--session-id') ? 'supported' : 'unverified'
     descriptor.capabilities.enforcedReadOnly =
-      rpcOk && toolsFlag && has('--no-mcp') && has('--no-extensions')
-        ? 'supported'
-        : 'unverified'
+      rpcOk && readOnlyVerified ? 'supported' : 'unverified'
     descriptor.capabilities.toolApprovals = 'unsupported'
-    const toolCheck = await runCommandCapture(command, ['--help'], {
-      cwd: env.dataDir,
-      timeoutMs: Math.min(timeoutMs, 8_000),
-    })
     evidence.checks.push({
       name: 'read-only-tool-allowlist',
-      ok: toolsFlag && toolCheck.exitCode === 0,
-      detail: toolsFlag ? '--tools allowlist flag is exposed.' : '--tools flag missing.',
+      ok: readOnlyVerified,
+      detail: !helpOk
+        ? `PI --help did not complete successfully after ${help.attempts} attempt(s)` +
+          `${help.result.timedOut ? ' (timed out).' : ` (exit ${help.result.exitCode ?? 'null'}).`}`
+        : missingReadOnlyFlags.length > 0
+          ? `Required PI read-only help flags missing: ${missingReadOnlyFlags.join(', ')}.`
+          : '--tools, --no-mcp and --no-extensions are exposed in PI --help.',
     })
     evidence.checks.push({
       name: 'native-session-flag',
-      ok: has('--session-id'),
-      detail: has('--session-id') ? '--session-id is exposed.' : '--session-id flag missing.',
+      ok: helpOk && has('--session-id'),
+      detail: !helpOk
+        ? 'PI --help output unavailable; --session-id cannot be verified.'
+        : has('--session-id')
+          ? '--session-id is exposed.'
+          : '--session-id flag missing.',
     })
   } else if (harness === 'DSH') {
     const help = await runCommandCapture(command, dshHelpArgs(command), {

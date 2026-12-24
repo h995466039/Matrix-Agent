@@ -11,6 +11,7 @@ import {
   acceptanceStateLabel,
   acceptanceStateTone,
   activeDelivery,
+  deliveryGateBlockers,
   deliveryStateLabel,
   deliveryStateTone,
   formatDateTime,
@@ -25,6 +26,7 @@ import {
   type Tone,
 } from '../views/viewUtils'
 import type { BenchPaneProps } from './DetailsTab'
+import { FailureNote } from '../failurePresentation'
 
 function tagForTone(tone: Tone): string {
   switch (tone) {
@@ -78,6 +80,8 @@ export default function ChecksTab({ projection, conversationId }: BenchPaneProps
   }
 
   const gate = projection.deliveryGate
+  const gateBlockers = deliveryGateBlockers(gate)
+  const gateEnabled = gate?.enabled === true
   const joint = projection.jointTest
   const delivery = activeDelivery(projection)
   const verification = delivery?.evidence?.verification
@@ -86,7 +90,7 @@ export default function ChecksTab({ projection, conversationId }: BenchPaneProps
   const progress = planProgress(plan)
   const evidenceSteps = delivery?.evidence?.steps ?? []
   const testedSteps = evidenceSteps.filter((step) => (step.tests?.length ?? 0) > 0)
-  const blockedCount = gate?.blockers?.length ?? 0
+  const blockedCount = gateBlockers.length
   const hasAny =
     Boolean(gate) || Boolean(joint) || Boolean(delivery) || steps.length > 0
 
@@ -134,8 +138,12 @@ export default function ChecksTab({ projection, conversationId }: BenchPaneProps
             交付门禁
           </h3>
           {gate ? (
-            <span className={`bench-tag bench-tag--${blockedCount > 0 ? 'warn' : 'ok'}`}>
-              {blockedCount > 0 ? `${blockedCount} 项阻塞` : '门禁通过'}
+            <span
+              className={`bench-tag bench-tag--${
+                !gateEnabled ? 'idle' : blockedCount > 0 ? 'warn' : 'ok'
+              }`}
+            >
+              {!gateEnabled ? '未启用' : blockedCount > 0 ? `${blockedCount} 项阻塞` : '门禁通过'}
             </span>
           ) : (
             <span className="bench-muted">未提供</span>
@@ -146,7 +154,7 @@ export default function ChecksTab({ projection, conversationId }: BenchPaneProps
         ) : (
           <>
             <div className="bench-row bench-wrap bench-gate-meta">
-              <span className="bench-muted">{gate.enabled ? '门禁已启用' : '门禁未启用'}</span>
+              <span className="bench-muted">{gateEnabled ? '门禁已启用' : '门禁未启用'}</span>
               <span className="bench-muted">报告 #{gate.reportSeq ?? '—'}</span>
               {gate.actionId ? (
                 <span className="bench-muted bench-mono" title={gate.actionId}>
@@ -154,9 +162,11 @@ export default function ChecksTab({ projection, conversationId }: BenchPaneProps
                 </span>
               ) : null}
             </div>
-            {gate.blockers.length > 0 ? (
+            {!gateEnabled ? (
+              <p className="bench-muted bench-note">交付门禁未启用，不参与交付签收校验。</p>
+            ) : gateBlockers.length > 0 ? (
               <ul className="bench-blocker-list">
-                {gate.blockers.map((blocker, index) => (
+                {gateBlockers.map((blocker, index) => (
                   <li key={`gate-blocker-${index}`}>
                     <AlertTriangle size={13} />
                     <span>{blocker}</span>
@@ -334,7 +344,7 @@ export default function ChecksTab({ projection, conversationId }: BenchPaneProps
                       : '无额外验收标准'}
                   </small>
                   {step.acceptanceNote ? (
-                    <small className="bench-acceptance-note">{step.acceptanceNote}</small>
+                    <FailureNote className="bench-acceptance-note" text={step.acceptanceNote} />
                   ) : null}
                 </div>
                 <div className="bench-row bench-wrap bench-acceptance-tags">

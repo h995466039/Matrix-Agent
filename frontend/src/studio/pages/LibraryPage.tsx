@@ -23,11 +23,13 @@ import {
   ListTree,
   Loader2,
   Lock,
+  MessageSquare,
   Play,
   Plus,
   Plug,
   RefreshCw,
   Search,
+  Pencil,
   Sparkles,
   Tag,
   Terminal,
@@ -38,6 +40,7 @@ import {
 } from 'lucide-react'
 import {
   p2Api,
+  request,
   type McpCallResult,
   type McpRefreshResult,
   type McpServerInput,
@@ -76,6 +79,47 @@ const MCP_FILTERS: Array<{ value: string; label: string }> = [
 ]
 
 const MAX_SKILL_BYTES = 65536
+const SKILL_DRAFT_KEY = 'matrix.studio.library.skillDraft.v1'
+
+interface StoredSkillDraft {
+  mode: 'form' | 'source'
+  fileName?: string
+  formKey: string
+  formName: string
+  formDescription: string
+  formBody: string
+  sourceText: string
+  validation: SkillValidateResult | null
+  editorError: string
+  editorNotice: string
+}
+
+function readStoredSkillDraft(): StoredSkillDraft | null {
+  try {
+    const raw = window.localStorage.getItem(SKILL_DRAFT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredSkillDraft> | null
+    if (!parsed || (parsed.mode !== 'form' && parsed.mode !== 'source')) return null
+    return {
+      mode: parsed.mode,
+      fileName: typeof parsed.fileName === 'string' ? parsed.fileName : undefined,
+      formKey: typeof parsed.formKey === 'string' ? parsed.formKey : '',
+      formName: typeof parsed.formName === 'string' ? parsed.formName : '',
+      formDescription:
+        typeof parsed.formDescription === 'string' ? parsed.formDescription : '',
+      formBody: typeof parsed.formBody === 'string' ? parsed.formBody : '',
+      sourceText: typeof parsed.sourceText === 'string' ? parsed.sourceText : '',
+      validation:
+        parsed.validation && typeof parsed.validation === 'object'
+          ? (parsed.validation as SkillValidateResult)
+          : null,
+      editorError: typeof parsed.editorError === 'string' ? parsed.editorError : '',
+      editorNotice: typeof parsed.editorNotice === 'string' ? parsed.editorNotice : '',
+    }
+  } catch {
+    return null
+  }
+}
 
 function skillOriginKey(origin: string): (typeof ORIGIN_ORDER)[number] {
   if (origin === 'builtin' || origin === 'local' || origin === 'import') return origin
@@ -203,6 +247,11 @@ function toolSignature(tool: McpTool): string {
   return `${tool.name}(${fields})`
 }
 
+function isCapabilityUnsupported(error: unknown): boolean {
+  const value = error as { status?: number; code?: string } | null
+  return value?.status === 501 || value?.code === 'CAPABILITY_UNSUPPORTED'
+}
+
 interface McpCallState {
   serverId: string
   tool: string
@@ -217,6 +266,7 @@ interface McpCallState {
 export default function LibraryPage() {
   const actions = useStudioActions()
   const activeTab = useStudio((s) => s.activeTab)
+  const drafts = useStudio((s) => s.drafts)
   const targets = useStudio((s) => s.targets)
   const projects = useStudio((s) => s.projects)
   const capabilities = useStudio((s) => s.capabilities)
@@ -242,17 +292,48 @@ export default function LibraryPage() {
   const [busy, setBusy] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<{ kind: 'skill'; id: string } | null>(null)
 
-  // Skill editor
-  const [editor, setEditor] = useState<{ mode: 'form' | 'source'; fileName?: string } | null>(null)
-  const [formKey, setFormKey] = useState('')
-  const [formName, setFormName] = useState('')
-  const [formDescription, setFormDescription] = useState('')
-  const [formBody, setFormBody] = useState('')
-  const [sourceText, setSourceText] = useState('')
-  const [validation, setValidation] = useState<SkillValidateResult | null>(null)
-  const [editorError, setEditorError] = useState('')
-  const [editorNotice, setEditorNotice] = useState('')
+  // Skill editor (restores a previously persisted draft after closing the page)
+  const [initialDraft] = useState<StoredSkillDraft | null>(readStoredSkillDraft)
+  const [editor, setEditor] = useState<{ mode: 'form' | 'source'; fileName?: string } | null>(() =>
+    initialDraft ? { mode: initialDraft.mode, fileName: initialDraft.fileName } : null,
+  )
+  const [editorOpen, setEditorOpen] = useState(() => !!initialDraft)
+  const [revealTick, setRevealTick] = useState(0)
+  const [formKey, setFormKey] = useState(() => initialDraft?.formKey ?? '')
+  const [formName, setFormName] = useState(() => initialDraft?.formName ?? '')
+  const [formDescription, setFormDescription] = useState(() => initialDraft?.formDescription ?? '')
+  const [formBody, setFormBody] = useState(() => initialDraft?.formBody ?? '')
+  const [sourceText, setSourceText] = useState(() => initialDraft?.sourceText ?? '')
+  const [validation, setValidation] = useState<SkillValidateResult | null>(
+    () => initialDraft?.validation ?? null,
+  )
+  const [editorError, setEditorError] = useState(() => initialDraft?.editorError ?? '')
+  const [editorNotice, setEditorNotice] = useState(() => initialDraft?.editorNotice ?? '')
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    try {
+      if (!editor) {
+        window.localStorage.removeItem(SKILL_DRAFT_KEY)
+        return
+      }
+      const payload: StoredSkillDraft = {
+        mode: editor.mode,
+        fileName: editor.fileName,
+        formKey,
+        formName,
+        formDescription,
+        formBody,
+        sourceText,
+        validation,
+        editorError,
+        editorNotice,
+      }
+      window.localStorage.setItem(SKILL_DRAFT_KEY, JSON.stringify(payload))
+    } catch {
+      // storage unavailable: draft remains in memory only
+    }
+  }, [editor, formKey, formName, formDescription, formBody, sourceText, validation, editorError, editorNotice])
 
   // MCP
   const [servers, setServers] = useState<McpServerItem[]>([])
@@ -274,14 +355,11 @@ export default function LibraryPage() {
 
   const loadSkills = useCallback(
     async (quiet = false) => {
-      if (!conversationId) {
-        setSkills([])
-        setSkillsError('')
-        return
-      }
       if (!quiet) setSkillsLoading(true)
       try {
-        const result = await p2Api.listSkills(conversationId)
+        // The catalog and global skills are manageable without an active
+        // conversation; when one is open its id scopes availability.
+        const result = await p2Api.listSkills(conversationId ?? '')
         setSkills(Array.isArray(result.items) ? result.items : [])
         setSkillsError('')
       } catch (caught) {
@@ -297,14 +375,9 @@ export default function LibraryPage() {
 
   const loadMcp = useCallback(
     async (quiet = false) => {
-      if (!conversationId) {
-        setServers([])
-        setMcpError('')
-        return
-      }
       if (!quiet) setMcpLoading(true)
       try {
-        const result = await p2Api.listMcpServers(conversationId)
+        const result = await p2Api.listMcpServers(conversationId ?? '')
         setServers(Array.isArray(result.items) ? result.items : [])
         setMcpError('')
       } catch (caught) {
@@ -375,6 +448,33 @@ export default function LibraryPage() {
     [filteredSkills, selectedSkillId],
   )
 
+  // List entries are summaries; load the persisted detail (instructions and
+  // metadata) through the real GET /studio/skills/:id path before using it.
+  useEffect(() => {
+    const skill = selectedSkill
+    if (!skill || bodies[skill.id] !== undefined) return
+    let cancelled = false
+    const detailQuery = conversationId
+      ? `?conversationId=${encodeURIComponent(conversationId)}`
+      : ''
+    void request<{ item: SkillItem }>(
+      `/studio/skills/${encodeURIComponent(skill.id)}${detailQuery}`,
+    )
+      .then((result) => {
+        if (cancelled) return
+        const body = result.item?.body ?? ''
+        setBodies((current) =>
+          current[skill.id] !== undefined ? current : { ...current, [skill.id]: body },
+        )
+      })
+      .catch(() => {
+        // Detail load is best-effort; the original summary remains visible.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bodies, conversationId, selectedSkill])
+
   const filteredCandidates = useMemo(() => {
     const term = query.trim().toLowerCase()
     if (!term) return candidates
@@ -430,7 +530,7 @@ export default function LibraryPage() {
     setSection(next)
     setQuery('')
     setFilter('all')
-    setEditor(null)
+    setEditorOpen(false)
     setValidation(null)
     setEditorError('')
     setEditorNotice('')
@@ -442,7 +542,7 @@ export default function LibraryPage() {
 
   const changeFilter = (next: string) => {
     setFilter(next)
-    setEditor(null)
+    setEditorOpen(false)
     setValidation(null)
     setEditorError('')
     setEditorNotice('')
@@ -451,11 +551,11 @@ export default function LibraryPage() {
   }
 
   const refreshCurrent = () => {
+    setRevealTick((tick) => tick + 1)
     if (section === 'skills') {
       if (filter === 'discover') void loadDiscover()
-      else if (conversationId) void loadSkills(true)
-      else void loadDiscover()
-    } else if (conversationId) {
+      else void loadSkills(true)
+    } else {
       void loadMcp(true)
     }
   }
@@ -471,6 +571,47 @@ export default function LibraryPage() {
     } catch {
       actions.showToast('复制失败', `请手动输入 ${command}`, 'warn')
     }
+  }
+
+  function useSkillInConversation(skill: SkillItem, template?: string | null) {
+    if (!skill.enabled) {
+      actions.showToast('技能已停用', skill.reason || '请先在技能库中启用该技能。', 'warn')
+      return
+    }
+    if (skill.available === false) {
+      actions.showToast(
+        '当前不可用',
+        skill.reason || '当前会话无法使用该技能。',
+        'warn',
+      )
+      return
+    }
+    const key = activeTab ?? actions.newDraft()
+    const currentDraft = drafts[key]
+    const currentBody = currentDraft?.body ?? ''
+    const instruction = (template ?? '').trim() || (skill.description ?? '').trim()
+    const command = (instruction ? `/${skill.key} ${instruction}` : `/${skill.key}`).trim()
+    const separator = !currentBody ? '' : /\s$/.test(currentBody) ? '' : '\n'
+    const nextBody = `${currentBody}${separator}${command}`
+    const existingBindings = currentDraft?.skillBindings ?? []
+    const nextBindings = [
+      ...existingBindings,
+      {
+        id: skill.id,
+        key: skill.key,
+        version: skill.version,
+        insertedText: command,
+      },
+    ]
+    actions.updateDraft(key, { body: nextBody, skillBindings: nextBindings })
+    actions.closePage()
+    actions.showToast(
+      '已填入会话草稿',
+      currentBody
+        ? `/${skill.key} v${skill.version} 已附加到现有草稿末尾并记录绑定，未发送`
+        : `/${skill.key} v${skill.version} 已填入输入框并记录绑定，未发送`,
+      'ok',
+    )
   }
 
   async function toggleSkill(skill: SkillItem, next: boolean) {
@@ -526,11 +667,10 @@ export default function LibraryPage() {
       setCandidates((current) =>
         current.filter((item) => item.candidateId !== candidate.candidateId),
       )
-      if (conversationId) {
-        setSelectedSkillId(result.item.id)
-        await loadSkills(true)
-        setFilter('all')
-      }
+      setSelectedSkillId(result.item.id)
+      setFilter('all')
+      setRevealTick((tick) => tick + 1)
+      await loadSkills(true)
     } catch (caught) {
       const message = errorText(caught)
       actions.showToast('安装失败', message, 'error')
@@ -544,6 +684,7 @@ export default function LibraryPage() {
 
   const openSkillEditor = (mode: 'form' | 'source') => {
     setEditor({ mode })
+    setEditorOpen(true)
     setFormKey('')
     setFormName('')
     setFormDescription('')
@@ -557,6 +698,7 @@ export default function LibraryPage() {
 
   const closeSkillEditor = () => {
     setEditor(null)
+    setEditorOpen(false)
     setValidation(null)
     setEditorError('')
     setEditorNotice('')
@@ -716,22 +858,33 @@ export default function LibraryPage() {
         setEditorError('校验结果缺少命令名、技能名称、描述或正文，请检查 SKILL.md。')
         return
       }
-      const input: SkillFormInput = { key, name, description, body, enabled: true }
+      const input: SkillFormInput =
+        editor?.mode === 'source'
+          ? ({
+              source: sourceText,
+              ...(editor.fileName ? { fileName: editor.fileName } : {}),
+              enabled: true,
+            } as unknown as SkillFormInput)
+          : { key, name, description, body, enabled: true }
       const created = await p2Api.createSkill(input)
-      actions.showToast('技能已创建', `${created.item.name} · /${created.item.key}`, 'ok')
+      actions.showToast(
+        '技能已创建',
+        `${created.item.name} · /${created.item.key} · ${ORIGIN_LABELS[created.item.origin] ?? created.item.origin}`,
+        'ok',
+      )
       if (created.item.body) {
         const createdBody = created.item.body
         setBodies((current) => ({ ...current, [created.item.id]: createdBody }))
       }
       setSelectedSkillId(created.item.id)
       setEditor(null)
+      setEditorOpen(false)
       setValidation(null)
       setEditorError('')
       setEditorNotice('')
-      if (conversationId) {
-        if (filter === 'discover') setFilter('all')
-        await loadSkills(true)
-      }
+      setFilter('all')
+      setRevealTick((tick) => tick + 1)
+      await loadSkills(true)
     } catch (caught) {
       const message = errorText(caught)
       setEditorError(message)
@@ -797,7 +950,13 @@ export default function LibraryPage() {
     setMcpFormError('')
     try {
       const result = await p2Api.createMcpServer(payload)
-      actions.showToast('MCP 服务器已添加', `${result.item.name} · ${result.item.transport}`, 'ok')
+      actions.showToast(
+        'MCP 服务器配置已保存',
+        `${result.item.name} · ${result.item.transport} · ${
+          mcpEnabled ? '尚未接通' : '仅保存配置，未接入会话工具'
+        }`,
+        'ok',
+      )
       setMcpEditor(false)
       setSelectedServerId(result.item.id)
       await loadMcp(true)
@@ -827,6 +986,14 @@ export default function LibraryPage() {
 
   async function toggleTool(server: McpServerItem, toolName: string, next: boolean) {
     if (mcpBusy) return
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，工具授权已禁用。',
+        'warn',
+      )
+      return
+    }
     const currentAllowed = (server.tools ?? [])
       .filter((tool) => tool.allowed)
       .map((tool) => tool.name)
@@ -860,6 +1027,14 @@ export default function LibraryPage() {
 
   async function refreshMcp(server: McpServerItem, mode: 'probe' | 'sync') {
     if (mcpBusy) return
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，检测与同步已禁用。',
+        'warn',
+      )
+      return
+    }
     setMcpBusy(`${mode}:${server.id}`)
     try {
       const result =
@@ -870,12 +1045,31 @@ export default function LibraryPage() {
       const ok = result.state === 'ok'
       actions.showToast(
         mode === 'probe' ? '连接检测完成' : '工具同步完成',
-        `${ok ? '连接正常' : result.state} · ${result.tools?.length ?? 0} 个工具 · 工具修订 ${result.toolsRevision}${result.reason ? ` · ${result.reason}` : ''}`,
+        `${ok ? '连接正常' : result.state === 'unavailable' ? '未接通（仅配置）' : result.state} · ${result.tools?.length ?? 0} 个工具 · 工具修订 ${result.toolsRevision}${result.reason ? ` · ${result.reason}` : ''}`,
         ok ? 'ok' : 'warn',
       )
       await loadMcp(true)
     } catch (caught) {
       const message = errorText(caught)
+      if (isCapabilityUnsupported(caught)) {
+        setProbeResults((current) => ({
+          ...current,
+          [server.id]: {
+            state: 'unavailable',
+            checkedAt: new Date().toISOString(),
+            reason: '受控 MCP 客户端未接通（仅保存配置）',
+            connectionRevision: server.connectionRevision,
+            toolsRevision: server.toolsRevision,
+            tools: [],
+          },
+        }))
+        actions.showToast(
+          'MCP 客户端未接通',
+          '当前仅保存服务器配置；不会执行启动命令、访问 URL 或生成工具。',
+          'warn',
+        )
+        return
+      }
       actions.showToast(mode === 'probe' ? '检测失败' : '同步失败', message, 'error')
       if ((caught as { status?: number }).status === 409) void loadMcp(true)
     } finally {
@@ -884,6 +1078,10 @@ export default function LibraryPage() {
   }
 
   const openCall = (server: McpServerItem, tool: McpTool) => {
+    if (!mcpEnabled) {
+      actions.showToast('MCP 客户端未接入', '仅保存配置，未接入会话工具，调用已禁用。', 'warn')
+      return
+    }
     const preferred = targets.find((target) => target.kind === 'agent') ?? targets[0]
     const memberProjectIds = Array.from(
       new Set((projection?.members ?? []).map((member) => member.projectId)),
@@ -902,6 +1100,20 @@ export default function LibraryPage() {
 
   async function submitCall(server: McpServerItem) {
     if (!callState || !conversationId || callState.loading) return
+    if (!mcpEnabled) {
+      setCallState((current) =>
+        current
+          ? {
+              ...current,
+              loading: false,
+              error: '当前 mcpClient=false：仅保存配置，未接入会话工具，工具调用已禁用。',
+              result: null,
+            }
+          : current,
+      )
+      actions.showToast('MCP 客户端未接入', '仅保存配置，未接入会话工具，未执行工具调用。', 'warn')
+      return
+    }
     let parsedArgs: unknown
     try {
       parsedArgs = JSON.parse(callState.argsText.trim() || '{}')
@@ -929,6 +1141,22 @@ export default function LibraryPage() {
     }
     const toolName = callState.tool
     const projectIds = callState.projectIds
+    const probeState = probeResults[server.id]?.state
+    if (probeState !== 'ok') {
+      setCallState((current) =>
+        current
+          ? {
+              ...current,
+              loading: false,
+              error:
+                '受控 MCP 客户端未接通：当前仅保存服务器配置，不会执行工具调用。',
+              result: null,
+            }
+          : current,
+      )
+      actions.showToast('MCP 客户端未接通', '仅保存配置，未执行工具调用。', 'warn')
+      return
+    }
     setCallState((current) => (current ? { ...current, loading: true, error: '', result: null } : current))
     try {
       const created = await p2Api.createMcpCall(conversationId, {
@@ -954,7 +1182,9 @@ export default function LibraryPage() {
       )
       actions.showToast('已提交工具调用', `${created.callId} · ${created.state}`, 'ok')
     } catch (caught) {
-      const message = errorText(caught)
+      const message = isCapabilityUnsupported(caught)
+        ? '受控 MCP 客户端未接通：当前仅保存服务器配置，未执行工具调用。'
+        : errorText(caught)
       setCallState((current) =>
         current ? { ...current, loading: false, error: message } : current,
       )
@@ -990,9 +1220,9 @@ export default function LibraryPage() {
   const refreshTitle =
     section === 'skills'
       ? filter === 'discover'
-        ? '刷新发现'
+        ? '刷新发现 · 批准目录'
         : '刷新技能'
-      : '刷新 MCP 服务器'
+      : '刷新配置'
 
   const renderIndex = (): ReactNode => {
     if (section === 'skills') {
@@ -1009,7 +1239,7 @@ export default function LibraryPage() {
           return (
             <div className="lib-empty">
               <Loader2 className="page-spin" size={16} />
-              正在发现可安装技能…
+              正在从批准目录发现可安装技能…
             </div>
           )
         }
@@ -1021,10 +1251,10 @@ export default function LibraryPage() {
         }
         return (
           <>
-            <h3>本机发现 · {filteredCandidates.length}</h3>
+            <h3>批准目录可安装 · {filteredCandidates.length}</h3>
             {filteredCandidates.map((candidate) => {
               const current =
-                !editor && selectedCandidate?.candidateId === candidate.candidateId
+                !(editor && editorOpen) && selectedCandidate?.candidateId === candidate.candidateId
               return (
                 <button
                   type="button"
@@ -1034,7 +1264,7 @@ export default function LibraryPage() {
                   title={`${candidate.name} · /${candidate.key}`}
                   onClick={() => {
                     setSelectedCandidateId(candidate.candidateId)
-                    setEditor(null)
+                    setEditorOpen(false)
                     setValidation(null)
                     setEditorError('')
                     setEditorNotice('')
@@ -1053,11 +1283,6 @@ export default function LibraryPage() {
               )
             })}
           </>
-        )
-      }
-      if (!conversationId) {
-        return (
-          <div className="lib-empty">打开一个会话后加载已安装技能；仍可发现、校验或创建技能。</div>
         )
       }
       if (skillsLoading && skills.length === 0) {
@@ -1088,7 +1313,7 @@ export default function LibraryPage() {
                   {ORIGIN_LABELS[origin] ?? '其他'} · {items.length}
                 </h3>
                 {items.map((skill) => {
-                  const current = !editor && selectedSkill?.id === skill.id
+                  const current = !(editor && editorOpen) && selectedSkill?.id === skill.id
                   return (
                     <button
                       type="button"
@@ -1098,7 +1323,7 @@ export default function LibraryPage() {
                       title={`${skill.name} · /${skill.key} · v${skill.version}`}
                       onClick={() => {
                         setSelectedSkillId(skill.id)
-                        setEditor(null)
+                        setEditorOpen(false)
                         setValidation(null)
                         setEditorError('')
                         setEditorNotice('')
@@ -1133,22 +1358,11 @@ export default function LibraryPage() {
       )
     }
 
-    if (!mcpEnabled) {
-      return (
-        <div className="lib-empty">
-          <Lock size={18} />
-          当前后端未开启 MCP 客户端能力
-        </div>
-      )
-    }
-    if (!conversationId) {
-      return <div className="lib-empty">打开一个会话后加载并管理 MCP 服务器。</div>
-    }
     if (mcpLoading && servers.length === 0) {
       return (
         <div className="lib-empty">
           <Loader2 className="page-spin" size={16} />
-          加载 MCP 服务器…
+          加载 MCP 服务器配置…
         </div>
       )
     }
@@ -1161,6 +1375,11 @@ export default function LibraryPage() {
     }
     return (
       <>
+        {!mcpEnabled ? (
+          <p className="cat-notice warn" role="status">
+            当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。
+          </p>
+        ) : null}
         <h3>MCP 服务器 · {filteredServers.length}</h3>
         {filteredServers.map((server) => {
           const current = !mcpEditor && selectedServer?.id === server.id
@@ -1193,12 +1412,21 @@ export default function LibraryPage() {
               </span>
               {!server.enabled ? (
                 <small>已停用</small>
+              ) : !mcpEnabled ? (
+                <small
+                  className="warn"
+                  title="当前 mcpClient=false：仅保存配置，未接入会话工具"
+                >
+                  仅配置 · 未接入工具
+                </small>
               ) : server.available === false ? (
                 <small className="warn" title={server.reason ?? ''}>
                   不可用
                 </small>
               ) : (
-                <small className="ok">已就绪</small>
+                <small className="warn" title="仅保存服务器配置，受控 MCP 客户端尚未接通">
+                  已配置 · 未接通
+                </small>
               )}
             </button>
           )
@@ -1385,13 +1613,11 @@ export default function LibraryPage() {
           <div className="lib-empty">
             {!skillsEnabled
               ? '当前后端未开启 Skills 能力。'
-              : !conversationId
-                ? '打开一个会话后查看当前可用技能，或使用左侧「可安装（发现）」「新建技能」管理全局技能。'
-                : skillsLoading
-                  ? '正在加载技能…'
-                  : query
-                    ? '没有匹配的技能'
-                    : '暂无技能'}
+              : skillsLoading
+                ? '正在加载技能…'
+                : query
+                  ? '没有匹配的技能'
+                  : '暂无技能'}
           </div>
         </div>
       )
@@ -1430,6 +1656,22 @@ export default function LibraryPage() {
               >
                 <Copy size={14} />
                 复制 /{skill.key}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => useSkillInConversation(skill, body)}
+                disabled={!skill.enabled || skill.available === false}
+                title={
+                  !skill.enabled
+                    ? '技能已停用，请先启用'
+                    : skill.available === false
+                      ? skill.reason || '当前会话不可用'
+                      : '仅填入当前会话输入框，不发送，并保留已有草稿内容'
+                }
+              >
+                <MessageSquare size={14} />
+                在会话中使用
               </button>
             </div>
           </div>
@@ -1552,8 +1794,8 @@ export default function LibraryPage() {
         <div className="lib-content">
           <div className="lib-empty">
             {discoverLoading
-              ? '正在发现可安装技能…'
-              : '本机没有待安装的技能'}
+              ? '正在从批准目录发现可安装技能…'
+              : '批准目录没有待安装的技能'}
             <button type="button" className="btn" onClick={() => changeFilter('all')}>
               查看已安装
             </button>
@@ -1725,12 +1967,19 @@ export default function LibraryPage() {
           </label>
         </div>
         <small className="lib-note muted">
-          stdio 参数以空格分隔，包含空格的参数请用引号包裹。新服务器默认没有工具授权；创建后请检测连接并逐项授权。
+          stdio 参数以空格分隔，包含空格的参数请用引号包裹。
+          {mcpEnabled
+            ? '当前仅保存服务器配置：受控 MCP 客户端尚未接通，不会执行启动命令、连接 URL 或生成工具。'
+            : '当前 mcpClient=false：仅保存配置，未接入会话工具；仍可保存服务器配置，但不会执行启动命令、连接 URL 或生成工具。'}
         </small>
       </div>
       <div className="lib-footer">
         <small className="lib-note" role="status">
-          {mcpBusy === 'create' ? '正在创建…' : '保存后可在详情中检测连接、同步并授权工具。'}
+          {mcpBusy === 'create'
+            ? '正在保存配置…'
+            : mcpEnabled
+              ? '保存后可在详情中查看配置状态；客户端未接通时检测与调用不会执行。'
+              : '当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。'}
         </small>
         <button
           type="button"
@@ -1756,15 +2005,13 @@ export default function LibraryPage() {
       return (
         <div className="lib-content">
           <div className="lib-empty">
-            {!mcpEnabled
-              ? '当前后端未开启 MCP 客户端能力。'
-              : !conversationId
-                ? '打开一个会话后查看并管理 MCP 服务器，配置传输方式、检测连接与逐项授权工具。'
-                : mcpLoading
-                  ? '正在加载 MCP 服务器…'
-                  : query
-                    ? '没有匹配的服务器'
-                    : '暂无 MCP 服务器。点击左侧「添加服务器」配置 stdio 或 HTTP。'}
+            {mcpLoading
+              ? '正在加载 MCP 服务器配置…'
+              : query
+                ? '没有匹配的服务器'
+                : mcpEnabled
+                  ? '暂无 MCP 服务器。点击左侧「添加服务器」配置 stdio 或 HTTP。'
+                  : '暂无 MCP 服务器。当前 mcpClient=false：仅保存配置，未接入会话工具；仍可点击左侧「添加服务器」保存配置。'}
           </div>
         </div>
       )
@@ -1774,18 +2021,25 @@ export default function LibraryPage() {
 
     const allowedCount = tools.filter((tool) => tool.allowed).length
     const probe = probeResults[server.id]
-    const statusTone: 'ok' | 'warn' | 'muted' = !server.enabled
+    const connected = mcpEnabled && probe?.state === 'ok'
+    const statusTone: 'ok' | 'warn' | 'info' | 'muted' = !server.enabled
       ? 'muted'
-      : server.available === false || server.credentialState === 'missing'
+      : server.available === false || server.credentialState === 'missing' || !mcpEnabled
         ? 'warn'
-        : 'ok'
+        : connected
+          ? 'ok'
+          : 'warn'
     const statusText = !server.enabled
       ? '已停用'
       : server.available === false
         ? '不可用'
         : server.credentialState === 'missing'
           ? '缺少凭据'
-          : '已就绪'
+          : !mcpEnabled
+            ? '仅保存配置 · 未接入会话工具'
+            : connected
+              ? '已连接'
+              : '已配置 · 未接通'
     const activeCall = callState && callState.serverId === server.id ? callState : null
     return (
       <>
@@ -1851,6 +2105,16 @@ export default function LibraryPage() {
             <code>{serverAddress(server)}</code>
           </div>
 
+          {!mcpEnabled ? (
+            <p className="cat-notice warn" role="status">
+              当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、工具授权与调用均禁用，不会执行启动命令或访问该 URL。
+            </p>
+          ) : !connected ? (
+            <p className="cat-notice warn" role="status">
+              当前仅保存服务器配置：受控 MCP 客户端尚未接通，检测或同步不会生成工具，调用不会执行，也不会执行启动命令或访问该 URL。
+            </p>
+          ) : null}
+
           <div className="lib-controls">
             <PrefSwitch
               checked={server.enabled}
@@ -1859,15 +2123,26 @@ export default function LibraryPage() {
               disabled={!!mcpBusy}
             />
             <span>{server.enabled ? '已启用' : '已停用'}</span>
-            <span className={server.available === false ? 'warn' : ''}>
-              {server.enabled ? (server.available === false ? '当前会话不可用' : '当前会话可用') : ''}
+            <span className={!mcpEnabled || server.available === false ? 'warn' : ''}>
+              {!mcpEnabled
+                ? '仅保存配置，未接入会话工具'
+                : server.enabled
+                  ? server.available === false
+                    ? '当前会话不可用'
+                    : '当前会话可用'
+                  : ''}
             </span>
             <span className="flex" />
             <button
               type="button"
               className="btn"
               onClick={() => void refreshMcp(server, 'probe')}
-              disabled={!server.enabled || !!mcpBusy}
+              disabled={!server.enabled || !mcpEnabled || !!mcpBusy}
+              title={
+                mcpEnabled
+                  ? undefined
+                  : '当前 mcpClient=false：仅保存配置，未接入会话工具，检测已禁用'
+              }
             >
               {mcpBusy === `probe:${server.id}` ? (
                 <Loader2 className="page-spin" size={14} />
@@ -1880,7 +2155,12 @@ export default function LibraryPage() {
               type="button"
               className="btn"
               onClick={() => void refreshMcp(server, 'sync')}
-              disabled={!server.enabled || !!mcpBusy}
+              disabled={!server.enabled || !mcpEnabled || !!mcpBusy}
+              title={
+                mcpEnabled
+                  ? undefined
+                  : '当前 mcpClient=false：仅保存配置，未接入会话工具，同步已禁用'
+              }
             >
               {mcpBusy === `sync:${server.id}` ? (
                 <Loader2 className="page-spin" size={14} />
@@ -1893,7 +2173,12 @@ export default function LibraryPage() {
 
           {probe ? (
             <p className="cat-notice">
-              最近检测：{probe.state === 'ok' ? '连接正常' : probe.state}
+              最近检测：
+              {probe.state === 'ok'
+                ? '连接正常'
+                : probe.state === 'unavailable'
+                  ? '未接通（仅保存配置）'
+                  : probe.state}
               {probe.checkedAt ? ` · ${formatDateTime(probe.checkedAt)}` : ''} · 工具{' '}
               {probe.tools?.length ?? 0} 个 · 工具修订 {probe.toolsRevision}
               {probe.reason ? ` · ${probe.reason}` : ''}
@@ -1910,7 +2195,12 @@ export default function LibraryPage() {
                 type="button"
                 className="btn"
                 onClick={() => void refreshMcp(server, 'sync')}
-                disabled={!server.enabled || !!mcpBusy}
+                disabled={!server.enabled || !mcpEnabled || !!mcpBusy}
+                title={
+                  mcpEnabled
+                    ? undefined
+                    : '当前 mcpClient=false：仅保存配置，未接入会话工具，同步已禁用'
+                }
               >
                 <RefreshCw size={14} />
                 同步工具
@@ -1918,8 +2208,14 @@ export default function LibraryPage() {
             </div>
             {tools.length === 0 ? (
               <div className="lib-empty page-lib-hint">
-                <p>尚未发现工具。启用服务器后点击「检测连接」或「同步工具」获取工具列表。</p>
-                <small>新增工具默认未授权，需要逐项开启。</small>
+                <p>
+                  {!mcpEnabled
+                    ? '当前 mcpClient=false：仅保存配置，未接入会话工具，暂无真实工具可授权或调用。'
+                    : connected
+                      ? '尚未发现工具。请点击「同步工具」获取工具列表。'
+                      : '受控 MCP 客户端未接通，暂无真实工具可授权。'}
+                </p>
+                <small>仅展示已保存的服务器配置；新增工具默认未授权，需要逐项开启。</small>
               </div>
             ) : (
               tools.map((tool) => {
@@ -1942,15 +2238,26 @@ export default function LibraryPage() {
                       type="button"
                       className="btn"
                       onClick={() => openCall(server, tool)}
-                      disabled={!allowed || !conversationId || targets.length === 0 || !!mcpBusy}
+                      disabled={
+                        !mcpEnabled ||
+                        !allowed ||
+                        !connected ||
+                        !conversationId ||
+                        targets.length === 0 ||
+                        !!mcpBusy
+                      }
                       title={
-                        !allowed
-                          ? '请先授权该工具'
-                          : targets.length === 0
-                            ? '没有可用的调用目标'
-                            : !conversationId
-                              ? '需要活动会话'
-                              : `调用 ${toolSignature(tool)}`
+                        !mcpEnabled
+                          ? '当前 mcpClient=false：仅保存配置，未接入会话工具，调用已禁用'
+                          : !allowed
+                            ? '请先授权该工具'
+                            : !connected
+                              ? '受控 MCP 客户端未接通，仅可查看配置'
+                              : targets.length === 0
+                                ? '没有可用的调用目标'
+                                : !conversationId
+                                  ? '需要活动会话'
+                                  : `调用 ${toolSignature(tool)}`
                       }
                     >
                       <Play size={13} />
@@ -1960,7 +2267,12 @@ export default function LibraryPage() {
                       checked={allowed}
                       onChange={(next) => void toggleTool(server, tool.name, next)}
                       label={`${allowed ? '撤销' : '授权'}工具 ${tool.name}`}
-                      disabled={!server.enabled || !!mcpBusy}
+                      disabled={!server.enabled || !mcpEnabled || !!mcpBusy}
+                      title={
+                        mcpEnabled
+                          ? undefined
+                          : '当前 mcpClient=false：仅保存配置，未接入会话工具，工具授权已禁用'
+                      }
                     />
                     {toolBusy ? <Loader2 className="page-spin" size={14} /> : null}
                   </div>
@@ -1988,6 +2300,15 @@ export default function LibraryPage() {
               {activeCall.error ? (
                 <p className="page-notice page-notice--error" role="alert">
                   {activeCall.error}
+                </p>
+              ) : null}
+              {!mcpEnabled ? (
+                <p className="cat-notice warn" role="status">
+                  当前 mcpClient=false：仅保存配置，未接入会话工具，此面板不会执行工具调用或生成调用结果。
+                </p>
+              ) : !connected ? (
+                <p className="cat-notice warn" role="status">
+                  仅配置：受控 MCP 客户端未接通，此面板不会执行工具调用或生成调用结果。
                 </p>
               ) : null}
               <div className="page-form-grid">
@@ -2069,6 +2390,8 @@ export default function LibraryPage() {
                   onClick={() => void submitCall(server)}
                   disabled={
                     activeCall.loading ||
+                    !mcpEnabled ||
+                    !connected ||
                     !activeCall.targetKey ||
                     !conversationId ||
                     !server.enabled ||
@@ -2080,7 +2403,11 @@ export default function LibraryPage() {
                   ) : (
                     <Play size={14} />
                   )}
-                  {activeCall.loading ? '调用中…' : '执行调用'}
+                  {activeCall.loading
+                    ? '调用中…'
+                    : connected
+                      ? '执行调用'
+                      : '未接通，无法调用'}
                 </button>
                 {activeCall.result ? (
                   <button
@@ -2094,7 +2421,11 @@ export default function LibraryPage() {
                   </button>
                 ) : null}
                 <small className="page-inline-note">
-                  调用前会校验工具授权、连接修订与目标范围。
+                  {!mcpEnabled
+                    ? '当前 mcpClient=false：仅保存配置，未接入会话工具，调用已禁用。'
+                    : connected
+                      ? '调用前会校验工具授权、连接修订与目标范围。'
+                      : '未接通时仅展示配置，不提交调用。'}
                 </small>
               </div>
               {activeCall.result ? (
@@ -2138,16 +2469,31 @@ export default function LibraryPage() {
           <small role="status">
             {mcpBusy
               ? '处理中…'
-              : '新工具默认未授权；授权后可在此试用并查看结果，结果需手动引用到会话。'}
+              : !mcpEnabled
+                ? '当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。'
+                : connected
+                  ? '新工具默认未授权；授权后可在此试用并查看结果，结果需手动引用到会话。'
+                  : '仅保存服务器配置：受控 MCP 客户端未接通，探测与调用不会执行。'}
           </small>
         </div>
       </>
     )
   }
 
+  const revealKey =
+    section === 'skills'
+      ? editor && editorOpen
+        ? 'skill-editor'
+        : filter === 'discover'
+          ? `discover-${selectedCandidate?.candidateId ?? 'none'}`
+          : `skill-${selectedSkill?.id ?? 'none'}-${filter}`
+      : mcpEditor
+        ? 'mcp-editor'
+        : `mcp-${selectedServer?.id ?? 'none'}-${filter}`
+
   const renderMain = (): ReactNode => {
     if (section === 'skills') {
-      if (editor) return renderSkillEditor(editor)
+      if (editor && editorOpen) return renderSkillEditor(editor)
       if (filter === 'discover') return renderCandidateDetail()
       return renderSkillDetail()
     }
@@ -2156,11 +2502,10 @@ export default function LibraryPage() {
   }
 
   return (
-    <PageDialog className="preferences skill-library" labelledBy="prefTitle">
+    <PageDialog className="skill-library" labelledBy="prefTitle" title="技能库">
       <div className="modal-body">
         <div className="lib-shell">
           <nav className="lib-nav" aria-label="技能库">
-            <h2 id="prefTitle">技能库</h2>
             <button type="button" className="lib-return" onClick={actions.closePage}>
               <ArrowLeft size={16} />
               返回工作区
@@ -2225,6 +2570,16 @@ export default function LibraryPage() {
             >
               {renderIndex()}
             </div>
+            {section === 'skills' && editor && !editorOpen ? (
+              <button
+                type="button"
+                className="lib-resume"
+                onClick={() => setEditorOpen(true)}
+              >
+                <Pencil size={15} />
+                继续编辑草稿
+              </button>
+            ) : null}
             <div className="lib-add">
               {section === 'skills' ? (
                 <>
@@ -2252,7 +2607,7 @@ export default function LibraryPage() {
                   type="button"
                   className="btn"
                   onClick={openMcpCreate}
-                  disabled={!mcpEnabled || !conversationId || !!mcpBusy || mcpEditor}
+                  disabled={!!mcpBusy || mcpEditor}
                 >
                   <Plus size={15} />
                   添加服务器
@@ -2260,7 +2615,9 @@ export default function LibraryPage() {
               )}
             </div>
           </nav>
-          <div className="lib-main">{renderMain()}</div>
+          <div className="lib-main page-reveal" key={`${revealKey}-${revealTick}`}>
+            {renderMain()}
+          </div>
         </div>
       </div>
     </PageDialog>

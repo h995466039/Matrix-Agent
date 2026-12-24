@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { Fragment, useCallback, useEffect, type CSSProperties } from 'react'
 import {
   Activity,
+  AlertTriangle,
   BadgeCheck,
+  CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   FileText,
@@ -13,7 +16,7 @@ import {
   Link as LinkIcon,
   List,
   Lock,
-  Map,
+  Map as MapIcon,
   MessagesSquare,
   Network,
   Pencil,
@@ -21,10 +24,12 @@ import {
   ShieldCheck,
   Sparkles,
   Wrench,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import type {
   ConversationProjection,
+  DeliveryRevision,
   HarnessBinding,
   RunAttempt,
   WorkConversationPlanStep,
@@ -35,12 +40,18 @@ import { useProjects, useStudio, useStudioActions } from '../store'
 import {
   DecisionsSection,
   EmptyCard,
-  ProgressBar,
   ProjectChip,
   RunControls,
   SectionCard,
   ToneBadge,
 } from './SharedBits'
+import StarPanorama from './StarPanorama'
+import {
+  clearTeamSelection,
+  projectNodeKey,
+  selectTeamNode,
+  useTeamSelection,
+} from './teamSelection'
 import {
   acceptanceStateLabel,
   acceptanceStateTone,
@@ -48,6 +59,8 @@ import {
   activeAttempts,
   activeDelivery,
   attemptDuration,
+  attemptIsReadOnly,
+  attemptKindLabel,
   attemptOutcomeLabel,
   attemptOutcomeTone,
   attemptStep,
@@ -55,16 +68,17 @@ import {
   authorLabel,
   bindingForProject,
   decisionActionLabel,
+  deliveryGateBlockers,
   formatClock,
   formatDateTime,
   itemKindLabel,
   itemKindTone,
   itemProjectCode,
-  isStepDone,
   jointStateLabel,
   jointStateTone,
   memberStateLabel,
   planProgress,
+  projectNodeStatus,
   projectNodes,
   shortHash,
   shortId,
@@ -80,97 +94,144 @@ import {
   type Tone,
 } from './viewUtils'
 
+const PRIMARY_BENCH_TABS = ['details', 'diff', 'file', 'trace', 'checks']
+
 const LENS_OPTIONS: Array<{ key: StudioLens; label: string; Icon: LucideIcon }> = [
   { key: 'star', label: '星图', Icon: Network },
   { key: 'swarm', label: '蜂群泳道', Icon: Layers },
   { key: 'communication', label: '通信', Icon: MessagesSquare },
   { key: 'list', label: '列表', Icon: List },
-  { key: 'map', label: '地图', Icon: Map },
 ]
 
-interface NodeStatus {
-  tone: Tone
-  label: string
-  detail: string
-  access: 'read' | 'write' | null
-  activeAttempt: RunAttempt | null
-  latestAttempt: RunAttempt | null
-  steps: WorkConversationPlanStep[]
-  doneSteps: number
+type MxTone = 'idle' | 'active' | 'warn' | 'done'
+
+function useInspectTeamNode(conversationId: string): (nodeKey: string) => void {
+  const actions = useStudioActions()
+  const benchOpen = useStudio((state) => state.benchOpen)
+  const benchTab = useStudio((state) => state.benchTab)
+  return useCallback(
+    (nodeKey: string) => {
+      selectTeamNode(conversationId, nodeKey)
+      if (!benchOpen) actions.toggleBench(true)
+      if (!PRIMARY_BENCH_TABS.includes(benchTab)) actions.setBenchTab('details')
+    },
+    [actions, benchOpen, benchTab, conversationId],
+  )
 }
 
-function computeNodeStatus(
-  node: ProjectNode,
-  projection: ConversationProjection,
-  activeIds: Set<string>,
-): NodeStatus {
-  const steps = stepsForProject(projection.plan, node.projectId)
-  const attempts = sortedAttempts(attemptsForNode(node, projection.attempts, steps))
-  const activeAttempt =
-    attempts.find((attempt) => attempt.outcome === 'pending' || activeIds.has(attempt.id)) ?? null
-  const latestAttempt = attempts[0] ?? null
-  const access: 'read' | 'write' | null = steps.some((step) => step.access === 'write')
-    ? 'write'
-    : steps.length > 0
-      ? 'read'
-      : null
-  const doneSteps = steps.filter(isStepDone).length
-  const base = { access, activeAttempt, latestAttempt, steps, doneSteps }
+function toMxTone(tone: Tone): MxTone {
+  if (tone === 'active') return 'active'
+  if (tone === 'ok') return 'done'
+  if (tone === 'warn' || tone === 'error') return 'warn'
+  return 'idle'
+}
 
-  if (activeAttempt) {
-    const step = attemptStep(activeAttempt, projection.plan)
+interface GateDisplay {
+  tone: Tone
+  mxTone: MxTone
+  label: string
+  detail: string
+}
+
+function gateDisplay(projection: ConversationProjection): GateDisplay {
+  const delivery = activeDelivery(projection)
+  const gate = projection.deliveryGate
+  const gateBlockers = deliveryGateBlockers(gate)
+  const joint = projection.jointTest
+  if (!delivery) {
     return {
-      ...base,
-      tone: 'active',
-      label: `运行中 · #${activeAttempt.attemptNo}`,
-      detail: step?.title || `${activeAttempt.harness || 'agent'} 执行中`,
+      tone: 'idle',
+      mxTone: 'idle',
+      label: '待交付',
+      detail: `阶段 · ${projection.phaseLabel || projection.phase}`,
     }
   }
-  if (latestAttempt?.outcome === 'failed') {
-    const step = attemptStep(latestAttempt, projection.plan)
+  if (delivery.state === 'accepted') {
+    return { tone: 'ok', mxTone: 'done', label: '已签收', detail: `交付 v${delivery.revision}` }
+  }
+  if (delivery.state === 'rework_requested') {
+    return { tone: 'warn', mxTone: 'warn', label: '已请求返工', detail: `交付 v${delivery.revision}` }
+  }
+  if (delivery.state === 'superseded') {
+    return { tone: 'idle', mxTone: 'idle', label: '已被取代', detail: `交付 v${delivery.revision}` }
+  }
+  if (gateBlockers.length > 0) {
     return {
-      ...base,
       tone: 'warn',
-      label: `失败待处理 · #${latestAttempt.attemptNo}`,
-      detail: step?.title || '执行失败，等待重试或返工',
+      mxTone: 'warn',
+      label: `待验证 · ${gateBlockers.length} 项阻塞`,
+      detail: joint?.state ? `联调 ${jointStateLabel(joint.state)}` : gateBlockers[0] || '交付门禁未满足',
     }
   }
-  const failingStep = steps.find(
-    (step) =>
-      ['failed', 'blocked'].includes(step.state ?? '') ||
-      ['failed', 'rejected', 'rework'].includes(step.acceptanceState ?? ''),
-  )
-  if (failingStep) {
-    return {
-      ...base,
-      tone: 'warn',
-      label: stepStateLabel(failingStep.state),
-      detail: failingStep.title,
-    }
-  }
-  const runningStep = steps.find((step) => ['running', 'executing', 'in_progress'].includes(step.state ?? ''))
-  if (runningStep) {
-    return { ...base, tone: 'active', label: '执行中', detail: runningStep.title }
-  }
-  if (steps.length > 0 && doneSteps === steps.length) {
-    return { ...base, tone: 'ok', label: '已完成', detail: `${steps.length} 步已验收` }
-  }
-  const pendingStep = steps.find((step) => !isStepDone(step))
-  const idleLabel = memberStateLabel(node.state)
   return {
-    ...base,
-    tone: 'idle',
-    label: steps.length > 0 ? (idleLabel === '待命' ? '等待执行' : idleLabel) : idleLabel,
-    detail: pendingStep?.title || (node.memberId ? '等待任务派发' : '尚未分配执行成员'),
+    tone: 'active',
+    mxTone: 'active',
+    label: '待签收',
+    detail:
+      gate?.enabled === true
+        ? `交付 v${delivery.revision} · 门禁通过`
+        : gate
+          ? `交付 v${delivery.revision} · 门禁未启用`
+          : `交付 v${delivery.revision}`,
+  }
+}
+
+interface BridgeDisplay {
+  label: string
+  status: string
+  detail: string
+  tone: Tone
+  mxTone: MxTone
+  contracts: DeliveryRevision['evidence']['contracts']
+}
+
+function contractStateLabel(state: string | null | undefined): { label: string; tone: Tone } {
+  const value = (state || '').toLowerCase()
+  if (['verified', 'passed', 'approved', 'delivered', 'accepted', 'done', 'completed'].includes(value)) {
+    return { label: '已交接', tone: 'ok' }
+  }
+  if (['failed', 'rejected', 'mismatch', 'broken'].includes(value)) {
+    return { label: '需核对', tone: 'warn' }
+  }
+  if (['active', 'pending', 'running', 'draft'].includes(value)) {
+    return { label: state || '待确认', tone: 'active' }
+  }
+  return { label: state || '待确认', tone: 'idle' }
+}
+
+function bridgeDisplay(projection: ConversationProjection): BridgeDisplay {
+  const plan = projection.plan ?? null
+  const latestDelivery = activeDelivery(projection) ?? sortedDeliveries(projection)[0] ?? null
+  const contracts = latestDelivery?.evidence?.contracts ?? []
+  const primary = contracts[0]
+  if (primary) {
+    const mapped = contractStateLabel(primary.state)
+    return {
+      label: primary.topic || '契约',
+      status: mapped.label,
+      detail:
+        primary.deliveryEvidence ||
+        `v${primary.version} · ${primary.fromProjectCode} → ${primary.toProjectCode} · ${primary.state || '—'}`,
+      tone: mapped.tone,
+      mxTone: toMxTone(mapped.tone),
+      contracts,
+    }
+  }
+  const authorized = Boolean(plan?.authorized)
+  return {
+    label: '协作分工',
+    status: authorized ? '已授权' : plan ? '待授权' : '待分工',
+    detail:
+      plan?.summary ||
+      `${projection.phaseLabel || projection.phase} · 尚无跨项目契约`,
+    tone: authorized ? 'ok' : plan ? 'active' : 'idle',
+    mxTone: authorized ? 'done' : plan ? 'active' : 'idle',
+    contracts,
   }
 }
 
 function inkClass(index: number): 'blue' | 'lilac' {
   return index % 2 === 0 ? 'blue' : 'lilac'
-}
-
-function edgePath(x1: number, y1: number, x2: number, y2: number): string {
-  return `M ${x1} ${y1} C ${x1 + 130} ${y1}, ${x2 - 130} ${y2}, ${x2} ${y2}`
 }
 
 function mapNodeYPercent(index: number, count: number): number {
@@ -207,18 +268,19 @@ function ItemKindIcon({ kind }: { kind: string }) {
 export function LensTabs({
   lens,
   projectCount,
-  memberCount,
+  agentCount,
 }: {
   lens: StudioLens
   projectCount: number
-  memberCount: number
+  agentCount: number
 }) {
   const actions = useStudioActions()
   const storeLens = useStudio((state) => state.lens)
   const active = lens || storeLens
+  const pressed = active === 'map' ? 'star' : active
   return (
-    <div className="ev-lenses">
-      <div className="ev-lens-tabs" role="tablist" aria-label="协作视图">
+    <div className="between lenses ev-lenses" role="presentation">
+      <div className="row ev-lens-tabs" role="tablist" aria-label="协作视图">
         {LENS_OPTIONS.map(({ key, label, Icon }) => (
           <button
             key={key}
@@ -226,8 +288,8 @@ export function LensTabs({
             role="tab"
             className="ev-lens-tab"
             data-lens={key}
-            aria-selected={active === key}
-            aria-pressed={active === key}
+            aria-selected={pressed === key}
+            aria-pressed={pressed === key}
             onClick={() => actions.setLens(key)}
             title={`切换到${label}`}
           >
@@ -237,7 +299,7 @@ export function LensTabs({
         ))}
       </div>
       <small className="ev-lenses-count">
-        {projectCount} 个项目 · {memberCount} 成员
+        {projectCount} 个项目 · {agentCount} Agents
       </small>
     </div>
   )
@@ -258,10 +320,22 @@ export default function TeamView({ view, lens, projection, conversationId, onCha
   const nodes = projection ? projectNodes(projection, lookup) : []
   const cid = conversationId ?? projection?.conversation.id ?? null
   const activeLens: StudioLens = lens || 'star'
+  const agentCount = projection ? projection.members.length + (projection.members.length > 1 ? 1 : 0) : 0
+
+  useEffect(() => {
+    clearTeamSelection(cid ?? undefined)
+  }, [view, activeLens, cid])
+
+  useEffect(
+    () => () => {
+      clearTeamSelection(cid ?? undefined)
+    },
+    [cid],
+  )
 
   return (
-    <div className="ev-root" data-view={view} data-lens={activeLens}>
-      <LensTabs lens={activeLens} projectCount={nodes.length} memberCount={projection?.members.length ?? 0} />
+    <div className="ev-root ev-team-root" data-view={view} data-lens={activeLens}>
+      <LensTabs lens={activeLens} projectCount={nodes.length} agentCount={agentCount} />
       {!projection || !cid ? (
         <EmptyCard
           icon={<Network size={20} />}
@@ -270,39 +344,39 @@ export default function TeamView({ view, lens, projection, conversationId, onCha
         />
       ) : (
         <>
-          <RunControls projection={projection} conversationId={cid} onChanged={onChanged} />
-          {activeLens === 'star' ? (
-            <StarLens projection={projection} nodes={nodes} lookup={lookup} />
-          ) : null}
-          {activeLens === 'swarm' ? <SwarmLens projection={projection} nodes={nodes} /> : null}
-          {activeLens === 'communication' ? (
-            <CommunicationLens
-              projection={projection}
-              conversationId={cid}
-              onChanged={onChanged}
-              lookup={lookup}
-            />
-          ) : null}
-          {activeLens === 'list' ? (
-            <ListLens
-              projection={projection}
-              nodes={nodes}
-              conversationId={cid}
-              onChanged={onChanged}
-              lookup={lookup}
-            />
-          ) : null}
-          {activeLens === 'map' ? (
-            <MapLens
-              projection={projection}
-              nodes={nodes}
-              conversationId={cid}
-              onChanged={onChanged}
-            />
-          ) : null}
+          <div className="ev-lens-stage" key={activeLens}>
+            {activeLens === 'star' ? <StarLens projection={projection} nodes={nodes} /> : null}
+            {activeLens === 'swarm' ? <SwarmLens projection={projection} nodes={nodes} /> : null}
+            {activeLens === 'communication' ? (
+              <CommunicationLens
+                projection={projection}
+                conversationId={cid}
+                onChanged={onChanged}
+                lookup={lookup}
+              />
+            ) : null}
+            {activeLens === 'list' ? (
+              <ListLens
+                projection={projection}
+                nodes={nodes}
+                conversationId={cid}
+                onChanged={onChanged}
+                lookup={lookup}
+              />
+            ) : null}
+            {activeLens === 'map' ? (
+              <MapLens
+                projection={projection}
+                nodes={nodes}
+                conversationId={cid}
+                onChanged={onChanged}
+              />
+            ) : null}
+          </div>
           {activeLens !== 'communication' ? (
             <TeamSummary projection={projection} onOpenCommunication={() => actions.setLens('communication')} />
           ) : null}
+          <RunControls projection={projection} conversationId={cid} onChanged={onChanged} compact />
         </>
       )}
     </div>
@@ -314,319 +388,335 @@ export default function TeamView({ view, lens, projection, conversationId, onCha
 function StarLens({
   projection,
   nodes,
-  lookup,
 }: {
   projection: ConversationProjection
   nodes: ProjectNode[]
-  lookup: Partial<ProjectLookup>
 }) {
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const actions = useStudioActions()
+  const inspect = useInspectTeamNode(projection.conversation.id)
+  const selection = useTeamSelection()
   const plan = projection.plan ?? null
   const progress = planProgress(plan)
   const activeIds = new Set(projection.activeAttemptIds ?? [])
-  const statuses = nodes.map((node) => ({ node, status: computeNodeStatus(node, projection, activeIds) }))
-  const selected = statuses.find((entry) => entry.node.key === selectedKey) ?? null
-  const delivery = activeDelivery(projection)
-  const gateBlockers = projection.deliveryGate?.blockers ?? []
-  const joint = projection.jointTest
-
-  const gate: { tone: Tone; label: string; detail: string } = (() => {
-    if (!delivery) {
-      return { tone: 'idle', label: '待交付', detail: `阶段 · ${projection.phaseLabel || projection.phase}` }
-    }
-    if (delivery.state === 'accepted') {
-      return { tone: 'ok', label: '已签收', detail: `交付 v${delivery.revision}` }
-    }
-    if (delivery.state === 'rework_requested') {
-      return { tone: 'warn', label: '已请求返工', detail: `交付 v${delivery.revision}` }
-    }
-    if (delivery.state === 'superseded') {
-      return { tone: 'idle', label: '已被取代', detail: `交付 v${delivery.revision}` }
-    }
-    if (gateBlockers.length > 0) {
-      return {
-        tone: 'warn',
-        label: `待验证 · ${gateBlockers.length} 项阻塞`,
-        detail: joint?.state ? `联调 ${jointStateLabel(joint.state)}` : gateBlockers[0] || '交付门禁未满足',
-      }
-    }
-    return { tone: 'active', label: '待签收', detail: `交付 v${delivery.revision} · 门禁通过` }
-  })()
-
-  const stageHeight = Math.max(390, statuses.length * 132 + 70)
-  const hubPoint = { x: 150, y: 250 }
-  const gatePoint = { x: 850, y: 250 }
-  const positions = statuses.map((entry, index) => {
-    const count = statuses.length
-    const yPercent =
-      count === 1 ? 50 : count === 2 ? (index === 0 ? 27 : 73) : 16 + (index * 68) / (count - 1)
-    return {
-      ...entry,
-      index,
-      ink: inkClass(index),
-      xPercent: 47,
-      yPercent,
-      svgX: 470,
-      svgY: yPercent * 5,
-    }
-  })
-
-  const latestDelivery = delivery ?? sortedDeliveries(projection)[0] ?? null
-  const contracts = latestDelivery?.evidence?.contracts ?? []
-  const contractLines = contracts
-    .map((contract) => {
-      const from = positions.find((entry) => entry.node.projectCode === contract.fromProjectCode)
-      const to = positions.find((entry) => entry.node.projectCode === contract.toProjectCode)
-      if (!from || !to) return null
-      return { contract, from, to }
-    })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+  const statuses = nodes.map((node) => ({ node, status: projectNodeStatus(node, projection, activeIds) }))
+  const gate = gateDisplay(projection)
+  const bridge = bridgeDisplay(projection)
+  const live = activeAttempts(projection).length > 0
+  const selectedKey =
+    selection?.conversationId === projection.conversation.id ? selection.nodeKey : null
 
   return (
     <div className="ev-star-wrap">
-      <section className="ev-star-panel" aria-label="协作星图">
-        <div className="ev-star-stage" style={{ minHeight: stageHeight }}>
-        <svg
-          className="ev-star-svg"
-          viewBox="0 0 1000 500"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          {positions.map((pos) => {
-            const live = pos.status.activeAttempt !== null
-            const path = edgePath(hubPoint.x, hubPoint.y, pos.svgX, pos.svgY)
-            return (
-              <g key={`hub-edge-${pos.node.key}`} className={`ev-edge-group ev-ink--${pos.ink}${live ? ' is-live' : ''}`}>
-                <path className="ev-edge-haze" d={path} />
-                <path className="ev-edge" d={path} />
-                <path className="ev-edge-pulse" d={path} pathLength={100} />
-              </g>
-            )
-          })}
-          {positions.map((pos) => {
-            const live = pos.status.activeAttempt !== null
-            const path = edgePath(pos.svgX, pos.svgY, gatePoint.x, gatePoint.y)
-            return (
-              <g key={`gate-edge-${pos.node.key}`} className={`ev-edge-group ev-edge-group--gate${live ? ' is-live' : ''}`}>
-                <path className="ev-edge" d={path} />
-                <path className="ev-edge-pulse" d={path} pathLength={100} />
-              </g>
-            )
-          })}
-          {contractLines.map(({ contract, from, to }) => {
-            const midX = 640
-            const path = `M ${from.svgX} ${from.svgY} C ${midX} ${from.svgY}, ${midX} ${to.svgY}, ${to.svgX} ${to.svgY}`
-            return (
-              <g key={`contract-edge-${contract.id}`} className="ev-edge-group ev-edge-group--contract">
-                <path className="ev-edge" d={path} />
-              </g>
-            )
-          })}
-        </svg>
-          <div className="ev-star-node ev-star-hub" style={{ left: '15%', top: '50%' }}>
-            <span className="ev-hub-orb">
-              <Sparkles size={22} />
-            </span>
-            <strong>协调员 Matrix</strong>
-            <small>{projection.phaseLabel || projection.phase}</small>
-            <span className="ev-star-meta">
-              计划 {progress.done}/{progress.total}
-            </span>
-          </div>
-
-          <div className={`ev-star-node ev-star-gate ev-tone-card--${gate.tone}`} style={{ left: '85%', top: '50%' }}>
-            <span className="ev-gate-shield">
-              <ShieldCheck size={22} />
-            </span>
-            <strong>交付门禁</strong>
-            <small>{gate.label}</small>
-            <span className="ev-star-meta" title={gate.detail}>
-              {gate.detail}
-            </span>
-          </div>
-
-          {positions.length === 0 ? (
-            <div className="ev-star-hint" style={{ left: '47%', top: '50%' }}>
-              <span className="ev-star-hint-icon">
-                <Route size={18} />
-              </span>
-              <strong>尚未添加项目成员</strong>
-              <small>把项目加入会话后，成员与执行状态会出现在星图上。</small>
-            </div>
-          ) : null}
-
-          {positions.map((pos) => {
-            const { node, status, ink } = pos
-            const isSelected = selectedKey === node.key
-            return (
-              <button
-                key={node.key}
-                type="button"
-                className={`ev-star-node ev-star-project ev-ink--${ink}${isSelected ? ' is-selected' : ''}${status.activeAttempt ? ' is-live' : ''}`}
-                style={{ left: `${pos.xPercent}%`, top: `${pos.yPercent}%` }}
-                aria-pressed={isSelected}
-                onClick={() => setSelectedKey(isSelected ? null : node.key)}
-                title={`${node.projectCode} · ${node.projectName} — 点击查看详情`}
-              >
-                <span className="ev-star-project-head">
-                  <code className="ev-star-code">{node.projectCode}</code>
-                  {status.access ? (
-                    <span className={`ev-mini-tag ev-mini-tag--${status.access === 'write' ? 'write' : 'read'}`}>
-                      {status.access === 'write' ? <Pencil size={10} /> : <Lock size={10} />}
-                      {accessLabel(status.access)}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="ev-star-project-name">{node.projectName}</span>
-                <span className="ev-star-person">
-                  {node.displayName}
-                  <small>{node.roleLabel}</small>
-                </span>
-                <span className={`ev-star-state ev-tone-text--${status.tone}`}>
-                  <i className={`ev-status-dot is-${status.tone}`} />
-                  {status.label}
-                </span>
-                <span className="ev-star-detail" title={status.detail}>
-                  {status.detail}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-
-        <footer className="ev-star-foot">
-          <div className="ev-star-foot-main">
-            <span className="ev-field-label">当前分工</span>
-            <span className="ellipsis">{plan?.summary || projection.conversation.title || '等待分工'}</span>
-          </div>
-          <div className="ev-row ev-wrap">
-            {contractLines.length > 0
-              ? contracts.map((contract) => (
-                  <span key={contract.id} className="ev-contract-chip" title={contract.deliveryEvidence || contract.topic}>
-                    <LinkIcon size={12} />
-                    {contract.topic || contract.id} v{contract.version} · {contract.state}
-                  </span>
-                ))
-              : positions.length > 0
-                ? positions.map((pos) => (
-                    <span key={`foot-${pos.node.key}`} className={`ev-contract-chip ev-ink--${pos.ink}`}>
-                      <span className="ev-dot" />
-                      {pos.node.projectCode} · {pos.status.label}
-                    </span>
-                  ))
-                : null}
-          </div>
-        </footer>
-      </section>
-
-      {selected ? (
-        <StarInspector entry={selected} projection={projection} lookup={lookup} />
-      ) : (
-        <p className="ev-star-tip">
+      <StarPanorama
+        nodes={statuses.map((entry, index) => ({
+          node: entry.node,
+          status: {
+            tone: entry.status.tone,
+            label: entry.status.label,
+            detail: entry.status.detail,
+            access: entry.status.access,
+          },
+          ink: inkClass(index),
+        }))}
+        bridge={{
+          label: bridge.label,
+          status: bridge.status,
+          detail: bridge.detail,
+          tone: bridge.mxTone,
+        }}
+        gate={{ tone: gate.mxTone, label: gate.label, detail: gate.detail }}
+        coordinator={{
+          status: projection.phaseLabel || projection.phase,
+          detail: `计划 ${progress.done}/${progress.total}`,
+        }}
+        live={live}
+        selectedKey={selectedKey}
+        onSelect={inspect}
+        onOpenTrace={() => {
+          clearTeamSelection()
+          actions.setBenchTab('trace')
+        }}
+      />
+      {nodes.length === 0 ? (
+        <p className="ev-star-empty-tip">
           <Info size={13} />
-          点击星图中的项目节点查看成员、绑定、步骤与最新尝试详情。
+          把项目加入会话或生成方案后，星图会按真实成员显示分工、绑定与执行状态。
         </p>
-      )}
+      ) : null}
     </div>
   )
 }
 
-function StarInspector({
-  entry,
+// ------------------------------------------------------------ team inspector
+
+export function TeamNodeInspector({
+  nodeKey,
   projection,
-  lookup,
+  onClose,
+  onOpenTab,
 }: {
-  entry: { node: ProjectNode; status: NodeStatus }
+  nodeKey: string
   projection: ConversationProjection
-  lookup: Partial<ProjectLookup>
+  onClose: () => void
+  onOpenTab: (tab: 'diff' | 'file' | 'trace' | 'checks') => void
 }) {
-  const { node, status } = entry
-  const binding = bindingForProject(projection.bindings, node.projectId)
-  const code = node.projectCode || lookup.codeOf?.(node.projectId) || shortId(node.projectId, 6)
+  const { codeOf, nameOf } = useProjects()
+  const lookup: Partial<ProjectLookup> = { codeOf, nameOf }
+  const nodes = projectNodes(projection, lookup)
+  const activeIds = new Set(projection.activeAttemptIds ?? [])
+  const statuses = nodes.map((node) => ({ node, status: projectNodeStatus(node, projection, activeIds) }))
+  const gate = gateDisplay(projection)
+  const bridge = bridgeDisplay(projection)
+  const plan = projection.plan ?? null
+  const progress = planProgress(plan)
+  const gateBlockers = deliveryGateBlockers(projection.deliveryGate)
+
+  let title = '协调员 Matrix'
+  let eyebrow = '协调员'
+  let tone: Tone = 'idle'
+  let statusLabel = projection.phaseLabel || projection.phase
+  let detail = plan?.summary || projection.conversation.title || '协调多个项目成员推进当前任务。'
+  let meta = `${projection.members.length} 个项目成员 · 计划 ${progress.done}/${progress.total}`
+  let avatarText = 'M'
+  let avatarClass = ''
+  let node: ProjectNode | null = null
+  let ownerProjectId: string | null = null
+  let runs: RunAttempt[] = []
+  const nodeSteps: WorkConversationPlanStep[] = []
+  let binding: HarnessBinding | null = null
+  let contracts = bridge.contracts
+
+  if (nodeKey.startsWith('project:')) {
+    const projectId = nodeKey.slice('project:'.length)
+    const found = statuses.find((entry) => entry.node.projectId === projectId) ?? null
+    if (found) {
+      node = found.node
+      const { status } = found
+      title = `${node.displayName} · ${node.projectCode}`
+      eyebrow = node.projectCode
+      tone = status.tone
+      statusLabel = status.label
+      detail = status.detail
+      const steps = status.steps
+      const projectBinding = bindingForProject(projection.bindings, node.projectId)
+      meta = `${node.projectName} · ${node.roleLabel}${projectBinding?.harness ? ` · harness ${projectBinding.harness}` : ''}`
+      avatarText = targetInitials(node.displayName || node.projectCode)
+      avatarClass = `ev-avatar--${statuses.indexOf(found) % 2 === 0 ? 'blue' : 'lilac'}`
+      ownerProjectId = node.projectId
+      runs = sortedAttempts(attemptsForNode(node, projection.attempts, steps))
+      nodeSteps.push(...steps)
+      binding = projectBinding
+    }
+  } else if (nodeKey === 'contract') {
+    eyebrow = bridge.label
+    title = bridge.label || '协作分工'
+    tone = bridge.tone
+    statusLabel = bridge.status
+    detail = bridge.detail
+    contracts = bridge.contracts
+    meta = contracts.length ? `${contracts.length} 个跨项目契约` : '跨项目交接与协作边界'
+    avatarText = '契'
+  } else if (nodeKey === 'gate') {
+    eyebrow = '交付门禁'
+    title = '交付门禁'
+    tone = gate.tone
+    statusLabel = gate.label
+    detail = gate.detail
+    meta = gateBlockers.length
+      ? `${gateBlockers.length} 项门禁阻塞`
+      : projection.currentDelivery
+        ? `交付 v${projection.currentDelivery.revision} · 报告 #${projection.currentDelivery.reportSeq ?? '—'}`
+        : '等待交付修订'
+    avatarText = '门'
+  }
+
   return (
-    <section className={`ev-inspector-strip ev-ink--${status.access === 'write' ? 'lilac' : 'blue'}`}>
-      <header className="between">
-        <div className="ev-row ev-wrap">
-          <ProjectChip code={code} tone="blue" />
-          <strong>{node.projectName}</strong>
-          <span className="ev-muted">
-            {node.displayName} · {node.roleLabel}
+    <section className="inspector ev-team-inspector" aria-label={`${title} 详情`}>
+      <header className="ev-inspector-head">
+        <div className="ev-inspector-title">
+          <span className={`ev-avatar ${avatarClass}`} aria-hidden="true">
+            {avatarText}
           </span>
-          <ToneBadge tone={status.tone}>{status.label}</ToneBadge>
-          {status.access ? (
-            <ToneBadge tone={status.access === 'write' ? 'warn' : 'info'}>
-              {status.access === 'write' ? <Pencil size={11} /> : <Lock size={11} />}
-              {accessLabel(status.access)}
-            </ToneBadge>
+          <div className="ev-stack">
+            <small className="ev-muted">{eyebrow}</small>
+            <h2>{title}</h2>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="icon ev-inspector-close"
+          onClick={onClose}
+          title="关闭详情"
+          aria-label="关闭详情"
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      </header>
+
+      <p className="ev-inspector-meta meta">{meta}</p>
+      <span className={`ev-inspector-state ev-tone-text--${tone}`}>
+        <i className={`ev-status-dot is-${tone === 'error' ? 'error' : tone === 'ok' ? 'ok' : tone === 'warn' ? 'warn' : tone === 'active' ? 'active' : 'idle'}`} />
+        {statusLabel}
+      </span>
+      <p className="ev-inspector-desc">{detail}</p>
+
+      {node ? (
+        <div className="ev-inspector-facts">
+          {binding ? (
+            <div>
+              <span className="ev-field-label">独立工作树</span>
+              <span className="ev-row ev-wrap">
+                <GitBranch size={13} aria-hidden="true" />
+                <code>{binding.branch || '—'}</code>
+                <ToneBadge tone={binding.state === 'active' ? 'ok' : 'warn'}>{binding.state}</ToneBadge>
+                <small className="ev-muted">{shortHash(binding.baseCommit)} → {shortHash(binding.headCommit)}</small>
+              </span>
+            </div>
+          ) : null}
+          {nodeSteps.length > 0 ? (
+            <div>
+              <span className="ev-field-label">计划步骤</span>
+              <ul className="ev-inspector-steps">
+                {nodeSteps.map((step) => (
+                  <li key={step.id}>
+                    <ToneBadge tone={stepStateTone(step.state)}>{stepStateLabel(step.state)}</ToneBadge>
+                    <span>{step.title || step.id}</span>
+                    <small className="ev-muted">{accessLabel(step.access)}</small>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
         </div>
-        <small className="ev-muted">
-          {status.doneSteps}/{status.steps.length} 步完成
-        </small>
-      </header>
-      <div className="ev-inspector-grid">
-        <div>
-          <span className="ev-field-label">最新执行</span>
-          {status.activeAttempt || status.latestAttempt ? (
-            <div className="ev-stack">
-              <span className="ev-mono">
-                #{status.latestAttempt?.attemptNo} · {attemptOutcomeLabel(status.latestAttempt?.outcome)}
-              </span>
-              <small className="ev-muted">
-                {status.latestAttempt?.harness || 'agent'} · {formatDateTime(status.latestAttempt?.startedAt)}
-                {status.latestAttempt?.endedAt ? ` → ${formatDateTime(status.latestAttempt.endedAt)}` : ''}
-                {attemptDuration(status.latestAttempt) ? ` · ${attemptDuration(status.latestAttempt)}` : ''}
-              </small>
-            </div>
-          ) : (
-            <span className="ev-muted">尚无执行尝试</span>
-          )}
-        </div>
-        <div>
-          <span className="ev-field-label">绑定</span>
-          {binding ? (
-            <div className="ev-stack">
-              <span className="ev-row ev-wrap">
-                <GitBranch size={12} />
-                <span className="ev-mono">{binding.branch || '—'}</span>
-                <ToneBadge tone={binding.state === 'active' ? 'ok' : 'warn'}>{binding.state}</ToneBadge>
-              </span>
-              <small className="ev-muted ellipsis" title={binding.worktreePath || ''}>
-                {binding.harness} · {binding.worktreePath || '独立工作树'} · {shortHash(binding.headCommit)}
-              </small>
-            </div>
-          ) : (
-            <span className="ev-muted">尚无执行绑定</span>
-          )}
-        </div>
-        <div>
-          <span className="ev-field-label">步骤</span>
-          {status.steps.length === 0 ? (
-            <span className="ev-muted">尚无计划步骤</span>
-          ) : (
-            <div className="ev-row ev-wrap">
-              {status.steps.map((step) => (
-                <ToneBadge key={step.id} tone={stepStateTone(step.state)} title={step.description || step.title}>
-                  {step.orderIndex != null ? `${step.orderIndex + 1}. ` : ''}
-                  {step.title || step.id}
-                </ToneBadge>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-      {status.steps.some((step) => step.blockedBy?.length) ? (
-        <div className="ev-inspector-blocks">
-          {status.steps.flatMap((step) =>
-            (step.blockedBy ?? []).map((block, index) => (
-              <span key={`${step.id}-${index}`} className="ev-blocked-inline">
-                <span className="ev-warn-text">{step.title}：</span>
-                {block.reason}
-              </span>
-            )),
-          )}
+      ) : null}
+
+      {nodeKey === 'contract' && contracts.length > 0 ? (
+        <div className="ev-inspector-evidence">
+          <h3>跨项目契约</h3>
+          <ul className="ev-inspector-contracts">
+            {contracts.map((contract) => {
+              const mapped = contractStateLabel(contract.state)
+              return (
+                <li key={contract.id}>
+                  <div className="ev-row ev-wrap">
+                    <strong>{contract.topic || contract.id}</strong>
+                    <ToneBadge tone={mapped.tone}>{mapped.label}</ToneBadge>
+                    <span className="ev-muted">v{contract.version}</span>
+                  </div>
+                  <div className="ev-row ev-wrap ev-inspector-contract-route">
+                    <ProjectChip code={contract.fromProjectCode} tone="blue" />
+                    <ChevronRight size={12} aria-hidden="true" />
+                    <ProjectChip code={contract.toProjectCode} tone="lilac" />
+                    <code className="ev-muted">{shortHash(contract.checksum, 10)}</code>
+                  </div>
+                  {contract.deliveryEvidence ? <p>{contract.deliveryEvidence}</p> : null}
+                </li>
+              )
+            })}
+          </ul>
         </div>
       ) : null}
+
+      {nodeKey === 'gate' ? (
+        <div className="ev-inspector-evidence">
+          <h3>门禁与验证</h3>
+          {gateBlockers.length > 0 ? (
+            <ul className="ev-blocker-list">
+              {gateBlockers.map((blocker, index) => (
+                <li key={`inspect-blocker-${index}`} className="ev-blocker">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  <span>{blocker}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="ev-ok-text">
+              <CheckCircle2 size={14} aria-hidden="true" />
+              {projection.deliveryGate?.enabled === false ? '交付门禁未启用。' : '当前没有门禁阻塞。'}
+            </p>
+          )}
+          {projection.currentDelivery?.evidence?.verification ? (
+            <p className="ev-inspector-summary">
+              验证结果：{projection.currentDelivery.evidence.verification.passed} 通过 ·{' '}
+              {projection.currentDelivery.evidence.verification.failed} 失败
+            </p>
+          ) : null}
+          {projection.jointTest ? (
+            <p className="ev-inspector-summary">
+              联调：{jointStateLabel(projection.jointTest.state)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {runs.length > 0 ? (
+        <div className="ev-inspector-evidence">
+          <h3>执行记录</h3>
+          <ul className="ev-inspector-runs">
+            {runs.slice(0, 5).map((attempt) => {
+              const step = attemptStep(attempt, plan)
+              const running = attempt.outcome === 'pending' || activeIds.has(attempt.id)
+              return (
+                <li key={attempt.id}>
+                  <button type="button" className="ev-result" onClick={() => onOpenTab('trace')}>
+                    <span className="ev-mono">#{attempt.attemptNo}</span>
+                    <span className="ev-result-main">{step?.title || attemptKindLabel(attempt)}</span>
+                    <ToneBadge tone={running ? 'active' : attemptOutcomeTone(attempt.outcome)}>
+                      {running ? '运行中' : attemptOutcomeLabel(attempt.outcome)}
+                    </ToneBadge>
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ) : null}
+
+      {!node && nodeKey === 'lead' && projection.members.length > 0 ? (
+        <div className="ev-inspector-evidence">
+          <h3>项目成员</h3>
+          <ul className="ev-inspector-runs">
+            {nodes.map((memberNode) => (
+              <li key={memberNode.key}>
+                <span className="ev-inspector-member">
+                  <span className="ev-dot" />
+                  <strong>{memberNode.displayName}</strong>
+                  <ProjectChip code={memberNode.projectCode} />
+                  <span className="ev-muted">{memberNode.roleLabel}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <div className="ev-inspector-actions">
+        {nodeKey === 'contract' ? (
+          <button type="button" className="btn" onClick={() => onOpenTab('diff')}>
+            <GitCompare size={14} aria-hidden="true" />
+            查看 Diff
+          </button>
+        ) : null}
+        {nodeKey === 'gate' ? (
+          <button type="button" className="btn" onClick={() => onOpenTab('checks')}>
+            <ShieldCheck size={14} aria-hidden="true" />
+            查看检查
+          </button>
+        ) : null}
+        {ownerProjectId ? (
+          <>
+            <button type="button" className="btn" onClick={() => onOpenTab('diff')}>
+              <GitCompare size={14} aria-hidden="true" />
+              查看 Diff
+            </button>
+            <button type="button" className="btn" onClick={() => onOpenTab('trace')}>
+              <Activity size={14} aria-hidden="true" />
+              执行轨迹
+            </button>
+          </>
+        ) : null}
+      </div>
     </section>
   )
 }
@@ -634,143 +724,193 @@ function StarInspector({
 // ----------------------------------------------------------------- Swarm lens
 
 function SwarmLens({ projection, nodes }: { projection: ConversationProjection; nodes: ProjectNode[] }) {
+  const actions = useStudioActions()
+  const inspect = useInspectTeamNode(projection.conversation.id)
   const activeIds = new Set(projection.activeAttemptIds ?? [])
-  const activeCount = activeAttempts(projection).length
+  const bridge = bridgeDisplay(projection)
+  const gate = gateDisplay(projection)
+  const usableAttempts = (projection.attempts ?? []).filter((attempt) => {
+    const time = attempt.startedAt ? new Date(attempt.startedAt).getTime() : NaN
+    return Number.isFinite(time)
+  })
+  const starts = [...new Set(usableAttempts.map((attempt) => new Date(attempt.startedAt).getTime()))].toSorted(
+    (left, right) => left - right,
+  )
+  const columnOf = (startMs: number) => starts.indexOf(startMs) + 2
+  const gateToneClass = gate.tone === 'ok' ? 'ok' : gate.tone === 'warn' || gate.tone === 'error' ? 'warn' : gate.tone === 'active' ? 'active' : 'idle'
+
+  if (nodes.length === 0) {
+    return (
+      <section className="ev-card ev-swarm">
+        <header className="ev-card-head">
+          <div className="ev-card-title">
+            <span className="ev-card-icon">
+              <Layers size={15} />
+            </span>
+            <h3>蜂群泳道</h3>
+          </div>
+        </header>
+        <div className="ev-card-body">
+          <p className="ev-muted ev-inline-empty">尚无项目成员，无法绘制泳道。</p>
+        </div>
+      </section>
+    )
+  }
+
+  const laneOptions = Math.max(starts.length, 1)
+  const firstExtra = nodes[1]
+    ? sortedAttempts(attemptsForNode(nodes[1], projection.attempts, stepsForProject(projection.plan, nodes[1].projectId))).find(
+        (attempt) => attempt.startedAt,
+      )
+    : null
+  const dependencyStart = (() => {
+    if (!firstExtra?.startedAt) return 2
+    const startMs = new Date(firstExtra.startedAt).getTime()
+    if (!Number.isFinite(startMs)) return 2
+    const col = columnOf(startMs)
+    return Math.max(2, Math.min(col, starts.length + 1))
+  })()
 
   return (
-    <section className="ev-card ev-swarm">
-      <header className="ev-card-head">
-        <div className="ev-card-title">
-          <span className="ev-card-icon">
-            <Layers size={15} />
-          </span>
-          <h3>蜂群泳道</h3>
-          <span className="ev-card-extra">
-            {nodes.length} 条泳道 · {activeCount} 路在途
-          </span>
+    <div className="ev-swarm-wrap">
+      <div
+        className="lanes ev-proto-lanes"
+        style={{ '--columns': laneOptions } as CSSProperties}
+        role="list"
+        aria-label="蜂群执行泳道"
+      >
+        <div className="mx-axis" role="presentation">
+          <span>执行成员</span>
+          {starts.length > 0 ? (
+            starts.map((startMs) => (
+              <time key={startMs} dateTime={new Date(startMs).toISOString()}>
+                {formatClock(new Date(startMs).toISOString())}
+              </time>
+            ))
+          ) : (
+            <span>只读准备</span>
+          )}
         </div>
-      </header>
-      <div className="ev-card-body">
-        {nodes.length === 0 ? (
-          <p className="ev-muted ev-inline-empty">尚无项目成员，无法绘制泳道。</p>
-        ) : (
-          <div className="ev-lanes">
-            {nodes.map((node, index) => {
-              const steps = stepsForProject(projection.plan, node.projectId)
-              const status = computeNodeStatus(node, projection, activeIds)
-              const attempts = attemptsForNode(node, projection.attempts, steps).sort((left, right) => {
-                const lt = left.startedAt ? new Date(left.startedAt).getTime() : 0
-                const rt = right.startedAt ? new Date(right.startedAt).getTime() : 0
-                return lt - rt
-              })
-              const ink = inkClass(index)
-              return (
-                <div key={node.key} className={`ev-lane ev-ink--${ink}`}>
-                  <div className="ev-lane-owner">
-                    <div className="ev-lane-person">
-                      <span className={`ev-avatar ev-avatar--${ink}`}>{targetInitials(node.displayName || node.projectCode)}</span>
-                      <div className="ev-stack">
-                        <strong>
-                          {node.projectCode} · {node.projectName}
-                        </strong>
+
+        {nodes.map((node, index) => {
+          const status = projectNodeStatus(node, projection, activeIds)
+          const steps = status.steps
+          const nodeAttempts = sortedAttempts(attemptsForNode(node, projection.attempts, steps)).filter((attempt) => {
+            const time = attempt.startedAt ? new Date(attempt.startedAt).getTime() : NaN
+            return Number.isFinite(time)
+          })
+          const ink = inkClass(index)
+          return (
+            <Fragment key={node.key}>
+              <div className={`lane ev-ink--${ink}`} data-ink={ink} role="listitem">
+                <button
+                  type="button"
+                  className="mx-owner"
+                  onClick={() => inspect(projectNodeKey(node.projectId))}
+                  title={`查看 ${node.displayName} · ${node.projectCode} 详情`}
+                >
+                  <span>
+                    <span className={`ev-avatar ev-avatar--${ink}`} aria-hidden="true">
+                      {targetInitials(node.displayName || node.projectCode)}
+                    </span>
+                    <strong>
+                      {node.displayName} · {node.projectCode}
+                    </strong>
+                  </span>
+                  <small className={`ev-tone-text--${status.tone}`}>{status.label}</small>
+                  <code title={status.detail}>{status.detail}</code>
+                </button>
+
+                {nodeAttempts.length > 0 ? (
+                  nodeAttempts.map((attempt) => {
+                    const startMs = new Date(attempt.startedAt).getTime()
+                    const endMs = attempt.endedAt ? new Date(attempt.endedAt).getTime() : Infinity
+                    const span = Math.max(
+                      1,
+                      starts.filter((start) => start >= startMs && start < endMs).length || 1,
+                    )
+                    const running = attempt.outcome === 'pending' || activeIds.has(attempt.id)
+                    const toneClass = running
+                      ? 'mx-current'
+                      : attempt.outcome === 'failed'
+                        ? 'mx-warn'
+                        : 'mx-past'
+                    const step = attemptStep(attempt, projection.plan)
+                    const title =
+                      step?.title ||
+                      (attempt.outcome === 'pending' && !attemptIsReadOnly(attempt)
+                        ? '执行中'
+                        : attemptKindLabel(attempt))
+                    return (
+                      <button
+                        key={attempt.id}
+                        type="button"
+                        className={`mx-run ${toneClass}`}
+                        data-ink={ink}
+                        style={{ gridColumn: `${columnOf(startMs)} / span ${span}` }}
+                        title={`${node.projectCode} #${attempt.attemptNo} · ${attemptOutcomeLabel(attempt.outcome)}`}
+                        onClick={() => {
+                          clearTeamSelection()
+                          actions.setBenchTab('trace')
+                        }}
+                      >
+                        <span>
+                          <code>#{attempt.attemptNo}</code> {title}
+                        </span>
+                        <span>
+                          {running ? '执行中' : attemptOutcomeLabel(attempt.outcome)}
+                          <ChevronRight size={13} aria-hidden="true" />
+                        </span>
                         <small>
-                          {node.displayName} · {node.roleLabel}
+                          {formatClock(attempt.startedAt)}
+                          {attempt.endedAt ? ` → ${formatClock(attempt.endedAt)}` : ''}
                         </small>
-                      </div>
-                    </div>
-                    <div className="ev-row ev-wrap ev-lane-meta">
-                      <ToneBadge tone={status.tone}>{status.label}</ToneBadge>
-                      {status.access ? (
-                        <ToneBadge tone={status.access === 'write' ? 'warn' : 'info'}>
-                          {status.access === 'write' ? <Pencil size={11} /> : <Lock size={11} />}
-                          {accessLabel(status.access)}
-                        </ToneBadge>
-                      ) : null}
-                    </div>
-                    <small className="ev-muted">
-                      {status.doneSteps}/{steps.length} 步完成 · {attempts.length} 次尝试
-                    </small>
-                  </div>
-                  <div className="ev-lane-track">
-                    {attempts.length === 0 ? (
-                      <span className="ev-lane-wait">
-                        <Clock size={14} />
-                        {status.detail}
-                      </span>
-                    ) : (
-                      attempts.map((attempt) => {
-                        const step = attemptStep(attempt, projection.plan)
-                        const running = attempt.outcome === 'pending' || activeIds.has(attempt.id)
-                        const tone: 'active' | 'error' | 'idle' | 'ok' = running
-                          ? 'active'
-                          : attempt.outcome === 'failed'
-                            ? 'error'
-                            : attempt.outcome === 'canceled'
-                              ? 'idle'
-                              : 'ok'
-                        const duration = attemptDuration(attempt)
-                        return (
-                          <article key={attempt.id} className={`ev-run ev-run--${tone}`}>
-                            <header className="ev-run-head">
-                              <span className="ev-run-no">#{attempt.attemptNo}</span>
-                              <strong className="ev-run-title">{step?.title || '执行尝试'}</strong>
-                              <ToneBadge tone={running ? 'active' : attemptOutcomeTone(attempt.outcome)}>
-                                {running ? '运行中' : attemptOutcomeLabel(attempt.outcome)}
-                              </ToneBadge>
-                            </header>
-                            <ProgressBar
-                              value={100}
-                              tone={tone}
-                              animated={running}
-                              label={`尝试 #${attempt.attemptNo} 进度`}
-                            />
-                            <footer className="ev-run-foot">
-                              <span className="ev-row-inline">
-                                <Clock size={12} />
-                                {formatClock(attempt.startedAt) || '—'}
-                                {attempt.endedAt ? ` → ${formatClock(attempt.endedAt)}` : running ? ' → 运行中' : ''}
-                                {duration ? ` · ${duration}` : ''}
-                              </span>
-                              <span className="ev-mono">
-                                {shortHash(attempt.baseCommit)} → {shortHash(attempt.headCommit)}
-                              </span>
-                            </footer>
-                            <small className="ev-muted ev-run-id">
-                              {attempt.harness || 'agent'} · {shortId(attempt.id, 12)}
-                            </small>
-                          </article>
-                        )
-                      })
-                    )}
-                  </div>
+                      </button>
+                    )
+                  })
+                ) : (
+                  <span className="mx-wait">
+                    <Clock size={15} aria-hidden="true" />
+                    {status.detail}
+                  </span>
+                )}
+              </div>
+
+              {index === 0 && nodes.length > 1 ? (
+                <div className="mx-dependency" role="presentation">
+                  <button
+                    type="button"
+                    style={{ gridColumn: `${dependencyStart} / -1` }}
+                    onClick={() => inspect('contract')}
+                    title={bridge.detail}
+                  >
+                    <LinkIcon size={15} aria-hidden="true" />
+                    {bridge.label} · {bridge.status}
+                    <ChevronDown size={13} aria-hidden="true" />
+                  </button>
                 </div>
-              )
-            })}
-          </div>
-        )}
-        {nodes.length > 0 ? (
-          <div className="ev-swarm-steps">
-            {nodes.map((node, index) => {
-              const steps = stepsForProject(projection.plan, node.projectId)
-              if (steps.length === 0) return null
-              return (
-                <div key={`swarm-steps-${node.key}`} className="ev-swarm-step-row">
-                  <ProjectChip code={node.projectCode} tone={inkClass(index)} />
-                  <div className="ev-row ev-wrap">
-                    {steps.map((step) => (
-                      <ToneBadge key={step.id} tone={stepStateTone(step.state)} title={step.description || step.title}>
-                        {step.orderIndex != null ? `${step.orderIndex + 1}. ` : ''}
-                        {step.title || step.id} · {stepStateLabel(step.state)}
-                      </ToneBadge>
-                    ))}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        ) : null}
+              ) : null}
+            </Fragment>
+          )
+        })}
       </div>
-    </section>
+
+      <div className="node-list ev-node-list">
+        <button type="button" onClick={() => inspect('gate')} title={gate.detail}>
+          <ShieldCheck size={18} aria-hidden="true" />
+          <strong>交付门禁</strong>
+          <span className="flex ellipsis">{gate.detail}</span>
+          <span className={`ev-tone-text--${gate.tone}`}>{gate.label}</span>
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+      </div>
+      {nodes.length > 0 && gateToneClass === 'warn' ? (
+        <p className="ev-swarm-gate-note">
+          <AlertTriangle size={13} aria-hidden="true" />
+          交付门禁仍有阻塞，详情见右侧检查与交付审阅。
+        </p>
+      ) : null}
+    </div>
   )
 }
 
@@ -888,9 +1028,64 @@ function ListLens({
   const activeIds = new Set(projection.activeAttemptIds ?? [])
   const activeCount = activeAttempts(projection).length
   const deliveries = sortedDeliveries(projection)
+  const inspect = useInspectTeamNode(projection.conversation.id)
+  const bridge = bridgeDisplay(projection)
+  const gate = gateDisplay(projection)
+  const statusByKey = new globalThis.Map(
+    nodes.map((node) => [node.key, projectNodeStatus(node, projection, activeIds)]),
+  )
 
   return (
     <div className="ev-list-view">
+      <div className="node-list ev-node-list" role="list" aria-label="协作成员与门禁列表">
+        {nodes.map((node, index) => {
+          const status = statusByKey.get(node.key)
+          if (!status) return null
+          return (
+            <button
+              key={node.key}
+              type="button"
+              role="listitem"
+              onClick={() => inspect(projectNodeKey(node.projectId))}
+              title={`查看 ${node.displayName} · ${node.projectCode} 详情`}
+            >
+              <span className={`ev-avatar ev-avatar--${inkClass(index)}`} aria-hidden="true">
+                {targetInitials(node.displayName || node.projectCode)}
+              </span>
+              <strong>
+                {node.displayName} · {node.projectCode}
+              </strong>
+              <span className="flex ellipsis">{status.detail}</span>
+              <span className={`ev-node-state ev-tone-text--${status.tone}`}>{status.label}</span>
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
+          )
+        })}
+        <button type="button" role="listitem" onClick={() => inspect('contract')} title={bridge.detail}>
+          <LinkIcon size={18} aria-hidden="true" />
+          <strong>{bridge.label}</strong>
+          <span className="flex ellipsis">{bridge.detail}</span>
+          <span className={`ev-node-state ev-tone-text--${bridge.tone}`}>{bridge.status}</span>
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+        <button type="button" role="listitem" onClick={() => inspect('gate')} title={gate.detail}>
+          <ShieldCheck size={18} aria-hidden="true" />
+          <strong>交付门禁</strong>
+          <span className="flex ellipsis">{gate.detail}</span>
+          <span className={`ev-node-state ev-tone-text--${gate.tone}`}>{gate.label}</span>
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+        <button type="button" role="listitem" onClick={() => inspect('lead')} title="查看协调员 Matrix 详情">
+          <Sparkles size={18} aria-hidden="true" />
+          <strong>协调员 Matrix</strong>
+          <span className="flex ellipsis">
+            {projection.members.map((member) => member.displayName).join('　') || projection.phaseLabel}
+          </span>
+          <span className="ev-node-state ev-tone-text--idle">{projection.phaseLabel || projection.phase}</span>
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+      </div>
+
       <div className="ev-stats">
         <div className="ev-stat">
           <span className="ev-stat-value">{nodes.length}</span>
@@ -977,7 +1172,7 @@ function ListLens({
                     <ToneBadge tone={running ? 'active' : attemptOutcomeTone(attempt.outcome)}>
                       {running ? '运行中' : attemptOutcomeLabel(attempt.outcome)}
                     </ToneBadge>
-                    <span className="ev-attempt-step ellipsis">{step?.title || '执行尝试'}</span>
+                    <span className="ev-attempt-step ellipsis">{step?.title || attemptKindLabel(attempt)}</span>
                   </div>
                   <div className="ev-attempt-meta">
                     <span>{member ? `${member.displayName} · ${member.roleLabel}` : '未分配成员'}</span>
@@ -1076,7 +1271,7 @@ function MapLens({
   const contracts = latestDelivery?.evidence?.contracts ?? []
   const bindings = projection.bindings ?? []
   const takeoverTargets = projection.takeoverTargets ?? []
-  const gateBlockers = projection.deliveryGate?.blockers ?? []
+  const gateBlockers = deliveryGateBlockers(projection.deliveryGate)
   const joint = projection.jointTest
   const gateLabel = delivery
     ? delivery.state === 'accepted'
@@ -1108,7 +1303,7 @@ function MapLens({
         <header className="ev-card-head">
           <div className="ev-card-title">
             <span className="ev-card-icon">
-              <Map size={15} />
+              <MapIcon size={15} />
             </span>
             <h3>协作拓扑地图</h3>
             <span className="ev-card-extra">
@@ -1184,7 +1379,7 @@ function MapLens({
 
             {nodes.map((node, index) => {
               const yPercent = mapNodeYPercent(index, nodes.length)
-              const status = computeNodeStatus(node, projection, activeIds)
+              const status = projectNodeStatus(node, projection, activeIds)
               const binding = bindingForProject(projection.bindings, node.projectId)
               const ink = inkClass(index)
               const stepCount = status.steps.length
@@ -1340,35 +1535,25 @@ function TeamSummary({
   const plan = projection.plan
   const members = projection.members ?? []
   const topic = plan?.summary || projection.conversation.title || '当前协作'
+  const brief = members
+    .map((member) => {
+      const steps = stepsForProject(plan, member.projectId)
+      const step = steps[0]
+      return `${member.displayName} · ${step?.title || member.roleLabel}`
+    })
+    .join('　')
   return (
-    <section className="ev-team-summary">
+    <section className="handoffs map-updates ev-team-summary">
       <div className="between">
         <h3>当前分工</h3>
-        <button type="button" className="ev-link-btn" onClick={onOpenCommunication}>
+        <button type="button" className="ev-link-btn muted" onClick={onOpenCommunication}>
           查看消息
-          <ChevronRight size={13} />
+          <ChevronRight size={12} aria-hidden="true" />
         </button>
       </div>
-      <p className="ev-team-topic">{topic}</p>
-      <div className="ev-team-brief">
-        {members.length === 0 ? (
-          <span className="ev-muted">尚无成员分工。</span>
-        ) : (
-          members.map((member, index) => {
-            const steps = stepsForProject(plan, member.projectId)
-            const step = steps[0]
-            return (
-              <span key={member.id} className="ev-brief-item">
-                <ProjectChip code={member.projectCode} tone={inkClass(index)} />
-                <strong>{member.displayName}</strong>
-                <span className="ev-muted">
-                  {member.roleLabel}
-                  {step?.title ? ` · ${step.title}` : ''}
-                </span>
-              </span>
-            )
-          })
-        )}
+      <div className="team-brief">
+        <span className="ellipsis">{topic}</span>
+        <small>{brief || '尚无成员分工。'}</small>
       </div>
     </section>
   )

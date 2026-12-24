@@ -39,6 +39,19 @@ export interface StudioTargetBinding {
   memberId: string | null
 }
 
+/**
+ * Runtime availability for targets that depend on a local CLI engine
+ * (for example PI, DSH, or OpenCode). Backend probe state is authoritative;
+ * `unknown` means no probe result is available yet and must not be treated as
+ * a disabled/unavailable engine by the UI.
+ */
+export interface StudioEngineAvailability {
+  state: 'available' | 'unavailable' | 'unknown'
+  reason: string | null
+  checkedAt: string | null
+  source: 'backend_probe' | 'unknown'
+}
+
 export interface StudioTarget extends StudioTargetKey {
   name: string
   bio: string
@@ -49,6 +62,8 @@ export interface StudioTarget extends StudioTargetKey {
   reasoningOptions?: StudioReasoningEffort[]
   models: StudioModelDescriptor[]
   bindings: StudioTargetBinding[]
+  /** Present for targets bound to a local CLI harness (engine/agent). */
+  availability?: StudioEngineAvailability
 }
 
 export interface StudioFeatures {
@@ -219,6 +234,23 @@ export interface StudioGeneration {
   error: StudioGenerationError | null
 }
 
+export interface StudioPlanScopeStep {
+  stepId: string
+  projectId: string
+  baseCommit: string
+  access: 'read' | 'write'
+  allowedPaths: string[]
+  checkIds: string[]
+  environment: 'isolated' | 'mock-gateway'
+  contractIds: string[]
+}
+
+export interface StudioPlanScope {
+  planId: string
+  version: number
+  steps: StudioPlanScopeStep[]
+}
+
 export interface StudioView {
   protocol: 1
   activeGeneration: StudioGeneration | null
@@ -237,7 +269,7 @@ export interface StudioView {
     allowedPaths: string[]
     reason: string
   }>
-  planScope: null
+  planScope: StudioPlanScope | null
 }
 
 export interface StudioConversationSummary {

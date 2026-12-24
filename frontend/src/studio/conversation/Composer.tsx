@@ -1,7 +1,9 @@
 import {
+  forwardRef,
   Fragment,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,6 +13,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   AtSign,
@@ -20,6 +23,7 @@ import {
   Check,
   ChevronDown,
   CircleHelp,
+  Cloud,
   Cpu,
   FlaskConical,
   FolderGit2,
@@ -30,9 +34,11 @@ import {
   MessageSquarePlus,
   Paperclip,
   Play,
+  Plus,
   Search,
   ShieldCheck,
   Slash,
+  Terminal,
   Users,
   Workflow,
   Wrench,
@@ -40,20 +46,24 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection, Project, StudioTarget, StudioTargetKind } from '../../types'
-import { newClientKey } from '../../api'
-import { useStudio, useStudioActions, useStudioStore } from '../store'
+import { useModelCatalog, useStudio, useStudioActions, useStudioStore } from '../store'
 import {
-  findTarget,
   formatShortTime,
   isDraftKey,
   isTargetReplyCapable,
+  isTargetTaskBlocked,
   isTargetTaskCapable,
-  pickDefaultTarget,
-  targetInitials,
   targetKeyOf,
-  type DraftAttachment,
   type DraftState,
 } from '../types'
+import {
+  attachmentCloudNotice,
+  attachmentStateLabel,
+  forgetDraftAttachment,
+  MAX_ATTACHMENT_COUNT,
+  selectAttachmentFiles,
+  type StudioDraftAttachment,
+} from '../attachments'
 import { GenerationBar, QueueStrip } from './StatusBars'
 import {
   CONTEXT_HINT,
@@ -63,12 +73,22 @@ import {
   INTENT_LABEL,
   REASONING_LABEL,
   TARGET_KIND_LABEL,
-  TARGET_KIND_ORDER,
+  describeTargetSource,
   effectiveRouteFor,
+  findOpenCodeGoTarget,
   formatBytes,
   formatTokens,
+  hasOtherRealModelTarget,
+  isDirectOpenCodeGoTarget,
   isReadOnlyProjection,
+  restoredConversationTurn,
+  OPENCODE_GO_LOGIN_GUIDE,
+  OPENCODE_GO_SOURCE_LABEL,
+  openCodeGoDisplayName,
   patchForTargetSelection,
+  resolveTargetSelection,
+  targetAvailabilityInfo,
+  targetRouteSummary,
   readOnlyReasonFor,
 } from './helpers'
 
@@ -76,14 +96,28 @@ export interface ComposerProps {
   activeTab: string
   projection: ConversationProjection | null
   jump?: { onClick: () => void }
+  autoFocus?: boolean
 }
 
-type MenuKey = 'target' | 'project' | 'model' | 'reasoning' | 'context' | 'help'
+export interface ComposerHandle {
+  openRecipient: (kind: StudioTargetKind, initialQuery?: string) => void
+  setMode: (mode: InputMode) => void
+  focus: () => void
+}
+
+export type InputMode = 'auto' | 'ask' | 'inspect' | 'plan'
+
+type MenuKey = 'target' | 'project' | 'model' | 'reasoning' | 'intent' | 'help'
 type TriggerType = 'slash' | 'mention'
 type CommandName =
   | '/new'
   | '/clear'
   | '/help'
+  | '/context'
+  | '/agent'
+  | '/bot'
+  | '/team'
+  | '/model'
   | '/project'
   | '/plan'
   | '/review'
@@ -94,6 +128,23 @@ type CommandName =
   | '/orchestrate'
   | '/skills'
   | '/mcp'
+
+const INPUT_MODES: InputMode[] = ['auto', 'ask', 'inspect', 'plan']
+
+const MODE_META: Record<InputMode, { label: string; hint: string }> = {
+  auto: { label: INTENT_LABEL.auto, hint: '先调查，写入前审阅授权' },
+  ask: { label: INTENT_LABEL.ask, hint: '只引用现有证据' },
+  inspect: { label: INTENT_LABEL.inspect, hint: '读取仓库快照' },
+  plan: { label: INTENT_LABEL.plan, hint: '生成方案，等待审阅' },
+}
+
+const RECIPIENT_GROUPS: Array<{ kind: StudioTargetKind; label: string }> = [
+  { kind: 'model', label: '模型' },
+  { kind: 'engine', label: '引擎' },
+  { kind: 'agent', label: 'Agent' },
+  { kind: 'team', label: '协作' },
+  { kind: 'bot', label: 'Bot' },
+]
 
 interface TriggerState {
   type: TriggerType
@@ -152,8 +203,43 @@ const COMMANDS: CommandDef[] = [
     icon: CircleHelp,
   },
   {
+    name: '/context',
+    label: '上下文范围',
+    detail: '切换本条消息携带的上下文：接着聊 / 最新进展 / 新话题',
+    keywords: 'context 上下文 记忆 话题',
+    icon: MessageSquare,
+  },
+  {
+    name: '/agent',
+    label: '选择 Agent',
+    detail: '打开收件人菜单并筛选 Agent',
+    keywords: 'agent 成员 智能体',
+    icon: Users,
+  },
+  {
+    name: '/bot',
+    label: '选择 Bot',
+    detail: '打开收件人菜单并筛选 Bot',
+    keywords: 'bot 助手 机器人',
+    icon: Bot,
+  },
+  {
+    name: '/team',
+    label: '邀请协作',
+    detail: '打开收件人菜单并筛选协作对象',
+    keywords: 'team 协作 团队',
+    icon: Users,
+  },
+  {
+    name: '/model',
+    label: '更换底层模型',
+    detail: '打开当前对象的模型选择',
+    keywords: 'model 模型 底层',
+    icon: Cpu,
+  },
+  {
     name: '/project',
-    label: '选择项目',
+    label: '项目范围',
     detail: '设置本条项目范围（可多选）',
     keywords: 'project 项目 仓库',
     icon: FolderGit2,
@@ -223,21 +309,13 @@ const COMMANDS: CommandDef[] = [
   },
 ]
 
-const CONTEXT_OPTIONS: Array<{
-  value: 'thread' | 'latest' | 'fresh'
-  label: string
-  hint: string
-}> = [
-  { value: 'thread', label: CONTEXT_LABEL.thread, hint: CONTEXT_HINT.thread },
-  { value: 'latest', label: CONTEXT_LABEL.latest, hint: CONTEXT_HINT.latest },
-  { value: 'fresh', label: CONTEXT_LABEL.fresh, hint: CONTEXT_HINT.fresh },
-]
+const CONTEXT_CYCLE: Array<DraftState['contextMode']> = ['thread', 'latest', 'fresh']
 
 const REASONING_HINT: Record<string, string> = {
-  auto: '由目标与模型决定',
-  low: '更快、更少推理',
-  medium: '平衡速度与质量',
-  high: '投入更多推理',
+  auto: '按问题复杂度决定',
+  low: '简短问答',
+  medium: '常规分析',
+  high: '多步推演',
 }
 
 const EMPTY_OPTIONS: SuggestOption[] = []
@@ -245,6 +323,7 @@ const EMPTY_OPTIONS: SuggestOption[] = []
 function targetMentionIcon(kind: StudioTargetKind): LucideIcon {
   if (kind === 'agent' || kind === 'team') return Users
   if (kind === 'bot') return Bot
+  if (kind === 'engine') return Wrench
   return Cpu
 }
 
@@ -271,13 +350,20 @@ function handlePopKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
       ? 0
       : event.key === 'End'
         ? items.length - 1
-        : event.key === 'ArrowDown'
-          ? (index + 1 + items.length) % items.length
-          : (index - 1 + items.length) % items.length
+        : index < 0
+          ? event.key === 'ArrowDown'
+            ? 0
+            : items.length - 1
+          : event.key === 'ArrowDown'
+            ? (index + 1) % items.length
+            : (index - 1 + items.length) % items.length
   items[next]?.focus()
 }
 
-export default function Composer({ activeTab, projection, jump }: ComposerProps) {
+const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
+  { activeTab, projection, jump, autoFocus = false },
+  ref,
+) {
   const actions = useStudioActions()
   const store = useStudioStore()
   const isDraft = isDraftKey(activeTab)
@@ -287,6 +373,7 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
   const conversations = useStudio((state) => state.conversations)
   const sending = useStudio((state) => state.sending)
   const lastError = useStudio((state) => state.lastError)
+  const modelCatalog = useModelCatalog()
   const draft = storedDraft ?? EMPTY_DRAFT
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -301,6 +388,11 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
 
   const [suggest, setSuggest] = useState<TriggerState | null>(null)
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
+  const [recipientQuery, setRecipientQuery] = useState('')
+  const [projectStaged, setProjectStaged] = useState<string[]>([])
+  const [projectBusy, setProjectBusy] = useState(false)
+  const [projectError, setProjectError] = useState<string | null>(null)
+  const [attachmentError, setAttachmentError] = useState('')
 
   const loading = !isDraft && !projection
   const projectionReadOnly = !isDraft && isReadOnlyProjection(projection)
@@ -311,12 +403,45 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
       ? '正在载入会话，暂不能发送…'
       : readOnlyReasonFor(projection) || (projectionReadOnly ? '当前会话为只读。' : '')
 
-  const target = findTarget(targets, draft.targetKey) ?? pickDefaultTarget(targets)
-  const effectiveRoute = effectiveRouteFor(target, draft.route)
+  const targetResolution = useMemo(
+    () =>
+      resolveTargetSelection({
+        targets,
+        catalog: modelCatalog,
+        draft,
+        projection: isDraft ? null : projection,
+        isDraft,
+      }),
+    [targets, modelCatalog, draft, projection, isDraft],
+  )
+  const target = targetResolution.target
+  const targetUnavailable = targetResolution.unavailable
+  const targetAvailability = targetAvailabilityInfo(target)
+  const targetTaskBlocked = isTargetTaskBlocked(target)
+  const draftScopeRecord = storedDraft as (DraftState & { projectScopeKnown?: boolean }) | null
+  const conversationTurnRestored = useMemo(() => {
+    if (isDraft || storedDraft) return null
+    return restoredConversationTurn(projection)
+  }, [isDraft, storedDraft, projection])
+  const effectiveDraftRoute = conversationTurnRestored?.route ?? draft.route
+  const effectiveDraftIntent = conversationTurnRestored?.intent ?? draft.intent
+  const effectiveRoute = effectiveRouteFor(target, effectiveDraftRoute)
   const replyCapable = isTargetReplyCapable(target)
   const taskCapable = isTargetTaskCapable(target)
-  const attachments = draft.attachments ?? []
-  const draftProjectIds = draft.projectIds ?? EMPTY_IDS
+  const routeTaskBlocked = targetTaskBlocked && effectiveRoute === 'task'
+  const attachments = (draft.attachments ?? []) as StudioDraftAttachment[]
+  const draftProjectIds = conversationTurnRestored?.projectScopeKnown
+    ? conversationTurnRestored.projectIds
+    : draft.projectIds ?? EMPTY_IDS
+  // Unknown/no draft keeps the existing "confirm member scope" fallback; a
+  // stored conversation draft (including explicit empty projectIds) or a
+  // recorded last-turn scope is authoritative and must not be silently
+  // expanded from full membership.
+  const draftScopeKnown = isDraft
+    ? true
+    : draftScopeRecord
+      ? draftScopeRecord.projectScopeKnown !== false
+      : Boolean(conversationTurnRestored?.projectScopeKnown)
   const selectedProjects = useMemo(
     () =>
       draftProjectIds
@@ -324,35 +449,165 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
         .filter((project): project is Project => Boolean(project)),
     [projects, draftProjectIds],
   )
+  const existingMemberIds = useMemo(
+    () => new Set((projection?.members ?? []).map((member) => member.projectId)),
+    [projection],
+  )
+  const memberProjects = useMemo(
+    () =>
+      !isDraft && projection
+        ? projection.members
+            .map((member) => projects.find((project) => project.id === member.projectId))
+            .filter((project): project is Project => Boolean(project))
+        : [],
+    [isDraft, projection, projects],
+  )
+  const displayProjects = selectedProjects.length
+    ? selectedProjects
+    : !isDraft && !draftScopeKnown
+      ? memberProjects
+      : []
+  const unattachedDraftProjectIds = useMemo(
+    () =>
+      !isDraft && projection
+        ? Array.from(new Set(draftProjectIds)).filter((id) => !existingMemberIds.has(id))
+        : [],
+    [draftProjectIds, existingMemberIds, isDraft, projection],
+  )
+  const stagedProjectIds = useMemo(
+    () =>
+      Array.from(new Set(projectStaged)).filter((id) =>
+        projects.some((project) => project.id === id),
+      ),
+    [projectStaged, projects],
+  )
+  const pendingProjectAddIds = useMemo(
+    () =>
+      !isDraft && projection
+        ? stagedProjectIds.filter((id) => !existingMemberIds.has(id))
+        : stagedProjectIds,
+    [existingMemberIds, isDraft, projection, stagedProjectIds],
+  )
+  const pendingProjectAddCodes = useMemo(
+    () =>
+      pendingProjectAddIds
+        .map((id) => {
+          const project = projects.find((entry) => entry.id === id)
+          return project?.code || project?.name || ''
+        })
+        .filter(Boolean)
+        .join('、'),
+    [pendingProjectAddIds, projects],
+  )
   const models = target && target.kind !== 'team' ? target.models ?? [] : []
   const selectedModel =
     models.find((model) => model.id === draft.modelId) ??
     models.find((model) => model.id === target?.defaultModelId) ??
     models[0] ??
     null
-  const reasoningOptions = target && target.kind !== 'team' ? target.reasoningOptions ?? [] : []
-  const reasoningChoices = useMemo(
-    () => Array.from(new Set<DraftState['reasoningEffort']>(['auto', ...reasoningOptions])),
-    [reasoningOptions],
+  const targetSource = describeTargetSource(
+    target,
+    modelCatalog,
+    selectedModel?.id ?? null,
+    effectiveRoute,
   )
-  const showReasoning = reasoningChoices.length > 1
+  const isDirectGoTarget = Boolean(
+    target && isDirectOpenCodeGoTarget(target, modelCatalog),
+  )
+  const openCodeGoTarget = useMemo(
+    () => findOpenCodeGoTarget(targets, modelCatalog),
+    [targets, modelCatalog],
+  )
+  const otherRealModelAvailable = useMemo(
+    () => hasOtherRealModelTarget(targets, modelCatalog),
+    [targets, modelCatalog],
+  )
+  const offerOpenCodeGo = !otherRealModelAvailable && Boolean(openCodeGoTarget)
+  const reasoningSource = selectedModel?.reasoningOptions ?? target?.reasoningOptions
+  const reasoningAdjustable =
+    Array.isArray(reasoningSource) && reasoningSource.some((effort) => effort !== 'auto')
+  const reasoningChoices = useMemo(
+    () =>
+      reasoningAdjustable && reasoningSource
+        ? Array.from(new Set<DraftState['reasoningEffort']>(['auto', ...reasoningSource]))
+        : [],
+    [reasoningAdjustable, reasoningSource],
+  )
+  const reasoningFixed =
+    Boolean(target) &&
+    target?.kind !== 'team' &&
+    Array.isArray(reasoningSource) &&
+    !reasoningAdjustable
   const currentReasoning: DraftState['reasoningEffort'] = reasoningChoices.includes(
     draft.reasoningEffort,
   )
     ? draft.reasoningEffort
     : 'auto'
-  const contextLabel = CONTEXT_LABEL[draft.contextMode] ?? draft.contextMode
   const projectLabel =
-    selectedProjects.map((project) => project.code || project.name).join(' + ') || '选择项目'
-  const ProjectIcon = selectedProjects.length >= 2 ? GitFork : FolderGit2
-  const targetName = target?.name ?? '选择对象'
+    displayProjects.map((project) => project.code || project.name).join(' + ') || '添加项目'
+  const ProjectIcon = displayProjects.length >= 2 ? GitFork : FolderGit2
+  const targetName = target
+    ? isDirectGoTarget
+      ? openCodeGoDisplayName(target, modelCatalog)
+      : target.name
+    : targetUnavailable
+      ? targetResolution.requestedLabel ?? '原目标不可用'
+      : '选择对象'
 
-  const intentChipLabel =
-    draft.intent === 'plan'
-      ? INTENT_LABEL.plan
-      : effectiveRoute === 'task' && draft.intent === 'inspect'
-        ? INTENT_LABEL.inspect
-        : ''
+  const currentMode: InputMode =
+    effectiveRoute === 'task'
+      ? effectiveDraftIntent === 'inspect'
+        ? 'inspect'
+        : effectiveDraftIntent === 'plan'
+          ? 'plan'
+          : 'auto'
+      : effectiveDraftIntent === 'plan'
+        ? 'plan'
+        : 'ask'
+  const showMode =
+    Boolean(target) &&
+    !readOnly &&
+    (effectiveRoute === 'task' ||
+      (taskCapable && (draftProjectIds.length > 0 || (!isDraft && memberProjects.length > 0))) ||
+      currentMode !== 'ask')
+  const modeOptions = INPUT_MODES.filter((mode) => {
+    if (mode === 'ask') return replyCapable
+    if (mode === 'plan') return replyCapable || taskCapable
+    return taskCapable
+  })
+  const showModelControl =
+    Boolean(target) &&
+    Boolean(selectedModel) &&
+    target?.kind !== 'model' &&
+    target?.kind !== 'team' &&
+    models.length > 0
+
+  const recipientSections = useMemo(() => {
+    const term = recipientQuery.trim().toLowerCase()
+    const exactGroup = RECIPIENT_GROUPS.find(
+      (group) => term === group.kind || term === group.label.toLowerCase(),
+    )
+    return RECIPIENT_GROUPS.map((group) => {
+      const list = targets.filter((entry) => {
+        if (entry.kind !== group.kind) return false
+        if (!term) return true
+        if (exactGroup) return entry.kind === exactGroup.kind
+        return [entry.name, entry.kind, group.label, entry.harness ?? '', entry.bio ?? '']
+          .join(' ')
+          .toLowerCase()
+          .includes(term)
+      })
+      if (group.kind === 'model') {
+        // Keep the OpenCode Go cloud model prominent at the top of the model list.
+        list.sort((left, right) => {
+          const leftGo = describeTargetSource(left, modelCatalog).isOpenCodeGo ? 1 : 0
+          const rightGo = describeTargetSource(right, modelCatalog).isOpenCodeGo ? 1 : 0
+          return rightGo - leftGo
+        })
+      }
+      return { ...group, list }
+    }).filter((group) => group.list.length > 0)
+  }, [targets, recipientQuery, modelCatalog])
 
   const suggestType = suggest?.type ?? null
   const suggestQuery = suggest?.query ?? ''
@@ -452,6 +707,7 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
 
   const closeMenu = useCallback(
     (restoreFocus = false) => {
+      if (openMenu === 'project' && projectBusy) return
       if (restoreFocus && openMenu) {
         if (openMenu === 'help') {
           window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
@@ -462,23 +718,54 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
           )
         }
       }
+      if (openMenu === 'project') {
+        // Closing without applying discards staged selections only.
+        setProjectStaged([])
+        setProjectError(null)
+      }
       setOpenMenu(null)
     },
-    [openMenu],
+    [openMenu, projectBusy],
   )
+
+  const focusTextarea = useCallback(() => {
+    window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+  }, [])
+
+  useEffect(() => {
+    if (!autoFocus || readOnly) return
+    const id = window.requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(id)
+  }, [autoFocus, readOnly])
 
   useEffect(() => {
     if (!openMenu) return
     const focusId = window.requestAnimationFrame(() => {
       const root = popRootsRef.current[openMenu]
+      const auto = root?.querySelector<HTMLElement>('[data-pop-autofocus]')
+      if (auto) {
+        auto.focus({ preventScroll: true })
+        if (auto instanceof HTMLInputElement) auto.select()
+        return
+      }
       const first = root?.querySelector<HTMLElement>(
         '[data-pop-item]:not(:disabled), button:not(:disabled)',
       )
       first?.focus({ preventScroll: true })
     })
     const onPointerDown = (event: PointerEvent) => {
+      const node = event.target as Node
       const root = popRootsRef.current[openMenu]
-      if (root && !root.contains(event.target as Node)) setOpenMenu(null)
+      if (root?.contains(node)) return
+      if (popTriggersRef.current[openMenu]?.contains(node)) return
+      if (openMenu === 'project') {
+        if (projectBusy) return
+        setProjectStaged([])
+        setProjectError(null)
+      }
+      setOpenMenu(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -492,7 +779,7 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [openMenu, closeMenu])
+  }, [openMenu, closeMenu, projectBusy])
 
   useEffect(() => {
     if (!readOnly) return
@@ -510,9 +797,10 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    const next = Math.min(Math.max(el.scrollHeight, 48), 220)
+    const minHeight = isDraft ? 72 : 48
+    const next = Math.min(Math.max(el.scrollHeight, minHeight), 220)
     el.style.height = `${next}px`
-  }, [draft.body])
+  }, [draft.body, isDraft])
 
   useLayoutEffect(() => {
     const pos = pendingCaretRef.current
@@ -582,8 +870,71 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
     setSuggest(null)
   }
 
+  const openProjectMenu = () => {
+    setSuggest(null)
+    const storedDraftNow = store.getState().drafts[activeTab] as
+      | (DraftState & { projectScopeKnown?: boolean })
+      | undefined
+    const latestDraft = storedDraftNow ?? draft
+    const currentProjection = store.getState().projections[activeTab] ?? projection
+    const restoredNow =
+      !isDraft && !storedDraftNow && currentProjection
+        ? restoredConversationTurn(currentProjection)
+        : null
+    const validProjectIds = new Set(projects.map((project) => project.id))
+    const draftIds = Array.from(
+      new Set(
+        restoredNow?.projectScopeKnown
+          ? restoredNow.projectIds
+          : latestDraft.projectIds ?? [],
+      ),
+    ).filter((id) => validProjectIds.has(id))
+    const memberIds = !isDraft && currentProjection
+      ? currentProjection.members
+          .map((member) => member.projectId)
+          .filter((id) => validProjectIds.has(id))
+      : []
+    const scopeKnown = isDraft
+      ? true
+      : storedDraftNow
+        ? storedDraftNow.projectScopeKnown !== false
+        : Boolean(restoredNow?.projectScopeKnown)
+    const initial = !isDraft
+      ? draftIds.length
+        ? draftIds
+        : scopeKnown
+          ? []
+          : Array.from(new Set(memberIds))
+      : draftIds
+    setProjectStaged(Array.from(new Set(initial)))
+    setProjectError(null)
+    setOpenMenu('project')
+  }
+
   const submit = () => {
-    const latest = store.getState().drafts[activeTab] ?? draft
+    const studioState = store.getState()
+    const storedLatest = studioState.drafts[activeTab] as
+      | (DraftState & { projectScopeKnown?: boolean })
+      | undefined
+    const submitProjection = isDraft ? null : studioState.projections[activeTab] ?? projection
+    const submitRestored =
+      !isDraft && !storedLatest && submitProjection
+        ? restoredConversationTurn(submitProjection)
+        : null
+    const latestBase = storedLatest ?? draft
+    const latest = submitRestored
+      ? {
+          ...latestBase,
+          ...(submitRestored.projectScopeKnown
+            ? { projectIds: submitRestored.projectIds }
+            : {}),
+          ...(submitRestored.route ? { route: submitRestored.route } : {}),
+          ...(submitRestored.intent ? { intent: submitRestored.intent } : {}),
+          ...(submitRestored.targetKey && !latestBase.targetKey
+            ? { targetKey: submitRestored.targetKey, modelId: submitRestored.modelId }
+            : {}),
+        }
+      : latestBase
     const body = (latest.body ?? '').trim()
     if (readOnly) {
       actions.showToast('当前会话只读', readOnlyReason || undefined, 'warn')
@@ -595,19 +946,62 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
       textareaRef.current?.focus({ preventScroll: true })
       return
     }
-    const targetForSend = findTarget(targets, latest.targetKey) ?? pickDefaultTarget(targets)
+    const sendResolution = resolveTargetSelection({
+      targets: studioState.targets,
+      catalog: modelCatalog,
+      draft: latest,
+      projection: isDraft ? null : studioState.projections[activeTab] ?? projection,
+      isDraft,
+    })
+    if (sendResolution.unavailable) {
+      actions.showToast('原目标已停用或不可用', sendResolution.unavailableReason, 'warn')
+      textareaRef.current?.focus({ preventScroll: true })
+      return
+    }
+    const targetForSend = sendResolution.target
     if (!targetForSend) {
       actions.showToast('没有可用目标', '请先在设置中配置模型、引擎、Agent 或 Bot。', 'warn')
       return
     }
     const routeForSend = effectiveRouteFor(targetForSend, latest.route)
+    const sendAvailability = targetAvailabilityInfo(targetForSend)
+    if (routeForSend === 'task' && sendAvailability.unavailable) {
+      actions.showToast(
+        '工程任务不可用',
+        `${sendAvailability.label}：原草稿与工程任务意图已保留，已阻止发送；请先点击“切换为普通回复”。`,
+        'warn',
+      )
+      textareaRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (!isDraft) {
+      const sendProjection = studioState.projections[activeTab] ?? projection
+      if (sendProjection) {
+        const memberIds = new Set(sendProjection.members.map((member) => member.projectId))
+        const missing = Array.from(new Set(latest.projectIds ?? [])).filter(
+          (id) => id && !memberIds.has(id),
+        )
+        if (missing.length) {
+          actions.showToast(
+            '项目尚未加入会话',
+            '请先在“项目范围”中点击“应用范围”，将所选项目明确加入当前会话后再发送。',
+            'warn',
+          )
+          setSuggest(null)
+          openProjectMenu()
+          return
+        }
+      }
+    }
     if (routeForSend === 'task' && (latest.projectIds ?? []).length === 0) {
       actions.showToast('工程任务需要项目', '请先选择至少一个项目，或切换为普通回复。', 'warn')
       setSuggest(null)
-      setOpenMenu('project')
+      openProjectMenu()
       return
     }
     const overrides: Partial<DraftState> = {}
+    const sendTargetKey = targetKeyOf(targetForSend)
+    if (latest.targetKey !== sendTargetKey) overrides.targetKey = sendTargetKey
     if (routeForSend !== latest.route) overrides.route = routeForSend
     const desiredIntent: DraftState['intent'] =
       routeForSend === 'reply'
@@ -663,7 +1057,18 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
     if (option.kind === 'mention') {
       const patch: Partial<DraftState> = {}
       if (option.projectId && !(latest.projectIds ?? []).includes(option.projectId)) {
-        patch.projectIds = [...(latest.projectIds ?? []), option.projectId]
+        const currentProjection = !isDraft
+          ? (store.getState().projections[activeTab] ?? projection)
+          : null
+        // Mentions never silently extend conversation authorization: for an
+        // existing conversation only already-linked projects join the turn scope.
+        if (
+          isDraft ||
+          !currentProjection ||
+          currentProjection.members.some((member) => member.projectId === option.projectId)
+        ) {
+          patch.projectIds = [...(latest.projectIds ?? []), option.projectId]
+        }
       }
       applyBody(option.insert, patch)
       return
@@ -687,6 +1092,33 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
       case '/help': {
         applyBody('')
         setOpenMenu('help')
+        break
+      }
+      case '/context': {
+        const next =
+          CONTEXT_CYCLE[(CONTEXT_CYCLE.indexOf(latest.contextMode) + 1) % CONTEXT_CYCLE.length] ??
+          'thread'
+        applyBody('', { contextMode: next })
+        actions.showToast(
+          `上下文：${CONTEXT_LABEL[next] ?? next}`,
+          CONTEXT_HINT[next] ?? undefined,
+          'info',
+        )
+        break
+      }
+      case '/agent':
+      case '/bot':
+      case '/team': {
+        applyBody('')
+        setRecipientQuery(option.command === '/agent' ? 'Agent' : option.command === '/bot' ? 'Bot' : '协作')
+        setOpenMenu('target')
+        break
+      }
+      case '/model': {
+        applyBody('')
+        if (models.length > 1) setOpenMenu('model')
+        else if (selectedModel) actions.showToast(`当前模型：${selectedModel.name}`, '当前对象没有可选的其他模型。', 'info')
+        else actions.showToast('没有可选模型', '请先在设置中配置模型。', 'warn')
         break
       }
       case '/project': {
@@ -831,100 +1263,233 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
     const list = input.files
     if (!list || !list.length) return
     const current = store.getState().drafts[activeTab] ?? draft
-    const existing = current.attachments ?? []
-    const additions: DraftAttachment[] = Array.from(list).map((file) => ({
-      id: newClientKey('att'),
-      name: file.name,
-      size: file.size,
-      ...(file.type ? { mime: file.type } : {}),
-      state: 'local',
-    }))
-    actions.updateDraft(activeTab, { attachments: [...existing, ...additions].slice(0, 12) })
+    const result = selectAttachmentFiles({
+      files: Array.from(list),
+      existing: (current.attachments ?? []) as StudioDraftAttachment[],
+      textOnly: targetSource.isOpenCodeGo,
+      maxCount: store.getState().capabilities?.limits?.attachments ?? MAX_ATTACHMENT_COUNT,
+    })
+    if (result.acceptedCount > 0) {
+      actions.updateDraft(activeTab, { attachments: result.attachments })
+    }
+    if (result.issues.length) {
+      const detail = result.issues.map((issue) => `${issue.name}：${issue.reason}`).join('；')
+      setAttachmentError(detail)
+      actions.showToast('附件未添加', detail, 'warn')
+    } else {
+      setAttachmentError('')
+    }
     input.value = ''
     window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
   }
 
   const removeAttachment = (id: string) => {
     const current = store.getState().drafts[activeTab] ?? draft
-    actions.updateDraft(activeTab, {
-      attachments: (current.attachments ?? []).filter((attachment) => attachment.id !== id),
-    })
+    const next = (current.attachments ?? []).filter((attachment) => attachment.id !== id)
+    forgetDraftAttachment(id)
+    actions.updateDraft(activeTab, { attachments: next })
+    if (next.length === 0) setAttachmentError('')
   }
 
   const toggleMenu = (key: MenuKey) => {
     setSuggest(null)
+    if (key === 'target') setRecipientQuery('')
+    if (key === 'project') {
+      if (openMenu === 'project') {
+        if (!projectBusy) closeMenu(false)
+        return
+      }
+      openProjectMenu()
+      return
+    }
     setOpenMenu((current) => (current === key ? null : key))
   }
 
   const selectTarget = (nextTarget: StudioTarget) => {
     actions.updateDraft(activeTab, patchForTargetSelection(nextTarget, draft))
-    closeMenu(true)
+    setOpenMenu(null)
+    focusTextarea()
+  }
+
+  const selectOpenCodeGo = () => {
+    // One-click switch only: never sends the draft. updateDraft records the
+    // explicit target pick, which is also remembered for new empty sessions.
+    if (!openCodeGoTarget) return
+    selectTarget(openCodeGoTarget)
   }
 
   const selectModel = (modelId: string) => {
     actions.updateDraft(activeTab, { modelId })
-    closeMenu(true)
+    setOpenMenu(null)
+    focusTextarea()
   }
 
   const selectReasoning = (effort: DraftState['reasoningEffort']) => {
     actions.updateDraft(activeTab, { reasoningEffort: effort })
-    closeMenu(true)
+    setOpenMenu(null)
+    focusTextarea()
   }
 
-  const selectContext = (contextMode: DraftState['contextMode']) => {
-    actions.updateDraft(activeTab, { contextMode })
-    closeMenu(true)
+  const selectMode = (mode: InputMode) => {
+    if (routeTaskBlocked) {
+      actions.showToast(
+        '工程任务不可用',
+        `${targetAvailability.label}：原草稿与任务意图已保留，请先点击“切换为普通回复”再选择输入方式。`,
+        'warn',
+      )
+      return
+    }
+    if (mode === 'ask') {
+      if (!replyCapable) return
+      actions.updateDraft(activeTab, { route: 'reply', intent: 'ask' })
+    } else if (mode === 'auto' || mode === 'inspect') {
+      if (!taskCapable) return
+      if (targetTaskBlocked) {
+        actions.showToast(
+          '工程任务不可用',
+          `${targetAvailability.label}：请先在下方切换为普通回复，或安装并重新探测引擎。`,
+          'warn',
+        )
+        return
+      }
+      actions.updateDraft(activeTab, { route: 'task', intent: mode })
+    } else {
+      const keepTask =
+        taskCapable && !targetTaskBlocked && draft.route === 'task' && draftProjectIds.length > 0
+      actions.updateDraft(activeTab, {
+        ...(keepTask ? { route: 'task' as const } : replyCapable ? { route: 'reply' as const } : {}),
+        intent: 'plan',
+      })
+    }
+    setOpenMenu(null)
+    focusTextarea()
+  }
+
+  const switchTaskDraftToReply = () => {
+    if (!routeTaskBlocked) return
+    const latest = store.getState().drafts[activeTab] ?? draft
+    actions.updateDraft(activeTab, {
+      route: 'reply',
+      intent: latest.intent === 'plan' ? 'plan' : 'ask',
+    })
+    setOpenMenu(null)
+    focusTextarea()
   }
 
   const toggleProject = (projectId: string) => {
-    const current = store.getState().drafts[activeTab] ?? draft
-    const ids = current.projectIds ?? []
-    const next = ids.includes(projectId)
-      ? ids.filter((id) => id !== projectId)
-      : [...ids, projectId]
-    actions.updateDraft(activeTab, { projectIds: next })
+    if (projectBusy) return
+    setProjectError(null)
+    setProjectStaged((prev) =>
+      prev.includes(projectId)
+        ? prev.filter((id) => id !== projectId)
+        : [...prev, projectId],
+    )
   }
 
   const clearProjects = () => {
-    actions.updateDraft(activeTab, { projectIds: [] })
+    if (projectBusy) return
+    setProjectError(null)
+    setProjectStaged([])
   }
 
-  const setRoute = (route: DraftState['route']) => {
-    if (route === 'task') {
-      if (!taskCapable) return
-      actions.updateDraft(activeTab, {
-        route: 'task',
-        intent: ['auto', 'inspect', 'plan'].includes(draft.intent) ? draft.intent : 'auto',
-      })
-    } else {
-      if (!replyCapable) return
-      actions.updateDraft(activeTab, {
-        route: 'reply',
-        intent: draft.intent === 'plan' ? 'plan' : 'ask',
-      })
+  const selectAllProjects = () => {
+    if (projectBusy) return
+    setProjectError(null)
+    setProjectStaged(projects.map((project) => project.id))
+  }
+
+  const applyProjectScope = async () => {
+    if (projectBusy) return
+    setProjectError(null)
+    const selected = stagedProjectIds
+    const currentProjection = store.getState().projections[activeTab] ?? projection
+    if (!isDraft && currentProjection) {
+      const memberIds = new Set(currentProjection.members.map((member) => member.projectId))
+      const toAttach = selected.filter((projectId) => !memberIds.has(projectId))
+      if (toAttach.length) {
+        setProjectBusy(true)
+        try {
+          const result = await store.attachProjectsChecked(
+            toAttach,
+            '用户在会话中明确选择加入项目',
+            activeTab,
+          )
+          if (!result.ok) {
+            // Keep staged selection and the untouched draft body so the user
+            // can retry without losing any text or authorization context.
+            setProjectError(result.message || '加入项目失败，草稿已保留，请重试。')
+            return
+          }
+        } finally {
+          setProjectBusy(false)
+        }
+      }
+    }
+    actions.updateDraft(activeTab, { projectIds: selected })
+    setOpenMenu(null)
+    setProjectStaged([])
+    setProjectError(null)
+    focusTextarea()
+  }
+
+  const openProjectTools = () => {
+    if (readOnly) return
+    actions.setBenchTab('terminal')
+  }
+
+  const openRecipient = useCallback((kind: StudioTargetKind, initialQuery?: string) => {
+    const group = RECIPIENT_GROUPS.find((entry) => entry.kind === kind)
+    setSuggest(null)
+    setRecipientQuery(initialQuery ?? group?.label ?? '')
+    setOpenMenu('target')
+  }, [])
+
+  useImperativeHandle(ref, () => ({
+    openRecipient,
+    setMode: selectMode,
+    focus: () => textareaRef.current?.focus({ preventScroll: true }),
+  }))
+
+  const handleRecipientSearchKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) {
+      event.preventDefault()
+      event.stopPropagation()
+      popRootsRef.current.target
+        ?.querySelector<HTMLButtonElement>('[data-pop-item]:not(:disabled)')
+        ?.click()
     }
   }
 
-  const clearIntent = () => {
-    actions.updateDraft(activeTab, { intent: effectiveRoute === 'task' ? 'auto' : 'ask' })
-  }
-
-  const projectProblem = effectiveRoute === 'task' && draftProjectIds.length === 0 && !readOnly
+  const needsProjectAttach = !isDraft && unattachedDraftProjectIds.length > 0
+  const projectProblem =
+    !readOnly &&
+    (needsProjectAttach || (effectiveRoute === 'task' && draftProjectIds.length === 0))
+  const projectProblemText = needsProjectAttach
+    ? '所选项目尚未加入当前会话，请先在“项目范围”中点击“应用范围”将其加入会话后再发送。'
+    : !isDraft && projection && projection.members.length > 0
+      ? '工程任务需要明确选择本轮项目范围；请点击“项目范围”应用已有成员或加入新项目。'
+      : '工程任务需要至少选择一个项目，请点击下方项目范围，或切换为“只读追问”。'
   const feedback = lastError
     ? lastError
     : !target && !readOnly
       ? '没有可用目标，请先在设置中配置模型、引擎、Agent 或 Bot。'
       : ''
-  const sendDisabled = readOnly || sending || !draft.body.trim() || !target
+  const sendDisabled =
+    readOnly || sending || !draft.body.trim() || !target || needsProjectAttach || routeTaskBlocked
   const sendTitle = readOnly
     ? readOnlyReason || '当前会话只读'
     : sending
       ? '正在发送…'
       : !target
         ? '没有可用目标'
-        : !draft.body.trim()
-          ? '输入内容后发送 · Enter'
-          : '发送 · Enter'
+        : needsProjectAttach
+          ? '所选项目尚未加入当前会话，请先应用项目范围'
+          : routeTaskBlocked
+            ? `${targetAvailability.label}：已阻止工程任务发送；原草稿已保留，请先点击“切换为普通回复”`
+            : !draft.body.trim()
+              ? '输入内容后发送 · Enter'
+              : '发送 · Enter'
 
   return (
     <div id="bottom" className="conv-bottom">
@@ -942,10 +1507,174 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
       ) : null}
       <GenerationBar projection={projection} tabKey={activeTab} />
       <QueueStrip projection={projection} />
+      {!readOnly && target && routeTaskBlocked ? (
+        <div
+          className="cat-problem conv-problem conv-availability-note"
+          data-availability="unavailable"
+          data-route="task"
+          role="status"
+          title={targetAvailability.detail}
+        >
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>
+            <b>{targetAvailability.label}</b>
+            ：原草稿与工程任务意图已保留，发送已禁用，不会自动改为普通回复或发送演示回复。
+            {targetAvailability.reason ? ` 探测信息：${targetAvailability.reason}` : ''}
+          </span>
+          <button
+            type="button"
+            className="btn conv-switch-reply"
+            data-action="switch-to-reply"
+            onClick={switchTaskDraftToReply}
+            title="保留当前草稿与对象，仅把本次输入从工程任务改为普通回复"
+          >
+            切换为普通回复
+          </button>
+        </div>
+      ) : null}
+      {!readOnly && targetUnavailable ? (
+        <div
+          className="conv-source-banner conv-source-banner--unavailable"
+          data-source="unavailable"
+          role="alert"
+          title={targetResolution.unavailableReason}
+        >
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span className="conv-source-copy">
+            <strong>原目标已停用或不可用</strong>
+            <small>{targetResolution.unavailableReason}</small>
+          </span>
+        </div>
+      ) : !readOnly && targetSource.isDemo ? (
+        <div
+          className="conv-source-banner"
+          data-source="demo"
+          role="status"
+          title={
+            targetSource.taskToolReplyDemo
+              ? targetSource.detail
+              : offerOpenCodeGo && openCodeGoTarget
+                ? `${openCodeGoDisplayName(openCodeGoTarget, modelCatalog)} · ${OPENCODE_GO_SOURCE_LABEL}；仅切换不发送，明确选择后才会发往云端。`
+                : targetSource.detail
+          }
+        >
+          <FlaskConical size={13} aria-hidden="true" />
+          <span className="conv-source-copy">
+            <strong>
+              {targetSource.taskToolReplyDemo
+                ? targetSource.label
+                : offerOpenCodeGo
+                  ? `演示模式 · 可一键选择 ${openCodeGoDisplayName(openCodeGoTarget, modelCatalog)}`
+                  : otherRealModelAvailable
+                    ? '演示模型'
+                    : '演示模式 · 暂无真实可用模型'}
+            </strong>
+            <small>
+              {targetSource.taskToolReplyDemo
+                ? targetSource.detail
+                : offerOpenCodeGo
+                  ? `当前没有其他真实可用模型；消息由本地离线演示回复。可切换到 ${OPENCODE_GO_SOURCE_LABEL}（仅切换目标，不发送；登录由本机 OpenCode 管理，未在此验证，失败时会提示登录/安装）。`
+                  : otherRealModelAvailable
+                    ? '当前显式选择了本地演示对象，回复仅在本机生成，不会发送到外部服务。'
+                    : '当前没有真实可用模型，消息由本地离线演示回复；导入并启用模型后，新空草稿会默认优先使用真实模型。'}
+            </small>
+          </span>
+          {targetSource.taskToolReplyDemo ? (
+            taskCapable ? (
+              <button
+                type="button"
+                className="conv-source-action"
+                onClick={() => selectMode('auto')}
+                title="切换为工程任务路线，才会使用真实引擎执行"
+              >
+                切为工程任务
+              </button>
+            ) : null
+          ) : offerOpenCodeGo ? (
+            <button
+              type="button"
+              className="conv-source-action conv-source-action--opencode"
+              onClick={selectOpenCodeGo}
+              title={`仅切换目标，不发送消息；${OPENCODE_GO_SOURCE_LABEL}，明确选择后发送才会发往云端`}
+            >
+              选择 {openCodeGoDisplayName(openCodeGoTarget, modelCatalog)}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="conv-source-action"
+              onClick={() => actions.openSettings('providers')}
+            >
+              去供应商设置
+            </button>
+          )}
+        </div>
+      ) : !readOnly && targetSource.isReal && targetSource.isOpenCodeGo ? (
+        <div
+          className="conv-source-banner conv-source-banner--real conv-source-banner--opencode"
+          data-source="opencode-go"
+          role="status"
+          title={targetSource.detail}
+        >
+          <Cloud size={13} aria-hidden="true" />
+          <span className="conv-source-copy">
+            <strong>来源：{OPENCODE_GO_SOURCE_LABEL}</strong>
+            <small>
+              {isDirectGoTarget
+                ? `${openCodeGoDisplayName(target, modelCatalog)} · 已明确选择，发送将发往云端生成；登录由本机 OpenCode 管理（未在此验证）`
+                : `${target?.name ?? ''}${target ? ` ${TARGET_KIND_LABEL[target.kind]}` : ''}${
+                    targetSource.modelName ? ` · 底层模型 ${targetSource.modelName}` : ''
+                  } · 发送将发往云端生成；登录由本机 OpenCode 管理（未在此验证）`}
+            </small>
+          </span>
+        </div>
+      ) : !readOnly && targetSource.isReal ? (
+        <div
+          className="conv-source-banner conv-source-banner--real"
+          data-source="real"
+          role="status"
+          title={targetSource.detail}
+        >
+          <ShieldCheck size={13} aria-hidden="true" />
+          <span className="conv-source-copy">
+            <strong>
+              {target &&
+              (targetSource.isTaskTool ||
+                target.kind === 'team' ||
+                target.kind === 'engine' ||
+                target.kind === 'agent')
+                ? targetSource.label
+                : `来源：${targetSource.provider ?? '真实模型'}`}
+            </strong>
+            <small>
+              {target &&
+              (targetSource.isTaskTool ||
+                target.kind === 'team' ||
+                target.kind === 'engine' ||
+                target.kind === 'agent')
+                ? `${target.name} · ${effectiveRoute === 'task' ? '工程任务路线' : '回复路线'} · ${targetRouteSummary(target)}`
+                : `${targetSource.modelName ? `${targetSource.modelName} · ` : ''}真实模型已启用，新空草稿默认使用`}
+            </small>
+          </span>
+        </div>
+      ) : null}
       {readOnly ? (
         <div className="conv-readonly" role="status">
           <Lock size={13} aria-hidden="true" />
           <span>{readOnlyReason || '当前会话为只读。'}</span>
+        </div>
+      ) : null}
+      {projectProblem ? (
+        <div className="cat-problem conv-problem" role="status">
+          {projectProblemText}
+        </div>
+      ) : null}
+      {feedback ? (
+        <div className="feedback conv-feedback" role="status">
+          {feedback}
+          {lastError && targetSource.isOpenCodeGo ? (
+            <span className="conv-guide"> {OPENCODE_GO_LOGIN_GUIDE}</span>
+          ) : null}
         </div>
       ) : null}
 
@@ -1047,7 +1776,7 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
               </span>
             </div>
             <p className="conv-help-foot">
-              Enter 发送 · Shift+Enter 换行 · 输入法合成期间不会发送 · Esc 关闭建议
+              Enter 发送 · Shift Enter 换行 · 输入法合成期间不会发送 · Esc 关闭建议
             </p>
           </div>
         ) : null}
@@ -1055,10 +1784,11 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
         {attachments.length ? (
           <div className="refs conv-refs" aria-label="草稿附件">
             {attachments.map((attachment) => (
-              <span className="ref conv-ref" key={attachment.id} title={attachment.name}>
+              <span className="ref conv-ref" key={attachment.id} title={`${attachment.name} · ${attachmentStateLabel(attachment)}`}>
                 <Paperclip size={12} aria-hidden="true" />
                 <span className="ellipsis">{attachment.name}</span>
                 {attachment.size != null ? <small>{formatBytes(attachment.size)}</small> : null}
+                <small className="conv-ref-state">{attachmentStateLabel(attachment)}</small>
                 {!readOnly ? (
                   <button
                     type="button"
@@ -1075,19 +1805,13 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
           </div>
         ) : null}
         {attachments.length ? (
-          <div className="conv-attach-note">
-            附件仅保留在本地草稿，尚未接入上传服务；发送时不会携带文件内容。
+          <div className="conv-attach-note" role="status">
+            {attachmentCloudNotice(Boolean(targetSource.isOpenCodeGo), target?.name ?? '')}
           </div>
         ) : null}
-
-        {projectProblem ? (
-          <div className="cat-problem conv-problem" role="status">
-            工程任务需要至少选择一个项目，请点击下方项目选择，或切换为普通回复。
-          </div>
-        ) : null}
-        {feedback ? (
-          <div className="feedback conv-feedback" role="status">
-            {feedback}
+        {attachmentError ? (
+          <div className="conv-attach-note conv-attach-error" role="alert">
+            {attachmentError}
           </div>
         ) : null}
 
@@ -1102,7 +1826,7 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
           onCompositionStart={handleCompositionStart}
           onCompositionEnd={handleCompositionEnd}
           onBlur={handleBlur}
-          rows={2}
+          rows={isDraft ? 3 : 2}
           disabled={readOnly}
           placeholder={readOnly ? readOnlyReason || '当前会话只读' : '输入消息，/ 使用命令，@ 引用上下文…'}
           aria-label="写消息"
@@ -1130,39 +1854,79 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
               type="button"
               className="recipient conv-recipient"
               disabled={readOnly}
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={openMenu === 'target'}
               aria-label={`发给 ${targetName}，切换对象`}
-              title={`发给 ${targetName} · 切换对象`}
+              title={
+                targetSource.isOpenCodeGo
+                  ? `${OPENCODE_GO_SOURCE_LABEL} · 发给 ${targetName} · 切换对象`
+                  : `发给 ${targetName} · 切换对象`
+              }
               onClick={() => toggleMenu('target')}
             >
               <span
                 className={`avatar conv-avatar conv-avatar--${target ? target.kind : 'assistant'}`}
                 aria-hidden="true"
               >
-                {targetInitials(target?.name ?? '?')}
+                {(() => {
+                  const Glyph = targetMentionIcon(target?.kind ?? 'model')
+                  return <Glyph size={12} />
+                })()}
               </span>
               <span className="ellipsis">{targetName}</span>
-              {target ? <small>{target.harness || TARGET_KIND_LABEL[target.kind]}</small> : null}
+              {target ? (
+                <small
+                  className="conv-source-badge"
+                  data-source={
+                    targetSource.isDemo ? 'demo' : targetSource.isOpenCodeGo ? 'opencode-go' : 'real'
+                  }
+                  title={targetSource.label}
+                >
+                  {targetSource.isDemo
+                    ? '演示'
+                    : targetSource.provider ?? targetSource.shortLabel}
+                </small>
+              ) : null}
+              {target && target.kind !== 'model' && target.harness ? (
+                <small>{target.harness}</small>
+              ) : null}
               <ChevronDown size={11} aria-hidden="true" />
             </button>
             {openMenu === 'target' ? (
               <div
-                className="conv-pop conv-pop--target"
-                role="menu"
+                className="conv-pop conv-pop--recipient"
+                ref={(node) => {
+                  popRootsRef.current.target = node
+                }}
+                role="dialog"
                 aria-label="选择收件人"
                 onKeyDown={handlePopKeys}
               >
-                <div className="conv-pop-title">发给谁 · 按类型</div>
-                <div className="conv-pop-scroll">
-                  {TARGET_KIND_ORDER.map((kind) => {
-                    const list = targets.filter((entry) => entry.kind === kind)
-                    if (!list.length) return null
-                    return (
-                      <div className="conv-pop-group" key={kind}>
-                        <div className="conv-pop-group-label">{TARGET_KIND_LABEL[kind]}</div>
-                        {list.map((entry) => {
-                          const checked = !!target && targetKeyOf(entry) === targetKeyOf(target)
+                <div className="conv-recipient-head">
+                  <Search size={16} aria-hidden="true" />
+                  <input
+                    data-pop-autofocus
+                    type="search"
+                    value={recipientQuery}
+                    onChange={(event) => setRecipientQuery(event.target.value)}
+                    onKeyDown={handleRecipientSearchKey}
+                    placeholder="搜索模型、引擎、Agent 或 Bot"
+                    aria-label="搜索对象"
+                    autoComplete="off"
+                  />
+                  <kbd>Esc</kbd>
+                </div>
+                <div className="conv-pop-scroll conv-recipient-list">
+                  {recipientSections.length ? (
+                    recipientSections.map((section) => (
+                      <section key={section.kind}>
+                        <h3 className="conv-pop-group-label">{section.label}</h3>
+                        {section.list.map((entry) => {
+                          const checked = Boolean(target && targetKeyOf(entry) === targetKeyOf(target))
+                          const entryDirectGo = isDirectOpenCodeGoTarget(entry, modelCatalog)
+                          const entrySource = describeTargetSource(entry, modelCatalog)
+                          const entryAvailability = targetAvailabilityInfo(entry)
+                          const entryUnavailable = entryAvailability.unavailable
                           return (
                             <button
                               key={targetKeyOf(entry)}
@@ -1170,32 +1934,77 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
                               role="menuitemradio"
                               aria-checked={checked}
                               data-pop-item
-                              className="conv-pop-item"
-                              title={entry.bio || entry.reason || entry.name}
+                              data-source={
+                                entryUnavailable
+                                  ? 'unavailable'
+                                  : entrySource.isDemo
+                                    ? 'demo'
+                                    : entrySource.isOpenCodeGo
+                                      ? 'opencode-go'
+                                      : 'real'
+                              }
+                              data-availability={entry.availability?.state ?? 'unknown'}
+                              className={`conv-pop-item conv-recipient-row${
+                                entrySource.isOpenCodeGo ? ' conv-recipient-row--opencode' : ''
+                              }${entryUnavailable ? ' conv-recipient-row--unavailable' : ''}`}
+                              title={
+                                entryUnavailable
+                                  ? entryAvailability.detail
+                                  : entrySource.isOpenCodeGo
+                                    ? entryDirectGo
+                                      ? `${OPENCODE_GO_SOURCE_LABEL} · 明确选择后才会发往云端；登录由本机 OpenCode 管理（未在此验证）`
+                                      : entrySource.detail
+                                    : entrySource.detail || entry.bio || entry.reason || entry.name
+                              }
                               onClick={() => selectTarget(entry)}
                             >
                               <span
                                 className={`avatar conv-avatar conv-avatar--${entry.kind}`}
                                 aria-hidden="true"
                               >
-                                {targetInitials(entry.name)}
+                                {(() => {
+                                  const Glyph = targetMentionIcon(entry.kind)
+                                  return <Glyph size={12} />
+                                })()}
                               </span>
-                              <span className="ellipsis conv-pop-item-name">{entry.name}</span>
-                              <small>{entry.harness || TARGET_KIND_LABEL[entry.kind]}</small>
+                              <span className="ellipsis conv-pop-item-name">
+                                {entryDirectGo
+                                  ? openCodeGoDisplayName(entry, modelCatalog)
+                                  : entry.name}
+                              </span>
+                              <small className="ellipsis">
+                                {entryUnavailable
+                                  ? `${entryAvailability.label} · 工程任务不可用`
+                                  : entrySource.isOpenCodeGo
+                                    ? entryDirectGo
+                                      ? OPENCODE_GO_SOURCE_LABEL
+                                      : `${TARGET_KIND_LABEL[entry.kind]} · ${OPENCODE_GO_SOURCE_LABEL}`
+                                    : entrySource.isDemo
+                                      ? '演示'
+                                      : entrySource.isTaskTool ||
+                                          entry.kind === 'team' ||
+                                          entry.kind === 'engine' ||
+                                          entry.kind === 'agent'
+                                        ? `${entrySource.shortLabel} · ${targetRouteSummary(entry)}`
+                                        : entrySource.provider
+                                          ? `真实 · ${entrySource.provider}`
+                                          : entrySource.isReal
+                                            ? `真实 · ${entry.harness || TARGET_KIND_LABEL[entry.kind]}`
+                                            : entry.harness || TARGET_KIND_LABEL[entry.kind]}
+                              </small>
                               {checked ? (
-                                <Check size={14} className="conv-check" aria-hidden="true" />
+                                <Check size={15} className="conv-check" aria-hidden="true" />
                               ) : null}
                             </button>
                           )
                         })}
-                      </div>
-                    )
-                  })}
-                  {!targets.length ? (
+                      </section>
+                    ))
+                  ) : (
                     <p className="conv-pop-empty">
-                      没有可用对象。请先在设置中配置模型、引擎、Agent 或 Bot。
+                      {targets.length ? '没有匹配的对象' : '没有可用对象，请先在设置中配置模型、引擎、Agent 或 Bot。'}
                     </p>
-                  ) : null}
+                  )}
                 </div>
               </div>
             ) : null}
@@ -1214,31 +2023,40 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
               type="button"
               className="repo-pick conv-repo-pick"
               disabled={readOnly}
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={openMenu === 'project'}
               aria-label={`项目范围 · ${projectLabel}`}
               title={`项目范围 · ${projectLabel}`}
               onClick={() => toggleMenu('project')}
             >
-              <ProjectIcon size={15} aria-hidden="true" />
+              {displayProjects.length ? (
+                <ProjectIcon size={15} aria-hidden="true" />
+              ) : (
+                <FolderGit2 size={15} aria-hidden="true" />
+              )}
               <span className="ellipsis">{projectLabel}</span>
-              <ChevronDown size={11} aria-hidden="true" />
+              {displayProjects.length ? (
+                <ChevronDown size={11} aria-hidden="true" />
+              ) : (
+                <Plus size={14} aria-hidden="true" />
+              )}
             </button>
             {openMenu === 'project' ? (
               <div
                 className="conv-pop conv-pop--project"
-                role="menu"
-                aria-label="选择项目范围"
-                aria-multiselectable="true"
+                ref={(node) => {
+                  popRootsRef.current.project = node
+                }}
+                role="dialog"
+                aria-label="项目范围"
                 onKeyDown={handlePopKeys}
               >
-                <div className="conv-pop-title">
-                  本条项目范围（可多选） · 已选 {draftProjectIds.length}
-                </div>
+                <div className="conv-pop-title">项目范围</div>
                 <div className="conv-pop-scroll">
                   {projects.length ? (
                     projects.map((project) => {
-                      const checked = draftProjectIds.includes(project.id)
+                      const checked = stagedProjectIds.includes(project.id)
+                      const alreadyMember = !isDraft && Boolean(projection) && existingMemberIds.has(project.id)
                       return (
                         <button
                           key={project.id}
@@ -1246,18 +2064,24 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
                           role="menuitemcheckbox"
                           aria-checked={checked}
                           data-pop-item
+                          data-member={alreadyMember ? 'true' : 'false'}
                           className="conv-pop-item conv-pop-item--project"
-                          title={`${project.code} · ${project.name}${
+                          title={`${project.name} · ${project.code}${
                             project.branch ? ` · ${project.branch}` : ''
-                          }`}
+                          }${alreadyMember ? ' · 已在会话' : ''}`}
                           onClick={() => toggleProject(project.id)}
                         >
                           <span className="conv-pop-check" aria-hidden="true">
-                            {checked ? <Check size={11} /> : null}
+                            {checked ? <Check size={12} /> : null}
                           </span>
                           <span className="conv-pop-item-text">
-                            <span className="ellipsis conv-pop-item-name">{project.name}</span>
-                            <small>{[project.code, project.branch].filter(Boolean).join(' · ')}</small>
+                            <span className="ellipsis conv-pop-item-name">
+                              {project.name} · {project.code}
+                              {alreadyMember ? (
+                                <em className="conv-project-member-tag">已在会话</em>
+                              ) : null}
+                            </span>
+                            {project.branch ? <small>{project.branch}</small> : null}
                           </span>
                         </button>
                       )
@@ -1268,22 +2092,77 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
                     </p>
                   )}
                 </div>
-                <div className="conv-pop-footer">
-                  <span>工程任务至少选择 1 个项目</span>
-                  {draftProjectIds.length ? (
+                <p className="conv-project-note">
+                  {isDraft
+                    ? stagedProjectIds.length
+                      ? `新建会话：将把 ${pendingProjectAddCodes || '所选项目'} 随首条消息加入会话。`
+                      : '新建会话：无项目也可以直接问答；工程任务需要先选择项目。'
+                    : pendingProjectAddIds.length
+                      ? `将把 ${pendingProjectAddCodes || '所选项目'} 加入当前会话（已在会话的成员不会重复加入）；加入后刷新会话版本，再允许发送。`
+                      : stagedProjectIds.length
+                        ? '所选项目已在会话中，不会重复加入；应用仅更新本轮项目范围。'
+                        : '已有会话成员不会被移除；请选择要用于本轮的项目。'}
+                </p>
+                {projectError ? (
+                  <div className="conv-project-error" role="alert">
+                    {projectError} 草稿内容已保留，可重试。
+                  </div>
+                ) : null}
+                <div className="conv-pop-footer conv-repo-foot">
+                  <div className="row conv-repo-batch">
                     <button
                       type="button"
-                      className="conv-pop-clear"
                       data-pop-item
+                      disabled={!projects.length || projectBusy}
+                      onClick={selectAllProjects}
+                    >
+                      全选
+                    </button>
+                    <button
+                      type="button"
+                      data-pop-item
+                      disabled={!stagedProjectIds.length || projectBusy}
                       onClick={clearProjects}
                     >
-                      清空
+                      无项目
                     </button>
-                  ) : null}
+                  </div>
+                  <div className="row conv-repo-actions">
+                    <button
+                      type="button"
+                      className="btn conv-repo-cancel"
+                      data-pop-item
+                      disabled={projectBusy}
+                      onClick={() => closeMenu(true)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary conv-repo-apply"
+                      data-pop-item
+                      disabled={projectBusy}
+                      onClick={() => void applyProjectScope()}
+                    >
+                      {projectBusy ? '正在加入会话…' : '应用范围'}
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : null}
           </div>
+
+          <button
+            type="button"
+            className="project-trigger conv-project-trigger"
+            disabled={readOnly}
+            title="操作项目 · 打开工作台终端"
+            aria-label="操作项目"
+            onClick={openProjectTools}
+          >
+            <Terminal size={15} aria-hidden="true" />
+            <span>操作项目</span>
+          </button>
 
           <span className="flex" />
 
@@ -1299,7 +2178,7 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
             type="button"
             className="icon"
             disabled={readOnly}
-            title="添加附件（仅记录在本地草稿）"
+            title="添加附件（发送时上传到本地 Relay）"
             aria-label="添加附件"
             onClick={() => fileInputRef.current?.click()}
           >
@@ -1340,214 +2219,70 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
             )}
           </button>
         </div>
+      </div>
 
-        <div className="underbar between conv-underbar">
-          <div className="row conv-under-main">
-            <div className="conv-route" role="group" aria-label="发送方式">
-              <button
-                type="button"
-                aria-pressed={effectiveRoute === 'reply'}
-                disabled={readOnly || !replyCapable}
-                title={
-                  replyCapable
-                    ? '普通回复：直接生成一条回答'
-                    : '当前对象不支持普通回复'
-                }
-                onClick={() => setRoute('reply')}
-              >
-                普通回复
-              </button>
-              <button
-                type="button"
-                aria-pressed={effectiveRoute === 'task'}
-                disabled={readOnly || !taskCapable}
-                title={
-                  taskCapable
-                    ? '工程任务：进入调度并追踪交付'
-                    : '当前对象不支持工程任务，请选择 Agent、引擎或 Matrix 协作'
-                }
-                onClick={() => setRoute('task')}
-              >
-                工程任务
-              </button>
-            </div>
-
-            {models.length > 0 ? (
-              models.length > 1 ? (
-                <div
-                  className="conv-dd conv-under-dd"
-                  ref={(node) => {
-                    popRootsRef.current.model = node
-                  }}
-                >
-                  <button
-                    ref={(node) => {
-                      popTriggersRef.current.model = node
-                    }}
-                    type="button"
-                    className="conv-under-chip"
-                    disabled={readOnly}
-                    aria-haspopup="menu"
-                    aria-expanded={openMenu === 'model'}
-                    title="本轮使用的模型"
-                    onClick={() => toggleMenu('model')}
-                  >
-                    <Cpu size={13} aria-hidden="true" />
-                    <span className="ellipsis">{selectedModel?.name ?? '选择模型'}</span>
-                    <ChevronDown size={11} aria-hidden="true" />
-                  </button>
-                  {openMenu === 'model' ? (
-                    <div
-                      className="conv-pop"
-                      role="menu"
-                      aria-label="选择模型"
-                      onKeyDown={handlePopKeys}
-                    >
-                      <div className="conv-pop-title">本轮模型</div>
-                      <div className="conv-pop-scroll">
-                        {models.map((model) => {
-                          const checked = selectedModel?.id === model.id
-                          return (
-                            <button
-                              key={model.id}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={checked}
-                              data-pop-item
-                              className="conv-pop-item"
-                              onClick={() => selectModel(model.id)}
-                            >
-                              <span className="ellipsis conv-pop-item-name">{model.name}</span>
-                              {model.contextWindow ? (
-                                <small>{formatTokens(model.contextWindow)} ctx</small>
-                              ) : null}
-                              {checked ? (
-                                <Check size={14} className="conv-check" aria-hidden="true" />
-                              ) : null}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <span
-                  className="conv-under-chip conv-under-static"
-                  title={`本轮模型 · ${selectedModel?.name ?? ''}`}
-                >
-                  <Cpu size={13} aria-hidden="true" />
-                  <span className="ellipsis">{selectedModel?.name}</span>
-                </span>
-              )
-            ) : null}
-
-            {showReasoning ? (
-              <div
-                className="conv-dd conv-under-dd"
-                ref={(node) => {
-                  popRootsRef.current.reasoning = node
-                }}
-              >
-                <button
-                  ref={(node) => {
-                    popTriggersRef.current.reasoning = node
-                  }}
-                  type="button"
-                  className="conv-under-chip"
-                  disabled={readOnly}
-                  aria-haspopup="menu"
-                  aria-expanded={openMenu === 'reasoning'}
-                  title="本轮推理强度"
-                  onClick={() => toggleMenu('reasoning')}
-                >
-                  <span className="ellipsis">推理：{REASONING_LABEL[currentReasoning] ?? currentReasoning}</span>
-                  <ChevronDown size={11} aria-hidden="true" />
-                </button>
-                {openMenu === 'reasoning' ? (
-                  <div
-                    className="conv-pop"
-                    role="menu"
-                    aria-label="选择推理强度"
-                    onKeyDown={handlePopKeys}
-                  >
-                    <div className="conv-pop-title">推理强度</div>
-                    <div className="conv-pop-scroll">
-                      {reasoningChoices.map((effort) => {
-                        const checked = currentReasoning === effort
-                        return (
-                          <button
-                            key={effort}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={checked}
-                            data-pop-item
-                            className="conv-pop-item"
-                            onClick={() => selectReasoning(effort)}
-                          >
-                            <span className="conv-pop-item-text">
-                              <span className="conv-pop-item-name">
-                                {REASONING_LABEL[effort] ?? effort}
-                              </span>
-                              <small>{REASONING_HINT[effort] ?? ''}</small>
-                            </span>
-                            {checked ? (
-                              <Check size={14} className="conv-check" aria-hidden="true" />
-                            ) : null}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
+      <div className="underbar between conv-underbar">
+        <div className="row conv-under-main">
+          {showMode ? (
             <div
               className="conv-dd conv-under-dd"
               ref={(node) => {
-                popRootsRef.current.context = node
+                popRootsRef.current.intent = node
               }}
             >
               <button
                 ref={(node) => {
-                  popTriggersRef.current.context = node
+                  popTriggersRef.current.intent = node
                 }}
                 type="button"
-                className="conv-under-chip"
+                className="conv-under-chip conv-mode"
                 disabled={readOnly}
                 aria-haspopup="menu"
-                aria-expanded={openMenu === 'context'}
-                title={`上下文：${CONTEXT_HINT[draft.contextMode] ?? contextLabel}`}
-                onClick={() => toggleMenu('context')}
+                aria-expanded={openMenu === 'intent'}
+                title="本次输入方式"
+                onClick={() => toggleMenu('intent')}
               >
-                <span className="ellipsis">上下文：{contextLabel}</span>
+                <ShieldCheck size={14} aria-hidden="true" />
+                <span className="ellipsis">{MODE_META[currentMode].label}</span>
                 <ChevronDown size={11} aria-hidden="true" />
               </button>
-              {openMenu === 'context' ? (
+              {openMenu === 'intent' ? (
                 <div
-                  className="conv-pop"
+                  className="conv-pop conv-pop--intent"
+                  ref={(node) => {
+                    popRootsRef.current.intent = node
+                  }}
                   role="menu"
-                  aria-label="选择上下文模式"
+                  aria-label="本次输入"
                   onKeyDown={handlePopKeys}
                 >
-                  <div className="conv-pop-title">本条上下文</div>
+                  <div className="conv-pop-title">本次输入</div>
                   <div className="conv-pop-scroll">
-                    {CONTEXT_OPTIONS.map((option) => {
-                      const checked = draft.contextMode === option.value
+                    {modeOptions.map((mode) => {
+                      const checked = currentMode === mode
                       return (
                         <button
-                          key={option.value}
+                          key={mode}
                           type="button"
                           role="menuitemradio"
                           aria-checked={checked}
+                          disabled={
+                            routeTaskBlocked || (targetTaskBlocked && (mode === 'auto' || mode === 'inspect'))
+                          }
                           data-pop-item
                           className="conv-pop-item"
-                          onClick={() => selectContext(option.value)}
+                          title={
+                            routeTaskBlocked
+                              ? '引擎不可用：请先切换为普通回复'
+                              : targetTaskBlocked && (mode === 'auto' || mode === 'inspect')
+                                ? '引擎不可用：工程任务已阻止'
+                                : undefined
+                          }
+                          onClick={() => selectMode(mode)}
                         >
                           <span className="conv-pop-item-text">
-                            <span className="conv-pop-item-name">{option.label}</span>
-                            <small>{option.hint}</small>
+                            <span className="conv-pop-item-name">{MODE_META[mode].label}</span>
+                            <small>{MODE_META[mode].hint}</small>
                           </span>
                           {checked ? (
                             <Check size={14} className="conv-check" aria-hidden="true" />
@@ -1559,30 +2294,166 @@ export default function Composer({ activeTab, projection, jump }: ComposerProps)
                 </div>
               ) : null}
             </div>
+          ) : null}
 
-            {intentChipLabel ? (
+          {showModelControl ? (
+            <div
+              className="conv-dd conv-under-dd"
+              ref={(node) => {
+                popRootsRef.current.model = node
+              }}
+            >
+              {models.length > 1 ? (
+                <>
+                  <button
+                    ref={(node) => {
+                      popTriggersRef.current.model = node
+                    }}
+                    type="button"
+                    className="conv-under-chip model"
+                    disabled={readOnly}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu === 'model'}
+                    title={`底层模型 · ${selectedModel?.name ?? ''}`}
+                    onClick={() => toggleMenu('model')}
+                  >
+                    <span className="ellipsis">{selectedModel?.name ?? '更换模型'}</span>
+                    <ChevronDown size={11} aria-hidden="true" />
+                  </button>
+                  {openMenu === 'model' ? (
+                    <div
+                      className="conv-pop conv-pop--model"
+                      ref={(node) => {
+                        popRootsRef.current.model = node
+                      }}
+                      role="menu"
+                      aria-label="选择模型"
+                      onKeyDown={handlePopKeys}
+                    >
+                      <div className="conv-pop-title">{targetName} · 底层模型</div>
+                      <div className="conv-pop-scroll">
+                        {models.map((model) => {
+                          const checked = selectedModel?.id === model.id
+                          const modelSource = describeTargetSource(target, modelCatalog, model.id)
+                          return (
+                            <button
+                              key={model.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={checked}
+                              data-pop-item
+                              data-source={modelSource.isDemo ? 'demo' : 'real'}
+                              className="conv-pop-item"
+                              onClick={() => selectModel(model.id)}
+                            >
+                              <span className="ellipsis conv-pop-item-name">{model.name}</span>
+                              <small>
+                                {modelSource.isOpenCodeGo
+                                  ? OPENCODE_GO_SOURCE_LABEL
+                                  : modelSource.isDemo
+                                    ? '演示'
+                                    : modelSource.provider ?? '真实'}
+                                {model.contextWindow
+                                  ? ` · ${formatTokens(model.contextWindow)} ctx`
+                                  : ''}
+                              </small>
+                              {checked ? (
+                                <Check size={14} className="conv-check" aria-hidden="true" />
+                              ) : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <span
+                  className="conv-under-chip conv-under-static model"
+                  title={`本轮模型 · ${selectedModel?.name ?? ''}`}
+                >
+                  <span className="ellipsis">{selectedModel?.name}</span>
+                </span>
+              )}
+            </div>
+          ) : null}
+
+          {reasoningAdjustable ? (
+            <div
+              className="conv-dd conv-under-dd"
+              ref={(node) => {
+                popRootsRef.current.reasoning = node
+              }}
+            >
               <button
+                ref={(node) => {
+                  popTriggersRef.current.reasoning = node
+                }}
                 type="button"
-                className="conv-chip"
+                className="conv-under-chip cat-effort"
                 disabled={readOnly}
-                title={`${intentChipLabel} · 点击取消`}
-                aria-label={`取消${intentChipLabel}`}
-                onClick={clearIntent}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'reasoning'}
+                title="调整后续消息的推理强度"
+                onClick={() => toggleMenu('reasoning')}
               >
-                <ShieldCheck size={12} aria-hidden="true" />
-                {intentChipLabel}
-                <X size={11} aria-hidden="true" />
+                <span className="ellipsis">
+                  推理 · {REASONING_LABEL[currentReasoning] ?? currentReasoning}
+                </span>
+                <ChevronDown size={11} aria-hidden="true" />
               </button>
-            ) : null}
-          </div>
-          <div className="conv-under-hint">
-            <small>
-              Enter 发送 · Shift+Enter 换行
-              {selectedProjects.length ? ` · 已选 ${selectedProjects.length} 个项目` : ''}
+              {openMenu === 'reasoning' ? (
+                <div
+                  className="conv-pop conv-pop--reasoning"
+                  ref={(node) => {
+                    popRootsRef.current.reasoning = node
+                  }}
+                  role="menu"
+                  aria-label="推理强度"
+                  onKeyDown={handlePopKeys}
+                >
+                  <div className="conv-pop-title">推理强度 · 本会话后续消息</div>
+                  <div className="conv-pop-scroll">
+                    {reasoningChoices.map((effort) => {
+                      const checked = currentReasoning === effort
+                      return (
+                        <button
+                          key={effort}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={checked}
+                          data-pop-item
+                          className="conv-pop-item"
+                          onClick={() => selectReasoning(effort)}
+                        >
+                          <span className="conv-pop-item-text">
+                            <span className="conv-pop-item-name">
+                              {REASONING_LABEL[effort] ?? effort}
+                            </span>
+                            <small>{REASONING_HINT[effort] ?? ''}</small>
+                          </span>
+                          {checked ? (
+                            <Check size={14} className="conv-check" aria-hidden="true" />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : reasoningFixed ? (
+            <small className="cat-fixed conv-fixed-effort" title="该模型使用固定推理强度">
+              固定推理
             </small>
-          </div>
+          ) : null}
+        </div>
+        <div className="row conv-under-hint">
+          <small>Enter 发送 · Shift Enter 换行</small>
         </div>
       </div>
     </div>
   )
-}
+})
+
+export default Composer

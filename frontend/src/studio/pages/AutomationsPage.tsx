@@ -6,12 +6,14 @@ import {
   History,
   Loader2,
   MessageSquare,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Settings,
+  Trash2,
   Workflow,
   X,
 } from 'lucide-react'
@@ -20,6 +22,7 @@ import {
   listLegacySpaces,
   listStudioAutomationRuns,
   listStudioAutomations,
+  request,
   runStudioAutomation,
   type P1AutomationItem,
   type P1AutomationRun,
@@ -35,7 +38,9 @@ import {
   LoadingLine,
   PageDialog,
   Pill,
+  PrefSwitch,
   formatDateTime,
+  pageWrite,
   useIdempotencyKey,
 } from './ui'
 
@@ -49,6 +54,20 @@ const SCHEDULE_OPTIONS: Array<{ value: P1AutomationSchedule; label: string }> = 
 
 const WEEKDAY_OPTIONS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const AT_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
+
+interface StudioAutomationRuntime {
+  scheduleEnabled: boolean
+  scheduleIntervalMs: number | null
+  activation: 'env-opt-in' | 'server-option' | 'disabled'
+  envVar: string
+  configuredValue: string | null
+  invalidValue: boolean
+  manualAdvanceEnabled: boolean
+  advanceIntervalMs: number
+  schedulerRunning: boolean
+  advanceTimerRunning: boolean
+  note: string
+}
 
 function browserTimeZone(): string {
   try {
@@ -76,19 +95,27 @@ function scheduleText(
 }
 
 function automationRunLabel(state: string): string {
-  if (state === 'previewed') return '试运行'
+  if (state === 'previewed') return '预演记录（未执行）'
+  if (state === 'dispatching') return '提交中'
+  if (state === 'queued') return '已排队'
   if (state === 'completed') return '已完成'
-  if (state === 'skipped_precheck') return '已跳过'
-  if (state === 'failed') return '失败'
+  if (state === 'skipped_precheck') return '跳过（预检未执行）'
+  if (state === 'failed') return '失败（未执行）'
   if (state === 'running') return '运行中'
+  if (state === 'canceled') return '已取消'
+  if (state === 'unknown') return '待核对'
   return state
 }
 
 function automationRunDataState(state: string): string {
   if (state === 'completed') return '成功'
-  if (state === 'previewed') return '试运行'
+  if (state === 'previewed') return '预演'
+  if (state === 'dispatching') return '提交中'
   if (state === 'skipped_precheck') return '已跳过'
+  if (state === 'queued' || state === 'running') return '运行中'
   if (state === 'failed') return '失败'
+  if (state === 'canceled') return '已取消'
+  if (state === 'unknown') return '待核对'
   return state
 }
 
@@ -104,7 +131,7 @@ export default function AutomationsPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<'all' | 'active' | 'paused' | 'manual'>('all')
+  const [filter, setFilter] = useState<'all' | 'active' | 'paused' | 'manual' | 'never'>('all')
   const [legacySpaces, setLegacySpaces] = useState<P1LegacySpace[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -114,6 +141,7 @@ export default function AutomationsPage() {
   const [runsTick, setRunsTick] = useState(0)
 
   const [showForm, setShowForm] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [createBusy, setCreateBusy] = useState(false)
   const [formError, setFormError] = useState('')
   const [fName, setFName] = useState('')
@@ -134,6 +162,12 @@ export default function AutomationsPage() {
   const [runBusy, setRunBusy] = useState('')
   const [runError, setRunError] = useState('')
   const runKeys = useIdempotencyKey('p1-automation-run')
+
+  const [itemBusy, setItemBusy] = useState('')
+  const [itemError, setItemError] = useState('')
+  const [removeConfirm, setRemoveConfirm] = useState(false)
+  const [runtime, setRuntime] = useState<StudioAutomationRuntime | null>(null)
+  const [runtimeError, setRuntimeError] = useState('')
 
   const load = useCallback(
     async (quiet = false) => {
@@ -156,6 +190,19 @@ export default function AutomationsPage() {
   useEffect(() => {
     void load()
     let cancelled = false
+    request<{ runtime: StudioAutomationRuntime }>('/studio/automations/runtime')
+      .then((result) => {
+        if (!cancelled) {
+          setRuntime(result.runtime)
+          setRuntimeError('')
+        }
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setRuntime(null)
+          setRuntimeError(errorText(caught))
+        }
+      })
     listLegacySpaces()
       .then((result) => {
         if (!cancelled) setLegacySpaces(Array.isArray(result.items) ? result.items : [])
@@ -221,6 +268,7 @@ export default function AutomationsPage() {
       if (filter === 'active' && !item.enabled) return false
       if (filter === 'paused' && item.enabled) return false
       if (filter === 'manual' && item.schedule !== 'manual') return false
+      if (filter === 'never' && item.lastRunAt) return false
       if (!term) return true
       const space = spaceOptions.find((option) => option.id === item.spaceId)?.name ?? item.spaceId ?? ''
       const projectNames = item.projectIds
@@ -275,6 +323,23 @@ export default function AutomationsPage() {
     }
   }, [selectedIdResolved, runsTick])
 
+  const scheduleAutoEnabled = runtime?.scheduleEnabled === true
+  const nextRunText = (iso?: string | null): string =>
+    !iso
+      ? '—'
+      : `${scheduleAutoEnabled ? '下次运行' : '计划时刻（未开启自动触发）'} ${formatDateTime(iso)}`
+
+  const activeRuns = runs.some(
+    (run) => run.state === 'queued' || run.state === 'running' || run.state === 'dispatching',
+  )
+  useEffect(() => {
+    if (!activeRuns) return
+    const timer = window.setInterval(() => {
+      setRunsTick((tick) => tick + 1)
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [activeRuns])
+
   const formSpace = spaceOptions.find((space) => space.id === fSpaceId) ?? null
   const formProjectOptions = useMemo(() => {
     if (formSpace) {
@@ -286,8 +351,16 @@ export default function AutomationsPage() {
     return projects.map((project) => ({ id: project.id, name: project.name, code: project.code }))
   }, [formSpace, projects])
 
+  const closeForm = () => {
+    if (createBusy) return
+    setShowForm(false)
+    setEditingId(null)
+    setFormError('')
+  }
+
   const openCreate = () => {
     setShowForm(true)
+    setEditingId(null)
     setFormError('')
     setFName('')
     setFInstruction('')
@@ -302,6 +375,80 @@ export default function AutomationsPage() {
     setFTimeout('60')
     setFReuse(true)
     setFEnabled(true)
+    setItemError('')
+  }
+
+  const openEdit = (item: P1AutomationItem) => {
+    setShowForm(true)
+    setEditingId(item.id)
+    setFormError('')
+    setFName(item.name)
+    setFInstruction(item.instruction)
+    setFOwnerKey(targetKeyOf(item.owner))
+    setFSpaceId(item.spaceId ?? '')
+    setFProjectIds([...item.projectIds])
+    setFSchedule(item.schedule)
+    setFAt(item.at)
+    setFWeekday(String(item.weekday ?? 1))
+    setFTimeZone(item.timeZone || browserTimeZone())
+    setFPrecheck(item.precheck?.command ?? '')
+    setFTimeout(String(item.timeout || 60))
+    setFReuse(item.reuse)
+    setFEnabled(item.enabled)
+    setSelectedId(item.id)
+    setRemoveConfirm(false)
+    setItemError('')
+  }
+
+  async function toggleAutomation(item: P1AutomationItem, next: boolean) {
+    if (itemBusy) return
+    setItemBusy(`toggle:${item.id}`)
+    setItemError('')
+    try {
+      const result = await pageWrite<{ item: P1AutomationItem }>(
+        'PATCH',
+        `/studio/automations/${encodeURIComponent(item.id)}`,
+        { expectedVersion: item.version, enabled: next },
+      )
+      setItems((current) => current.map((entry) => (entry.id === item.id ? result.item : entry)))
+      actions.showToast(next ? '已启用定时任务' : '已停用定时任务', item.name, 'ok')
+    } catch (caught) {
+      const message = errorText(caught)
+      setItemError(message)
+      actions.showToast(next ? '启用失败' : '停用失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void load(true)
+    } finally {
+      setItemBusy('')
+    }
+  }
+
+  async function removeAutomation(item: P1AutomationItem) {
+    if (itemBusy) return
+    setItemBusy(`delete:${item.id}`)
+    setItemError('')
+    try {
+      await pageWrite<{ removed: boolean; id: string }>(
+        'DELETE',
+        `/studio/automations/${encodeURIComponent(item.id)}`,
+        { expectedVersion: item.version },
+      )
+      const remaining = items.filter((entry) => entry.id !== item.id)
+      setItems(remaining)
+      if (selectedId === item.id) setSelectedId(remaining[0]?.id ?? null)
+      setRemoveConfirm(false)
+      if (editingId === item.id) {
+        setShowForm(false)
+        setEditingId(null)
+      }
+      actions.showToast('定时任务已删除', item.name, 'ok')
+    } catch (caught) {
+      const message = errorText(caught)
+      setItemError(message)
+      actions.showToast('删除失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void load(true)
+    } finally {
+      setItemBusy('')
+    }
   }
 
   const changeFormSpace = (nextId: string) => {
@@ -364,7 +511,7 @@ export default function AutomationsPage() {
       return
     }
     const precheckValue = fPrecheck.trim()
-    const payload: P1CreateAutomationBody = {
+    const fieldsPayload = {
       name: nameValue,
       owner: { kind: ownerTarget.kind, id: ownerTarget.id, version: ownerTarget.version },
       instruction: instructionValue,
@@ -375,13 +522,38 @@ export default function AutomationsPage() {
       enabled: fEnabled,
       reuse: fReuse,
       timeout: timeoutValue,
-      ...(formSpace ? { spaceId: formSpace.id } : {}),
+      spaceId: formSpace ? formSpace.id : null,
       projectIds: fProjectIds,
+      precheck: precheckValue ? { command: precheckValue } : null,
+    }
+    const editingItem = editingId ? items.find((item) => item.id === editingId) : null
+    const payload: P1CreateAutomationBody = {
+      ...fieldsPayload,
       ...(precheckValue ? { precheck: { command: precheckValue } } : {}),
     }
+    if (!formSpace) delete payload.spaceId
     setCreateBusy(true)
     setFormError('')
     try {
+      if (editingItem) {
+        const result = await pageWrite<{ item: P1AutomationItem }>(
+          'PATCH',
+          `/studio/automations/${encodeURIComponent(editingItem.id)}`,
+          { expectedVersion: editingItem.version, ...fieldsPayload },
+        )
+        const item = result.item
+        setItems((current) => current.map((entry) => (entry.id === item.id ? item : entry)))
+        actions.showToast(
+          '定时任务已更新',
+          `${item.name} · ${nextRunText(item.nextRunAt)}`,
+          'ok',
+        )
+        setShowForm(false)
+        setEditingId(null)
+        setSelectedId(item.id)
+        setRunsTick((tick) => tick + 1)
+        return
+      }
       const result = await createStudioAutomation(
         payload,
         createKeys.keyFor(JSON.stringify(payload)),
@@ -390,10 +562,11 @@ export default function AutomationsPage() {
       const item = result.item
       actions.showToast(
         '定时任务已创建',
-        `${item.name} · 下次运行 ${formatDateTime(item.nextRunAt)}`,
+        `${item.name} · ${nextRunText(item.nextRunAt)}`,
         'ok',
       )
       setShowForm(false)
+      setEditingId(null)
       setFilter('all')
       setQuery('')
       setSelectedId(item.id)
@@ -402,7 +575,8 @@ export default function AutomationsPage() {
     } catch (caught) {
       const message = errorText(caught)
       setFormError(message)
-      actions.showToast('创建失败', message, 'error')
+      actions.showToast(editingItem ? '更新失败' : '创建失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void load(true)
     } finally {
       setCreateBusy(false)
     }
@@ -420,10 +594,22 @@ export default function AutomationsPage() {
         runKeys.keyFor(JSON.stringify([item.id, body])),
       )
       runKeys.reset()
+      const label = automationRunLabel(result.state)
+      const toastTitle = dryRun
+        ? '已生成试运行预演记录（未执行）'
+        : result.state === 'skipped_precheck'
+          ? '正式运行已跳过（预检未执行）'
+          : result.state === 'failed'
+            ? '正式运行未执行（提交失败）'
+            : result.state === 'queued' || result.state === 'dispatching' || result.state === 'running'
+              ? '已提交受控任务调度器'
+              : result.state === 'completed'
+                ? '正式运行已完成'
+                : '正式运行已更新'
       actions.showToast(
-        dryRun ? '试运行完成（预览记录）' : '已触发正式运行',
-        `${result.runId} · ${automationRunLabel(result.state)}${result.error ? ` · ${result.error}` : ''}`,
-        result.error ? 'warn' : 'ok',
+        toastTitle,
+        `${result.runId} · ${label}${result.error ? ` · ${result.error}` : ''}`,
+        result.state === 'failed' || result.state === 'skipped_precheck' || result.error ? 'warn' : 'ok',
       )
       setSelectedId(item.id)
       setRunsTick((tick) => tick + 1)
@@ -441,7 +627,7 @@ export default function AutomationsPage() {
   const enabledCount = items.filter((item) => item.enabled).length
 
   return (
-    <PageDialog className="preferences work-area">
+    <PageDialog className="preferences work-area" title="自动化">
       <div className="modal-body">
         <div className="prefs-shell">
           <nav className="work-rail" aria-label="任务导航">
@@ -468,7 +654,12 @@ export default function AutomationsPage() {
                 type="button"
                 title="自动化"
                 aria-current="true"
-                onClick={() => setShowForm(false)}
+                onClick={() => {
+                  setShowForm(false)
+                  setEditingId(null)
+                  setFormError('')
+                  setRemoveConfirm(false)
+                }}
               >
                 <Clock size={18} />
                 <span>自动化</span>
@@ -476,7 +667,7 @@ export default function AutomationsPage() {
             </div>
             <div className="work-feed">
               <h3>定时任务</h3>
-              {items.slice(0, 8).map((item) => (
+              {items.map((item) => (
                 <button
                   type="button"
                   key={item.id}
@@ -485,6 +676,9 @@ export default function AutomationsPage() {
                   onClick={() => {
                     setSelectedId(item.id)
                     setShowForm(false)
+                    setEditingId(null)
+                    setFormError('')
+                    setRemoveConfirm(false)
                   }}
                 >
                   <Clock size={15} />
@@ -506,20 +700,8 @@ export default function AutomationsPage() {
           </nav>
 
           <div className="prefs-main">
-            <header className="between">
-              <h2 id="prefTitle">自动化</h2>
-              <button
-                type="button"
-                className="icon"
-                aria-label="关闭自动化"
-                title="关闭自动化"
-                onClick={actions.closePage}
-              >
-                <X size={18} />
-              </button>
-            </header>
             <div id="prefContent" data-page="automations">
-              <div className="dt-pref" data-dt-pref="automations">
+              <div className="dt-pref page-reveal" data-dt-pref="automations">
                 <div className="dt-wrap ow-toolbar page-auto-toolbar">
                   <label className="page-search">
                     <Search size={15} />
@@ -534,7 +716,7 @@ export default function AutomationsPage() {
                   <select
                     value={filter}
                     onChange={(event) =>
-                      setFilter(event.target.value as 'all' | 'active' | 'paused' | 'manual')
+                      setFilter(event.target.value as 'all' | 'active' | 'paused' | 'manual' | 'never')
                     }
                     aria-label="筛选任务"
                   >
@@ -542,6 +724,7 @@ export default function AutomationsPage() {
                     <option value="active">已启用</option>
                     <option value="paused">已停用</option>
                     <option value="manual">仅手动</option>
+                    <option value="never">未运行</option>
                   </select>
                   <button
                     type="button"
@@ -565,8 +748,25 @@ export default function AutomationsPage() {
                 </div>
                 <small className="ow-caption">
                   {enabledCount} / {items.length} 个已启用 · 时区 {browserTimeZone()} ·
-                  试运行只产生预览记录，正式运行会校验权限并记录历史
+                  试运行只产生预演记录（不执行）；正式运行仅使用受控调度器（Agent/Engine 只读调查；fixture 演示模型不记为成功），不会自动放权
                 </small>
+
+                {runtime ? (
+                  <p
+                    className={`page-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'}`}
+                    role="status"
+                  >
+                    {runtime.scheduleEnabled
+                      ? `定时自动触发已开启：${runtime.activation === 'env-opt-in' ? `环境变量 ${runtime.envVar}=${runtime.configuredValue}` : '服务端显式配置'} · 每 ${runtime.scheduleIntervalMs} ms 检查一次 · 仅在应用运行时触发，停止服务即停止；手动提交的运行由应用内推进循环同步（每 ${runtime.advanceIntervalMs} ms）。`
+                      : runtime.invalidValue
+                        ? `定时自动触发未开启：环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效。请改为正整数毫秒（例如 5000）并重启后端；未开启时定时规则不会自动执行，仅手动提交的运行会由应用内推进循环同步。`
+                        : `定时自动触发默认未开启：定时规则只保存定义，不会自动执行，也不会显示为已自动运行。要启用真实定时，请设置环境变量 ${runtime.envVar} 为正整数毫秒（例如 5000）并重启后端；仅在应用运行时按周期触发，关闭服务即停止。手动提交的运行仍由应用内推进循环同步。`}
+                  </p>
+                ) : runtimeError ? (
+                  <p className="page-notice page-notice--warn" role="status">
+                    读取运行时调度状态失败（{runtimeError}），默认按未开启处理：定时规则不会自动触发。设置环境变量 RELAY_STUDIO_RUNTIME_TICK_MS 后重启后端可显式开启（仅应用运行时触发）。
+                  </p>
+                ) : null}
 
                 {!automationsEnabled ? (
                   <p className="page-notice page-notice--warn" role="status">
@@ -576,21 +776,18 @@ export default function AutomationsPage() {
 
                 {showForm ? (
                   <form
-                    className="cat-form page-form-card page-auto-form"
+                    className="cat-form page-form-card page-auto-form page-reveal"
                     onSubmit={submitCreate}
                     autoComplete="off"
                   >
                     <div className="between">
-                      <h3>新建定时任务</h3>
+                      <h3>{editingId ? '编辑定时任务' : '新建定时任务'}</h3>
                       <button
                         type="button"
                         className="icon"
                         aria-label="收起表单"
                         title="收起表单"
-                        onClick={() => {
-                          setShowForm(false)
-                          setFormError('')
-                        }}
+                        onClick={closeForm}
                         disabled={createBusy}
                       >
                         <X size={16} />
@@ -746,6 +943,14 @@ export default function AutomationsPage() {
                         />
                       </label>
                     ) : null}
+                    <small className="page-inline-note">
+                      当前周期：{scheduleText(fSchedule, fAt, Number.parseInt(fWeekday, 10))} · 时区{' '}
+                      {fTimeZone || '—'} ·{' '}
+                      {runtime?.scheduleEnabled
+                        ? `保存后由运行时定时调度在应用运行期间触发（每 ${runtime.scheduleIntervalMs} ms 检查）`
+                        : '保存后仅保存定义；当前未开启运行时自动触发，需手动运行'}
+                      ，试运行不等待计划时间。
+                    </small>
                     <label className="cat-field">
                       <span>执行指令</span>
                       <textarea
@@ -804,16 +1009,13 @@ export default function AutomationsPage() {
                       </label>
                     </div>
                     <small className="muted">
-                      预检命令退出码为 0 才继续；失败或超时记为「已跳过」，不会启动新回合。手动试运行跳过预检。
+                      受管预检执行器尚未接入：配置了预检命令的任务正式运行会被跳过并说明原因，不会伪造退出码或启动回合。手动试运行只产生预演记录，不等待计划时间，也不执行指令。
                     </small>
                     <div className="cat-footer">
                       <button
                         type="button"
                         className="btn"
-                        onClick={() => {
-                          setShowForm(false)
-                          setFormError('')
-                        }}
+                        onClick={closeForm}
                         disabled={createBusy}
                       >
                         取消
@@ -824,7 +1026,13 @@ export default function AutomationsPage() {
                         disabled={createBusy || targets.length === 0}
                       >
                         {createBusy ? <Loader2 className="page-spin" size={14} /> : null}
-                        {createBusy ? '创建中…' : '创建任务'}
+                        {createBusy
+                          ? editingId
+                            ? '保存中…'
+                            : '创建中…'
+                          : editingId
+                            ? '保存更改'
+                            : '创建任务'}
                       </button>
                     </div>
                   </form>
@@ -854,6 +1062,17 @@ export default function AutomationsPage() {
                         <Plus size={14} />
                         新建定时任务
                       </button>
+                    ) : items.length > 0 ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setQuery('')
+                          setFilter('all')
+                        }}
+                      >
+                        清除筛选
+                      </button>
                     ) : null}
                   </div>
                 ) : null}
@@ -874,6 +1093,10 @@ export default function AutomationsPage() {
                             onClick={() => {
                               setSelectedId(item.id)
                               setShowForm(false)
+                              setEditingId(null)
+                              setFormError('')
+                              setRemoveConfirm(false)
+                              setItemError('')
                             }}
                           >
                             <span className="dt-user">{targetInitials(item.name)}</span>
@@ -890,7 +1113,11 @@ export default function AutomationsPage() {
                             </span>
                             <span className="dt-stack dt-trigger">
                               <span>{scheduleText(item.schedule, item.at, item.weekday)}</span>
-                              <small>下次 {formatDateTime(item.nextRunAt)}</small>
+                              <small>
+                                {item.schedule === 'manual'
+                                  ? '仅手动触发'
+                                  : nextRunText(item.nextRunAt)}
+                              </small>
                             </span>
                             <span className="dt-stack ow-outcome">
                               <span data-dt-state={item.enabled ? '已启用' : '已暂停'}>
@@ -909,7 +1136,7 @@ export default function AutomationsPage() {
                               className="btn"
                               onClick={() => void runAutomation(item, true)}
                               disabled={!!runBusy}
-                              title="手动试运行跳过预检，只产生预览记录"
+                              title="手动试运行：仅生成预演记录，跳过预检且不执行"
                             >
                               {runBusy === `${item.id}:dry` ? (
                                 <Loader2 className="page-spin" size={13} />
@@ -918,6 +1145,22 @@ export default function AutomationsPage() {
                               )}
                               {runBusy === `${item.id}:dry` ? '试运行中…' : '试运行'}
                             </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => openEdit(item)}
+                              disabled={!!itemBusy || !automationsEnabled}
+                              title="编辑任务"
+                            >
+                              <Pencil size={13} />
+                              编辑
+                            </button>
+                            <PrefSwitch
+                              checked={item.enabled}
+                              onChange={(next) => void toggleAutomation(item, next)}
+                              label={item.enabled ? `停用 ${item.name}` : `启用 ${item.name}`}
+                              disabled={!!itemBusy || !automationsEnabled}
+                            />
                           </div>
                         </div>
                       )
@@ -926,7 +1169,10 @@ export default function AutomationsPage() {
                 ) : null}
 
                 {selected ? (
-                  <section className="ow-rule-detail page-auto-detail">
+                  <section
+                    className="ow-rule-detail page-auto-detail page-reveal"
+                    key={selected.id}
+                  >
                     <div className="dt-heading dt-wrap">
                       <Clock size={16} />
                       <b className="dt-grow">{selected.name}</b>
@@ -936,7 +1182,54 @@ export default function AutomationsPage() {
                       <Pill tone={selected.schedule === 'manual' ? 'muted' : 'info'}>
                         {scheduleText(selected.schedule, selected.at, selected.weekday)}
                       </Pill>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => openEdit(selected)}
+                        disabled={!!itemBusy || !automationsEnabled}
+                      >
+                        <Pencil size={14} />
+                        编辑任务
+                      </button>
+                      <button
+                        type="button"
+                        className="btn page-danger"
+                        onClick={() => setRemoveConfirm(true)}
+                        disabled={!!itemBusy || !automationsEnabled}
+                      >
+                        <Trash2 size={14} />
+                        删除
+                      </button>
                     </div>
+                    {itemError ? <ErrorLine message={itemError} /> : null}
+                    {removeConfirm ? (
+                      <div className="dt-wrap ow-remove">
+                        <span className="dt-grow">
+                          删除「{selected.name}」及其运行记录？该操作不可撤销。
+                        </span>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setRemoveConfirm(false)}
+                          disabled={!!itemBusy}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="btn page-danger"
+                          onClick={() => void removeAutomation(selected)}
+                          disabled={!!itemBusy}
+                        >
+                          {itemBusy === `delete:${selected.id}` ? (
+                            <Loader2 className="page-spin" size={14} />
+                          ) : (
+                            <Trash2 size={14} />
+                          )}
+                          {itemBusy === `delete:${selected.id}` ? '删除中…' : '确认删除'}
+                        </button>
+                      </div>
+                    ) : null}
                     <div className="dt-detail ow-rule-info">
                       <div className="dt-wrap">
                         <b>{targetName(selected.owner)}</b>
@@ -952,14 +1245,18 @@ export default function AutomationsPage() {
                       <div className="page-auto-dates">
                         <span>周期：{scheduleText(selected.schedule, selected.at, selected.weekday)}</span>
                         <span>时区：{selected.timeZone}</span>
-                        <span>下次运行：{formatDateTime(selected.nextRunAt)}</span>
+                        <span>
+                          {scheduleAutoEnabled
+                            ? `下次运行：${formatDateTime(selected.nextRunAt)}`
+                            : `计划时刻（当前未开启运行时自动触发）：${formatDateTime(selected.nextRunAt)}`}
+                        </span>
                         <span>上次运行：{formatDateTime(selected.lastRunAt)}</span>
                       </div>
                       <div className="dt-wrap ow-simulate">
                         <div className="dt-stack dt-grow">
                           <small>
                             {selected.precheck?.command
-                              ? `预检 · ${selected.precheck.command} · ${selected.precheck.timeout ?? selected.timeout} 秒超时`
+                              ? `预检 · ${selected.precheck.command} · ${selected.precheck.timeout ?? selected.timeout} 秒超时 · 受管执行器未接入，正式运行将跳过并说明`
                               : '未设置预检'}
                           </small>
                           <small>
@@ -971,7 +1268,7 @@ export default function AutomationsPage() {
                           className="btn"
                           onClick={() => void runAutomation(selected, true)}
                           disabled={!!runBusy || !automationsEnabled}
-                          title="试运行跳过预检，只产生预览记录"
+                          title="试运行：仅生成预演记录，跳过预检且不执行指令"
                         >
                           {runBusy === `${selected.id}:dry` ? (
                             <Loader2 className="page-spin" size={14} />
@@ -985,7 +1282,7 @@ export default function AutomationsPage() {
                           className="btn primary"
                           onClick={() => void runAutomation(selected, false)}
                           disabled={!!runBusy || !automationsEnabled}
-                          title="正式运行会核对权限、执行预检并记录会话"
+                          title="正式运行：提交受控任务调度器（只读调查或普通回复），不会自动放权"
                         >
                           {runBusy === `${selected.id}:formal` ? (
                             <Loader2 className="page-spin" size={14} />
@@ -1035,7 +1332,7 @@ export default function AutomationsPage() {
                     ) : null}
                     {!runsLoading && !runsError && runs.length === 0 ? (
                       <small className="muted">
-                        暂无运行记录。试运行只产生预览记录；正式运行会按定义触发并记录对应会话。
+                        暂无运行记录。试运行只产生预演记录，不执行指令；正式运行由受控任务调度器真实执行并记录对应会话（不自动放权）。
                       </small>
                     ) : null}
 
@@ -1053,8 +1350,13 @@ export default function AutomationsPage() {
                                 {automationRunLabel(run.state)}
                               </span>
                               <span className="dt-grow ellipsis">
-                                #{run.runId} · {run.trigger || 'manual'} ·{' '}
-                                {formatDateTime(run.startedAt ?? run.createdAt)}
+                                #{run.runId} ·{' '}
+                                {run.trigger === 'scheduled'
+                                  ? '运行时定时触发'
+                                  : run.trigger === 'manual'
+                                    ? '手动触发'
+                                    : run.trigger || 'manual'}{' '}
+                                · {formatDateTime(run.startedAt ?? run.createdAt)}
                               </span>
                               <time>{formatDateTime(run.createdAt)}</time>
                             </summary>
@@ -1079,11 +1381,21 @@ export default function AutomationsPage() {
                                       : ''
                                   }`}
                                 </div>
+                              ) : run.state === 'skipped_precheck' ? (
+                                <small className="muted">
+                                  预检未执行：受管预检执行器尚未接入，未伪造退出码，也未启动受控回合。
+                                </small>
+                              ) : null}
+                              {((run as P1AutomationRun & { preview?: boolean }).preview || run.state === 'previewed') ? (
+                                <small className="muted">预演记录：未派发，也未执行任何指令。</small>
                               ) : null}
                               {run.error ? (
                                 <p className="page-notice page-notice--error">
                                   {run.error}
                                 </p>
+                              ) : null}
+                              {run.state === 'failed' && !run.conversationId ? (
+                                <small className="muted">本次正式运行未执行，也未创建会话。</small>
                               ) : null}
                               <div className="dt-wrap">
                                 <button

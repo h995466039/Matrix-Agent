@@ -1,5 +1,6 @@
 import type { ConversationProjection, WorkConversationListItem } from '../../types'
 import type { StudioConversationView } from '../types'
+import { deliveryGateBlockers } from '../views/viewUtils'
 import { firstLine } from './utils'
 
 export type PendingKind = 'decisions' | 'recovery' | 'delivery' | 'inputs' | 'hold'
@@ -189,7 +190,7 @@ export function collectPending(
     }
 
     let deliverySpecific = 0
-    for (const [index, blocker] of (projection.deliveryGate?.blockers ?? []).entries()) {
+    for (const [index, blocker] of deliveryGateBlockers(projection.deliveryGate).entries()) {
       deliverySpecific += 1
       add({
         id: `delivery:${cid}:${index}`,

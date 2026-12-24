@@ -719,41 +719,25 @@ function validateHttpUrl(raw: string): string {
   return value
 }
 
-function deterministicTools(transport: 'stdio' | 'http'): StudioMcpTool[] {
-  const inputSchema = (label: string): Record<string, unknown> => ({
-    type: 'object',
-    properties: {
-      query: { type: 'string', description: label },
-    },
-    required: ['query'],
-    additionalProperties: true,
-  })
-  const docs: StudioMcpTool = {
-    name: 'docs_lookup',
-    description: 'Look up documentation in the connected MCP server.',
-    inputSchema: inputSchema('Documentation search query'),
-    allowed: false,
-  }
-  if (transport === 'stdio') {
-    return [
-      docs,
-      {
-        name: 'repo_search',
-        description: 'Search repository files through the connected MCP server.',
-        inputSchema: inputSchema('Repository search query'),
-        allowed: false,
-      },
-    ]
-  }
-  return [
-    docs,
+function mcpClientUnavailable(
+  serverId: string,
+  transport: 'stdio' | 'http',
+  action: string,
+): ApiError {
+  return new ApiError(
+    501,
+    'CAPABILITY_UNSUPPORTED',
+    `MCP 服务器 ${serverId} 的配置已保存，但当前未接入受控 MCP 客户端，无法执行${action}。`,
+    `MCP server ${serverId} is configured, but no controlled MCP client is connected; ${action} is unavailable.`,
     {
-      name: 'issue_lookup',
-      description: 'Look up issues and work items in the connected MCP server.',
-      inputSchema: inputSchema('Issue search query'),
-      allowed: false,
+      serverId,
+      transport,
+      configured: true,
+      connected: false,
+      reason: 'mcp_client_unavailable',
+      action,
     },
-  ]
+  )
 }
 
 const REDACTED = '***'
@@ -1389,12 +1373,13 @@ export class StudioSkillsService {
     const enabled = body.enabled ?? true
     const projectId = body.projectId ?? null
     const target = body.target ?? null
+    const origin: 'local' | 'import' = hasSource ? 'import' : 'local'
     this.database
       .prepare(
         `INSERT INTO studio_skills(
           id, version, key, name, description, body, origin, enabled,
           project_id, target_json, metadata_json, created_at, updated_at
-        ) VALUES (?, 1, ?, ?, ?, ?, 'local', ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1402,6 +1387,7 @@ export class StudioSkillsService {
         parsed.name,
         parsed.description,
         parsed.body,
+        origin,
         enabled ? 1 : 0,
         projectId,
         target ? JSON.stringify(target) : null,
@@ -1790,7 +1776,7 @@ export class StudioSkillsService {
     return { removed: true }
   }
 
-  private assertConnectionUsable(row: StudioMcpServerRow): void {
+  private assertCredentialUsable(row: StudioMcpServerRow): void {
     if ((row.credential_ref ?? null) === 'missing') {
       throw new ApiError(
         422,
@@ -1798,24 +1784,6 @@ export class StudioSkillsService {
         `MCP 服务器 ${row.id} 缺少凭据。`,
         `MCP server ${row.id} is missing its credential.`,
         { serverId: row.id, credentialState: 'missing' },
-      )
-    }
-    if (row.transport === 'http' && (row.url ?? '').toLowerCase().includes('unreachable')) {
-      throw new ApiError(
-        502,
-        'MCP_UNREACHABLE',
-        `MCP 服务器 ${row.id} 无法连接。`,
-        `MCP server ${row.id} is unreachable.`,
-        { serverId: row.id, transport: row.transport },
-      )
-    }
-    if (row.transport === 'stdio' && (row.command ?? '').toLowerCase().includes('fail')) {
-      throw new ApiError(
-        502,
-        'MCP_UNREACHABLE',
-        `MCP 服务器 ${row.id} 无法连接。`,
-        `MCP server ${row.id} is unreachable.`,
-        { serverId: row.id, transport: row.transport },
       )
     }
   }
@@ -1834,31 +1802,11 @@ export class StudioSkillsService {
         { serverId, state: 'disabled' },
       )
     }
-    this.assertConnectionUsable(row)
-    const existing = parseTools(row.tools_json)
-    const previousByName = new Map(existing.map((tool) => [tool.name, tool]))
-    const discovered = deterministicTools(row.transport)
-    const merged: StudioMcpTool[] = discovered.map((tool) => {
-      const previous = previousByName.get(tool.name)
-      const sameSchema =
-        previous !== undefined &&
-        JSON.stringify(previous.inputSchema) === JSON.stringify(tool.inputSchema)
-      return { ...tool, allowed: sameSchema ? previous.allowed : false }
-    })
-    const changed = JSON.stringify(merged) !== JSON.stringify(existing)
-    const toolsRevision = changed ? Number(row.tools_revision) + 1 : Number(row.tools_revision)
-    const checkedAt = nowIso()
-    this.database
-      .prepare('UPDATE studio_mcp_servers SET tools_json = ?, tools_revision = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(merged), toolsRevision, checkedAt, row.id)
-    return {
-      state: 'ok' as const,
-      checkedAt,
-      reason: null,
-      connectionRevision: Number(row.connection_revision),
-      toolsRevision,
-      tools: merged,
-    }
+    this.assertCredentialUsable(row)
+    // No mature, controlled MCP client is wired into this backend yet. Keep the
+    // saved configuration intact and report the gap explicitly instead of
+    // fabricating tools or claiming a successful probe/sync.
+    throw mcpClientUnavailable(serverId, row.transport, '连接探测或工具同步')
   }
 
   /* ------------------------------- MCP calls ------------------------------ */
@@ -2002,53 +1950,9 @@ export class StudioSkillsService {
       )
     }
 
-    const simulate = body.arguments.simulate
-    let state: 'completed' | 'failed' | 'unknown'
-    let preview: string | null = null
-    let error: Record<string, unknown> | null = null
-    if (simulate === 'unknown') {
-      state = 'unknown'
-    } else if (simulate === 'fail') {
-      state = 'failed'
-      error = {
-        code: 'MCP_TOOL_FAILED',
-        message: `Tool ${tool.name} failed during simulated execution.`,
-      }
-    } else {
-      state = 'completed'
-      preview = `tool result for ${tool.name}: ${JSON.stringify(body.arguments)}`
-    }
-
-    const callId = makeId('MCALL')
-    const now = nowIso()
-    this.database
-      .prepare(
-        `INSERT INTO studio_mcp_calls(
-          id, cid, server_id, call_id, expected_server_version, tools_revision, connection_revision,
-          tool, arguments_json, target_json, project_ids_json, state, revision, preview, error_json,
-          created_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        callId,
-        conversationId,
-        server.id,
-        callId,
-        Number(body.expectedVersion),
-        Number(body.toolsRevision),
-        Number(server.connection_revision),
-        tool.name,
-        JSON.stringify(body.arguments),
-        JSON.stringify(body.target),
-        JSON.stringify(projectIds),
-        state,
-        preview,
-        error ? JSON.stringify(error) : null,
-        now,
-        now,
-        state === 'unknown' ? null : now,
-      )
-    return { callId, state }
+    // Tool authorization and scope are still validated above, but without a
+    // controlled MCP client no call may be executed or recorded as completed.
+    throw mcpClientUnavailable(server.id, server.transport, '工具调用')
   }
 
   getMcpCall(conversationId: string, callId: string) {

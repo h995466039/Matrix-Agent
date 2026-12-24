@@ -1,6 +1,6 @@
 {
   "name": "matrix-agent-backend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Matrix Agent local control-plane backend",
   "type": "module",
@@ -13,7 +13,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node scripts/start-local.mjs",
     "test": "node --import tsx --test --test-concurrency=1 test/**/*.test.ts",
-    "test:studio": "node --import tsx --test --test-concurrency=1 test/studio.test.ts test/studio-task.test.ts test/studio-modalities.test.ts test/studio-catalog.test.ts test/studio-locks.test.ts test/studio-scope.test.ts test/studio-spaces.test.ts test/studio-workflows.test.ts test/studio-tools.test.ts test/studio-skills.test.ts",
+    "test:studio": "node --import tsx --test --test-concurrency=1 \"test/studio*.test.ts\"",
     "test:v5": "node --import tsx --test --test-concurrency=1 test/work-conversation.test.ts test/m4-collaboration.test.ts test/auto-coordinator.test.ts",
     "smoke:cli": "tsx scripts/probe-cli.ts",
     "mcp": "node --import tsx src/mcp/stdio.ts"

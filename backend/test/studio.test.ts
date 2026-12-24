@@ -167,6 +167,12 @@ test('GET /api/v1/studio/capabilities reports protocol 1, reply feature, limits 
   assert.equal(data.features.directEngine, true)
   assert.equal(data.features.turnReasoning, true)
   assert.equal(data.features.visionInput, true)
+  assert.equal(data.features.git, true, 'real read-only Git tools remain enabled')
+  assert.equal(data.features.fork, false, 'fork has no real executor yet')
+  assert.equal(data.features.mcpClient, false, 'MCP client execution is unavailable')
+  assert.equal(data.features.terminal, false, 'terminal executor is unavailable')
+  assert.equal(data.features.ssh, false, 'SSH executor is unavailable')
+  assert.equal(data.features.browser, false, 'browser executor is unavailable')
   assert.deepEqual(data.limits, { projects: 20, body: 40_000, refs: 50, attachments: 20 })
   assert.equal(typeof data.catalogRevision, 'number')
   assert.ok(data.catalogRevision >= 1)
@@ -260,30 +266,35 @@ test('GET /api/v1/studio/targets returns seeded targets, supports kind/q filters
 
   // Opaque pagination cursor walks the whole catalog without duplicates.
   const total = allData.items.length
-  const page1 = await app.inject({ method: 'GET', url: '/api/v1/studio/targets?limit=2' })
-  assert.equal(page1.statusCode, 200, page1.body)
-  const page1Data = page1.json().data
-  assert.equal(page1Data.items.length, 2)
-  assert.equal(page1Data.nextCursor, '2')
-  const page2 = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/targets?limit=2&cursor=${page1Data.nextCursor}`,
-  })
-  assert.equal(page2.statusCode, 200, page2.body)
-  const page2Data = page2.json().data
-  assert.equal(page2Data.items.length, 2)
-  assert.equal(page2Data.nextCursor, '4')
-  const page3 = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/targets?limit=2&cursor=${page2Data.nextCursor}`,
-  })
-  assert.equal(page3.statusCode, 200, page3.body)
-  const page3Data = page3.json().data
-  assert.equal(page3Data.items.length, total - 4)
-  assert.equal(page3Data.nextCursor, null)
-  const pagedKeys = [...page1Data.items, ...page2Data.items, ...page3Data.items].map(
-    (item: any) => `${item.kind}:${item.id}`,
-  )
+  assert.ok(total >= 7, `seeded catalog includes both direct engine targets: ${total}`)
+  const piTarget = byKey.get('engine:eng-pi')
+  const dshTarget = byKey.get('engine:eng-dsh')
+  assert.ok(piTarget, 'engine target eng-pi is seeded')
+  assert.ok(dshTarget, 'engine target eng-dsh is seeded')
+  assert.equal(piTarget.harness, 'PI')
+  assert.equal(dshTarget.harness, 'DSH')
+  assert.deepEqual(piTarget.routes, ['reply', 'task'])
+  assert.deepEqual(dshTarget.routes, ['reply', 'task'])
+
+  const pagedKeys: string[] = []
+  let cursor: string | null = null
+  let pageIndex = 0
+  do {
+    const url = cursor
+      ? `/api/v1/studio/targets?limit=2&cursor=${cursor}`
+      : '/api/v1/studio/targets?limit=2'
+    const page = await app.inject({ method: 'GET', url })
+    assert.equal(page.statusCode, 200, page.body)
+    const pageData = page.json().data
+    if (pageIndex === 0) assert.equal(pageData.nextCursor, '2')
+    if (pageIndex === 1) assert.equal(pageData.nextCursor, '4')
+    assert.ok(pageData.items.length <= 2)
+    pagedKeys.push(...pageData.items.map((item: any) => `${item.kind}:${item.id}`))
+    cursor = pageData.nextCursor
+    pageIndex += 1
+    assert.ok(pageIndex < 10, 'pagination must terminate')
+  } while (cursor)
+  assert.equal(pagedKeys.length, total)
   assert.equal(new Set(pagedKeys).size, total)
 
   const missingConversation = await app.inject({
@@ -358,16 +369,13 @@ test('POST /api/v1/studio/conversations without input creates revision 0 solo co
   assert.deepEqual(created.members, [])
   assert.equal(created.receipt, null)
 
-  const disabledProjects = await postStudioConversation(
+  const unknownProject = await postStudioConversation(
     app,
     { projectIds: ['PRJ-any'] },
-    'create-projects-disabled-key',
+    'create-projects-unknown-key',
   )
-  assert.equal(disabledProjects.statusCode, 422, disabledProjects.body)
-  const disabledError = disabledProjects.json().error
-  assert.equal(disabledError.code, 'STUDIO_FEATURE_DISABLED')
-  assert.equal(disabledError.details.feature, 'attachProjects')
-  assert.equal(disabledError.details.operation, 'create')
+  assert.equal(unknownProject.statusCode, 404, unknownProject.body)
+  assert.equal(unknownProject.json().error.code, 'RESOURCE_NOT_FOUND')
 
   const disabledSpace = await postStudioConversation(
     app,
@@ -376,6 +384,7 @@ test('POST /api/v1/studio/conversations without input creates revision 0 solo co
   )
   assert.equal(disabledSpace.statusCode, 422, disabledSpace.body)
   assert.equal(disabledSpace.json().error.code, 'STUDIO_FEATURE_DISABLED')
+  assert.equal(disabledSpace.json().error.details.feature, 'spaceBinding')
 })
 
 test('Studio first reply input yields receipt, completed generation, projection, list summary, items and persisted item.updated events', async context => {

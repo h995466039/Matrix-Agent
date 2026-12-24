@@ -5,6 +5,7 @@ import {
   GitBranch,
   GitBranchPlus,
   GitCommitHorizontal,
+  GitCompare,
   History,
   LoaderCircle,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
   type GitActionName,
   type GitActionRequest,
   type GitActionResult,
+  type GitCompareResult,
   type GitDiffResult,
   type GitHistoryResult,
   type GitStatusResult,
@@ -70,6 +72,76 @@ function diffLineKind(line: string): 'add' | 'del' | 'hunk' | 'meta' | 'ctx' {
   return 'ctx'
 }
 
+interface BranchSwitchConfirmation {
+  branch: string
+  fromBranch: string
+  fromHead: string
+  indexDigest: string
+}
+
+interface ActionErrorNotice {
+  message: string
+  suggestion?: string
+  diagnostic?: string
+}
+
+/** Friendly 409 presentation; raw protocol details stay in the folded diagnostic. */
+function gitConflictNotice(error: P2ApiError, label: string): ActionErrorNotice {
+  const diagnostic = toolError(error)
+  switch (error.code) {
+    case 'VERSION_CONFLICT':
+      return {
+        message: `${label}失败：Git 状态在操作前已发生变化，本次操作未执行。`,
+        suggestion: '已重新读取最新分支、HEAD 与索引状态；请核对工作区与暂存区后重新操作。',
+        diagnostic,
+      }
+    case 'WRITER_LOCK_CONFLICT':
+      return {
+        message: `${label}失败：该项目正被其他会话写入锁定，本次操作未执行。`,
+        suggestion: '请等待其他会话完成或释放写锁，刷新状态后再重试。',
+        diagnostic,
+      }
+    case 'RESOURCE_IN_USE':
+      return {
+        message: `${label}失败：目标分支已存在，本次创建操作未执行。`,
+        suggestion: '请更换分支名称，或刷新分支列表后重试。',
+        diagnostic,
+      }
+    case 'ACTION_NOT_READY':
+      return {
+        message: `${label}失败：${
+          /[\u3400-\u9fff]/.test(error.message)
+            ? error.message
+            : '当前暂存区不满足操作条件。'
+        }`,
+        suggestion: '请先暂存要提交的文件，或刷新状态确认暂存区后再试。',
+        diagnostic,
+      }
+    case 'INVALID_STATE_TRANSITION':
+      return {
+        message: `${label}失败：当前工作树状态不允许该操作。`,
+        suggestion: '请先提交、暂存或清理未提交改动，刷新状态后再试。',
+        diagnostic,
+      }
+    default:
+      return {
+        message: `${label}失败：Git 状态发生冲突，本次操作未执行。`,
+        suggestion: '请核对刷新后的分支、工作树和暂存区状态后重试。',
+        diagnostic,
+      }
+  }
+}
+
+interface GitCompareView {
+  base: string
+  head: string
+  data: GitCompareResult
+}
+
+function isDirtyStatus(status: GitStatusResult): boolean {
+  return status.files.length > 0 || status.dirty === true || status.clean === false
+}
+
 export default function GitWorkbench({ conversationId }: { conversationId: string | null }) {
   if (!conversationId) {
     return <NoConversation detail="打开一个会话后即可查看与操作项目 Git。" />
@@ -91,12 +163,18 @@ function GitPanel({ conversationId }: { conversationId: string }) {
   const [history, setHistory] = useState<GitHistoryResult | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<ActionErrorNotice | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [commitMessage, setCommitMessage] = useState('')
   const [branchName, setBranchName] = useState('')
+  const [switchBranchName, setSwitchBranchName] = useState('')
+  const [switchConfirm, setSwitchConfirm] = useState<BranchSwitchConfirmation | null>(null)
+  const [compareBase, setCompareBase] = useState('')
+  const [compareHead, setCompareHead] = useState('')
+  const [compareView, setCompareView] = useState<GitCompareView | null>(null)
+  const [compareError, setCompareError] = useState<string | null>(null)
   const requestSeq = useRef(0)
 
   const refreshAll = useCallback(
@@ -170,6 +248,12 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     setSelectedPath(null)
     setCommitMessage('')
     setBranchName('')
+    setSwitchBranchName('')
+    setSwitchConfirm(null)
+    setCompareBase('')
+    setCompareHead('')
+    setCompareView(null)
+    setCompareError(null)
     if (!enabled) return
     void refreshAll()
     return () => {
@@ -181,6 +265,8 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     if (busy) return
     setActionError(null)
     setNotice(null)
+    setCompareError(null)
+    setSwitchConfirm(null)
     void refreshAll()
   }
 
@@ -218,6 +304,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     setBusy(busyKey)
     setActionError(null)
     setNotice(null)
+    setSwitchConfirm(null)
     try {
       const body: GitActionRequest = {
         scope: { conversationId, projectId },
@@ -237,11 +324,15 @@ function GitPanel({ conversationId }: { conversationId: string }) {
       if (action === 'create_branch') setBranchName('')
       await refreshAll(true)
     } catch (err) {
-      setActionError(`${label}失败：${toolError(err)}`)
-      if (err instanceof P2ApiError && err.status === 409) {
+      const conflict = err instanceof P2ApiError && err.status === 409
+      const actionNotice = conflict
+        ? gitConflictNotice(err, label)
+        : { message: `${label}失败：${toolError(err)}` }
+      setActionError(actionNotice)
+      if (conflict) {
         toast.warn(
           err.code === 'VERSION_CONFLICT' ? 'Git 状态已变化，已重新读取' : 'Git 操作未执行',
-          toolErrorBrief(err),
+          actionNotice.suggestion ?? toolErrorBrief(err),
         )
         await refreshAll(true)
       } else {
@@ -280,6 +371,162 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     void runGit(`unstage:${filePath}`, 'unstage', '取消暂存', { paths: [filePath] }, filePath)
   }
 
+  const submitSwitchRequest = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!projectId || !status || busy) return
+    const target = switchBranchName.trim()
+    if (!target) {
+      toast.warn('请填写目标分支名称', '例如 feature/checkout')
+      return
+    }
+    if (!status.head) {
+      toast.warn('无法切换分支', '项目还没有提交（缺少 HEAD）。')
+      return
+    }
+    if (isDirtyStatus(status)) {
+      setSwitchConfirm(null)
+      toast.warn('工作区有未提交改动，禁止切换分支', '请先提交、暂存或清理改动；不会覆盖脏工作区。')
+      return
+    }
+    if (target === status.branch) {
+      setSwitchConfirm(null)
+      toast.warn('已经位于目标分支', target)
+      return
+    }
+
+    setBusy('switch-check')
+    setActionError(null)
+    setNotice(null)
+    try {
+      // Re-read before asking for confirmation so a dirty/moved tree never reaches checkout.
+      const fresh = await p2Api.gitStatus(conversationId, projectId)
+      if (isDirtyStatus(fresh)) {
+        setSwitchConfirm(null)
+        toast.warn('工作区有未提交改动，禁止切换分支', '请先提交、暂存或清理改动；不会覆盖脏工作区。')
+        await refreshAll(true)
+        return
+      }
+      if (!fresh.head) {
+        setSwitchConfirm(null)
+        toast.warn('无法切换分支', '项目还没有提交（缺少 HEAD）。')
+        await refreshAll(true)
+        return
+      }
+      if (fresh.head !== status.head || fresh.indexDigest !== status.indexDigest) {
+        setSwitchConfirm(null)
+        toast.warn('Git 状态已变化，请确认后重试', '已重新读取最新状态。')
+        await refreshAll(true)
+        return
+      }
+      if (target === fresh.branch) {
+        setSwitchConfirm(null)
+        toast.warn('已经位于目标分支', target)
+        return
+      }
+      setSwitchConfirm({
+        branch: target,
+        fromBranch: fresh.branch,
+        fromHead: fresh.head,
+        indexDigest: fresh.indexDigest,
+      })
+    } catch (err) {
+      setSwitchConfirm(null)
+      setActionError({ message: `读取 Git 状态失败：${toolError(err)}` })
+      toast.error('无法确认切换分支条件', err)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const confirmBranchSwitch = async () => {
+    if (!projectId || !switchConfirm || busy) return
+    const target = switchConfirm.branch
+    setBusy('switch')
+    setActionError(null)
+    setNotice(null)
+    try {
+      // Guard again at confirmation time: external edits must cancel, never be overwritten.
+      const fresh = await p2Api.gitStatus(conversationId, projectId)
+      if (isDirtyStatus(fresh)) {
+        setSwitchConfirm(null)
+        toast.warn('工作区有未提交改动，已取消切换', '请先提交、暂存或清理改动；不会覆盖脏工作区。')
+        await refreshAll(true)
+        return
+      }
+      if (
+        !fresh.head ||
+        fresh.head !== switchConfirm.fromHead ||
+        fresh.indexDigest !== switchConfirm.indexDigest
+      ) {
+        setSwitchConfirm(null)
+        toast.warn('Git 状态已变化，已重新读取', '请确认最新分支和工作树状态后再切换。')
+        await refreshAll(true)
+        return
+      }
+      const res: GitActionResult = await p2Api.gitAction(conversationId, {
+        scope: { conversationId, projectId },
+        action: 'switch_branch',
+        expectedHead: fresh.head,
+        indexDigest: fresh.indexDigest,
+        branch: target,
+      })
+      setStatus((prev) =>
+        prev ? { ...prev, branch: res.branch, head: res.head, indexDigest: res.indexDigest } : prev,
+      )
+      const summary = res.summary ?? `切换到分支 ${target}`
+      setNotice(summary)
+      setSwitchConfirm(null)
+      setSwitchBranchName('')
+      toast.success(summary, target)
+      await refreshAll(true)
+    } catch (err) {
+      setSwitchConfirm(null)
+      const conflict = err instanceof P2ApiError && err.status === 409
+      const actionNotice = conflict
+        ? gitConflictNotice(err, '切换分支')
+        : { message: `切换分支失败：${toolError(err)}` }
+      setActionError(actionNotice)
+      if (conflict) {
+        toast.warn(
+          err.code === 'VERSION_CONFLICT' ? 'Git 状态已变化，已重新读取' : 'Git 操作未执行',
+          actionNotice.suggestion ?? toolErrorBrief(err),
+        )
+        await refreshAll(true)
+      } else {
+        toast.error('切换分支失败', err)
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const submitCompare = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!projectId || busy) return
+    const base = compareBase.trim()
+    const head = compareHead.trim()
+    if (!base || !head) {
+      toast.warn('请填写比较基准与目标引用', '例如基准 main、目标 feature/checkout。')
+      return
+    }
+    setBusy('compare')
+    setCompareError(null)
+    setActionError(null)
+    setNotice(null)
+    try {
+      const data = await p2Api.gitCompare(conversationId, projectId, base, head)
+      setCompareView({ base, head, data })
+      setCompareError(null)
+      toast.success('比较完成', `${base}...${head} · ${data.commits.length} 个提交 · ${data.files.length} 个文件`)
+    } catch (err) {
+      setCompareView(null)
+      setCompareError(toolError(err))
+      toast.error('比较失败', err)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const diffLines = useMemo(() => {
     const raw = diff?.diff ?? ''
     if (!raw) return []
@@ -303,7 +550,14 @@ function GitPanel({ conversationId }: { conversationId: string }) {
   }
 
   const busyNow = busy !== null
-  const dirty = status ? status.files.length > 0 || status.dirty === true || status.clean === false : false
+  const dirty = status ? isDirtyStatus(status) : false
+  const switchBlockedReason = !status
+    ? '尚未读取 Git 状态。'
+    : !status.head
+      ? '项目还没有提交（缺少 HEAD），无法切换分支。'
+      : dirty
+        ? '工作区有未提交改动；为防止覆盖，切换分支已禁用。请先提交、暂存或清理改动。'
+        : null
 
   return (
     <div className="mt" aria-label="Git 工作台">
@@ -324,7 +578,20 @@ function GitPanel({ conversationId }: { conversationId: string }) {
 
       {actionError ? (
         <div className="mt-pad">
-          <Notice tone="error">{actionError}</Notice>
+          <Notice tone="error">
+            <div className="mt-action-error">
+              <span className="mt-action-error__summary">{actionError.message}</span>
+              {actionError.suggestion ? (
+                <span className="mt-action-error__hint">处理建议：{actionError.suggestion}</span>
+              ) : null}
+              {actionError.diagnostic ? (
+                <details className="mt-action-error__raw">
+                  <summary>查看诊断信息</summary>
+                  <pre>{actionError.diagnostic}</pre>
+                </details>
+              ) : null}
+            </div>
+          </Notice>
         </div>
       ) : null}
 
@@ -485,6 +752,134 @@ function GitPanel({ conversationId }: { conversationId: string }) {
             )}
           </section>
 
+          <section className="mt-card" aria-label="比较">
+            <div className="mt-card__head">
+              <h4 className="mt-title">
+                <GitCompare size={14} aria-hidden="true" /> 比较
+              </h4>
+              <Pill tone="neutral">只读</Pill>
+              <span className="mt-grow" />
+              {busy === 'compare' ? <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> : null}
+            </div>
+            <form className="mt-compare-form" onSubmit={(event) => void submitCompare(event)}>
+              <label className="mt-field">
+                <span>基准 base</span>
+                <input
+                  className="mt-input"
+                  value={compareBase}
+                  onChange={(event) => setCompareBase(event.target.value)}
+                  placeholder="main / HEAD~1 / 提交"
+                  aria-label="比较基准 base"
+                  maxLength={120}
+                  disabled={busyNow}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="mt-field">
+                <span>目标 head</span>
+                <input
+                  className="mt-input"
+                  value={compareHead}
+                  onChange={(event) => setCompareHead(event.target.value)}
+                  placeholder="feature/checkout / HEAD"
+                  aria-label="比较目标 head"
+                  maxLength={120}
+                  disabled={busyNow}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <div className="mt-compare-actions">
+                <button
+                  type="submit"
+                  className="mt-btn"
+                  disabled={
+                    busyNow || compareBase.trim().length === 0 || compareHead.trim().length === 0
+                  }
+                >
+                  {busy === 'compare' ? (
+                    <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                  ) : (
+                    <GitCompare size={14} aria-hidden="true" />
+                  )}
+                  比较
+                </button>
+              </div>
+            </form>
+            <small className="mt-muted">
+              支持分支名、HEAD、HEAD~1 或提交哈希；比较只读，不改变工作区与当前分支。
+            </small>
+            {compareError ? <Notice tone="error">{compareError}</Notice> : null}
+            {compareView ? (
+              <div className="mt-compare-result" role="region" aria-label="比较结果">
+                <div className="mt-compare-summary">
+                  <span className="mt-meta-text">
+                    <code className="mt-code" title={compareView.base}>
+                      {compareView.base}
+                    </code>
+                    <span aria-hidden="true">→</span>
+                    <code className="mt-code" title={compareView.head}>
+                      {compareView.head}
+                    </code>
+                  </span>
+                  <Pill tone="neutral">
+                    {compareView.data.baseCommit.slice(0, 7)} → {compareView.data.headCommit.slice(0, 7)}
+                  </Pill>
+                  <Pill tone={compareView.data.commits.length > 0 ? 'warn' : 'ok'}>
+                    {compareView.data.commits.length} 个提交
+                  </Pill>
+                  <Pill tone={compareView.data.files.length > 0 ? 'warn' : 'ok'}>
+                    {compareView.data.files.length} 个文件
+                  </Pill>
+                </div>
+                {compareView.data.commits.length > 0 ? (
+                  <ul className="mt-commits">
+                    {compareView.data.commits.map((commit) => (
+                      <li key={commit.hash} className="mt-commit">
+                        <code className="mt-commit__hash" title={commit.hash}>
+                          {commit.hash.slice(0, 7)}
+                        </code>
+                        <div className="mt-commit__body">
+                          <span className="mt-commit__subject">
+                            {commit.subject || '（无提交信息）'}
+                          </span>
+                          <small className="mt-muted">
+                            {commit.author || '未知作者'}
+                            {commit.time ? ` · ${formatShortTime(commit.time)}` : ''}
+                          </small>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-muted mt-small">两个引用之间没有独有提交。</p>
+                )}
+                {compareView.data.files.length > 0 ? (
+                  <ul className="mt-compare-files" aria-label="比较差异文件">
+                    {compareView.data.files.map((file) => (
+                      <li
+                        key={`${file.oldPath ?? ''}:${file.path}`}
+                        className="mt-compare-file"
+                      >
+                        <FileCode size={13} aria-hidden="true" />
+                        <code className="mt-code">{file.path}</code>
+                        {file.oldPath ? (
+                          <span className="mt-muted">来自 {file.oldPath}</span>
+                        ) : null}
+                        <Pill tone={fileTone(file.status)}>{fileLabel(file.status)}</Pill>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-muted mt-small">没有文件差异。</p>
+                )}
+              </div>
+            ) : !compareError ? (
+              <p className="mt-muted mt-small">输入基准与目标引用后比较提交与文件差异。</p>
+            ) : null}
+          </section>
+
           <section className="mt-card" aria-label="提交与分支">
             <div className="mt-card__head">
               <h4 className="mt-title">
@@ -543,6 +938,94 @@ function GitPanel({ conversationId }: { conversationId: string }) {
                 创建分支
               </button>
             </form>
+            <div className="mt-divider" role="separator" />
+            <div className="mt-subsection" aria-label="切换分支">
+              <div className="mt-card__head">
+                <h4 className="mt-title">
+                  <GitBranch size={14} aria-hidden="true" /> 切换分支
+                </h4>
+                <Pill tone="blue">当前 {status.branch || 'HEAD'}</Pill>
+                {switchConfirm ? <Pill tone="warn">等待确认</Pill> : null}
+              </div>
+              <form className="mt-inline-form" onSubmit={(event) => void submitSwitchRequest(event)}>
+                <input
+                  className="mt-input"
+                  value={switchBranchName}
+                  onChange={(event) => {
+                    setSwitchBranchName(event.target.value)
+                    setSwitchConfirm(null)
+                  }}
+                  placeholder="目标分支名称，例如 feature/checkout"
+                  aria-label="目标分支名称"
+                  maxLength={120}
+                  disabled={busyNow || Boolean(switchBlockedReason)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  title={switchBlockedReason ?? '输入要切换到的本地分支名称'}
+                />
+                <button
+                  type="submit"
+                  className="mt-btn"
+                  disabled={
+                    busyNow || Boolean(switchBlockedReason) || switchBranchName.trim().length === 0
+                  }
+                  title={switchBlockedReason ?? '先确认，再切换分支'}
+                >
+                  {busy === 'switch-check' ? (
+                    <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                  ) : (
+                    <GitBranch size={14} aria-hidden="true" />
+                  )}
+                  切换分支
+                </button>
+              </form>
+              {switchBlockedReason ? (
+                <Notice tone="warn">{switchBlockedReason}</Notice>
+              ) : (
+                <small className="mt-muted">
+                  切换前会再次确认工作区干净且 HEAD、索引摘要未变化；仅执行本地分支切换，不覆盖未提交改动。
+                </small>
+              )}
+              {switchConfirm ? (
+                <div className="mt-confirm" role="group" aria-label="确认切换分支">
+                  <div className="mt-confirm__head">
+                    <strong>确认切换到 {switchConfirm.branch}？</strong>
+                    <Pill tone="warn">需确认</Pill>
+                  </div>
+                  <p className="mt-confirm__text">
+                    当前分支 <code>{switchConfirm.fromBranch}</code>（HEAD{' '}
+                    <code title={switchConfirm.fromHead}>{switchConfirm.fromHead.slice(0, 7)}</code>
+                    ，索引{' '}
+                    <code title={switchConfirm.indexDigest}>
+                      {switchConfirm.indexDigest.slice(0, 8)}
+                    </code>
+                    ）将切换到 <code>{switchConfirm.branch}</code>。
+                    确认时会重新读取 Git 状态；若工作区变脏或状态变化将取消，不会覆盖未提交改动。
+                  </p>
+                  <div className="mt-confirm__actions">
+                    <button
+                      type="button"
+                      className="mt-btn"
+                      onClick={() => setSwitchConfirm(null)}
+                      disabled={busyNow}
+                    >
+                      取消切换
+                    </button>
+                    <button
+                      type="button"
+                      className="mt-btn mt-btn-danger"
+                      onClick={() => void confirmBranchSwitch()}
+                      disabled={busyNow || dirty || !status.head}
+                    >
+                      {busy === 'switch' ? (
+                        <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                      ) : null}
+                      确认切换
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </section>
 
           <section className="mt-card" aria-label="提交历史">

@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs'
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -19,10 +20,75 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tauriDir = path.join(root, 'src-tauri')
 const resourcesDir = path.join(tauriDir, 'resources')
 const outputRoot = path.join(root, 'artifacts', 'desktop')
+const runtimeEntries = ['data', 'logs', 'webview']
+const channelPattern = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$/
+const reservedWindowsNames = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 
 function fail(message) {
   console.error(`[portable] ${message}`)
   process.exit(1)
+}
+
+function lstatIfExists(target) {
+  try {
+    return lstatSync(target)
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    fail(`cannot inspect ${path.relative(root, target)}: ${error?.message || error}`)
+  }
+}
+
+function assertNoLinksInOutputPath(directory) {
+  const relative = path.relative(root, directory)
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    fail('unsafe output directory')
+  }
+  let current = root
+  for (const segment of relative.split(path.sep)) {
+    current = path.join(current, segment)
+    const info = lstatIfExists(current)
+    if (!info) break
+    if (info.isSymbolicLink()) {
+      fail(`refusing to use symlinked or junction output path: ${path.relative(root, current)}`)
+    }
+    if (!info.isDirectory()) {
+      fail(`output path component is not a directory: ${path.relative(root, current)}`)
+    }
+  }
+}
+
+function resolveOutputDir() {
+  const channel = process.env.MATRIX_PORTABLE_CHANNEL
+  if (channel === undefined || channel === '') {
+    return outputRoot
+  }
+  if (
+    channel === '.' ||
+    channel === '..' ||
+    channel.includes('..') ||
+    !channelPattern.test(channel) ||
+    reservedWindowsNames.test(channel)
+  ) {
+    fail(
+      'MATRIX_PORTABLE_CHANNEL must be a single safe directory name (letters, digits, ".", "_", "-"; no path separators or traversal)',
+    )
+  }
+  const outputDir = path.resolve(outputRoot, channel)
+  if (path.dirname(outputDir) !== path.resolve(outputRoot) || path.basename(outputDir) !== channel) {
+    fail('MATRIX_PORTABLE_CHANNEL escapes the portable output root')
+  }
+  return outputDir
+}
+
+function assertSafeOutputFile(file, label) {
+  const info = lstatIfExists(file)
+  if (!info) return
+  if (info.isSymbolicLink()) {
+    fail(`refusing to write ${label} through a symlink or junction: ${path.relative(root, file)}`)
+  }
+  if (!info.isFile()) {
+    fail(`${label} output path is not a regular file: ${path.relative(root, file)}`)
+  }
 }
 
 function requireFile(file, label) {
@@ -68,9 +134,9 @@ function powershellLiteral(value) {
   return `'${value.replaceAll("'", "''")}'`
 }
 
-function createZip(folderName, zipPath) {
+function createZip(folderPath, zipPath) {
+  assertSafeOutputFile(zipPath, 'archive')
   rmSync(zipPath, { force: true })
-  const folderPath = path.join(outputRoot, folderName)
   const script = [
     "$ProgressPreference = 'SilentlyContinue';",
     "$ErrorActionPreference = 'Stop';",
@@ -120,8 +186,34 @@ requireDirectory(path.join(resourcesDir, 'backend', 'node_modules'), 'Backend pr
 requireFile(path.join(resourcesDir, 'frontend', 'dist', 'index.html'), 'Bundled frontend')
 requireFile(path.join(resourcesDir, 'node', 'node.exe'), 'Bundled Node runtime')
 
-const stagingDir = path.join(outputRoot, folderName)
-if (!stagingDir.startsWith(outputRoot + path.sep)) fail('unsafe staging directory')
+const outputDir = resolveOutputDir()
+const stagingDir = path.join(outputDir, folderName)
+assertNoLinksInOutputPath(outputDir)
+
+const zipPath = path.join(outputDir, zipName)
+const manifestPath = path.join(outputDir, manifestName)
+const checksumPath = path.join(outputDir, checksumName)
+assertSafeOutputFile(zipPath, 'archive')
+assertSafeOutputFile(manifestPath, 'manifest')
+assertSafeOutputFile(checksumPath, 'checksum')
+
+const existingStaging = lstatIfExists(stagingDir)
+if (existingStaging) {
+  if (existingStaging.isSymbolicLink()) {
+    fail(`refusing to delete symlinked or junction staging directory: ${path.relative(root, stagingDir)}`)
+  }
+  if (!existingStaging.isDirectory()) {
+    fail(`staging path exists but is not a directory: ${path.relative(root, stagingDir)}`)
+  }
+  const runtimeData = runtimeEntries.filter((name) =>
+    Boolean(lstatIfExists(path.join(stagingDir, name))),
+  )
+  if (runtimeData.length > 0) {
+    fail(
+      `refusing to delete staging directory containing runtime data (${runtimeData.join(', ')}): ${path.relative(root, stagingDir)}. Move the portable build or set MATRIX_PORTABLE_CHANNEL to a new single-segment directory name.`,
+    )
+  }
+}
 
 rmSync(stagingDir, { recursive: true, force: true })
 mkdirSync(stagingDir, { recursive: true })
@@ -158,9 +250,18 @@ const readme = [
   '- 退出应用后再移动或删除本目录。删除本目录可清理便携版数据、日志与浏览器缓存，但不会删除你的仓库或 Worktree 目录。',
   '- 也可通过环境变量 RELAY_DESKTOP_DATA_DIR / RELAY_DESKTOP_LOG_DIR / RELAY_DESKTOP_WEBVIEW_DIR 覆盖数据、日志与浏览器缓存位置。',
   '',
+  '模型与外部引擎',
+  '- 本安装包不内置任何模型、云端账号或额度，也不附带 OpenCode、PI、DSH 等外部 CLI/引擎。',
+  '- 首次启动默认进入演示模式：回复由本地离线演示模板生成，不发送到外部服务；界面横幅与来源徽标会标明“演示模式/演示”，演示回复不代表真实模型可用性。',
+  '- 接入真实模型需自行准备并遵守相应账号、计费与数据边界：',
+  '  · OpenCode Go：需另行安装 OpenCode v2 并完成本机登录（例如在终端登录 OpenCode Go），且 opencode CLI 位于 PATH 中供应用检测；Matrix Studio 不读取、不验证登录状态或额度，实际可用性取决于你的安装、登录与额度，该固定目标仅用于普通文本回复。',
+  '  · PI / DSH 本地工程引擎：需分别另行安装对应本机引擎/CLI 并完成各自配置；本包不提供引擎、模型或凭据，缺少引擎时相关任务会失败并提示，不会伪造成功。',
+  '  · HTTP 供应商：可在“设置 → 智能与模型 → 供应商”配置 OpenAI 兼容协议服务地址；本机无密钥回环服务可留空凭据引用，外部 HTTPS 密钥仅通过后端环境变量引用 env:MATRIX_STUDIO_KEY_<NAME> 与 MATRIX_STUDIO_URL_<NAME> 提供，页面不接收、不保存明文密钥。保存后按“测试连接 → 探测模型 → 导入所选”接入，并在新会话中显式选择真实模型。',
+  '- 只有显式选择真实模型/引擎并发送后才会调用对应服务或消耗账号额度；模型能力、配额与计费由相应提供方决定。',
+  '',
   '网络与限制',
-  '- 仅监听本机 127.0.0.1:4080。若 4080 已有健康的 Matrix Relay/Agent，将复用该实例及其数据；被其它程序占用时会提示并退出。',
-  '- 当前构建未做代码签名；Windows SmartScreen 可能提示，请核对来源和 SHA-256 后选择“更多信息 -> 仍要运行”。',
+  '- 仅监听本机 127.0.0.1:4080。同一解压目录和版本的 Matrix Agent 再次启动时，会还原并激活已运行的主窗口后正常退出，不会创建第二个后端或 WebView；不同目录或不同版本的副本互不复用窗口和数据。若 4080 已被其它程序或其它副本占用，会显示中文提示并正常退出，不会复用其数据。',
+  '- 当前构建未做代码签名，Windows SmartScreen 可能提示。请仅从可信来源获取本包，并在运行前向发布方核对 SHA-256；无法确认来源可信时请勿运行。',
   '- 本版本不含自动更新；升级时退出应用，用新版目录替换旧版程序，并保留需要的数据。',
   '',
 ].join('\r\n')
@@ -186,9 +287,8 @@ for (const forbidden of ['data', 'logs']) {
   }
 }
 
-mkdirSync(outputRoot, { recursive: true })
-const zipPath = path.join(outputRoot, zipName)
-const zipTool = createZip(folderName, zipPath)
+mkdirSync(outputDir, { recursive: true })
+const zipTool = createZip(stagingDir, zipPath)
 
 const exeStats = statSync(stagedExe)
 const relayStats = directoryStats(path.join(stagingDir, 'relay'))
@@ -226,12 +326,12 @@ const manifest = {
   },
 }
 writeFileSync(
-  path.join(outputRoot, manifestName),
+  manifestPath,
   `${JSON.stringify(manifest, null, 2)}\n`,
   'utf8',
 )
 writeFileSync(
-  path.join(outputRoot, checksumName),
+  checksumPath,
   `${archiveSha256}  ${zipName}\n`,
   'utf8',
 )

@@ -45,6 +45,14 @@ if (prompt.includes('MODE:BAD_REASON')) {
   process.exit(0)
 }
 
+if (prompt.includes('MODE:SANDBOX_FAILURE')) {
+  const message =
+    'sandbox-local: windows-acl workspace grant failed: Win32Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(workspace).'
+  process.stderr.write(`dsh: ${message}\n`)
+  emit({ type: 'error', message })
+  process.exit(1)
+}
+
 if (prompt.includes('MODE:SLEEP')) {
   process.stderr.write('fake-dsh: sleeping\n')
   const timer = setInterval(() => {}, 1000)

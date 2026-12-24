@@ -3,6 +3,7 @@ import {
   Folder,
   KeyRound,
   LoaderCircle,
+  Lock,
   Plus,
   Plug,
   RefreshCw,
@@ -15,7 +16,6 @@ import {
   p2Api,
   type SshHost,
   type SshHostInput,
-  type SshTestResult,
 } from '../../features/studio/p2/p2Api'
 import {
   Loading,
@@ -35,12 +35,6 @@ interface HostForm {
   auth: SshHostInput['auth']
   credentialRef: string
   dir: string
-}
-
-interface HostTestState {
-  ok: boolean
-  result?: SshTestResult
-  error?: string
 }
 
 const EMPTY_FORM: HostForm = {
@@ -76,8 +70,6 @@ export default function SshSettings() {
   const [form, setForm] = useState<HostForm>(EMPTY_FORM)
   const [formError, setFormError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  const [testingId, setTestingId] = useState<string | null>(null)
-  const [tests, setTests] = useState<Record<string, HostTestState>>({})
   const requestSeq = useRef(0)
 
   const loadHosts = useCallback(
@@ -163,46 +155,39 @@ export default function SshSettings() {
     }
   }
 
-  const testHost = async (host: SshHost) => {
-    if (testingId) return
-    const key = hostKey(host)
-    setTestingId(key)
-    setTests((prev) => {
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
-    try {
-      const result = await p2Api.testSshHost(key, host.version)
-      setTests((prev) => ({ ...prev, [key]: { ok: result.state === 'ok', result } }))
-      if (result.fingerprint) {
-        setHosts((prev) =>
-          prev.map((item) => (hostKey(item) === key ? { ...item, fingerprint: result.fingerprint } : item)),
-        )
-      }
-      if (result.state === 'ok') {
-        toast.success(
-          'SSH 主机测试通过',
-          `${host.name}${result.latencyMs !== undefined ? ` · ${result.latencyMs} ms` : ''}`,
-        )
-      } else {
-        toast.warn('SSH 主机测试未通过', result.reason ?? result.state)
-      }
-      void loadHosts(false)
-    } catch (err) {
-      setTests((prev) => ({ ...prev, [key]: { ok: false, error: toolError(err) } }))
-      if (err instanceof P2ApiError && err.status === 409) {
-        toast.warn('主机版本已变化，已重新读取', toolErrorBrief(err))
-        void loadHosts(false)
-      } else {
-        toast.error('测试 SSH 主机失败', err)
-      }
-    } finally {
-      setTestingId(null)
-    }
-  }
-
   const submitDisabled = creating || !enabled
+
+  if (!enabled) {
+    return (
+      <section
+        className="mt-settings"
+        aria-labelledby="mt-ssh-title"
+        data-ssh-state="unavailable"
+      >
+        <div className="mt-settings__head">
+          <div className="mt-settings__heading">
+            <h3 id="mt-ssh-title">
+              <Server size={15} aria-hidden="true" /> SSH 主机
+            </h3>
+            <small>SSH 主机管理当前未开放，配置界面不可用。</small>
+          </div>
+        </div>
+        <div
+          className="mt-settings__unavailable mt-empty mt-empty--card"
+          role="status"
+        >
+          <span className="mt-empty__icon" aria-hidden="true">
+            <Lock size={20} />
+          </span>
+          <strong>SSH 主机管理未开放（已禁用）</strong>
+          <span>
+            当前服务 features.ssh=false：SSH 主机配置接口不可从界面进入，无法读取、保存、测试或连接主机。
+            请联系部署管理员启用 SSH 能力后再使用，或通过系统 SSH 客户端处理。
+          </span>
+        </div>
+      </section>
+    )
+  }
 
   return (
     <section className="mt-settings" aria-labelledby="mt-ssh-title">
@@ -211,7 +196,7 @@ export default function SshSettings() {
           <h3 id="mt-ssh-title">
             <Server size={15} aria-hidden="true" /> SSH 主机
           </h3>
-          <small>管理全局 SSH 主机；测试连通性并固定主机指纹。</small>
+          <small>管理全局 SSH 主机配置；当前部署未配置受控 SSH 执行器，连接测试与隧道不可用。</small>
         </div>
         <div className="mt-row">
           <button
@@ -237,9 +222,10 @@ export default function SshSettings() {
         </div>
       </div>
 
-      {!enabled ? (
-        <Notice tone="warn">当前服务未启用 SSH 主机管理。</Notice>
-      ) : formOpen ? (
+      <Notice tone="warn">
+        当前部署未配置受控 SSH 执行器：可保存主机配置，但连接测试、SSH 连接与端口转发不可用，后端会拒绝并提示。请通过工程任务或系统 SSH 客户端处理。
+      </Notice>
+      {formOpen ? (
         <form className="mt-host-form" onSubmit={(event) => void submitHost(event)} noValidate>
           <div className="mt-card__head">
             <h4 className="mt-title">
@@ -401,15 +387,13 @@ export default function SshSettings() {
             <Server size={20} aria-hidden="true" />
           </span>
           <strong>还没有 SSH 主机</strong>
-          <span>点击「添加主机」录入主机信息，添加后可测试连接并记录指纹。</span>
+          <span>点击「添加主机」录入主机配置；当前部署仅支持保存配置，不提供受控连接测试。</span>
         </div>
       ) : (
         <div className="mt-hosts">
           {error ? <Notice tone="error">{error}</Notice> : null}
           {hosts.map((host) => {
             const key = hostKey(host)
-            const test = tests[key]
-            const testing = testingId === key
             return (
               <article key={key} className="mt-host">
                 <div className="mt-host__head">
@@ -428,15 +412,11 @@ export default function SshSettings() {
                   <button
                     type="button"
                     className="mt-btn"
-                    onClick={() => void testHost(host)}
-                    disabled={testingId !== null || creating}
+                    disabled
+                    title="当前部署未配置受控 SSH 执行器，连接测试不可用；请通过工程任务或系统 SSH 客户端处理。"
                   >
-                    {testing ? (
-                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-                    ) : (
-                      <Plug size={14} aria-hidden="true" />
-                    )}
-                    测试连接
+                    <Plug size={14} aria-hidden="true" />
+                    测试连接（不可用）
                   </button>
                 </div>
                 <div className="mt-host__facts">
@@ -472,23 +452,6 @@ export default function SshSettings() {
                   ) : null}
                   <span className="mt-fact mt-muted">ID {key}</span>
                 </div>
-                {test ? (
-                  test.result ? (
-                    <Notice tone={test.ok ? 'ok' : 'warn'}>
-                      测试结果：{test.result.state}
-                      {test.result.latencyMs !== undefined ? ` · ${test.result.latencyMs} ms` : ''}
-                      {test.result.fingerprint ? (
-                        <>
-                          {' '}
-                          · 指纹 <code>{test.result.fingerprint}</code>
-                        </>
-                      ) : null}
-                      {test.result.reason ? ` · ${test.result.reason}` : ''}
-                    </Notice>
-                  ) : (
-                    <Notice tone="error">测试失败：{test.error}</Notice>
-                  )
-                ) : null}
               </article>
             )
           })}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Bot,
   Boxes,
@@ -8,6 +8,7 @@ import {
   Inbox,
   LibraryBig,
   MessageSquare,
+  MoreHorizontal,
   PenLine,
   Plus,
   Search,
@@ -20,7 +21,153 @@ import {
 import { useStudio, useStudioActions } from '../store'
 import { formatShortTime, isDraftKey, targetKeyOf } from '../types'
 import { collectPending, pendingTotal } from './pending'
+import { animateNavList, NAV_MOTION_EASE, prefersReducedMotion } from './motion'
+import DirectorySheet, { type NavDirectoryRequest } from './DirectorySheet'
 import { firstLine, modLabel, resolveScope, targetKindLabel } from './utils'
+
+const FIT_RANK: Record<string, number> = {
+  botList: 3,
+  repoList: 4,
+  agentList: 5,
+  projects: 7,
+}
+
+interface FitRow {
+  row: HTMLElement
+  group: HTMLElement
+  branch: HTMLElement | null
+  children: HTMLElement[]
+}
+
+interface FitChoice {
+  element: HTMLElement
+  cost: number
+  rank: number
+  parent?: FitRow
+}
+
+/**
+ * Port of prototype `fitSidebar()`: show as many whole rows as the live nav
+ * pane can hold. Expanded bots reserve their row + focused child, then rows
+ * are admitted by priority (focused list, expanded bot, active row, section).
+ * Rows that do not fit stay in the DOM hidden so `更多` controls can open the
+ * full directory side sheets.
+ */
+function fitSidebarDom(tree: HTMLElement | null, priorityList: string): void {
+  if (!tree || !tree.clientHeight) return
+  const findGroup = (id: string, selector?: string): HTMLElement | null => {
+    const root = document.getElementById(id)
+    if (!root || !tree.contains(root)) return null
+    if (!selector) return root
+    const child = root.querySelector<HTMLElement>(selector)
+    return child && tree.contains(child) ? child : null
+  }
+  const groups = [
+    findGroup('botList'),
+    findGroup('repoList'),
+    findGroup('projects', ':scope > .sessions'),
+    findGroup('agentList'),
+  ].filter((group): group is HTMLElement => Boolean(group))
+
+  const rows: FitRow[] = []
+  for (const group of groups) {
+    if (group.closest('[hidden]')) continue
+    for (const child of Array.from(group.children)) {
+      if (!(child instanceof HTMLElement)) continue
+      child.hidden = false
+      const branch = child.querySelector<HTMLElement>(':scope > .bot-threads')
+      if (branch) branch.hidden = false
+      const children = branch
+        ? Array.from(branch.children).filter((node): node is HTMLElement => node instanceof HTMLElement)
+        : []
+      for (const nested of children) nested.hidden = false
+      rows.push({ row: child, group, branch, children })
+    }
+  }
+
+  const heights = new WeakMap<Element, number>()
+  const height = (node: Element | null | undefined): number => {
+    if (!node) return 0
+    let value = heights.get(node)
+    if (value == null) {
+      value = node.getBoundingClientRect().height
+      heights.set(node, value)
+    }
+    return value
+  }
+
+  let space = tree.clientHeight
+  for (const label of Array.from(tree.querySelectorAll<HTMLElement>('.rail-label'))) {
+    if (label.closest('[hidden]')) continue
+    space -= height(label)
+  }
+
+  const choices: FitChoice[] = []
+  for (const rec of rows) {
+    const { row, group, branch, children } = rec
+    const first = children.find((child) => child.getAttribute('aria-current') === 'true') || children[0]
+    const section = group.id || group.parentElement?.id || ''
+    const focused =
+      (Boolean(branch?.id) && branch?.id === priorityList) ||
+      (section === priorityList && row === group.firstElementChild)
+    const active =
+      row.matches('[aria-current="true"]') ||
+      Boolean(row.querySelector('[aria-pressed="true"], [data-active="true"]'))
+    let rank = FIT_RANK[section] ?? 6
+    if (focused) rank = 0
+    else if (branch) rank = 1
+    else if (active) rank = 2
+    const cost = branch
+      ? height(row.firstElementChild ?? row) + (first ? height(first) : 0)
+      : height(row)
+    choices.push({ element: row, cost, rank })
+    for (const child of children) {
+      if (child === first) continue
+      choices.push({ element: child, cost: height(child), rank: focused ? 3 : 6, parent: rec })
+    }
+  }
+
+  choices.sort((a, b) => a.rank - b.rank)
+  for (const choice of choices) {
+    const hide = Boolean(choice.parent?.row.hidden) || choice.cost > space
+    choice.element.hidden = hide
+    if (!hide) space -= choice.cost
+  }
+
+  for (const rec of rows) {
+    const more = rec.row.querySelector<HTMLElement>(':scope > .bot-row > .nav-more')
+    if (more) more.hidden = !rec.branch || !rec.children.some((child) => child.hidden)
+  }
+  for (const control of Array.from(tree.querySelectorAll<HTMLElement>('[data-list]'))) {
+    const listId = control.dataset.list
+    const list = listId ? document.getElementById(listId) : null
+    const hasHidden = Boolean(
+      list &&
+        tree.contains(list) &&
+        list.querySelector(':scope > [hidden], :scope > .sessions > [hidden]'),
+    )
+    control.hidden = !hasHidden
+  }
+}
+
+/** Port of prototype `fitRail()`: project shortcuts that fit, then a more button. */
+function fitRailDom(root: HTMLElement | null): void {
+  const projects = root?.querySelector<HTMLElement>('.rail-projects')
+  if (!projects?.clientHeight) return
+  const rows = Array.from(projects.querySelectorAll<HTMLElement>('[data-action="project"]'))
+  const more = projects.querySelector<HTMLElement>('[data-action="all-projects"]')
+  if (!rows.length) {
+    if (more) more.hidden = true
+    return
+  }
+  rows[0].hidden = false
+  const slots = Math.floor((projects.clientHeight + 6) / (rows[0].offsetHeight + 6))
+  if (more) more.hidden = rows.length <= slots
+  const limit = slots - (more && !more.hidden ? 1 : 0)
+  rows.forEach((row, index) => {
+    row.hidden = index >= limit
+  })
+}
 
 interface SessionRow {
   key: string
@@ -34,9 +181,10 @@ interface SessionRow {
 interface NavProps {
   narrow: boolean
   width?: number
+  onAddProject?: () => void
 }
 
-export default function Nav({ narrow, width }: NavProps) {
+export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const navOpen = useStudio((state) => state.navOpen)
   const tabs = useStudio((state) => state.tabs)
   const activeTab = useStudio((state) => state.activeTab)
@@ -57,6 +205,11 @@ export default function Nav({ narrow, width }: NavProps) {
   const [sessionsOpen, setSessionsOpen] = useState(true)
   const [agentsOpen, setAgentsOpen] = useState(true)
   const [expandedBots, setExpandedBots] = useState<Set<string>>(() => new Set())
+  const [directory, setDirectory] = useState<NavDirectoryRequest | null>(null)
+  const treeRef = useRef<HTMLDivElement | null>(null)
+  const rootRef = useRef<HTMLElement | null>(null)
+  const priorityListRef = useRef('')
+  const flipRef = useRef<{ previous: Map<Element, number>; listId: string } | null>(null)
 
   const pendingCount = useMemo(
     () => pendingTotal(collectPending(projections, conversations)),
@@ -88,23 +241,6 @@ export default function Nav({ narrow, width }: NavProps) {
     const filterCode = activeProjectFilter
     const filterId = filterProject?.id ?? null
     const seen = new Set<string>()
-    const draftRows: SessionRow[] = []
-
-    for (const key of tabs) {
-      if (!isDraftKey(key)) continue
-      const draft = drafts[key]
-      if (!draft) continue
-      if (filterCode && (!filterId || !draft.projectIds.includes(filterId))) continue
-      seen.add(key)
-      draftRows.push({
-        key,
-        draft: true,
-        title: firstLine(draft.body) || '新会话',
-        time: '草稿',
-        pending: false,
-        running: false,
-      })
-    }
 
     const conversationRows: SessionRow[] = []
     const matchesFilter = (id: string, listItem?: (typeof conversations)[number]) => {
@@ -162,26 +298,98 @@ export default function Nav({ narrow, width }: NavProps) {
       })
     }
 
-    return [...draftRows, ...conversationRows]
-  }, [tabs, drafts, conversations, projections, activeProjectFilter, filterProject])
+    // Like the prototype, the recent list contains conversations only; open
+    // new-session drafts live in the title-bar tabs until they are sent.
+    return conversationRows
+  }, [tabs, conversations, projections, activeProjectFilter, filterProject])
 
   const runAndDismiss = (fn: () => void) => {
     fn()
     if (narrow) actions.toggleNav(false)
   }
 
-  const toggleBot = (key: string) => {
-    setExpandedBots((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
+  const toggleBot = (key: string, threadsId: string) => {
+    const willOpen = !expandedBots.has(key)
+    toggleList(threadsId, willOpen, () => {
+      setExpandedBots((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
     })
   }
 
+  // Prototype `toggleList`: FLIP rows that move and fade the revealed list in.
+  const captureRows = (): Map<Element, number> => {
+    const previous = new Map<Element, number>()
+    if (prefersReducedMotion() || !treeRef.current) return previous
+    treeRef.current
+      .querySelectorAll('.bot-node, .rail-label, .project, .session, #agentList > button')
+      .forEach((row) => {
+        if (row instanceof HTMLElement && row.offsetHeight) previous.set(row, row.offsetTop)
+      })
+    return previous
+  }
+
+  const toggleList = (listId: string, willOpen: boolean, update: () => void) => {
+    flipRef.current = { previous: captureRows(), listId }
+    priorityListRef.current = willOpen ? listId : ''
+    update()
+  }
+
+  // Fit whole rows to the live pane after every render, then again whenever
+  // the pane resizes (window height, rail/expanded switch, fonts).
+  useLayoutEffect(() => {
+    fitSidebarDom(treeRef.current, priorityListRef.current)
+    fitRailDom(rootRef.current)
+  })
+
+  useEffect(() => {
+    const runFit = () => {
+      fitSidebarDom(treeRef.current, priorityListRef.current)
+      fitRailDom(rootRef.current)
+    }
+    const root = rootRef.current
+    if (!root || typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', runFit)
+      return () => window.removeEventListener('resize', runFit)
+    }
+    const observer = new ResizeObserver(runFit)
+    observer.observe(root)
+    const tree = treeRef.current
+    if (tree) observer.observe(tree)
+    window.addEventListener('resize', runFit)
+    const frame = window.requestAnimationFrame(runFit)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      observer.disconnect()
+      window.removeEventListener('resize', runFit)
+    }
+  }, [navOpen, narrow])
+
+  useLayoutEffect(() => {
+    const pending = flipRef.current
+    flipRef.current = null
+    if (!pending || prefersReducedMotion()) return
+    const timing = { duration: 180, easing: NAV_MOTION_EASE }
+    const list = document.getElementById(pending.listId)
+    if (list && !list.hidden) animateNavList(list)
+    pending.previous.forEach((top, row) => {
+      if (!(row instanceof HTMLElement) || !row.isConnected || !row.offsetHeight) return
+      const offset = top - row.offsetTop
+      if (!offset) return
+      row.animate([{ transform: `translateY(${offset}px)` }, { transform: 'none' }], {
+        ...timing,
+        id: 'studio-nav-row-shift',
+      })
+    })
+  }, [botsOpen, projectsOpen, sessionsOpen, agentsOpen, expandedBots])
+
   if (!navOpen) {
     return (
-      <nav id="navRail" className="rail" aria-label="项目快捷操作">
+      <>
+        <nav ref={rootRef} id="navRail" className="rail" aria-label="项目快捷操作">
         <button
           type="button"
           className="icon"
@@ -280,7 +488,31 @@ export default function Nav({ narrow, width }: NavProps) {
               </button>
             )
           })}
+          <button
+            type="button"
+            className="icon"
+            data-action="all-projects"
+            title="查看全部项目"
+            aria-label="查看全部项目"
+            hidden
+            onClick={() => setDirectory({ kind: 'projects' })}
+          >
+            <MoreHorizontal size={18} aria-hidden="true" />
+          </button>
         </div>
+        <button
+          type="button"
+          className="icon"
+          data-action="add-project"
+          title="添加项目"
+          aria-label="添加项目"
+          onClick={() => {
+            if (narrow) actions.toggleNav(false)
+            onAddProject?.()
+          }}
+        >
+          <Plus size={16} aria-hidden="true" />
+        </button>
         <button
           type="button"
           className="icon"
@@ -303,12 +535,30 @@ export default function Nav({ narrow, width }: NavProps) {
         >
           <Settings size={18} aria-hidden="true" />
         </button>
-      </nav>
+        </nav>
+        {directory ? (
+          <DirectorySheet
+            key={`${directory.kind}:${'projectCode' in directory ? directory.projectCode ?? '' : 'targetKey' in directory ? directory.targetKey : ''}`}
+            request={directory}
+            onClose={() => setDirectory(null)}
+            onAddProject={() => {
+              setDirectory(null)
+              onAddProject?.()
+            }}
+          />
+        ) : null}
+      </>
     )
   }
 
   return (
-    <aside id="hNav" aria-label="项目与会话" style={width != null ? { width: `${width}px` } : undefined}>
+    <>
+    <aside
+      ref={rootRef}
+      id="hNav"
+      aria-label="项目与会话"
+      style={width != null ? { width: `${width}px` } : undefined}
+    >
       <div className="shortcuts stack">
         <button
           type="button"
@@ -357,6 +607,16 @@ export default function Nav({ narrow, width }: NavProps) {
               </small>
             ) : null}
           </button>
+          <button
+            type="button"
+            className="icon"
+            data-action="add-space"
+            title="新建协作空间"
+            aria-label="新建协作空间"
+            onClick={() => runAndDismiss(() => actions.openPage('spaces'))}
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
         </div>
         <div className="row studio-pair">
           <button
@@ -382,7 +642,7 @@ export default function Nav({ narrow, width }: NavProps) {
         </div>
       </div>
 
-      <div id="navTree">
+      <div id="navTree" ref={treeRef}>
         <div className="rail-label bot-label">
           <button
             type="button"
@@ -390,7 +650,7 @@ export default function Nav({ narrow, width }: NavProps) {
             aria-expanded={botsOpen}
             aria-controls="botList"
             aria-label="切换 Bots 目录"
-            onClick={() => setBotsOpen((open) => !open)}
+            onClick={() => toggleList('botList', !botsOpen, () => setBotsOpen((open) => !open))}
           >
             <ChevronDown size={12} aria-hidden="true" />
           </button>
@@ -401,6 +661,27 @@ export default function Nav({ narrow, width }: NavProps) {
             onClick={() => runAndDismiss(() => actions.openSettings('bots'))}
           >
             Bots
+          </button>
+          <button
+            type="button"
+            className="nav-more"
+            data-action="find-bots"
+            data-list="botList"
+            title="查看全部 Bots"
+            aria-label="查看全部 Bots"
+            hidden
+            onClick={() => setDirectory({ kind: 'bots' })}
+          >
+            更多
+          </button>
+          <button
+            type="button"
+            className="icon"
+            title={`搜索 Bots · ${modLabel('K')}`}
+            aria-label="搜索 Bots"
+            onClick={() => runAndDismiss(() => actions.setQuickSwitchOpen(true))}
+          >
+            <Search size={15} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -434,7 +715,7 @@ export default function Nav({ narrow, width }: NavProps) {
                         aria-controls={threadsId}
                         aria-label={`${bot.name}的会话`}
                         title={open ? '收起会话' : '展开会话'}
-                        onClick={() => toggleBot(key)}
+                        onClick={() => toggleBot(key, threadsId)}
                       >
                         <ChevronDown size={12} aria-hidden="true" />
                       </button>
@@ -454,6 +735,18 @@ export default function Nav({ narrow, width }: NavProps) {
                             {summary}
                           </small>
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="nav-more"
+                        data-action="all-threads"
+                        data-name={bot.name}
+                        title={`查看${bot.name}的全部会话`}
+                        aria-label={`查看${bot.name}的全部会话`}
+                        hidden
+                        onClick={() => setDirectory({ kind: 'threads', targetKey: key, botName: bot.name })}
+                      >
+                        更多
                       </button>
                       <button
                         type="button"
@@ -510,12 +803,29 @@ export default function Nav({ narrow, width }: NavProps) {
             aria-expanded={projectsOpen}
             aria-controls="repoList"
             aria-label="切换项目目录"
-            onClick={() => setProjectsOpen((open) => !open)}
+            onClick={() => toggleList('repoList', !projectsOpen, () => setProjectsOpen((open) => !open))}
           >
             <ChevronDown size={12} aria-hidden="true" />
           </button>
-          <button type="button" className="flex" title="查看全部项目" onClick={() => actions.setProjectFilter(null)}>
+          <button
+            type="button"
+            className="flex"
+            title="查看全部项目"
+            onClick={() => setDirectory({ kind: 'projects' })}
+          >
             项目
+          </button>
+          <button
+            type="button"
+            className="nav-more"
+            data-action="all-projects"
+            data-list="repoList"
+            title="查看全部项目"
+            aria-label="查看全部项目"
+            hidden
+            onClick={() => setDirectory({ kind: 'projects' })}
+          >
+            更多
           </button>
           {activeProjectFilter ? (
             <button
@@ -528,6 +838,16 @@ export default function Nav({ narrow, width }: NavProps) {
               <X size={14} aria-hidden="true" />
             </button>
           ) : null}
+          <button
+            type="button"
+            className="icon"
+            data-action="add-project"
+            title="添加项目"
+            aria-label="添加项目"
+            onClick={() => runAndDismiss(() => onAddProject?.())}
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
         </div>
         {projectsOpen ? (
           <div id="repoList">
@@ -580,7 +900,7 @@ export default function Nav({ narrow, width }: NavProps) {
             aria-expanded={sessionsOpen}
             aria-controls="projects"
             aria-label="切换会话目录"
-            onClick={() => setSessionsOpen((open) => !open)}
+            onClick={() => toggleList('projects', !sessionsOpen, () => setSessionsOpen((open) => !open))}
           >
             <ChevronDown size={12} aria-hidden="true" />
           </button>
@@ -588,9 +908,21 @@ export default function Nav({ narrow, width }: NavProps) {
             type="button"
             className="flex"
             title={filterProject ? `查看全部会话（当前筛选：${filterProject.name}）` : '查看全部会话'}
-            onClick={() => actions.setProjectFilter(null)}
+            onClick={() => setDirectory({ kind: 'chats', projectCode: activeProjectFilter })}
           >
             <span className="ellipsis">{filterProject ? `${filterProject.name}的会话` : '最近会话'}</span>
+          </button>
+          <button
+            type="button"
+            className="nav-more"
+            data-action="all-chats"
+            data-list="projects"
+            title="查看全部会话"
+            aria-label="查看全部会话"
+            hidden
+            onClick={() => setDirectory({ kind: 'chats', projectCode: activeProjectFilter })}
+          >
+            更多
           </button>
           <button
             type="button"
@@ -655,7 +987,7 @@ export default function Nav({ narrow, width }: NavProps) {
               aria-expanded={agentsOpen}
               aria-controls="agentList"
               aria-label="切换智能体目录"
-              onClick={() => setAgentsOpen((open) => !open)}
+              onClick={() => toggleList('agentList', !agentsOpen, () => setAgentsOpen((open) => !open))}
             >
               <ChevronDown size={12} aria-hidden="true" />
             </button>
@@ -669,6 +1001,18 @@ export default function Nav({ narrow, width }: NavProps) {
               <span>
                 智能体<span className="agent-suffix"> · Agents</span>
               </span>
+            </button>
+            <button
+              type="button"
+              className="nav-more"
+              data-action="agents"
+              data-list="agentList"
+              title="管理全部智能体"
+              aria-label="管理全部智能体"
+              hidden
+              onClick={() => runAndDismiss(() => actions.openSettings('agents'))}
+            >
+              更多
             </button>
             <button
               type="button"
@@ -757,5 +1101,17 @@ export default function Nav({ narrow, width }: NavProps) {
         <kbd>{modLabel(',')}</kbd>
       </button>
     </aside>
+    {directory ? (
+      <DirectorySheet
+        key={`${directory.kind}:${'projectCode' in directory ? directory.projectCode ?? '' : 'targetKey' in directory ? directory.targetKey : ''}`}
+        request={directory}
+        onClose={() => setDirectory(null)}
+        onAddProject={() => {
+          setDirectory(null)
+          onAddProject?.()
+        }}
+      />
+    ) : null}
+    </>
   )
 }

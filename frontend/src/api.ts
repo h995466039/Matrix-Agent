@@ -112,17 +112,41 @@ export class ApiClientError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getAuthToken()
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init?.headers,
-    },
-  })
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+    })
+  } catch (error) {
+    const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : ''
+    const timedOut = name === 'TimeoutError' || name === 'AbortError'
+    throw new ApiClientError(0, {
+      code: timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+      message: timedOut
+        ? '请求超时或已取消，请确认本机后端正在运行后重试。'
+        : '无法连接本机后端服务，请确认后端已启动、网络连接正常后重试。',
+      messageEn: timedOut
+        ? 'The request timed out or was cancelled.'
+        : 'Unable to reach the local backend service.',
+    })
+  }
 
-  const text = await response.text()
+  let text: string
+  try {
+    text = await response.text()
+  } catch {
+    throw new ApiClientError(response.status, {
+      code: 'NETWORK_ERROR',
+      message: '读取后端响应时网络中断，请确认本机后端仍在运行后重试。',
+      messageEn: 'The connection was interrupted while reading the backend response.',
+    })
+  }
   let payload: ApiSuccess<T> | ApiFailure
   try {
     payload = JSON.parse(text) as ApiSuccess<T> | ApiFailure
@@ -1545,12 +1569,22 @@ export function listStudioTargets(
   return request(`/studio/targets${suffix}`)
 }
 
+export interface StudioSkillBindingPayload {
+  id: string
+  key: string
+  version: number
+}
+
+export type StudioInputPayload = Omit<StudioInput, 'skillBindings'> & {
+  skillBindings?: StudioSkillBindingPayload[]
+}
+
 export function createStudioConversation(
   payload: {
     title?: string
     projectIds?: string[]
     space?: { id: string; version: number }
-    input?: StudioInput
+    input?: StudioInputPayload
   },
   idempotencyKey?: string,
 ): Promise<{
@@ -1567,7 +1601,7 @@ export function createStudioConversation(
 
 export function submitStudioInput(
   conversationId: string,
-  payload: { expectedConversationRevision: number; input: StudioInput },
+  payload: { expectedConversationRevision: number; input: StudioInputPayload },
   idempotencyKey?: string,
 ): Promise<{ receipt: StudioReceipt }> {
   return request(`/studio/conversations/${encodeURIComponent(conversationId)}/inputs`, {
@@ -1591,7 +1625,7 @@ export function attachStudioProjects(
 
 export function getStudioContextEstimate(
   conversationId: string,
-  input: Partial<StudioInput> & { target?: StudioSelectedTarget },
+  input: Partial<StudioInputPayload> & { target?: StudioSelectedTarget },
 ): Promise<{
   usage: StudioUsage
   reservedOutputTokens: number
@@ -1688,8 +1722,19 @@ export interface StudioProviderItem {
   id: string
   name: string
   protocol: StudioProviderProtocol | (string & {})
+  /** Backend base URL. May be redacted; never write a redacted value back as a real address. */
   endpoint: string
+  /** Optional masked endpoint intended for display only, when the backend separates it from endpoint. */
+  endpointRedacted?: string | null
+  /** Optional credential reference identifier (for example env:MATRIX_STUDIO_KEY_OPENAI); never a plaintext key. */
+  credentialRef?: string | null
   credentialState: StudioCredentialState | string
+  /** Actionable explanation when credentialState is missing (for example which env var is absent). */
+  credentialReason?: string | null
+  /** True when the provider only returns demonstration/fixture data. */
+  demo?: boolean
+  source?: string
+  supported?: boolean
   enabled: boolean
   version: number
   createdAt?: string
@@ -1712,12 +1757,18 @@ export interface StudioProviderTestResult {
   state: string
   checkedAt?: string
   reason?: string | null
+  source?: string
+  demo?: boolean
+  latencyMs?: number
+  hint?: string | null
 }
 
 export interface StudioProviderProbeItem {
   code: string
   name: string
   imported: boolean
+  demo?: boolean
+  source?: string
   capabilities?: {
     vision?: boolean
     reasoning?: boolean
@@ -1729,6 +1780,9 @@ export interface StudioProviderProbeResult {
   state?: string
   checkedAt?: string
   reason?: string | null
+  source?: string
+  demo?: boolean
+  hint?: string | null
   probeId: string
   expiresAt: string
   items: StudioProviderProbeItem[]
@@ -1750,11 +1804,15 @@ export interface StudioCatalogModelItem {
   code: string
   enabled: boolean
   credentialState: StudioCredentialState | string
+  credentialReason?: string | null
   probe?: StudioModelProbe | null
   contextWindow: number
   vision: boolean
   reasoning: boolean
   reasoningEffort?: StudioReasoningEffort | null
+  /** True when the model comes from a demonstration/fixture source rather than a real provider. */
+  demo?: boolean
+  source?: string
 }
 
 export interface StudioCatalogModelInput {
@@ -1784,6 +1842,7 @@ export interface StudioProfileItem {
   kind: StudioProfileKind
   name: string
   bio: string
+  instructions?: string | null
   glyph?: string | null
   harness?: StudioProfileHarness | null
   modelId?: string | null
@@ -1804,6 +1863,7 @@ export interface StudioProfileInput {
   kind: StudioProfileKind
   name: string
   bio: string
+  instructions?: string | null
   glyph?: string | null
   harness?: StudioProfileHarness | null
   modelId?: string | null

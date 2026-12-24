@@ -88,7 +88,7 @@ const report = {
   browserMode: 'headed',
   browserChannel: process.env.PLAYWRIGHT_CHANNEL,
   permissionMode: {
-    authorizedWriteDefault: 'danger-full-access',
+    authorizedWriteDefault: 'workspace-write',
     overrideEnvironmentSet: false,
     readOnlyMode: 'read-only',
     approvalPolicy: 'never',
@@ -457,11 +457,11 @@ try {
     writeCalls.every(
       (entry) =>
         argValue(entry.args, '--profile') === 'headless' &&
-        argValue(entry.args, '--permission-mode') === 'danger-full-access' &&
+        argValue(entry.args, '--permission-mode') === 'workspace-write' &&
         argValue(entry.args, '--approval-policy') === 'never',
     ),
     true,
-    'authorized writes use product-default danger-full-access',
+    'authorized writes use product-default workspace-write',
   )
   assert.equal(
     readOnlyCalls.every(

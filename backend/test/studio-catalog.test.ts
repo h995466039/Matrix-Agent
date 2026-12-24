@@ -1,8 +1,44 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import test from 'node:test'
 import { RelayDatabase } from '../src/db.js'
 import { ensureCatalogAdminSchema } from '../src/studio/catalog-admin.js'
 import { createTestApp, makeTempDir } from './helper.js'
+
+interface LocalModelsServer {
+  origin: string
+  endpoint: string
+  requests: Array<{ path: string; authorization: string | undefined }>
+}
+
+async function startModelsServer(
+  context: { after: (fn: () => unknown) => void },
+  models: Array<Record<string, unknown>>,
+): Promise<LocalModelsServer> {
+  const requests: LocalModelsServer['requests'] = []
+  const server = http.createServer((request, response) => {
+    requests.push({ path: request.url ?? '', authorization: request.headers.authorization })
+    if (request.url !== '/v1/models') {
+      response.writeHead(404, { 'Content-Type': 'application/json' })
+      response.end('{"error":"not found"}')
+      return
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify({ object: 'list', data: models }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  context.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  )
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const origin = `http://127.0.0.1:${address.port}`
+  return { origin, endpoint: `${origin}/v1`, requests }
+}
 
 type TestInstance = Awaited<ReturnType<typeof createTestApp>>
 type TestApp = TestInstance['app']
@@ -120,6 +156,21 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   const instance = await createTestApp(root)
   context.after(instance.close)
   const { app } = instance
+  const modelsServer = await startModelsServer(context, [
+    {
+      id: 'chat',
+      name: 'Chat',
+      context_window: 131_072,
+      reasoning: true,
+    },
+    {
+      id: 'chat-vision',
+      name: 'Chat Vision',
+      context_window: 262_144,
+      vision: true,
+      reasoning: true,
+    },
+  ])
 
   const initialRevision = dataOf(await read(app, '/api/v1/studio/capabilities')).catalogRevision
   assert.deepEqual(dataOf(await read(app, '/api/v1/studio/providers')).items, [])
@@ -149,11 +200,31 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   assert.equal(badEndpoint.statusCode, 400)
   assert.equal(errorCode(badEndpoint), 'VALIDATION_ERROR')
 
+  // External plain HTTP is rejected; loopback HTTP is allowed for local servers.
+  const externalHttp = await write(app, 'POST', '/api/v1/studio/providers', {
+    name: 'External HTTP',
+    protocol: 'openai-compatible',
+    endpoint: 'http://api.example.com/v1',
+  })
+  assert.equal(externalHttp.statusCode, 400)
+  assert.equal(errorCode(externalHttp), 'VALIDATION_ERROR')
+
+  const plaintextKey = 'sk-plaintext-secret-value'
+  const rejectedSecret = await write(app, 'POST', '/api/v1/studio/providers', {
+    name: 'Plaintext',
+    protocol: 'openai-compatible',
+    endpoint: modelsServer.endpoint,
+    credentialRef: plaintextKey,
+  })
+  assert.equal(rejectedSecret.statusCode, 400)
+  assert.equal(errorCode(rejectedSecret), 'VALIDATION_ERROR')
+  assert.ok(!rejectedSecret.body.includes(plaintextKey))
+
   const createKey = key('provider-create')
   const createBody = {
     name: 'OpenAI 兼容',
     protocol: 'openai-compatible',
-    endpoint: 'https://api.example.com/v1',
+    endpoint: modelsServer.endpoint,
   }
   const created = await write(app, 'POST', '/api/v1/studio/providers', createBody, createKey)
   assert.equal(created.statusCode, 201, created.body)
@@ -161,8 +232,9 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   assert.match(provider.id, /^PV-/)
   assert.equal(provider.version, 1)
   assert.equal(provider.enabled, true)
-  assert.equal(provider.credentialState, 'missing')
-  assert.equal(provider.endpoint, 'https://api.example.com/v1')
+  assert.equal(provider.credentialState, 'unneeded')
+  assert.equal(provider.credentialReason, null)
+  assert.equal(provider.endpoint, modelsServer.endpoint)
   assert.equal(provider.credentialRef, undefined)
 
   // Same idempotency key replays, different body conflicts.
@@ -190,19 +262,47 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   assert.equal(ollama.credentialState, 'unneeded')
   assert.equal(ollama.endpoint, 'http://localhost:11434')
 
+  const legacyRef = 'keychain:anthropic-key'
   const anthropicResponse = await write(app, 'POST', '/api/v1/studio/providers', {
     name: 'Anthropic',
     protocol: 'anthropic',
     endpoint: 'https://api.anthropic.com',
-    credentialRef: 'keychain:anthropic-key',
+    credentialRef: legacyRef,
   })
-  assert.equal(anthropicResponse.statusCode, 201, anthropicResponse.body)
-  assert.ok(!anthropicResponse.body.includes('keychain:anthropic-key'))
-  const anthropic = dataOf(anthropicResponse).item
-  assert.equal(anthropic.credentialState, 'ready')
+  assert.equal(anthropicResponse.statusCode, 400, anthropicResponse.body)
+  assert.ok(!anthropicResponse.body.includes(legacyRef))
+
+  const anthropic = dataOf(
+    await write(app, 'POST', '/api/v1/studio/providers', {
+      name: 'Anthropic',
+      protocol: 'anthropic',
+      endpoint: 'https://api.anthropic.com',
+    }),
+  ).item
+  assert.equal(anthropic.credentialState, 'missing')
+  assert.match(anthropic.credentialReason ?? '', /MATRIX_STUDIO_URL_/)
 
   const providers = dataOf(await read(app, '/api/v1/studio/providers')).items
   assert.equal(providers.length, 3)
+
+  // Unsupported protocols fail explicitly instead of returning fixture successes.
+  const unsupportedTest = await write(
+    app,
+    'POST',
+    `/api/v1/studio/providers/${anthropic.id}/test`,
+    undefined,
+  )
+  assert.equal(unsupportedTest.statusCode, 422)
+  assert.equal(errorCode(unsupportedTest), 'CAPABILITY_UNSUPPORTED')
+  assert.match(unsupportedTest.json().error.message ?? '', /暂不支持协议/)
+  const unsupportedProbe = await write(
+    app,
+    'POST',
+    `/api/v1/studio/providers/${anthropic.id}/probe`,
+    { expectedVersion: 1 },
+  )
+  assert.equal(unsupportedProbe.statusCode, 422)
+  assert.equal(errorCode(unsupportedProbe), 'CAPABILITY_UNSUPPORTED')
 
   // Connection test.
   const tested = dataOf(
@@ -211,8 +311,13 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   assert.equal(tested.state, 'ok')
   assert.equal(tested.reason, null)
   assert.ok(typeof tested.checkedAt === 'string' && !Number.isNaN(Date.parse(tested.checkedAt)))
+  assert.deepEqual(
+    modelsServer.requests.map((request) => request.path),
+    ['/v1/models'],
+  )
+  assert.equal(modelsServer.requests[0]?.authorization, undefined)
 
-  // Probe validates version and returns deterministic fixture items.
+  // Probe validates version and returns the provider's real GET /models list.
   const probeConflict = await write(app, 'POST', `/api/v1/studio/providers/${provider.id}/probe`, {
     expectedVersion: 9,
   })
@@ -263,7 +368,7 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   assert.equal(chat.provider, 'OpenAI 兼容')
   assert.equal(chat.version, 1)
   assert.equal(chat.enabled, true)
-  assert.equal(chat.credentialState, 'missing')
+  assert.equal(chat.credentialState, 'unneeded')
   assert.equal(chat.vision, false)
   assert.equal(chat.reasoning, true)
   assert.equal(chat.contextWindow, 131_072)
@@ -319,16 +424,33 @@ test('providers: validation, redaction, probe/import dedupe, catalog revision an
   assert.equal(updateConflict.statusCode, 409)
   assert.equal(errorCode(updateConflict), 'VERSION_CONFLICT')
 
-  const updatedProvider = dataOf(
-    await write(app, 'PATCH', `/api/v1/studio/providers/${provider.id}`, {
-      expectedVersion: 1,
-      name: 'OpenAI 兼容 v2',
-      credentialRef: 'keychain:openai',
-    }),
-  ).item
+  const envName = `CATALOG_PROVIDERS_${Math.random().toString(36).slice(2).toUpperCase()}`
+  const keyEnv = `MATRIX_STUDIO_KEY_${envName}`
+  const urlEnv = `MATRIX_STUDIO_URL_${envName}`
+  process.env[keyEnv] = 'catalog-secret'
+  process.env[urlEnv] = `${modelsServer.endpoint}/`
+  context.after(() => {
+    delete process.env[keyEnv]
+    delete process.env[urlEnv]
+  })
+  const updatedResponse = await write(app, 'PATCH', `/api/v1/studio/providers/${provider.id}`, {
+    expectedVersion: 1,
+    name: 'OpenAI 兼容 v2',
+    credentialRef: `env:${keyEnv}`,
+  })
+  assert.equal(updatedResponse.statusCode, 200, updatedResponse.body)
+  assert.ok(!updatedResponse.body.includes('catalog-secret'))
+  assert.ok(!updatedResponse.body.includes(`env:${keyEnv}`))
+  const updatedProvider = dataOf(updatedResponse).item
   assert.equal(updatedProvider.version, 2)
   assert.equal(updatedProvider.name, 'OpenAI 兼容 v2')
   assert.equal(updatedProvider.credentialState, 'ready')
+  assert.equal(updatedProvider.credentialReason, null)
+  const testedWithCredential = dataOf(
+    await write(app, 'POST', `/api/v1/studio/providers/${provider.id}/test`, undefined),
+  )
+  assert.equal(testedWithCredential.state, 'ok')
+  assert.equal(modelsServer.requests.at(-1)?.authorization, 'Bearer catalog-secret')
 
   const staleImport = await write(app, 'POST', `/api/v1/studio/providers/${provider.id}/import`, {
     expectedVersion: 2,
@@ -377,13 +499,25 @@ test('models: manual declaration, probe invalidation, update and target sync', a
   const instance = await createTestApp(root)
   context.after(instance.close)
   const { app, services } = instance
+  const modelsServer = await startModelsServer(context, [
+    { id: 'gemini-pro.1:latest', name: 'Gemini Pro', context_window: 131_072, vision: true, reasoning: true },
+  ])
+  const envName = `CATALOG_MODELS_${Math.random().toString(36).slice(2).toUpperCase()}`
+  const keyEnv = `MATRIX_STUDIO_KEY_${envName}`
+  const urlEnv = `MATRIX_STUDIO_URL_${envName}`
+  process.env[keyEnv] = 'models-secret'
+  process.env[urlEnv] = modelsServer.endpoint
+  context.after(() => {
+    delete process.env[keyEnv]
+    delete process.env[urlEnv]
+  })
 
   const provider = dataOf(
     await write(app, 'POST', '/api/v1/studio/providers', {
-      name: 'Gemini 代理',
-      protocol: 'gemini',
-      endpoint: 'https://generativelanguage.googleapis.com/v1beta',
-      credentialRef: 'keychain:gemini',
+      name: '本地兼容代理',
+      protocol: 'openai-compatible',
+      endpoint: modelsServer.endpoint,
+      credentialRef: `env:${keyEnv}`,
     }),
   ).item
   const beforeCreate = dataOf(await read(app, '/api/v1/studio/models')).catalogRevision
@@ -459,7 +593,7 @@ test('models: manual declaration, probe invalidation, update and target sync', a
   assert.equal(model.code, 'gemini-pro.1:latest')
   assert.equal(model.version, 1)
   assert.equal(model.enabled, true)
-  assert.equal(model.provider, 'Gemini 代理')
+  assert.equal(model.provider, '本地兼容代理')
   assert.equal(model.providerId, provider.id)
   assert.equal(model.credentialState, 'ready')
   assert.equal(model.contextWindow, 131_072)
@@ -496,6 +630,8 @@ test('models: manual declaration, probe invalidation, update and target sync', a
   assert.ok(typeof probed.model.probe.checkedAt === 'string')
   assert.equal(probed.model.probe.reason, null)
   assert.ok(probed.catalogRevision > probeVersionBefore)
+  assert.equal(modelsServer.requests.at(-1)?.path, '/v1/models')
+  assert.equal(modelsServer.requests.at(-1)?.authorization, 'Bearer models-secret')
 
   const updateConflict = await write(app, 'PATCH', `/api/v1/studio/models/${model.id}`, {
     expectedVersion: 5,

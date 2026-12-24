@@ -22,7 +22,7 @@ function key(prefix: string): string {
 function member(
   projectId: string,
   target: Record<string, unknown> = { ...AGENT_TARGET },
-  treeMode: 'base' | 'space' = 'space',
+  treeMode: 'base' | 'space' = 'base',
 ) {
   return { projectId, target, treeMode }
 }
@@ -39,7 +39,12 @@ async function setup(prefix: string) {
   }
 }
 
-async function registerRepo(app: TestApp, root: string, code: string) {
+async function registerRepo(
+  app: TestApp,
+  root: string,
+  code: string,
+  allowedHarnesses: string[] = ['PI'],
+) {
   const repoPath = createTempGitRepo(root, code.toLowerCase())
   const response = await app.inject({
     method: 'POST',
@@ -48,7 +53,7 @@ async function registerRepo(app: TestApp, root: string, code: string) {
       code,
       name: `${code} Repo`,
       path: repoPath,
-      allowedHarnesses: ['PI'],
+      allowedHarnesses,
     },
   })
   assert.equal(response.statusCode, 201, response.body)
@@ -216,7 +221,7 @@ test('Studio spaces CRUD: create/list/get/patch/archive, validation and idempote
     name: '订单与支付',
     exchangeParentDir: exchangeRoot,
     members: [
-      member(orders.id, { ...AGENT_TARGET }, 'space'),
+      member(orders.id, { ...AGENT_TARGET }, 'base'),
       member(pay.id, { ...ENGINE_TARGET }, 'base'),
     ],
   }
@@ -240,7 +245,7 @@ test('Studio spaces CRUD: create/list/get/patch/archive, validation and idempote
   assert.equal(created.exchangeDir, path.join(path.resolve(exchangeRoot), created.id, 'exchange'))
   assert.equal(created.archivedAt, null)
   assert.deepEqual(created.members, [
-    { projectId: orders.id, target: AGENT_TARGET, treeMode: 'space' },
+    { projectId: orders.id, target: AGENT_TARGET, treeMode: 'base' },
     { projectId: pay.id, target: ENGINE_TARGET, treeMode: 'base' },
   ])
   assert.equal(fs.existsSync(created.exchangeDir), true)
@@ -301,7 +306,7 @@ test('Studio spaces CRUD: create/list/get/patch/archive, validation and idempote
     headers: { 'idempotency-key': key('patch-bad-target') },
     payload: {
       expectedVersion: 1,
-      members: [member(orders.id, { ...MODEL_TARGET }, 'space')],
+      members: [member(orders.id, { ...MODEL_TARGET }, 'base')],
     },
   })
   assert.equal(patchBadTarget.statusCode, 422, patchBadTarget.body)
@@ -343,7 +348,7 @@ test('Studio spaces CRUD: create/list/get/patch/archive, validation and idempote
   const second = await createSpace(app, {
     name: '待归档空间',
     exchangeParentDir: exchangeRoot,
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
   assert.notEqual(second.exchangeDir, created.exchangeDir)
   assert.equal(fs.existsSync(second.exchangeDir), true)
@@ -416,7 +421,7 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
   const validPayload = {
     name: '校验空间',
     exchangeParentDir: exchangeRoot,
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   }
 
   const relative = await postSpace(app, {
@@ -472,7 +477,7 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
     ...validPayload,
     name: '模型目标',
     exchangeParentDir: path.join(root, 'exchange-model'),
-    members: [member(orders.id, { ...MODEL_TARGET }, 'space')],
+    members: [member(orders.id, { ...MODEL_TARGET }, 'base')],
   })
   assert.equal(modelTarget.statusCode, 422, modelTarget.body)
   assert.equal(modelTarget.json().error.code, 'TARGET_SCOPE_MISMATCH')
@@ -481,7 +486,7 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
     ...validPayload,
     name: '版本错误',
     exchangeParentDir: path.join(root, 'exchange-version'),
-    members: [member(orders.id, { kind: 'agent', id: 'ag-qh', version: 99 }, 'space')],
+    members: [member(orders.id, { kind: 'agent', id: 'ag-qh', version: 99 }, 'base')],
   })
   assert.equal(wrongVersion.statusCode, 422, wrongVersion.body)
   assert.equal(wrongVersion.json().error.code, 'TARGET_SCOPE_MISMATCH')
@@ -490,7 +495,7 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
     ...validPayload,
     name: '未知项目',
     exchangeParentDir: path.join(root, 'exchange-project'),
-    members: [member('PRJ-NOPE', { ...AGENT_TARGET }, 'space')],
+    members: [member('PRJ-NOPE', { ...AGENT_TARGET }, 'base')],
   })
   assert.equal(unknownProject.statusCode, 422, unknownProject.body)
   assert.equal(unknownProject.json().error.code, 'TARGET_SCOPE_MISMATCH')
@@ -500,7 +505,7 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
     name: '重复项目',
     exchangeParentDir: path.join(root, 'exchange-duplicate'),
     members: [
-      member(orders.id, { ...AGENT_TARGET }, 'space'),
+      member(orders.id, { ...AGENT_TARGET }, 'base'),
       member(orders.id, { ...ENGINE_TARGET }, 'base'),
     ],
   })
@@ -543,7 +548,7 @@ test('Studio space validation rejects relative, linked, overlapping paths and in
     ...validPayload,
     name: '停用目标',
     exchangeParentDir: path.join(root, 'exchange-disabled'),
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
   assert.equal(disabledTarget.statusCode, 422, disabledTarget.body)
   assert.equal(disabledTarget.json().error.code, 'TARGET_SCOPE_MISMATCH')
@@ -565,7 +570,7 @@ test('PUT conversation space binds missing projects, reuses Mission and exits cl
     name: '订单与支付',
     exchangeParentDir: path.join(root, 'exchange-root'),
     members: [
-      member(orders.id, { ...AGENT_TARGET }, 'space'),
+      member(orders.id, { ...AGENT_TARGET }, 'base'),
       member(pay.id, { ...ENGINE_TARGET }, 'base'),
     ],
   })
@@ -789,7 +794,7 @@ test('PUT conversation space guards pending work, legacy conversations, archived
   const space = await createSpace(app, {
     name: '冲突空间',
     exchangeParentDir: exchangeRoot,
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
 
   const pendingConversation = await createEmptyStudio(app)
@@ -850,7 +855,7 @@ test('PUT conversation space guards pending work, legacy conversations, archived
   const archivedSpace = await createSpace(app, {
     name: '待归档',
     exchangeParentDir: exchangeRoot,
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
   const deleted = await app.inject({
     method: 'DELETE',
@@ -878,7 +883,7 @@ test('PUT conversation space guards pending work, legacy conversations, archived
   assert.equal(readOnly.json().error.code, 'CONVERSATION_READ_ONLY')
 })
 
-test('DELETE /studio/spaces protects bound in-flight conversations then archives and unbinds', async context => {
+test('DELETE /studio/spaces refuses while bound then archives without mutating conversations', async context => {
   const { root, instance, app, db } = await setup('relay-studio-space-delete-')
   context.after(instance.close)
 
@@ -888,7 +893,7 @@ test('DELETE /studio/spaces protects bound in-flight conversations then archives
   const space = await createSpace(app, {
     name: '在用空间',
     exchangeParentDir: exchangeRoot,
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
   const conversation = await createEmptyStudio(app)
   const bound = await putSpace(app, conversation.id, {
@@ -939,11 +944,12 @@ test('DELETE /studio/spaces protects bound in-flight conversations then archives
   assert.equal(archived.json().data.removed, true)
   assert.equal(archived.json().data.item.archivedAt !== null, true)
 
-  // A bound conversation whose active mission was cleared can be unbound by delete.
+  // Even when active_mission_id was cleared, a still-bound conversation must
+  // not be rewritten or unbound by archiving the space.
   const spaceTwo = await createSpace(app, {
     name: '无在途任务空间',
     exchangeParentDir: exchangeRoot,
-    members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
   const conversationTwo = await createEmptyStudio(app)
   const boundTwo = await putSpace(app, conversationTwo.id, {
@@ -960,17 +966,46 @@ test('DELETE /studio/spaces protects bound in-flight conversations then archives
     headers: { 'idempotency-key': key('delete-two') },
     payload: { expectedVersion: 1 },
   })
-  assert.equal(deleteTwo.statusCode, 200, deleteTwo.body)
-  assert.equal(deleteTwo.json().data.removed, true)
-  assert.equal(deleteTwo.json().data.item.version, 2)
+  assert.equal(deleteTwo.statusCode, 409, deleteTwo.body)
+  assert.equal(deleteTwo.json().error.code, 'RESOURCE_IN_USE')
+  assert.deepEqual(deleteTwo.json().error.details.conversationIds, [conversationTwo.id])
+  const rowStillBound = db
+    .prepare('SELECT space_id, revision FROM work_conversations WHERE id = ?')
+    .get(conversationTwo.id) as { space_id: string | null; revision: number }
+  assert.equal(rowStillBound.space_id, spaceTwo.id)
+  assert.equal(Number(rowStillBound.revision), 1)
   assert.equal(
     count(
       db,
-      'SELECT COUNT(*) AS count FROM studio_conversation_spaces WHERE conversation_id = ?',
+      'SELECT COUNT(*) AS count FROM studio_conversation_spaces WHERE conversation_id = ? AND space_id = ?',
       conversationTwo.id,
+      spaceTwo.id,
     ),
-    0,
+    1,
   )
+  const spaceTwoUnchanged = await app.inject({
+    method: 'GET',
+    url: `/api/v1/studio/spaces/${spaceTwo.id}`,
+  })
+  assert.equal(spaceTwoUnchanged.statusCode, 200, spaceTwoUnchanged.body)
+  assert.equal(spaceTwoUnchanged.json().data.item.version, 1)
+  assert.equal(spaceTwoUnchanged.json().data.item.archivedAt, null)
+
+  const exitedTwo = await putSpace(app, conversationTwo.id, {
+    expectedConversationRevision: 1,
+    space: null,
+  })
+  assert.equal(exitedTwo.statusCode, 200, exitedTwo.body)
+
+  const deleteTwoAfterExit = await app.inject({
+    method: 'DELETE',
+    url: `/api/v1/studio/spaces/${spaceTwo.id}`,
+    headers: { 'idempotency-key': key('delete-two-after-exit') },
+    payload: { expectedVersion: 1 },
+  })
+  assert.equal(deleteTwoAfterExit.statusCode, 200, deleteTwoAfterExit.body)
+  assert.equal(deleteTwoAfterExit.json().data.removed, true)
+  assert.equal(deleteTwoAfterExit.json().data.item.version, 2)
   const rowTwo = db
     .prepare('SELECT space_id, revision FROM work_conversations WHERE id = ?')
     .get(conversationTwo.id) as { space_id: string | null; revision: number }
@@ -987,8 +1022,8 @@ test('DELETE /studio/spaces protects bound in-flight conversations then archives
   assert.equal(deleteMissing.json().error.code, 'RESOURCE_NOT_FOUND')
 })
 
-test('POST forks copies public completed history, rebuilds members/Mission and records worktrees without git changes', async context => {
-  const { root, instance, app, db } = await setup('relay-studio-forks-')
+test('POST forks is explicitly rejected until independent worktrees exist and never mutates the source', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-forks-disabled-')
   context.after(instance.close)
 
   const orders = await registerRepo(app, root, 'ORDERS')
@@ -997,7 +1032,7 @@ test('POST forks copies public completed history, rebuilds members/Mission and r
     name: '派生空间',
     exchangeParentDir: path.join(root, 'exchange-root'),
     members: [
-      member(orders.id, { ...AGENT_TARGET }, 'space'),
+      member(orders.id, { ...AGENT_TARGET }, 'base'),
       member(pay.id, { ...ENGINE_TARGET }, 'base'),
     ],
   })
@@ -1030,13 +1065,6 @@ test('POST forks copies public completed history, rebuilds members/Mission and r
   assert.equal(submit.statusCode, 202, submit.body)
   const receipt = await waitForGenerationTerminal(app, source.id, 'fork-client-1')
   assert.equal(receipt.generation.state, 'completed')
-  const replyItem = db
-    .prepare(
-      "SELECT * FROM work_conversation_items WHERE work_conversation_id = ? AND source_type = 'studio_reply'",
-    )
-    .get(source.id) as any
-  assert.ok(replyItem)
-  assert.ok(String(replyItem.body ?? '').length > 0)
 
   const sourceRevision = Number(
     (db.prepare('SELECT revision FROM work_conversations WHERE id = ?').get(source.id) as {
@@ -1045,37 +1073,68 @@ test('POST forks copies public completed history, rebuilds members/Mission and r
   )
   assert.equal(sourceRevision, 2)
 
-  // Insert additional items to verify filtering by visibility/completion and kind.
-  const insertExtra = (
-    seq: number,
-    kind: string,
-    sourceType: string,
-    body: string,
-    payload: Record<string, unknown>,
-  ) => {
-    const now = new Date().toISOString()
-    db.prepare(
-      `INSERT INTO work_conversation_items(
-        id, work_conversation_id, seq, kind, source_type, source_id, source_key, author_ref, body,
-        payload_json, item_revision, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, NULL, ?, 'user', ?, ?, 0, ?, ?)`,
-    ).run(
-      `ITM-extra-${seq}`,
-      source.id,
-      seq,
-      kind,
-      sourceType,
-      `test:extra:${seq}`,
-      body,
-      JSON.stringify(payload),
-      now,
-      now,
+  const sourceMembers = db
+    .prepare(
+      'SELECT * FROM work_conversation_members WHERE work_conversation_id = ? ORDER BY created_at ASC, rowid ASC',
     )
+    .all(source.id) as any[]
+  assert.equal(sourceMembers.length, 2)
+  const ordersMember = sourceMembers.find((entry) => entry.project_id === orders.id)
+  assert.ok(ordersMember)
+
+  // An active harness binding points at an existing worktree-like path; the
+  // rejected fork must not record or reuse it in a new conversation.
+  const fakeWorktree = path.join(root, 'worktrees', 'orders-fork-src')
+  const now = new Date().toISOString()
+  db.prepare(
+    `INSERT INTO harness_bindings(
+      id, work_conversation_id, member_id, project_id, harness, native_session_id, protocol,
+      engine_version, config_snapshot_json, last_attempt_id, worktree_path, branch, base_commit,
+      head_commit, state, created_at, last_used_at
+    ) VALUES (?, ?, ?, ?, 'PI', NULL, '', '', '{}', NULL, ?, ?, ?, ?, 'active', ?, ?)`,
+  ).run(
+    'BND-active-orders',
+    source.id,
+    ordersMember.id,
+    orders.id,
+    fakeWorktree,
+    'relay/fork-src',
+    'base123',
+    'head456',
+    now,
+    now,
+  )
+
+  const gitSnapshot = () => ({
+    worktrees: execFileSync('git', ['worktree', 'list', '--porcelain'], {
+      cwd: orders.path,
+      encoding: 'utf8',
+    }),
+    refs: execFileSync('git', ['for-each-ref', '--format=%(refname) %(objectname)'], {
+      cwd: orders.path,
+      encoding: 'utf8',
+    }),
+  })
+  const beforeGit = gitSnapshot()
+  const beforeConversation = db
+    .prepare('SELECT * FROM work_conversations WHERE id = ?')
+    .get(source.id)
+  const beforeItems = db
+    .prepare(
+      'SELECT * FROM work_conversation_items WHERE work_conversation_id = ? ORDER BY seq ASC',
+    )
+    .all(source.id)
+  const beforeBinding = db
+    .prepare('SELECT * FROM studio_conversation_spaces WHERE conversation_id = ?')
+    .get(source.id)
+  const beforeCounts = {
+    conversations: count(db, 'SELECT COUNT(*) AS count FROM work_conversations'),
+    studioConversations: count(db, 'SELECT COUNT(*) AS count FROM studio_conversations'),
+    items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
+    members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
+    missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
+    forks: count(db, 'SELECT COUNT(*) AS count FROM studio_forks'),
   }
-  insertExtra(4, 'activity', 'attempt_activity', 'tool running', { state: 'running' })
-  insertExtra(5, 'message', 'attempt_reply', 'partial output', { state: 'partial' })
-  insertExtra(6, 'plan', 'plan_proposal', 'Plan body', {})
-  insertExtra(7, 'system', 'member_include', 'system note', {})
 
   const missingKey = await app.inject({
     method: 'POST',
@@ -1092,306 +1151,341 @@ test('POST forks copies public completed history, rebuilds members/Mission and r
   assert.equal(zeroSeq.statusCode, 400, zeroSeq.body)
   assert.equal(zeroSeq.json().error.code, 'VALIDATION_ERROR')
 
-  const beyond = await forkConversation(app, source.id, {
-    expectedConversationRevision: sourceRevision,
-    throughSeq: 8,
-  })
-  assert.equal(beyond.statusCode, 400, beyond.body)
-  assert.equal(beyond.json().error.code, 'VALIDATION_ERROR')
-
-  const staleRevision = await forkConversation(app, source.id, {
-    expectedConversationRevision: sourceRevision - 1,
-    throughSeq: 2,
-  })
-  assert.equal(staleRevision.statusCode, 409, staleRevision.body)
-  assert.equal(staleRevision.json().error.code, 'VERSION_CONFLICT')
-
-  const onlySystem = await forkConversation(app, source.id, {
-    expectedConversationRevision: sourceRevision,
-    throughSeq: 1,
-  })
-  assert.equal(onlySystem.statusCode, 400, onlySystem.body)
-  assert.equal(onlySystem.json().error.code, 'VALIDATION_ERROR')
-
-  const sourceMembers = db
-    .prepare(
-      'SELECT * FROM work_conversation_members WHERE work_conversation_id = ? ORDER BY created_at ASC, rowid ASC',
-    )
-    .all(source.id) as any[]
-  assert.equal(sourceMembers.length, 2)
-
-  const forkAKey = key('fork-a')
   const forkAResponse = await forkConversation(
     app,
     source.id,
     { expectedConversationRevision: sourceRevision, throughSeq: 2 },
-    forkAKey,
+    key('fork-disabled'),
   )
-  assert.equal(forkAResponse.statusCode, 201, forkAResponse.body)
-  const forkA = forkAResponse.json().data
-  assert.match(forkA.conversation.id, /^CNV-/)
-  assert.notEqual(forkA.conversation.id, source.id)
-  assert.equal(forkA.parentId, source.id)
-  assert.equal(forkA.throughSeq, 2)
-  assert.deepEqual(forkA.worktrees, [])
-  assert.equal(forkA.conversation.title, '订单排查 · fork')
-  assert.equal(forkA.conversation.titleEn, '订单排查 · fork')
-  assert.equal(forkA.conversation.kind, 'team')
-  assert.equal(forkA.conversation.state, 'active')
-  assert.equal(forkA.conversation.revision, 1)
-  assert.equal(forkA.conversation.primaryProjectId, sourceMembers[0].project_id)
-  assert.equal(forkA.conversation.spaceId, null)
-  assert.ok(forkA.conversation.activeMissionId)
-  assert.notEqual(forkA.conversation.activeMissionId, sourceMissionId)
+  assert.equal(forkAResponse.statusCode, 422, forkAResponse.body)
+  const forkError = forkAResponse.json().error
+  assert.equal(forkError.code, 'STUDIO_FEATURE_DISABLED')
+  assert.equal(forkError.details.feature, 'fork')
+  assert.equal(forkError.details.operation, 'forkConversation')
+  assert.equal(forkError.details.worktreeImplemented, false)
 
-  const forkAItems = db
-    .prepare(
-      'SELECT * FROM work_conversation_items WHERE work_conversation_id = ? ORDER BY seq ASC',
-    )
-    .all(forkA.conversation.id) as any[]
-  assert.equal(forkAItems.length, 1)
-  assert.equal(Number(forkAItems[0].seq), 1)
-  assert.equal(forkAItems[0].kind, 'message')
-  assert.equal(forkAItems[0].source_type, 'studio_user')
-  assert.equal(forkAItems[0].body, '为什么重试失败？')
-  assert.equal(forkAItems[0].source_id, null)
-  assert.ok(String(forkAItems[0].source_key).startsWith('fork:'))
-  assert.equal(Number(forkAItems[0].item_revision), 0)
+  // Stale revisions still do not perform work or create a fork; disabled wins.
+  const staleRevision = await forkConversation(app, source.id, {
+    expectedConversationRevision: sourceRevision - 1,
+    throughSeq: 2,
+  })
+  assert.equal(staleRevision.statusCode, 422, staleRevision.body)
+  assert.equal(staleRevision.json().error.code, 'STUDIO_FEATURE_DISABLED')
 
-  const forkAMembers = db
-    .prepare(
-      'SELECT * FROM work_conversation_members WHERE work_conversation_id = ? ORDER BY created_at ASC, rowid ASC',
-    )
-    .all(forkA.conversation.id) as any[]
-  assert.equal(forkAMembers.length, 2)
-  for (const [index, memberRow] of forkAMembers.entries()) {
-    const original = sourceMembers[index]
-    assert.notEqual(memberRow.id, original.id)
-    assert.equal(memberRow.project_id, original.project_id)
-    assert.equal(memberRow.display_name, original.display_name)
-    assert.equal(memberRow.role_label, original.role_label)
-    assert.equal(memberRow.custom_agent_id, original.custom_agent_id)
-    assert.equal(memberRow.state, 'active')
-  }
-
-  assert.equal(
-    count(
-      db,
-      'SELECT COUNT(*) AS count FROM studio_conversations WHERE cid = ?',
-      forkA.conversation.id,
-    ),
-    1,
-  )
-  const forkLink = db
-    .prepare('SELECT * FROM mission_links WHERE work_conversation_id = ?')
-    .get(forkA.conversation.id) as any
-  assert.equal(Number(forkLink.episode), 1)
-  assert.equal(forkLink.owner, 'v5')
-  assert.equal(forkLink.mission_id, forkA.conversation.activeMissionId)
-  const forkMission = db
-    .prepare('SELECT * FROM missions WHERE id = ?')
-    .get(forkLink.mission_id) as any
-  assert.equal(forkMission.space_id, null)
   assert.deepEqual(
-    JSON.parse(forkMission.project_ids_json).sort(),
-    [orders.id, pay.id].sort(),
+    db.prepare('SELECT * FROM work_conversations WHERE id = ?').get(source.id),
+    beforeConversation,
   )
-  const forkRow = db
-    .prepare('SELECT * FROM studio_forks WHERE conversation_id = ?')
-    .get(forkA.conversation.id) as any
-  assert.equal(forkRow.parent_id, source.id)
-  assert.equal(Number(forkRow.through_seq), 2)
-  assert.deepEqual(JSON.parse(forkRow.worktrees_json), [])
-
-  const replay = await forkConversation(
-    app,
-    source.id,
-    { expectedConversationRevision: sourceRevision, throughSeq: 2 },
-    forkAKey,
-  )
-  assert.equal(replay.statusCode, 201, replay.body)
-  assert.deepEqual(replay.json().data, forkA)
-  assert.equal(
-    count(db, 'SELECT COUNT(*) AS count FROM studio_forks WHERE conversation_id = ?', forkA.conversation.id),
-    1,
-  )
-
-  const reusedKey = await forkConversation(
-    app,
-    source.id,
-    { expectedConversationRevision: sourceRevision, throughSeq: 3 },
-    forkAKey,
-  )
-  assert.equal(reusedKey.statusCode, 409, reusedKey.body)
-  assert.equal(reusedKey.json().error.code, 'IDEMPOTENCY_KEY_REUSED')
-
-  const forkBResponse = await forkConversation(app, source.id, {
-    expectedConversationRevision: sourceRevision,
-    throughSeq: 7,
-    title: '验证另一种退避策略',
-  })
-  assert.equal(forkBResponse.statusCode, 201, forkBResponse.body)
-  const forkB = forkBResponse.json().data
-  assert.equal(forkB.conversation.title, '验证另一种退避策略')
-  assert.equal(forkB.throughSeq, 7)
-  const forkBItems = db
-    .prepare(
-      'SELECT * FROM work_conversation_items WHERE work_conversation_id = ? ORDER BY seq ASC',
-    )
-    .all(forkB.conversation.id) as any[]
   assert.deepEqual(
-    forkBItems.map((item) => [Number(item.seq), item.kind, item.source_type]),
-    [
-      [1, 'message', 'studio_user'],
-      [2, 'message', 'studio_reply'],
-      [3, 'plan', 'plan_proposal'],
-    ],
+    db
+      .prepare(
+        'SELECT * FROM work_conversation_items WHERE work_conversation_id = ? ORDER BY seq ASC',
+      )
+      .all(source.id),
+    beforeItems,
   )
-  assert.equal(forkBItems[0].body, '为什么重试失败？')
-  assert.equal(forkBItems[1].body, replyItem.body)
-  assert.equal(forkBItems[2].body, 'Plan body')
-  for (const item of forkBItems) {
-    assert.equal(item.source_id, null)
-    assert.ok(String(item.source_key).startsWith('fork:'))
-    assert.equal(Number(item.item_revision), 0)
-  }
-  // Source timeline is untouched by forks, and no extra fork system item is appended.
-  assert.equal(
-    count(
-      db,
-      'SELECT COUNT(*) AS count FROM work_conversation_items WHERE work_conversation_id = ?',
-      source.id,
-    ),
-    7,
+  assert.deepEqual(
+    db.prepare('SELECT * FROM studio_conversation_spaces WHERE conversation_id = ?').get(source.id),
+    beforeBinding,
   )
-  assert.equal(
-    count(
-      db,
-      "SELECT COUNT(*) AS count FROM work_conversation_items WHERE work_conversation_id = ? AND source_type = 'fork'",
-      forkB.conversation.id,
-    ),
-    0,
+  assert.deepEqual(
+    {
+      conversations: count(db, 'SELECT COUNT(*) AS count FROM work_conversations'),
+      studioConversations: count(db, 'SELECT COUNT(*) AS count FROM studio_conversations'),
+      items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
+      members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
+      missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
+      forks: count(db, 'SELECT COUNT(*) AS count FROM studio_forks'),
+    },
+    beforeCounts,
   )
-
-  // Projection reads cleanly for the forked conversation.
-  const forkProjection = await app.inject({
-    method: 'GET',
-    url: `/api/v1/conversations/${forkB.conversation.id}`,
-  })
-  assert.equal(forkProjection.statusCode, 200, forkProjection.body)
-  const projectionData = forkProjection.json().data
-  assert.equal(projectionData.conversation.id, forkB.conversation.id)
-  assert.equal(projectionData.items.length, 3)
-
-  // Record an active harness binding and a retired one on the source; only the
-  // active binding contributes a worktree descriptor and no git state changes.
-  const ordersMember = sourceMembers.find((entry) => entry.project_id === orders.id)
-  const paySourceMember = sourceMembers.find((entry) => entry.project_id === pay.id)
-  assert.ok(ordersMember)
-  assert.ok(paySourceMember)
-  const fakeWorktree = path.join(root, 'worktrees', 'orders-fork-src')
-  const now = new Date().toISOString()
-  const insertBinding = (
-    id: string,
-    memberId: string,
-    projectId: string,
-    state: string,
-    worktreePath: string | null,
-    branch: string | null,
-  ) => {
-    db.prepare(
-      `INSERT INTO harness_bindings(
-        id, work_conversation_id, member_id, project_id, harness, native_session_id, protocol,
-        engine_version, config_snapshot_json, last_attempt_id, worktree_path, branch, base_commit,
-        head_commit, state, created_at, last_used_at
-      ) VALUES (?, ?, ?, ?, 'PI', NULL, '', '', '{}', NULL, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      source.id,
-      memberId,
-      projectId,
-      worktreePath,
-      branch,
-      worktreePath ? 'base123' : null,
-      worktreePath ? 'head456' : null,
-      state,
-      now,
-      now,
-    )
-  }
-  insertBinding(
-    'BND-active-orders',
-    ordersMember.id,
-    orders.id,
-    'active',
-    fakeWorktree,
-    'relay/fork-src',
-  )
-  insertBinding(
-    'BND-retired-pay',
-    paySourceMember.id,
-    pay.id,
-    'retired',
-    path.join(root, 'worktrees', 'pay-old'),
-    'relay/old-pay',
-  )
-
-  const gitSnapshot = () => ({
-    worktrees: execFileSync('git', ['worktree', 'list', '--porcelain'], {
-      cwd: orders.path,
-      encoding: 'utf8',
-    }),
-    refs: execFileSync('git', ['for-each-ref', '--format=%(refname) %(objectname)'], {
-      cwd: orders.path,
-      encoding: 'utf8',
-    }),
-  })
-  const beforeGit = gitSnapshot()
-  const forkCResponse = await forkConversation(app, source.id, {
-    expectedConversationRevision: sourceRevision,
-    throughSeq: 7,
-  })
-  assert.equal(forkCResponse.statusCode, 201, forkCResponse.body)
-  const forkC = forkCResponse.json().data
-  assert.equal(forkC.worktrees.length, 1)
-  assert.deepEqual(forkC.worktrees[0], {
-    projectId: orders.id,
-    memberId: ordersMember.id,
-    worktreePath: fakeWorktree,
-    branch: 'relay/fork-src',
-    baseCommit: 'base123',
-    headCommit: 'head456',
-  })
-  const forkCRow = db
-    .prepare('SELECT worktrees_json FROM studio_forks WHERE conversation_id = ?')
-    .get(forkC.conversation.id) as { worktrees_json: string }
-  assert.deepEqual(JSON.parse(forkCRow.worktrees_json), forkC.worktrees)
   assert.equal(fs.existsSync(fakeWorktree), false)
   assert.deepEqual(gitSnapshot(), beforeGit)
 
-  // Empty conversations and >200-char default titles are handled.
-  const empty = await createEmptyStudio(app)
-  const emptyFork = await forkConversation(app, empty.id, {
-    expectedConversationRevision: 0,
-    throughSeq: 1,
+  // Editing a bound space bumps only the space version; it must not rewrite
+  // the bound conversation or its frozen binding snapshot.
+  const patched = await app.inject({
+    method: 'PATCH',
+    url: `/api/v1/studio/spaces/${space.id}`,
+    headers: { 'idempotency-key': key('patch-bound-space') },
+    payload: { expectedVersion: 1, name: '派生空间（已更名）' },
   })
-  assert.equal(emptyFork.statusCode, 400, emptyFork.body)
-  assert.equal(emptyFork.json().error.code, 'VALIDATION_ERROR')
+  assert.equal(patched.statusCode, 200, patched.body)
+  assert.equal(patched.json().data.item.version, 2)
+  assert.deepEqual(
+    db.prepare('SELECT * FROM work_conversations WHERE id = ?').get(source.id),
+    beforeConversation,
+  )
+  assert.deepEqual(
+    db.prepare('SELECT * FROM studio_conversation_spaces WHERE conversation_id = ?').get(source.id),
+    beforeBinding,
+  )
+})
 
-  const longTitle = 'x'.repeat(200)
-  const longSource = await createEmptyStudio(app, { title: longTitle })
-  db.prepare(
-    `INSERT INTO work_conversation_items(
-      id, work_conversation_id, seq, kind, source_type, source_id, source_key, author_ref, body,
-      payload_json, item_revision, created_at, updated_at
-    ) VALUES (?, ?, 1, 'message', 'studio_user', NULL, 'test:long:1', 'user', 'hi', '{}', 0, ?, ?)`,
-  ).run('ITM-long-1', longSource.id, now, now)
-  const longFork = await forkConversation(app, longSource.id, {
-    expectedConversationRevision: 0,
-    throughSeq: 1,
+test('space validation authorizes members per project and enforces exchange path boundaries', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-spaces-auth-paths-')
+  context.after(instance.close)
+
+  const orders = await registerRepo(app, root, 'ORDERS', ['PI'])
+  const dshOnly = await registerRepo(app, root, 'DSHONLY', ['DSH'])
+
+  const rootParent = path.parse(root).root
+  const rootResponse = await postSpace(app, {
+    name: '根目录空间',
+    exchangeParentDir: rootParent,
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
   })
-  assert.equal(longFork.statusCode, 201, longFork.body)
-  const longForkTitle = longFork.json().data.conversation.title as string
-  assert.ok(longForkTitle.length <= 200)
-  assert.ok(longForkTitle.endsWith(' · fork'))
+  assert.equal(rootResponse.statusCode, 400, rootResponse.body)
+  assert.equal(rootResponse.json().error.code, 'PATH_NOT_ALLOWED')
+
+  const gitSegment = await postSpace(app, {
+    name: 'Git 内部空间',
+    exchangeParentDir: path.join(root, '.git', 'exchange'),
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
+  })
+  assert.equal(gitSegment.statusCode, 400, gitSegment.body)
+  assert.equal(gitSegment.json().error.code, 'PATH_NOT_ALLOWED')
+
+  const worktreeBoundary = path.join(root, 'project-worktrees')
+  db.prepare('UPDATE projects SET worktree_root = ? WHERE id = ?').run(worktreeBoundary, orders.id)
+  const worktreeOverlap = await postSpace(app, {
+    name: '工作树重叠',
+    exchangeParentDir: worktreeBoundary,
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
+  })
+  assert.equal(worktreeOverlap.statusCode, 400, worktreeOverlap.body)
+  assert.equal(worktreeOverlap.json().error.code, 'PATH_NOT_ALLOWED')
+
+  // Project ORDERS only allows PI; engine target eng-pi is allowed, while an
+  // engine whose harness the project does not permit must be rejected.
+  const forbiddenHarness = await postSpace(app, {
+    name: '未授权引擎',
+    exchangeParentDir: path.join(root, 'exchange-forbidden-harness'),
+    members: [member(dshOnly.id, { ...ENGINE_TARGET }, 'base')],
+  })
+  assert.equal(forbiddenHarness.statusCode, 422, forbiddenHarness.body)
+  assert.equal(forbiddenHarness.json().error.code, 'TARGET_SCOPE_MISMATCH')
+  assert.equal(forbiddenHarness.json().error.details.harness, 'PI')
+
+  const allowedDshEngine = await createSpace(app, {
+    name: '允许的 DSH 引擎',
+    exchangeParentDir: path.join(root, 'exchange-allowed-dsh'),
+    members: [
+      member(dshOnly.id, { kind: 'engine', id: 'eng-dsh', version: 1 }, 'base'),
+    ],
+  })
+  assert.deepEqual(allowedDshEngine.members, [
+    {
+      projectId: dshOnly.id,
+      target: { kind: 'engine', id: 'eng-dsh', version: 1 },
+      treeMode: 'base',
+    },
+  ])
+
+  const defaultAgent = db.prepare('SELECT id FROM custom_agents ORDER BY id ASC LIMIT 1').get() as
+    | { id: string }
+    | undefined
+  assert.ok(defaultAgent)
+  db.prepare('UPDATE projects SET default_agent_id = ? WHERE id = ?').run(defaultAgent.id, orders.id)
+  const wrongAgent = await postSpace(app, {
+    name: '未授权默认智能体',
+    exchangeParentDir: path.join(root, 'exchange-wrong-agent'),
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
+  })
+  assert.equal(wrongAgent.statusCode, 422, wrongAgent.body)
+  assert.equal(wrongAgent.json().error.code, 'TARGET_SCOPE_MISMATCH')
+  assert.equal(wrongAgent.json().error.details.defaultAgentId, defaultAgent.id)
+
+  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_spaces'), 1)
+})
+
+test('space create/update rejects treeMode=space while independent worktrees are unimplemented without writes or dirs', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-space-worktree-disabled-')
+  context.after(instance.close)
+
+  const orders = await registerRepo(app, root, 'ORDERS')
+  const pay = await registerRepo(app, root, 'PAY')
+  const rejectedExchangeRoot = path.join(root, 'rejected-exchange-root')
+  const createKey = key('space-mode-create')
+  const rejectedCreate = await postSpace(
+    app,
+    {
+      name: '独立工作树未开放',
+      exchangeParentDir: rejectedExchangeRoot,
+      members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
+    },
+    createKey,
+  )
+  assert.equal(rejectedCreate.statusCode, 422, rejectedCreate.body)
+  const createError = rejectedCreate.json().error
+  assert.equal(createError.code, 'STUDIO_FEATURE_DISABLED')
+  assert.equal(createError.details.feature, 'spaceWorktree')
+  assert.equal(createError.details.operation, 'createSpace')
+  assert.equal(createError.details.projectId, orders.id)
+  assert.equal(createError.details.worktreeImplemented, false)
+  assert.equal(fs.existsSync(rejectedExchangeRoot), false)
+  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_spaces'), 0)
+  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_space_members'), 0)
+  assert.equal(
+    count(db, 'SELECT COUNT(*) AS count FROM studio_requests WHERE key = ?', createKey),
+    0,
+  )
+
+  const exchangeRoot = path.join(root, 'exchange-root')
+  const created = await createSpace(app, {
+    name: '基础工作树空间',
+    exchangeParentDir: exchangeRoot,
+    members: [
+      member(orders.id, { ...AGENT_TARGET }, 'base'),
+      member(pay.id, { ...ENGINE_TARGET }, 'base'),
+    ],
+  })
+  assert.deepEqual(
+    created.members.map((entry: any) => entry.treeMode),
+    ['base', 'base'],
+  )
+  const spacesBefore = db.prepare('SELECT * FROM studio_spaces ORDER BY id').all()
+  const membersBefore = db
+    .prepare('SELECT * FROM studio_space_members ORDER BY space_id, project_id')
+    .all()
+  const exchangeEntriesBefore = fs.readdirSync(created.exchangeDir)
+  const rejectedPatch = await app.inject({
+    method: 'PATCH',
+    url: `/api/v1/studio/spaces/${created.id}`,
+    headers: { 'idempotency-key': key('patch-space-mode') },
+    payload: {
+      expectedVersion: 1,
+      name: '不应写入',
+      members: [
+        member(orders.id, { ...AGENT_TARGET }, 'base'),
+        member(pay.id, { ...ENGINE_TARGET }, 'space'),
+      ],
+    },
+  })
+  assert.equal(rejectedPatch.statusCode, 422, rejectedPatch.body)
+  const patchError = rejectedPatch.json().error
+  assert.equal(patchError.code, 'STUDIO_FEATURE_DISABLED')
+  assert.equal(patchError.details.feature, 'spaceWorktree')
+  assert.equal(patchError.details.operation, 'updateSpace')
+  assert.equal(patchError.details.projectId, pay.id)
+  assert.equal(patchError.details.worktreeImplemented, false)
+  assert.deepEqual(db.prepare('SELECT * FROM studio_spaces ORDER BY id').all(), spacesBefore)
+  assert.deepEqual(
+    db.prepare('SELECT * FROM studio_space_members ORDER BY space_id, project_id').all(),
+    membersBefore,
+  )
+  assert.deepEqual(fs.readdirSync(created.exchangeDir), exchangeEntriesBefore)
+
+  const unchanged = await app.inject({
+    method: 'GET',
+    url: `/api/v1/studio/spaces/${created.id}`,
+  })
+  assert.equal(unchanged.statusCode, 200, unchanged.body)
+  assert.equal(unchanged.json().data.item.version, 1)
+  assert.equal(unchanged.json().data.item.name, '基础工作树空间')
+  assert.deepEqual(
+    unchanged.json().data.item.members.map((entry: any) => entry.treeMode),
+    ['base', 'base'],
+  )
+})
+
+test('legacy treeMode=space rows stay readable, migrate back to base, and cannot bind as isolated', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-space-worktree-legacy-')
+  context.after(instance.close)
+
+  const orders = await registerRepo(app, root, 'ORDERS')
+  const exchangeRoot = path.join(root, 'exchange-root')
+  const space = await createSpace(app, {
+    name: '旧配置空间',
+    exchangeParentDir: exchangeRoot,
+    members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
+  })
+  // Simulate a pre-fix persisted space member (old rows may contain 'space').
+  db.prepare("UPDATE studio_space_members SET tree_mode = 'space' WHERE space_id = ?").run(space.id)
+
+  const listed = await app.inject({ method: 'GET', url: '/api/v1/studio/spaces' })
+  assert.equal(listed.statusCode, 200, listed.body)
+  const legacyListed = listed.json().data.items.find((item: any) => item.id === space.id)
+  assert.equal(legacyListed.members[0].treeMode, 'space')
+  const fetched = await app.inject({ method: 'GET', url: `/api/v1/studio/spaces/${space.id}` })
+  assert.equal(fetched.statusCode, 200, fetched.body)
+  assert.equal(fetched.json().data.item.members[0].treeMode, 'space')
+
+  const conversation = await createEmptyStudio(app)
+  const conversationBefore = db
+    .prepare('SELECT * FROM work_conversations WHERE id = ?')
+    .get(conversation.id)
+  const spaceBefore = db.prepare('SELECT * FROM studio_spaces WHERE id = ?').get(space.id)
+  const membersBefore = db
+    .prepare('SELECT * FROM studio_space_members WHERE space_id = ?')
+    .all(space.id)
+  const exchangeDirsBefore = fs.readdirSync(exchangeRoot)
+  const beforeCounts = {
+    bindings: count(db, 'SELECT COUNT(*) AS count FROM studio_conversation_spaces'),
+    members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
+    items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
+    missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
+  }
+  const legacyBind = await putSpace(app, conversation.id, {
+    expectedConversationRevision: 0,
+    space: { id: space.id, version: 1 },
+  })
+  assert.equal(legacyBind.statusCode, 422, legacyBind.body)
+  const bindError = legacyBind.json().error
+  assert.equal(bindError.code, 'STUDIO_FEATURE_DISABLED')
+  assert.equal(bindError.details.feature, 'spaceWorktree')
+  assert.equal(bindError.details.operation, 'bindConversationSpace')
+  assert.equal(bindError.details.spaceId, space.id)
+  assert.equal(bindError.details.projectId, orders.id)
+  assert.equal(bindError.details.worktreeImplemented, false)
+  assert.deepEqual(
+    db.prepare('SELECT * FROM work_conversations WHERE id = ?').get(conversation.id),
+    conversationBefore,
+  )
+  assert.deepEqual(db.prepare('SELECT * FROM studio_spaces WHERE id = ?').get(space.id), spaceBefore)
+  assert.deepEqual(
+    db.prepare('SELECT * FROM studio_space_members WHERE space_id = ?').all(space.id),
+    membersBefore,
+  )
+  assert.deepEqual(fs.readdirSync(exchangeRoot), exchangeDirsBefore)
+  assert.deepEqual(
+    {
+      bindings: count(db, 'SELECT COUNT(*) AS count FROM studio_conversation_spaces'),
+      members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
+      items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
+      missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
+    },
+    beforeCounts,
+  )
+
+  const migrated = await app.inject({
+    method: 'PATCH',
+    url: `/api/v1/studio/spaces/${space.id}`,
+    headers: { 'idempotency-key': key('migrate-to-base') },
+    payload: {
+      expectedVersion: 1,
+      name: '旧配置空间（回退主工作树）',
+      members: [member(orders.id, { ...AGENT_TARGET }, 'base')],
+    },
+  })
+  assert.equal(migrated.statusCode, 200, migrated.body)
+  const migratedItem = migrated.json().data.item
+  assert.equal(migratedItem.version, 2)
+  assert.equal(migratedItem.exchangeDir, space.exchangeDir)
+  assert.deepEqual(migratedItem.members, [
+    { projectId: orders.id, target: AGENT_TARGET, treeMode: 'base' },
+  ])
+  const migratedRow = db
+    .prepare('SELECT tree_mode FROM studio_space_members WHERE space_id = ?')
+    .get(space.id) as { tree_mode: string }
+  assert.equal(migratedRow.tree_mode, 'base')
+
+  const bound = await putSpace(app, conversation.id, {
+    expectedConversationRevision: 0,
+    space: { id: space.id, version: 2 },
+  })
+  assert.equal(bound.statusCode, 200, bound.body)
+  assert.equal(bound.json().data.conversation.spaceId, space.id)
+  assert.equal(bound.json().data.space.version, 2)
+  assert.equal(bound.json().data.space.members[0].treeMode, 'base')
 })

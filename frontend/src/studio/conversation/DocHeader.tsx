@@ -17,6 +17,7 @@ import {
   Network,
   Plus,
   RefreshCw,
+  RotateCw,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
@@ -31,6 +32,7 @@ import {
   isReplayProjection,
   viewLensMatch,
 } from './helpers'
+import { useReplayControls } from './useReplayControls'
 
 export interface DocHeaderProps {
   tabKey: string
@@ -86,6 +88,8 @@ export default function DocHeader({
   const clockBtnRef = useRef<HTMLButtonElement>(null)
   const moreBtnRef = useRef<HTMLButtonElement>(null)
   const [openPop, setOpenPop] = useState<HeaderPop>(null)
+  const replayControls = useReplayControls(isDraft ? null : tabKey)
+  const replayBusy = replayControls.busy !== null
 
   const draftTitle = useStudio((state) => {
     if (!isDraft) return ''
@@ -335,25 +339,79 @@ export default function DocHeader({
               {replay && projection.replay?.unavailableReason ? (
                 <p className="conv-pop-warn">{projection.replay.unavailableReason}</p>
               ) : null}
-              {!replay && projection.replay?.snapshots.length ? (
-                <div className="conv-snap-list" aria-label="快照列表">
-                  {projection.replay.snapshots
-                    .slice(-4)
-                    .toReversed()
-                    .map((snapshot) => (
-                      <div className="conv-snap-row" key={snapshot.cursor}>
-                        <span>c{snapshot.cursor}</span>
-                        <span className="ellipsis" title={snapshot.label || formatDateTime(snapshot.createdAt)}>
-                          {snapshot.label || formatDateTime(snapshot.createdAt)}
-                        </span>
-                      </div>
-                    ))}
-                </div>
+              {projection.replay?.snapshots.length ? (
+                <>
+                  <div className="conv-snap-hint">
+                    {replay ? '切换历史快照（只读）' : '选择快照进入只读回放'}
+                  </div>
+                  <div className="conv-snap-list" aria-label="快照列表">
+                    {(replay
+                      ? projection.replay.snapshots
+                      : projection.replay.snapshots.slice(-4)
+                    )
+                      .toReversed()
+                      .map((snapshot) => {
+                        const currentSnapshot =
+                          replay && projection.replay?.cursor === snapshot.cursor
+                        const label = snapshot.label || formatDateTime(snapshot.createdAt)
+                        return (
+                          <button
+                            type="button"
+                            key={snapshot.cursor}
+                            className={`conv-snap-row conv-snap-pick${currentSnapshot ? ' is-current' : ''}`}
+                            disabled={replayBusy || currentSnapshot}
+                            aria-label={`回放快照 c${snapshot.cursor}：${label}`}
+                            aria-current={currentSnapshot ? 'true' : undefined}
+                            title={
+                              currentSnapshot
+                                ? '当前正在查看该快照'
+                                : '查看此快照的历史回放（只读，不发送任何写操作）'
+                            }
+                            onClick={() => {
+                              if (currentSnapshot) return
+                              void replayControls.enterReplay(snapshot.cursor).then((ok) => {
+                                if (ok) setOpenPop(null)
+                              })
+                            }}
+                          >
+                            <span>c{snapshot.cursor}</span>
+                            <span className="ellipsis" title={label}>
+                              {label}
+                            </span>
+                            <span className="conv-snap-go">
+                              {replayControls.busy === snapshot.cursor
+                                ? '载入中…'
+                                : currentSnapshot
+                                  ? '当前'
+                                  : '回放'}
+                            </span>
+                          </button>
+                        )
+                      })}
+                  </div>
+                </>
               ) : null}
               <div className="conv-pop-actions">
-                <button type="button" className="btn primary" onClick={refresh}>
-                  <RefreshCw size={13} aria-hidden="true" />
-                  {replay ? '返回实时' : '刷新会话'}
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={replayBusy}
+                  onClick={() => {
+                    setOpenPop(null)
+                    if (replay) void replayControls.returnLive()
+                    else refresh()
+                  }}
+                >
+                  {replay ? (
+                    <RotateCw size={13} aria-hidden="true" />
+                  ) : (
+                    <RefreshCw size={13} aria-hidden="true" />
+                  )}
+                  {replayControls.busy === 'live'
+                    ? '正在返回…'
+                    : replay
+                      ? '返回实时'
+                      : '刷新会话'}
                 </button>
                 {!replay && conversation ? (
                   <small className="conv-pop-foot">

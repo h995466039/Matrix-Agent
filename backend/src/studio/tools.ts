@@ -12,6 +12,7 @@ import type { RelayServices } from '../routes/types.js'
 import { ConversationJournal } from '../work-conversation/store.js'
 import { requireTarget } from './catalog.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import { StudioLockService } from './locks.js'
 
 /** Additive tables for Matrix Studio project actions and docked tools (P1/P2). */
 export function ensureStudioToolSchema(db: RelayDatabase): void {
@@ -441,26 +442,6 @@ interface BrowserRow {
   updated_at: string
 }
 
-interface BrowserRecord {
-  seq: number
-  kind: 'console' | 'network' | 'selection' | 'comment'
-  pageRevision: number
-  url?: string
-  level?: string
-  text?: string
-  method?: string
-  status?: number
-  durationMs?: number
-  selector?: string | null
-  comment?: string
-  [key: string]: unknown
-}
-
-interface BrowserHistory {
-  entries: string[]
-  index: number
-}
-
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
@@ -475,6 +456,25 @@ function versionConflict(message: string, messageEn: string, details?: unknown):
 
 function invalidState(message: string, messageEn: string, details?: unknown): ApiError {
   return new ApiError(409, 'INVALID_STATE_TRANSITION', message, messageEn, details)
+}
+
+/**
+ * The Studio deployment does not embed a controlled test/preview/write, PTY,
+ * browser or SSH executor. Endpoints that need one must refuse instead of
+ * synthesizing success; users are directed to controlled engineering tasks.
+ */
+function controlledExecutorUnavailable(
+  capability: string,
+  message: string,
+  messageEn: string,
+  details: Record<string, unknown> = {},
+): ApiError {
+  return new ApiError(409, 'ACTION_NOT_AVAILABLE', message, messageEn, {
+    capability,
+    executor: 'unavailable',
+    guidance: 'Run this operation through a controlled engineering task.',
+    ...details,
+  })
 }
 
 function safeRelativePath(value: string, field = 'path'): string {
@@ -516,42 +516,33 @@ function toolIdFor(actionId: string): string {
   return `TLS-${actionId.slice(4)}`
 }
 
-function parseValueText(value: unknown): string {
-  if (value === undefined) return 'null'
+function resolveProjectFile(projectPath: string, relativePath: string): string | null {
   try {
-    return JSON.stringify(value) ?? 'null'
+    const root = fs.realpathSync(projectPath)
+    const fullPath = path.resolve(root, ...relativePath.split('/'))
+    const relative = path.relative(root, fullPath)
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+    if (!fs.existsSync(fullPath)) return null
+    const stat = fs.lstatSync(fullPath)
+    if (stat.isSymbolicLink() || !stat.isFile()) return null
+    const realPath = fs.realpathSync(fullPath)
+    const realRelative = path.relative(root, realPath)
+    if (!realRelative || realRelative.startsWith('..') || path.isAbsolute(realRelative)) return null
+    return fullPath
   } catch {
-    return 'null'
-  }
-}
-
-function readJsonKey(projectPath: string, relativePath: string, key: string): unknown {
-  if (!projectPath) return undefined
-  try {
-    const fullPath = path.resolve(projectPath, ...relativePath.split('/'))
-    const relative = path.relative(path.resolve(projectPath), fullPath)
-    if (relative.startsWith('..') || path.isAbsolute(relative)) return undefined
-    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return undefined
-    if (fs.statSync(fullPath).size > 1024 * 1024) return undefined
-    const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>
-      if (Object.prototype.hasOwnProperty.call(record, key)) return record[key]
-    }
-    return undefined
-  } catch {
-    return undefined
+    return null
   }
 }
 
 function readTextFile(projectPath: string, relativePath: string): string | null {
   try {
-    const fullPath = path.resolve(projectPath, ...relativePath.split('/'))
-    const relative = path.relative(path.resolve(projectPath), fullPath)
-    if (relative.startsWith('..') || path.isAbsolute(relative)) return null
-    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return null
-    if (fs.statSync(fullPath).size > 256 * 1024) return null
-    return fs.readFileSync(fullPath, 'utf8').slice(0, 4000)
+    const fullPath = resolveProjectFile(projectPath, relativePath)
+    if (!fullPath) return null
+    const stat = fs.statSync(fullPath)
+    if (!stat.isFile() || stat.size > 256 * 1024) return null
+    const content = fs.readFileSync(fullPath, 'utf8')
+    if (content.includes('\0')) return null
+    return content.slice(0, 4000)
   } catch {
     return null
   }
@@ -599,10 +590,6 @@ function validateJump(jump: Record<string, unknown> | null | undefined): void {
   }
 }
 
-function demoFingerprint(host: Pick<SshHostRow, 'address' | 'port' | 'user'>): string {
-  return `SHA256:demo-${sha256(`ssh:${host.address}:${host.port}:${host.user}`).slice(0, 24)}`
-}
-
 function normalizeBrowserUrl(raw: string): { url: string; hostname: string } {
   let parsed: URL
   try {
@@ -617,42 +604,6 @@ function normalizeBrowserUrl(raw: string): { url: string; hostname: string } {
     throw validationError('url 必须包含主机名。', 'url must include a hostname.', { url: raw })
   }
   return { url: raw, hostname: parsed.hostname }
-}
-
-function maxRecordSeq(records: BrowserRecord[]): number {
-  let max = 0
-  for (const record of records) {
-    const seq = Number(record.seq)
-    if (Number.isFinite(seq) && seq > max) max = seq
-  }
-  return max
-}
-
-function pageLoadRecords(
-  url: string,
-  pageRevision: number,
-  startSeq: number,
-  consoleText: string,
-): BrowserRecord[] {
-  return [
-    {
-      seq: startSeq,
-      kind: 'console',
-      level: 'info',
-      text: consoleText,
-      url,
-      pageRevision,
-    },
-    {
-      seq: startSeq + 1,
-      kind: 'network',
-      method: 'GET',
-      url,
-      status: 200,
-      durationMs: 42,
-      pageRevision,
-    },
-  ]
 }
 
 function parseGitLog(stdout: string): Array<{ hash: string; author: string; time: string; subject: string }> {
@@ -803,11 +754,12 @@ export interface StudioToolsDeps {
 
 export class StudioToolsService {
   private readonly journal: ConversationJournal
-  private readonly browserHistory = new Map<string, BrowserHistory>()
+  private readonly locks: StudioLockService
 
   constructor(private readonly deps: StudioToolsDeps) {
     ensureStudioToolSchema(deps.db)
     this.journal = new ConversationJournal(deps.db, deps.events)
+    this.locks = new StudioLockService(deps.db)
   }
 
   private get db(): RelayDatabase {
@@ -941,99 +893,117 @@ export class StudioToolsService {
       throw validationError('undo 需要 change.key。', 'undo requires change.key.')
     }
 
-    const change = body.change
-      ? { key: body.change.key, ...(body.change.value !== undefined ? { value: body.change.value } : {}) }
-      : undefined
-    const actionId = makeId('ACT')
-    const now = nowIso()
-    const indexDigest = sha256(`index:${body.scope.projectId}${body.expectedHead}`)
-
-    if (action === 'edit' || action === 'undo') {
-      const filePath = body.path!
-      const key = change!.key
-      const existing = readJsonKey(project.path, filePath, key)
-      const before = existing === undefined ? 'null' : parseValueText(existing)
-      const after = action === 'edit' ? parseValueText(change!.value) : 'null'
-      const diff = {
-        path: filePath,
-        before,
-        after,
-        rows: [
-          { kind: 'delete' as const, text: `  ${JSON.stringify(key)}: ${before}` },
-          { kind: 'add' as const, text: `  ${JSON.stringify(key)}: ${after}` },
+    if (action === 'test' || action === 'preview' || action === 'edit' || action === 'undo') {
+      const unavailable: Record<'test' | 'preview' | 'edit' | 'undo', [string, string]> = {
+        test: [
+          '当前部署未配置受控测试执行器，test 不可用；请在工程任务中运行受控检查。',
+          'No controlled test executor is configured; test is unavailable. Run checks from an engineering task instead.',
+        ],
+        preview: [
+          '当前部署未配置受控预览执行器，preview 不可用；请在工程任务中启动受控预览。',
+          'No controlled preview executor is configured; preview is unavailable. Start previews from an engineering task instead.',
+        ],
+        edit: [
+          '当前部署未配置受控写入执行器，edit 不可用；请通过工程任务提交受控修改。',
+          'No controlled write executor is configured; edit is unavailable. Submit changes through an engineering task instead.',
+        ],
+        undo: [
+          '当前部署未配置受控写入执行器，undo 不可用；请通过工程任务提交受控撤销。',
+          'No controlled write executor is configured; undo is unavailable. Submit undo through an engineering task instead.',
         ],
       }
-      const patchHash = sha256(
-        JSON.stringify({ action, path: body.path, expectedHead: body.expectedHead, change }),
-      )
-      this.db
-        .prepare(
-          `INSERT INTO studio_project_actions(
-            id, cid, actor_json, action, state, scope_json, path, expected_head, head_after,
-            patch_hash, index_digest, diff, change_json, revision, authorization_id, result_json,
-            created_at, updated_at, confirmed_at
-          ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, NULL, ?, ?, ?, ?, 1, NULL, NULL, ?, ?, NULL)`,
-        )
-        .run(
-          actionId,
-          conversationId,
-          JSON.stringify(body.actor),
+      const [message, messageEn] = unavailable[action]
+      throw controlledExecutorUnavailable(action, message, messageEn, { action })
+    }
+
+    const actionId = makeId('ACT')
+    const now = nowIso()
+    const toolId = toolIdFor(actionId)
+    const patchHash = sha256(
+      JSON.stringify({
+        action,
+        path: body.path ?? null,
+        expectedHead: body.expectedHead,
+        change: body.change ?? null,
+      }),
+    )
+
+    if (action === 'changes') {
+      const info = this.gitStatusInfo(project)
+      const diffResult = runGitSafe(project.path, [
+        'diff',
+        ...(info.head ? ['HEAD'] : []),
+        '--no-color',
+        '--no-ext-diff',
+      ])
+      const result = {
+        kind: 'changes' as const,
+        branch: info.branch,
+        head: info.head,
+        indexDigest: info.indexDigest,
+        clean: info.clean,
+        dirty: info.dirty,
+        files: info.files,
+        diff: diffResult.ok ? diffResult.stdout : '',
+      }
+      const summary = `查看项目改动（${info.branch}）`
+      const resultEnvelope = { summary, toolId, branch: info.branch, result }
+      this.db.transaction(() => {
+        this.db
+          .prepare(
+            `INSERT INTO studio_project_actions(
+              id, cid, actor_json, action, state, scope_json, path, expected_head, head_after,
+              patch_hash, index_digest, diff, change_json, revision, authorization_id, result_json,
+              created_at, updated_at, confirmed_at
+            ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, '', NULL, 1, NULL, ?, ?, ?, ?)`,
+          )
+          .run(
+            actionId,
+            conversationId,
+            JSON.stringify(body.actor),
+            action,
+            JSON.stringify(body.scope),
+            body.path ?? null,
+            body.expectedHead,
+            info.head,
+            patchHash,
+            info.indexDigest,
+            JSON.stringify(resultEnvelope),
+            now,
+            now,
+            now,
+          )
+        this.appendProjectActionReceipt(conversationId, actionId, {
           action,
-          JSON.stringify(body.scope),
-          body.path ?? null,
-          body.expectedHead,
-          patchHash,
-          indexDigest,
-          JSON.stringify(diff),
-          JSON.stringify(change),
-          now,
-          now,
-        )
+          actor: body.actor,
+          scope: body.scope,
+          branch: info.branch,
+          state: 'completed',
+          summary,
+          toolId,
+          revision: 1,
+          result,
+        })
+      })
+      this.emitToolUpdated(conversationId, toolId, 'completed', 1)
       return {
         actionId,
-        state: 'pending',
+        state: 'completed',
         revision: 1,
-        patchHash,
-        indexDigest,
-        diff,
+        scope: body.scope,
+        actor: body.actor,
+        branch: info.branch,
+        summary,
+        toolId,
+        result,
       }
     }
 
-    const summary =
-      action === 'changes'
-        ? `查看项目改动（${project.branch}）`
-        : action === 'read'
-          ? `读取文件 ${body.path}`
-          : action === 'test'
-            ? `运行检查 ${body.checkId ?? 'test'}：通过`
-            : `启动预览（${project.branch}）`
-    const toolId = toolIdFor(actionId)
-    const result =
-      action === 'changes'
-        ? { kind: 'changes', branch: project.branch, head: body.expectedHead, files: [] }
-        : action === 'read'
-          ? {
-              kind: 'read',
-              path: body.path,
-              content: body.path ? readTextFile(project.path, body.path) : null,
-            }
-          : action === 'test'
-            ? {
-                kind: 'test',
-                simulated: true,
-                passed: true,
-                checkId: body.checkId ?? 'test',
-                checks: [{ id: body.checkId ?? 'test', state: 'passed' }],
-              }
-            : {
-                kind: 'preview',
-                simulated: true,
-                branch: project.branch,
-                head: body.expectedHead,
-              }
-    const patchHash = sha256(
-      JSON.stringify({ action, path: body.path ?? null, expectedHead: body.expectedHead, change: change ?? null }),
-    )
+    const path = body.path!
+    const content = readTextFile(project.path, path)
+    const result = { kind: 'read' as const, path, content }
+    const summary = `读取文件 ${path}`
+    const indexDigest = this.gitIndexDigest(project)
     const resultEnvelope = { summary, toolId, branch: project.branch, result }
     this.db.transaction(() => {
       this.db
@@ -1042,7 +1012,7 @@ export class StudioToolsService {
             id, cid, actor_json, action, state, scope_json, path, expected_head, head_after,
             patch_hash, index_digest, diff, change_json, revision, authorization_id, result_json,
             created_at, updated_at, confirmed_at
-          ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, '', ?, 1, NULL, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, '', NULL, 1, NULL, ?, ?, ?, ?)`,
         )
         .run(
           actionId,
@@ -1050,12 +1020,11 @@ export class StudioToolsService {
           JSON.stringify(body.actor),
           action,
           JSON.stringify(body.scope),
-          body.path ?? null,
+          path,
           body.expectedHead,
           body.expectedHead,
           patchHash,
           indexDigest,
-          change ? JSON.stringify(change) : null,
           JSON.stringify(resultEnvelope),
           now,
           now,
@@ -1142,66 +1111,12 @@ export class StudioToolsService {
       )
     }
 
-    const nextRevision = Number(row.revision) + 1
-    const toolId = toolIdFor(actionId)
-    const change = parseJson<{ key: string; value?: unknown } | null>(row.change_json, null)
-    const summary = row.action === 'edit' ? `修改 ${row.path ?? ''}`.trim() : `撤销修改 ${row.path ?? ''}`.trim()
-    const result = {
-      kind: row.action,
-      path: row.path,
-      change,
-      simulated: true,
-      applied: true,
-    }
-    const resultEnvelope = { summary, toolId, branch: project.branch, result }
-    const now = nowIso()
-    this.db.transaction(() => {
-      const updated = this.db
-        .prepare(
-          `UPDATE studio_project_actions
-           SET state = 'completed', revision = ?, head_after = ?, authorization_id = ?, result_json = ?,
-               updated_at = ?, confirmed_at = ?
-           WHERE id = ? AND cid = ? AND state = 'pending' AND revision = ?`,
-        )
-        .run(
-          nextRevision,
-          row.expected_head,
-          body.authorizationId,
-          JSON.stringify(resultEnvelope),
-          now,
-          now,
-          actionId,
-          conversationId,
-          Number(row.revision),
-        )
-      if (Number(updated.changes) !== 1) {
-        throw versionConflict('项目动作已被其他请求确认。', 'The project action was confirmed concurrently.', {
-          actionId,
-        })
-      }
-      this.appendProjectActionReceipt(conversationId, actionId, {
-        action: row.action,
-        actor,
-        scope,
-        branch: project.branch,
-        state: 'completed',
-        summary,
-        toolId,
-        revision: nextRevision,
-        result,
-      })
-    })
-    this.emitToolUpdated(conversationId, toolId, 'completed', nextRevision)
-    return {
-      actionId,
-      state: 'completed',
-      scope,
-      actor,
-      branch: project.branch,
-      revision: nextRevision,
-      summary,
-      toolId,
-    }
+    throw controlledExecutorUnavailable(
+      'project-write',
+      '当前部署未配置受控写入执行器，不能确认项目修改或撤销；请通过工程任务提交受控修改。',
+      'No controlled write executor is configured; project edits and undo cannot be confirmed. Submit them through an engineering task instead.',
+      { actionId, action: row.action, path: row.path },
+    )
   }
 
   getProjectAction(conversationId: string, actionId: string) {
@@ -1260,30 +1175,12 @@ export class StudioToolsService {
         | undefined
       if (!host) throw notFound('SSH 主机', body.hostId)
     }
-    const terminalId = makeId('TRM')
-    const now = nowIso()
-    const shell = body.shell ?? 'powershell'
-    const cols = body.cols ?? 80
-    const rows = body.rows ?? 24
-    this.db
-      .prepare(
-        `INSERT INTO studio_terminals(
-          id, cid, scope_json, shell, host_id, state, seq, cols, rows, buffer, created_at, updated_at, closed_at
-        ) VALUES (?, ?, ?, ?, ?, 'running', 0, ?, ?, '', ?, ?, NULL)`,
-      )
-      .run(
-        terminalId,
-        conversationId,
-        JSON.stringify(body.scope),
-        shell,
-        body.hostId ?? null,
-        cols,
-        rows,
-        now,
-        now,
-      )
-    this.emitToolUpdated(conversationId, terminalId, 'running', 1)
-    return { terminalId, state: 'running', seq: 0 }
+    throw controlledExecutorUnavailable(
+      'terminal',
+      '当前部署未配置受控终端执行器（PTY/ConPTY），终端不可用；请在工程任务中运行受控命令。',
+      'No controlled terminal executor (PTY/ConPTY) is configured; terminals are unavailable. Run commands through an engineering task instead.',
+      { shell: body.shell ?? 'powershell', hostId: body.hostId ?? null },
+    )
   }
 
   getTerminal(conversationId: string, terminalId: string, query: z.infer<typeof terminalQuerySchema>) {
@@ -1320,37 +1217,21 @@ export class StudioToolsService {
     if (row.state === 'closed' && body.action !== 'close') {
       throw invalidState('终端已关闭。', 'The terminal is closed.', { terminalId })
     }
-    const now = nowIso()
-    const nextSeq = currentSeq + 1
-    let nextState = row.state
     if (body.action === 'input') {
       if (body.data === undefined) {
         throw validationError('input 动作需要 data。', 'The input action requires data.', { field: 'data' })
       }
-      this.db
-        .prepare('UPDATE studio_terminals SET buffer = ?, seq = ?, updated_at = ? WHERE id = ?')
-        .run(`${row.buffer ?? ''}${body.data}`, nextSeq, now, terminalId)
     } else if (body.action === 'resize') {
       if (body.cols === undefined && body.rows === undefined) {
         throw validationError('resize 动作需要 cols 或 rows。', 'The resize action requires cols or rows.')
       }
-      const cols = body.cols ?? Number(row.cols)
-      const rows = body.rows ?? Number(row.rows)
-      this.db
-        .prepare('UPDATE studio_terminals SET cols = ?, rows = ?, seq = ?, updated_at = ? WHERE id = ?')
-        .run(cols, rows, nextSeq, now, terminalId)
-    } else {
-      nextState = 'closed'
-      this.db
-        .prepare(
-          `UPDATE studio_terminals
-           SET state = 'closed', seq = ?, updated_at = ?, closed_at = COALESCE(closed_at, ?)
-           WHERE id = ?`,
-        )
-        .run(nextSeq, now, now, terminalId)
     }
-    this.emitToolUpdated(conversationId, terminalId, nextState, nextSeq)
-    return { terminalId, state: nextState, seq: nextSeq }
+    throw controlledExecutorUnavailable(
+      'terminal',
+      '当前部署未配置受控终端执行器（PTY/ConPTY），不能向终端发送输入或调整终端；请在工程任务中运行受控命令。',
+      'No controlled terminal executor (PTY/ConPTY) is configured; terminal input is unavailable. Run commands through an engineering task instead.',
+      { terminalId, action: body.action },
+    )
   }
 
   createToolExcerpt(conversationId: string, body: z.infer<typeof toolExcerptSchema>) {
@@ -1577,14 +1458,12 @@ export class StudioToolsService {
         currentVersion: Number(row.version),
       })
     }
-    const computed = demoFingerprint(row)
-    const fingerprint = row.fingerprint ?? computed
-    if (!row.fingerprint) {
-      this.db
-        .prepare('UPDATE studio_ssh_hosts SET fingerprint = ?, updated_at = ? WHERE id = ?')
-        .run(fingerprint, nowIso(), hostId)
-    }
-    return { state: 'ok', fingerprint, latencyMs: 12, reason: null }
+    throw controlledExecutorUnavailable(
+      'ssh',
+      '当前部署未配置受控 SSH 执行器，无法测试 SSH 主机连通性与指纹；请通过工程任务或系统 SSH 客户端处理。',
+      'No controlled SSH executor is configured; host connectivity and fingerprint tests are unavailable. Use an engineering task or the system SSH client instead.',
+      { hostId, operation: 'test' },
+    )
   }
 
   createSshConnection(conversationId: string, body: z.infer<typeof sshConnectSchema>) {
@@ -1605,30 +1484,12 @@ export class StudioToolsService {
         providedFingerprint: body.fingerprint,
       })
     }
-    if (!host.fingerprint) {
-      this.db
-        .prepare('UPDATE studio_ssh_hosts SET fingerprint = ?, updated_at = ? WHERE id = ?')
-        .run(body.fingerprint, nowIso(), body.hostId)
-    }
-    const connectionId = makeId('SSH')
-    const now = nowIso()
-    this.db
-      .prepare(
-        `INSERT INTO studio_ssh_connections(
-          id, cid, host_id, scope_json, state, fingerprint, version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'connected', ?, 1, ?, ?)`,
-      )
-      .run(
-        connectionId,
-        conversationId,
-        body.hostId,
-        JSON.stringify(body.scope),
-        body.fingerprint,
-        now,
-        now,
-      )
-    this.emitToolUpdated(conversationId, connectionId, 'connected', 1)
-    return { connectionId, state: 'connected' }
+    throw controlledExecutorUnavailable(
+      'ssh',
+      '当前部署未配置受控 SSH 执行器，无法建立 SSH 连接或隧道；请通过工程任务或系统 SSH 客户端处理。',
+      'No controlled SSH executor is configured; SSH connections and tunnels are unavailable. Use an engineering task or the system SSH client instead.',
+      { hostId: body.hostId, operation: 'connect' },
+    )
   }
 
   private requireSshConnection(conversationId: string, connectionId: string): SshConnectionRow {
@@ -1707,17 +1568,12 @@ export class StudioToolsService {
         { localPort: body.localPort, forwardId: conflict.id },
       )
     }
-    const forwardId = makeId('FWD')
-    const now = nowIso()
-    this.db
-      .prepare(
-        `INSERT INTO studio_ssh_forwards(
-          id, connection_id, local_port, remote_port, state, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'active', ?, ?)`,
-      )
-      .run(forwardId, connectionId, body.localPort, body.remotePort, now, now)
-    this.emitToolUpdated(conversationId, forwardId, 'active', 1)
-    return { forwardId, state: 'active', localHost: '127.0.0.1' }
+    throw controlledExecutorUnavailable(
+      'ssh',
+      '当前部署未配置受控 SSH 执行器，无法建立本地端口转发；请通过工程任务或系统 SSH 客户端处理。',
+      'No controlled SSH executor is configured; local port forwards are unavailable. Use an engineering task or the system SSH client instead.',
+      { connectionId, localPort: body.localPort, remotePort: body.remotePort },
+    )
   }
 
   deleteSshForward(conversationId: string, connectionId: string, forwardId: string) {
@@ -1760,6 +1616,24 @@ export class StudioToolsService {
     }
   }
 
+  private gitIndexDigest(project: ProjectRow): string {
+    const indexRes = runGitSafe(project.path, ['ls-files', '--stage', '-z'])
+    if (!indexRes.ok) {
+      throw new ApiError(
+        409,
+        'ACTION_NOT_READY',
+        '读取 Git 索引失败，已中止操作。',
+        'Failed to read the Git index; the operation was aborted.',
+        {
+          projectId: project.id,
+          exitStatus: indexRes.status,
+          stderr: indexRes.stderr.slice(0, 2000),
+        },
+      )
+    }
+    return sha256(`index:${project.id}${indexRes.stdout}`)
+  }
+
   private gitStatusInfo(project: ProjectRow) {
     this.ensureGitRepo(project)
     const headRes = runGitSafe(project.path, ['rev-parse', '--verify', 'HEAD'])
@@ -1769,7 +1643,7 @@ export class StudioToolsService {
     if (!branch) branch = head ? 'HEAD' : 'main'
     const statusRes = runGitSafe(project.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
     const files = parsePorcelainStatus(statusRes.ok ? statusRes.stdout : '')
-    const indexDigest = sha256(`index:${project.id}${head}`)
+    const indexDigest = this.gitIndexDigest(project)
     return {
       branch,
       head,
@@ -1897,6 +1771,27 @@ export class StudioToolsService {
     this.assertGitActionOk(checkout, `切换到分支 ${branch} 失败。`, { branch })
   }
 
+  private assertWorktreeCleanForCheckout(
+    project: ProjectRow,
+    info: { clean: boolean; files: Array<{ path: string; status: string }> },
+    action: 'switch_branch' | 'switch_tree',
+  ): void {
+    if (info.clean && info.files.length === 0) return
+    const listed = info.files
+      .slice(0, 5)
+      .map((file) => `${file.path}(${file.status})`)
+      .join('、')
+    const more = info.files.length > 5 ? ` 等 ${info.files.length} 项` : ''
+    const label = action === 'switch_tree' ? '切换工作树' : '切换分支'
+    throw new ApiError(
+      409,
+      'ACTION_NOT_READY',
+      `工作区不干净（未提交改动：${listed}${more}），无法${label}；请先提交、暂存或清理未跟踪、已暂存或未暂存改动。`,
+      `The working tree is not clean (uncommitted changes: ${listed}${more}); refusing to ${action === 'switch_tree' ? 'switch working tree' : 'switch branch'}. Commit, stage, or clean untracked, staged, and unstaged changes first.`,
+      { action, projectId: project.id, dirty: true, files: info.files },
+    )
+  }
+
   gitAction(conversationId: string, body: z.infer<typeof gitActionSchema>) {
     this.requireConversation(conversationId, true)
     const project = this.requireGitProject(conversationId, body.scope)
@@ -1909,131 +1804,149 @@ export class StudioToolsService {
         { projectId: project.id, writerLock: project.writer_lock },
       )
     }
-    const action = body.action
-    let paths: string[] = []
-    if (body.paths !== undefined) {
-      paths = body.paths.map((entry) => safeRelativePath(entry, 'paths'))
-    }
-    if (body.branch !== undefined) safeGitRef(body.branch, 'branch', 120)
+    const holderId = makeId('GIT')
+    this.locks.acquire({
+      projectId: project.id,
+      conversationId,
+      holderKind: 'git-action',
+      holderId,
+    })
+    try {
+      const action = body.action
+      let paths: string[] = []
+      if (body.paths !== undefined) {
+        paths = body.paths.map((entry) => safeRelativePath(entry, 'paths'))
+      }
+      if (body.branch !== undefined) safeGitRef(body.branch, 'branch', 120)
 
-    const current = this.gitStatusInfo(project)
-    if (body.expectedHead !== current.head) {
-      throw versionConflict('Git HEAD 已变化，请重新读取状态。', 'Git HEAD changed; reload the status.', {
-        expectedHead: body.expectedHead,
-        currentHead: current.head,
-      })
-    }
-    if (body.indexDigest !== current.indexDigest) {
-      throw versionConflict('Git 索引摘要已变化，请重新读取状态。', 'The Git index digest is stale; reload the status.', {
-        expectedIndexDigest: body.indexDigest,
-        currentIndexDigest: current.indexDigest,
-      })
-    }
+      const current = this.gitStatusInfo(project)
+      if (
+        (action === 'switch_branch' || action === 'switch_tree') &&
+        typeof body.branch === 'string' &&
+        body.branch.length > 0
+      ) {
+        this.assertWorktreeCleanForCheckout(project, current, action)
+      }
+      if (body.expectedHead !== current.head) {
+        throw versionConflict('Git HEAD 已变化，请重新读取状态。', 'Git HEAD changed; reload the status.', {
+          expectedHead: body.expectedHead,
+          currentHead: current.head,
+        })
+      }
+      if (body.indexDigest !== current.indexDigest) {
+        throw versionConflict('Git 索引摘要已变化，请重新读取状态。', 'The Git index digest is stale; reload the status.', {
+          expectedIndexDigest: body.indexDigest,
+          currentIndexDigest: current.indexDigest,
+        })
+      }
 
-    if (action === 'create_branch') {
-      if (!body.branch) throw validationError('create_branch 需要 branch。', 'create_branch requires branch.')
-      const branch = body.branch
-      const exists = runGitSafe(project.path, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
-      if (exists.ok) {
-        throw new ApiError(
-          409,
-          'RESOURCE_IN_USE',
-          `分支 ${branch} 已存在。`,
-          `Branch ${branch} already exists.`,
-          { branch },
+      if (action === 'create_branch') {
+        if (!body.branch) throw validationError('create_branch 需要 branch。', 'create_branch requires branch.')
+        const branch = body.branch
+        const exists = runGitSafe(project.path, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+        if (exists.ok) {
+          throw new ApiError(
+            409,
+            'RESOURCE_IN_USE',
+            `分支 ${branch} 已存在。`,
+            `Branch ${branch} already exists.`,
+            { branch },
+          )
+        }
+        const created = runGitSafe(project.path, ['branch', '--', branch])
+        this.assertGitActionOk(created, `创建分支 ${branch} 失败。`, { branch })
+        const info = this.gitStatusInfo(project)
+        return {
+          branch: info.branch,
+          head: info.head,
+          indexDigest: info.indexDigest,
+          summary: `创建分支 ${branch}`,
+          createdBranch: branch,
+        }
+      }
+
+      if (action === 'stage' || action === 'unstage') {
+        if (paths.length === 0) {
+          throw validationError(`${action} 需要提供 paths。`, `${action} requires paths.`, { field: 'paths' })
+        }
+        const result =
+          action === 'stage'
+            ? runGitSafe(project.path, ['add', '--', ...paths])
+            : runGitSafe(project.path, ['reset', '-q', 'HEAD', '--', ...paths])
+        this.assertGitActionOk(
+          result,
+          action === 'stage' ? '暂存文件失败。' : '取消暂存失败。',
+          { paths },
         )
+        const info = this.gitStatusInfo(project)
+        return {
+          branch: info.branch,
+          head: info.head,
+          indexDigest: info.indexDigest,
+          summary: action === 'stage' ? `暂存 ${paths.length} 个文件` : `取消暂存 ${paths.length} 个文件`,
+          paths,
+        }
       }
-      const created = runGitSafe(project.path, ['branch', '--', branch])
-      this.assertGitActionOk(created, `创建分支 ${branch} 失败。`, { branch })
+
+      if (action === 'commit') {
+        const message = body.message?.trim() ?? ''
+        if (!message) throw validationError('commit 需要 message。', 'commit requires message.', { field: 'message' })
+        const stagedDiff = runGitSafe(project.path, ['diff', '--cached', '--quiet'])
+        if (stagedDiff.ok) {
+          throw new ApiError(
+            409,
+            'ACTION_NOT_READY',
+            '没有已暂存的改动可以提交。',
+            'There are no staged changes to commit.',
+            { action },
+          )
+        }
+        if (stagedDiff.status !== 1) {
+          throw new ApiError(
+            409,
+            'ACTION_NOT_READY',
+            '检查暂存区失败。',
+            'Failed to inspect the index.',
+            { stderr: stagedDiff.stderr.slice(0, 2000) },
+          )
+        }
+        const committed = runGitSafe(project.path, ['commit', '-m', message])
+        this.assertGitActionOk(committed, '提交失败。', { action })
+        const info = this.gitStatusInfo(project)
+        return {
+          branch: info.branch,
+          head: info.head,
+          indexDigest: info.indexDigest,
+          summary: `提交 ${message}`,
+          commit: info.head,
+        }
+      }
+
+      if (action === 'switch_branch') {
+        if (!body.branch) throw validationError('switch_branch 需要 branch。', 'switch_branch requires branch.')
+        this.checkoutBranch(project, body.branch)
+        const info = this.gitStatusInfo(project)
+        return {
+          branch: info.branch,
+          head: info.head,
+          indexDigest: info.indexDigest,
+          summary: `切换到分支 ${body.branch}`,
+        }
+      }
+
+      // switch_tree: optionally switch to the requested branch, otherwise report the current tree.
+      if (body.branch) {
+        this.checkoutBranch(project, body.branch)
+      }
       const info = this.gitStatusInfo(project)
       return {
         branch: info.branch,
         head: info.head,
         indexDigest: info.indexDigest,
-        summary: `创建分支 ${branch}`,
-        createdBranch: branch,
+        summary: body.branch ? `切换工作树到 ${body.branch}` : '切换工作树',
       }
-    }
-
-    if (action === 'stage' || action === 'unstage') {
-      if (paths.length === 0) {
-        throw validationError(`${action} 需要提供 paths。`, `${action} requires paths.`, { field: 'paths' })
-      }
-      const result =
-        action === 'stage'
-          ? runGitSafe(project.path, ['add', '--', ...paths])
-          : runGitSafe(project.path, ['reset', '-q', 'HEAD', '--', ...paths])
-      this.assertGitActionOk(
-        result,
-        action === 'stage' ? '暂存文件失败。' : '取消暂存失败。',
-        { paths },
-      )
-      const info = this.gitStatusInfo(project)
-      return {
-        branch: info.branch,
-        head: info.head,
-        indexDigest: info.indexDigest,
-        summary: action === 'stage' ? `暂存 ${paths.length} 个文件` : `取消暂存 ${paths.length} 个文件`,
-        paths,
-      }
-    }
-
-    if (action === 'commit') {
-      const message = body.message?.trim() ?? ''
-      if (!message) throw validationError('commit 需要 message。', 'commit requires message.', { field: 'message' })
-      const stagedDiff = runGitSafe(project.path, ['diff', '--cached', '--quiet'])
-      if (stagedDiff.ok) {
-        throw new ApiError(
-          409,
-          'ACTION_NOT_READY',
-          '没有已暂存的改动可以提交。',
-          'There are no staged changes to commit.',
-          { action },
-        )
-      }
-      if (stagedDiff.status !== 1) {
-        throw new ApiError(
-          409,
-          'ACTION_NOT_READY',
-          '检查暂存区失败。',
-          'Failed to inspect the index.',
-          { stderr: stagedDiff.stderr.slice(0, 2000) },
-        )
-      }
-      const committed = runGitSafe(project.path, ['commit', '-m', message])
-      this.assertGitActionOk(committed, '提交失败。', { action })
-      const info = this.gitStatusInfo(project)
-      return {
-        branch: info.branch,
-        head: info.head,
-        indexDigest: info.indexDigest,
-        summary: `提交 ${message}`,
-        commit: info.head,
-      }
-    }
-
-    if (action === 'switch_branch') {
-      if (!body.branch) throw validationError('switch_branch 需要 branch。', 'switch_branch requires branch.')
-      this.checkoutBranch(project, body.branch)
-      const info = this.gitStatusInfo(project)
-      return {
-        branch: info.branch,
-        head: info.head,
-        indexDigest: info.indexDigest,
-        summary: `切换到分支 ${body.branch}`,
-      }
-    }
-
-    // switch_tree: optionally switch to the requested branch, otherwise report the current tree.
-    if (body.branch) {
-      this.checkoutBranch(project, body.branch)
-    }
-    const info = this.gitStatusInfo(project)
-    return {
-      branch: info.branch,
-      head: info.head,
-      indexDigest: info.indexDigest,
-      summary: body.branch ? `切换工作树到 ${body.branch}` : '切换工作树',
+    } finally {
+      this.locks.release(project.id, holderId)
     }
   }
 
@@ -2093,49 +2006,16 @@ export class StudioToolsService {
     }
   }
 
-  private browserRecordsList(row: BrowserRow): BrowserRecord[] {
-    return parseJson<BrowserRecord[]>(row.records_json, [])
-  }
-
-  private getBrowserHistory(browserId: string, currentUrl: string): BrowserHistory {
-    const existing = this.browserHistory.get(browserId)
-    if (existing) return existing
-    const fresh = { entries: [currentUrl], index: 0 }
-    this.browserHistory.set(browserId, fresh)
-    return fresh
-  }
-
   createBrowser(conversationId: string, body: z.infer<typeof browserCreateSchema>) {
     this.requireConversation(conversationId, true)
     this.resolveScope(conversationId, body.scope)
-    const normalized = normalizeBrowserUrl(body.url)
-    const browserId = makeId('BRW')
-    const now = nowIso()
-    const records = pageLoadRecords(normalized.url, 1, 1, 'page loaded')
-    this.db
-      .prepare(
-        `INSERT INTO studio_browsers(
-          id, cid, scope_json, url, title, page_revision, state, records_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 1, 'open', ?, ?, ?)`,
-      )
-      .run(
-        browserId,
-        conversationId,
-        JSON.stringify(body.scope),
-        normalized.url,
-        normalized.hostname,
-        JSON.stringify(records),
-        now,
-        now,
-      )
-    this.browserHistory.set(browserId, { entries: [normalized.url], index: 0 })
-    this.emitToolUpdated(conversationId, browserId, 'open', 1)
-    return {
-      browserId,
-      pageRevision: 1,
-      title: normalized.hostname,
-      url: normalized.url,
-    }
+    normalizeBrowserUrl(body.url)
+    throw controlledExecutorUnavailable(
+      'browser',
+      '当前部署未配置隔离浏览器执行器，页面导航、元素选区、注释与 Console/Network 记录不可用；请在工程任务中执行受控网页验证。',
+      'No isolated browser executor is configured; page navigation, selections, comments and Console/Network records are unavailable. Verify pages through an engineering task instead.',
+      { url: body.url },
+    )
   }
 
   getBrowser(conversationId: string, browserId: string) {
@@ -2157,93 +2037,20 @@ export class StudioToolsService {
     if (row.state === 'closed' && body.action !== 'close') {
       throw invalidState('浏览器已关闭。', 'The browser is closed.', { browserId })
     }
-
-    const now = nowIso()
-    let url = row.url
-    let title = row.title
-    let state = row.state
-    let pageRevision = currentRevision
-    let records = this.browserRecordsList(row)
-    let selection: { selector?: string | null; comment?: string; pageRevision: number } | undefined
-
-    const loadPage = (nextUrl: string, consoleText: string) => {
-      url = nextUrl
-      title = new URL(nextUrl).hostname
-      pageRevision = currentRevision + 1
-      records = [
-        ...records,
-        ...pageLoadRecords(nextUrl, pageRevision, maxRecordSeq(records) + 1, consoleText),
-      ]
-    }
-
     if (body.action === 'navigate') {
       if (!body.url) throw validationError('navigate 需要 url。', 'navigate requires url.', { field: 'url' })
-      const normalized = normalizeBrowserUrl(body.url)
-      const history = this.getBrowserHistory(browserId, row.url)
-      history.entries = [...history.entries.slice(0, history.index + 1), normalized.url]
-      history.index = history.entries.length - 1
-      loadPage(normalized.url, 'page loaded')
-    } else if (body.action === 'refresh') {
-      loadPage(row.url, 'page reloaded')
-    } else if (body.action === 'back' || body.action === 'forward') {
-      const history = this.getBrowserHistory(browserId, row.url)
-      if (body.action === 'back' && history.index > 0) history.index -= 1
-      if (body.action === 'forward' && history.index < history.entries.length - 1) history.index += 1
-      const nextUrl = history.entries[history.index] ?? row.url
-      loadPage(nextUrl, body.action === 'back' ? 'history back' : 'history forward')
+      normalizeBrowserUrl(body.url)
     } else if (body.action === 'select') {
-      const selector = body.selector?.trim() ?? ''
-      if (!selector) throw validationError('select 需要 selector。', 'select requires selector.', { field: 'selector' })
-      records = [
-        ...records,
-        {
-          seq: maxRecordSeq(records) + 1,
-          kind: 'selection',
-          selector,
-          pageRevision,
-          url: row.url,
-        },
-      ]
-      selection = { selector, pageRevision }
+      if (!body.selector?.trim()) throw validationError('select 需要 selector。', 'select requires selector.', { field: 'selector' })
     } else if (body.action === 'comment') {
-      const comment = body.comment?.trim() ?? ''
-      if (!comment) throw validationError('comment 需要 comment。', 'comment requires comment.', { field: 'comment' })
-      const selector = body.selector?.trim() ? body.selector.trim() : null
-      records = [
-        ...records,
-        {
-          seq: maxRecordSeq(records) + 1,
-          kind: 'comment',
-          selector,
-          comment,
-          pageRevision,
-          url: row.url,
-        },
-      ]
-      selection = { selector, comment, pageRevision }
-    } else {
-      state = 'closed'
+      if (!body.comment?.trim()) throw validationError('comment 需要 comment。', 'comment requires comment.', { field: 'comment' })
     }
-
-    this.db
-      .prepare(
-        `UPDATE studio_browsers
-         SET url = ?, title = ?, page_revision = ?, state = ?, records_json = ?, updated_at = ?
-         WHERE id = ? AND cid = ?`,
-      )
-      .run(url, title, pageRevision, state, JSON.stringify(records), now, browserId, conversationId)
-    this.emitToolUpdated(conversationId, browserId, state, pageRevision)
-    return {
-      ...this.browserView({
-        ...row,
-        url,
-        title,
-        page_revision: pageRevision,
-        state,
-        records_json: JSON.stringify(records),
-      }),
-      ...(selection ? { selection } : {}),
-    }
+    throw controlledExecutorUnavailable(
+      'browser',
+      '当前部署未配置隔离浏览器执行器，不能执行页面动作；请在工程任务中执行受控网页验证。',
+      'No isolated browser executor is configured; browser actions are unavailable. Verify pages through an engineering task instead.',
+      { browserId, action: body.action },
+    )
   }
 
   browserRecords(
@@ -2252,18 +2059,13 @@ export class StudioToolsService {
     query: z.infer<typeof browserRecordsQuerySchema>,
   ) {
     this.requireConversation(conversationId, false)
-    const row = this.requireBrowser(conversationId, browserId)
-    const after = query.after ?? 0
-    const records = this.browserRecordsList(row)
-      .filter((record) => Number(record.seq) > after)
-      .filter((record) => query.kind === undefined || record.kind === query.kind)
-      .filter(
-        (record) => query.pageRevision === undefined || Number(record.pageRevision) === Number(query.pageRevision),
-      )
-      .sort((left, right) => Number(left.seq) - Number(right.seq))
-    const last = records.length > 0 ? records[records.length - 1] : undefined
-    const nextAfter = last ? Number(last.seq) : after
-    return { records, nextAfter }
+    this.requireBrowser(conversationId, browserId)
+    throw controlledExecutorUnavailable(
+      'browser',
+      '当前部署未配置隔离浏览器执行器，没有真实的页面记录可读；请在工程任务中执行受控网页验证。',
+      'No isolated browser executor is configured; no real page records are available. Verify pages through an engineering task instead.',
+      { browserId, ...(query.kind ? { kind: query.kind } : {}) },
+    )
   }
 }
 

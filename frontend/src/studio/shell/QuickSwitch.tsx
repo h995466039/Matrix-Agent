@@ -337,8 +337,8 @@ export default function QuickSwitch() {
     }
     return Array.from(buckets, ([group, rows]) => ({
       group,
-      rows: rows.sort((a, b) => b.score - a.score),
-    })).sort((a, b) => b.rows[0].score - a.rows[0].score)
+      rows: rows.toSorted((a, b) => b.score - a.score),
+    })).toSorted((a, b) => b.rows[0].score - a.rows[0].score)
   }, [allItems, query])
 
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups])

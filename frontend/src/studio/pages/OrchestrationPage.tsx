@@ -64,13 +64,15 @@ import {
   useIdempotencyKey,
 } from './ui'
 
-const ACTIVE_RUN_STATES = ['planning', 'running', 'paused', 'waiting_decision', 'waiting_reply']
+const ACTIVE_RUN_STATES = ['planning', 'queued', 'running', 'paused', 'waiting_decision', 'waiting_reply']
 const TERMINAL_RUN_STATES = new Set(['completed', 'stopped', 'failed', 'rejected', 'canceled'])
 const RECENT_RUNS_KEY = 'matrix.studio.orchestration.recentRuns'
 
 const RUN_LABELS: Record<string, string> = {
   planning: '规划中',
-  planned: '待派发',
+  planned: '草案',
+  previewed: '预演计划（未执行）',
+  queued: '已排队',
   running: '运行中',
   paused: '已暂停',
   waiting_decision: '等待决策',
@@ -84,8 +86,10 @@ const RUN_LABELS: Record<string, string> = {
 
 const STEP_LABELS: Record<string, string> = {
   pending: '等待中',
-  queued: '排队中',
+  queued: '已排队',
+  dispatching: '提交中',
   running: '运行中',
+  stopping: '停止中',
   waiting_reply: '等待答复',
   waiting_decision: '等待决策',
   completed: '已完成',
@@ -94,6 +98,7 @@ const STEP_LABELS: Record<string, string> = {
   rejected: '已退回',
   canceled: '已取消',
   skipped: '已跳过',
+  unknown: '待核对',
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -108,6 +113,7 @@ const ACTION_LABELS: Record<string, string> = {
 
 const EVENT_LABELS: Record<string, string> = {
   planning: '规划',
+  preview: '预演',
   dispatch: '派发',
   gate: '决策门',
   message: '消息',
@@ -119,12 +125,24 @@ const EVENT_LABELS: Record<string, string> = {
   reject: '退回',
   result: '结果',
   worker: '执行',
+  failed: '失败',
+  skipped: '已跳过',
 }
 
 const APPROVAL_LABELS: Record<string, string> = {
   auto: '按目标审批',
   before_summary: '汇总前审批',
   none: '全程自动',
+}
+
+function isConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { status?: number; code?: string }
+  return (
+    candidate.status === 409 ||
+    candidate.code === 'VERSION_CONFLICT' ||
+    candidate.code === 'ATTEMPT_STALE'
+  )
 }
 
 const PLAN_SAMPLES: Array<[string, string]> = [
@@ -195,14 +213,14 @@ function formatOutput(value: unknown): string {
 }
 
 function eventTone(kind: string): string {
-  if (['dispatch', 'message', 'retry', 'worker'].includes(kind)) return 'worker'
+  if (['dispatch', 'message', 'retry', 'worker', 'preview'].includes(kind)) return 'worker'
   if (['approve', 'result', 'resume'].includes(kind)) return 'result'
-  if (['gate', 'pause', 'reject', 'stop', 'failed', 'hold'].includes(kind)) return 'hold'
+  if (['gate', 'pause', 'reject', 'stop', 'failed', 'skipped', 'hold'].includes(kind)) return 'hold'
   return 'matrix'
 }
 
 function defaultSteps(owner: P1TargetKey | null, projectId: string): P1WorkflowStepDef[] {
-  const ownerKey: P1TargetKey = owner ?? { kind: 'agent', id: 'ag-qh', version: 1 }
+  const ownerKey: P1TargetKey = owner ?? { kind: 'agent', id: '', version: 1 }
   return [
     {
       id: 'INV',
@@ -233,6 +251,91 @@ interface DiagramItem {
   done: boolean
   live: boolean
   gate: boolean
+}
+
+interface DefStepDraft {
+  id: string
+  title: string
+  ownerKey: string
+  projectId: string
+  output: string
+  dependsOn: string[]
+  gate: boolean
+}
+
+function p1KeyOfTarget(target: { kind: string; id: string; version: number }): string {
+  return `${target.kind}:${target.id}:${target.version}`
+}
+
+function targetFromKey(
+  key: string,
+  targets: Array<{ kind: string; id: string; version: number }>,
+): P1TargetKey | null {
+  if (!key) return null
+  const matched = targets.find((target) => p1KeyOfTarget(target) === key)
+  if (matched) {
+    return {
+      kind: matched.kind as P1TargetKey['kind'],
+      id: matched.id,
+      version: matched.version,
+    }
+  }
+  const parts = key.split(':')
+  if (parts.length < 3) return null
+  const version = Number(parts[parts.length - 1])
+  const kind = parts[0]
+  if (
+    !Number.isFinite(version) ||
+    !kind ||
+    !['model', 'engine', 'agent', 'bot', 'team'].includes(kind)
+  ) {
+    return null
+  }
+  return {
+    kind: kind as P1TargetKey['kind'],
+    id: parts.slice(1, -1).join(':'),
+    version,
+  }
+}
+
+function stepsToDrafts(steps: P1WorkflowStepDef[]): DefStepDraft[] {
+  return steps.map((step) => ({
+    id: step.id,
+    title: step.title,
+    ownerKey: p1KeyOfTarget(step.owner),
+    projectId: step.projectId,
+    output: step.output,
+    dependsOn: [...(step.dependsOn ?? [])],
+    gate: Boolean(step.gate),
+  }))
+}
+
+function draftToStepDef(
+  step: DefStepDraft,
+  targets: Array<{ kind: string; id: string; version: number }>,
+): P1WorkflowStepDef {
+  const owner =
+    targetFromKey(step.ownerKey, targets) ?? { kind: 'agent', id: '', version: 1 }
+  return {
+    id: step.id.trim(),
+    title: step.title.trim(),
+    owner,
+    projectId: step.projectId.trim(),
+    output: step.output.trim(),
+    dependsOn: step.dependsOn.filter(Boolean),
+    gate: step.gate,
+  }
+}
+
+function draftStepsJson(
+  steps: DefStepDraft[],
+  targets: Array<{ kind: string; id: string; version: number }>,
+): string {
+  return JSON.stringify(
+    steps.map((step) => draftToStepDef(step, targets)),
+    null,
+    2,
+  )
 }
 
 function StepDiagram({
@@ -384,7 +487,10 @@ export default function OrchestrationPage() {
   const [defSpaceId, setDefSpaceId] = useState('')
   const [defProjectIds, setDefProjectIds] = useState<string[]>([])
   const [defGoal, setDefGoal] = useState('')
+  const [defSteps, setDefSteps] = useState<DefStepDraft[]>([])
   const [defStepsText, setDefStepsText] = useState('')
+  const [defJsonDirty, setDefJsonDirty] = useState(false)
+  const [defAdvancedOpen, setDefAdvancedOpen] = useState(false)
   const [defFormError, setDefFormError] = useState('')
   const defKeys = useIdempotencyKey('studio-workflow')
 
@@ -395,7 +501,7 @@ export default function OrchestrationPage() {
   const [workersMode, setWorkersMode] = useState<P1WorkflowPlanBody['workers']['mode']>('auto')
   const [workerTargetKey, setWorkerTargetKey] = useState('')
   const [approval, setApproval] = useState<P1WorkflowPlanBody['approval']>('auto')
-  const [planBusy, setPlanBusy] = useState<'' | 'plan' | 'execute'>('')
+  const [planBusy, setPlanBusy] = useState<'' | 'plan'>('')
   const [formError, setFormError] = useState('')
   const planKeys = useIdempotencyKey('workflow-plan')
 
@@ -409,6 +515,7 @@ export default function OrchestrationPage() {
   const [note, setNote] = useState('')
   const [actionBusy, setActionBusy] = useState('')
   const [actionError, setActionError] = useState('')
+  const actionInFlightRef = useRef(false)
   const actionKeys = useIdempotencyKey('workflow-action')
 
   const loadDefinitions = useCallback(
@@ -643,7 +750,7 @@ export default function OrchestrationPage() {
     )
   }
 
-  async function submitPlan(execute: boolean) {
+  async function submitPlan() {
     if (planBusy) return
     if (!workflowsEnabled) {
       setFormError('当前后端未开启编排能力。')
@@ -696,15 +803,15 @@ export default function OrchestrationPage() {
       scope,
       workers,
       approval,
-      execute,
+      execute: false,
     }
-    setPlanBusy(execute ? 'execute' : 'plan')
+    setPlanBusy('plan')
     setFormError('')
     try {
       const result = await createStudioWorkflowPlan(body, planKeys.keyFor(JSON.stringify(body)))
       planKeys.reset()
       actions.showToast(
-        execute ? '已生成并执行编排' : '已生成编排计划',
+        '已生成规则预演计划（未执行）',
         `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}`,
         'ok',
       )
@@ -720,7 +827,7 @@ export default function OrchestrationPage() {
   }
 
   async function applyAction(kind: RunActionKind) {
-    if (!run || actionBusy) return
+    if (!run || actionBusy || actionInFlightRef.current) return
     const body: P1WorkflowRunActionBody = { revision: run.revision, action: kind }
     const noteText = note.trim()
     if (kind === 'message' || kind === 'retry' || kind === 'approve' || kind === 'reject') {
@@ -747,6 +854,7 @@ export default function OrchestrationPage() {
         body.reason = noteText
       }
     }
+    actionInFlightRef.current = true
     setActionBusy(kind)
     setActionError('')
     try {
@@ -765,17 +873,115 @@ export default function OrchestrationPage() {
       await openRun(run.runId, { keepStep: true, silent: true })
     } catch (caught) {
       const message = errorText(caught)
-      setActionError(message)
-      actions.showToast('操作失败', message, 'error')
-      void openRun(run.runId, { keepStep: true, silent: true, background: true })
+      if (isConflictError(caught)) {
+        actionKeys.reset()
+        await openRun(run.runId, { keepStep: true, silent: true })
+        const hint = '运行状态已变化，已刷新到最新状态；请核对当前步骤与尝试记录后再重试。'
+        setActionError(`${hint}（${message}）`)
+        actions.showToast('状态已刷新', `${hint} ${message}`, 'warn')
+      } else {
+        setActionError(message)
+        actions.showToast('操作失败', message, 'error')
+        void openRun(run.runId, { keepStep: true, silent: true, background: true })
+      }
     } finally {
+      actionInFlightRef.current = false
       setActionBusy('')
     }
+  }
+
+  const commitDefSteps = (next: DefStepDraft[]) => {
+    setDefSteps(next)
+    setDefStepsText(draftStepsJson(next, targets))
+    setDefJsonDirty(false)
+  }
+
+  const updateDefStep = (index: number, patch: Partial<DefStepDraft>) => {
+    commitDefSteps(
+      defSteps.map((step, stepIndex) =>
+        stepIndex === index ? { ...step, ...patch } : step,
+      ),
+    )
+  }
+
+  const changeDefStepId = (index: number, nextId: string) => {
+    const previousId = defSteps[index]?.id ?? ''
+    commitDefSteps(
+      defSteps.map((step, stepIndex) => {
+        if (stepIndex === index) return { ...step, id: nextId }
+        if (!previousId) return step
+        return {
+          ...step,
+          dependsOn: step.dependsOn.map((dep) => (dep === previousId ? nextId : dep)),
+        }
+      }),
+    )
+  }
+
+  const toggleDefDependency = (index: number, dependencyId: string, checked: boolean) => {
+    const current = defSteps[index]
+    if (!current) return
+    const dependsOn = checked
+      ? current.dependsOn.includes(dependencyId)
+        ? current.dependsOn
+        : [...current.dependsOn, dependencyId]
+      : current.dependsOn.filter((dep) => dep !== dependencyId)
+    updateDefStep(index, { dependsOn })
+  }
+
+  const addDefStep = () => {
+    const owner =
+      targets.find((target) => targetKeyOf(target) === defOwnerKey) ??
+      targets.find((target) => target.kind === 'agent') ??
+      targets[0] ??
+      null
+    const projectId =
+      defProjectIds.find((id) => defProjectOptions.some((project) => project.id === id)) ??
+      defProjectOptions[0]?.id ??
+      ''
+    const used = new Set(defSteps.map((step) => step.id.trim()))
+    let counter = defSteps.length + 1
+    let nextId = `STEP${counter}`
+    while (used.has(nextId)) {
+      counter += 1
+      nextId = `STEP${counter}`
+    }
+    commitDefSteps([
+      ...defSteps,
+      {
+        id: nextId,
+        title: '',
+        ownerKey: owner ? targetKeyOf(owner) : '',
+        projectId,
+        output: '',
+        dependsOn: [],
+        gate: false,
+      },
+    ])
+  }
+
+  const removeDefStep = (index: number) => {
+    if (defSteps.length <= 1) return
+    const removedId = defSteps[index]?.id ?? ''
+    commitDefSteps(
+      defSteps
+        .filter((_, stepIndex) => stepIndex !== index)
+        .map((step) => ({
+          ...step,
+          dependsOn: step.dependsOn.filter((dep) => dep !== removedId),
+        })),
+    )
+  }
+
+  const defaultStepsFor = (ownerKey: string, projectId: string): DefStepDraft[] => {
+    const owner = targetFromKey(ownerKey, targets)
+    return stepsToDrafts(defaultSteps(owner, projectId))
   }
 
   const openDefCreate = () => {
     if (showDefForm) {
       setShowDefForm(false)
+      setDefJsonDirty(false)
       return
     }
     const owner =
@@ -784,30 +990,78 @@ export default function OrchestrationPage() {
       targets.find((target) => target.kind === 'agent') ??
       targets[0] ??
       null
-    const ownerKey: P1TargetKey | null = owner
-      ? { kind: owner.kind, id: owner.id, version: owner.version }
-      : null
-    const firstProject = projects[0]?.id ?? 'PRJ-EXAMPLE'
+    const ownerKey = owner ? targetKeyOf(owner) : ''
+    const firstProject = projects[0]?.id ?? ''
+    const drafts = defaultStepsFor(ownerKey, firstProject)
     setDefName('')
-    setDefOwnerKey(owner ? targetKeyOf(owner) : '')
+    setDefOwnerKey(ownerKey)
     setDefSpaceId('')
     setDefProjectIds([])
     setDefGoal('')
     setDefFormError('')
-    setDefStepsText(JSON.stringify(defaultSteps(ownerKey, firstProject), null, 2))
+    setDefAdvancedOpen(false)
+    setDefJsonDirty(false)
+    setDefSteps(drafts)
+    setDefStepsText(draftStepsJson(drafts, targets))
     setShowDefForm(true)
   }
 
   const resetDefTemplate = () => {
-    const owner = targets.find((target) => targetKeyOf(target) === defOwnerKey) ?? null
-    const ownerKey: P1TargetKey | null = owner
-      ? { kind: owner.kind, id: owner.id, version: owner.version }
-      : null
     const projectId =
       defProjectIds.find((id) => defProjectOptions.some((project) => project.id === id)) ??
       defProjectOptions[0]?.id ??
-      'PRJ-EXAMPLE'
-    setDefStepsText(JSON.stringify(defaultSteps(ownerKey, projectId), null, 2))
+      ''
+    commitDefSteps(defaultStepsFor(defOwnerKey, projectId))
+  }
+
+  const applyDefJsonToForm = () => {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(defStepsText)
+    } catch (caught) {
+      setDefFormError(
+        `步骤 JSON 解析失败：${caught instanceof Error ? caught.message : String(caught)}`,
+      )
+      return
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      setDefFormError('步骤 JSON 必须是非空数组。')
+      return
+    }
+    const drafts: DefStepDraft[] = []
+    for (const [index, item] of parsed.entries()) {
+      if (!item || typeof item !== 'object') {
+        setDefFormError(`第 ${index + 1} 项不是有效的步骤对象。`)
+        return
+      }
+      const step = item as Partial<P1WorkflowStepDef>
+      const owner =
+        step.owner && typeof step.owner === 'object'
+          ? {
+              kind: String(step.owner.kind ?? ''),
+              id: String(step.owner.id ?? ''),
+              version: Number(step.owner.version),
+            }
+          : null
+      if (!owner || !owner.kind || !owner.id || !Number.isFinite(owner.version)) {
+        setDefFormError(`第 ${index + 1} 个步骤缺少有效的 owner（kind、id、version）。`)
+        return
+      }
+      drafts.push({
+        id: typeof step.id === 'string' ? step.id : '',
+        title: typeof step.title === 'string' ? step.title : '',
+        ownerKey: p1KeyOfTarget(owner),
+        projectId: typeof step.projectId === 'string' ? step.projectId : '',
+        output: typeof step.output === 'string' ? step.output : '',
+        dependsOn: Array.isArray(step.dependsOn)
+          ? step.dependsOn.filter((dep): dep is string => typeof dep === 'string')
+          : [],
+        gate: Boolean(step.gate),
+      })
+    }
+    setDefSteps(drafts)
+    setDefJsonDirty(false)
+    setDefFormError('')
   }
 
   async function submitDefinition(event: FormEvent<HTMLFormElement>) {
@@ -823,43 +1077,97 @@ export default function OrchestrationPage() {
       setDefFormError('请选择编排负责人。')
       return
     }
-    let parsedSteps: unknown
-    try {
-      parsedSteps = JSON.parse(defStepsText)
-    } catch (caught) {
-      setDefFormError(
-        `步骤 JSON 解析失败：${caught instanceof Error ? caught.message : String(caught)}`,
-      )
-      return
-    }
-    if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
-      setDefFormError('steps 必须是非空 JSON 数组。')
-      return
-    }
-    const steps = parsedSteps as P1WorkflowStepDef[]
-    for (const [index, step] of steps.entries()) {
-      if (
-        !step ||
-        typeof step !== 'object' ||
-        typeof step.id !== 'string' ||
-        !step.id.trim() ||
-        typeof step.title !== 'string' ||
-        !step.title.trim() ||
-        typeof step.projectId !== 'string' ||
-        !step.projectId.trim() ||
-        typeof step.output !== 'string' ||
-        !step.output.trim() ||
-        !step.owner ||
-        typeof step.owner !== 'object' ||
-        typeof step.owner.kind !== 'string' ||
-        typeof step.owner.id !== 'string' ||
-        typeof step.owner.version !== 'number'
-      ) {
+    let steps: P1WorkflowStepDef[]
+    if (defJsonDirty) {
+      let parsedSteps: unknown
+      try {
+        parsedSteps = JSON.parse(defStepsText)
+      } catch (caught) {
         setDefFormError(
-          `第 ${index + 1} 个步骤缺少必填字段（id、title、owner、projectId、output）。`,
+          `步骤 JSON 解析失败：${caught instanceof Error ? caught.message : String(caught)}`,
         )
         return
       }
+      if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
+        setDefFormError('steps 必须是非空 JSON 数组。')
+        return
+      }
+      steps = parsedSteps as P1WorkflowStepDef[]
+      for (const [index, step] of steps.entries()) {
+        if (
+          !step ||
+          typeof step !== 'object' ||
+          typeof step.id !== 'string' ||
+          !step.id.trim() ||
+          typeof step.title !== 'string' ||
+          !step.title.trim() ||
+          typeof step.projectId !== 'string' ||
+          !step.projectId.trim() ||
+          typeof step.output !== 'string' ||
+          !step.output.trim() ||
+          !step.owner ||
+          typeof step.owner !== 'object' ||
+          typeof step.owner.kind !== 'string' ||
+          typeof step.owner.id !== 'string' ||
+          typeof step.owner.version !== 'number'
+        ) {
+          setDefFormError(
+            `第 ${index + 1} 个步骤缺少必填字段（id、title、owner、projectId、output）。`,
+          )
+          return
+        }
+      }
+    } else {
+      if (defSteps.length === 0) {
+        setDefFormError('至少添加一个步骤。')
+        return
+      }
+      const ids = new Set<string>()
+      for (const [index, step] of defSteps.entries()) {
+        const id = step.id.trim()
+        const title = step.title.trim()
+        const output = step.output.trim()
+        const projectId = step.projectId.trim()
+        const owner = targetFromKey(step.ownerKey, targets)
+        if (!id) {
+          setDefFormError(`第 ${index + 1} 个步骤需要填写步骤 ID。`)
+          return
+        }
+        if (ids.has(id)) {
+          setDefFormError(`步骤 ID「${id}」重复，请保持每个步骤 ID 唯一。`)
+          return
+        }
+        ids.add(id)
+        if (!title) {
+          setDefFormError(`第 ${index + 1} 个步骤需要填写任务名称。`)
+          return
+        }
+        if (!owner) {
+          setDefFormError(`第 ${index + 1} 个步骤需要选择负责人。`)
+          return
+        }
+        if (!projectId) {
+          setDefFormError(`第 ${index + 1} 个步骤需要选择项目。`)
+          return
+        }
+        if (!output) {
+          setDefFormError(`第 ${index + 1} 个步骤需要填写${step.gate ? '通过条件' : '预期输出'}。`)
+          return
+        }
+      }
+      for (const [index, step] of defSteps.entries()) {
+        for (const dep of step.dependsOn) {
+          if (dep === step.id.trim()) {
+            setDefFormError(`第 ${index + 1} 个步骤不能依赖自身。`)
+            return
+          }
+          if (!ids.has(dep)) {
+            setDefFormError(`第 ${index + 1} 个步骤依赖了不存在的步骤「${dep}」。`)
+            return
+          }
+        }
+      }
+      steps = defSteps.map((step) => draftToStepDef(step, targets))
     }
     const space = spaceOptions.find((item) => item.id === defSpaceId)
     const projectIds = defProjectIds.filter(
@@ -913,10 +1221,11 @@ export default function OrchestrationPage() {
         defKeys.keyFor(JSON.stringify([definition.id, body])),
       )
       defKeys.reset()
+      const failed = result.state === 'failed'
       actions.showToast(
-        '已启动手动工作流',
+        failed ? '工作流已创建但未能派发' : '已提交手动工作流',
         `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}`,
-        'ok',
+        failed ? 'warn' : 'ok',
       )
       setTab('runs')
       await openRun(result.runId)
@@ -936,9 +1245,95 @@ export default function OrchestrationPage() {
   const selectedStepIdResolved = selectedStep?.stepId ?? null
   const selectedStepState = selectedStep?.state ?? ''
   const isGateStep = !!selectedStep?.gate
-  const runTerminal = run ? TERMINAL_RUN_STATES.has(run.state) : false
+  const runPreview =
+    !!run &&
+    (run.state === 'previewed' ||
+      (run as P1WorkflowRun & { preview?: boolean }).preview === true)
+  const runPreviewReason =
+    run && typeof (run as P1WorkflowRun & { previewReason?: unknown }).previewReason === 'string'
+      ? String((run as P1WorkflowRun & { previewReason?: unknown }).previewReason)
+      : ''
+
+  const importPreviewToManualEditor = () => {
+    if (!run || !runPreview) return
+    const previewSteps = Array.isArray(run.steps) ? run.steps : []
+    if (previewSteps.length === 0) {
+      actions.showToast('无法导入预演计划', '当前预演计划没有步骤。', 'warn')
+      return
+    }
+    const runRecord = run as P1WorkflowRun & {
+      scope?: { projectIds?: unknown }
+      workers?: { target?: P1TargetKey; workerId?: string }
+    }
+    const resolveOwnerKey = (step: P1WorkflowRunStep): string => {
+      if (step.owner) return p1KeyOfTarget(step.owner)
+      if (runRecord.workers?.target) return p1KeyOfTarget(runRecord.workers.target)
+      const workerId = step.workerId ?? runRecord.workers?.workerId
+      const matched = workerId ? targets.find((target) => target.id === workerId) : undefined
+      if (matched) return targetKeyOf(matched)
+      const fallback =
+        targets.find((target) => targetKeyOf(target) === defOwnerKey) ??
+        targets.find((target) => target.kind === 'agent') ??
+        targets[0]
+      return fallback ? targetKeyOf(fallback) : ''
+    }
+    const spaceIdFromRun =
+      run.spaceId && spaceOptions.some((space) => space.id === run.spaceId) ? run.spaceId : ''
+    const spaceForRun = spaceOptions.find((space) => space.id === spaceIdFromRun)
+    const allowedProjectIds = spaceForRun ? new Set(spaceForRun.projectIds ?? []) : null
+    const previewScopeProjectIds = Array.isArray(runRecord.scope?.projectIds)
+      ? runRecord.scope.projectIds.filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        )
+      : []
+    const stepProjectIds = previewSteps
+      .map((step) => step.projectId ?? '')
+      .filter((id) => id.length > 0)
+    const projectIds = Array.from(new Set([...previewScopeProjectIds, ...stepProjectIds]))
+      .filter((id) => !allowedProjectIds || allowedProjectIds.has(id))
+      .filter((id) => projects.length === 0 || projects.some((project) => project.id === id))
+    const drafts: DefStepDraft[] = previewSteps.map((step, index) => {
+      const title = (step.title ?? '').trim() || step.stepId || `步骤 ${index + 1}`
+      const gate = Boolean(step.gate)
+      const stepProjectId =
+        step.projectId && (!allowedProjectIds || allowedProjectIds.has(step.projectId))
+          ? step.projectId
+          : (projectIds[0] ?? step.projectId ?? '')
+      return {
+        id: step.stepId || `STEP${index + 1}`,
+        title,
+        ownerKey: resolveOwnerKey(step),
+        projectId: stepProjectId,
+        output: (gate ? `通过条件：人工确认「${title}」后继续` : `交付：${title}`).slice(0, 500),
+        dependsOn: [...(step.dependsOn ?? [])],
+        gate,
+      }
+    })
+    const goalText = (run.goal ?? '').trim()
+    setDefName((goalText || `规则预演 ${run.runId}`).slice(0, 200))
+    setDefOwnerKey(drafts.find((step) => step.ownerKey)?.ownerKey ?? defOwnerKey)
+    setDefSpaceId(spaceIdFromRun)
+    setDefProjectIds(projectIds)
+    setDefGoal(goalText)
+    setDefSteps(drafts)
+    setDefStepsText(draftStepsJson(drafts, targets))
+    setDefJsonDirty(false)
+    setDefAdvancedOpen(false)
+    setDefFormError('')
+    setSelectedDefId(null)
+    setShowDefForm(true)
+    setTab('definitions')
+    actions.showToast(
+      '已导入手动工作流编辑器',
+      '请核对目标、项目、负责人和步骤，点击「创建定义」保存后，再在已打开会话中运行并走真实审批流程。',
+      'ok',
+    )
+  }
+
+  const runTerminal = run ? runPreview || TERMINAL_RUN_STATES.has(run.state) : false
   const canDecide =
     !!run &&
+    !runPreview &&
     !!selectedStep &&
     isGateStep &&
     selectedStepState === 'waiting_decision' &&
@@ -947,6 +1342,7 @@ export default function OrchestrationPage() {
     !runTerminal
   const canMessage =
     !!run &&
+    !runPreview &&
     !!selectedStep &&
     !isGateStep &&
     (selectedStepState === 'running' || selectedStepState === 'waiting_reply') &&
@@ -955,12 +1351,13 @@ export default function OrchestrationPage() {
     !runTerminal
   const canRetry =
     !!run &&
+    !runPreview &&
     !!selectedStep &&
     selectedStepState === 'failed' &&
     !!selectedAttempt &&
     run.state !== 'paused' &&
     run.state !== 'planned' &&
-    !runTerminal
+    (!runTerminal || run.state === 'failed')
   const pausedHint =
     !!run &&
     run.state === 'paused' &&
@@ -984,6 +1381,41 @@ export default function OrchestrationPage() {
   }))
 
   const sortedEvents = events.toSorted((a, b) => a.seq - b.seq)
+  const liveMode = !!run && !run.workflowId && !runPreview
+  const runningCount = steps.filter(
+    (step) => step.state === 'running' || step.state === 'waiting_reply',
+  ).length
+  const attentionStates = new Set(['paused', 'waiting_decision', 'waiting_reply', 'failed'])
+  const attentionRuns = recentRuns.filter((item) => attentionStates.has(item.state))
+  const progressRuns = recentRuns.filter((item) => !attentionStates.has(item.state))
+  const viewKey =
+    tab === 'runs'
+      ? `runs-${selectedRunId ?? 'none'}`
+      : `defs-${selectedDefId ?? 'none'}-${showDefForm ? 'form' : 'list'}`
+
+  const eventsList = (
+    <div className={liveMode ? 'af-events' : 'af-events page-events'} role="log" aria-label="编排执行流">
+      {sortedEvents.length === 0 ? (
+        <small className="muted">暂无事件记录</small>
+      ) : (
+        sortedEvents.map((event) => (
+          <div className="af-event" data-kind={eventTone(event.kind)} key={event.seq}>
+            <div className="dt-head">
+              <b>{EVENT_LABELS[event.kind] ?? event.kind}</b>
+              {event.stepId ? (
+                <button type="button" onClick={() => setSelectedStepId(event.stepId!)}>
+                  {event.stepId}
+                </button>
+              ) : null}
+              <span className="dt-grow" />
+              <time>{formatClock(event.time)}</time>
+            </div>
+            <div className="af-body">{event.text}</div>
+          </div>
+        ))
+      )}
+    </div>
+  )
 
   const workRail = (
     <nav className="work-rail" aria-label="任务导航">
@@ -1013,10 +1445,36 @@ export default function OrchestrationPage() {
         </button>
       </div>
       <div className="work-feed">
-        {recentRuns.length > 0 ? (
+        {attentionRuns.length > 0 ? (
           <>
-            <h3>最近运行</h3>
-            {recentRuns.slice(0, 6).map((item) => (
+            <h3>待处理</h3>
+            {attentionRuns.map((item) => (
+              <button
+                type="button"
+                key={item.runId}
+                title={item.title}
+                aria-current={item.runId === selectedRunId ? 'true' : undefined}
+                onClick={() => {
+                  setTab('runs')
+                  void openRun(item.runId)
+                }}
+              >
+                <Workflow size={15} />
+                <span className="flex stack">
+                  <b className="ellipsis">{item.title}</b>
+                  <small className="ellipsis">
+                    {runStateLabel(item.state)} · {item.runId}
+                  </small>
+                </span>
+                <small className="warn">{runStateLabel(item.state)}</small>
+              </button>
+            ))}
+          </>
+        ) : null}
+        {progressRuns.length > 0 ? (
+          <>
+            <h3>工作进展</h3>
+            {progressRuns.map((item) => (
               <button
                 type="button"
                 key={item.runId}
@@ -1041,14 +1499,20 @@ export default function OrchestrationPage() {
         {definitions.length > 0 ? (
           <>
             <h3>工作流定义</h3>
-            {definitions.slice(0, 6).map((definition) => (
+            {definitions.slice(0, 8).map((definition) => (
               <button
                 type="button"
                 key={definition.id}
                 title={definition.name}
+                aria-current={
+                  tab === 'definitions' && previewDefinition?.id === definition.id
+                    ? 'true'
+                    : undefined
+                }
                 onClick={() => {
                   setTab('definitions')
                   setSelectedDefId(definition.id)
+                  setShowDefForm(false)
                 }}
               >
                 <ListTree size={15} />
@@ -1072,30 +1536,19 @@ export default function OrchestrationPage() {
   )
 
   return (
-    <PageDialog className="preferences work-area">
+    <PageDialog className="preferences work-area" title="编排">
       <div className="modal-body">
         <div className="prefs-shell">
           {workRail}
           <div className="prefs-main">
-            <header className="between">
-              <h2 id="prefTitle">编排</h2>
-              <button
-                type="button"
-                className="icon"
-                aria-label="关闭编排"
-                title="关闭编排"
-                onClick={actions.closePage}
-              >
-                <X size={18} />
-              </button>
-            </header>
             <div id="prefContent" data-page="orchestration">
-              <div className="dt-pref page-orch" data-dt-pref="orchestration">
+              <div className="dt-pref page-orch page-reveal" data-dt-pref="orchestration" key={viewKey}>
                 <div className="af-compose">
                   <div className="dt-wrap af-top">
                     <Sparkles size={19} />
-                    <strong>用 AI 编排</strong>
+                    <strong>规则规划（预演）</strong>
                     <small className="dt-grow">
+                      仅生成计划，不派发、不执行 ·{' '}
                       {conversationId ? '绑定到当前会话' : '未打开会话时由后端新建空会话'}
                     </small>
                     {PLAN_SAMPLES.map(([label, text]) => (
@@ -1207,7 +1660,7 @@ export default function OrchestrationPage() {
                       </label>
                       <button
                         type="button"
-                        className="btn"
+                        className="btn primary"
                         data-dt="planFlow"
                         disabled={
                           !goal.trim() ||
@@ -1216,34 +1669,19 @@ export default function OrchestrationPage() {
                           !!planBusy ||
                           !workflowsEnabled
                         }
-                        onClick={() => void submitPlan(false)}
+                        onClick={() => void submitPlan()}
                       >
                         {planBusy === 'plan' ? (
-                          <Loader2 className="page-spin" size={14} />
-                        ) : null}
-                        只生成计划
-                      </button>
-                      <button
-                        type="button"
-                        className="btn primary"
-                        data-dt="autoFlow"
-                        disabled={
-                          !goal.trim() ||
-                          spaceOptions.length === 0 ||
-                          !planProjectsAvailable ||
-                          !!planBusy ||
-                          !workflowsEnabled
-                        }
-                        onClick={() => void submitPlan(true)}
-                      >
-                        {planBusy === 'execute' ? (
                           <Loader2 className="page-spin" size={14} />
                         ) : (
                           <Play size={14} />
                         )}
-                        生成并执行
+                        生成规则预演计划（不执行）
                       </button>
                     </div>
+                    <small className="page-inline-note">
+                      目标驱动编排只做「规则规划」：生成预演步骤、执行者与依赖，不派发、不执行、不产生真实运行记录。实际执行请使用「手动工作流（实际执行）」：将预演计划一键导入步骤编辑器，核对目标、项目与执行者并保存定义后，在已打开的会话中运行，由受控任务调度器走真实审批流程（不会自动放权或自动扩展项目范围）。
+                    </small>
                     {scopeMode === 'selected' ? (
                       <div className="page-project-picker">
                         <span>指定项目：</span>
@@ -1300,7 +1738,7 @@ export default function OrchestrationPage() {
                 <div className="af-pane">
                   <div className="dt-head dt-wrap dt-menu">
                     <span className="af-type">
-                      {tab === 'runs' ? '计划与运行' : '手动工作流'}
+                      {tab === 'runs' ? '规则规划 · 预演（不执行）' : '实际执行 · 手动工作流'}
                     </span>
                     <div className="page-tabs" role="tablist" aria-label="编排视图">
                       <button
@@ -1311,7 +1749,7 @@ export default function OrchestrationPage() {
                         onClick={() => setTab('runs')}
                       >
                         <Workflow size={14} />
-                        计划与运行
+                        规则规划（预演）
                       </button>
                       <button
                         type="button"
@@ -1321,7 +1759,7 @@ export default function OrchestrationPage() {
                         onClick={() => setTab('definitions')}
                       >
                         <ListTree size={14} />
-                        工作流定义 · {definitions.length}
+                        手动工作流（实际执行） · {definitions.length}
                       </button>
                     </div>
                     <span className="dt-grow" />
@@ -1393,7 +1831,7 @@ export default function OrchestrationPage() {
                         <div className="dt-blank">
                           <Workflow size={24} />
                           <span>
-                            还没有选中的运行。填写上方目标后选择「只生成计划」或「生成并执行」，或从右侧选择最近运行。
+                            还没有选中的运行。填写上方目标后选择「生成规则预演计划（不执行）」，或从右侧选择最近运行。
                           </span>
                         </div>
                       ) : null}
@@ -1421,10 +1859,25 @@ export default function OrchestrationPage() {
                                   : ''}
                                 {run.spaceId ? ` · 空间 ${run.spaceId}` : ''}
                                 {run.approval ? ` · 审批 ${approvalLabel(run.approval)}` : ''}
-                                {run.execute === false ? ' · 仅计划' : ''}
+                                {run.execute === false
+                                  ? runPreview
+                                    ? ' · 规则规划预演（未执行、未派发）'
+                                    : ' · 仅计划'
+                                  : ''}
                               </small>
                             </div>
                             <div className="dt-head dt-wrap">
+                              {runPreview ? (
+                                <button
+                                  type="button"
+                                  className="btn primary"
+                                  onClick={importPreviewToManualEditor}
+                                  title="将当前预演计划导入现有手动工作流步骤编辑器，核对目标与项目后保存定义再走真实审批执行"
+                                >
+                                  <ListTree size={14} />
+                                  导入手动工作流编辑器
+                                </button>
+                              ) : null}
                               {run.conversationId ? (
                                 <button
                                   type="button"
@@ -1435,7 +1888,7 @@ export default function OrchestrationPage() {
                                   原会话
                                 </button>
                               ) : null}
-                              {run.state === 'running' || run.state === 'planning' ? (
+                              {!runPreview && (run.state === 'running' || run.state === 'planning' || run.state === 'queued') ? (
                                 <button
                                   type="button"
                                   className="btn"
@@ -1450,7 +1903,7 @@ export default function OrchestrationPage() {
                                   暂停
                                 </button>
                               ) : null}
-                              {run.state === 'paused' ? (
+                              {!runPreview && run.state === 'paused' ? (
                                 <button
                                   type="button"
                                   className="btn primary"
@@ -1465,7 +1918,7 @@ export default function OrchestrationPage() {
                                   继续
                                 </button>
                               ) : null}
-                              {!runTerminal ? (
+                              {!runPreview && !runTerminal ? (
                                 <button
                                   type="button"
                                   className="btn"
@@ -1483,19 +1936,42 @@ export default function OrchestrationPage() {
                             </div>
                           </div>
 
+                          {runPreview ? (
+                            <p className="page-notice page-notice--warn" role="status">
+                              规则规划预演（未真实派发或执行）：
+                              {runPreviewReason ||
+                                '规则编排尚未接入受控任务调度器，步骤仅用于查看，不会产生真实执行结果。'}
+                              点击「导入手动工作流编辑器」核对目标、项目与执行者并保存定义后，再点击运行走真实审批流程。
+                            </p>
+                          ) : null}
+
                           {run.error ? (
                             <p className="page-notice page-notice--error" role="alert">
                               运行错误：{run.error}
                             </p>
                           ) : null}
 
-                          <div className="ow-layout">
+                          <div className={`ow-layout ${liveMode ? 'af-live' : ''}`}>
                             <StepDiagram
                               items={diagramItems}
                               depsOf={(id) => steps.find((step) => step.stepId === id)?.dependsOn}
                               selectedId={selectedStepIdResolved}
                               onSelect={(id) => setSelectedStepId(id)}
                             />
+                            {liveMode ? (
+                              <div className="dt-head af-stream-title">
+                                <History size={16} />
+                                <b className="dt-grow">
+                                  {run.state === 'planning' ? 'Matrix 正在规划' : '执行流'}
+                                </b>
+                                <small>
+                                  {runningCount > 0
+                                    ? `${runningCount} 项执行中`
+                                    : runStateLabel(run.state)}
+                                </small>
+                              </div>
+                            ) : null}
+                            {liveMode ? eventsList : null}
                             <div className="dt-detail dt-task-detail ow-worker">
                               {selectedStep ? (
                                 <>
@@ -1613,9 +2089,9 @@ export default function OrchestrationPage() {
                                     </div>
                                   ) : null}
 
-                                  {runTerminal ? (
+                                  {runPreview ? (
                                     <small className="page-step-hint">
-                                      运行已结束（{runStateLabel(run.state)}），不能再执行步骤操作。
+                                      预演计划未派发此步骤；受控调度器不会被调用来伪造运行或完成状态。
                                     </small>
                                   ) : pausedHint ? (
                                     <small className="page-step-hint">
@@ -1642,6 +2118,12 @@ export default function OrchestrationPage() {
                                       }
                                       aria-label="步骤消息或审批意见"
                                     />
+                                  ) : runTerminal ? (
+                                    <small className="page-step-hint">
+                                      {run.state === 'failed'
+                                        ? '运行已失败，请在左侧选择失败步骤后使用「重试此步骤」手动恢复；重试只会创建新的尝试，不会覆盖历史尝试。'
+                                        : `运行已结束（${runStateLabel(run.state)}），不能再执行步骤操作。`}
+                                    </small>
                                   ) : null}
 
                                   {canDecide ? (
@@ -1700,13 +2182,23 @@ export default function OrchestrationPage() {
                                         className="btn primary"
                                         onClick={() => void applyAction('retry')}
                                         disabled={!!actionBusy}
+                                        aria-busy={actionBusy === 'retry'}
+                                        title={
+                                          run.state === 'failed'
+                                            ? '手动重试失败步骤：创建新的尝试，不覆盖历史尝试'
+                                            : '重试失败步骤'
+                                        }
                                       >
                                         {actionBusy === 'retry' ? (
                                           <Loader2 className="page-spin" size={14} />
                                         ) : (
                                           <RefreshCw size={14} />
                                         )}
-                                        {note.trim() ? '发送并重试' : '重试此步骤'}
+                                        {actionBusy === 'retry'
+                                          ? '提交重试中…'
+                                          : note.trim()
+                                            ? '发送并重试'
+                                            : '重试此步骤'}
                                       </button>
                                     </div>
                                   ) : null}
@@ -1733,40 +2225,15 @@ export default function OrchestrationPage() {
 
                           {actionError ? <ErrorLine message={actionError} /> : null}
 
-                          <details className="af-logs" open>
-                            <summary>
-                              <History size={14} />
-                              运行事件 · {sortedEvents.length}
-                            </summary>
-                            <div className="af-events page-events" role="log" aria-label="编排执行流">
-                              {sortedEvents.length === 0 ? (
-                                <small className="muted">暂无事件记录</small>
-                              ) : (
-                                sortedEvents.map((event) => (
-                                  <div
-                                    className="af-event"
-                                    data-kind={eventTone(event.kind)}
-                                    key={event.seq}
-                                  >
-                                    <div className="dt-head">
-                                      <b>{EVENT_LABELS[event.kind] ?? event.kind}</b>
-                                      {event.stepId ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => setSelectedStepId(event.stepId!)}
-                                        >
-                                          {event.stepId}
-                                        </button>
-                                      ) : null}
-                                      <span className="dt-grow" />
-                                      <time>{formatClock(event.time)}</time>
-                                    </div>
-                                    <div className="af-body">{event.text}</div>
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          </details>
+                          {!liveMode ? (
+                            <details className="af-logs" open>
+                              <summary>
+                                <History size={14} />
+                                运行事件 · {sortedEvents.length}
+                              </summary>
+                              {eventsList}
+                            </details>
+                          ) : null}
 
                           {run.summary ? (
                             <div className="dt-detail dt-prose page-run-summary">
@@ -1799,7 +2266,7 @@ export default function OrchestrationPage() {
                           autoComplete="off"
                         >
                           <div className="between">
-                            <h3>新建工作流定义</h3>
+                            <h3>新建手动工作流定义（实际执行）</h3>
                             <button
                               type="button"
                               className="icon"
@@ -1912,9 +2379,213 @@ export default function OrchestrationPage() {
                               )}
                             </div>
                           </div>
-                          <label className="cat-field">
-                            <span className="between">
-                              <span>步骤 JSON（数组，字段：id, title, owner, projectId, output, dependsOn, gate）</span>
+                          <div className="dt-head dt-wide page-def-steps-head">
+                            <b className="dt-grow">任务与依赖</b>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={addDefStep}
+                              disabled={defBusy === 'create'}
+                            >
+                              <Plus size={14} />
+                              添加任务
+                            </button>
+                          </div>
+                          <div className="page-def-steps-list">
+                            {defSteps.map((step, index) => (
+                              <div className="dt-step" key={index}>
+                                <div className="dt-head dt-wide">
+                                  <b className="dt-seq">{index + 1}</b>
+                                  <label className="dt-field">
+                                    <span>任务</span>
+                                    <input
+                                      value={step.title}
+                                      onChange={(event) =>
+                                        updateDefStep(index, { title: event.target.value })
+                                      }
+                                      placeholder="任务名称"
+                                      maxLength={120}
+                                      disabled={defBusy === 'create'}
+                                    />
+                                  </label>
+                                  <label className="dt-field page-def-step-id">
+                                    <span>步骤 ID</span>
+                                    <input
+                                      value={step.id}
+                                      onChange={(event) =>
+                                        changeDefStepId(index, event.target.value)
+                                      }
+                                      placeholder="例如 INV"
+                                      maxLength={40}
+                                      disabled={defBusy === 'create'}
+                                    />
+                                  </label>
+                                  <label className="dt-check">
+                                    <input
+                                      type="checkbox"
+                                      checked={step.gate}
+                                      onChange={(event) =>
+                                        updateDefStep(index, { gate: event.target.checked })
+                                      }
+                                      disabled={defBusy === 'create'}
+                                    />
+                                    决策门
+                                  </label>
+                                  <button
+                                    type="button"
+                                    className="icon dt-icon"
+                                    aria-label={`移除任务 ${index + 1}`}
+                                    title="移除任务"
+                                    onClick={() => removeDefStep(index)}
+                                    disabled={defBusy === 'create' || defSteps.length <= 1}
+                                  >
+                                    <X size={15} />
+                                  </button>
+                                </div>
+                                <label className="dt-field">
+                                  <span>负责人</span>
+                                  <select
+                                    value={step.ownerKey}
+                                    onChange={(event) =>
+                                      updateDefStep(index, { ownerKey: event.target.value })
+                                    }
+                                    disabled={defBusy === 'create'}
+                                  >
+                                    {targets.length === 0 ? (
+                                      <option value="">没有可用目标</option>
+                                    ) : null}
+                                    {step.ownerKey &&
+                                    !targets.some((target) => targetKeyOf(target) === step.ownerKey) ? (
+                                      <option value={step.ownerKey}>
+                                        当前不可用 · {step.ownerKey}
+                                      </option>
+                                    ) : null}
+                                    {targets.map((target) => (
+                                      <option key={targetKeyOf(target)} value={targetKeyOf(target)}>
+                                        {target.name} · {target.kind}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className="dt-field">
+                                  <span>仓库 / 项目</span>
+                                  <select
+                                    value={step.projectId}
+                                    onChange={(event) =>
+                                      updateDefStep(index, { projectId: event.target.value })
+                                    }
+                                    disabled={defBusy === 'create'}
+                                  >
+                                    {defProjectOptions.length === 0 ? (
+                                      <option value="">没有可选项目</option>
+                                    ) : null}
+                                    {step.projectId &&
+                                    !defProjectOptions.some(
+                                      (project) => project.id === step.projectId,
+                                    ) ? (
+                                      <option value={step.projectId}>
+                                        当前 · {step.projectId}
+                                      </option>
+                                    ) : null}
+                                    {defProjectOptions.map((project) => (
+                                      <option key={project.id} value={project.id}>
+                                        {project.name} · {project.code}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className="dt-field dt-wide">
+                                  <span>{step.gate ? '通过条件' : '预期输出'}</span>
+                                  <input
+                                    value={step.output}
+                                    onChange={(event) =>
+                                      updateDefStep(index, { output: event.target.value })
+                                    }
+                                    placeholder={
+                                      step.gate
+                                        ? '确认什么之后可以继续？'
+                                        : '例如：回归结果与风险清单'
+                                    }
+                                    maxLength={500}
+                                    disabled={defBusy === 'create'}
+                                  />
+                                </label>
+                                {index > 0 ? (
+                                  <div className="dt-field dt-wide">
+                                    <span>前置依赖 · 不勾选时可并行派发</span>
+                                    <div className="dt-wrap">
+                                      {defSteps.slice(0, index).map((previous, previousIndex) => (
+                                        <label className="dt-check" key={previousIndex}>
+                                          <input
+                                            type="checkbox"
+                                            checked={
+                                              !!previous.id.trim() &&
+                                              step.dependsOn.includes(previous.id.trim())
+                                            }
+                                            disabled={defBusy === 'create' || !previous.id.trim()}
+                                            onChange={(event) =>
+                                              toggleDefDependency(
+                                                index,
+                                                previous.id.trim(),
+                                                event.target.checked,
+                                              )
+                                            }
+                                          />
+                                          {previousIndex + 1}. {previous.title || previous.id || '未命名任务'}
+                                        </label>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                          {defSteps.length > 1 ? (
+                            <button
+                              type="button"
+                              className="btn page-def-add-step"
+                              onClick={addDefStep}
+                              disabled={defBusy === 'create'}
+                            >
+                              <Plus size={14} />
+                              追加任务
+                            </button>
+                          ) : null}
+                          <details
+                            className="page-def-advanced"
+                            open={defAdvancedOpen}
+                            onToggle={(event) =>
+                              setDefAdvancedOpen((event.currentTarget as HTMLDetailsElement).open)
+                            }
+                          >
+                            <summary>
+                              高级：步骤 JSON{defJsonDirty ? ' · 已手动修改' : ''}
+                            </summary>
+                            <label className="cat-field">
+                              <span>
+                                步骤 JSON（数组，字段：id, title, owner, projectId, output, dependsOn, gate）
+                              </span>
+                              <textarea
+                                className="page-mono-input"
+                                rows={10}
+                                value={defStepsText}
+                                onChange={(event) => {
+                                  setDefStepsText(event.target.value)
+                                  setDefJsonDirty(true)
+                                }}
+                                spellCheck={false}
+                                disabled={defBusy === 'create'}
+                              />
+                            </label>
+                            <div className="dt-wrap page-def-advanced-actions">
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={applyDefJsonToForm}
+                                disabled={defBusy === 'create'}
+                              >
+                                应用到步骤表单
+                              </button>
                               <button
                                 type="button"
                                 className="btn"
@@ -1923,16 +2594,13 @@ export default function OrchestrationPage() {
                               >
                                 按当前负责人重置模板
                               </button>
-                            </span>
-                            <textarea
-                              className="page-mono-input"
-                              rows={12}
-                              value={defStepsText}
-                              onChange={(event) => setDefStepsText(event.target.value)}
-                              spellCheck={false}
-                              disabled={defBusy === 'create'}
-                            />
-                          </label>
+                              <small className="page-inline-note">
+                                {defJsonDirty
+                                  ? 'JSON 已修改，提交时以 JSON 为准；可点击「应用到步骤表单」同步回表单。'
+                                  : '步骤表单的修改会同步更新此处 JSON。'}
+                              </small>
+                            </div>
+                          </details>
                           <div className="cat-footer">
                             <button
                               type="button"
@@ -1958,6 +2626,9 @@ export default function OrchestrationPage() {
                           手动运行工作流需要一个活动会话；请先打开或新建一个会话。仍可查看和创建定义。
                         </p>
                       ) : null}
+                      <p className="page-inline-note">
+                        手动工作流（实际执行）通过受控任务调度器只读执行并回写真实结果；提交后由应用内推进循环自动同步状态（无需保持页面打开，服务关闭后停止）。运行前会话必须已关联步骤所属项目（不会自动扩展范围或放权），审批门仍需人工批准。fixture 演示模型、不可用执行对象或范围不符会明确失败且不会伪造完成。从「规则规划（预演）」导入后，请先核对目标、项目、负责人与步骤，点击「创建定义」保存后再运行。
+                      </p>
 
                       {defsLoading && definitions.length === 0 ? (
                         <LoadingLine label="加载工作流定义…" />
@@ -1965,7 +2636,7 @@ export default function OrchestrationPage() {
                         <div className="dt-blank">
                           <ListTree size={24} />
                           <span>
-                            还没有手动工作流定义。点击「新建定义」编写步骤依赖，或直接用上方 AI 编排生成计划。
+                            还没有手动工作流定义。点击「新建定义」编写步骤依赖，或从「规则规划（预演）」生成计划后一键导入。
                           </span>
                           <button
                             type="button"

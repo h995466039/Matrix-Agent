@@ -94,7 +94,7 @@ export function makeRepo(root, name, fixture) {
 }
 
 // Only write wrappers under this case's scratch root, never next to fixtures.
-function fakeCommands(root) {
+export function fakeCommands(root) {
   const binDir = join(root, 'bin')
   mkdirSync(binDir, { recursive: true })
   const commands = {}

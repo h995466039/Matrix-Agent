@@ -154,6 +154,8 @@ export function RunControls({
   const revision = projection.conversation.revision
   const capabilities = projection.capabilities
   const readOnly = isReadOnlyConversation(projection)
+  const replayReadOnly = projection.replay?.mode === 'replay'
+  const readOnlyReason = replayReadOnly ? '历史回放 · 只读' : '会话已取消或归档，只读'
   const paused = isPausedConversation(projection)
   const holdId = holdIdFor(projection)
   const acting = activeAttempts(projection)
@@ -163,26 +165,28 @@ export function RunControls({
   const pauseReason = paused
     ? '调度已暂缓，需先恢复调度'
     : readOnly
-      ? '会话已取消或归档，只读'
+      ? readOnlyReason
       : capabilities?.canPause === false
         ? capabilities.reason || '当前状态不可暂缓调度'
         : null
   const resumeReason = !holdId
     ? '当前没有可解除的暂缓记录'
     : readOnly
-      ? '会话已取消或归档，只读'
+      ? readOnlyReason
       : capabilities?.canResume === false
         ? capabilities.reason || '当前状态不可恢复调度'
         : null
   const stopReason = readOnly
-    ? '会话已取消或归档，只读'
+    ? readOnlyReason
     : !activeIds.length
       ? '当前没有在途尝试'
       : capabilities?.canStop === false
         ? capabilities.reason || '当前状态不可停止本轮'
         : null
   const cancelReason = readOnly
-    ? '会话已取消或归档'
+    ? replayReadOnly
+      ? '历史回放 · 只读'
+      : '会话已取消或归档'
     : capabilities?.canCancel === false
       ? capabilities.reason || '当前状态不可取消会话'
       : null
@@ -268,7 +272,15 @@ export function RunControls({
         <span className={`ev-status-dot${paused ? ' is-warn' : readOnly ? ' is-idle' : acting.length ? ' is-live' : ''}`} />
         <strong>{projection.phaseLabel || projection.phase}</strong>
         {paused ? <ToneBadge tone="warn">已暂缓</ToneBadge> : null}
-        {readOnly ? <ToneBadge tone="idle">{projection.conversation.state === 'canceled' ? '已取消' : '已归档'}</ToneBadge> : null}
+        {readOnly ? (
+          <ToneBadge tone="idle">
+            {replayReadOnly
+              ? '历史回放'
+              : projection.conversation.state === 'canceled'
+                ? '已取消'
+                : '已归档'}
+          </ToneBadge>
+        ) : null}
         {acting.length ? (
           <ToneBadge tone="active">{acting.length} 路在途</ToneBadge>
         ) : (
@@ -340,6 +352,7 @@ export function DecisionsSection({
   const [resolutions, setResolutions] = useState<Record<string, string>>({})
   const decisions = projection.decisions ?? []
   const busy = runner.busy !== null
+  const readOnly = isReadOnlyConversation(projection)
 
   const body = (
     <>
@@ -369,15 +382,24 @@ export function DecisionsSection({
                   <textarea
                     rows={2}
                     value={text}
-                    placeholder="填写决定或处理结果…"
+                    disabled={readOnly}
+                    placeholder={readOnly ? '历史回放/只读状态下不可提交决定…' : '填写决定或处理结果…'}
                     aria-label={`处理 ${decision.title || decisionKindLabel(decision.kind)}`}
                     onChange={(event) => setResolutions((prev) => ({ ...prev, [key]: event.target.value }))}
                   />
                   <button
                     type="button"
                     className="ev-btn ev-btn--primary"
-                    disabled={pending}
-                    title={busy ? '正在处理其他操作' : !text.trim() ? '先填写处理结果' : '提交决定'}
+                    disabled={pending || readOnly}
+                    title={
+                      readOnly
+                        ? '历史回放/只读状态下不可提交决定'
+                        : busy
+                          ? '正在处理其他操作'
+                          : !text.trim()
+                            ? '先填写处理结果'
+                            : '提交决定'
+                    }
                     onClick={() => {
                       const resolution = text.trim()
                       void runner
@@ -440,6 +462,7 @@ export function RecoverySection({
   const [forms, setForms] = useState<Record<string, { finding: 'no_side_effect' | 'changes_preserved' | 'cleanup_required'; note: string }>>({})
   const recovery = projection.recovery ?? []
   const busy = runner.busy !== null
+  const readOnly = isReadOnlyConversation(projection)
 
   if (recovery.length === 0) {
     return (
@@ -503,6 +526,7 @@ export function RecoverySection({
                     <span>核对结论</span>
                     <select
                       value={form.finding}
+                      disabled={readOnly}
                       onChange={(event) =>
                         setForms((prev) => ({
                           ...prev,
@@ -523,7 +547,8 @@ export function RecoverySection({
                     <textarea
                       rows={2}
                       value={form.note}
-                      placeholder="说明检查到的副作用、保留的改动或待清理内容…"
+                      disabled={readOnly}
+                      placeholder={readOnly ? '历史回放/只读状态下不可提交核对…' : '说明检查到的副作用、保留的改动或待清理内容…'}
                       onChange={(event) =>
                         setForms((prev) => ({
                           ...prev,
@@ -536,8 +561,16 @@ export function RecoverySection({
                     <button
                       type="button"
                       className="ev-btn ev-btn--primary"
-                      disabled={busy || !form.note.trim()}
-                      title={busy ? '正在处理其他操作' : !form.note.trim() ? '请填写核对说明' : '提交人工核对结论'}
+                      disabled={busy || !form.note.trim() || readOnly}
+                      title={
+                        readOnly
+                          ? '历史回放/只读状态下不可提交核对'
+                          : busy
+                            ? '正在处理其他操作'
+                            : !form.note.trim()
+                              ? '请填写核对说明'
+                              : '提交人工核对结论'
+                      }
                       onClick={() => {
                         const note = form.note.trim()
                         void runner

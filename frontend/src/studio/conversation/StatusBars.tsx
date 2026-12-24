@@ -10,13 +10,17 @@ import {
   Square,
 } from 'lucide-react'
 import type { ConversationProjection, StudioGenerationState } from '../../types'
-import { useStudioActions } from '../store'
+import { deleteConversationInput } from '../../api'
+import { useModelCatalog, useStudio, useStudioActions } from '../store'
+import { useActionRunner } from '../views/useActionRunner'
 import {
   ACTION_LABEL,
   GEN_STATE_LABEL,
   INPUT_STATE_LABEL,
+  OPENCODE_GO_LOGIN_GUIDE,
   formatDuration,
   isReadOnlyProjection,
+  projectionUsesOpenCodeGo,
 } from './helpers'
 
 const NON_TERMINAL_STATES: StudioGenerationState[] = ['queued', 'streaming', 'stopping']
@@ -34,6 +38,8 @@ export interface GenerationBarProps {
 
 export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
   const actions = useStudioActions()
+  const targets = useStudio((state) => state.targets)
+  const modelCatalog = useModelCatalog()
   const [pending, setPending] = useState<'stop' | 'regen' | null>(null)
   const studio = projection?.studio
   const active = studio?.activeGeneration ?? null
@@ -46,6 +52,9 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
   const activeLike = NON_TERMINAL_STATES.includes(state)
   const label = GEN_STATE_LABEL[state] ?? state
   const errorMessage = generation.error?.message?.trim() ?? ''
+  const showOpenCodeGuide =
+    (state === 'failed' || state === 'interrupted') &&
+    projectionUsesOpenCodeGo(projection, targets, modelCatalog)
   const canStop = activeLike && !readOnly
   const canRegenerate =
     !active &&
@@ -56,6 +65,7 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
     state === 'completed' && generation.usage?.generationMs != null
       ? formatDuration(generation.usage.generationMs)
       : ''
+  const retryLabel = state === 'failed' || state === 'interrupted' ? '重试' : '重新生成'
 
   const run = async (kind: 'stop' | 'regen') => {
     if (pending) return
@@ -94,6 +104,9 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
             {errorMessage}
           </span>
         ) : null}
+        {showOpenCodeGuide ? (
+          <span className="conv-genbar-guide conv-guide">{OPENCODE_GO_LOGIN_GUIDE}</span>
+        ) : null}
         {duration ? <span className="conv-genbar-meta">用时 {duration}</span> : null}
       </div>
       <div className="conv-genbar-actions">
@@ -114,12 +127,12 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
           <button
             type="button"
             disabled={pending !== null}
-            title="按原问题和当前快照重新生成最新回答"
-            aria-label="重新生成"
+            title="重试 · 按原问题和当前快照重新生成最新回答"
+            aria-label={`${retryLabel}（重新生成）`}
             onClick={() => void run('regen')}
           >
             <RotateCcw size={12} aria-hidden="true" />
-            {pending === 'regen' ? '生成中…' : '重新生成'}
+            {pending === 'regen' ? '生成中…' : retryLabel}
           </button>
         ) : null}
         <button
@@ -140,15 +153,44 @@ export interface QueueStripProps {
   projection: ConversationProjection | null
 }
 
+const OPEN_QUEUE_STATES = new Set(['accepted', 'queued', 'delivered'])
+
 export function QueueStrip({ projection }: QueueStripProps) {
+  const actions = useStudioActions()
+  const runner = useActionRunner(() => {
+    void actions.refreshProjection()
+  })
+  const [withdrawn, setWithdrawn] = useState<Set<string>>(() => new Set())
   const inputs = projection?.inputs
   const pending = useMemo(
-    () => (inputs ?? []).filter((input) => input.state !== 'applied'),
-    [inputs],
+    () =>
+      (inputs ?? []).filter(
+        (input) => OPEN_QUEUE_STATES.has(input.state) && !withdrawn.has(input.id),
+      ),
+    [inputs, withdrawn],
   )
   if (!pending.length) return null
+  const replayReadOnly = projection?.replay?.mode === 'replay'
+  const canEditConversation =
+    !replayReadOnly && projection?.capabilities?.canEdit !== false
   const shown = pending.slice(0, 4)
   const rest = pending.length - shown.length
+  const withdraw = (input: (typeof pending)[number]) => {
+    if (runner.busy !== null) return
+    void runner.run(
+      `withdraw:${input.id}`,
+      async () => {
+        await deleteConversationInput(input.id, input.revision)
+        setWithdrawn((prev) => new Set(prev).add(input.id))
+        return true
+      },
+      {
+        success: '已撤回排队输入',
+        detail: input.body.length > 42 ? `${input.body.slice(0, 42)}…` : input.body,
+        error: '撤回失败',
+      },
+    )
+  }
   return (
     <div
       className="conv-queue"
@@ -159,15 +201,24 @@ export function QueueStrip({ projection }: QueueStripProps) {
         <Clock3 size={12} aria-hidden="true" />
         <span>队列 · {pending.length} 条未应用</span>
       </div>
+      {runner.error ? (
+        <div className="conv-queue-error" role="alert">
+          {runner.error}
+        </div>
+      ) : null}
       {shown.map((input, index) => {
         const stateLabel = INPUT_STATE_LABEL[input.state] ?? input.state
         const meta = [
           input.queuePosition != null ? `#${input.queuePosition}` : '',
           ACTION_LABEL[input.requestedAction] ?? input.requestedAction ?? '',
-          input.state === 'rejected' || input.state === 'unknown' ? input.reason ?? '' : '',
         ]
           .filter(Boolean)
           .join(' · ')
+        const busy = runner.busy === `withdraw:${input.id}`
+        const withdrawable =
+          canEditConversation &&
+          input.canEdit !== false &&
+          (input.state === 'accepted' || input.state === 'queued')
         return (
           <div className="conv-queue-row" key={input.id}>
             <span className="conv-queue-seq" aria-hidden="true">
@@ -182,6 +233,22 @@ export function QueueStrip({ projection }: QueueStripProps) {
             <span className={`conv-state-badge conv-state-badge--${input.state}`}>
               {stateLabel}
             </span>
+            {withdrawable ? (
+              <button
+                type="button"
+                className="conv-queue-withdraw"
+                disabled={runner.busy !== null}
+                title={
+                  replayReadOnly
+                    ? '历史回放只读，返回实时后可撤回'
+                    : '撤回这条尚未进入执行的排队输入'
+                }
+                aria-label={`撤回排队输入：${input.body.slice(0, 32)}`}
+                onClick={() => withdraw(input)}
+              >
+                {busy ? '撤回中…' : '撤回'}
+              </button>
+            ) : null}
           </div>
         )
       })}

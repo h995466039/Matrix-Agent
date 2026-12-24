@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
-  CircleCheck,
   FileDiff,
   FileText,
   GitBranch,
   ListChecks,
   LoaderCircle,
-  MonitorPlay,
   Play,
   RefreshCw,
   ShieldCheck,
@@ -41,9 +39,9 @@ export interface ProjectActionsPanelProps {
   onChanged?: () => void
 }
 
-type QuickAction = 'changes' | 'read' | 'test' | 'preview'
+type QuickAction = 'changes' | 'read'
 
-type ProjectActionBody = ProjectActionRequest & { checkId?: string }
+type ProjectActionBody = ProjectActionRequest
 
 interface HeadInfo {
   head: string
@@ -144,7 +142,6 @@ function ProjectActionsInner({
   const [error, setError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<ProjectActionReceipt | null>(null)
   const [readPath, setReadPath] = useState('')
-  const [checkId, setCheckId] = useState('')
   const headSeq = useRef(0)
 
   const loadHead = useCallback(
@@ -236,7 +233,6 @@ function ProjectActionsInner({
         action,
         expectedHead: head.head,
         ...(action === 'read' ? { path } : {}),
-        ...(action === 'test' && checkId.trim() ? { checkId: checkId.trim() } : {}),
       }
       const res = await p2Api.createProjectAction(conversationId, body)
       setReceipt(res)
@@ -379,20 +375,6 @@ function ProjectActionsInner({
               )}
               查看改动
             </button>
-            <button
-              type="button"
-              className="mt-btn"
-              onClick={() => void run('preview')}
-              disabled={actionDisabled}
-              title={blockedReason ?? '启动受管预览'}
-            >
-              {busy === 'preview' ? (
-                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-              ) : (
-                <MonitorPlay size={14} aria-hidden="true" />
-              )}
-              启动预览
-            </button>
           </div>
 
           <form
@@ -434,38 +416,28 @@ function ProjectActionsInner({
             </button>
           </form>
 
-          <form
-            className="mt-inline-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void run('test')
-            }}
-          >
-            <input
-              className="mt-input"
-              value={checkId}
-              onChange={(event) => setCheckId(event.target.value)}
-              placeholder="检查 ID（可选，默认 test）"
-              aria-label="检查 ID"
-              maxLength={128}
-              disabled={actionDisabled}
-              spellCheck={false}
-              autoComplete="off"
-            />
+          <Notice tone="warn">
+            当前部署未配置受控测试、预览与写入执行器：运行检查、启动预览、修改和撤销不可用，后端会拒绝并提示。请通过工程任务执行受控测试、预览和修改。
+          </Notice>
+
+          <div className="mt-row">
             <button
-              type="submit"
+              type="button"
               className="mt-btn"
-              disabled={actionDisabled}
-              title={blockedReason ?? '运行受管检查'}
+              disabled
+              title="当前部署未配置受控测试执行器，请通过工程任务运行受控检查。"
             >
-              {busy === 'test' ? (
-                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-              ) : (
-                <CircleCheck size={14} aria-hidden="true" />
-              )}
-              运行检查
+              <FileText size={14} aria-hidden="true" /> 运行检查（不可用）
             </button>
-          </form>
+            <button
+              type="button"
+              className="mt-btn"
+              disabled
+              title="当前部署未配置受控预览执行器，请通过工程任务启动受控预览。"
+            >
+              <FileText size={14} aria-hidden="true" /> 启动预览（不可用）
+            </button>
+          </div>
 
           <div className="mt-divider" role="separator" />
 
@@ -474,19 +446,19 @@ function ProjectActionsInner({
               type="button"
               className="mt-btn"
               disabled
-              title="修改需要先预览 Diff 并由授权确认，此面板暂未开放。"
+              title="当前部署未配置受控写入执行器，请通过工程任务提交受控修改。"
             >
-              <FileText size={14} aria-hidden="true" /> 修改
+              <FileText size={14} aria-hidden="true" /> 修改（不可用）
             </button>
             <button
               type="button"
               className="mt-btn"
               disabled
-              title="撤销需要先预览 Diff 并由授权确认，此面板暂未开放。"
+              title="当前部署未配置受控写入执行器，请通过工程任务提交受控撤销。"
             >
-              <Undo2 size={14} aria-hidden="true" /> 撤销
+              <Undo2 size={14} aria-hidden="true" /> 撤销（不可用）
             </button>
-            <small className="mt-muted">修改与撤销需要 Diff 预览和授权确认，暂未在此面板开放。</small>
+            <small className="mt-muted">修改与撤销需要受控写入执行器，请通过工程任务执行。</small>
           </div>
         </section>
 
@@ -502,11 +474,13 @@ function ReceiptCard({ receipt }: { receipt: ProjectActionReceipt }) {
   const kind = typeof result?.kind === 'string' ? result.kind : null
   const readContent = typeof result?.content === 'string' ? result.content : null
   const readMissing = kind === 'read' && result?.content === null
-  const passed = typeof result?.passed === 'boolean' ? result.passed : null
-  const simulated = result?.simulated === true
-  const checkName = typeof result?.checkId === 'string' ? result.checkId : null
-  const checks = Array.isArray(result?.checks) ? result.checks : []
   const resultBranch = typeof result?.branch === 'string' ? result.branch : null
+  const changeFiles = Array.isArray(result?.files)
+    ? result.files.filter((entry): entry is { path?: unknown; status?: unknown } =>
+        Boolean(entry && typeof entry === 'object'),
+      )
+    : []
+  const changeDiff = typeof result?.diff === 'string' ? result.diff : ''
   const rows = receipt.diff?.rows ?? []
 
   return (
@@ -562,25 +536,34 @@ function ReceiptCard({ receipt }: { receipt: ProjectActionReceipt }) {
         ) : null}
       </dl>
 
-      {kind === 'test' && passed !== null ? (
-        <Notice tone={passed ? 'ok' : 'error'}>
-          检查 {checkName ?? 'test'}：{passed ? '通过' : '未通过'}
-          {simulated ? '（模拟结果）' : ''}
-          {checks.length > 0 ? ` · ${checks.length} 项检查` : ''}
-        </Notice>
-      ) : null}
-
-      {kind === 'preview' ? (
-        <Notice tone="ok">
-          预览已登记{simulated ? '（模拟）' : ''}
-          {resultBranch ? ` · 分支 ${resultBranch}` : ''}。
+      {kind === 'test' || kind === 'preview' ? (
+        <Notice tone="warn">
+          {kind === 'test' ? '测试' : '预览'}不可用：当前部署未配置对应的受控执行器，请通过工程任务执行。
         </Notice>
       ) : null}
 
       {kind === 'changes' ? (
         <Notice tone="info">
-          已记录当前工作树改动{resultBranch ? ` · 分支 ${resultBranch}` : ''}。
+          已读取当前工作树改动{resultBranch ? ` · 分支 ${resultBranch}` : ''}
+          {changeFiles.length > 0 ? ` · ${changeFiles.length} 个文件` : ' · 工作树干净'}。
         </Notice>
+      ) : null}
+
+      {kind === 'changes' && changeFiles.length > 0 ? (
+        <ul className="mt-files">
+          {changeFiles.slice(0, 20).map((file, index) => (
+            <li key={`${String(file.path ?? index)}-${index}`} className="mt-file">
+              <span className="mt-file__path">{String(file.path ?? '')}</span>
+              <Pill tone="neutral">{String(file.status ?? 'modified')}</Pill>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {kind === 'changes' && changeDiff ? (
+        <pre className="mt-pre" aria-label="Git 补丁预览">
+          {changeDiff.slice(0, 6000)}
+        </pre>
       ) : null}
 
       {kind === 'read' ? (

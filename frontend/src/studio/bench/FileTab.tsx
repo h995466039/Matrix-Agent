@@ -4,6 +4,7 @@ import {
   Files,
   FileText,
   LoaderCircle,
+  MessageSquare,
   RefreshCw,
 } from 'lucide-react'
 import {
@@ -24,6 +25,13 @@ import {
   type DeliveryFileRef,
 } from '../views/viewUtils'
 import type { BenchPaneProps } from './DetailsTab'
+import {
+  SyntaxText,
+  buildCodeQuote,
+  selectionRangeLabel,
+  useLineSelection,
+  useQuoteToDraft,
+} from './code'
 
 interface FileChoice {
   key: string
@@ -74,6 +82,9 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
   const [reloadKey, setReloadKey] = useState(0)
   const listSeq = useRef(0)
   const fileSeq = useRef(0)
+  const selectionKey = `${targetKey ?? ''}|${selectedPath ?? ''}|${fileData?.path ?? ''}|${fileData?.lines.length ?? 0}|${fileData?.checksumSha256 ?? ''}|${previewRows?.length ?? 0}|${previewRows?.[0]?.text ?? ''}|${reloadKey}`
+  const lineSelection = useLineSelection(selectionKey)
+  const quoteToDraft = useQuoteToDraft(conversationId)
 
   const apiChoices: FileChoice[] = items.map((item) => ({
     key: `api:${item.path}`,
@@ -300,6 +311,35 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
       })
   }
 
+  const fileLineNumbers = fileData ? fileData.lines.map((line) => line.number) : []
+  const previewLineNumbers = previewRows
+    ? previewRows.map((row, index) => row.newLine ?? row.oldLine ?? index + 1)
+    : []
+  const quoteSelected = () => {
+    const selection = lineSelection.selection
+    const path = selectedChoice?.path || activePath || ''
+    if (!selection || !path) return
+    if (fileData) {
+      const picked = fileData.lines
+        .slice(selection.first, selection.last + 1)
+        .map((line) => ({ line: line.number, text: line.text }))
+      if (picked.length > 0) quoteToDraft(buildCodeQuote(path, picked, '文件'), path)
+      return
+    }
+    if (previewRows) {
+      const picked = previewRows.slice(selection.first, selection.last + 1).map((row, offset) => {
+        const sign = row.kind === 'add' ? '+' : row.kind === 'delete' ? '−' : ' '
+        return {
+          line: row.newLine ?? row.oldLine ?? selection.first + offset + 1,
+          text: `${sign}${row.text}`,
+        }
+      })
+      if (picked.length > 0) quoteToDraft(buildCodeQuote(path, picked, '补丁预览'), path)
+    }
+  }
+  const canQuote = Boolean(lineSelection.selection) && Boolean(fileData || previewRows)
+  const activeLineNumbers = fileData ? fileLineNumbers : previewLineNumbers
+
   if (!projection || !conversationId) {
     return (
       <div className="bench-pane">
@@ -475,19 +515,35 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
                 {fileData.lines.length === 0 ? (
                   <div className="bench-muted bench-pad">文件为空。</div>
                 ) : (
-                  fileData.lines.map((line) => (
-                    <div key={line.number} className="code-row">
+                  fileData.lines.map((line, index) => (
+                    <button
+                      type="button"
+                      key={line.number}
+                      className="code-row"
+                      aria-pressed={lineSelection.isSelected(index)}
+                      title={`第 ${line.number} 行 · Shift 连选`}
+                      onClick={(event) => lineSelection.select(index, event.shiftKey)}
+                    >
                       <span className="number">{line.number}</span>
                       <span className="sign" />
-                      <code>{line.text || ' '}</code>
-                    </div>
+                      <code>
+                        <SyntaxText text={line.text} />
+                      </code>
+                    </button>
                   ))
                 )}
               </section>
               <div className="codefooter between">
-                <code title={fileData.checksumSha256}>
-                  sha256 {shortHash(fileData.checksumSha256, 16)}
-                </code>
+                <span className="bench-row bench-code-actions">
+                  <code title={fileData.checksumSha256}>
+                    sha256 {shortHash(fileData.checksumSha256, 16)}
+                  </code>
+                  {lineSelection.selection ? (
+                    <code className="bench-selection-label">
+                      {selectionRangeLabel(lineSelection.selection, activeLineNumbers)}
+                    </code>
+                  ) : null}
+                </span>
                 <span className="bench-row">
                   {fileData.truncated ? <span className="bench-muted">已截断</span> : null}
                   {fileData.nextLine != null ? (
@@ -501,6 +557,16 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
                       加载更多行…
                     </button>
                   ) : null}
+                  <button
+                    type="button"
+                    className="bench-btn bench-btn--sm"
+                    onClick={quoteSelected}
+                    disabled={!canQuote}
+                    title={canQuote ? '引用所选代码到草稿' : '先点击（或 Shift 连选）代码行'}
+                  >
+                    <MessageSquare size={13} aria-hidden="true" />
+                    引用代码
+                  </button>
                   <span className="bench-muted">{fileData.lines.length} 行</span>
                 </span>
               </div>
@@ -518,22 +584,48 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
                     const kindClass =
                       row.kind === 'add' ? 'added' : row.kind === 'delete' ? 'removed' : ''
                     const sign = row.kind === 'add' ? '+' : row.kind === 'delete' ? '−' : ''
+                    const lineNumber = row.newLine ?? row.oldLine ?? index + 1
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={`${row.oldLine ?? 'x'}-${row.newLine ?? 'x'}-${index}`}
                         className={`code-row ${kindClass}`}
+                        aria-pressed={lineSelection.isSelected(index)}
+                        title={`第 ${lineNumber} 行 · Shift 连选`}
+                        onClick={(event) => lineSelection.select(index, event.shiftKey)}
                       >
-                        <span className="number">{row.newLine ?? row.oldLine ?? ''}</span>
+                        <span className="number">{lineNumber}</span>
                         <span className="sign">{sign}</span>
-                        <code>{row.text || ' '}</code>
-                      </div>
+                        <code>
+                          <SyntaxText text={row.text} />
+                        </code>
+                      </button>
                     )
                   })
                 )}
               </section>
               <div className="codefooter between">
-                <code>{selectedChoice.path}</code>
-                <span className="bench-muted">补丁预览 · {previewRows.length} 行</span>
+                <span className="bench-row bench-code-actions">
+                  <code>{selectedChoice.path}</code>
+                  {lineSelection.selection ? (
+                    <code className="bench-selection-label">
+                      {selectionRangeLabel(lineSelection.selection, activeLineNumbers)}
+                    </code>
+                  ) : null}
+                </span>
+                <span className="bench-row">
+                  <button
+                    type="button"
+                    className="bench-btn bench-btn--sm"
+                    onClick={quoteSelected}
+                    disabled={!canQuote}
+                    title={canQuote ? '引用所选代码到草稿' : '先点击（或 Shift 连选）代码行'}
+                  >
+                    <MessageSquare size={13} aria-hidden="true" />
+                    引用代码
+                  </button>
+                  <span className="bench-muted">补丁预览 · {previewRows.length} 行</span>
+                </span>
               </div>
             </>
           ) : null}

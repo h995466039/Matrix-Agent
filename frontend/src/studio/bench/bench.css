@@ -1,39 +1,38 @@
-/* Matrix Studio workbench panel: dock tabs, diff / files / trace / checks / details. */
+/* Matrix Studio workbench panel: prototype-style dock, detail sub-tabs and panes. */
 
-#hBench .bench-dock {
-  padding: 4px 7px 4px 9px;
-  gap: 4px;
+#hBench .studio-dock.bench-dock {
+  gap: 2px;
+  padding: 4px 8px 4px 10px;
   height: 46px;
 }
 
-.bench-dock-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-
-.bench-dock-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-#hBench .bench-dock-tabs button {
+#hBench .bench-dock-tab {
   flex: none;
   height: 30px;
-  padding: 4px 6px;
-  font-size: 12px;
-  gap: 4px;
-  white-space: nowrap;
+  padding: 4px 9px;
+  gap: 6px;
   border-radius: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+#hBench .bench-dock-tab:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#hBench .bench-dock-tab[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--hover);
+}
+
+#hBench .bench-dock-tab[aria-pressed='true'] svg {
+  color: var(--accent);
 }
 
 #hBench .bench-dock .bench-close {
-  margin-left: 0;
+  margin-left: auto;
   flex: none;
   width: 30px;
   height: 30px;
@@ -49,6 +48,74 @@
   background: var(--hover);
 }
 
+#hBench .bench-subtabs {
+  flex: none;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  gap: 2px;
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+#hBench .bench-subtabs::-webkit-scrollbar {
+  display: none;
+}
+
+#hBench .bench-subtabs button {
+  flex: none;
+  height: 100%;
+  position: relative;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+#hBench .bench-subtabs button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--fg);
+}
+
+#hBench .bench-subtabs button[aria-pressed='true'] {
+  color: var(--fg);
+}
+
+#hBench .bench-subtabs button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+#hBench .bench-subtabs button[aria-pressed='true'] svg {
+  color: var(--accent);
+}
+
+#hBench .bench-subtabs button.is-blocked {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#hBench .upper.bench-stage {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .bench-body {
   flex: 1;
   min-height: 0;
@@ -60,6 +127,44 @@
 
 .bench-body--tool {
   overflow: hidden;
+}
+
+.bench-view-enter {
+  will-change: transform, opacity;
+}
+
+@keyframes bench-view-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .bench-view-enter {
+    animation: bench-view-in 0.24s var(--ease) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bench-view-enter {
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] .bench-view-enter {
+  animation: none !important;
+}
+
+@media (max-height: 815px) {
+  #hBench .studio-dock.bench-dock {
+    height: 40px;
+  }
+
+  #hBench .bench-subtabs {
+    min-height: 32px;
+    height: 32px;
+  }
 }
 
 .bench-tool-host {
@@ -423,6 +528,22 @@
 
 .bench-pad {
   padding: 14px 18px;
+}
+
+.bench-draft-preview {
+  margin: 0;
+  padding: 9px 10px;
+  max-height: 168px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--dark);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  flex: none;
 }
 
 .bench-note {
@@ -1366,23 +1487,310 @@
   font-size: 11.5px;
 }
 
+/* interactive code lines, syntax tokens and quote action */
+
+#hBench .bench-pane .code-row {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#hBench .bench-pane .code-row:hover {
+  background: var(--hover);
+}
+
+#hBench .bench-pane .code-row.added:hover {
+  background: light-dark(#dff5e7, #173327);
+}
+
+#hBench .bench-pane .code-row.removed:hover {
+  background: light-dark(#ffe1df, #3a2228);
+}
+
+#hBench .bench-pane .code-row[aria-pressed='true'] {
+  background: light-dark(#dceaff, #2b3b51);
+  box-shadow: inset 2px 0 var(--blue);
+}
+
+#hBench .bench-pane .code-row.added[aria-pressed='true'] {
+  background: light-dark(#d3ecff, #24384d);
+}
+
+#hBench .bench-pane .code-row.removed[aria-pressed='true'] {
+  background: light-dark(#e4dcff, #322d4d);
+}
+
+#hBench .bench-pane .code-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tok-keyword {
+  color: light-dark(#8438a9, #c89afc);
+}
+
+.tok-string {
+  color: light-dark(#327422, #afd996);
+}
+
+.tok-type {
+  color: light-dark(#006d68, #71d6cb);
+}
+
+.tok-fn {
+  color: light-dark(#085eba, #79baff);
+}
+
+.tok-field {
+  color: light-dark(#2e5e9b, #a7c9ff);
+}
+
+.tok-comment {
+  color: light-dark(#526d62, #84a697);
+  font-style: italic;
+}
+
+.tok-number {
+  color: light-dark(#9a5b00, #e2b56b);
+}
+
+.bench-code-actions {
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.bench-selection-label {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+#hBench .bench-pane .codefooter {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+/* team inspector shown inside the workbench when a collaboration node is selected */
+
+#hBench .ev-team-inspector {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 18px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.ev-team-inspector .ev-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ev-team-inspector .ev-inspector-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ev-team-inspector h2 {
+  margin: 0;
+  color: var(--fg);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ev-team-inspector .ev-inspector-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--muted);
+}
+
+.ev-team-inspector .ev-inspector-close:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.ev-team-inspector .ev-inspector-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ev-team-inspector .ev-inspector-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.ev-team-inspector .ev-inspector-desc {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.ev-team-inspector .ev-inspector-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+}
+
+.ev-team-inspector .ev-inspector-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ev-team-inspector .ev-inspector-steps,
+.ev-team-inspector .ev-inspector-contracts,
+.ev-team-inspector .ev-inspector-runs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ev-team-inspector .ev-inspector-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.ev-team-inspector .ev-inspector-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.ev-team-inspector .ev-inspector-evidence h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.ev-team-inspector .ev-inspector-contracts li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--base) 45%, var(--panel));
+}
+
+.ev-team-inspector .ev-inspector-contracts strong {
+  color: var(--fg);
+  font-size: 12.5px;
+}
+
+.ev-team-inspector .ev-inspector-contracts p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ev-team-inspector .ev-inspector-contract-route {
+  gap: 5px;
+}
+
+.ev-team-inspector .ev-inspector-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.ev-team-inspector .ev-inspector-runs li {
+  min-width: 0;
+}
+
+.ev-team-inspector .ev-result {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--base) 35%, var(--panel));
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+}
+
+.ev-team-inspector .ev-result:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.ev-team-inspector .ev-result-main {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.ev-team-inspector .ev-inspector-member {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.ev-team-inspector .ev-inspector-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.ev-team-inspector .ev-inspector-actions .btn {
+  font-size: 12.5px;
+  padding: 6px 10px;
+}
+
 /* container responsive */
-
-@container (max-width: 520px) {
-  #hBench .bench-dock-tabs button.bench-tab--tool span {
-    display: none;
-  }
-
-  #hBench .bench-dock-tabs button.bench-tab--tool {
-    padding: 4px 7px;
-  }
-}
-
-@container (max-width: 360px) {
-  #hBench .bench-dock-tabs button span {
-    display: none;
-  }
-}
 
 @container (max-width: 470px) {
   .bench-kv {

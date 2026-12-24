@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 
@@ -7,6 +9,49 @@ type TestApp = TestInstance['app']
 
 function key(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2)}`
+}
+
+function enableFakePiTrace(root: string, context: { after: (fn: () => void) => void }): string {
+  const traceFile = path.join(root, `fake-pi-trace-${Math.random().toString(36).slice(2)}.jsonl`)
+  const previous = process.env.RELAY_FAKE_PI_TRACE_FILE
+  process.env.RELAY_FAKE_PI_TRACE_FILE = traceFile
+  context.after(() => {
+    if (previous === undefined) delete process.env.RELAY_FAKE_PI_TRACE_FILE
+    else process.env.RELAY_FAKE_PI_TRACE_FILE = previous
+  })
+  return traceFile
+}
+
+function readFakePiTrace(file: string): Array<{ args: string[]; prompt: string }> {
+  if (!fs.existsSync(file)) return []
+  return fs
+    .readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { args: string[]; prompt: string })
+}
+
+function argValue(args: string[], flag: string): string | undefined {
+  const index = args.indexOf(flag)
+  return index >= 0 ? args[index + 1] : undefined
+}
+
+async function waitForView(
+  app: TestApp,
+  conversationId: string,
+  predicate: (view: any) => boolean,
+  what: string,
+  timeoutMs = 20_000,
+): Promise<any> {
+  const deadline = Date.now() + timeoutMs
+  let last: any = null
+  while (Date.now() < deadline) {
+    last = await projection(app, conversationId)
+    if (predicate(last)) return last
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
+  }
+  assert.fail(`Timed out waiting for ${what}: ${JSON.stringify(last).slice(0, 3000)}`)
 }
 
 async function createEmptyStudio(app: TestApp) {
@@ -371,4 +416,543 @@ test('Studio task route bridges to V5 queue with target resolution, context esti
   assert.equal(engineReceipt.target.kind, 'engine')
   assert.equal(engineReceipt.recipient.mode, 'member')
   assert.equal(engineReceipt.harness, 'PI')
+})
+
+test('Studio createConversation binds initial projects and first task atomically, rolling back failed task creates', async context => {
+  const root = makeTempDir('relay-studio-create-task-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const web = await registerRepo(app, root, 'WEB')
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('create-task') },
+    payload: {
+      projectIds: [web.id],
+      input: {
+        clientId: 'create-task-first',
+        body: 'Inspect the web repository',
+        target: { kind: 'engine', id: 'eng-pi', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [web.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const createdData = created.json().data
+  assert.equal(createdData.conversation.kind, 'solo')
+  assert.equal(createdData.conversation.revision, 1)
+  assert.equal(createdData.conversation.primaryProjectId, web.id)
+  assert.ok(createdData.conversation.activeMissionId)
+  assert.equal(createdData.members.length, 1)
+  assert.equal(createdData.members[0].projectId, web.id)
+  assert.equal(createdData.receipt.route, 'task')
+  assert.equal(createdData.receipt.conversationRevision, 1)
+  assert.equal(createdData.receipt.recipient.mode, 'member')
+  assert.equal(createdData.receipt.harness, 'PI')
+  assert.deepEqual(createdData.receipt.projectIds, [web.id])
+
+  const view = await projection(app, createdData.conversation.id)
+  assert.equal(view.studio.canTask, true)
+  assert.equal(view.studio.permissions.length, 1)
+  assert.equal(view.studio.permissions[0].access, 'read')
+  assert.ok(view.items.some((item: any) => item.sourceType === 'member_include'))
+  assert.equal(view.inputs.length, 1)
+  assert.equal(view.inputs[0].projectIds ? view.inputs[0].projectIds[0] : web.id, web.id)
+
+  const conversationsBefore = Number(
+    (services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }).count,
+  )
+  const missionsBefore = Number(
+    (services.db.prepare('SELECT COUNT(*) AS count FROM missions').get() as { count: number }).count,
+  )
+  const failed = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('create-task-fail') },
+    payload: {
+      projectIds: [web.id],
+      input: {
+        clientId: 'create-task-rejected',
+        body: 'This target needs a different project scope',
+        target: { kind: 'team', id: 'matrix', version: 1 },
+        route: 'task',
+        intent: 'plan',
+        timing: 'auto',
+        projectIds: [web.id],
+      },
+    },
+  })
+  assert.equal(failed.statusCode, 422, failed.body)
+  assert.equal(failed.json().error.code, 'TARGET_SCOPE_MISMATCH')
+  assert.equal(
+    Number((services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }).count),
+    conversationsBefore,
+    'failed first task must not leave a conversation behind',
+  )
+  assert.equal(
+    Number((services.db.prepare('SELECT COUNT(*) AS count FROM missions').get() as { count: number }).count),
+    missionsBefore,
+    'failed first task must not leave an orphan mission behind',
+  )
+
+  const replyWithProject = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('create-reply-project') },
+    payload: {
+      projectIds: [web.id],
+      input: {
+        clientId: 'create-reply-with-project',
+        body: 'hello web',
+        target: { kind: 'model', id: 'mdl-chat', version: 1 },
+        route: 'reply',
+        intent: 'ask',
+        projectIds: [web.id],
+      },
+    },
+  })
+  assert.equal(replyWithProject.statusCode, 201, replyWithProject.body)
+  const replyData = replyWithProject.json().data
+  assert.equal(replyData.conversation.revision, 1)
+  assert.equal(replyData.members.length, 1)
+  assert.deepEqual(replyData.receipt.projectIds, [web.id])
+
+  const replyBadScope = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('create-reply-bad-scope') },
+    payload: {
+      input: {
+        clientId: 'create-reply-bad-scope',
+        body: 'hello outside project',
+        target: { kind: 'model', id: 'mdl-chat', version: 1 },
+        route: 'reply',
+        intent: 'ask',
+        projectIds: [web.id],
+      },
+    },
+  })
+  assert.equal(replyBadScope.statusCode, 422, replyBadScope.body)
+  assert.equal(replyBadScope.json().error.code, 'TARGET_SCOPE_MISMATCH')
+})
+
+test('Studio task plan projection exposes pending authorization, planScope and authorization-backed write permission', async context => {
+  const root = makeTempDir('relay-studio-plan-auth-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const web = await registerRepo(app, root, 'WEB')
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('create-plan') },
+    payload: {
+      projectIds: [web.id],
+      input: {
+        clientId: 'plan-task-first',
+        body: 'V5_PLAN_MARKER 修复订单创建缺少幂等校验的问题',
+        target: { kind: 'engine', id: 'eng-pi', version: 1 },
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [web.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+
+  let proposed: any = null
+  const proposeDeadline = Date.now() + 20_000
+  while (Date.now() < proposeDeadline) {
+    const view = await projection(app, conversationId)
+    if (view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0) {
+      proposed = view
+      break
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
+  }
+  assert.ok(proposed, 'fake PI should produce a proposed plan')
+  assert.equal(proposed.plan.authorized, false)
+  assert.ok(proposed.studio.pendingReasons.includes('authorize'))
+  assert.equal(proposed.studio.planScope.planId, proposed.plan.id)
+  assert.equal(proposed.studio.planScope.version, proposed.plan.version)
+  assert.equal(proposed.studio.planScope.steps.length, 1)
+  assert.equal(proposed.studio.planScope.steps[0].projectId, web.id)
+  assert.equal(proposed.studio.planScope.steps[0].access, 'write')
+  assert.deepEqual(proposed.studio.planScope.steps[0].allowedPaths, [])
+  assert.equal(proposed.studio.permissions.length, 1)
+  assert.equal(proposed.studio.permissions[0].access, 'read')
+  assert.equal(proposed.studio.permissions[0].planId, null)
+
+  const listed = await app.inject({ method: 'GET', url: '/api/v1/conversations?limit=20' })
+  assert.equal(listed.statusCode, 200, listed.body)
+  const listedRow = listed.json().data.items.find((item: any) => item.conversation.id === conversationId)
+  assert.ok(listedRow?.studio.pendingReasons.includes('authorize'))
+
+  const auth = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${conversationId}/actions`,
+    headers: { 'idempotency-key': key('authorize-plan') },
+    payload: {
+      action: 'authorize',
+      planId: proposed.plan.id,
+      planVersion: proposed.plan.version,
+      digest: proposed.plan.digest,
+      expectedConversationRevision: proposed.conversation.revision,
+    },
+  })
+  assert.equal(auth.statusCode, 200, auth.body)
+  assert.equal(auth.json().data.plan.authorized, true)
+
+  let implemented: any = null
+  const doneDeadline = Date.now() + 20_000
+  while (Date.now() < doneDeadline) {
+    const view = await projection(app, conversationId)
+    if (view.plan?.state === 'implemented' && view.activeAttemptIds.length === 0) {
+      implemented = view
+      break
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
+  }
+  assert.ok(implemented, 'authorized fake PI step should complete')
+  assert.ok(implemented.currentDelivery, 'implemented plan creates a delivery revision')
+  assert.equal(implemented.studio.permissions.length, 1)
+  assert.equal(implemented.studio.permissions[0].access, 'write')
+  assert.equal(implemented.studio.permissions[0].planId, proposed.plan.id)
+  assert.deepEqual(implemented.studio.permissions[0].allowedPaths, [])
+  assert.equal(implemented.studio.planScope.planId, proposed.plan.id)
+  assert.ok(implemented.studio.planScope.steps[0].baseCommit.length > 0)
+  assert.equal(implemented.studio.pendingReasons.includes('authorize'), false)
+  assert.ok(implemented.studio.pendingReasons.includes('delivery'))
+})
+
+test('Studio explicit engine target selects DSH without falling back and validates allowed/disabled harness', async context => {
+  const root = makeTempDir('relay-studio-explicit-dsh-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const mixedRepo = createTempGitRepo(root, 'mixed-repo')
+  const mixed = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'MIXED', name: 'Mixed', path: mixedRepo, allowedHarnesses: ['PI', 'DSH', 'OPENCODE'] },
+  })
+  assert.equal(mixed.statusCode, 201, mixed.body)
+  const mixedProject = mixed.json().data.project
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('explicit-dsh') },
+    payload: {
+      projectIds: [mixedProject.id],
+      input: {
+        clientId: 'explicit-dsh-task',
+        body: 'Read-only repository inspection',
+        target: { kind: 'engine', id: 'eng-dsh', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [mixedProject.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+  const done = await waitForView(
+    app,
+    conversationId,
+    (view) => view.attempts.length === 1 && view.attempts[0].outcome === 'completed' && view.activeAttemptIds.length === 0,
+    'DSH inspect task',
+  )
+  assert.equal(done.attempts[0].harness, 'DSH')
+  assert.equal(done.attempts[0].configSnapshot.readOnly, true)
+  const replies = done.items.filter((item: any) => item.sourceType === 'attempt_reply')
+  assert.ok(
+    replies.some((item: any) => item.body?.includes('只读调查完成')),
+    `DSH fixture response should be projected: ${JSON.stringify(replies)}`,
+  )
+
+  const piOnlyRepo = createTempGitRepo(root, 'pi-only-repo')
+  const piOnly = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'PIONLY', name: 'Pi Only', path: piOnlyRepo, allowedHarnesses: ['PI'] },
+  })
+  assert.equal(piOnly.statusCode, 201, piOnly.body)
+  const disallowed = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('dsh-not-allowed') },
+    payload: {
+      projectIds: [piOnly.json().data.project.id],
+      input: {
+        clientId: 'dsh-not-allowed-task',
+        body: 'Inspect with DSH',
+        target: { kind: 'engine', id: 'eng-dsh', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [piOnly.json().data.project.id],
+      },
+    },
+  })
+  assert.equal(disallowed.statusCode, 422, disallowed.body)
+  assert.equal(disallowed.json().error.code, 'TARGET_SCOPE_MISMATCH')
+
+  services.config.updateHarness('DSH', { enabled: false })
+  const disabled = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('dsh-disabled') },
+    payload: {
+      projectIds: [mixedProject.id],
+      input: {
+        clientId: 'dsh-disabled-task',
+        body: 'Inspect with disabled DSH',
+        target: { kind: 'engine', id: 'eng-dsh', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [mixedProject.id],
+      },
+    },
+  })
+  assert.equal(disabled.statusCode, 422, disabled.body)
+  assert.equal(disabled.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(disabled.json().error.details.reason, 'harness_disabled')
+})
+
+test('Studio PI explicit engine propagates across plan, authorized write and read-only follow-up with isolated sessions', async context => {
+  const root = makeTempDir('relay-studio-pi-isolation-')
+  const traceFile = enableFakePiTrace(root, context)
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const repo = createTempGitRepo(root, 'web-repo')
+  const registered = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'WEB', name: 'Web', path: repo, allowedHarnesses: ['DSH', 'PI'] },
+  })
+  assert.equal(registered.statusCode, 201, registered.body)
+  const project = registered.json().data.project
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('pi-plan') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: 'pi-plan-task',
+        body: 'V5_PLAN_MARKER 帮我修复 createOrder 幂等',
+        target: { kind: 'engine', id: 'eng-pi', version: 1 },
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+  const proposed = await waitForView(
+    app,
+    conversationId,
+    (view) => view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0,
+    'PI proposed plan',
+  )
+  const planningAttempt = proposed.attempts.find((attempt: any) => attempt.configSnapshot.turnMode === 'plan')
+  assert.equal(planningAttempt.harness, 'PI', 'explicit PI target must win over DSH-first project list')
+  assert.equal(planningAttempt.configSnapshot.readOnly, true)
+
+  const authorized = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${conversationId}/actions`,
+    headers: { 'idempotency-key': key('pi-auth') },
+    payload: {
+      action: 'authorize',
+      planId: proposed.plan.id,
+      planVersion: proposed.plan.version,
+      digest: proposed.plan.digest,
+      expectedConversationRevision: proposed.conversation.revision,
+    },
+  })
+  assert.equal(authorized.statusCode, 200, authorized.body)
+  const implemented = await waitForView(
+    app,
+    conversationId,
+    (view) =>
+      view.plan?.state === 'implemented' &&
+      Boolean(view.currentDelivery) &&
+      view.activeAttemptIds.length === 0,
+    'PI authorized write',
+  )
+  const writeAttempt = implemented.attempts.find(
+    (attempt: any) => attempt.configSnapshot.readOnly === false,
+  )
+  assert.ok(writeAttempt)
+  assert.equal(writeAttempt.outcome, 'completed')
+  assert.equal(writeAttempt.harness, 'PI')
+
+  const followUp = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversationId}/inputs`,
+    headers: { 'idempotency-key': key('pi-followup') },
+    payload: {
+      expectedConversationRevision: implemented.conversation.revision,
+      input: {
+        clientId: 'pi-followup-task',
+        body: 'READ_AFTER_WRITE 只读核对仓库说明',
+        target: { kind: 'engine', id: 'eng-pi', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(followUp.statusCode, 202, followUp.body)
+  const afterFollowUp = await waitForView(
+    app,
+    conversationId,
+    (view) => view.attempts.length >= 3 && view.activeAttemptIds.length === 0,
+    'PI read-only follow-up',
+  )
+  const readFollowUp = afterFollowUp.attempts.find((attempt: any) =>
+    attempt.configSnapshot.readOnly === true && attempt.harness === 'PI' && attempt.outcome === 'completed' &&
+    attempt.id !== planningAttempt.id,
+  )
+  assert.ok(readFollowUp, 'read-only follow-up should complete on PI')
+
+  const trace = readFakePiTrace(traceFile)
+  const planTrace = trace.find((entry) => entry.prompt.includes('V5_PLAN_MARKER'))
+  const writeTrace = trace.find(
+    (entry) => entry.prompt.includes('src/orders.ts') && !entry.prompt.includes('V5_PLAN_MARKER'),
+  )
+  const readTrace = trace.find((entry) => entry.prompt.includes('READ_AFTER_WRITE'))
+  assert.ok(planTrace, 'planning invocation traced')
+  assert.ok(writeTrace, 'authorized write invocation traced')
+  assert.ok(readTrace, 'read-only follow-up invocation traced')
+
+  const planTools = argValue(planTrace.args, '--tools') ?? ''
+  const writeTools = argValue(writeTrace.args, '--tools') ?? ''
+  const readTools = argValue(readTrace.args, '--tools') ?? ''
+  assert.ok(planTools.includes('read') && !/\b(write|edit)\b/.test(planTools), `planned tools: ${planTools}`)
+  assert.ok(writeTools.includes('write') && writeTools.includes('edit'), `write tools: ${writeTools}`)
+  assert.ok(readTools.includes('read') && !/\b(write|edit)\b/.test(readTools), `follow-up tools: ${readTools}`)
+
+  const planSession = argValue(planTrace.args, '--session-id')
+  const writeSession = argValue(writeTrace.args, '--session-id')
+  const readSession = argValue(readTrace.args, '--session-id')
+  assert.ok(planSession && writeSession && readSession)
+  assert.notEqual(writeSession, planSession, 'authorized write must not reuse read-only PI session')
+  assert.notEqual(readSession, writeSession, 'read-only follow-up must not reuse write PI session')
+  assert.notEqual(readSession, planSession, 'write transition should rotate the read-only session')
+})
+
+test('Studio retry keeps the explicit PI engine over a DSH-first project harness list', async context => {
+  const root = makeTempDir('relay-studio-retry-harness-')
+  const traceFile = enableFakePiTrace(root, context)
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const repo = createTempGitRepo(root, 'web-retry')
+  const registered = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'WEB', name: 'Web', path: repo, allowedHarnesses: ['DSH', 'PI'] },
+  })
+  assert.equal(registered.statusCode, 201, registered.body)
+  const project = registered.json().data.project
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('retry-plan') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: 'retry-plan-task',
+        body: 'V5_PLAN_READ_RETRY 只读核对',
+        target: { kind: 'engine', id: 'eng-pi', version: 1 },
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+  const proposed = await waitForView(
+    app,
+    conversationId,
+    (view) => view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0,
+    'retry plan proposed',
+  )
+  const authorized = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${conversationId}/actions`,
+    headers: { 'idempotency-key': key('retry-auth') },
+    payload: {
+      action: 'authorize',
+      planId: proposed.plan.id,
+      planVersion: proposed.plan.version,
+      digest: proposed.plan.digest,
+      expectedConversationRevision: proposed.conversation.revision,
+    },
+  })
+  assert.equal(authorized.statusCode, 200, authorized.body)
+  const failed = await waitForView(
+    app,
+    conversationId,
+    (view) =>
+      view.attempts.length === 2 &&
+      view.attempts.some((attempt: any) => attempt.configSnapshot.turnMode === 'execute' && attempt.outcome === 'failed') &&
+      view.activeAttemptIds.length === 0,
+    'first read-only step failure',
+  )
+  const failedAttempt = failed.attempts.find(
+    (attempt: any) => attempt.configSnapshot.turnMode === 'execute' && attempt.outcome === 'failed',
+  )
+  assert.equal(failedAttempt.harness, 'PI')
+  const step = failed.plan.steps[0]
+  assert.equal(step.access, 'read')
+  const retry = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversationId}/attempts/${failedAttempt.id}/retry`,
+    headers: { 'idempotency-key': key('retry-attempt') },
+    payload: {
+      expectedConversationRevision: failed.conversation.revision,
+      stepId: step.id,
+      planId: failed.plan.id,
+      planVersion: failed.plan.version,
+      digest: failed.plan.digest,
+      reason: 'retry read-only check',
+    },
+  })
+  assert.equal(retry.statusCode, 202, retry.body)
+  const retried = await waitForView(
+    app,
+    conversationId,
+    (view) => view.attempts.length >= 3 && view.activeAttemptIds.length === 0,
+    'retried read-only step',
+  )
+  const retryAttempt = retried.attempts.find(
+    (attempt: any) => attempt.id !== failedAttempt.id && attempt.configSnapshot.turnMode === 'execute',
+  )
+  assert.ok(retryAttempt)
+  assert.equal(retryAttempt.harness, 'PI')
+  assert.equal(retryAttempt.configSnapshot.readOnly, true)
+  assert.equal(retryAttempt.outcome, 'completed')
+  const trace = readFakePiTrace(traceFile)
+  assert.ok(trace.filter((entry) => entry.prompt.includes('V5_FAIL_ONCE')).length >= 2)
+  assert.ok(trace.some((entry) => entry.prompt.includes('V5_FAIL_ONCE') && entry.args.includes('--mode') && entry.args.includes('rpc')))
 })

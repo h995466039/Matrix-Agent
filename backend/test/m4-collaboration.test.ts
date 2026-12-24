@@ -351,6 +351,7 @@ test('M4 delivery lifecycle: report binding, immutable acceptance, read-only fol
 
 test('M4 joint test: required multi-repo gate, fail/rerun binding, rework and old-attempt isolation', async context => {
   const root = makeTempDir('relay-v5-m4-joint-')
+  const traceFile = enableFakePiTrace(root, context)
   const ordersRepo = createTempGitRepo(root, 'orders')
   const webRepo = createTempGitRepo(root, 'web')
   const payRepo = createTempGitRepo(root, 'pay')
@@ -515,12 +516,13 @@ test('M4 joint test: required multi-repo gate, fail/rerun binding, rework and ol
   const oldOrdersAttempt = latestAttemptByStart(executeAttemptsByStep(pendingV2, ordersStepId))
   assert.ok(oldOrdersAttempt?.headCommit)
 
+  const reworkReason = 'D21_REWORK_REASON 订单接口缺少幂等键说明，请返工'
   const rework = await performAction(app, id, {
     action: 'rework',
     deliveryRevisionId: pendingV2.currentDelivery.id,
     digest: pendingV2.currentDelivery.digest,
     stepId: ordersStepId,
-    reason: '订单接口缺少幂等键说明，请返工',
+    reason: reworkReason,
     expectedConversationRevision: pendingV2.conversation.revision,
   })
   assert.equal(rework.statusCode, 200, rework.body)
@@ -540,12 +542,35 @@ test('M4 joint test: required multi-repo gate, fail/rerun binding, rework and ol
   const newOrdersAttempt = latestAttemptByStart(executeAttemptsByStep(pendingV3, ordersStepId))
   assert.ok(newOrdersAttempt)
   assert.notEqual(newOrdersAttempt.headCommit, oldOrdersAttempt.headCommit)
+  const reworkDecision = pendingV3.deliveryDecisions.find(
+    (decision: any) =>
+      decision.action === 'rework' &&
+      decision.deliveryRevisionId === pendingV2.currentDelivery.id &&
+      decision.stepId === ordersStepId,
+  )
+  assert.ok(reworkDecision)
+  const newPayAttempt = latestAttemptByStart(executeAttemptsByStep(pendingV3, payStepId))
+  assert.ok(newPayAttempt)
+  // D21: the user's rework requirement reaches ONLY the latest reworked
+  // step/project/delivery revision, not unrelated or downstream steps.
+  assert.deepEqual(newOrdersAttempt.configSnapshot.rework, {
+    decisionId: reworkDecision.id,
+    deliveryRevisionId: pendingV2.currentDelivery.id,
+    deliveryRevision: 2,
+  })
+  assert.equal(newPayAttempt.configSnapshot.rework, undefined)
+  const reworkTrace = readFakePiTrace(traceFile).filter((entry) =>
+    entry.prompt.includes('D21_REWORK_REASON'),
+  )
+  assert.equal(reworkTrace.length, 1, `expected one rework prompt, got ${reworkTrace.length}`)
+  assert.match(reworkTrace[0]!.prompt, /## 本次返工要求（仅限本步骤）/)
+  assert.match(reworkTrace[0]!.prompt, new RegExp(`返工决定：${reworkDecision.id}`))
+  assert.match(reworkTrace[0]!.prompt, new RegExp(`v2（${pendingV2.currentDelivery.id}）`))
+  assert.match(reworkTrace[0]!.prompt, /D21_REWORK_REASON 订单接口缺少幂等键说明，请返工/)
+  assert.match(reworkTrace[0]!.prompt, /必须在本步骤内落实上述返工要求并提交新的可验证变更/)
   assert.ok(
-    pendingV3.deliveryDecisions.some(
-      (decision: any) =>
-        decision.action === 'rework' &&
-        decision.deliveryRevisionId === pendingV2.currentDelivery.id &&
-        decision.stepId === ordersStepId,
+    readFakePiTrace(traceFile).every(
+      (entry) => entry.prompt.includes('D21_REWORK_REASON') || !entry.prompt.includes('## 本次返工要求'),
     ),
   )
   assert.equal(pendingV3.jointTest.history.length, 0)

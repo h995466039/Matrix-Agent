@@ -8,7 +8,7 @@ import type {
   HarnessConfigRuntime,
   NormalizedAdapterEvent,
 } from '../types.js'
-import { dshRunArgs } from '../dsh-command.js'
+import { dshRunArgs, formatDshFailureReason } from '../dsh-command.js'
 import { LfLineDecoder, terminateProcessTree } from '../process.js'
 import { truncateText } from '../util.js'
 
@@ -115,6 +115,10 @@ export function piRpcArgs(input: {
   if (input.toolMode === 'none') args.push('--no-tools')
   else if (input.toolMode === 'readonly' || (input.toolMode === undefined && input.readOnly)) {
     args.push('--tools', 'read,grep,find,ls')
+  } else if (input.toolMode === 'write') {
+    // Authorized write steps need an explicit writable tool set; do not rely
+    // on user-level defaultTools or a resumed read-only session state.
+    args.push('--tools', 'read,write,edit,grep,find,ls,bash,powershell')
   }
   if (input.provider && input.model) args.push('--provider', input.provider, '--model', input.model)
   else if (input.model) args.push('--model', input.model)
@@ -572,6 +576,7 @@ class JsonCliDriver implements V5DriverHandle {
   private _sessionId: string | undefined
   private stallTimer: NodeJS.Timeout | undefined
   private resolveCompletion!: (result: AdapterCompletion) => void
+  private readonly stderrTail: string[] = []
 
   constructor(private readonly input: V5AttemptStartInput) {
     this.decoder = new LfLineDecoder(input.maxLineBytes)
@@ -597,7 +602,10 @@ class JsonCliDriver implements V5DriverHandle {
     this.child.stderr?.on('data', (chunk: Buffer) => {
       this.armStallTimer()
       for (const line of chunk.toString('utf8').split(/\r?\n/)) {
-        if (line.trim()) input.onLog('stderr', line)
+        if (!line.trim()) continue
+        this.stderrTail.push(line)
+        if (this.stderrTail.length > 20) this.stderrTail.shift()
+        input.onLog('stderr', line)
       }
     })
     this.child.once('error', (error) => {
@@ -666,14 +674,18 @@ class JsonCliDriver implements V5DriverHandle {
         const embeddedError = reasonRecord?.error ?? record.error
         if (embeddedError !== undefined && embeddedError !== null) {
           this.sawError = true
-          this.protocolError = deepText(embeddedError) ?? 'DSH final event reported an error.'
+          this.protocolError = this.formatDshReason(
+            deepText(embeddedError) ?? 'DSH final event reported an error.',
+          )
           this.emit({ kind: 'error', text: this.protocolError, textEn: this.protocolError })
           return
         }
         const reason = firstString(record.reason, reasonRecord?.kind, reasonRecord?.status, record.status) ?? ''
         if (!/^(completed?|complete|success|succeeded|done|finished|end_turn|stop)$/i.test(reason)) {
           this.sawError = true
-          this.protocolError = `DSH final.reason was not successful: ${reason || 'unknown'}`
+          this.protocolError = this.formatDshReason(
+            `DSH final.reason was not successful: ${reason || 'unknown'}`,
+          )
           this.emit({ kind: 'error', text: this.protocolError, textEn: this.protocolError })
           return
         }
@@ -687,7 +699,9 @@ class JsonCliDriver implements V5DriverHandle {
       if (type === 'error' || /error|fatal/.test(type)) {
         this.sawProtocol = true
         this.sawError = true
-        this.protocolError = deepText(record.error ?? record.message) ?? 'DSH reported an error event.'
+        this.protocolError = this.formatDshReason(
+          deepText(record.error ?? record.message) ?? 'DSH reported an error event.',
+        )
         this.emit({ kind: 'error', text: this.protocolError, textEn: this.protocolError })
         return
       }
@@ -707,7 +721,9 @@ class JsonCliDriver implements V5DriverHandle {
         this.sawProtocol = true
         this.emit({
           kind: 'tool_result',
-          text: deepText(record.output ?? record.result ?? record.content) ?? 'Tool result',
+          text: this.formatDshReason(
+            deepText(record.output ?? record.result ?? record.content) ?? 'Tool result',
+          ),
           detail: stableDetail(record),
           tool: firstString(record.tool, record.name),
         })
@@ -800,6 +816,11 @@ class JsonCliDriver implements V5DriverHandle {
     }
   }
 
+  private formatDshReason(reason: string): string {
+    if (this.input.harness !== 'DSH') return reason
+    return formatDshFailureReason(reason, { writeMode: !this.input.readOnly })
+  }
+
   private emit(event: NormalizedAdapterEvent): void {
     this.input.onEvent(event)
   }
@@ -838,11 +859,18 @@ class JsonCliDriver implements V5DriverHandle {
     }
     let outcome: 'success' | 'failure' = 'failure'
     let reason = `${this.input.harness} CLI failed.`
+    const stderrDetail = this.stderrTail.join('\n').trim()
     if (this.canceled) reason = `${this.input.harness} attempt was canceled.`
-    else if (this.sawError) reason = this.protocolError ?? `${this.input.harness} reported an error.`
-    else if (!this.sawProtocol) reason = `${this.input.harness} emitted no recognized JSON protocol output.`
-    else if (!this.sawFinal) reason = `${this.input.harness} exited without a recognized completion event.`
-    else {
+    else if (this.sawError) reason = this.formatDshReason(this.protocolError ?? `${this.input.harness} reported an error.`)
+    else if (!this.sawProtocol) {
+      reason = this.formatDshReason(
+        `${this.input.harness} emitted no recognized JSON protocol output.${stderrDetail ? ` ${stderrDetail}` : ''}`,
+      )
+    } else if (!this.sawFinal) {
+      reason = this.formatDshReason(
+        `${this.input.harness} exited without a recognized completion event.${stderrDetail ? ` ${stderrDetail}` : ''}`,
+      )
+    } else {
       outcome = 'success'
       reason = `${this.input.harness} completed successfully.`
     }

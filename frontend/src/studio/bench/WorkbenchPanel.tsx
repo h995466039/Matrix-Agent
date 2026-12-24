@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useMemo, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   CheckCircle2,
   Files,
@@ -7,12 +7,21 @@ import {
   Globe,
   Info,
   ListTree,
+  MessageCircle,
   PanelRightClose,
   Terminal,
   type LucideIcon,
 } from 'lucide-react'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
 import { isDraftKey, type BenchTab } from '../types'
+import {
+  changeEvidenceForAttempt,
+  deliveryFileRefs,
+  evidenceTargets,
+  sortedAttempts,
+} from '../views/viewUtils'
+import { clearTeamSelection, useTeamSelection } from '../views/teamSelection'
+import { TeamNodeInspector } from '../views/TeamViews'
 import BrowserWorkbench from '../tools/BrowserWorkbench'
 import GitWorkbench from '../tools/GitWorkbench'
 import TerminalWorkbench from '../tools/TerminalWorkbench'
@@ -24,69 +33,271 @@ import TraceTab from './TraceTab'
 import '../views/views.css'
 import './bench.css'
 
-interface BenchTabDef {
-  key: BenchTab
+type PrimaryTab = 'details' | 'diff' | 'file' | 'trace' | 'checks'
+type ToolTab = 'terminal' | 'browser' | 'git'
+
+interface TabDef<T extends string> {
+  key: T
   label: string
   Icon: LucideIcon
 }
 
-const BENCH_TABS: BenchTabDef[] = [
-  { key: 'details', label: '详情', Icon: Info },
+const PRIMARY_TABS: Array<TabDef<PrimaryTab>> = [
+  { key: 'details', label: '概览', Icon: Info },
   { key: 'diff', label: 'Diff', Icon: GitCompare },
   { key: 'file', label: '文件', Icon: Files },
   { key: 'trace', label: '轨迹', Icon: ListTree },
   { key: 'checks', label: '检查', Icon: CheckCircle2 },
+]
+
+const SUB_TABS: Array<TabDef<PrimaryTab>> = [
+  { key: 'diff', label: 'Diff', Icon: GitCompare },
+  { key: 'file', label: '文件', Icon: Files },
+  { key: 'trace', label: '轨迹', Icon: ListTree },
+  { key: 'checks', label: '检查', Icon: CheckCircle2 },
+]
+
+const DOCK_TABS: Array<TabDef<'details' | ToolTab>> = [
+  { key: 'details', label: '详情', Icon: GitCompare },
   { key: 'terminal', label: '终端', Icon: Terminal },
   { key: 'browser', label: '浏览器', Icon: Globe },
   { key: 'git', label: 'Git', Icon: GitBranch },
 ]
 
-const RAIL_PRIMARY: BenchTabDef[] = BENCH_TABS.filter((tab) =>
-  ['details', 'diff', 'file', 'trace', 'checks'].includes(tab.key),
-)
+const PRIMARY_KEYS: PrimaryTab[] = ['details', 'diff', 'file', 'trace', 'checks']
+const DOCK_KEYS: Array<'details' | ToolTab> = ['details', 'terminal', 'browser', 'git']
+const TOOL_KEYS: ToolTab[] = ['terminal', 'browser', 'git']
 
-const RAIL_TOOLS: BenchTabDef[] = BENCH_TABS.filter((tab) =>
-  ['terminal', 'browser', 'git'].includes(tab.key),
-)
+function isPrimaryTab(tab: BenchTab): tab is PrimaryTab {
+  return (PRIMARY_KEYS as string[]).includes(tab)
+}
+
+function isToolTab(tab: BenchTab): tab is ToolTab {
+  return (TOOL_KEYS as string[]).includes(tab)
+}
+
+function focusTabById(id: string): void {
+  const element = document.getElementById(id)
+  if (element instanceof HTMLElement) element.focus({ preventScroll: true })
+}
+
+function handleTabListKeyDown<T extends string>(
+  event: ReactKeyboardEvent<HTMLElement>,
+  keys: readonly T[],
+  activeKey: T,
+  disabledKeys: readonly T[],
+  idPrefix: string,
+): void {
+  const { key } = event
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) return
+  const enabled = keys.filter((entry) => !disabledKeys.includes(entry))
+  if (enabled.length === 0) return
+  event.preventDefault()
+  let nextKey: T
+  if (key === 'Home') {
+    nextKey = enabled[0]
+  } else if (key === 'End') {
+    nextKey = enabled[enabled.length - 1]
+  } else {
+    const currentIndex = enabled.indexOf(activeKey)
+    const base = currentIndex < 0 ? 0 : currentIndex
+    const delta = key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 1
+    nextKey = enabled[(base + delta + enabled.length) % enabled.length]
+  }
+  focusTabById(`${idPrefix}${nextKey}`)
+}
 
 export default function WorkbenchPanel() {
   const actions = useStudioActions()
   const benchOpen = useStudio((state) => state.benchOpen)
   const benchTab = useStudio((state) => state.benchTab)
   const activeTab = useStudio((state) => state.activeTab)
+  const activeView = useStudio((state) =>
+    state.activeTab ? (state.views[state.activeTab] ?? 'chat') : 'chat',
+  )
   const projection = useActiveProjection()
   const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
+  const replayReadOnly = projection?.replay?.mode === 'replay'
+  const selection = useTeamSelection()
 
   const onChanged = useCallback(() => {
     if (conversationId) void actions.refreshProjection(conversationId)
   }, [actions, conversationId])
 
-  const isToolTab = benchTab === 'terminal' || benchTab === 'browser' || benchTab === 'git'
+  const hasDiff = useMemo(() => {
+    if (!projection) return false
+    return sortedAttempts(projection.attempts).some((attempt) =>
+      Boolean(changeEvidenceForAttempt(projection, attempt.id)),
+    )
+  }, [projection])
+
+  const hasFiles = useMemo(() => {
+    if (!projection) return false
+    return evidenceTargets(projection).length > 0 || deliveryFileRefs(projection).length > 0
+  }, [projection])
+
+  /**
+   * The prototype opens on Diff when a patch exists, falls back to File when
+   * only snapshots exist, and otherwise lands on session details instead of an
+   * empty Diff pane.
+   */
+  const effectiveTab: BenchTab = useMemo(() => {
+    if (benchTab === 'diff' && !hasDiff) {
+      if (!projection) return 'details'
+      return hasFiles ? 'file' : 'details'
+    }
+    return benchTab
+  }, [benchTab, hasDiff, hasFiles, projection])
+
+  const group: 'primary' | 'tool' = isPrimaryTab(effectiveTab) ? 'primary' : 'tool'
+  const inTeamSurface = activeView === 'team' || activeView === 'swarm'
+  const showInspector = Boolean(
+    group === 'primary' &&
+      selection &&
+      projection &&
+      conversationId &&
+      selection.conversationId === conversationId &&
+      inTeamSurface,
+  )
+
+  useEffect(() => {
+    if (!selection) return
+    if (
+      !conversationId ||
+      selection.conversationId !== conversationId ||
+      !inTeamSurface ||
+      group !== 'primary'
+    ) {
+      clearTeamSelection()
+    }
+  }, [selection, conversationId, inTeamSurface, group])
+
+  const goTab = useCallback(
+    (tab: BenchTab) => {
+      clearTeamSelection()
+      actions.setBenchTab(tab)
+    },
+    [actions],
+  )
+
+  const onSubTab = useCallback(
+    (tab: PrimaryTab) => {
+      if (tab === 'diff' && !hasDiff) return
+      goTab(tab)
+    },
+    [goTab, hasDiff],
+  )
+
+  const bodyTab = showInspector ? 'inspector' : effectiveTab
+  const dockActiveKey: 'details' | ToolTab = group === 'primary' ? 'details' : (effectiveTab as ToolTab)
+  const subActiveKey: PrimaryTab = group === 'primary' ? (effectiveTab as PrimaryTab) : 'details'
+  const blockedSubKeys: PrimaryTab[] = hasDiff ? [] : ['diff']
+  const panelLabelId = showInspector
+    ? 'bench-dock-tab-details'
+    : group === 'primary'
+      ? `bench-subtab-${effectiveTab}`
+      : `bench-dock-tab-${benchTab}`
+  const renderTab = () => {
+    if (showInspector && selection) {
+      return (
+        <TeamNodeInspector
+          nodeKey={selection.nodeKey}
+          projection={projection as NonNullable<typeof projection>}
+          onClose={() => clearTeamSelection()}
+          onOpenTab={(tab) => {
+            clearTeamSelection()
+            actions.setBenchTab(tab)
+          }}
+        />
+      )
+    }
+    if (effectiveTab === 'details') {
+      return <DetailsTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
+    }
+    if (effectiveTab === 'diff') {
+      return <DiffTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
+    }
+    if (effectiveTab === 'file') {
+      return <FileTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
+    }
+    if (effectiveTab === 'trace') {
+      return <TraceTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
+    }
+    if (effectiveTab === 'checks') {
+      return <ChecksTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
+    }
+    if (replayReadOnly) {
+      return (
+        <div className="bench-pane bench-details">
+          <section className="bench-section">
+            <header className="bench-section-head">
+              <h3>
+                <Info size={14} />
+                历史回放 · 只读
+              </h3>
+              <span className="bench-muted">写操作已停用</span>
+            </header>
+            <p className="bench-note bench-muted">
+              历史回放只展示该快照的只读证据；终端、浏览器与 Git 写操作在回放期间已停用。返回实时后可继续使用。
+            </p>
+          </section>
+        </div>
+      )
+    }
+    if (effectiveTab === 'terminal') {
+      return (
+        <div className="bench-tool-host">
+          <TerminalWorkbench conversationId={conversationId} />
+        </div>
+      )
+    }
+    if (effectiveTab === 'browser') {
+      return (
+        <div className="bench-tool-host">
+          <BrowserWorkbench conversationId={conversationId} />
+        </div>
+      )
+    }
+    return (
+      <div className="bench-tool-host">
+        <GitWorkbench conversationId={conversationId} />
+      </div>
+    )
+  }
 
   return (
     <>
       <aside id="hBench" aria-label="工作台" hidden={!benchOpen}>
-        <div className="studio-dock bench-dock">
-          <div className="bench-dock-tabs" role="tablist" aria-label="工作台标签">
-            {BENCH_TABS.map(({ key, label, Icon }) => (
+        <div
+          className="studio-dock bench-dock"
+          role="tablist"
+          aria-label="工作台标签"
+          onKeyDown={(event) =>
+            handleTabListKeyDown(event, DOCK_KEYS, dockActiveKey, [], 'bench-dock-tab-')
+          }
+        >
+          {DOCK_TABS.map(({ key, label, Icon }) => {
+            const active = key === 'details' ? group === 'primary' : benchTab === key
+            return (
               <button
                 key={key}
+                id={`bench-dock-tab-${key}`}
                 type="button"
                 role="tab"
                 data-bench-tab={key}
-                className={
-                  key === 'terminal' || key === 'browser' || key === 'git' ? 'bench-tab--tool' : undefined
-                }
-                aria-selected={benchTab === key}
-                aria-pressed={benchTab === key}
+                aria-selected={active}
+                aria-pressed={active}
+                aria-controls="bench-panel-body"
+                tabIndex={dockActiveKey === key ? 0 : -1}
                 title={label}
-                onClick={() => actions.setBenchTab(key)}
+                className="bench-dock-tab"
+                onClick={() => goTab(key)}
               >
-                <Icon size={15} />
+                <Icon size={15} aria-hidden="true" />
                 <span>{label}</span>
               </button>
-            ))}
-          </div>
+            )
+          })}
           <button
             type="button"
             className="icon bench-close"
@@ -94,77 +305,132 @@ export default function WorkbenchPanel() {
             title="收起工作台"
             aria-label="收起工作台"
           >
-            <PanelRightClose size={16} />
+            <PanelRightClose size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <div
-          className={`bench-body${isToolTab ? ' bench-body--tool' : ''}`}
-          data-bench-body={benchTab}
-        >
-          {benchTab === 'details' ? (
-            <DetailsTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
-          ) : null}
-          {benchTab === 'diff' ? (
-            <DiffTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
-          ) : null}
-          {benchTab === 'file' ? (
-            <FileTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
-          ) : null}
-          {benchTab === 'trace' ? (
-            <TraceTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
-          ) : null}
-          {benchTab === 'checks' ? (
-            <ChecksTab projection={projection} conversationId={conversationId} onChanged={onChanged} />
-          ) : null}
-          {benchTab === 'terminal' ? (
-            <div className="bench-tool-host">
-              <TerminalWorkbench conversationId={conversationId} />
-            </div>
-          ) : null}
-          {benchTab === 'browser' ? (
-            <div className="bench-tool-host">
-              <BrowserWorkbench conversationId={conversationId} />
-            </div>
-          ) : null}
-          {benchTab === 'git' ? (
-            <div className="bench-tool-host">
-              <GitWorkbench conversationId={conversationId} />
-            </div>
-          ) : null}
+        {!showInspector ? (
+          <div
+            className="bench-tabs bench-subtabs"
+            role="tablist"
+            aria-label="详情标签"
+            onKeyDown={(event) =>
+              handleTabListKeyDown(
+                event,
+                PRIMARY_KEYS,
+                subActiveKey,
+                blockedSubKeys,
+                'bench-subtab-',
+              )
+            }
+          >
+            <button
+              id="bench-subtab-details"
+              type="button"
+              role="tab"
+              aria-selected={group === 'primary' && effectiveTab === 'details'}
+              aria-pressed={group === 'primary' && effectiveTab === 'details'}
+              aria-controls="bench-panel-body"
+              tabIndex={subActiveKey === 'details' ? 0 : -1}
+              data-bench-overview="true"
+              title="会话概览"
+              onClick={() => goTab('details')}
+            >
+              <Info size={14} aria-hidden="true" />
+              <span>概览</span>
+            </button>
+            {SUB_TABS.map(({ key, label, Icon }) => {
+              const active = group === 'primary' && effectiveTab === key
+              const blocked = key === 'diff' && !hasDiff
+              return (
+                <button
+                  key={key}
+                  id={`bench-subtab-${key}`}
+                  type="button"
+                  role="tab"
+                  data-bench-tab={key}
+                  aria-selected={active}
+                  aria-pressed={active}
+                  aria-controls="bench-panel-body"
+                  aria-disabled={blocked ? 'true' : undefined}
+                  tabIndex={subActiveKey === key ? 0 : -1}
+                  className={blocked ? 'is-blocked' : undefined}
+                  title={blocked ? '尚无改动' : label}
+                  onClick={() => onSubTab(key)}
+                  onKeyDown={(event) => {
+                    if (blocked && (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault()
+                      event.stopPropagation()
+                    }
+                  }}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
+
+        <div className="upper bench-stage">
+          <div
+            id="bench-panel-body"
+            key={bodyTab}
+            role="tabpanel"
+            aria-labelledby={panelLabelId}
+            className={`bench-body bench-view-enter${group === 'tool' ? ' bench-body--tool' : ''}`}
+            data-bench-body={showInspector ? 'inspector' : effectiveTab}
+          >
+            {renderTab()}
+          </div>
         </div>
       </aside>
 
       <aside id="benchRail" className="rail" aria-label="工作台快捷栏" hidden={benchOpen}>
-        {RAIL_PRIMARY.map(({ key, label, Icon }) => (
+        {!projection || !conversationId ? (
           <button
-            key={key}
             type="button"
             className="icon"
-            data-rail-tab={key}
-            aria-pressed={benchTab === key}
-            title={label}
-            aria-label={label}
-            onClick={() => actions.setBenchTab(key)}
+            data-rail-tab="details"
+            title="会话详情"
+            aria-label="会话详情"
+            onClick={() => goTab('details')}
           >
-            <Icon size={17} />
+            <MessageCircle size={17} aria-hidden="true" />
           </button>
-        ))}
+        ) : (
+          PRIMARY_TABS.map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              className="icon"
+              data-rail-tab={key}
+              aria-pressed={group === 'primary' && effectiveTab === key}
+              title={label}
+              aria-label={label}
+              onClick={() => goTab(key)}
+            >
+              <Icon size={17} aria-hidden="true" />
+            </button>
+          ))
+        )}
         <hr />
-        {RAIL_TOOLS.map(({ key, label, Icon }) => (
-          <button
-            key={key}
-            type="button"
-            className="icon"
-            data-rail-tab={key}
-            aria-pressed={benchTab === key}
-            title={label}
-            aria-label={label}
-            onClick={() => actions.setBenchTab(key)}
-          >
-            <Icon size={17} />
-          </button>
-        ))}
+        {DOCK_TABS.filter((tab): tab is TabDef<ToolTab> => isToolTab(tab.key as BenchTab)).map(
+          ({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              className="icon"
+              data-rail-tab={key}
+              aria-pressed={benchTab === key}
+              title={label}
+              aria-label={label}
+              onClick={() => goTab(key)}
+            >
+              <Icon size={17} aria-hidden="true" />
+            </button>
+          ),
+        )}
       </aside>
     </>
   )

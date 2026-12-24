@@ -1,0 +1,326 @@
+# Matrix Studio 供应商试用指南（中文）
+
+本指南面向首次试用者，覆盖 **OpenAI 兼容供应商** 的登记、连接测试、模型探测与导入、模型探测、真实会话回复，以及如何在会话中明确选中导入的模型、辨认演示模式。
+
+> 说明：本指南按当前最终实现编写。当前只支持 `openai-compatible` 协议；`anthropic`、`gemini`、`ollama` 等协议尚未接入，测试、探测、导入和解析会明确失败。下文的 `<NAME>`、`<YOUR_KEY_PLACEHOLDER>` 都是占位符，不要粘贴真实密钥到文档、仓库或设置页。HTTP 供应商主验收只验证本机回环受控兼容上游，**不是其他云厂商或第三方网关的验收/兼容承诺**；OpenCode Go 固定模型路径另有本机登录下的真实浏览器与桌面 `--app` 验收（仅 `DeepSeek V4.1 Flash`，不代表其他厂商或其他模型通过）。
+
+## OpenCode Go 本机已登录路径（可选，文本普通回复，可选小文本/代码附件）
+
+如果你本机已经登录 OpenCode Go，可以不创建 HTTP 供应商、也不在 Studio 重填 API Key，直接通过本机 OpenCode CLI 使用固定云模型：
+
+1. 确认本机已安装 **OpenCode v2**，并在终端执行 `opencode models`，应能看到 `opencode-go/deepseek-v4.1-flash`。
+2. 启动 Matrix Studio 后新建会话，在底部收件人选择器（“发给 …，切换对象”）中**显式选择 `DeepSeek V4.1 Flash`**（来源标识为 `OpenCode Go · 本机登录 · 云对话`）。
+3. 选中后按云模型使用：发送会经本机 OpenCode CLI 调用 OpenCode Go，消耗你本机登录账号的额度。Studio **不需要、也不接收你在页面重填 API Key**；它只检测 PATH 中是否存在 `opencode` CLI（未检测到 CLI 时该固定目标不会出现在目录中），**不会读取或验证 OpenCode 的登录文件、登录状态或额度**，模型目录检测到 CLI 不等于登录/额度一定可用。模型凭据状态显示 `unverified` 表示“未主动检查”（登录复用本机 OpenCode），不是检查失败或登录验证通过的结论。
+4. 如果本机没有 OpenCode CLI：请按官方文档 <https://opencode.ai/docs/go/> 安装 OpenCode v2，然后在 OpenCode 中使用官方 `/connect` 连接 OpenCode Go，并用 `/models` 查看/选择可用模型（例如 `opencode-go/deepseek-v4.1-flash`）；确认本机 CLI 已登录并能在 `opencode models` 看到该模型后，重新打开或刷新 Studio 再显式选择该目标。
+
+使用边界：
+
+- 该目标只支持**纯文本普通回复**（`reply` 路由）：可选附带**小文本/代码附件**（如 `.txt`/`.ts`/`.py`），发送时先上传到本机 Relay，附件正文会作为带标注的用户数据随**当前轮**请求发送给云端模型，后续轮次历史不包含上一轮附件正文。发送前请按云端数据边界处理代码内容；不支持图片、二进制/可执行文件、PDF/音频、超大附件、推理强度调节，也不提供工具、MCP 或技能执行能力；它不是 PI/DSH 本地工程引擎。
+- 与 **PI/DSH 工程任务**不同：PI/DSH 走本地编码引擎的只读规划、授权与独立工作树执行，而 OpenCode Go 目标只用于普通文本对话；它也不支持工程任务路由。
+- 与 **HTTP 供应商**不同：HTTP 供应商需要你填写 OpenAI 兼容 base URL 并按第 2 节使用 `env:MATRIX_STUDIO_KEY_<NAME>` / `MATRIX_STUDIO_URL_<NAME>`，并由 Studio 直接请求 `/models` 与 `/chat/completions`；OpenCode Go 目标复用本机已登录的 OpenCode CLI，不经过这些 HTTP 配置与探测流程，也不需要 `MATRIX_STUDIO_KEY_*` 环境变量。
+- 验收边界：该固定路径已在本机既有 OpenCode Go 登录下完成真实浏览器与桌面便携版 `--app` 验证（两轮可核验回复 `1159`、`258761`，provider tokens 输入/输出为 `259/3`、`362/4`，刷新恢复真实会话且无 fixture 模板；`studio-go-03` 便携 ZIP SHA256 `c2040f901e42a17ec39e4ec9d3703e8c46885c45eb1615f63a84772f8f3f2768`）。这只证明 `DeepSeek V4.1 Flash` 固定模型在本机登录环境下的路径，**不代表其他 OpenCode Go 模型、其他厂商、其他账号/额度或全部平台通过**；实际可用性仍取决于你的 OpenCode v2 安装、登录与额度。相关回归：前端 54 项、Studio 后端 96 项通过。
+
+---
+
+## 最短步骤（普通用户先看这里）
+
+1. 启动服务：在项目根目录执行 `npm install`、`npm run setup`、`npm start`，打开 <http://127.0.0.1:4080/>。
+2. 准备本机 OpenAI 兼容服务，例如 base URL `http://127.0.0.1:8000/v1`（需实现 `GET /models` 与流式 `POST /chat/completions`，详见第 3 节）。
+3. 打开 **设置 → 智能与模型 → 供应商** → **添加供应商**：协议选 **OpenAI 兼容**，填服务地址，本机无密钥时凭据引用留空，保存。
+4. 依次点击 **测试连接** → **探测模型** → 勾选模型 → **导入所选**；再到 **模型** 页确认已启用并可通过 **探测**。
+5. 新建会话，在底部收件对象选择器中明确选中刚导入的模型（徽标显示真实供应商而非“演示”），发送消息验证流式回复；失败会显示失败状态，不会回退为演示文本。
+
+外部 HTTPS 或有鉴权的本机服务：先按第 2 节配置 Windows 环境变量专有 `key/url` 配对并重启进程，再在供应商页填写 `env:MATRIX_STUDIO_KEY_<NAME>`。
+
+主验收命令（需先 `npm run build`）：`npm run test:e2e:studio-provider`。它使用本机回环受控兼容上游，不访问真实外部厂商。
+
+---
+
+## 1. 本地无密钥 `/v1` 服务最短验收
+
+适合先在本机验证“配置 → 测试 → 探测 → 导入 → 选中模型 → 真实会话回复”全流程。
+
+### 1.1 启动 Matrix Studio
+
+环境要求：Node.js `>= 24.9.0`（内置 `node:sqlite`）。
+
+```powershell
+npm install
+npm run setup
+npm start
+```
+
+打开 <http://127.0.0.1:4080/>。`npm start` 首次启动会自动构建，同一 Node 进程同时提供 API 与页面；健康检查：`GET /api/v1/health`。
+
+### 1.2 本机上游要求
+
+准备一个监听回环地址、提供 OpenAI 兼容接口的本地服务，例如 base URL：
+
+```text
+http://127.0.0.1:8000/v1
+```
+
+- 只允许回环主机使用 HTTP：`127.0.0.1`、`localhost`、`::1`（含 `127.x.x.x`）；外部地址必须使用 HTTPS。
+- 地址需写完整端口与 base 路径，通常以 `/v1` 结尾；后端会去掉末尾多余的 `/`，请求时直接拼接 `/models` 与 `/chat/completions`。
+- 地址不能包含用户名、密码、查询串（`?`）或片段（`#`）。
+- 本机无密钥服务不需要填写凭据引用；供应商凭据状态显示 **无需凭据**，请求不带 `Authorization`。如果本机服务也校验 Bearer Token，可按第 2 节配置专用环境变量引用。
+- 本地上游本身不在 Matrix Studio 内，需自行准备；Matrix Studio 只按上面的 base URL 访问它。
+
+### 1.3 在界面中完成配置
+
+进入 **设置 → 智能与模型 → 供应商**：
+
+1. 点击 **添加供应商**。
+2. 协议选择 **OpenAI 兼容**。
+3. 名称填写任意可识别名称，例如 `本机测试服务`（避免使用 `demo`、`mock`、`fixture` 等字样，以免被界面按演示来源标记）。
+4. 服务地址填写完整 base URL，例如 `http://127.0.0.1:8000/v1`。
+5. 凭据引用留空（本机无密钥）；点击 **添加供应商**。
+6. 保存后依次执行：
+   - **测试连接**：真实请求 `GET <base>/models`，成功显示通过；
+   - **探测模型**：真实读取并展示 `GET <base>/models` 返回的模型列表；
+   - 在探测结果中勾选要导入的模型，点击 **导入所选**（界面会显示导入数量与跳过的重复项）。
+7. 进入 **设置 → 智能与模型 → 模型**：
+   - 确认导入的模型 **已启用**；
+   - 点击该模型的 **探测**，后端会再次请求 `GET <base>/models`，确认远端模型 ID 仍在列表中；成功为 `通过`，失败会显示原因；
+   - 如上游 `/models` 没有返回能力字段，导入后可能显示上下文窗口未知/0、仅文本、不可调推理；可在模型页 **编辑** 手工补充上下文窗口（1–2097152 的整数 tokens）、是否支持图片输入、是否可调推理强度，然后重新探测/使用。也可用 **添加模型** 手动登记模型 ID，但之后仍需模型探测确认远端存在该 ID。
+
+导入完成后界面会刷新全局可选目标，无需重启。
+
+### 1.4 明确选中导入的模型
+
+导入模型会生成一个名为该模型的 `model` 目标，但不会自动替换已有会话/草稿中已经选择的对象。
+
+1. 新建会话（或打开会话），在底部输入区找到收件对象按钮（显示 **发给 …，切换对象**，或类似 `模型` 目标名）。
+2. 打开对象选择器，在 **模型** 分组中选择刚导入的模型名称；不要选 `通用对话`、`图文对话` 等种子演示目标。
+3. 确认选中的对象徽标显示真实来源（例如 `真实 · <供应商名称>`），而不是 `演示`；底部来源横幅显示 **来源：<供应商名称>** 和 **真实模型已启用**。
+4. 若一个目标下挂有多个模型，使用输入区下方的 **底层模型** 芯片切换具体模型。
+5. 新空草稿在存在已启用的真实模型时默认优先使用真实模型；已有内容或旧会话保留原选择，需要按上面步骤显式切换。
+
+非 fixture 模型的回复由 `StudioGenerationWorker` 通过 `resolveStudioModel` 解析供应商连接，并交给 `OpenAICompatibleReplyAdapter` 请求真实 `POST <base>/chat/completions`。上游失败时会话进入失败状态并显示脱敏错误，**不会回退到 fixture 演示回复**；停止生成会中止上游请求并保留已收到的部分文本。
+
+---
+
+## 2. Windows 环境变量引用（外部 HTTPS 或有鉴权的本地服务）
+
+### 2.1 专用 `key/url` 配对规则
+
+供应商的凭据引用只接受：
+
+```text
+env:MATRIX_STUDIO_KEY_<NAME>
+```
+
+- `<NAME>` 只能包含 **大写字母、数字、下划线**（`[A-Z0-9_]+`），例如 `MYSTUDIO`。
+- 后端进程只读取由同一个 `<NAME>` 推导出的两个环境变量：
+  - `MATRIX_STUDIO_KEY_<NAME>`：真实密钥，**只放在后端进程环境变量中**；
+  - `MATRIX_STUDIO_URL_<NAME>`：与该供应商服务地址**规范化后完全一致的完整 base URL**。
+- 只有两者同时存在、URL 匹配、且供应商地址策略合法时，凭据才可用（`ready`）。否则显示 **缺少凭据**，并在凭据说明中提示缺少哪个变量或不匹配。
+- 每个供应商使用独立的 `<NAME>`，不要多个地址复用同一对变量。
+- 外部地址只允许 HTTPS；回环地址可用 HTTP，也可选配本组变量。地址匹配按规范化完整 base URL 比较（协议、主机、端口、路径，以及末尾 `/` 归一化），不做前缀匹配。
+- 设置页和 API **不接受明文密钥**，也不会回显已保存的密钥；旧的 `keychain:` 等旧引用会保留在数据库中但标记不可用，并提示迁移到上述 env 引用。
+
+示例（占位符，不是真实密钥）：
+
+| 供应商服务地址 | 凭据引用 | 需要设置的环境变量 |
+| --- | --- | --- |
+| `http://127.0.0.1:8000/v1`（无密钥） | 留空 | 不需要 |
+| `https://your-provider.example/v1` | `env:MATRIX_STUDIO_KEY_MYSTUDIO` | `MATRIX_STUDIO_URL_MYSTUDIO=https://your-provider.example/v1`；`MATRIX_STUDIO_KEY_MYSTUDIO=<YOUR_KEY_PLACEHOLDER>` |
+| `http://127.0.0.1:8000/v1`（本机要求 Bearer） | `env:MATRIX_STUDIO_KEY_MYLOCAL` | `MATRIX_STUDIO_URL_MYLOCAL=http://127.0.0.1:8000/v1`；`MATRIX_STUDIO_KEY_MYLOCAL=<YOUR_KEY_PLACEHOLDER>` |
+
+### 2.2 在 Windows 用户环境变量中设置
+
+方式一：图形界面
+
+1. 按 `Win + R`，运行 `sysdm.cpl`。
+2. 打开 **高级** → **环境变量**。
+3. 在 **用户变量** 中点击 **新建**，分别建立：
+   - `MATRIX_STUDIO_URL_<NAME>`，值为供应商完整 base URL；
+   - `MATRIX_STUDIO_KEY_<NAME>`，值为你的密钥。
+4. 确定保存，关闭所有属性窗口。
+
+方式二：PowerShell 写入用户级环境变量（使用占位符替换为你自己的值）：
+
+```powershell
+[Environment]::SetEnvironmentVariable(
+  'MATRIX_STUDIO_URL_MYSTUDIO',
+  'https://your-provider.example/v1',
+  'User'
+)
+[Environment]::SetEnvironmentVariable(
+  'MATRIX_STUDIO_KEY_MYSTUDIO',
+  '<YOUR_KEY_PLACEHOLDER>',
+  'User'
+)
+```
+
+仅当前终端临时生效（适合本机试用；关闭终端即失效）：
+
+```powershell
+$env:MATRIX_STUDIO_URL_MYLOCAL = 'http://127.0.0.1:8000/v1'
+$env:MATRIX_STUDIO_KEY_MYLOCAL = '<YOUR_KEY_PLACEHOLDER>'
+npm start
+```
+
+注意：
+
+- 用户级环境变量修改后，**已经在运行的 Node 后端、终端和桌面应用不会自动获得新值**。必须完全退出当前后端/终端（或桌面应用及托盘进程）再重新启动；`npm start` 需关闭旧终端后重新打开终端执行。桌面版请退出后重新启动。
+- 不要把密钥写进仓库、`.env` 文件、供应商名称、地址或凭据引用输入框；本项目只从后端进程环境变量读取，不读取任意其他变量名。
+- Windows 用户环境变量对本机同用户进程可读，不是密钥保险库；请使用权限受控的专用密钥，泄露后立即在供应商侧撤销/轮换。
+- 新开的终端可用以下命令检查变量是否存在（不要打印密钥内容）：
+
+```powershell
+[bool]$env:MATRIX_STUDIO_KEY_MYSTUDIO
+[Environment]::GetEnvironmentVariable('MATRIX_STUDIO_URL_MYSTUDIO', 'User')
+```
+
+确认环境变量已进入 **启动 Matrix Studio 的那个进程** 后，再到供应商页面填写凭据引用 `env:MATRIX_STUDIO_KEY_MYSTUDIO` 并保存，最后依次测试、探测、导入。测试连接前可先刷新供应商列表确认凭据状态为“已就绪”。
+
+---
+
+## 3. 上游接口要求（`/models` 与 `/chat/completions`）
+
+供应商的 base URL 应指向同时满足以下接口的服务；**测试连接/探测/模型探测只调用 `/models`，不会验证 `/chat/completions`**。会话真实回复由 `OpenAICompatibleReplyAdapter` 调用 `/chat/completions`，主验收通过本地受控上游覆盖该链路。不同厂商/代理可能对字段、鉴权或流格式有差异，不能仅凭自称“OpenAI 兼容”就假定已兼容，必须以实际联调结果为准。
+
+### 3.1 `GET <base>/models`
+
+- 请求：`GET <base>/models`，无查询串；有可用凭据时带 `Authorization: Bearer <密钥>`。
+- 成功响应：HTTP 2xx、合法 JSON、响应体不超过 1 MiB。支持：
+  - 标准 OpenAI 列表：`{ "object": "list", "data": [ { "id": "model-id" }, ... ] }`
+  - 或 `{ "models": [ ... ] }`
+  - 或直接返回 JSON 数组（元素可为字符串或带 `id`/`model`/`name` 的对象）
+- 模型 ID 必须匹配：`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}$`；不匹配的条目会被忽略，重复 ID 去重，最多保留 1000 条。为空列表也是合法响应，但界面会提示未返回可用于导入的模型。
+- 可选能力字段（有则读取，无则保守默认）：
+  - 上下文窗口：`context_window`、`contextWindow`、`context_length`、`contextLength`、`max_context_length`、`maxContextLength`、`max_input_tokens`、`maxInputTokens`，也可放在 `capabilities` 对象内；默认 `0`。
+  - 图文：`vision`、`supports_vision`、`supportsVision`，或 `capabilities.vision`，或 `input_modalities` 中包含 `image`/`vision`；默认 `false`。
+  - 推理：`reasoning`、`supports_reasoning`、`supportsReasoning`，或 `capabilities.reasoning`；默认 `false`。
+- 行为限制：不跟随 HTTP 重定向（3xx 直接失败）；默认超时 5 秒，可用后端环境变量 `MATRIX_STUDIO_HTTP_TIMEOUT_MS` 调整（本探测链路限制在 50–60000 ms，需重启）；响应体超过 1 MiB、无效 JSON、缺少模型列表字段都会明确失败。失败原因不包含响应体和密钥。
+
+### 3.2 `POST <base>/chat/completions`（真实会话回复）
+
+- 请求：`POST <base>/chat/completions`，`Content-Type: application/json`，`Accept: text/event-stream`，请求体示例：
+
+```json
+{
+  "model": "<远端模型 ID，即导入时的 code>",
+  "stream": true,
+  "stream_options": { "include_usage": true },
+  "messages": [
+    { "role": "user", "content": "<历史用户输入>" },
+    { "role": "assistant", "content": "<历史助手回复>" },
+    { "role": "user", "content": "<当前用户输入>" }
+  ]
+}
+```
+
+- 有可用凭据时带 `Authorization: Bearer <密钥>`；无凭据本地服务不带该头。
+- 历史与上下文：
+  - 默认 `thread` 模式携带同一会话中此前公开的 user/assistant 轮次和当前输入；`fresh` 模式在指定轮次形成截断，只发送截断点之后的历史（`fresh` 轮本身及其后）；`anchor` 模式从显式引用的公开历史项开始加载；`latest` 按同样历史规则处理；
+  - fixture 演示回复不会作为历史发给真实模型；上一轮失败/停止的记录按公开投影处理；
+  - 最多加载当前输入之前的 500 条会话项；若模型 `contextWindow > 0`，按约 `字符数 / 4` 估算 token 并预留 1024 token 做历史裁剪，保留尽可能新的完整用户轮次起点。
+  - 用户可在每轮选择推理强度 `low`/`medium`/`high`（`auto` 不发送该字段）；只有模型配置为可调推理时才发送 `reasoning_effort`，否则会被拒绝（`CAPABILITY_UNSUPPORTED`）。
+- 图片附件（仅图片，不支持普通文件/音频/PDF）：
+  - 仅当模型启用“支持图片输入”时允许；默认视觉模型支持 `image/png`、`image/jpeg`、`image/webp`，单文件不超过 8 MiB；非图片 MIME、未启用视觉的模型、超限或不属于当前会话/已过期/缺失的附件都会在请求上游前失败（`CAPABILITY_UNSUPPORTED` / `ATTACHMENT_INVALID`）。
+  - 有图片时最后一条用户消息的 `content` 为数组：正文非空时先放 `{ "type": "text", "text": "..." }`，每张图片放 `{ "type": "image_url", "image_url": { "url": "data:<mime>;base64,<...>" } }`；只发图片时正文可为空。
+- SSE 响应要求（标准流式）：
+  - 返回 HTTP 2xx 与 SSE 流（`Content-Type: text/event-stream`；也兼容 `application/json` 的非流式完整响应 `choices[0].message.content`）。
+  - 逐行解析 `data:` 事件；支持 LF/CRLF/CR、跨网络分块拆分、注释行（`:` 开头）忽略、多行 `data:` 合并。
+  - 增量文本取 `choices[0].delta.content`（字符串或 `{type:"text",text}` 数组）、`choices[0].message.content` 或 `choices[0].text`；`reasoning_content` 不会作为公开回复内容保存。
+  - 以 `data: [DONE]` 结束（或流结束且已有完整事件）；最终可带 `choices: []` 的 usage 块。usage 可识别 `prompt_tokens`/`input_tokens`、`completion_tokens`/`output_tokens`，以及 `prompt_tokens_details.cached_tokens`、`input_tokens_details.cached_tokens`、`cached_input_tokens`、`cached_tokens`；请求 ID 取自 `x-request-id`/`openai-request-id`/`request-id` 响应头或流内 `id`。
+  - 单个 SSE 行上限 1 MiB，累计回复文本上限 4 MiB；空回复、非法 JSON 事件、流内 `error` 字段、流中断都会失败。默认请求超时 60 秒，并随停止/中止信号取消上游请求；`MATRIX_STUDIO_HTTP_TIMEOUT_MS` 也可调整对话请求超时（本链路限制 50–600000 ms，需重启）。
+  - 自动重试：最多 2 次，仅针对可安全重试的建连类网络错误（如 `ECONNREFUSED`、`ENOTFOUND`、`EAI_AGAIN`、`EHOSTUNREACH`、`ENETUNREACH`、`UND_ERR_CONNECT_TIMEOUT`）与 HTTP 429（尊重 `Retry-After`，最长等待 10 秒）。HTTP 500/503 等不会自动重放，也不回退 fixture；失败后由用户在界面重试/重新生成。
+- 行为限制：不跟随重定向；错误信息只保留脱敏摘要，不写入上游响应体、重定向目标、Authorization 或密钥到 UI/API/日志/错误；非 2xx 状态分类为 `PROVIDER_AUTH_ERROR`(401/403)、`PROVIDER_NOT_FOUND`(404)、`PROVIDER_RATE_LIMITED`(429)、`PROVIDER_UNAVAILABLE`(408/503)、`PROVIDER_HTTP_ERROR`(其他 5xx)、`PROVIDER_REJECTED`(其他 4xx)、`PROVIDER_REDIRECT_BLOCKED`、`PROVIDER_TIMEOUT` 等。
+
+### 3.3 主验收结果（本机回环受控上游，非外部厂商验收）
+
+`npm run test:e2e:studio-provider` 已通过（运行前需 `npm run build`）。它启动真实构建的 Studio 页面、真实后端与临时 SQLite，以及临时回环 OpenAI 兼容上游（实现 `GET /v1/models` 与流式 `POST /v1/chat/completions`），不使用页面请求拦截，也不需要真实密钥：
+
+- 通过界面完成供应商创建（无密钥回环）、真实 `GET /v1/models` 测试连接、探测、勾选导入、在会话中显式选择导入模型；
+- 受控上游真实收到 **5 次 `POST /v1/chat/completions`**：
+  1. 首轮门控 SSE：完成前页面已显示首段增量文本，释放后显示完整真实回复，无 fixture 模板；
+  2. 第二轮：请求携带第一轮真实 user/assistant 历史及当前问题；
+  3. 取消：点击停止后上游请求被中止，保留已收到的部分文本，迟到分片不覆盖结果；
+  4. 上游返回 HTTP 503：生成进入失败状态并显示脱敏错误，无 fixture 兜底回复；
+  5. 重试恢复：对失败轮重新生成，沿用同一真实模型并收到成功流式回复。
+- 同时验证：刷新页面从临时数据库恢复会话且不重发上游请求；虚构环境变量密钥不出现在上游请求头、浏览器 UI/存储、API 投影、后端日志或数据库文件中。
+- 该结果只证明本机回环受控兼容上游路径通过，**不代表任何外部厂商、云服务或第三方网关已验收兼容**。
+
+---
+
+## 4. 辨认演示模式
+
+仓库首次启动会种子化演示目录，以下对象默认是 **演示/离线数据**，不代表真实供应商：
+
+- 模型：`mdl-chat`（通用对话，`fixture-chat`）、`mdl-vision`（图文对话，`fixture-vision`），其 `provider` 为 `fixture`，`probe.source` 为 `fixture`；
+- 目标：`ag-qh`（青禾）、`bot-release`（发布简报）、`matrix`（Matrix）、`eng-pi`（Pi）等种子演示目标（没有真实模型绑定或使用 fixture 模型时按演示处理）。
+
+辨认方式：
+
+- 供应商/模型页显示 **演示数据**、**演示模型** 或 **演示模型，不代表真实供应商可用性**；
+- 会话输入区来源徽标显示 **演示**，底部横幅显示 **演示模式 · 暂无真实可用模型** 或 **演示模型**；
+- 探测结果/测试结果若带演示标记，会明确显示“演示结果（非真实连接）”，不会因为 fixture 演示而显示真实上游成功；
+- 演示回复由本机 `FixtureReplyAdapter` 生成固定/模板化文本，不访问外部服务；真实模型失败时不会回退到这些模板；把会话从演示模型切换到真实模型后，之前的 fixture 演示回复不会作为历史发送给上游；
+- 对 fixture 模型点击“探测”可能显示演示成功（明确标记来源 fixture），`resolveStudioModel` 会拒绝 fixture 模型，不会把它当作真实供应商连接。
+
+导入真实供应商模型并显式选中后，来源徽标/横幅会显示供应商名称和 **真实模型** 文案。若仍看到演示提示，先检查是否选错对象，或真实模型目标未被后端标记为可用。
+
+---
+
+## 5. 常见错误处理
+
+| 现象/错误 | 处理 |
+| --- | --- |
+| `VALIDATION_ERROR`：凭据引用格式错误 / 不接受明文密钥 | 只填写 `env:MATRIX_STUDIO_KEY_<NAME>`；不要把 `sk-...`、Bearer token 或旧式 `keychain:...` 填进新建供应商。外部 HTTPS 必须填凭据引用。 |
+| 提示“旧凭据引用不可用；请迁移…” | 数据库中保留了旧的 `keychain:`/旧格式引用但不可用；编辑供应商，改为 `env:MATRIX_STUDIO_KEY_<NAME>`，并在后端设置匹配的 `MATRIX_STUDIO_URL_<NAME>` 与 `MATRIX_STUDIO_KEY_<NAME>` 后重启进程。 |
+| `缺少环境变量 MATRIX_STUDIO_URL_<NAME>` 或“与供应商地址不一致” | 检查 Windows 用户/进程环境变量是否已进入启动的 Node 进程；确认 URL 与供应商 base URL 规范化后完全一致（协议、主机、端口、路径，通常含 `/v1`），末尾 `/` 会被归一化；不含 `?`/`#`/用户名密码；外部必须 HTTPS。修改环境变量后必须重启后端/桌面应用。 |
+| 凭据状态“已就绪”但测试显示 HTTP 401/403 | 凭据引用与环境变量配对正确只代表已登记并可匹配；密钥本身可能错误/过期或服务要求不同鉴权。更新 `MATRIX_STUDIO_KEY_<NAME>` 后重启进程再测试；不要把密钥写入设置页。 |
+| 会话生成失败 `PROVIDER_AUTH_ERROR` / `PROVIDER_NOT_FOUND` / `PROVIDER_REJECTED` | 上游拒绝鉴权、地址或模型不存在、或返回其他 4xx；检查 `/models` 是否仍可用、模型 ID、密钥与上游地址。此类失败不可自动重试，也不回退 fixture。 |
+| 会话生成失败 `PROVIDER_HTTP_ERROR` / `PROVIDER_UNAVAILABLE`（含 503） | 上游返回 5xx/503 或超时；预览中不会伪造成功或模板回复。确认上游恢复后在界面重试/重新生成，会创建新的 generation 再次请求真实模型。 |
+| `PROVIDER_RATE_LIMITED`（429） | 适配器会自动重试最多 2 次并遵守 `Retry-After`（上限 10 秒）；仍失败则停止并显示错误。 |
+| `PROVIDER_REDIRECT_BLOCKED` | 上游返回 3xx 重定向被拒绝且目标不会收到请求；请把供应商地址改成最终 base URL，不要依赖重定向。 |
+| `PROVIDER_TIMEOUT` / `PROVIDER_NETWORK_ERROR` / `PROVIDER_STREAM_INTERRUPTED` | 检查本机/上游服务可用性、DNS/端口与网络；确认 `MATRIX_STUDIO_HTTP_TIMEOUT_MS` 配置适合当前响应速度；流中断会保留已有错误信息但不会产生完成回复。 |
+| 会话生成失败空回复 / SSE 协议错误 / 内容过大 | 确认 `POST /chat/completions` 返回标准 SSE，`choices[0].delta.content` 为非空文本，不能发送 `error` 事件；单行不超过 1 MiB、累计回复不超过 4 MiB。 |
+| 图片输入失败 `CAPABILITY_UNSUPPORTED` / `ATTACHMENT_INVALID` | 仅支持图片（默认 `image/png`/`image/jpeg`/`image/webp`，单张不超过 8 MiB），且模型必须启用“支持图片输入”；普通文本/PDF/音频等附件会在请求上游前失败。检查附件属于当前会话、状态正常且未过期；如上游 `/models` 未声明视觉能力，可在模型页编辑启用后重试。 |
+| `CAPABILITY_UNSUPPORTED` / “暂不支持协议” | 当前仅支持 `openai-compatible`；Anthropic/Gemini/Ollama 尚未接入。若上游实际提供 OpenAI 兼容接口，请编辑供应商把协议改为 OpenAI 兼容后重新探测，不要用不支持协议进行对话。 |
+| 测试连接 HTTP 404 | 检查 base URL 是否填了完整路径（通常 `.../v1`）；测试请求的是 `GET <base>/models`，不要填到 `/chat/completions` 或包含查询串。 |
+| 测试/探测超时 | `/models` 探测默认 5 秒超时；确认本地上游已启动且端口正确，或临时提高 `MATRIX_STUDIO_HTTP_TIMEOUT_MS`（探测上限 60000 ms，重启生效）。不要依赖重定向。 |
+| 响应无效 JSON / 缺少模型列表 / 超过大小限制 | 确认 `GET /models` 返回 2xx 与合法 JSON（`data`/`models` 数组或数组），且响应体小于 1 MiB；模型 ID 只允许字母、数字及 `_ . : / -`，且首字符为字母或数字。 |
+| 探测成功但导入为空/全部跳过 | 导入按 `供应商 + 模型 ID` 去重；已导入模型会标记“已导入”并跳过。若探测列表为空，检查上游是否加载模型以及是否需要鉴权。 |
+| 模型探测失败“供应商模型列表中未找到 `<code>`” | 上游 `/models` 当前必须仍包含该精确 ID；重新探测供应商确认列表，必要时编辑模型修正模型 ID 或重新导入。 |
+| 模型解析失败 `MODEL_UNAVAILABLE` / 供应商停用 / 凭据不可用 | 确认模型和供应商均已启用、凭据状态不是“缺少凭据”；fixture 模型不会被真实供应商运行时解析；外部 HTTPS 地址需与 `MATRIX_STUDIO_URL_<NAME>` 匹配。 |
+| `409 VERSION_CONFLICT` / 探测批次已过期或失效 | 配置在探测后被修改、版本变化或批次过期（5 分钟）；刷新页面，重新探测后重新导入。 |
+| 供应商删除失败 `RESOURCE_IN_USE` | 仍有模型引用该供应商。可先停用供应商/模型；当前接口不提供强制级联删除，保留记录或迁移模型后再处理。 |
+| 导入成功但会话仍提示演示模式或找不到模型 | 在会话底部“切换对象”中显式选择导入的模型；确认供应商和模型均为“已启用”，模型探测通过；检查是否选择了模型分组而不是演示目标。导入后已刷新目标，必要时刷新页面。 |
+
+---
+
+## 6. 数据位置与备份
+
+- Web / `npm start` / `npm run dev` 默认数据根目录：`backend/data`（相对于项目根目录）。
+  - SQLite 数据库：`backend/data/relay.db`
+  - 其他运行时数据：附件存储、`artifacts/`、`logs/`、`tmp/` 等位于同一数据根目录下。
+- 可用 `RELAY_DATA_DIR` 覆盖数据根目录，用 `RELAY_DB_PATH` 覆盖数据库路径；`npm start` 启动器默认把 Worktree 根设为 `%USERPROFILE%\.relay-worktrees`（可用 `RELAY_WORKTREES_ROOT` 覆盖）。
+- Windows 便携桌面版：数据与日志在解压目录下的 `data\`、`logs\`（由便携标记文件决定）；安装后的桌面版使用 Tauri 应用数据目录，具体以该进程收到的 `RELAY_DATA_DIR` / 日志为准。
+- 供应商数据库记录保存的是名称、协议、脱敏/服务地址、环境变量**引用名**与状态，不保存真实密钥值；真实密钥只存在于后端进程环境变量中。日志、探测批次、附件和会话数据仍可能包含请求内容/模型输出，请按隐私数据保护。
+- 升级前请停止服务并备份整个数据目录（至少 `relay.db` 及伴随的 SQLite WAL/SHM 文件）；不要提交数据目录到仓库。
+
+---
+
+## 7. 试用范围与已知边界
+
+本次已接入真实请求并通过主验收的范围：
+
+- OpenAI 兼容供应商的新增/编辑/启停，地址规范化与本地/外部策略校验；
+- 本地无密钥回环 HTTP base URL（`127.0.0.1`/`localhost`/`::1`，通常以 `/v1` 结尾）；
+- Windows 环境变量凭据引用 `env:MATRIX_STUDIO_KEY_<NAME>` 与 `MATRIX_STUDIO_URL_<NAME>` 的配对、状态显示与迁移提示；
+- `GET /models` 连接测试、供应商模型探测、导入所选模型、模型探测；
+- 导入模型后在模型目录和会话对象选择器中显式选择目标，以及演示模式与真实来源的区分；
+- 真实模型会话回复：`StudioGenerationWorker` 对非 fixture 模型解析供应商连接并调用 `POST /chat/completions`，流式增量显示、历史上下文、图片附件、停止取消保留部分文本、上游失败无 fixture 兜底、失败后重试恢复、刷新恢复持久化、错误与凭据脱敏已由 `npm run test:e2e:studio-provider` 在本机回环受控兼容上游验收通过（上游真实收到 5 次 POST）。
+
+明确不在本次“真实供应商验收”承诺内或存在边界：
+
+- Anthropic Messages、Gemini、Ollama 等其它协议未接入，会明确失败；不要把未支持的协议当作可用供应商。
+- 主验收使用 **本机回环受控兼容上游**，不是任何外部厂商、云服务、代理或第三方网关的验收；不对其兼容性、配额、计费、数据合规与模型质量做保证或背书。请以实际配置后“测试连接/探测/模型探测”和真实联调结果为准。
+- 测试/探测只验证 `GET /models` 与模型 ID 存在；真实对话还依赖上游正确实现第 3.2 节的 `/chat/completions` SSE 契约。上下文窗口、视觉、推理能力字段仅作配置/展示与请求参数依据，上游真实能力与生成质量需自行确认。
+- 附件只支持图片（默认 PNG/JPEG/WebP、单张 8 MiB 上限且模型启用视觉），不支持任意文件、音频或 PDF；多模态图片理解能力取决于上游实现。
+- 对话解析只处理文本内容与 usage，不支持工具调用/函数调用等扩展协议；`reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。
+- 工作区中其它 Studio 模块（项目动作、终端、浏览器、SSH、MCP、工作流、自动化等）有各自独立的实现边界和演示/占位行为，不属于本指南的供应商试用验收范围。

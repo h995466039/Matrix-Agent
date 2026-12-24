@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 
@@ -37,6 +37,87 @@ struct LaunchLayout {
     cwd: PathBuf,
     data_dir: Option<PathBuf>,
     log_dir: Option<PathBuf>,
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Portable copies live in arbitrary directories and are upgraded by replacing
+/// the folder. Scope the official single-instance mutex/window key to the
+/// canonical executable path + app version so a second launch only reuses the
+/// exact same portable copy. Installed builds keep the configured identifier.
+fn scoped_single_instance_identifier(base: &str) -> String {
+    #[cfg(windows)]
+    {
+        let exe = match std::env::current_exe() {
+            Ok(path) => simplify_path(fs::canonicalize(&path).unwrap_or(path)),
+            Err(_) => return base.to_string(),
+        };
+        let exe_dir = exe.parent();
+        let is_portable = exe_dir
+            .map(|dir| dir.join("portable.json").is_file())
+            .unwrap_or(false);
+        if is_portable {
+            let canonical = exe
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase();
+            let material = format!("{}\n{}\n{}", base, env!("CARGO_PKG_VERSION"), canonical);
+            return format!("{base}.portable.{:016x}", fnv1a64(material.as_bytes()));
+        }
+    }
+    let _ = base;
+    base.to_string()
+}
+
+fn restore_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    // A quick second launch can arrive while the first instance is still
+    // starting its backend and has not created the main window yet.
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(100));
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                break;
+            }
+        }
+    });
+}
+
+fn port_in_use_message() -> String {
+    format!(
+        "Matrix Agent 无法启动：本机端口 {PORT} 已被其他程序或另一个副本占用。\n\n\
+         请关闭占用端口 {PORT} 的程序或副本后重试。\n\
+         为避免数据混用，Matrix Agent 不会复用其他程序、其他目录或其他版本的 {PORT} 服务。"
+    )
+}
+
+fn fail_and_exit<R: tauri::Runtime, M: Manager<R>>(app: &M, message: String, exit_code: i32) -> ! {
+    eprintln!("[matrix-agent] {message}");
+    app.dialog()
+        .message(message)
+        .title("Matrix Agent")
+        .kind(MessageDialogKind::Error)
+        .blocking_show();
+    // Release the single-instance named mutex / event window before bypassing
+    // Tauri's normal event-loop exit path.
+    tauri_plugin_single_instance::destroy(app);
+    std::process::exit(exit_code);
 }
 
 fn relay_healthy(port: u16) -> bool {
@@ -205,15 +286,11 @@ fn resolve_webview_data_dir(app: &tauri::AppHandle) -> Result<Option<PathBuf>, S
 }
 
 fn start_backend(app: &tauri::AppHandle) -> Result<BackendState, String> {
-    // Another relay instance (browser dev server or a second desktop launch)
-    // already owns the port: attach to it instead of fighting over SQLite.
-    if relay_healthy(PORT) {
-        return Ok(BackendState { child: None });
-    }
+    // Only an instance we spawn may own port 4080 for this launch. Never
+    // attach to an arbitrary healthy 4080 service: it may belong to another
+    // program, another portable directory or another version.
     if !port_available(PORT) {
-        return Err(format!(
-            "port {PORT} is already in use by another process. Stop it or relaunch Matrix Agent."
-        ));
+        return Err(port_in_use_message());
     }
 
     let layout = resolve_layout(app)?;
@@ -377,7 +454,16 @@ fn desktop_notify(app: tauri::AppHandle, title: String, body: String) {
 }
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    let base_identifier = context.config().identifier.clone();
+    context.config_mut().identifier = scoped_single_instance_identifier(&base_identifier);
+
     let app = tauri::Builder::default()
+        // Must be registered first: on a duplicate launch this plugin exits
+        // before any other plugin, backend spawn or WebView creation runs.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            restore_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
@@ -389,16 +475,13 @@ pub fn run() {
             desktop_notify,
         ])
         .setup(|app| {
+            if !port_available(PORT) {
+                fail_and_exit(&*app, port_in_use_message(), 0);
+            }
             let backend = match start_backend(app.handle()) {
                 Ok(state) => state,
                 Err(message) => {
-                    eprintln!("[matrix-agent] {message}");
-                    app.dialog()
-                        .message(message.clone())
-                        .title("Matrix Agent")
-                        .kind(MessageDialogKind::Error)
-                        .blocking_show();
-                    return Err(std::io::Error::new(std::io::ErrorKind::Other, message).into());
+                    fail_and_exit(&*app, format!("Matrix Agent 启动失败：{message}"), 1);
                 }
             };
             app.manage(Mutex::new(backend));
@@ -431,21 +514,18 @@ pub fn run() {
                 Ok(())
             })();
             if let Err(message) = window_result {
-                eprintln!("[matrix-agent] {message}");
                 if let Some(state) = app.try_state::<Mutex<BackendState>>() {
                     stop_backend(&state);
                 }
-                app.dialog()
-                    .message(message.clone())
-                    .title("Matrix Agent")
-                    .kind(MessageDialogKind::Error)
-                    .blocking_show();
-                return Err(std::io::Error::new(std::io::ErrorKind::Other, message).into());
+                fail_and_exit(&*app, format!("Matrix Agent 启动失败：{message}"), 1);
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building Matrix Agent");
+        .build(context)
+        .unwrap_or_else(|error| {
+            eprintln!("[matrix-agent] failed to build Matrix Agent: {error}");
+            std::process::exit(1);
+        });
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {

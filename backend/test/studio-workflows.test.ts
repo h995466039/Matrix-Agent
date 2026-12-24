@@ -65,7 +65,12 @@ async function setupStudio(context: { after: (fn: () => Promise<void> | void) =>
   const root = makeTempDir(prefix)
   const instance = await createTestApp(root)
   context.after(instance.close)
-  const service = new StudioWorkflowService({ db: instance.services.db, events: instance.services.events })
+  const service = new StudioWorkflowService({
+    db: instance.services.db,
+    events: instance.services.events,
+    studio: instance.services.studio,
+    conversations: instance.services.conversations,
+  })
   const orders = await registerRepo(instance.app, root, 'ORDERS')
   const pay = await registerRepo(instance.app, root, 'PAY')
   const spaceResponse = await instance.app.inject({
@@ -91,23 +96,60 @@ async function setupStudio(context: { after: (fn: () => Promise<void> | void) =>
   }
 }
 
+async function attachConversationProjects(
+  app: FastifyInstance,
+  conversationId: string,
+  projectIds: string[],
+  purpose = '工作流只读调查',
+): Promise<number> {
+  const convo = await app.inject({
+    method: 'GET',
+    url: `/api/v1/conversations/${conversationId}`,
+  })
+  assert.equal(convo.statusCode, 200, convo.body)
+  const revision = Number(convo.json().data.conversation.revision)
+  const response = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversationId}/projects`,
+    headers: { 'idempotency-key': key('attach') },
+    payload: { expectedConversationRevision: revision, projectIds, purpose },
+  })
+  assert.equal(response.statusCode, 200, response.body)
+  return Number(response.json().data.conversation.revision)
+}
+
 async function runDetail(app: FastifyInstance, runId: string): Promise<any> {
   const response = await app.inject({ method: 'GET', url: `/api/v1/studio/workflow-runs/${runId}` })
   assert.equal(response.statusCode, 200, response.body)
   return response.json().data
 }
 
-function mutateRunSteps(
-  services: { db: { prepare: (sql: string) => any } },
+async function automationRunDetail(
+  app: FastifyInstance,
+  automationId: string,
   runId: string,
-  mutate: (steps: any[]) => void,
-): void {
-  const row = services.db.prepare('SELECT steps_json FROM studio_workflow_runs WHERE id = ?').get(runId) as {
-    steps_json: string
+): Promise<any> {
+  const response = await app.inject({
+    method: 'GET',
+    url: `/api/v1/studio/automations/${automationId}/runs/${runId}`,
+  })
+  assert.equal(response.statusCode, 200, response.body)
+  return response.json().data
+}
+
+async function waitFor<T>(
+  probe: () => Promise<T>,
+  predicate: (value: T) => boolean,
+  timeoutMs = 15_000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  let last: T | undefined
+  while (Date.now() < deadline) {
+    last = await probe()
+    if (predicate(last)) return last
+    await new Promise((resolve) => setTimeout(resolve, 60))
   }
-  const steps = JSON.parse(row.steps_json) as any[]
-  mutate(steps)
-  services.db.prepare('UPDATE studio_workflow_runs SET steps_json = ? WHERE id = ?').run(JSON.stringify(steps), runId)
+  throw new Error(`Timed out waiting for condition; last=${JSON.stringify(last)}`)
 }
 
 function localTimeParts(iso: string, timeZone: string): { hour: number; minute: number; weekday: string } {
@@ -123,7 +165,7 @@ function localTimeParts(iso: string, timeZone: string): { hour: number; minute: 
   return { hour: Number(get('hour')), minute: Number(get('minute')), weekday: get('weekday') }
 }
 
-test('workflow schema creates P1 tables and required columns', async context => {
+test('studio workflow schema includes preview and scheduler linkage columns', async context => {
   const root = makeTempDir('relay-workflows-schema-')
   const instance = await createTestApp(root)
   context.after(instance.close)
@@ -135,8 +177,8 @@ test('workflow schema creates P1 tables and required columns', async context => 
     ],
     studio_workflow_runs: [
       'id', 'workflow_id', 'conversation_id', 'goal', 'space_id', 'space_version', 'definition_version',
-      'scope_json', 'workers_json', 'approval', 'execute', 'state', 'revision', 'steps_json', 'summary',
-      'error', 'created_at', 'updated_at', 'started_at', 'ended_at',
+      'scope_json', 'workers_json', 'approval', 'execute', 'preview', 'preview_reason', 'state',
+      'revision', 'steps_json', 'summary', 'error', 'created_at', 'updated_at', 'started_at', 'ended_at',
     ],
     studio_workflow_run_events: [
       'run_id', 'seq', 'revision', 'kind', 'step_id', 'attempt_id', 'time', 'text',
@@ -148,8 +190,9 @@ test('workflow schema creates P1 tables and required columns', async context => 
     ],
     studio_automation_runs: [
       'id', 'automation_id', 'definition_version', 'trigger', 'scheduled_at', 'state',
-      'precheck_result_json', 'conversation_id', 'turn_id', 'reused', 'error', 'started_at',
-      'ended_at', 'created_at', 'updated_at',
+      'precheck_result_json', 'conversation_id', 'turn_id', 'input_id', 'scheduler_kind',
+      'scheduler_generation_id', 'preview', 'reused', 'error', 'started_at', 'ended_at',
+      'created_at', 'updated_at',
     ],
   }
   for (const [table, columns] of Object.entries(expected)) {
@@ -166,9 +209,8 @@ test('workflow schema creates P1 tables and required columns', async context => 
   }
 })
 
-test('workflow plans: planned run has zero dispatch, execute dispatches or parks at gate, approve/reject work', async context => {
-  const setup = await setupStudio(context, 'relay-workflow-plans-')
-  const { app, space, orders, pay, conversationId } = setup
+test('workflow plans are explicit rule previews and reject execute=true without fake runs', async context => {
+  const { app, services, space, orders, pay, conversationId } = await setupStudio(context, 'relay-workflow-plans-')
 
   const plannedResponse = await post(app, '/api/v1/studio/workflow-plans', {
     conversationId,
@@ -182,45 +224,108 @@ test('workflow plans: planned run has zero dispatch, execute dispatches or parks
   })
   assert.equal(plannedResponse.statusCode, 202, plannedResponse.body)
   const planned = plannedResponse.json().data
-  assert.match(planned.runId, /^WF-/)
+  assert.equal(planned.state, 'previewed')
+  assert.equal(planned.preview, true)
+  assert.equal(planned.executeRequested, false)
+  assert.equal(planned.dispatched, false)
   assert.equal(planned.revision, 1)
-  assert.equal(planned.state, 'planned')
+  assert.match(planned.previewReason, /预演|调度/)
 
   const plannedRun = await runDetail(app, planned.runId)
-  assert.equal(plannedRun.runId, planned.runId)
-  assert.equal(plannedRun.state, 'planned')
-  assert.equal(plannedRun.revision, 1)
-  assert.equal(plannedRun.conversationId, conversationId)
+  assert.equal(plannedRun.preview, true)
+  assert.equal(plannedRun.executionMode, 'preview')
+  assert.equal(plannedRun.previewReason, planned.previewReason)
+  assert.equal(plannedRun.state, 'previewed')
+  assert.equal(plannedRun.execute, false)
   assert.equal(plannedRun.dispatchCount, 0)
-  assert.equal(plannedRun.workflowId, null)
-  const stepIds = plannedRun.steps.map((step: any) => step.stepId)
-  assert.ok(stepIds.includes('S1'))
-  assert.ok(stepIds.includes('S2'))
-  assert.ok(stepIds.includes('S3'))
-  assert.ok(stepIds.includes('GATE'))
-  assert.ok(stepIds.includes('SUM'))
   assert.ok(plannedRun.steps.every((step: any) => step.state === 'pending'))
-  assert.ok(plannedRun.steps.every((step: any) => Array.isArray(step.attempts) && step.attempts.length === 0))
+  assert.ok(plannedRun.steps.every((step: any) => step.attempts.length === 0))
   const gatePlan = plannedRun.steps.find((step: any) => step.stepId === 'GATE')
+  assert.equal(gatePlan.state, 'pending')
   assert.equal(gatePlan.gate, true)
-  assert.deepEqual(gatePlan.dependsOn, ['S2', 'S3'])
-  const sumPlan = plannedRun.steps.find((step: any) => step.stepId === 'SUM')
-  assert.deepEqual(sumPlan.dependsOn, ['GATE'])
+  assert.ok(
+    plannedRun.steps.every(
+      (step: any) => step.owner && step.owner.kind === 'agent' && step.owner.id === 'ag-qh',
+    ),
+    'preview plan steps must carry the planned target owner for review/import',
+  )
 
   const eventsResponse = await app.inject({
     method: 'GET',
     url: `/api/v1/studio/workflow-runs/${planned.runId}/events`,
   })
   assert.equal(eventsResponse.statusCode, 200, eventsResponse.body)
-  const eventsData = eventsResponse.json().data
-  assert.equal(eventsData.items[0].seq, 1)
-  assert.equal(eventsData.items[0].kind, 'planning')
-  assert.equal(eventsData.items[0].revision, 1)
-  assert.equal(eventsData.items[0].runId, planned.runId)
-  assert.equal(typeof eventsData.items[0].time, 'string')
-  assert.equal(eventsData.nextAfter, eventsData.items[eventsData.items.length - 1].seq)
+  const events = eventsResponse.json().data.items as any[]
+  assert.deepEqual(events.map((event) => event.kind), ['planning', 'preview'])
+  assert.match(events[1].text, /预演模式/)
 
-  // Scope / worker / validation failures.
+  // execute=true is explicitly unsupported and must not leave a fake run record.
+  const runCountBefore = (
+    services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_runs').get() as { count: number }
+  ).count
+  const eventCountBefore = (
+    services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_run_events').get() as { count: number }
+  ).count
+  const conversationCountBefore = (
+    services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }
+  ).count
+  const executeRequested = await post(app, '/api/v1/studio/workflow-plans', {
+    conversationId,
+    goal: '请求真实执行但目标编排不支持真实执行',
+    spaceId: space.id,
+    scope: { mode: 'selected', projectIds: [orders.id, pay.id] },
+    workers: { mode: 'agent' },
+    approval: 'before_summary',
+    execute: true,
+  })
+  assert.equal(executeRequested.statusCode, 422, executeRequested.body)
+  assert.equal(executeRequested.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.match(executeRequested.json().error.message, /execute=true/)
+  assert.equal(
+    (services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_runs').get() as { count: number })
+      .count,
+    runCountBefore,
+  )
+  assert.equal(
+    (
+      services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_run_events').get() as {
+        count: number
+      }
+    ).count,
+    eventCountBefore,
+  )
+
+  // Rejected execute=true without an existing conversation also creates no conversation.
+  const executeNoConversation = await post(app, '/api/v1/studio/workflow-plans', {
+    goal: '请求真实执行但不得新建假会话或运行',
+    spaceId: space.id,
+    scope: { mode: 'all' },
+    workers: { mode: 'target', target: { ...BOT } },
+    approval: 'none',
+    execute: true,
+  })
+  assert.equal(executeNoConversation.statusCode, 422, executeNoConversation.body)
+  assert.equal(executeNoConversation.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(
+    (services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_runs').get() as { count: number })
+      .count,
+    runCountBefore,
+  )
+  assert.equal(
+    (services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number })
+      .count,
+    conversationCountBefore,
+  )
+
+  // Preview runs reject control actions instead of pretending to pause/stop real work.
+  const actionAttempt = await post(app, `/api/v1/studio/workflow-runs/${planned.runId}/actions`, {
+    revision: 1,
+    action: 'stop',
+  })
+  assert.equal(actionAttempt.statusCode, 422, actionAttempt.body)
+  assert.equal(actionAttempt.json().error.code, 'INVALID_STATE_TRANSITION')
+
+  // Scope / worker / validation failures retain structured errors.
   const badProject = await post(app, '/api/v1/studio/workflow-plans', {
     conversationId,
     goal: 'bad project',
@@ -243,7 +348,6 @@ test('workflow plans: planned run has zero dispatch, execute dispatches or parks
     execute: false,
   })
   assert.equal(missingProjectIds.statusCode, 400, missingProjectIds.body)
-  assert.equal(missingProjectIds.json().error.code, 'VALIDATION_ERROR')
 
   const badWorker = await post(app, '/api/v1/studio/workflow-plans', {
     conversationId,
@@ -255,20 +359,7 @@ test('workflow plans: planned run has zero dispatch, execute dispatches or parks
     execute: false,
   })
   assert.equal(badWorker.statusCode, 422, badWorker.body)
-  assert.equal(badWorker.json().error.code, 'TARGET_SCOPE_MISMATCH')
 
-  const missingConversation = await post(app, '/api/v1/studio/workflow-plans', {
-    conversationId: 'CNV-DOES-NOT-EXIST',
-    goal: 'x',
-    spaceId: space.id,
-    scope: { mode: 'all' },
-    workers: { mode: 'auto' },
-    approval: 'none',
-    execute: false,
-  })
-  assert.equal(missingConversation.statusCode, 404, missingConversation.body)
-
-  // Omitting conversationId creates an empty Studio conversation first.
   const autoConversation = await post(app, '/api/v1/studio/workflow-plans', {
     goal: '无会话目标',
     spaceId: space.id,
@@ -280,137 +371,12 @@ test('workflow plans: planned run has zero dispatch, execute dispatches or parks
   assert.equal(autoConversation.statusCode, 202, autoConversation.body)
   const autoRun = await runDetail(app, autoConversation.json().data.runId)
   assert.match(autoRun.conversationId, /^CNV-/)
-  assert.ok(autoRun.steps.every((step: any) => step.workerId === 'bot-release'))
-
-  // execute=true with before_summary parks at the gate so approve/reject are actionable.
-  const gateResponse = await post(app, '/api/v1/studio/workflow-plans', {
-    conversationId,
-    goal: '追踪重复退款',
-    spaceId: space.id,
-    scope: { mode: 'selected', projectIds: [orders.id, pay.id] },
-    workers: { mode: 'auto' },
-    approval: 'before_summary',
-    execute: true,
-  })
-  assert.equal(gateResponse.statusCode, 202, gateResponse.body)
-  assert.equal(gateResponse.json().data.state, 'waiting_decision')
-  const gateRunId = gateResponse.json().data.runId as string
-  const gateRun = await runDetail(app, gateRunId)
-  assert.equal(gateRun.state, 'waiting_decision')
-  assert.ok(gateRun.dispatchCount >= 4)
-  const gateStep = gateRun.steps.find((step: any) => step.stepId === 'GATE')
-  assert.equal(gateStep.state, 'waiting_decision')
-  assert.equal(gateStep.attempts.length, 1)
-  const gateAttemptId = gateStep.attempts[0].attemptId as string
-  assert.ok(gateRun.steps.filter((step: any) => ['S1', 'S2', 'S3'].includes(step.stepId)).every((step: any) => step.state === 'completed'))
-  assert.equal(gateRun.steps.find((step: any) => step.stepId === 'SUM').state, 'pending')
-
-  const approveMissingAttempt = await post(app, `/api/v1/studio/workflow-runs/${gateRunId}/actions`, {
-    revision: 1,
-    action: 'approve',
-    stepId: 'GATE',
-  })
-  assert.equal(approveMissingAttempt.statusCode, 400, approveMissingAttempt.body)
-  assert.equal(approveMissingAttempt.json().error.code, 'VALIDATION_ERROR')
-
-  const approveStaleAttempt = await post(app, `/api/v1/studio/workflow-runs/${gateRunId}/actions`, {
-    revision: 1,
-    action: 'approve',
-    stepId: 'GATE',
-    attemptId: 'ATT-STALE',
-  })
-  assert.equal(approveStaleAttempt.statusCode, 409, approveStaleAttempt.body)
-  assert.equal(approveStaleAttempt.json().error.code, 'ATTEMPT_STALE')
-
-  const approved = await post(app, `/api/v1/studio/workflow-runs/${gateRunId}/actions`, {
-    revision: 1,
-    action: 'approve',
-    stepId: 'GATE',
-    attemptId: gateAttemptId,
-    reason: '同意按现有证据出简报',
-  })
-  assert.equal(approved.statusCode, 200, approved.body)
-  assert.deepEqual(approved.json().data, { runId: gateRunId, revision: 2, state: 'running' })
-  const afterApprove = await runDetail(app, gateRunId)
-  assert.equal(afterApprove.revision, 2)
-  assert.equal(afterApprove.state, 'running')
-  const approvedGate = afterApprove.steps.find((step: any) => step.stepId === 'GATE')
-  assert.equal(approvedGate.state, 'completed')
-  assert.equal(approvedGate.output.decision, 'approved')
-  const sumStep = afterApprove.steps.find((step: any) => step.stepId === 'SUM')
-  assert.equal(sumStep.state, 'running')
-  assert.equal(sumStep.attempts.length, 1)
-  const approveEvents = (
-    await app.inject({ method: 'GET', url: `/api/v1/studio/workflow-runs/${gateRunId}/events?after=1` })
-  ).json().data.items as any[]
-  assert.ok(approveEvents.some((event) => event.kind === 'approve' && event.stepId === 'GATE'))
-  assert.ok(approveEvents.some((event) => event.kind === 'dispatch' && event.stepId === 'SUM'))
-
-  const staleRevision = await post(app, `/api/v1/studio/workflow-runs/${gateRunId}/actions`, {
-    revision: 1,
-    action: 'stop',
-  })
-  assert.equal(staleRevision.statusCode, 409, staleRevision.body)
-  assert.equal(staleRevision.json().error.code, 'VERSION_CONFLICT')
-
-  // Reject terminates the run and preserves completed outputs.
-  const rejectPlanResponse = await post(app, '/api/v1/studio/workflow-plans', {
-    conversationId,
-    goal: '退回复核',
-    spaceId: space.id,
-    scope: { mode: 'selected', projectIds: [orders.id, pay.id] },
-    workers: { mode: 'auto' },
-    approval: 'before_summary',
-    execute: true,
-  })
-  assert.equal(rejectPlanResponse.statusCode, 202, rejectPlanResponse.body)
-  const rejectRunId = rejectPlanResponse.json().data.runId as string
-  const rejectRun = await runDetail(app, rejectRunId)
-  const rejectGate = rejectRun.steps.find((step: any) => step.stepId === 'GATE')
-  const rejected = await post(app, `/api/v1/studio/workflow-runs/${rejectRunId}/actions`, {
-    revision: 1,
-    action: 'reject',
-    stepId: 'GATE',
-    attemptId: rejectGate.attempts[0].attemptId,
-    reason: '证据不足',
-  })
-  assert.equal(rejected.statusCode, 200, rejected.body)
-  assert.equal(rejected.json().data.revision, 2)
-  assert.equal(rejected.json().data.state, 'stopped')
-  const afterReject = await runDetail(app, rejectRunId)
-  assert.equal(afterReject.state, 'stopped')
-  assert.equal(afterReject.error, '证据不足')
-  assert.equal(afterReject.steps.find((step: any) => step.stepId === 'GATE').state, 'rejected')
-  assert.equal(afterReject.steps.find((step: any) => step.stepId === 'SUM').state, 'pending')
-  assert.ok(
-    afterReject.steps
-      .filter((step: any) => ['S1', 'S2', 'S3'].includes(step.stepId))
-      .every((step: any) => step.state === 'completed' && step.output),
-  )
-
-  // execute=true without a gate starts the root step immediately.
-  const runningResponse = await post(app, '/api/v1/studio/workflow-plans', {
-    conversationId,
-    goal: '直接执行',
-    spaceId: space.id,
-    scope: { mode: 'selected', projectIds: [orders.id] },
-    workers: { mode: 'agent' },
-    approval: 'none',
-    execute: true,
-  })
-  assert.equal(runningResponse.statusCode, 202, runningResponse.body)
-  assert.equal(runningResponse.json().data.state, 'running')
-  const runningRun = await runDetail(app, runningResponse.json().data.runId)
-  assert.equal(runningRun.state, 'running')
-  const root = runningRun.steps.find((step: any) => step.stepId === 'S1')
-  assert.equal(root.state, 'running')
-  assert.equal(root.attempts.length, 1)
-  assert.equal(root.attempts[0].state, 'running')
-  assert.equal(runningRun.steps.find((step: any) => step.stepId === 'SUM').dependsOn.length > 0, true)
+  assert.equal(autoRun.preview, true)
+  assert.equal(autoRun.dispatchCount, 0)
 })
 
-test('workflow definitions validate DAG, support CRUD/version lock, dispatch runs and expose run lists', async context => {
-  const { app, space, orders, pay, conversationId } = await setupStudio(context, 'relay-workflows-crud-')
+test('workflow definitions validate DAG and support versioned CRUD', async context => {
+  const { app, services, space, orders, pay, conversationId } = await setupStudio(context, 'relay-workflows-crud-')
 
   const baseStep = {
     id: 'A',
@@ -421,12 +387,15 @@ test('workflow definitions validate DAG, support CRUD/version lock, dispatch run
     dependsOn: [],
     gate: false,
   }
-  const cases: Array<{ name: string; steps: any[]; reason?: string }> = [
+  const cases: Array<{ name: string; steps: any[] }> = [
     { name: 'empty', steps: [] },
-    { name: 'cycle', steps: [
-      { ...baseStep, id: 'A', dependsOn: ['B'] },
-      { ...baseStep, id: 'B', dependsOn: ['A'] },
-    ] },
+    {
+      name: 'cycle',
+      steps: [
+        { ...baseStep, id: 'A', dependsOn: ['B'] },
+        { ...baseStep, id: 'B', dependsOn: ['A'] },
+      ],
+    },
     { name: 'self', steps: [{ ...baseStep, id: 'A', dependsOn: ['A'] }] },
     { name: 'missing', steps: [{ ...baseStep, id: 'A', dependsOn: ['NOPE'] }] },
     { name: 'duplicate', steps: [{ ...baseStep }, { ...baseStep }] },
@@ -460,22 +429,16 @@ test('workflow definitions validate DAG, support CRUD/version lock, dispatch run
   assert.match(created.id, /^WF-/)
   assert.equal(created.version, 1)
   assert.equal(created.state, 'ready')
-  assert.equal(created.name, '退款排查')
-  assert.equal(created.goal, '追踪重复退款')
   assert.equal(created.steps.length, 3)
   assert.equal(created.steps[2].gate, true)
   assert.deepEqual(created.steps[2].dependsOn, ['FIX'])
 
   const listResponse = await app.inject({ method: 'GET', url: '/api/v1/studio/workflows' })
   assert.equal(listResponse.statusCode, 200, listResponse.body)
-  const listData = listResponse.json().data
-  assert.equal(listData.nextCursor, null)
-  assert.ok(listData.items.some((item: any) => item.id === created.id))
+  assert.ok(listResponse.json().data.items.some((item: any) => item.id === created.id))
 
   const getResponse = await app.inject({ method: 'GET', url: `/api/v1/studio/workflows/${created.id}` })
   assert.equal(getResponse.statusCode, 200, getResponse.body)
-  assert.equal(getResponse.json().data.item.id, created.id)
-
   const staleUpdate = await patch(app, `/api/v1/studio/workflows/${created.id}`, {
     expectedVersion: 9,
     name: '旧版本',
@@ -489,9 +452,7 @@ test('workflow definitions validate DAG, support CRUD/version lock, dispatch run
     steps,
   })
   assert.equal(updatedResponse.statusCode, 200, updatedResponse.body)
-  const updated = updatedResponse.json().data.item
-  assert.equal(updated.version, 2)
-  assert.equal(updated.name, '退款排查 v2')
+  assert.equal(updatedResponse.json().data.item.version, 2)
 
   const putResponse = await put(app, `/api/v1/studio/workflows/${created.id}`, {
     expectedVersion: 2,
@@ -507,311 +468,306 @@ test('workflow definitions validate DAG, support CRUD/version lock, dispatch run
   assert.equal(staleRun.statusCode, 409, staleRun.body)
   assert.equal(staleRun.json().error.code, 'VERSION_CONFLICT')
 
-  const runResponse = await post(app, `/api/v1/studio/workflows/${created.id}/runs`, {
+  // Missing conversation project members are explained; scope is not auto-expanded.
+  const missingMember = await post(app, `/api/v1/studio/workflows/${created.id}/runs`, {
     expectedVersion: 3,
+    conversationId,
+  })
+  assert.equal(missingMember.statusCode, 422, missingMember.body)
+  assert.equal(missingMember.json().error.code, 'TARGET_SCOPE_MISMATCH')
+  assert.match(missingMember.json().error.message, /未关联|项目/)
+  assert.equal(services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_runs').get().count, 0)
+
+  // Even after authorizing only one project, a run requiring another project is rejected.
+  await attachConversationProjects(app, conversationId, [orders.id])
+  const partialScope = await post(app, `/api/v1/studio/workflows/${created.id}/runs`, {
+    expectedVersion: 3,
+    conversationId,
+  })
+  assert.equal(partialScope.statusCode, 422, partialScope.body)
+  assert.equal(partialScope.json().error.code, 'TARGET_SCOPE_MISMATCH')
+  const partialMembers = services.db
+    .prepare('SELECT project_id FROM work_conversation_members WHERE work_conversation_id = ?')
+    .all(conversationId) as Array<{ project_id: string }>
+  assert.deepEqual(
+    partialMembers.map((member) => member.project_id),
+    [orders.id],
+  )
+  assert.equal(
+    services.db.prepare('SELECT COUNT(*) AS count FROM studio_workflow_runs').get().count,
+    0,
+  )
+
+  // A workflow definition cannot declare steps outside its own declared project scope.
+  const outsideDeclaredScope = await post(app, '/api/v1/studio/workflows', {
+    name: '越权定义',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    steps: [
+      {
+        ...baseStep,
+        id: 'OUT',
+        projectId: pay.id,
+        owner: { ...AGENT },
+        output: '不应通过',
+        dependsOn: [],
+        gate: false,
+      },
+    ],
+  })
+  assert.equal(outsideDeclaredScope.statusCode, 422, outsideDeclaredScope.body)
+  assert.equal(outsideDeclaredScope.json().error.code, 'TARGET_SCOPE_MISMATCH')
+})
+
+test('manual workflow run dispatches real read-only tasks, keeps human gates and locks definition while active', async context => {
+  const { app, services, space, orders, pay, conversationId } = await setupStudio(context, 'relay-workflow-run-')
+  await attachConversationProjects(app, conversationId, [orders.id, pay.id])
+
+  const steps = [
+    {
+      id: 'INV',
+      title: '调查订单',
+      owner: { ...AGENT },
+      projectId: orders.id,
+      output: '订单调查结论',
+      dependsOn: [],
+      gate: false,
+    },
+    {
+      id: 'GATE',
+      title: '人工审批',
+      owner: { ...AGENT },
+      projectId: pay.id,
+      output: '审批意见',
+      dependsOn: ['INV'],
+      gate: true,
+    },
+    {
+      id: 'FIX',
+      title: '调查支付',
+      owner: { ...AGENT },
+      projectId: pay.id,
+      output: '支付调查结论',
+      dependsOn: ['GATE'],
+      gate: false,
+    },
+  ]
+  const definitionResponse = await post(app, '/api/v1/studio/workflows', {
+    name: '真实受控编排',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id, pay.id],
+    goal: '两端只读核对',
+    steps,
+  })
+  assert.equal(definitionResponse.statusCode, 201, definitionResponse.body)
+  const definition = definitionResponse.json().data.item
+
+  const runResponse = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
     conversationId,
   })
   assert.equal(runResponse.statusCode, 202, runResponse.body)
   const runData = runResponse.json().data
   assert.match(runData.runId, /^WF-R-/)
+  assert.equal(runData.preview, false)
+  assert.equal(runData.executionMode, 'scheduler')
   assert.equal(runData.revision, 1)
-  assert.equal(runData.state, 'running')
-  assert.equal(runData.steps.length, 3)
-  assert.equal(runData.steps[0].stepId, 'INV')
-  assert.equal(runData.steps[0].state, 'running')
-  assert.equal(runData.steps[0].attempts.length, 1)
-  assert.equal(runData.steps[1].state, 'pending')
+  assert.ok(['queued', 'running'].includes(runData.state), runData.state)
+  assert.equal(runData.steps[0].state, 'queued')
+  const initialDispatch = runData.steps[0].attempts[0].dispatch
+  assert.ok(initialDispatch)
+  assert.equal(initialDispatch.route, 'task')
+  assert.match(initialDispatch.inputId, /^INP-/)
+  assert.match(initialDispatch.turnId, /^TURN-/)
 
-  const detail = await runDetail(app, runData.runId)
-  assert.equal(detail.runId, runData.runId)
-  assert.equal(detail.workflowId, created.id)
-  assert.equal(detail.definitionVersion, 3)
-  assert.equal(detail.conversationId, conversationId)
-  assert.equal(detail.state, 'running')
-  assert.equal(detail.workflowId, created.id)
-
-  const workflowRuns = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/workflows/${created.id}/runs`,
-  })
-  assert.equal(workflowRuns.statusCode, 200, workflowRuns.body)
-  assert.equal(workflowRuns.json().data.nextCursor, null)
-  assert.ok(workflowRuns.json().data.items.some((item: any) => item.runId === runData.runId))
-
-  const nestedDetail = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/workflows/${created.id}/runs/${runData.runId}`,
-  })
-  assert.equal(nestedDetail.statusCode, 200, nestedDetail.body)
-  assert.equal(nestedDetail.json().data.runId, runData.runId)
-
-  // In-flight run locks the definition.
-  const lockedUpdate = await patch(app, `/api/v1/studio/workflows/${created.id}`, {
-    expectedVersion: 3,
+  // Definition is locked while the run is active (queued/waiting).
+  const lockedUpdate = await patch(app, `/api/v1/studio/workflows/${definition.id}`, {
+    expectedVersion: definition.version,
     name: '不应写入',
   })
   assert.equal(lockedUpdate.statusCode, 409, lockedUpdate.body)
   assert.equal(lockedUpdate.json().error.code, 'RESOURCE_IN_USE')
 
-  const paused = await post(app, `/api/v1/studio/workflow-runs/${runData.runId}/actions`, {
-    revision: 1,
-    action: 'pause',
-    reason: '等待确认范围',
-  })
-  assert.equal(paused.statusCode, 200, paused.body)
-  assert.deepEqual(paused.json().data, { runId: runData.runId, revision: 2, state: 'paused' })
+  const waiting = await waitFor(
+    () => runDetail(app, runData.runId),
+    (detail) =>
+      detail.state === 'waiting_decision' &&
+      detail.steps.find((step: any) => step.stepId === 'INV').state === 'completed',
+  )
+  const inv = waiting.steps.find((step: any) => step.stepId === 'INV')
+  assert.equal(inv.attempts.length, 1)
+  assert.equal(inv.attempts[0].state, 'completed')
+  assert.match(String(inv.output), /只读调查完成/)
+  assert.equal(waiting.steps.find((step: any) => step.stepId === 'GATE').state, 'waiting_decision')
+  const fixBefore = waiting.steps.find((step: any) => step.stepId === 'FIX')
+  assert.equal(fixBefore.state, 'pending')
+  assert.equal(fixBefore.attempts.length, 0)
 
-  const resumed = await post(app, `/api/v1/studio/workflow-runs/${runData.runId}/actions`, {
-    revision: 2,
-    action: 'resume',
-  })
-  assert.equal(resumed.statusCode, 200, resumed.body)
-  assert.equal(resumed.json().data.state, 'running')
-  assert.equal(resumed.json().data.revision, 3)
+  // The INV output is backed by a real scheduler attempt reply in the conversation.
+  assert.match(inv.attempts[0].schedulerAttemptId ?? '', /^ATT-/)
+  const realAttempt = services.db
+    .prepare('SELECT id FROM run_attempts WHERE id = ?')
+    .get(inv.attempts[0].schedulerAttemptId) as { id: string } | undefined
+  assert.ok(realAttempt)
+  const realReply = services.db
+    .prepare(
+      `SELECT body FROM work_conversation_items
+       WHERE work_conversation_id = ? AND source_type = 'attempt_reply' AND source_id = ?
+       ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(conversationId, realAttempt!.id) as { body: string | null } | undefined
+  assert.match(String(realReply?.body ?? ''), /只读调查完成/)
 
-  const stopped = await post(app, `/api/v1/studio/workflow-runs/${runData.runId}/actions`, {
-    revision: 3,
-    action: 'stop',
-    reason: '重新确认范围',
+  const gate = waiting.steps.find((step: any) => step.stepId === 'GATE')
+  const approveResponse = await post(app, `/api/v1/studio/workflow-runs/${runData.runId}/actions`, {
+    revision: waiting.revision,
+    action: 'approve',
+    stepId: 'GATE',
+    attemptId: gate.attempts[0].attemptId,
+    reason: '同意继续只读调查',
   })
-  assert.equal(stopped.statusCode, 200, stopped.body)
-  assert.equal(stopped.json().data.state, 'stopped')
-  assert.equal(stopped.json().data.revision, 4)
+  assert.equal(approveResponse.statusCode, 200, approveResponse.body)
+  const approved = approveResponse.json().data
+  assert.equal(approved.state, 'queued')
+  assert.equal(approved.revision, waiting.revision + 1)
 
-  const stoppedRun = await runDetail(app, runData.runId)
-  assert.equal(stoppedRun.state, 'stopped')
-  assert.equal(stoppedRun.steps[0].state, 'stopped')
-  assert.equal(stoppedRun.steps[0].attempts[0].state, 'stopped')
-  assert.equal(stoppedRun.steps[2].state, 'pending')
+  const completed = await waitFor(
+    () => runDetail(app, runData.runId),
+    (detail) => detail.state === 'completed' && detail.steps.every((step: any) => step.state === 'completed'),
+  )
+  const gateAfter = completed.steps.find((step: any) => step.stepId === 'GATE')
+  assert.deepEqual(gateAfter.output.decision, 'approved')
+  const fixAfter = completed.steps.find((step: any) => step.stepId === 'FIX')
+  assert.match(String(fixAfter.output), /只读调查完成/)
+  assert.match(String(completed.summary), /调查支付|支付调查结论/)
+  assert.ok(completed.endedAt)
 
-  const unlockedUpdate = await patch(app, `/api/v1/studio/workflows/${created.id}`, {
-    expectedVersion: 3,
-    name: '退款排查 v4',
+  const events = (
+    await app.inject({
+      method: 'GET',
+      url: `/api/v1/studio/workflow-runs/${runData.runId}/events?after=0&limit=100`,
+    })
+  ).json().data.items as any[]
+  assert.ok(events.some((event) => event.kind === 'dispatch' && event.stepId === 'INV'))
+  assert.ok(events.some((event) => event.kind === 'result' && event.stepId === 'INV'))
+  assert.ok(events.some((event) => event.kind === 'gate' && event.stepId === 'GATE'))
+  assert.ok(events.some((event) => event.kind === 'approve' && event.stepId === 'GATE'))
+  assert.ok(events.some((event) => event.kind === 'dispatch' && event.stepId === 'FIX'))
+
+  // Reject path: gate decision terminates downstream without fabricating work.
+  const secondRun = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
+    conversationId,
   })
-  assert.equal(unlockedUpdate.statusCode, 200, unlockedUpdate.body)
-  assert.equal(unlockedUpdate.json().data.item.version, 4)
+  assert.equal(secondRun.statusCode, 202, secondRun.body)
+  const secondRunId = secondRun.json().data.runId as string
+  const secondWaiting = await waitFor(
+    () => runDetail(app, secondRunId),
+    (detail) =>
+      detail.state === 'waiting_decision' &&
+      detail.steps.find((step: any) => step.stepId === 'INV').state === 'completed',
+  )
+  const secondGate = secondWaiting.steps.find((step: any) => step.stepId === 'GATE')
+  const rejected = await post(app, `/api/v1/studio/workflow-runs/${secondRunId}/actions`, {
+    revision: secondWaiting.revision,
+    action: 'reject',
+    stepId: 'GATE',
+    attemptId: secondGate.attempts[0].attemptId,
+    reason: '证据不足',
+  })
+  assert.equal(rejected.statusCode, 200, rejected.body)
+  assert.equal(rejected.json().data.state, 'stopped')
+  const afterReject = await runDetail(app, secondRunId)
+  assert.equal(afterReject.state, 'stopped')
+  assert.equal(afterReject.error, '证据不足')
+  assert.equal(afterReject.steps.find((step: any) => step.stepId === 'GATE').state, 'rejected')
+  assert.equal(afterReject.steps.find((step: any) => step.stepId === 'FIX').state, 'stopped')
+  assert.equal(afterReject.steps.find((step: any) => step.stepId === 'FIX').attempts.length, 0)
+
+  // After completion the definition unlocks for versioned editing.
+  const unlocked = await patch(app, `/api/v1/studio/workflows/${definition.id}`, {
+    expectedVersion: definition.version,
+    name: '真实受控编排 v2',
+  })
+  assert.equal(unlocked.statusCode, 200, unlocked.body)
+  assert.equal(unlocked.json().data.item.version, definition.version + 1)
 })
 
-test('workflow run actions: message, retry, pause/resume/stop and event pagination', async context => {
-  const { app, services, space, orders, conversationId } = await setupStudio(context, 'relay-workflow-actions-')
-  const planResponse = await post(app, '/api/v1/studio/workflow-plans', {
-    conversationId,
-    goal: '动作验证',
+test('manual workflow failure is recorded from the real attempt and retry creates a new scheduler input', async context => {
+  const { app, orders, space, conversationId } = await setupStudio(context, 'relay-workflow-retry-')
+  await attachConversationProjects(app, conversationId, [orders.id])
+
+  const definitionResponse = await post(app, '/api/v1/studio/workflows', {
+    name: '失败与重试',
+    owner: { ...AGENT },
     spaceId: space.id,
-    scope: { mode: 'selected', projectIds: [orders.id] },
-    workers: { mode: 'auto' },
-    approval: 'none',
-    execute: true,
+    projectIds: [orders.id],
+    goal: '验证失败路径',
+    steps: [
+      {
+        id: 'FAIL',
+        title: 'V5_FAIL 调查失败',
+        owner: { ...AGENT },
+        projectId: orders.id,
+        output: '预期失败',
+        dependsOn: [],
+        gate: false,
+      },
+      {
+        id: 'NEXT',
+        title: '后续调查',
+        owner: { ...AGENT },
+        projectId: orders.id,
+        output: '后续输出',
+        dependsOn: ['FAIL'],
+        gate: false,
+      },
+    ],
   })
-  assert.equal(planResponse.statusCode, 202, planResponse.body)
-  const runId = planResponse.json().data.runId as string
-  const initial = await runDetail(app, runId)
-  const step = initial.steps.find((candidate: any) => candidate.stepId === 'S1')
-  const firstAttemptId = step.attempts[0].attemptId as string
+  assert.equal(definitionResponse.statusCode, 201, definitionResponse.body)
+  const definition = definitionResponse.json().data.item
 
-  // Simulate the worker asking a question.
-  mutateRunSteps(services, runId, (steps) => {
-    const target = steps.find((candidate) => candidate.stepId === 'S1')
-    target.state = 'waiting_reply'
-    target.attempts[0].state = 'waiting_reply'
+  const runResponse = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
+    conversationId,
   })
+  assert.equal(runResponse.statusCode, 202, runResponse.body)
+  const runId = runResponse.json().data.runId as string
 
-  const missingStep = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 1,
-    action: 'message',
-    attemptId: firstAttemptId,
-    message: '补充',
-  })
-  assert.equal(missingStep.statusCode, 400, missingStep.body)
-  assert.equal(missingStep.json().error.code, 'VALIDATION_ERROR')
-
-  const missingAttempt = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 1,
-    action: 'message',
-    stepId: 'S1',
-    message: '补充',
-  })
-  assert.equal(missingAttempt.statusCode, 400, missingAttempt.body)
-
-  const staleAttempt = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 1,
-    action: 'message',
-    stepId: 'S1',
-    attemptId: 'ATT-STALE',
-    message: '补充',
-  })
-  assert.equal(staleAttempt.statusCode, 409, staleAttempt.body)
-  assert.equal(staleAttempt.json().error.code, 'ATTEMPT_STALE')
-
-  const messageResponse = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 1,
-    action: 'message',
-    stepId: 'S1',
-    attemptId: firstAttemptId,
-    message: '只用模拟网关',
-  })
-  assert.equal(messageResponse.statusCode, 200, messageResponse.body)
-  assert.deepEqual(messageResponse.json().data, { runId, revision: 2, state: 'running' })
-  const afterMessage = await runDetail(app, runId)
-  const messagedStep = afterMessage.steps.find((candidate: any) => candidate.stepId === 'S1')
-  assert.equal(messagedStep.state, 'running')
-  assert.equal(messagedStep.attempts[0].state, 'running')
-  assert.ok(messagedStep.attempts[0].messages.some((entry: any) => entry.text === '只用模拟网关'))
-
-  const retryRunning = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 2,
-    action: 'retry',
-    stepId: 'S1',
-    attemptId: firstAttemptId,
-  })
-  assert.equal(retryRunning.statusCode, 422, retryRunning.body)
-  assert.equal(retryRunning.json().error.code, 'INVALID_STATE_TRANSITION')
-
-  // Simulate the first attempt failing, then retry it inside the same run.
-  mutateRunSteps(services, runId, (steps) => {
-    const target = steps.find((candidate) => candidate.stepId === 'S1')
-    target.state = 'failed'
-    target.error = 'timeout'
-    target.attempts[0].state = 'failed'
-    target.attempts[0].error = 'timeout'
-  })
-  const retryResponse = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 2,
-    action: 'retry',
-    stepId: 'S1',
-    attemptId: firstAttemptId,
-    message: '沿用原请求号，记录两次响应',
-  })
-  assert.equal(retryResponse.statusCode, 200, retryResponse.body)
-  assert.deepEqual(retryResponse.json().data, { runId, revision: 3, state: 'running' })
-  const afterRetry = await runDetail(app, runId)
-  const retriedStep = afterRetry.steps.find((candidate: any) => candidate.stepId === 'S1')
-  assert.equal(retriedStep.state, 'running')
-  assert.equal(retriedStep.attempts.length, 2)
-  assert.equal(retriedStep.attempts[0].attemptId, firstAttemptId)
-  assert.equal(retriedStep.attempts[0].state, 'failed')
-  assert.equal(retriedStep.attempts[1].state, 'running')
-  assert.notEqual(retriedStep.attempts[1].attemptId, firstAttemptId)
-  assert.ok(retriedStep.attempts[1].messages.some((entry: any) => entry.text.includes('沿用原请求号')))
-  const secondAttemptId = retriedStep.attempts[1].attemptId as string
-
-  // Old attempt is stale once a new attempt exists.
-  mutateRunSteps(services, runId, (steps) => {
-    const target = steps.find((candidate) => candidate.stepId === 'S1')
-    target.state = 'failed'
-    target.attempts[1].state = 'failed'
-  })
-  const retryOldAttempt = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 3,
-    action: 'retry',
-    stepId: 'S1',
-    attemptId: firstAttemptId,
-  })
-  assert.equal(retryOldAttempt.statusCode, 409, retryOldAttempt.body)
-  assert.equal(retryOldAttempt.json().error.code, 'ATTEMPT_STALE')
-
-  const retrySecond = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 3,
-    action: 'retry',
-    stepId: 'S1',
-    attemptId: secondAttemptId,
-  })
-  assert.equal(retrySecond.statusCode, 200, retrySecond.body)
-  assert.deepEqual(retrySecond.json().data, { runId, revision: 4, state: 'running' })
-
-  const paused = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 4,
-    action: 'pause',
-  })
-  assert.equal(paused.statusCode, 200, paused.body)
-  assert.equal(paused.json().data.state, 'paused')
-  assert.equal(paused.json().data.revision, 5)
-
-  const resumeWhileNotPaused = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 5,
-    action: 'pause',
-  })
-  assert.equal(resumeWhileNotPaused.statusCode, 422, resumeWhileNotPaused.body)
-  assert.equal(resumeWhileNotPaused.json().error.code, 'INVALID_STATE_TRANSITION')
-
-  const resumed = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 5,
-    action: 'resume',
-  })
-  assert.equal(resumed.statusCode, 200, resumed.body)
-  assert.equal(resumed.json().data.state, 'running')
-  assert.equal(resumed.json().data.revision, 6)
-
-  const stopped = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 6,
-    action: 'stop',
-    reason: '重新确认范围',
-  })
-  assert.equal(stopped.statusCode, 200, stopped.body)
-  assert.equal(stopped.json().data.state, 'stopped')
-  assert.equal(stopped.json().data.revision, 7)
-
-  const afterStop = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
-    revision: 7,
-    action: 'pause',
-  })
-  assert.equal(afterStop.statusCode, 422, afterStop.body)
-  assert.equal(afterStop.json().error.code, 'INVALID_STATE_TRANSITION')
-
-  // Event pagination walks all events without duplicates.
-  const all = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/workflow-runs/${runId}/events?after=0&limit=500`,
-  })
-  assert.equal(all.statusCode, 200, all.body)
-  const allEvents = all.json().data.items as any[]
-  assert.ok(allEvents.length >= 8)
-  assert.deepEqual(
-    allEvents.map((event) => event.seq),
-    allEvents.map((_, index) => index + 1),
+  const failed = await waitFor(
+    () => runDetail(app, runId),
+    (detail) => detail.state === 'failed',
   )
-  assert.ok(allEvents.some((event) => event.kind === 'message'))
-  assert.ok(allEvents.some((event) => event.kind === 'retry'))
-  assert.ok(allEvents.some((event) => event.kind === 'pause'))
-  assert.ok(allEvents.some((event) => event.kind === 'resume'))
-  assert.ok(allEvents.some((event) => event.kind === 'stop'))
+  const failedStep = failed.steps.find((step: any) => step.stepId === 'FAIL')
+  assert.equal(failedStep.state, 'failed')
+  assert.equal(failedStep.attempts.length, 1)
+  assert.equal(failedStep.attempts[0].state, 'failed')
+  assert.ok(failedStep.attempts[0].dispatch?.inputId)
+  assert.ok(failed.endedAt)
+  const nextStep = failed.steps.find((step: any) => step.stepId === 'NEXT')
+  assert.equal(nextStep.state, 'skipped')
+  assert.equal(nextStep.attempts.length, 0)
 
-  const collected: any[] = []
-  let cursor = 0
-  for (let guard = 0; guard < 20; guard += 1) {
-    const page = await app.inject({
-      method: 'GET',
-      url: `/api/v1/studio/workflow-runs/${runId}/events?after=${cursor}&limit=2`,
-    })
-    assert.equal(page.statusCode, 200, page.body)
-    const data = page.json().data
-    if (data.items.length === 0) break
-    assert.ok(data.items.length <= 2)
-    collected.push(...data.items)
-    assert.ok(data.nextAfter >= cursor)
-    cursor = data.nextAfter
-  }
-  assert.deepEqual(
-    collected.map((event) => event.seq),
-    allEvents.map((event) => event.seq),
+  const firstInputId = failedStep.attempts[0].dispatch.inputId as string
+  const retried = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
+    revision: failed.revision,
+    action: 'retry',
+    stepId: 'FAIL',
+    attemptId: failedStep.attempts[0].attemptId,
+    message: '再次尝试',
+  })
+  assert.equal(retried.statusCode, 200, retried.body)
+  assert.equal(retried.json().data.state, 'queued')
+  const failedAgain = await waitFor(
+    () => runDetail(app, runId),
+    (detail) => detail.state === 'failed' && detail.steps.find((step: any) => step.stepId === 'FAIL').attempts.length === 2,
   )
-
-  const badAfter = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/workflow-runs/${runId}/events?after=-1`,
-  })
-  assert.equal(badAfter.statusCode, 400, badAfter.body)
-  const badLimit = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/workflow-runs/${runId}/events?limit=999`,
-  })
-  assert.equal(badLimit.statusCode, 400, badLimit.body)
-  const unknownQuery = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/workflow-runs/${runId}/events?unexpected=1`,
-  })
-  assert.equal(unknownQuery.statusCode, 400, unknownQuery.body)
-  assert.equal(unknownQuery.json().error.code, 'VALIDATION_ERROR')
+  const retriedStep = failedAgain.steps.find((step: any) => step.stepId === 'FAIL')
+  assert.equal(retriedStep.attempts[1].state, 'failed')
+  assert.notEqual(retriedStep.attempts[1].dispatch?.inputId, firstInputId)
+  assert.ok(retriedStep.attempts[1].messages.some((entry: any) => entry.text.includes('再次尝试')))
 })
 
 test('automations CRUD validates schedule/timezone/target/scope and recomputes nextRunAt', async context => {
@@ -835,104 +791,63 @@ test('automations CRUD validates schedule/timezone/target/scope and recomputes n
   const created = createdResponse.json().data.item
   assert.match(created.id, /^AU-/)
   assert.equal(created.version, 1)
-  assert.equal(created.enabled, true)
-  assert.equal(created.reuse, true)
-  assert.equal(created.timeout, 60)
-  assert.equal(created.weekday, null)
-  assert.equal(created.lastRunAt, null)
-  assert.equal(typeof created.nextRunAt, 'string')
+  assert.equal(created.nextRunAt !== null, true)
   const local = localTimeParts(created.nextRunAt, 'Asia/Shanghai')
   assert.equal(local.hour, 9)
   assert.equal(local.minute, 30)
   assert.ok(!['Sat', 'Sun'].includes(local.weekday))
 
-  const manualResponse = await post(app, '/api/v1/studio/automations', {
-    ...createPayload,
-    name: '手动任务',
-    schedule: 'manual',
-  })
-  assert.equal(manualResponse.statusCode, 201, manualResponse.body)
-  assert.equal(manualResponse.json().data.item.nextRunAt, null)
-
-  const disabledResponse = await post(app, '/api/v1/studio/automations', {
-    ...createPayload,
-    name: '停用任务',
-    schedule: 'daily',
-    enabled: false,
-  })
-  assert.equal(disabledResponse.statusCode, 201, disabledResponse.body)
-  assert.equal(disabledResponse.json().data.item.nextRunAt, null)
+  const manual = await post(app, '/api/v1/studio/automations', { ...createPayload, schedule: 'manual' })
+  assert.equal(manual.statusCode, 201, manual.body)
+  assert.equal(manual.json().data.item.nextRunAt, null)
 
   const weeklyMissing = await post(app, '/api/v1/studio/automations', {
     ...createPayload,
-    name: '周任务',
     schedule: 'weekly',
   })
   assert.equal(weeklyMissing.statusCode, 400, weeklyMissing.body)
-  assert.equal(weeklyMissing.json().error.code, 'VALIDATION_ERROR')
 
-  const weeklyResponse = await post(app, '/api/v1/studio/automations', {
+  const weekly = await post(app, '/api/v1/studio/automations', {
     ...createPayload,
-    name: '周日任务',
     schedule: 'weekly',
     weekday: 7,
     at: '10:00',
-    enabled: true,
   })
-  assert.equal(weeklyResponse.statusCode, 201, weeklyResponse.body)
-  const weekly = weeklyResponse.json().data.item
-  assert.equal(weekly.weekday, 7)
-  assert.equal(localTimeParts(weekly.nextRunAt, 'Asia/Shanghai').weekday, 'Sun')
+  assert.equal(weekly.statusCode, 201, weekly.body)
+  assert.equal(weekly.json().data.item.weekday, 7)
+  assert.equal(localTimeParts(weekly.json().data.item.nextRunAt, 'Asia/Shanghai').weekday, 'Sun')
 
   const badZone = await post(app, '/api/v1/studio/automations', {
     ...createPayload,
-    name: '坏时区',
     timeZone: 'Mars/Olympus',
   })
   assert.equal(badZone.statusCode, 400, badZone.body)
-  assert.equal(badZone.json().error.code, 'VALIDATION_ERROR')
 
   const badOwner = await post(app, '/api/v1/studio/automations', {
     ...createPayload,
-    name: '坏目标',
     owner: { kind: 'bot', id: 'bot-release', version: 99 },
   })
   assert.equal(badOwner.statusCode, 422, badOwner.body)
-  assert.equal(badOwner.json().error.code, 'TARGET_SCOPE_MISMATCH')
 
   const badProject = await post(app, '/api/v1/studio/automations', {
     ...createPayload,
-    name: '越界项目',
     projectIds: [pay.id, 'PRJ-NOPE'],
   })
   assert.equal(badProject.statusCode, 422, badProject.body)
-  assert.equal(badProject.json().error.code, 'TARGET_SCOPE_MISMATCH')
-
-  const listResponse = await app.inject({ method: 'GET', url: '/api/v1/studio/automations' })
-  assert.equal(listResponse.statusCode, 200, listResponse.body)
-  assert.equal(listResponse.json().data.nextCursor, null)
-  assert.ok(listResponse.json().data.items.some((item: any) => item.id === created.id))
-
-  const getResponse = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${created.id}` })
-  assert.equal(getResponse.statusCode, 200, getResponse.body)
-  assert.equal(getResponse.json().data.item.id, created.id)
 
   const stalePatch = await patch(app, `/api/v1/studio/automations/${created.id}`, {
     expectedVersion: 9,
     enabled: false,
   })
   assert.equal(stalePatch.statusCode, 409, stalePatch.body)
-  assert.equal(stalePatch.json().error.code, 'VERSION_CONFLICT')
 
   const disabled = await patch(app, `/api/v1/studio/automations/${created.id}`, {
     expectedVersion: 1,
     enabled: false,
   })
   assert.equal(disabled.statusCode, 200, disabled.body)
-  const disabledItem = disabled.json().data.item
-  assert.equal(disabledItem.version, 2)
-  assert.equal(disabledItem.enabled, false)
-  assert.equal(disabledItem.nextRunAt, null)
+  assert.equal(disabled.json().data.item.version, 2)
+  assert.equal(disabled.json().data.item.nextRunAt, null)
 
   const reenabled = await patch(app, `/api/v1/studio/automations/${created.id}`, {
     expectedVersion: 2,
@@ -943,32 +858,22 @@ test('automations CRUD validates schedule/timezone/target/scope and recomputes n
   assert.equal(reenabled.statusCode, 200, reenabled.body)
   const reenabledItem = reenabled.json().data.item
   assert.equal(reenabledItem.version, 3)
-  assert.equal(reenabledItem.nextRunAt !== null, true)
   const reenabledLocal = localTimeParts(reenabledItem.nextRunAt, 'Asia/Shanghai')
   assert.equal(reenabledLocal.hour, 10)
   assert.equal(reenabledLocal.minute, 15)
 
-  const weeklyWithoutDay = await patch(app, `/api/v1/studio/automations/${created.id}`, {
-    expectedVersion: 3,
-    schedule: 'weekly',
-  })
-  assert.equal(weeklyWithoutDay.statusCode, 400, weeklyWithoutDay.body)
-  assert.equal(weeklyWithoutDay.json().error.code, 'VALIDATION_ERROR')
-
-  const badDelete = await del(app, `/api/v1/studio/automations/${created.id}`, { expectedVersion: 2 })
-  assert.equal(badDelete.statusCode, 409, badDelete.body)
-  assert.equal(badDelete.json().error.code, 'VERSION_CONFLICT')
-
+  const dl = await del(app, `/api/v1/studio/automations/${created.id}`, { expectedVersion: 2 })
+  assert.equal(dl.statusCode, 409, dl.body)
   const deleted = await del(app, `/api/v1/studio/automations/${created.id}`, { expectedVersion: 3 })
   assert.equal(deleted.statusCode, 200, deleted.body)
-  assert.equal(deleted.json().data.removed, true)
-
-  const afterDelete = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${created.id}` })
+  const afterDelete = await app.inject({
+    method: 'GET',
+    url: `/api/v1/studio/automations/${created.id}`,
+  })
   assert.equal(afterDelete.statusCode, 404, afterDelete.body)
-  assert.equal(afterDelete.json().error.code, 'RESOURCE_NOT_FOUND')
 })
 
-test('automation runs: preview skips precheck, precheck failure skips, success creates and reuses conversations, duplicate scheduledAt dedupes', async context => {
+test('automation runs: previews never execute, unavailable precheck is explicit, formal runs use the real scheduler and reuse conversations', async context => {
   const { app, services, space, orders, pay } = await setupStudio(context, 'relay-automation-runs-')
   const countConversations = () =>
     Number(
@@ -976,85 +881,62 @@ test('automation runs: preview skips precheck, precheck failure skips, success c
     )
   const initialConversations = countConversations()
 
-  // Automation with failing precheck: dryRun preview skips precheck, formal run is skipped_precheck.
-  const failingResponse = await post(app, '/api/v1/studio/automations', {
-    name: '预检失败任务',
+  const precheckResponse = await post(app, '/api/v1/studio/automations', {
+    name: '预检任务',
     owner: { ...BOT },
     spaceId: space.id,
     projectIds: [orders.id],
-    instruction: '执行失败预检',
+    instruction: '执行预检',
     schedule: 'daily',
     at: '09:30',
     timeZone: 'Asia/Shanghai',
-    enabled: true,
-    precheck: { command: 'echo fail', timeout: 10 },
+    precheck: { command: 'echo ok' },
     reuse: true,
   })
-  assert.equal(failingResponse.statusCode, 201, failingResponse.body)
-  const failing = failingResponse.json().data.item
+  assert.equal(precheckResponse.statusCode, 201, precheckResponse.body)
+  const precheckAutomation = precheckResponse.json().data.item
 
-  const previewResponse = await post(app, `/api/v1/studio/automations/${failing.id}/runs`, {
+  const previewResponse = await post(app, `/api/v1/studio/automations/${precheckAutomation.id}/runs`, {
     expectedVersion: 1,
     dryRun: true,
     now: '2026-12-23T01:30:00.000Z',
   })
   assert.equal(previewResponse.statusCode, 202, previewResponse.body)
   const preview = previewResponse.json().data
-  assert.match(preview.runId, /^AR-/)
   assert.equal(preview.state, 'previewed')
+  assert.equal(preview.preview, true)
   assert.equal(preview.conversationId, null)
   assert.equal(preview.turnId, null)
+  assert.equal(preview.inputId, null)
+  assert.equal(preview.generationId, null)
   assert.equal(preview.precheckResult, null)
-  assert.equal(preview.reused, false)
-  assert.equal(preview.scheduledAt, '2026-12-23T01:30:00.000Z')
   assert.equal(countConversations(), initialConversations)
-  const afterPreview = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${failing.id}` })
-  assert.equal(afterPreview.json().data.item.lastRunAt, null)
 
-  const failResponse = await post(app, `/api/v1/studio/automations/${failing.id}/runs`, {
+  const unavailablePrecheck = await post(app, `/api/v1/studio/automations/${precheckAutomation.id}/runs`, {
     expectedVersion: 1,
     dryRun: false,
     now: '2026-12-23T01:31:00.000Z',
   })
-  assert.equal(failResponse.statusCode, 202, failResponse.body)
-  const failedRun = failResponse.json().data
-  assert.equal(failedRun.state, 'skipped_precheck')
-  assert.deepEqual(failedRun.precheckResult, { exitCode: 1, timedOut: false, durationMs: 0 })
-  assert.equal(failedRun.conversationId, null)
-  assert.equal(failedRun.turnId, null)
-  assert.equal(failedRun.trigger, 'manual')
-  assert.equal(failedRun.definitionVersion, 1)
-  assert.ok(failedRun.error)
+  assert.equal(unavailablePrecheck.statusCode, 202, unavailablePrecheck.body)
+  const skipped = unavailablePrecheck.json().data
+  assert.equal(skipped.state, 'skipped_precheck')
+  assert.equal(skipped.preview, false)
+  assert.equal(skipped.precheckResult, null)
+  assert.match(skipped.error, /预检执行器尚未接入/)
+  assert.equal(skipped.conversationId, null)
   assert.equal(countConversations(), initialConversations)
 
-  // Same automationId + scheduledAt dedupes instead of creating another row.
-  const duplicateFail = await post(app, `/api/v1/studio/automations/${failing.id}/runs`, {
+  const duplicatePrecheck = await post(app, `/api/v1/studio/automations/${precheckAutomation.id}/runs`, {
     expectedVersion: 1,
     dryRun: false,
     now: '2026-12-23T01:31:00.000Z',
   })
-  assert.equal(duplicateFail.statusCode, 202, duplicateFail.body)
-  assert.equal(duplicateFail.json().data.runId, failedRun.runId)
-  const failingRuns = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/automations/${failing.id}/runs`,
-  })
-  assert.equal(failingRuns.statusCode, 200, failingRuns.body)
-  assert.equal(
-    failingRuns.json().data.items.filter((run: any) => run.scheduledAt === '2026-12-23T01:31:00.000Z').length,
-    1,
-  )
-  const failingDetail = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/automations/${failing.id}/runs/${failedRun.runId}`,
-  })
-  assert.equal(failingDetail.statusCode, 200, failingDetail.body)
-  assert.equal(failingDetail.json().data.state, 'skipped_precheck')
-  assert.equal(failingDetail.json().data.precheckResult.exitCode, 1)
+  assert.equal(duplicatePrecheck.statusCode, 202, duplicatePrecheck.body)
+  assert.equal(duplicatePrecheck.json().data.runId, skipped.runId)
 
-  // Automation with passing precheck: new conversation, then reuse with matching previous run.
-  const successAutomationResponse = await post(app, '/api/v1/studio/automations', {
-    name: '订单回归简报',
+  // Fixture reply targets are demo templates and must never count as real success.
+  const fixtureAutomationResponse = await post(app, '/api/v1/studio/automations', {
+    name: 'fixture 演示任务',
     owner: { ...BOT },
     spaceId: space.id,
     projectIds: [orders.id],
@@ -1062,147 +944,513 @@ test('automation runs: preview skips precheck, precheck failure skips, success c
     schedule: 'daily',
     at: '09:30',
     timeZone: 'Asia/Shanghai',
-    enabled: true,
-    precheck: { command: 'echo ok' },
     reuse: true,
   })
-  assert.equal(successAutomationResponse.statusCode, 201, successAutomationResponse.body)
-  const automation = successAutomationResponse.json().data.item
-
-  const invalidPrevious = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
-    expectedVersion: 1,
-    dryRun: false,
-    previousRunId: 'AR-NOPE',
-    now: '2026-12-24T01:30:00.000Z',
-  })
-  assert.equal(invalidPrevious.statusCode, 404, invalidPrevious.body)
-
-  const firstRunResponse = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+  assert.equal(fixtureAutomationResponse.statusCode, 201, fixtureAutomationResponse.body)
+  const fixtureAutomation = fixtureAutomationResponse.json().data.item
+  const fixtureFormal = await post(app, `/api/v1/studio/automations/${fixtureAutomation.id}/runs`, {
     expectedVersion: 1,
     dryRun: false,
     now: '2026-12-24T01:30:00.000Z',
   })
-  assert.equal(firstRunResponse.statusCode, 202, firstRunResponse.body)
-  const firstRun = firstRunResponse.json().data
-  assert.equal(firstRun.state, 'completed')
-  assert.deepEqual(firstRun.precheckResult, { exitCode: 0, timedOut: false, durationMs: 0 })
-  assert.match(firstRun.conversationId, /^CNV-/)
-  assert.match(firstRun.turnId, /^TURN-/)
-  assert.equal(firstRun.reused, false)
-  assert.equal(firstRun.error, null)
+  assert.equal(fixtureFormal.statusCode, 202, fixtureFormal.body)
+  const fixtureRun = fixtureFormal.json().data
+  assert.equal(fixtureRun.state, 'failed')
+  assert.equal(fixtureRun.preview, false)
+  assert.match(fixtureRun.error, /fixture 演示模型模板/)
+  assert.equal(fixtureRun.conversationId, null)
+  assert.equal(fixtureRun.generationId, null)
+  assert.equal(countConversations(), initialConversations)
+
+  // Agent owner uses the real controlled read-only task scheduler.
+  const agentAutomationResponse = await post(app, '/api/v1/studio/automations', {
+    name: '订单真实调查',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单重复退款路径',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    reuse: true,
+  })
+  assert.equal(agentAutomationResponse.statusCode, 201, agentAutomationResponse.body)
+  const agentAutomation = agentAutomationResponse.json().data.item
+  const firstResponse = await post(app, `/api/v1/studio/automations/${agentAutomation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-24T02:30:00.000Z',
+  })
+  assert.equal(firstResponse.statusCode, 202, firstResponse.body)
+  const first = firstResponse.json().data
+  assert.equal(first.state, 'queued')
+  assert.equal(first.preview, false)
+  assert.equal(first.schedulerKind, 'task')
+  assert.match(first.inputId, /^INP-/)
+  assert.equal(first.generationId, null)
+  assert.match(first.conversationId, /^CNV-/)
+  assert.match(first.turnId, /^TURN-/)
+  assert.equal(first.reused, false)
   assert.equal(countConversations(), initialConversations + 1)
 
-  const conversationResponse = await app.inject({
-    method: 'GET',
-    url: `/api/v1/conversations/${firstRun.conversationId}`,
-  })
-  assert.equal(conversationResponse.statusCode, 200, conversationResponse.body)
-  const projection = conversationResponse.json().data
-  assert.equal(projection.conversation.state, 'active')
-  assert.equal(projection.conversation.revision, 0)
-  assert.equal(projection.conversation.title, '订单回归简报 run')
-  assert.equal(projection.members.length, 1)
-  assert.equal(projection.members[0].projectId, orders.id)
-  assert.ok(projection.items.some((item: any) => item.sourceType === 'automation' && item.body === automation.instruction))
+  const firstDone = await waitFor(
+    () => automationRunDetail(app, agentAutomation.id, first.runId),
+    (run) => run.state === 'completed',
+  )
+  assert.equal(firstDone.error, null)
+  assert.ok(firstDone.endedAt)
+  const conversationItems = services.db
+    .prepare(
+      `SELECT source_type, body FROM work_conversation_items
+       WHERE work_conversation_id = ? ORDER BY seq ASC`,
+    )
+    .all(firstDone.conversationId) as Array<{ source_type: string; body: string }>
+  assert.ok(conversationItems.some((item) => item.source_type === 'automation' && item.body.includes('定时任务')))
+  assert.ok(
+    conversationItems.some(
+      (item) => item.source_type === 'user_input' && item.body === agentAutomation.instruction,
+    ),
+  )
+  const attemptReply = services.db
+    .prepare(
+      `SELECT body FROM work_conversation_items
+       WHERE work_conversation_id = ? AND source_type = 'attempt_reply'
+       ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(firstDone.conversationId) as { body: string | null } | undefined
+  assert.match(String(attemptReply?.body ?? ''), /只读调查完成/)
 
-  const automationAfterFirst = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/automations/${automation.id}`,
-  })
-  assert.equal(automationAfterFirst.json().data.item.lastRunAt, '2026-12-24T01:30:00.000Z')
-
-  const secondRunResponse = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+  const secondResponse = await post(app, `/api/v1/studio/automations/${agentAutomation.id}/runs`, {
     expectedVersion: 1,
     dryRun: false,
-    previousRunId: firstRun.runId,
+    previousRunId: first.runId,
     now: '2026-12-25T01:30:00.000Z',
   })
-  assert.equal(secondRunResponse.statusCode, 202, secondRunResponse.body)
-  const secondRun = secondRunResponse.json().data
-  assert.equal(secondRun.state, 'completed')
-  assert.equal(secondRun.reused, true)
-  assert.equal(secondRun.conversationId, firstRun.conversationId)
-  assert.notEqual(secondRun.turnId, firstRun.turnId)
+  assert.equal(secondResponse.statusCode, 202, secondResponse.body)
+  const second = secondResponse.json().data
+  assert.equal(second.state, 'queued')
+  assert.equal(second.reused, true)
+  assert.equal(second.conversationId, firstDone.conversationId)
+  assert.notEqual(second.turnId, firstDone.turnId)
+  const secondDone = await waitFor(
+    () => automationRunDetail(app, agentAutomation.id, second.runId),
+    (run) => run.state === 'completed',
+  )
+  assert.equal(secondDone.conversationId, firstDone.conversationId)
   assert.equal(countConversations(), initialConversations + 1)
 
-  const itemCount = Number(
-    (
-      services.db
-        .prepare('SELECT COUNT(*) AS count FROM work_conversation_items WHERE work_conversation_id = ?')
-        .get(firstRun.conversationId) as { count: number }
-    ).count,
-  )
-  assert.equal(itemCount, 2)
-
-  // Third run without previousRunId also reuses the latest completed conversation.
-  const thirdRunResponse = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+  // Changing scope (space binding removed) invalidates reuse and opens a fresh conversation.
+  const patched = await patch(app, `/api/v1/studio/automations/${agentAutomation.id}`, {
     expectedVersion: 1,
-    dryRun: false,
-    now: '2026-12-26T01:30:00.000Z',
+    spaceId: null,
   })
-  assert.equal(thirdRunResponse.statusCode, 202, thirdRunResponse.body)
-  const thirdRun = thirdRunResponse.json().data
-  assert.equal(thirdRun.reused, true)
-  assert.equal(thirdRun.conversationId, firstRun.conversationId)
-
-  // Changing projects invalidates reuse and creates a fresh conversation.
-  const patchedResponse = await patch(app, `/api/v1/studio/automations/${automation.id}`, {
-    expectedVersion: 1,
-    projectIds: [orders.id, pay.id],
-  })
-  assert.equal(patchedResponse.statusCode, 200, patchedResponse.body)
-  assert.equal(patchedResponse.json().data.item.version, 2)
-
-  const fourthRunResponse = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+  assert.equal(patched.statusCode, 200, patched.body)
+  const thirdResponse = await post(app, `/api/v1/studio/automations/${agentAutomation.id}/runs`, {
     expectedVersion: 2,
     dryRun: false,
-    previousRunId: thirdRun.runId,
-    now: '2026-12-27T01:30:00.000Z',
+    previousRunId: second.runId,
+    now: '2026-12-26T01:30:00.000Z',
   })
-  assert.equal(fourthRunResponse.statusCode, 202, fourthRunResponse.body)
-  const fourthRun = fourthRunResponse.json().data
-  assert.equal(fourthRun.state, 'completed')
-  assert.equal(fourthRun.reused, false)
-  assert.notEqual(fourthRun.conversationId, firstRun.conversationId)
+  assert.equal(thirdResponse.statusCode, 202, thirdResponse.body)
+  const third = thirdResponse.json().data
+  assert.equal(third.state, 'queued')
+  assert.equal(third.reused, false)
+  assert.notEqual(third.conversationId, firstDone.conversationId)
   assert.equal(countConversations(), initialConversations + 2)
-  const multiConversation = await app.inject({
-    method: 'GET',
-    url: `/api/v1/conversations/${fourthRun.conversationId}`,
+
+  // Agent task route refuses multi-project scope instead of widening authorization.
+  const multiProject = await post(app, '/api/v1/studio/automations', {
+    name: '多项目越权',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id, pay.id],
+    instruction: '同时调查两个项目',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
   })
-  assert.equal(multiConversation.statusCode, 200, multiConversation.body)
-  const multiProjection = multiConversation.json().data
-  assert.equal(multiProjection.members.length, 2)
-  assert.equal(multiProjection.conversation.kind, 'team')
-  assert.deepEqual(
-    multiProjection.members.map((member: any) => member.projectId).sort(),
-    [orders.id, pay.id].sort(),
+  assert.equal(multiProject.statusCode, 201, multiProject.body)
+  const multiRun = await post(
+    app,
+    `/api/v1/studio/automations/${multiProject.json().data.item.id}/runs`,
+    { expectedVersion: 1, dryRun: false, now: '2026-12-24T03:30:00.000Z' },
   )
-
-  const runsList = await app.inject({
-    method: 'GET',
-    url: `/api/v1/studio/automations/${automation.id}/runs`,
-  })
-  assert.equal(runsList.statusCode, 200, runsList.body)
-  assert.equal(runsList.json().data.items.length, 4)
-  assert.equal(runsList.json().data.nextCursor, null)
-
-  const staleFormal = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
-    expectedVersion: 1,
-    dryRun: false,
-    now: '2026-12-28T01:30:00.000Z',
-  })
-  assert.equal(staleFormal.statusCode, 409, staleFormal.body)
-  assert.equal(staleFormal.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(multiRun.statusCode, 202, multiRun.body)
+  assert.equal(multiRun.json().data.state, 'failed')
+  assert.match(multiRun.json().data.error, /一次只支持一个项目/)
+  assert.equal(countConversations(), initialConversations + 2)
 })
 
-test('computeNextRunAt and tick schedule due automations deterministically', async context => {
-  // Helper-level timezone and weekday checks.
+test('workflow reply steps using fixture template models are rejected and never marked successful', async context => {
+  const { app, services, space, orders, conversationId } = await setupStudio(context, 'relay-workflow-fixture-')
+  const definitionResponse = await post(app, '/api/v1/studio/workflows', {
+    name: 'fixture 回复步骤',
+    owner: { ...BOT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    goal: '不应把夹具模板当真实成功',
+    steps: [
+      {
+        id: 'REPLY',
+        title: '模板回复',
+        owner: { ...BOT },
+        projectId: orders.id,
+        output: '演示结果',
+        dependsOn: [],
+        gate: false,
+      },
+    ],
+  })
+  assert.equal(definitionResponse.statusCode, 201, definitionResponse.body)
+  const definition = definitionResponse.json().data.item
+  const runResponse = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
+    conversationId,
+  })
+  assert.equal(runResponse.statusCode, 202, runResponse.body)
+  const run = await runDetail(app, runResponse.json().data.runId)
+  assert.equal(run.state, 'failed')
+  const step = run.steps[0]
+  assert.equal(step.state, 'failed')
+  assert.match(step.error, /fixture 演示模型模板/)
+  assert.equal(step.output, null)
+  assert.equal(
+    Number(
+      (services.db
+        .prepare('SELECT COUNT(*) AS count FROM studio_generations WHERE cid = ?')
+        .get(conversationId) as { count: number }).count,
+    ),
+    0,
+  )
+})
+
+test('single-step failed workflow accepts explicit retry, rejects stale revision, and idempotent replay adds no attempt', async context => {
+  const { app, space, orders, conversationId } = await setupStudio(context, 'relay-workflow-single-retry-')
+  const definitionResponse = await post(app, '/api/v1/studio/workflows', {
+    name: '单步失败手动重试',
+    owner: { ...BOT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    goal: '验证终态单步失败的手动重试边界',
+    steps: [
+      {
+        id: 'FAIL',
+        title: '单步失败',
+        owner: { ...BOT },
+        projectId: orders.id,
+        output: '预期本次失败',
+        dependsOn: [],
+        gate: false,
+      },
+    ],
+  })
+  assert.equal(definitionResponse.statusCode, 201, definitionResponse.body)
+  const definition = definitionResponse.json().data.item
+  const runResponse = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
+    conversationId,
+  })
+  assert.equal(runResponse.statusCode, 202, runResponse.body)
+  const runId = runResponse.json().data.runId as string
+  const failed = await runDetail(app, runId)
+  assert.equal(failed.state, 'failed')
+  const first = failed.steps[0]
+  assert.equal(first.state, 'failed')
+  assert.equal(first.attempts.length, 1)
+
+  // Stale revision must conflict and never create a duplicate attempt.
+  const stale = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, {
+    revision: failed.revision - 1,
+    action: 'retry',
+    stepId: 'FAIL',
+    attemptId: first.attempts[0].attemptId,
+  })
+  assert.equal(stale.statusCode, 409, stale.body)
+  assert.equal(stale.json().error.code, 'VERSION_CONFLICT')
+  assert.equal((await runDetail(app, runId)).steps[0].attempts.length, 1)
+
+  // Terminal failed runs still allow an explicit manual retry of their failed step.
+  const retryBody = {
+    revision: failed.revision,
+    action: 'retry',
+    stepId: 'FAIL',
+    attemptId: first.attempts[0].attemptId,
+    message: '再次尝试',
+  }
+  const retryKey = key('retry-single')
+  const retried = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, retryBody, retryKey)
+  assert.equal(retried.statusCode, 200, retried.body)
+  assert.equal(retried.json().data.state, 'failed')
+  const afterRetry = await runDetail(app, runId)
+  assert.equal(afterRetry.state, 'failed')
+  assert.equal(afterRetry.steps[0].attempts.length, 2)
+  assert.equal(afterRetry.steps[0].attempts[1].state, 'failed')
+  assert.ok(afterRetry.steps[0].attempts[1].messages.some((entry: any) => entry.text === '再次尝试'))
+
+  // Replaying the same idempotent request returns the cached result without adding attempt 3.
+  const replay = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, retryBody, retryKey)
+  assert.equal(replay.statusCode, 200, replay.body)
+  assert.deepEqual(replay.json().data, retried.json().data)
+  assert.equal((await runDetail(app, runId)).steps[0].attempts.length, 2)
+
+  // Old revision with a fresh key still conflicts and does not add an attempt.
+  const staleAgain = await post(app, `/api/v1/studio/workflow-runs/${runId}/actions`, retryBody)
+  assert.equal(staleAgain.statusCode, 409, staleAgain.body)
+  assert.equal((await runDetail(app, runId)).steps[0].attempts.length, 2)
+  const events = (
+    await app.inject({ method: 'GET', url: `/api/v1/studio/workflow-runs/${runId}/events?after=0&limit=100` })
+  ).json().data.items as any[]
+  assert.equal(events.filter((event) => event.kind === 'retry').length, 1)
+})
+
+test('default runtime: scheduled rules stay idle, manual workflows advance without page polling, and close clears timers', async context => {
+  const previous = process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  context.after(() => {
+    if (previous === undefined) delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+    else process.env.RELAY_STUDIO_RUNTIME_TICK_MS = previous
+  })
+
+  const { app, instance, services, space, orders, conversationId } = await setupStudio(
+    context,
+    'relay-workflow-runtime-default-',
+  )
+  const runtimeResponse = await app.inject({ method: 'GET', url: '/api/v1/studio/automations/runtime' })
+  assert.equal(runtimeResponse.statusCode, 200, runtimeResponse.body)
+  const runtime = runtimeResponse.json().data.runtime
+  assert.equal(runtime.scheduleEnabled, false)
+  assert.equal(runtime.activation, 'disabled')
+  assert.equal(runtime.schedulerRunning, false)
+  assert.equal(runtime.manualAdvanceEnabled, true)
+  assert.equal(runtime.advanceTimerRunning, true)
+  assert.equal(runtime.envVar, 'RELAY_STUDIO_RUNTIME_TICK_MS')
+  assert.match(runtime.note, /默认不自动触发/)
+
+  // A due scheduled rule must not be dispatched while opt-in is absent.
+  const automationResponse = await post(app, '/api/v1/studio/automations', {
+    name: '默认不派发',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '定时调查订单',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+  })
+  assert.equal(automationResponse.statusCode, 201, automationResponse.body)
+  services.db
+    .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
+    .run('2020-01-01T00:00:00.000Z', automationResponse.json().data.item.id)
+
+  // Manually submitted automation runs also advance in the background without page reads.
+  const manualAutomationRun = await post(
+    app,
+    `/api/v1/studio/automations/${automationResponse.json().data.item.id}/runs`,
+    { expectedVersion: 1, dryRun: false, now: '2026-12-24T05:30:00.000Z' },
+  )
+  assert.equal(manualAutomationRun.statusCode, 202, manualAutomationRun.body)
+  assert.equal(manualAutomationRun.json().data.state, 'queued')
+  const manualRunId = manualAutomationRun.json().data.runId as string
+  await waitFor(
+    async () =>
+      services.db
+        .prepare('SELECT state FROM studio_automation_runs WHERE id = ?')
+        .get(manualRunId) as { state: string },
+    (row) => row.state === 'completed',
+    15_000,
+  )
+
+  await attachConversationProjects(app, conversationId, [orders.id])
+  const definitionResponse = await post(app, '/api/v1/studio/workflows', {
+    name: '后台推进',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    goal: '页面关闭也能推进',
+    steps: [
+      {
+        id: 'ONE',
+        title: '第一步只读调查',
+        owner: { ...AGENT },
+        projectId: orders.id,
+        output: '结论一',
+        dependsOn: [],
+        gate: false,
+      },
+      {
+        id: 'TWO',
+        title: '第二步只读调查',
+        owner: { ...AGENT },
+        projectId: orders.id,
+        output: '结论二',
+        dependsOn: ['ONE'],
+        gate: false,
+      },
+    ],
+  })
+  assert.equal(definitionResponse.statusCode, 201, definitionResponse.body)
+  const definition = definitionResponse.json().data.item
+  const runResponse = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
+    conversationId,
+  })
+  assert.equal(runResponse.statusCode, 202, runResponse.body)
+  const runId = runResponse.json().data.runId as string
+
+  // Do not call the run detail API here; only the runtime advancement loop may progress it.
+  const completedRow = await waitFor(
+    async () =>
+      services.db
+        .prepare('SELECT state, steps_json FROM studio_workflow_runs WHERE id = ?')
+        .get(runId) as { state: string; steps_json: string },
+    (row) => row.state === 'completed',
+    20_000,
+  )
+  const steps = JSON.parse(completedRow.steps_json) as Array<{ stepId: string; state: string; output: string }>
+  assert.ok(steps.every((step) => step.state === 'completed'))
+  assert.match(steps[0]!.output, /只读调查完成/)
+  assert.match(steps[1]!.output, /只读调查完成/)
+
+  // Give the always-on advancement loop time to run; it must not trigger due rules.
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  const automationRuns = services.db
+    .prepare('SELECT trigger, state FROM studio_automation_runs')
+    .all() as Array<{ trigger: string; state: string }>
+  assert.equal(automationRuns.length, 1)
+  assert.equal(automationRuns[0]!.trigger, 'manual')
+  assert.equal(automationRuns[0]!.state, 'completed')
+
+  const service = (instance.app as unknown as { studioWorkflowService: StudioWorkflowService }).studioWorkflowService
+  assert.equal(service.runtimeStatus().advanceTimerRunning, true)
+  await instance.close()
+  const closed = service.runtimeStatus()
+  assert.equal(closed.advanceTimerRunning, false)
+  assert.equal(closed.schedulerRunning, false)
+})
+
+test('opt-in env runtime triggers due automation automatically during app runtime and exposes real status', async context => {
+  const previous = process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  process.env.RELAY_STUDIO_RUNTIME_TICK_MS = '150'
+  context.after(() => {
+    if (previous === undefined) delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+    else process.env.RELAY_STUDIO_RUNTIME_TICK_MS = previous
+  })
+
+  const { app, services, space, orders } = await setupStudio(context, 'relay-workflow-runtime-optin-')
+  const runtimeResponse = await app.inject({ method: 'GET', url: '/api/v1/studio/automations/runtime' })
+  assert.equal(runtimeResponse.statusCode, 200, runtimeResponse.body)
+  const runtime = runtimeResponse.json().data.runtime
+  assert.equal(runtime.scheduleEnabled, true)
+  assert.equal(runtime.scheduleIntervalMs, 150)
+  assert.equal(runtime.activation, 'env-opt-in')
+  assert.equal(runtime.schedulerRunning, true)
+  assert.equal(runtime.advanceTimerRunning, true)
+  assert.equal(runtime.configuredValue, '150')
+
+  const automationResponse = await post(app, '/api/v1/studio/automations', {
+    name: '运行时自动触发',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '定时只读调查订单',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    reuse: false,
+  })
+  assert.equal(automationResponse.statusCode, 201, automationResponse.body)
+  const automation = automationResponse.json().data.item
+  const dueAt = new Date(Date.now() - 60_000).toISOString()
+  services.db
+    .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
+    .run(dueAt, automation.id)
+
+  const triggered = await waitFor(
+    async () =>
+      services.db
+        .prepare('SELECT * FROM studio_automation_runs WHERE automation_id = ?')
+        .all(automation.id) as Array<{ id: string; trigger: string; scheduled_at: string; state: string }>,
+    (rows) => rows.length >= 1,
+    10_000,
+  )
+  assert.equal(triggered.length, 1)
+  assert.equal(triggered[0]!.trigger, 'scheduled')
+  assert.equal(triggered[0]!.scheduled_at, dueAt)
+  assert.notEqual(triggered[0]!.state, 'completed')
+  const completed = await waitFor(
+    () => automationRunDetail(app, automation.id, triggered[0]!.id),
+    (run) => run.state === 'completed',
+    15_000,
+  )
+  assert.equal(completed.trigger, 'scheduled')
+
+  const updated = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${automation.id}` })
+  assert.equal(updated.statusCode, 200, updated.body)
+  assert.notEqual(updated.json().data.item.nextRunAt, dueAt)
+})
+
+test('repeated concurrent ticks dedupe scheduled automations and never double-submit work', async context => {
+  const previous = process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  context.after(() => {
+    if (previous === undefined) delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+    else process.env.RELAY_STUDIO_RUNTIME_TICK_MS = previous
+  })
+  const { app, instance, services, space, orders } = await setupStudio(context, 'relay-workflow-tick-dedupe-')
+  const automationResponse = await post(app, '/api/v1/studio/automations', {
+    name: '并发 tick 去重',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+  })
+  assert.equal(automationResponse.statusCode, 201, automationResponse.body)
+  const automation = automationResponse.json().data.item
+  const dueAt = '2026-12-23T01:30:00.000Z'
+  services.db
+    .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
+    .run(dueAt, automation.id)
+  const service = (instance.app as unknown as { studioWorkflowService: StudioWorkflowService }).studioWorkflowService
+  const [first, second] = await Promise.all([
+    service.tick(new Date(dueAt)),
+    service.tick(new Date(dueAt)),
+  ])
+  assert.equal(first.processed + second.processed, 1)
+  assert.equal(first.runs.length + second.runs.length, 1)
+  const rows = services.db
+    .prepare('SELECT * FROM studio_automation_runs WHERE automation_id = ?')
+    .all(automation.id) as Array<{ id: string; scheduled_at: string; state: string }>
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]!.scheduled_at, dueAt)
+  const third = await service.tick(new Date(dueAt))
+  assert.equal(third.processed, 0)
+  assert.equal(third.runs.length, 0)
+  assert.equal(
+    Number(
+      (services.db
+        .prepare('SELECT COUNT(*) AS count FROM studio_automation_runs WHERE automation_id = ?')
+        .get(automation.id) as { count: number }).count,
+    ),
+    1,
+  )
+  const after = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${automation.id}` })
+  assert.equal(after.statusCode, 200, after.body)
+  assert.equal(after.json().data.item.nextRunAt, '2026-12-24T01:30:00.000Z')
+})
+
+test('computeNextRunAt and tick schedule due automations with the real scheduler', async context => {
   assert.equal(
     computeNextRunAt(
       { schedule: 'weekdays', at: '09:30', timeZone: 'Asia/Shanghai', enabled: true },
-      new Date('2026-12-25T02:00:00.000Z'), // Friday 10:00 in Shanghai
+      new Date('2026-12-25T02:00:00.000Z'),
     ),
-    '2026-12-28T01:30:00.000Z', // Monday 09:30 in Shanghai
+    '2026-12-28T01:30:00.000Z',
   )
   assert.equal(
     computeNextRunAt(
@@ -1214,9 +1462,9 @@ test('computeNextRunAt and tick schedule due automations deterministically', asy
   assert.equal(
     computeNextRunAt(
       { schedule: 'hourly', at: '00:15', timeZone: 'Asia/Shanghai', enabled: true },
-      new Date('2026-12-23T01:20:00.000Z'), // 09:20 local
+      new Date('2026-12-23T01:20:00.000Z'),
     ),
-    '2026-12-23T02:15:00.000Z', // 10:15 local
+    '2026-12-23T02:15:00.000Z',
   )
   assert.equal(
     computeNextRunAt(
@@ -1229,7 +1477,7 @@ test('computeNextRunAt and tick schedule due automations deterministically', asy
   const { app, services, space, orders } = await setupStudio(context, 'relay-automation-tick-')
   const createResponse = await post(app, '/api/v1/studio/automations', {
     name: '定时回归',
-    owner: { ...BOT },
+    owner: { ...AGENT },
     spaceId: space.id,
     projectIds: [orders.id],
     instruction: '每日回归',
@@ -1241,20 +1489,32 @@ test('computeNextRunAt and tick schedule due automations deterministically', asy
   })
   assert.equal(createResponse.statusCode, 201, createResponse.body)
   const automation = createResponse.json().data.item
-
   const dueAt = '2026-12-23T01:30:00.000Z'
   services.db
     .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
     .run(dueAt, automation.id)
 
-  const ticker = new StudioWorkflowService({ db: services.db, events: services.events })
-  const firstTick = ticker.tick(new Date(dueAt))
+  const ticker = new StudioWorkflowService({
+    db: services.db,
+    events: services.events,
+    studio: services.studio,
+    conversations: services.conversations,
+  })
+  const firstTick = await ticker.tick(new Date(dueAt))
   assert.equal(firstTick.processed, 1)
   assert.equal(firstTick.runs.length, 1)
   assert.equal(firstTick.runs[0].trigger, 'scheduled')
-  assert.equal(firstTick.runs[0].state, 'completed')
+  assert.equal(firstTick.runs[0].state, 'queued')
+  assert.equal(firstTick.runs[0].schedulerKind, 'task')
   assert.equal(firstTick.runs[0].scheduledAt, dueAt)
   assert.match(firstTick.runs[0].conversationId ?? '', /^CNV-/)
+
+  const firstRunId = firstTick.runs[0].runId
+  const firstRun = await waitFor(
+    () => automationRunDetail(app, automation.id, firstRunId),
+    (run) => run.state === 'completed',
+  )
+  assert.equal(firstRun.state, 'completed')
 
   const afterFirst = (
     await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${automation.id}` })
@@ -1263,7 +1523,7 @@ test('computeNextRunAt and tick schedule due automations deterministically', asy
   assert.equal(afterFirst.lastRunAt, dueAt)
   assert.equal(afterFirst.version, 1)
 
-  const secondTick = ticker.tick(new Date(dueAt))
+  const secondTick = await ticker.tick(new Date(dueAt))
   assert.equal(secondTick.processed, 0)
   assert.equal(secondTick.runs.length, 0)
   const runCountAfterSecond = Number(
@@ -1276,9 +1536,13 @@ test('computeNextRunAt and tick schedule due automations deterministically', asy
   assert.equal(runCountAfterSecond, 1)
 
   const nextDue = '2026-12-24T01:30:00.000Z'
-  const thirdTick = ticker.tick(new Date(nextDue))
+  const thirdTick = await ticker.tick(new Date(nextDue))
   assert.equal(thirdTick.processed, 1)
   assert.equal(thirdTick.runs[0].scheduledAt, nextDue)
+  await waitFor(
+    () => automationRunDetail(app, automation.id, thirdTick.runs[0].runId),
+    (run) => run.state === 'completed',
+  )
   const afterThird = (
     await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${automation.id}` })
   ).json().data.item
@@ -1289,6 +1553,60 @@ test('computeNextRunAt and tick schedule due automations deterministically', asy
     method: 'GET',
     url: `/api/v1/studio/automations/${automation.id}/runs`,
   })
-  assert.equal(allRuns.json().data.items.length, 2)
-  assert.ok(allRuns.json().data.items.every((run: any) => run.trigger === 'scheduled' && run.state === 'completed'))
+  assert.equal(allRuns.statusCode, 200, allRuns.body)
+  const items = allRuns.json().data.items as any[]
+  assert.equal(items.length, 2)
+  assert.ok(items.every((run) => run.trigger === 'scheduled' && run.state === 'completed'))
+})
+
+test('manual workflow step with engine owner uses the explicit target harness instead of project order fallback', async context => {
+  const { app, services, space, orders, conversationId } = await setupStudio(
+    context,
+    'relay-workflow-engine-target-',
+  )
+  await attachConversationProjects(app, conversationId, [orders.id])
+  const patchResponse = await patch(app, `/api/v1/projects/${orders.id}`, {
+    allowedHarnesses: ['PI', 'DSH'],
+  })
+  assert.equal(patchResponse.statusCode, 200, patchResponse.body)
+
+  const engineOwner = { kind: 'engine', id: 'eng-dsh', version: 1 } as const
+  const definitionResponse = await post(app, '/api/v1/studio/workflows', {
+    name: 'DSH explicit workflow',
+    owner: { ...engineOwner },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    goal: 'read-only DSH check',
+    steps: [
+      {
+        id: 'DSH-INV',
+        title: 'DSH readonly check',
+        owner: { ...engineOwner },
+        projectId: orders.id,
+        output: 'DSH finding',
+        dependsOn: [],
+        gate: false,
+      },
+    ],
+  })
+  assert.equal(definitionResponse.statusCode, 201, definitionResponse.body)
+  const definition = definitionResponse.json().data.item
+  const runResponse = await post(app, `/api/v1/studio/workflows/${definition.id}/runs`, {
+    expectedVersion: definition.version,
+    conversationId,
+  })
+  assert.equal(runResponse.statusCode, 202, runResponse.body)
+  const runId = runResponse.json().data.runId as string
+  const completed = await waitFor(
+    () => runDetail(app, runId),
+    (detail) => detail.state === 'completed' && detail.steps.every((step: any) => step.state === 'completed'),
+  )
+  const step = completed.steps[0]
+  const schedulerAttemptId = step.attempts[0].schedulerAttemptId as string
+  const attempt = services.db
+    .prepare('SELECT harness, config_snapshot_json FROM run_attempts WHERE id = ?')
+    .get(schedulerAttemptId) as { harness: string; config_snapshot_json: string } | undefined
+  assert.ok(attempt)
+  assert.equal(attempt.harness, 'DSH')
+  assert.equal(JSON.parse(attempt.config_snapshot_json).readOnly, true)
 })

@@ -1,18 +1,52 @@
 /* Page-specific styling for Matrix Studio full pages.
    Built on top of the tokens and prototype classes from prototype.css. */
 
-/* Align the main header with the sidebar in full-screen preferences pages. */
-#panel.preferences .prefs-shell .prefs-main > header {
-  padding: 18px var(--pref-gutter) 15px;
+/* Shared 42px prototype title bar rendered by PageDialog on every full page. */
+#panel > .desktop-title {
+  -webkit-app-region: drag;
+  app-region: drag;
+  min-width: 0;
+  height: var(--title-height, 42px);
+  flex: none;
 }
-#panel.preferences .prefs-shell .prefs-main > header h2#prefTitle {
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: -.02em;
+#panel > .desktop-title button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
-#panel.preferences .prefs-shell .prefs-main > header .icon {
-  width: 32px;
-  height: 32px;
+#panel > .desktop-title .traffic button {
+  cursor: pointer;
+}
+#panel > .desktop-title .traffic button svg {
+  display: block;
+  stroke-width: 2.2;
+}
+#panel > .desktop-title > h2 {
+  margin: 0;
+  min-width: 0;
+  max-width: 46vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#panel > .desktop-title > h2 > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#panel > .desktop-title > .chrome-right {
+  min-width: 0;
+  padding-inline: 10px;
+}
+@media (max-width: 670px) {
+  #panel > .desktop-title > .chrome-right {
+    padding-inline: 6px;
+  }
+  #panel > .desktop-title > h2 {
+    max-width: 52vw;
+  }
 }
 
 .page-spin {
@@ -571,4 +605,203 @@
     justify-content: flex-start;
     margin-left: 0;
   }
+}
+
+/* Motion: prototype reveals panes after navigation; disabled by reduced-motion rules. */
+@keyframes page-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.page-reveal {
+  animation: page-reveal 0.19s var(--ease) both;
+}
+.lib-main.page-reveal {
+  animation-duration: 0.15s;
+}
+.studio-route.page-reveal {
+  animation-duration: 0.18s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-reveal {
+    animation: none !important;
+  }
+}
+:root[data-reduce-motion] .page-reveal {
+  animation: none !important;
+}
+
+/* Skill library keeps its dialog title (the prototype renders it in the desktop title bar). */
+/* Space page: real member diagram and confirmation/legacy details. */
+.studio-hub > svg {
+  width: min(176px, 100%);
+  height: auto;
+  color: var(--accent);
+  opacity: 0.85;
+  stroke-width: 1.1;
+}
+.studio-hub b {
+  color: var(--muted);
+}
+.studio-node {
+  cursor: pointer;
+  text-align: left;
+}
+.studio-remove p {
+  margin: 0;
+}
+.studio-remove .row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.studio-members-title h3 small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.page-legacy > summary {
+  cursor: pointer;
+  padding: 6px 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 550;
+  user-select: none;
+}
+.page-legacy[open] > summary {
+  margin-bottom: 4px;
+}
+
+/* Orchestration live layout: diagram on the left, event stream + worker on the right. */
+.ow-layout.af-live {
+  grid-template-columns: minmax(0, 1.22fr) minmax(358px, 1fr);
+  grid-template-rows: auto minmax(104px, 1fr) auto;
+  grid-template-areas:
+    'map stream'
+    'map events'
+    'map worker';
+  align-items: stretch;
+  height: var(--af-area);
+}
+.ow-layout.af-live > .dt-map {
+  grid-area: map;
+  height: 100%;
+  max-height: none;
+  border-radius: 0 0 0 9px;
+  border-right: 0;
+  border-bottom: 1px solid var(--line);
+}
+.ow-layout.af-live > .af-stream-title {
+  grid-area: stream;
+  padding: 11px 14px 6px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 0 9px 0 0;
+}
+.ow-layout.af-live > .af-stream-title > svg {
+  color: var(--blue);
+}
+.ow-layout.af-live > .af-events {
+  grid-area: events;
+  min-height: 104px;
+  max-height: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px 15px 7px;
+  border-inline: 1px solid var(--line);
+}
+.ow-layout.af-live > .ow-worker {
+  grid-area: worker;
+  max-height: clamp(150px, 32vh, 260px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 0 0 9px 9px;
+  background: var(--panel);
+}
+@container dt-pref (max-width: 850px) {
+  .ow-layout.af-live {
+    grid-template-columns: minmax(0, 1.16fr) minmax(315px, 1fr);
+  }
+}
+@container dt-pref (max-width: 665px) {
+  .ow-layout.af-live {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(110px, 190px) auto;
+    grid-template-areas:
+      'map'
+      'stream'
+      'events'
+      'worker';
+    height: auto;
+  }
+  .ow-layout.af-live > .dt-map {
+    height: auto;
+    max-height: 330px;
+    border-right: 1px solid var(--line);
+    border-radius: 0;
+  }
+  .ow-layout.af-live > .af-stream-title {
+    border-top: 0;
+    border-radius: 0;
+  }
+  .ow-layout.af-live > .ow-worker {
+    max-height: none;
+    border-radius: 0 0 9px 9px;
+  }
+}
+
+/* Orchestration definition step form (JSON stays as an advanced editor). */
+.page-def-steps-head {
+  margin: 14px 0 9px;
+}
+.page-def-steps-list {
+  display: grid;
+  gap: 12px;
+}
+.page-def-step-id {
+  flex: 0 1 132px !important;
+  max-width: 132px;
+}
+.page-def-add-step {
+  margin-top: 10px;
+  justify-self: start;
+}
+.page-def-advanced {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.page-def-advanced > summary {
+  cursor: pointer;
+  padding: 4px 0 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 550;
+  user-select: none;
+}
+.page-def-advanced .cat-field {
+  margin-top: 6px;
+}
+.page-def-advanced-actions {
+  margin-top: 10px;
+  align-items: center;
+}
+@media (max-width: 520px) {
+  .page-def-step-id {
+    flex-basis: 100% !important;
+    max-width: none;
+  }
+}
+
+/* Automation list rows keep edit/toggle controls separate from selection. */
+.ow-task .dt-head {
+  flex: none;
+  gap: 6px;
+}
+.ow-task .dt-head .pref-switch {
+  margin-left: 2px;
 }

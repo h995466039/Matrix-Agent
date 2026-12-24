@@ -5,18 +5,40 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Minus, Square, X } from 'lucide-react'
 import { newClientKey } from '../../api'
+import { desktopBridge } from '../../desktop'
+import { newIdempotencyKey, request } from '../../features/studio/p1/p1Api'
 import { useStudioActions } from '../store'
+
+/** Writes that the page-level P1 helper has not wrapped yet (space edit/delete, automation edit/delete). */
+export function pageWrite<T>(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body: unknown,
+  idempotencyKey = newIdempotencyKey('studio-page'),
+): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(body ?? {}),
+  })
+}
 
 export interface PageDialogProps {
   className?: string
   labelledBy?: string
+  title?: ReactNode
   children: ReactNode
 }
 
 /** Full-page modal dialog used by every Studio page (settings, spaces, library, …). */
-export function PageDialog({ className = 'preferences', labelledBy = 'prefTitle', children }: PageDialogProps) {
+export function PageDialog({
+  className = 'preferences',
+  labelledBy = 'prefTitle',
+  title,
+  children,
+}: PageDialogProps) {
   const actions = useStudioActions()
   const ref = useRef<HTMLDialogElement>(null)
 
@@ -41,6 +63,42 @@ export function PageDialog({ className = 'preferences', labelledBy = 'prefTitle'
     }
   }, [actions])
 
+  const minimizeWindow = () => {
+    const bridge = desktopBridge()
+    if (bridge?.minimize) {
+      bridge.minimize()
+      return
+    }
+    actions.showToast('窗口已最小化（预览）', '窗口控制仅在桌面应用中可用。', 'info')
+  }
+
+  const toggleMaximize = () => {
+    const bridge = desktopBridge()
+    if (bridge?.toggleMaximize) {
+      bridge.toggleMaximize()
+      return
+    }
+    if (typeof document === 'undefined') return
+    if (document.fullscreenElement) {
+      void document
+        .exitFullscreen()
+        .catch(() => actions.showToast('无法退出全屏', undefined, 'warn'))
+    } else if (document.documentElement.requestFullscreen) {
+      void document.documentElement
+        .requestFullscreen()
+        .catch(() => actions.showToast('当前环境不支持全屏', undefined, 'warn'))
+    }
+  }
+
+  const closeWindow = () => {
+    const bridge = desktopBridge()
+    if (bridge?.close) {
+      bridge.close()
+      return
+    }
+    actions.closePage()
+  }
+
   return (
     <dialog
       id="panel"
@@ -51,6 +109,61 @@ export function PageDialog({ className = 'preferences', labelledBy = 'prefTitle'
         if (event.target === event.currentTarget) actions.closePage()
       }}
     >
+      <header
+        className="modal-head desktop-title"
+        data-tauri-drag-region
+        onDoubleClick={(event) => {
+          if ((event.target as HTMLElement).closest('button')) return
+          toggleMaximize()
+        }}
+      >
+        <div className="title-left" data-tauri-drag-region>
+          <div className="traffic">
+            <button
+              type="button"
+              data-name="close"
+              title="关闭窗口"
+              aria-label="关闭窗口"
+              onClick={closeWindow}
+            >
+              <X aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-name="min"
+              title="最小化"
+              aria-label="最小化"
+              onClick={minimizeWindow}
+            >
+              <Minus aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-name="max"
+              title={typeof document !== 'undefined' && document.fullscreenElement ? '退出全屏' : '最大化'}
+              aria-label="最大化或还原"
+              onClick={toggleMaximize}
+            >
+              <Square aria-hidden="true" />
+            </button>
+          </div>
+          <strong data-tauri-drag-region>Matrix</strong>
+        </div>
+        <h2 id="panel-title" data-tauri-drag-region>
+          <span id={labelledBy}>{title}</span>
+        </h2>
+        <div className="chrome-right" data-tauri-drag-region>
+          <button
+            type="button"
+            className="icon"
+            title="返回工作区 · Esc"
+            aria-label="返回工作区"
+            onClick={actions.closePage}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
       {children}
     </dialog>
   )

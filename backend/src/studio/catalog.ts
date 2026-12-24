@@ -1,8 +1,20 @@
 import type { RelayDatabase } from '../db.js'
 import { ApiError } from '../errors.js'
 import { nowIso, parseJson } from '../util.js'
+import {
+  isOpencodeCliInstalled,
+  isReservedOpencodeGoModelId,
+  OPENCODE_GO_MODEL_ID,
+  OPENCODE_GO_MODEL_NAME,
+  OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_REMOTE_MODEL,
+  OPENCODE_GO_TARGET_BIO,
+  opencodeGoModelLimits,
+  opencodeGoTargetConfig,
+} from './opencode-go.js'
 import type {
   StudioCapabilities,
+  StudioEngineAvailability,
   StudioFeatures,
   StudioLimits,
   StudioModelDescriptor,
@@ -31,15 +43,19 @@ export const STUDIO_FEATURES: StudioFeatures = {
   turnReasoning: true,
   visionInput: true,
   spaceBinding: true,
-  fork: true,
+  // No real fork/worktree executor is wired for Studio conversations yet.
+  fork: false,
   workflows: true,
   automations: true,
   skills: true,
-  mcpClient: true,
-  terminal: true,
-  ssh: true,
+  // MCP clients, terminals, SSH and browsers are configurable surfaces only;
+  // their real executors are not available in this build.
+  mcpClient: false,
+  terminal: false,
+  ssh: false,
+  // Git status/diff/history are real read-only operations.
   git: true,
-  browser: true,
+  browser: false,
 }
 
 export const STUDIO_LIMITS: StudioLimits = {
@@ -129,11 +145,222 @@ function bumpCatalogRevision(db: RelayDatabase): number {
  * Seed the deterministic fixture catalog once. Real providers/models can be
  * appended through the Studio catalog endpoints in later milestones.
  */
+interface BuiltinTargetSeed {
+  id: string
+  kind: StudioTargetKind
+  version: number
+  name: string
+  bio: string
+  routes: StudioRoute[]
+  reason?: string | null
+  models: StudioModelDescriptor[]
+  defaultModelId: string | null
+  harness?: 'PI' | 'DSH' | 'OPENCODE'
+  reasoningOptions?: StudioReasoningEffort[]
+}
+
+function builtinEngineTargets(models: StudioModelDescriptor[]): BuiltinTargetSeed[] {
+  return [
+    {
+      id: 'eng-pi',
+      kind: 'engine',
+      version: 1,
+      name: 'Pi',
+      bio: '本机编码引擎（开放普通回复与工程任务路线）',
+      routes: ['reply', 'task'],
+      reason: null,
+      models,
+      defaultModelId: 'mdl-chat',
+      harness: 'PI',
+    },
+    {
+      id: 'eng-dsh',
+      kind: 'engine',
+      version: 1,
+      name: 'DSH',
+      bio: '本机编码引擎（开放普通回复与工程任务路线）',
+      routes: ['reply', 'task'],
+      reason: null,
+      models,
+      defaultModelId: 'mdl-chat',
+      harness: 'DSH',
+    },
+  ]
+}
+
+function insertBuiltinTarget(db: RelayDatabase, target: BuiltinTargetSeed, now: string): number {
+  const result = db.prepare(
+    `INSERT OR IGNORE INTO studio_targets(
+      id, kind, version, name, bio, custom_agent_id, model_ids_json, default_model_id,
+      template_ref, config_json, enabled, updated_at
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, 1, ?)`,
+  ).run(
+    target.id,
+    target.kind,
+    target.version,
+    target.name,
+    target.bio,
+    JSON.stringify(target.models.map((item) => item.id)),
+    target.defaultModelId,
+    JSON.stringify({
+      routes: target.routes,
+      reason: target.reason ?? null,
+      harness: target.harness ?? null,
+      models: target.models,
+      ...(target.reasoningOptions ? { reasoningOptions: target.reasoningOptions } : {}),
+    }),
+    now,
+  )
+  return Number(result.changes)
+}
+
+function ensureBuiltinEngineTargets(db: RelayDatabase): void {
+  const models = [chatModel(1), visionModel(1)]
+  const now = nowIso()
+  db.transaction(() => {
+    let inserted = 0
+    for (const target of builtinEngineTargets(models)) {
+      inserted += insertBuiltinTarget(db, target, now)
+    }
+    if (inserted > 0) bumpCatalogRevision(db)
+  })
+}
+
+function ensureOpencodeGoCatalogRows(db: RelayDatabase): boolean {
+  let changed = false
+  const now = nowIso()
+  const limitsJson = JSON.stringify(opencodeGoModelLimits())
+  const probeJson = JSON.stringify({ state: 'stale', checkedAt: null, reason: null })
+  const existing = db
+    .prepare('SELECT * FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1')
+    .get(OPENCODE_GO_MODEL_ID) as ModelRow | undefined
+  let modelRow: ModelRow
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO studio_models(
+        id, version, provider, remote_model, endpoint_ref, credential_ref,
+        limits_json, probe_json, enabled, updated_at
+      ) VALUES (?, 1, ?, ?, ?, NULL, ?, ?, 1, ?)`,
+    ).run(
+      OPENCODE_GO_MODEL_ID,
+      OPENCODE_GO_PROVIDER,
+      OPENCODE_GO_REMOTE_MODEL,
+      OPENCODE_GO_PROVIDER,
+      limitsJson,
+      probeJson,
+      now,
+    )
+    changed = true
+    modelRow = db
+      .prepare('SELECT * FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1')
+      .get(OPENCODE_GO_MODEL_ID) as unknown as ModelRow
+  } else {
+    const needsRepair =
+      existing.provider !== OPENCODE_GO_PROVIDER ||
+      existing.remote_model !== OPENCODE_GO_REMOTE_MODEL ||
+      existing.endpoint_ref !== OPENCODE_GO_PROVIDER ||
+      existing.credential_ref !== null ||
+      existing.limits_json !== limitsJson ||
+      existing.probe_json !== probeJson
+    if (needsRepair) {
+      db.prepare(
+        `UPDATE studio_models
+         SET provider = ?, remote_model = ?, endpoint_ref = ?, credential_ref = NULL,
+             limits_json = ?, probe_json = ?, updated_at = ?
+         WHERE id = ? AND version = ?`,
+      ).run(
+        OPENCODE_GO_PROVIDER,
+        OPENCODE_GO_REMOTE_MODEL,
+        OPENCODE_GO_PROVIDER,
+        limitsJson,
+        probeJson,
+        now,
+        existing.id,
+        existing.version,
+      )
+      changed = true
+      modelRow = db
+        .prepare('SELECT * FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1')
+        .get(OPENCODE_GO_MODEL_ID) as unknown as ModelRow
+    } else {
+      modelRow = existing
+    }
+  }
+
+  const target = db
+    .prepare(
+      `SELECT * FROM studio_targets WHERE kind = 'model' AND id = ?
+       ORDER BY version DESC LIMIT 1`,
+    )
+    .get(OPENCODE_GO_MODEL_ID) as TargetRow | undefined
+  if (!target) {
+    const modelVersion = Number(modelRow.version)
+    const config = JSON.stringify(opencodeGoTargetConfig(modelVersion))
+    db.prepare(
+      `INSERT INTO studio_targets(
+        id, kind, version, name, bio, custom_agent_id, model_ids_json, default_model_id,
+        template_ref, config_json, enabled, updated_at
+      ) VALUES (?, 'model', ?, ?, ?, NULL, ?, ?, NULL, ?, ?, ?)`,
+    ).run(
+      OPENCODE_GO_MODEL_ID,
+      modelVersion,
+      OPENCODE_GO_MODEL_NAME,
+      OPENCODE_GO_TARGET_BIO,
+      JSON.stringify([OPENCODE_GO_MODEL_ID]),
+      OPENCODE_GO_MODEL_ID,
+      config,
+      Number(modelRow.enabled) ? 1 : 0,
+      now,
+    )
+    changed = true
+  } else {
+    const targetVersion = Number(target.version)
+    const expectedConfig = JSON.stringify(opencodeGoTargetConfig(targetVersion))
+    const expectedModelIds = JSON.stringify([OPENCODE_GO_MODEL_ID])
+    const needsTargetRepair =
+      target.name !== OPENCODE_GO_MODEL_NAME ||
+      target.bio !== OPENCODE_GO_TARGET_BIO ||
+      target.model_ids_json !== expectedModelIds ||
+      target.default_model_id !== OPENCODE_GO_MODEL_ID ||
+      target.template_ref !== null ||
+      target.config_json !== expectedConfig
+    if (needsTargetRepair) {
+      db.prepare(
+        `UPDATE studio_targets
+         SET name = ?, bio = ?, custom_agent_id = NULL, model_ids_json = ?,
+             default_model_id = ?, template_ref = NULL, config_json = ?, updated_at = ?
+         WHERE kind = 'model' AND id = ? AND version = ?`,
+      ).run(
+        OPENCODE_GO_MODEL_NAME,
+        OPENCODE_GO_TARGET_BIO,
+        expectedModelIds,
+        OPENCODE_GO_MODEL_ID,
+        expectedConfig,
+        now,
+        OPENCODE_GO_MODEL_ID,
+        targetVersion,
+      )
+      changed = true
+    }
+  }
+  return changed
+}
+
+function ensureOpencodeGoCatalog(db: RelayDatabase): void {
+  db.transaction(() => {
+    if (ensureOpencodeGoCatalogRows(db)) bumpCatalogRevision(db)
+  })
+}
+
 export function seedStudioCatalog(db: RelayDatabase): void {
   const seeded = db
     .prepare("SELECT value FROM schema_meta WHERE key = 'studio_catalog_seeded'")
     .get() as { value: string } | undefined
-  if (seeded?.value === STUDIO_PROTOCOL.toString()) return
+  if (seeded?.value === STUDIO_PROTOCOL.toString()) {
+    ensureBuiltinEngineTargets(db)
+    ensureOpencodeGoCatalog(db)
+    return
+  }
   const now = nowIso()
   db.transaction(() => {
     const model = chatModel(1)
@@ -173,19 +400,7 @@ export function seedStudioCatalog(db: RelayDatabase): void {
       now,
     )
     const models = [model, vision]
-    const targets: Array<{
-      id: string
-      kind: StudioTargetKind
-      version: number
-      name: string
-      bio: string
-      routes: StudioRoute[]
-      reason?: string | null
-      models: StudioModelDescriptor[]
-      defaultModelId: string | null
-      harness?: 'PI' | 'DSH' | 'OPENCODE'
-      reasoningOptions?: StudioReasoningEffort[]
-    }> = [
+    const targets: BuiltinTargetSeed[] = [
       {
         id: 'mdl-chat',
         kind: 'model',
@@ -240,43 +455,12 @@ export function seedStudioCatalog(db: RelayDatabase): void {
         models: [],
         defaultModelId: null,
       },
-      {
-        id: 'eng-pi',
-        kind: 'engine',
-        version: 1,
-        name: 'Pi',
-        bio: '本机编码引擎（开放普通回复与工程任务路线）',
-        routes: ['reply', 'task'],
-        reason: null,
-        models,
-        defaultModelId: 'mdl-chat',
-        harness: 'PI',
-      },
+      ...builtinEngineTargets(models),
     ]
     for (const target of targets) {
-      db.prepare(
-        `INSERT OR IGNORE INTO studio_targets(
-          id, kind, version, name, bio, custom_agent_id, model_ids_json, default_model_id,
-          template_ref, config_json, enabled, updated_at
-        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, 1, ?)`,
-      ).run(
-        target.id,
-        target.kind,
-        target.version,
-        target.name,
-        target.bio,
-        JSON.stringify(target.models.map((item) => item.id)),
-        target.defaultModelId,
-        JSON.stringify({
-          routes: target.routes,
-          reason: target.reason ?? null,
-          harness: target.harness ?? null,
-          models: target.models,
-          ...(target.reasoningOptions ? { reasoningOptions: target.reasoningOptions } : {}),
-        }),
-        now,
-      )
+      insertBuiltinTarget(db, target, now)
     }
+    ensureOpencodeGoCatalogRows(db)
     db.prepare(
       `INSERT INTO schema_meta(key, value) VALUES ('studio_catalog_seeded', ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -298,7 +482,121 @@ export function capabilities(db: RelayDatabase): StudioCapabilities {
   }
 }
 
-function mapTargetRow(db: RelayDatabase, row: TargetRow, conversationId?: string): StudioTarget {
+type EngineHarness = 'PI' | 'DSH' | 'OPENCODE'
+
+interface HarnessProbeEntry {
+  harness?: unknown
+  enabled?: unknown
+  status?: unknown
+  lastProbeAt?: unknown
+  probeError?: unknown
+}
+
+function isEngineHarness(value: unknown): value is EngineHarness {
+  return value === 'PI' || value === 'DSH' || value === 'OPENCODE'
+}
+
+/**
+ * Read engine availability from the control-plane's persisted probe snapshot.
+ * ProbeService updates `platform_config` after each real CLI probe. Never
+ * infer "unavailable" from a missing row or an unprobed entry: that is
+ * `unknown` so callers do not disable engines before a probe has run.
+ */
+function readEngineAvailability(db: RelayDatabase): Map<EngineHarness, StudioEngineAvailability> {
+  const states = new Map<EngineHarness, StudioEngineAvailability>()
+  let entries: HarnessProbeEntry[] = []
+  try {
+    const row = db
+      .prepare("SELECT value_json FROM platform_config WHERE key = 'platform'")
+      .get() as { value_json?: string } | undefined
+    const config = row?.value_json
+      ? parseJson<{ harnesses?: unknown }>(row.value_json, {})
+      : {}
+    if (Array.isArray(config.harnesses)) {
+      entries = config.harnesses.filter(
+        (entry): entry is HarnessProbeEntry =>
+          typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+      )
+    }
+  } catch {
+    entries = []
+  }
+  for (const entry of entries) {
+    if (!isEngineHarness(entry.harness)) continue
+    const checkedAt =
+      typeof entry.lastProbeAt === 'string' && entry.lastProbeAt.trim()
+        ? entry.lastProbeAt.trim()
+        : null
+    if (entry.enabled === false) {
+      states.set(entry.harness, {
+        state: 'unavailable',
+        reason: '该引擎已在平台配置中禁用。',
+        checkedAt,
+        source: 'backend_probe',
+      })
+      continue
+    }
+    if (!checkedAt) {
+      states.set(entry.harness, {
+        state: 'unknown',
+        reason: null,
+        checkedAt: null,
+        source: 'backend_probe',
+      })
+      continue
+    }
+    const status = typeof entry.status === 'string' ? entry.status : ''
+    const probeError =
+      typeof entry.probeError === 'string' && entry.probeError.trim()
+        ? entry.probeError.trim()
+        : null
+    if (status === 'online' || status === 'degraded') {
+      states.set(entry.harness, {
+        state: 'available',
+        reason: status === 'degraded' ? probeError : null,
+        checkedAt,
+        source: 'backend_probe',
+      })
+    } else if (status === 'offline') {
+      states.set(entry.harness, {
+        state: 'unavailable',
+        reason: probeError || '后端探测未找到可用的本机 CLI。',
+        checkedAt,
+        source: 'backend_probe',
+      })
+    } else {
+      states.set(entry.harness, {
+        state: 'unknown',
+        reason: null,
+        checkedAt,
+        source: 'backend_probe',
+      })
+    }
+  }
+  return states
+}
+
+function availabilityForHarness(
+  harness: StudioTarget['harness'],
+  states: Map<EngineHarness, StudioEngineAvailability>,
+): StudioEngineAvailability | undefined {
+  if (!harness) return undefined
+  return (
+    states.get(harness) ?? {
+      state: 'unknown',
+      reason: null,
+      checkedAt: null,
+      source: 'unknown',
+    }
+  )
+}
+
+function mapTargetRow(
+  db: RelayDatabase,
+  row: TargetRow,
+  conversationId?: string,
+  engineAvailability?: Map<EngineHarness, StudioEngineAvailability>,
+): StudioTarget {
   const config = parseJson<{
     routes?: StudioRoute[]
     reason?: string | null
@@ -316,14 +614,20 @@ function mapTargetRow(db: RelayDatabase, row: TargetRow, conversationId?: string
           .all(conversationId) as Array<{ project_id: string; id: string }>
       ).map((member) => ({ projectId: member.project_id, memberId: member.id }))
     : []
-  const hasBinding = (row.kind === 'agent' || row.kind === 'engine') && row.id !== 'eng-pi'
+  const harness = config.harness ?? null
+  const availability = availabilityForHarness(
+    harness,
+    engineAvailability ?? readEngineAvailability(db),
+  )
+  const hasBinding =
+    (row.kind === 'agent' || row.kind === 'engine') && row.id !== 'eng-pi' && row.id !== 'eng-dsh'
   return {
     kind: row.kind,
     id: row.id,
     version: Number(row.version),
     name: row.name,
     bio: row.bio,
-    harness: config.harness ?? null,
+    harness,
     routes: config.routes ?? [],
     reason: config.reason ?? null,
     defaultModelId: row.default_model_id,
@@ -335,6 +639,7 @@ function mapTargetRow(db: RelayDatabase, row: TargetRow, conversationId?: string
     bindings: hasBinding
       ? bindings.map((binding) => ({ ...binding, memberId: null }))
       : bindings,
+    ...(availability ? { availability } : {}),
   }
 }
 
@@ -351,6 +656,10 @@ export function listStudioTargets(
   seedStudioCatalog(db)
   const clauses = ['enabled = 1']
   const params: Array<string | number> = []
+  if (!isOpencodeCliInstalled()) {
+    clauses.push('NOT (kind = ? AND id = ?)')
+    params.push('model', OPENCODE_GO_MODEL_ID)
+  }
   if (query.kind) {
     clauses.push('kind = ?')
     params.push(query.kind)
@@ -372,9 +681,10 @@ export function listStudioTargets(
     .all(...params, limit + 1, offset) as unknown as TargetRow[]
   const hasMore = rows.length > limit
   if (hasMore) rows.pop()
+  const availability = readEngineAvailability(db)
   return {
     catalogRevision: catalogRevision(db),
-    items: rows.map((row) => mapTargetRow(db, row, query.conversationId)),
+    items: rows.map((row) => mapTargetRow(db, row, query.conversationId, availability)),
     nextCursor: hasMore ? String(offset + limit) : null,
   }
 }
@@ -385,6 +695,19 @@ export function requireTarget(
   conversationId?: string,
 ): StudioTarget {
   seedStudioCatalog(db)
+  if (
+    key.kind === 'model' &&
+    isReservedOpencodeGoModelId(key.id) &&
+    !isOpencodeCliInstalled()
+  ) {
+    throw new ApiError(
+      409,
+      'TARGET_CHANGED',
+      '未检测到本机 OpenCode CLI，OpenCode Go 固定模型暂不可用。',
+      'The local OpenCode CLI was not detected; the fixed OpenCode Go model is unavailable.',
+      { target: { kind: key.kind, id: key.id, version: key.version } },
+    )
+  }
   const row = db
     .prepare('SELECT * FROM studio_targets WHERE kind = ? AND id = ? AND version = ? AND enabled = 1')
     .get(key.kind, key.id, key.version) as unknown as TargetRow | undefined
@@ -397,7 +720,7 @@ export function requireTarget(
       { target: { kind: key.kind, id: key.id, version: key.version } },
     )
   }
-  const target = mapTargetRow(db, row, conversationId)
+  const target = mapTargetRow(db, row, conversationId, readEngineAvailability(db))
   if (key.modelId) {
     if (key.kind === 'model' || key.kind === 'team') {
       throw new ApiError(

@@ -517,6 +517,21 @@ if (modeIdx >= 0 && args[modeIdx + 1] === 'rpc') {
         ],
         '授权写入无变更回归',
       )
+    } else if (wantsPlan && message.includes('V5_PLAN_READ_RETRY')) {
+      summary = planBlock(
+        [
+          {
+            key: 'read-retry',
+            projectCode: 'WEB',
+            access: 'read',
+            dependsOn: [],
+            title: 'Read-only retry step',
+            description: 'Read-only check V5_FAIL_ONCE',
+            acceptance: ['Read-only check completed'],
+          },
+        ],
+        'Read-only retry plan',
+      )
     } else if (wantsPlan && message.includes('V5_PLAN_MARKER')) {
       summary = planBlock(
         [

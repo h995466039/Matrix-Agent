@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
@@ -1862,4 +1863,324 @@ test('POST attempts/:aid/retry validates conversation state and rejects legacy c
   })
   assert.equal(missingConversation.statusCode, 404, missingConversation.body)
   assert.equal(missingConversation.json().error.code, 'RESOURCE_NOT_FOUND')
+})
+
+test('GET evidence/file reads only recorded attempt commit blobs inside conversation and project scope', async context => {
+  const root = makeTempDir('relay-studio-evidence-recorded-')
+  const instance = await createScopeTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const { projects, conversation } = await createStudioWithProjects(app, root, ['ORDERS', 'PAY'])
+  const orders = projects[0]!
+  const pay = projects[1]!
+
+  const git = (cwd: string, args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
+  const writeRepoFile = (repo: string, relative: string, data: string | Buffer) => {
+    const target = path.join(repo, relative)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, data)
+  }
+  for (const repo of [orders.path, pay.path]) {
+    git(repo, ['config', 'core.autocrlf', 'false'])
+    git(repo, ['config', 'core.safecrlf', 'false'])
+  }
+
+  const fileText = 'alpha\nbeta\ngamma\ndelta\nepsilon\n'
+  const addedText = 'export const added = true\n'
+  const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03, 0xff])
+  const bigLine = `${'x'.repeat(300 * 1024)}\n`
+  const pagedLines = Array.from(
+    { length: 120 },
+    (_, index) => `paged-${String(index + 1).padStart(3, '0')}-${'z'.repeat(3000)}`,
+  )
+  const pagedText = `${pagedLines.join('\n')}\n`
+  const expiredText = 'recorded in commit but evidence row expired\n'
+  const clearedText = 'recorded in commit but evidence storage missing\n'
+
+  // Prepare a deletion, then make the delivered commit which adds/modifies files.
+  writeRepoFile(orders.path, 'src/deleted.ts', 'to be deleted\n')
+  git(orders.path, ['add', '-A'])
+  git(orders.path, ['commit', '-m', 'prepare deletion'])
+  const baseCommit = git(orders.path, ['rev-parse', 'HEAD'])
+
+  writeRepoFile(orders.path, 'src/file.ts', fileText)
+  writeRepoFile(orders.path, 'src/added.ts', addedText)
+  writeRepoFile(orders.path, 'src/binary.bin', binary)
+  writeRepoFile(orders.path, 'src/big-line.txt', bigLine)
+  writeRepoFile(orders.path, 'src/paged.txt', pagedText)
+  writeRepoFile(orders.path, 'src/expired-recorded.ts', expiredText)
+  writeRepoFile(orders.path, 'src/cleared-recorded.ts', clearedText)
+  fs.rmSync(path.join(orders.path, 'src', 'deleted.ts'))
+  git(orders.path, ['add', '-A'])
+  git(orders.path, ['commit', '-m', 'delivered changes'])
+  const head = git(orders.path, ['rev-parse', 'HEAD'])
+
+  // A later commit for a second conversation, and an unrelated project commit.
+  writeRepoFile(orders.path, 'src/second.ts', 'second conversation only\n')
+  git(orders.path, ['add', '-A'])
+  git(orders.path, ['commit', '-m', 'second conversation change'])
+  const secondHead = git(orders.path, ['rev-parse', 'HEAD'])
+
+  writeRepoFile(pay.path, 'src/pay.ts', 'export const pay = true\n')
+  git(pay.path, ['add', '-A'])
+  git(pay.path, ['commit', '-m', 'pay project change'])
+  const payHead = git(pay.path, ['rev-parse', 'HEAD'])
+
+  insertRun(services.db, {
+    id: 'RUN-EV-ORD',
+    missionId: conversation.activeMissionId,
+    projectId: orders.id,
+    conversationId: conversation.id,
+  })
+  insertAttempt(services.db, {
+    id: 'ATT-EV-ORD',
+    runId: 'RUN-EV-ORD',
+    conversationId: conversation.id,
+    projectId: orders.id,
+    outcome: 'completed',
+    baseCommit,
+    headCommit: head,
+  })
+  insertConversationItem(services.db, conversation.id, {
+    kind: 'change',
+    sourceType: 'attempt_change',
+    sourceId: 'ATT-EV-ORD',
+    sourceKey: 'attempt:ATT-EV-ORD:change',
+    payload: {
+      attemptId: 'ATT-EV-ORD',
+      projectId: orders.id,
+      commit: head,
+      baseCommit,
+      patchHash: sha256('delivered-patch'),
+      patch: [
+        'diff --git a/src/file.ts b/src/file.ts',
+        '--- a/src/file.ts',
+        '+++ b/src/file.ts',
+        '@@ -1,4 +1,4 @@',
+        '-old',
+        '+alpha',
+        '',
+      ].join('\n'),
+      files: [
+        { path: 'src/file.ts', additions: 1, deletions: 1, status: 'modified' },
+        { path: 'src/added.ts', additions: 1, deletions: 0, status: 'added' },
+        { path: 'src/binary.bin', additions: 0, deletions: 0, status: 'added' },
+        { path: 'src/big-line.txt', additions: 1, deletions: 0, status: 'added' },
+        { path: 'src/paged.txt', additions: 120, deletions: 0, status: 'added' },
+        { path: 'src/deleted.ts', additions: 0, deletions: 1, status: 'deleted' },
+        { path: 'src/ghost.ts', additions: 1, deletions: 0, status: 'modified' },
+        { path: 'src/expired-recorded.ts', additions: 1, deletions: 0, status: 'added' },
+        { path: 'src/cleared-recorded.ts', additions: 1, deletions: 0, status: 'added' },
+      ],
+    },
+  })
+
+  // A recorded attempt in ANOTHER conversation for the same project.
+  const secondConversation = await createEmptyStudio(app)
+  const attachedSecond = await attachProjects(app, secondConversation.id, [orders.id], 0)
+  insertRun(services.db, {
+    id: 'RUN-EV-SECOND',
+    missionId: attachedSecond.activeMissionId,
+    projectId: orders.id,
+    conversationId: secondConversation.id,
+  })
+  insertAttempt(services.db, {
+    id: 'ATT-EV-SECOND',
+    runId: 'RUN-EV-SECOND',
+    conversationId: secondConversation.id,
+    projectId: orders.id,
+    outcome: 'completed',
+    baseCommit: head,
+    headCommit: secondHead,
+  })
+  insertConversationItem(services.db, secondConversation.id, {
+    kind: 'change',
+    sourceType: 'attempt_change',
+    sourceId: 'ATT-EV-SECOND',
+    sourceKey: 'attempt:ATT-EV-SECOND:change',
+    payload: {
+      attemptId: 'ATT-EV-SECOND',
+      projectId: orders.id,
+      commit: secondHead,
+      baseCommit: head,
+      files: [{ path: 'src/second.ts', additions: 1, deletions: 0, status: 'added' }],
+    },
+  })
+
+  // A recorded attempt for the other project member in THIS conversation.
+  insertRun(services.db, {
+    id: 'RUN-EV-PAY',
+    missionId: conversation.activeMissionId,
+    projectId: pay.id,
+    conversationId: conversation.id,
+  })
+  insertAttempt(services.db, {
+    id: 'ATT-EV-PAY',
+    runId: 'RUN-EV-PAY',
+    conversationId: conversation.id,
+    projectId: pay.id,
+    outcome: 'completed',
+    baseCommit: payHead,
+    headCommit: payHead,
+  })
+  insertConversationItem(services.db, conversation.id, {
+    kind: 'change',
+    sourceType: 'attempt_change',
+    sourceId: 'ATT-EV-PAY',
+    sourceKey: 'attempt:ATT-EV-PAY:change',
+    payload: {
+      attemptId: 'ATT-EV-PAY',
+      projectId: pay.id,
+      commit: payHead,
+      baseCommit: payHead,
+      files: [{ path: 'src/pay.ts', additions: 1, deletions: 0, status: 'added' }],
+    },
+  })
+
+  // Existing evidence rows that expired or lost storage must not fall back to git.
+  const expiredStore = path.join(root, 'expired-recorded.txt')
+  fs.writeFileSync(expiredStore, expiredText, 'utf8')
+  insertEvidence(services.db, {
+    id: 'EV-REC-EXPIRED',
+    conversationId: conversation.id,
+    projectId: orders.id,
+    attemptId: 'ATT-EV-ORD',
+    kind: 'file',
+    commitId: head,
+    path: 'src/expired-recorded.ts',
+    checksum: sha256(expiredText),
+    storageKey: expiredStore,
+    expiresAt: '2000-01-01T00:00:00.000Z',
+  })
+  insertEvidence(services.db, {
+    id: 'EV-REC-CLEARED',
+    conversationId: conversation.id,
+    projectId: orders.id,
+    attemptId: 'ATT-EV-ORD',
+    kind: 'file',
+    commitId: head,
+    path: 'src/cleared-recorded.ts',
+    checksum: sha256(clearedText),
+    storageKey: path.join(root, 'cleared-storage-does-not-exist.txt'),
+  })
+
+  // Dirty the live working tree after the recorded commit. Fallback must still
+  // read the commit object, never these current/untracked files.
+  writeRepoFile(orders.path, 'src/file.ts', 'UNCOMMITTED WORKTREE CONTENT\n')
+  writeRepoFile(orders.path, 'src/untracked.ts', 'untracked file\n')
+
+  const getFile = (conversationId: string, projectId: string, commit: string, filePath: string, query = '') =>
+    app.inject({
+      method: 'GET',
+      url: `/api/v1/studio/conversations/${conversationId}/evidence/file?projectId=${encodeURIComponent(projectId)}&commit=${encodeURIComponent(commit)}&path=${encodeURIComponent(filePath)}${query}`,
+    })
+
+  // Full file from the recorded commit blob, not the dirty working tree.
+  const full = await getFile(conversation.id, orders.id, head, 'src/file.ts')
+  assert.equal(full.statusCode, 200, full.body)
+  assert.deepEqual(full.json().data, {
+    projectId: orders.id,
+    path: 'src/file.ts',
+    commit: head,
+    lines: fileText
+      .split('\n')
+      .slice(0, -1)
+      .map((text, index) => ({ number: index + 1, text })),
+    nextLine: null,
+    truncated: false,
+    checksumSha256: sha256(fileText),
+  })
+
+  const added = await getFile(conversation.id, orders.id, head, 'src/added.ts')
+  assert.equal(added.statusCode, 200, added.body)
+  assert.deepEqual(added.json().data.lines, [{ number: 1, text: 'export const added = true' }])
+
+  const page = await getFile(conversation.id, orders.id, head, 'src/file.ts', '&startLine=2&limit=2')
+  assert.equal(page.statusCode, 200, page.body)
+  assert.deepEqual(page.json().data.lines, [
+    { number: 2, text: 'beta' },
+    { number: 3, text: 'gamma' },
+  ])
+  assert.equal(page.json().data.nextLine, 4)
+  assert.equal(page.json().data.truncated, true)
+  assert.equal(page.json().data.checksumSha256, sha256(fileText))
+
+  const lastPage = await getFile(conversation.id, orders.id, head, 'src/file.ts', '&startLine=4&limit=10')
+  assert.equal(lastPage.statusCode, 200, lastPage.body)
+  assert.deepEqual(lastPage.json().data.lines, [
+    { number: 4, text: 'delta' },
+    { number: 5, text: 'epsilon' },
+  ])
+  assert.equal(lastPage.json().data.nextLine, null)
+  assert.equal(lastPage.json().data.truncated, false)
+
+  // Large multi-line file truncates by requested lines; a >256 KiB slice is rejected.
+  const paged = await getFile(conversation.id, orders.id, head, 'src/paged.txt', '&startLine=3&limit=2')
+  assert.equal(paged.statusCode, 200, paged.body)
+  assert.deepEqual(paged.json().data.lines, [
+    { number: 3, text: pagedLines[2] },
+    { number: 4, text: pagedLines[3] },
+  ])
+  assert.equal(paged.json().data.nextLine, 5)
+  assert.equal(paged.json().data.truncated, true)
+  const pagedTooLarge = await getFile(conversation.id, orders.id, head, 'src/paged.txt', '&limit=120')
+  assert.equal(pagedTooLarge.statusCode, 413, pagedTooLarge.body)
+  assert.equal(pagedTooLarge.json().error.code, 'EVIDENCE_TOO_LARGE')
+
+  const tooLarge = await getFile(conversation.id, orders.id, head, 'src/big-line.txt', '&limit=1')
+  assert.equal(tooLarge.statusCode, 413, tooLarge.body)
+  assert.equal(tooLarge.json().error.code, 'EVIDENCE_TOO_LARGE')
+
+  const binaryResult = await getFile(conversation.id, orders.id, head, 'src/binary.bin')
+  assert.equal(binaryResult.statusCode, 422, binaryResult.body)
+  assert.equal(binaryResult.json().error.code, 'CAPABILITY_UNSUPPORTED')
+
+  const deleted = await getFile(conversation.id, orders.id, head, 'src/deleted.ts')
+  assert.equal(deleted.statusCode, 410, deleted.body)
+  assert.equal(deleted.json().error.code, 'EVIDENCE_EXPIRED')
+  assert.equal(deleted.json().error.details.reason, 'deleted')
+
+  const ghost = await getFile(conversation.id, orders.id, head, 'src/ghost.ts')
+  assert.equal(ghost.statusCode, 410, ghost.body)
+  assert.equal(ghost.json().error.code, 'EVIDENCE_EXPIRED')
+
+  // Unchanged path and untracked working-tree path are not recorded changes.
+  for (const deniedPath of ['README.md', 'src/untracked.ts']) {
+    const denied = await getFile(conversation.id, orders.id, head, deniedPath)
+    assert.equal(denied.statusCode, 410, `${deniedPath}: ${denied.body}`)
+    assert.equal(denied.json().error.code, 'EVIDENCE_EXPIRED')
+  }
+
+  // Existing expired or cleared evidence rows win over the blob fallback.
+  const expired = await getFile(conversation.id, orders.id, head, 'src/expired-recorded.ts')
+  assert.equal(expired.statusCode, 410, expired.body)
+  assert.equal(expired.json().error.code, 'EVIDENCE_EXPIRED')
+  assert.equal(expired.json().error.details.reason, 'expired')
+  const cleared = await getFile(conversation.id, orders.id, head, 'src/cleared-recorded.ts')
+  assert.equal(cleared.statusCode, 410, cleared.body)
+  assert.equal(cleared.json().error.code, 'EVIDENCE_EXPIRED')
+
+  // Another conversation's attempt/commit is rejected in this conversation.
+  const crossConversation = await getFile(conversation.id, orders.id, secondHead, 'src/second.ts')
+  assert.equal(crossConversation.statusCode, 410, crossConversation.body)
+  assert.equal(crossConversation.json().error.code, 'EVIDENCE_EXPIRED')
+  const ownSecondConversation = await getFile(secondConversation.id, orders.id, secondHead, 'src/second.ts')
+  assert.equal(ownSecondConversation.statusCode, 200, ownSecondConversation.body)
+  assert.deepEqual(ownSecondConversation.json().data.lines, [{ number: 1, text: 'second conversation only' }])
+
+  // Cross-project commit/path combinations are rejected; matching project works.
+  const ownPay = await getFile(conversation.id, pay.id, payHead, 'src/pay.ts')
+  assert.equal(ownPay.statusCode, 200, ownPay.body)
+  assert.deepEqual(ownPay.json().data.lines, [{ number: 1, text: 'export const pay = true' }])
+  for (const [projectId, commit, filePath] of [
+    [orders.id, payHead, 'src/pay.ts'],
+    [pay.id, head, 'src/file.ts'],
+    [pay.id, payHead, 'src/file.ts'],
+    [orders.id, head, 'src/pay.ts'],
+  ] as const) {
+    const rejected = await getFile(conversation.id, projectId, commit, filePath)
+    assert.equal(rejected.statusCode, 410, `${projectId} ${commit} ${filePath}: ${rejected.body}`)
+    assert.equal(rejected.json().error.code, 'EVIDENCE_EXPIRED')
+  }
 })

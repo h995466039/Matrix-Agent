@@ -18,6 +18,23 @@ import {
   seedStudioCatalog,
   updateCatalogRevision,
 } from './catalog.js'
+import {
+  fetchProviderModels,
+  inspectProviderCredential,
+  isValidStudioCredentialRef,
+  ProviderRequestError,
+  resolveProviderAccess,
+  validateProviderEndpoint,
+  type ProviderModelInfo,
+} from './provider-runtime.js'
+import {
+  isOpencodeCliInstalled,
+  isReservedOpencodeGoModelId,
+  OPENCODE_GO_CREDENTIAL_REASON,
+  OPENCODE_GO_MODEL_ID,
+  OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_LOCKED_MODEL_FIELDS,
+} from './opencode-go.js'
 
 const PROVIDER_PROTOCOLS = ['openai-compatible', 'anthropic', 'gemini', 'ollama'] as const
 type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number]
@@ -41,8 +58,11 @@ const VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const PROBE_TTL_MS = 5 * 60 * 1000
 const BUILTIN_PROFILE_IDS = new Set(['ag-qh', 'ag-zy', 'bot-release', 'bot-review', 'matrix'])
+// Explicit Bot role instructions are separate from the display-only `bio`.
+// They are length-limited text only; they never grant tools or project access.
+const MAX_BOT_ROLE_INSTRUCTIONS = 4000
 
-export type CatalogCredentialState = 'ready' | 'missing' | 'unneeded'
+export type CatalogCredentialState = 'ready' | 'missing' | 'unneeded' | 'unverified'
 export type CatalogProbeState = 'ok' | 'failed' | 'stale'
 
 export interface CatalogProbe {
@@ -59,6 +79,7 @@ export interface ProviderItem {
   enabled: boolean
   version: number
   credentialState: CatalogCredentialState
+  credentialReason: string | null
   createdAt: string
   updatedAt: string
 }
@@ -72,6 +93,7 @@ export interface CatalogModelItem {
   code: string
   enabled: boolean
   credentialState: CatalogCredentialState
+  credentialReason: string | null
   probe: CatalogProbe
   contextWindow: number
   vision: boolean
@@ -85,6 +107,7 @@ export interface ProfileItem {
   kind: 'agent' | 'bot'
   name: string
   bio: string
+  instructions: string | null
   glyph: string | null
   harness: ProfileHarness | null
   modelId: string | null
@@ -142,6 +165,7 @@ interface ProfileRow {
   kind: string
   name: string
   bio: string
+  instructions: string | null
   glyph: string | null
   harness: string | null
   model_id: string | null
@@ -210,6 +234,7 @@ interface NormalizedProfile {
   kind: 'agent' | 'bot'
   name: string
   bio: string
+  instructions: string | null
   glyph: string | null
   harness: ProfileHarness | null
   modelId: string | null
@@ -264,6 +289,7 @@ CREATE TABLE IF NOT EXISTS studio_profiles (
   kind TEXT NOT NULL,
   name TEXT NOT NULL,
   bio TEXT NOT NULL,
+  instructions TEXT,
   glyph TEXT,
   harness TEXT,
   model_id TEXT,
@@ -293,6 +319,7 @@ CREATE TABLE IF NOT EXISTS studio_provider_probes (
 CREATE INDEX IF NOT EXISTS idx_studio_provider_probes_provider
   ON studio_provider_probes(provider_id, created_at);
 `)
+  ensureColumn(db, 'studio_profiles', 'instructions', 'TEXT')
   ensureColumn(db, 'studio_profiles', 'command', 'TEXT')
   ensureColumn(db, 'studio_profiles', 'args_json', "TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'studio_profiles', 'cwd', 'TEXT')
@@ -304,19 +331,6 @@ function ensureColumn(db: RelayDatabase, table: string, column: string, definiti
   if (columns.some((item) => item.name === column)) return
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
 }
-
-const FIXTURE_PROBE_ITEMS: StoredProbeItem[] = [
-  {
-    code: 'chat',
-    name: 'Chat',
-    capabilities: { vision: false, reasoning: true, contextWindow: 131_072 },
-  },
-  {
-    code: 'chat-vision',
-    name: 'Chat Vision',
-    capabilities: { vision: true, reasoning: true, contextWindow: 262_144 },
-  },
-]
 
 function invalid(message: string, messageEn: string, details?: unknown): never {
   throw new ApiError(400, 'VALIDATION_ERROR', message, messageEn, details)
@@ -437,45 +451,51 @@ function normalizeReasoningEffort(
 
 function normalizeEndpoint(value: unknown): string {
   const raw = requireString(value, 'endpoint', 1, 2048)
-  if (/\s/.test(raw)) {
-    invalid('endpoint 不能包含空白字符。', 'endpoint must not contain whitespace.', {
-      field: 'endpoint',
-    })
+  const result = validateProviderEndpoint(raw)
+  if (!result.ok) {
+    switch (result.problem) {
+      case 'whitespace':
+        invalid('endpoint 不能包含空白字符。', 'endpoint must not contain whitespace.', {
+          field: 'endpoint',
+        })
+      case 'scheme':
+        invalid('endpoint 只支持 http 或 https。', 'endpoint must use http or https.', {
+          field: 'endpoint',
+        })
+      case 'credentials':
+        invalid(
+          'endpoint 不能包含用户名或密码。',
+          'endpoint must not include credentials.',
+          { field: 'endpoint' },
+        )
+      case 'query':
+        invalid(
+          'endpoint 不能包含查询串或片段。',
+          'endpoint must not include a query string or fragment.',
+          { field: 'endpoint' },
+        )
+      case 'hostname':
+        invalid('endpoint 缺少主机名。', 'endpoint must include a hostname.', {
+          field: 'endpoint',
+        })
+      case 'external_http':
+        invalid(
+          '外部供应商地址必须使用 HTTPS；仅本地回环地址允许 HTTP。',
+          'External provider endpoints must use HTTPS; only loopback addresses may use HTTP.',
+          { field: 'endpoint' },
+        )
+      default:
+        invalid('endpoint 必须是有效的 HTTP(S) 地址。', 'endpoint must be a valid HTTP(S) URL.', {
+          field: 'endpoint',
+        })
+    }
   }
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
-    invalid('endpoint 必须是有效的 HTTP(S) 地址。', 'endpoint must be a valid HTTP(S) URL.', {
-      field: 'endpoint',
-    })
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    invalid('endpoint 只支持 http 或 https。', 'endpoint must use http or https.', {
-      field: 'endpoint',
-    })
-  }
-  if (url.username || url.password) {
-    invalid(
-      'endpoint 不能包含用户名或密码。',
-      'endpoint must not include credentials.',
-      { field: 'endpoint' },
-    )
-  }
-  if (raw.includes('?') || raw.includes('#') || url.search || url.hash) {
-    invalid(
-      'endpoint 不能包含查询串或片段。',
-      'endpoint must not include a query string or fragment.',
-      { field: 'endpoint' },
-    )
-  }
-  if (!url.hostname) {
-    invalid('endpoint 缺少主机名。', 'endpoint must include a hostname.', { field: 'endpoint' })
-  }
-  return raw
+  return result.endpoint
 }
 
 function redactEndpoint(endpoint: string): string {
+  const checked = validateProviderEndpoint(endpoint)
+  if (checked.ok) return checked.endpoint
   try {
     const url = new URL(endpoint)
     url.username = ''
@@ -490,7 +510,10 @@ function redactEndpoint(endpoint: string): string {
   }
 }
 
-function normalizeCredentialRef(value: unknown): string | null | undefined {
+function normalizeCredentialRef(
+  value: unknown,
+  currentRef?: string | null,
+): string | null | undefined {
   if (value === undefined) return undefined
   if (value === null) return null
   if (typeof value !== 'string') {
@@ -505,16 +528,26 @@ function normalizeCredentialRef(value: unknown): string | null | undefined {
       field: 'credentialRef',
     })
   }
-  return trimmed
+  if (isValidStudioCredentialRef(trimmed)) return trimmed
+  const current = typeof currentRef === 'string' ? currentRef.trim() : ''
+  // Preserve a legacy stored reference when an existing provider is saved
+  // with the same payload; any new non-env value (including plaintext keys) is
+  // rejected so credentials are never accepted through the API.
+  if (current && trimmed === current) return trimmed
+  invalid(
+    '仅支持 env:MATRIX_STUDIO_KEY_<NAME> 形式的凭据引用（NAME 仅限大写字母、数字、下划线）；不接受明文密钥，旧引用请迁移。',
+    'Only env:MATRIX_STUDIO_KEY_<NAME> credential references are supported (NAME uses uppercase letters, digits, underscores); plaintext secrets are not accepted—migrate legacy references.',
+    { field: 'credentialRef' },
+  )
 }
 
 function credentialStateFor(
   protocol: string,
+  endpoint: string,
   credentialRef: string | null | undefined,
-): CatalogCredentialState {
-  if (credentialRef && credentialRef.trim()) return 'ready'
-  if (protocol === 'ollama') return 'unneeded'
-  return 'missing'
+): { state: CatalogCredentialState; reason: string | null } {
+  const inspection = inspectProviderCredential(protocol, endpoint, credentialRef)
+  return { state: inspection.state, reason: inspection.reason }
 }
 
 function mapProbe(raw: string): CatalogProbe {
@@ -531,6 +564,7 @@ function mapProbe(raw: string): CatalogProbe {
 }
 
 function mapProviderRow(row: ProviderRow): ProviderItem {
+  const credential = credentialStateFor(row.protocol, row.endpoint, row.credential_ref)
   return {
     id: row.id,
     name: row.name,
@@ -538,7 +572,8 @@ function mapProviderRow(row: ProviderRow): ProviderItem {
     endpoint: redactEndpoint(row.endpoint),
     enabled: Boolean(row.enabled),
     version: Number(row.version),
-    credentialState: credentialStateFor(row.protocol, row.credential_ref),
+    credentialState: credential.state,
+    credentialReason: credential.reason,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -627,7 +662,7 @@ export class StudioCatalogAdminService {
     const name = requireString(input.name, 'name', 1, 80)
     const protocol = requireEnum(input.protocol, PROVIDER_PROTOCOLS, 'protocol')
     const endpoint = normalizeEndpoint(input.endpoint)
-    const credentialRef = normalizeCredentialRef(input.credentialRef) ?? null
+    const credentialRef = normalizeCredentialRef(input.credentialRef, null) ?? null
     const enabled = input.enabled === undefined ? true : requireBoolean(input.enabled, 'enabled')
     const id = makeId('PV')
     const now = nowIso()
@@ -669,7 +704,7 @@ export class StudioCatalogAdminService {
     const credentialRef =
       input.credentialRef === undefined
         ? row.credential_ref
-        : (normalizeCredentialRef(input.credentialRef) ?? null)
+        : (normalizeCredentialRef(input.credentialRef, row.credential_ref) ?? null)
     const enabled =
       input.enabled === undefined ? Boolean(row.enabled) : requireBoolean(input.enabled, 'enabled')
     const nextVersion = Number(row.version) + 1
@@ -718,13 +753,44 @@ export class StudioCatalogAdminService {
     return result
   }
 
-  testProvider(providerId: string): {
-    state: 'ok'
+  async testProvider(providerId: string): Promise<{
+    state: 'ok' | 'failed'
     checkedAt: string
-    reason: null
-  } {
-    this.requireProviderRow(providerId)
-    return { state: 'ok', checkedAt: nowIso(), reason: null }
+    reason: string | null
+  }> {
+    const row = this.requireProviderRow(providerId)
+    if (!row.enabled) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '供应商已停用，无法测试连接。',
+        'The provider is disabled and cannot be tested.',
+        { providerId, enabled: false },
+      )
+    }
+    if (row.protocol !== 'openai-compatible') {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        `暂不支持协议 ${row.protocol} 的测试连接；当前仅支持 OpenAI 兼容接口。`,
+        `Connection testing is not supported for protocol ${row.protocol}; only openai-compatible is supported.`,
+        { providerId, protocol: row.protocol, supported: ['openai-compatible'] },
+      )
+    }
+    const access = resolveProviderAccess({
+      protocol: row.protocol,
+      endpoint: row.endpoint,
+      credentialRef: row.credential_ref,
+    })
+    try {
+      await fetchProviderModels(access.endpoint, access.apiKey)
+      return { state: 'ok', checkedAt: nowIso(), reason: null }
+    } catch (error) {
+      if (error instanceof ProviderRequestError) {
+        return { state: 'failed', checkedAt: nowIso(), reason: error.message }
+      }
+      throw error
+    }
   }
 
   private providerModelExists(providerId: string, code: string): boolean {
@@ -734,13 +800,13 @@ export class StudioCatalogAdminService {
     return Boolean(row)
   }
 
-  probeProvider(
+  async probeProvider(
     providerId: string,
     body: { expectedVersion?: number } = {},
-  ): {
-    state: 'ok'
+  ): Promise<{
+    state: 'ok' | 'failed'
     checkedAt: string
-    reason: null
+    reason: string | null
     probeId: string
     expiresAt: string
     items: Array<{
@@ -749,17 +815,56 @@ export class StudioCatalogAdminService {
       imported: boolean
       capabilities: { vision: boolean; reasoning: boolean; contextWindow: number }
     }>
-  } {
+  }> {
     const row = this.requireProviderRow(providerId)
     const input = (body ?? {}) as Record<string, unknown>
     if (input.expectedVersion !== undefined) {
       const expectedVersion = requirePositiveInt(input.expectedVersion, 'expectedVersion')
       if (expectedVersion !== Number(row.version)) versionConflict(Number(row.version))
     }
+    if (!row.enabled) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '供应商已停用，无法探测模型列表。',
+        'The provider is disabled and cannot be probed.',
+        { providerId, enabled: false },
+      )
+    }
+    if (row.protocol !== 'openai-compatible') {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        `暂不支持协议 ${row.protocol} 的模型探测；当前仅支持 OpenAI 兼容接口。`,
+        `Probing is not supported for protocol ${row.protocol}; only openai-compatible is supported.`,
+        { providerId, protocol: row.protocol, supported: ['openai-compatible'] },
+      )
+    }
+    const access = resolveProviderAccess({
+      protocol: row.protocol,
+      endpoint: row.endpoint,
+      credentialRef: row.credential_ref,
+    })
     const now = nowIso()
     const expiresAt = new Date(Date.now() + PROBE_TTL_MS).toISOString()
     const probeId = makeId('PB')
-    const items = FIXTURE_PROBE_ITEMS.map((item) => ({
+    let models: ProviderModelInfo[]
+    try {
+      models = await fetchProviderModels(access.endpoint, access.apiKey)
+    } catch (error) {
+      if (error instanceof ProviderRequestError) {
+        return {
+          state: 'failed',
+          checkedAt: nowIso(),
+          reason: error.message,
+          probeId,
+          expiresAt,
+          items: [],
+        }
+      }
+      throw error
+    }
+    const items = models.map((item) => ({
       code: item.code,
       name: item.name,
       imported: this.providerModelExists(providerId, item.code),
@@ -804,6 +909,15 @@ export class StudioCatalogAdminService {
     }
     const provider = this.requireProviderRow(providerId)
     if (expectedVersion !== Number(provider.version)) versionConflict(Number(provider.version))
+    if (provider.protocol !== 'openai-compatible') {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        `暂不支持协议 ${provider.protocol} 的模型导入；当前仅支持 OpenAI 兼容接口。`,
+        `Importing models is not supported for protocol ${provider.protocol}; only openai-compatible is supported.`,
+        { providerId, protocol: provider.protocol, supported: ['openai-compatible'] },
+      )
+    }
     const probe = this.db
       .prepare('SELECT * FROM studio_provider_probes WHERE id = ?')
       .get(probeId) as ProviderProbeRow | undefined
@@ -862,6 +976,13 @@ export class StudioCatalogAdminService {
         const fixture = byCode.get(code)
         if (!fixture) continue
         const capabilities = fixture.capabilities
+        const rawContextWindow = Number(capabilities?.contextWindow)
+        const contextWindow =
+          Number.isInteger(rawContextWindow) &&
+          rawContextWindow > 0 &&
+          rawContextWindow <= MAX_CONTEXT_WINDOW
+            ? rawContextWindow
+            : 0
         const verboseName =
           typeof fixture.name === 'string' && fixture.name.trim()
             ? fixture.name.trim().slice(0, 48)
@@ -872,9 +993,9 @@ export class StudioCatalogAdminService {
           provider,
           code,
           name: verboseName,
-          contextWindow: capabilities.contextWindow,
-          vision: Boolean(capabilities.vision),
-          reasoning: Boolean(capabilities.reasoning),
+          contextWindow,
+          vision: Boolean(capabilities?.vision),
+          reasoning: Boolean(capabilities?.reasoning),
           reasoningEffort: null,
           enabled: true,
           probeJson: JSON.stringify({
@@ -920,12 +1041,15 @@ export class StudioCatalogAdminService {
         .slice(0, 32) || 'model'
     for (let attempt = 0; attempt < 32; attempt += 1) {
       const candidate = makeId(`mdl-${base}`)
+      if (isReservedOpencodeGoModelId(candidate)) continue
       const exists = this.db
         .prepare('SELECT 1 AS ok FROM studio_models WHERE id = ? LIMIT 1')
         .get(candidate)
       if (!exists) return candidate
     }
-    return makeId('mdl')
+    let generated = makeId('mdl')
+    while (isReservedOpencodeGoModelId(generated)) generated = makeId('mdl')
+    return generated
   }
 
   private targetNameForModel(modelId: string): string | null {
@@ -954,11 +1078,13 @@ export class StudioCatalogAdminService {
       typeof limits.name === 'string' && limits.name.trim()
         ? limits.name
         : (this.targetNameForModel(row.id) ?? row.remote_model)
-    const credentialState: CatalogCredentialState = provider
-      ? credentialStateFor(provider.protocol, provider.credential_ref)
-      : row.provider === 'fixture'
-        ? 'unneeded'
-        : 'missing'
+    const credential = provider
+      ? credentialStateFor(provider.protocol, provider.endpoint, provider.credential_ref)
+      : row.provider === OPENCODE_GO_PROVIDER
+        ? { state: 'unverified' as const, reason: OPENCODE_GO_CREDENTIAL_REASON }
+        : row.provider === 'fixture'
+          ? { state: 'unneeded' as const, reason: null }
+          : { state: 'missing' as const, reason: '模型关联的供应商不存在。' }
     const effortRaw = limits.reasoningEffort
     const reasoningEffort =
       reasoning &&
@@ -974,7 +1100,8 @@ export class StudioCatalogAdminService {
       providerId: row.provider,
       code: row.remote_model,
       enabled: Boolean(row.enabled),
-      credentialState,
+      credentialState: credential.state,
+      credentialReason: credential.reason,
       probe: mapProbe(row.probe_json),
       contextWindow,
       vision,
@@ -1065,6 +1192,13 @@ export class StudioCatalogAdminService {
     probeJson: string
     now: string
   }): void {
+    if (isReservedOpencodeGoModelId(args.id)) {
+      invalid(
+        `${OPENCODE_GO_MODEL_ID} 是 OpenCode Go 保留模型 ID，不能用于自定义模型。`,
+        `${OPENCODE_GO_MODEL_ID} is a reserved OpenCode Go model ID and cannot be used for custom models.`,
+        { field: 'modelId', modelId: args.id },
+      )
+    }
     const mimeTypes = args.vision ? [...VISION_MIME_TYPES] : []
     const maxBytes = args.vision ? MAX_IMAGE_BYTES : 0
     const limits: StoredLimits = {
@@ -1137,8 +1271,13 @@ export class StudioCatalogAdminService {
          ORDER BY m.id ASC`,
       )
       .all() as unknown as ModelRow[]
+    const items = rows
+      .filter(
+        (row) => row.id !== OPENCODE_GO_MODEL_ID || isOpencodeCliInstalled(),
+      )
+      .map((row) => this.modelItem(row))
     return {
-      items: rows.map((row) => this.modelItem(row)),
+      items,
       nextCursor: null,
       catalogRevision: readCatalogRevision(this.db),
     }
@@ -1208,6 +1347,19 @@ export class StudioCatalogAdminService {
     const expectedVersion = requirePositiveInt(input.expectedVersion, 'expectedVersion')
     const currentVersion = Number(row.version)
     if (expectedVersion !== currentVersion) versionConflict(currentVersion)
+    if (isReservedOpencodeGoModelId(modelId)) {
+      for (const field of OPENCODE_GO_LOCKED_MODEL_FIELDS) {
+        if (input[field] !== undefined) {
+          throw new ApiError(
+            409,
+            'RESOURCE_IN_USE',
+            'OpenCode Go 固定模型只支持启用或停用，不能修改名称、上下文窗口、视觉或推理能力。',
+            'The fixed OpenCode Go model only supports enable/disable; its name, context window, vision and reasoning capabilities cannot be changed.',
+            { modelId, field },
+          )
+        }
+      }
+    }
     const current = this.modelItem(row)
     const name =
       input.name === undefined ? current.name : requireString(input.name, 'name', 1, 48)
@@ -1296,25 +1448,111 @@ export class StudioCatalogAdminService {
     return result
   }
 
-  probeModel(
+  async probeModel(
     modelId: string,
     body: { version: number },
-  ): { model: CatalogModelItem; catalogRevision: number } {
+  ): Promise<{ model: CatalogModelItem; catalogRevision: number }> {
     const row = this.requireLatestModelRow(modelId)
     const input = (body ?? {}) as Record<string, unknown>
     const version = requirePositiveInt(input.version, 'version')
     const currentVersion = Number(row.version)
     if (version !== currentVersion) versionConflict(currentVersion)
+    if (row.provider === OPENCODE_GO_PROVIDER || isReservedOpencodeGoModelId(modelId)) {
+      throw new ApiError(
+        422,
+        'CAPABILITY_UNSUPPORTED',
+        'OpenCode Go 固定模型使用本机 CLI 登录；目录不读取、不验证登录状态，也不执行在线探测。',
+        'The fixed OpenCode Go model relies on the local CLI login; the catalog neither reads nor verifies login state and does not probe it online.',
+        { modelId },
+      )
+    }
     const now = nowIso()
-    const result = this.db.transaction(() => {
+    if (row.provider === 'fixture') {
+      return this.db.transaction(() => {
+        this.db
+          .prepare(
+            `UPDATE studio_models SET probe_json = ?, updated_at = ?
+             WHERE id = ? AND version = ?`,
+          )
+          .run(
+            JSON.stringify({ state: 'ok', checkedAt: now, reason: null, source: 'fixture' }),
+            now,
+            modelId,
+            version,
+          )
+        const revision = this.bumpCatalogRevision()
+        return {
+          model: this.modelItem(this.requireLatestModelRow(modelId)),
+          catalogRevision: revision,
+        }
+      })
+    }
+    if (!row.enabled) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '模型已停用，无法探测。',
+        'The model is disabled and cannot be probed.',
+        { modelId, enabled: false },
+      )
+    }
+    const provider = this.findProviderRow(row.provider)
+    if (!provider) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        `模型关联的供应商 ${row.provider} 不存在，无法探测。`,
+        `The provider ${row.provider} referenced by this model does not exist and cannot be probed.`,
+        { modelId, providerId: row.provider },
+      )
+    }
+    if (!provider.enabled) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '供应商已停用，无法探测该模型。',
+        'The provider is disabled and the model cannot be probed.',
+        { modelId, providerId: provider.id, enabled: false },
+      )
+    }
+    const access = resolveProviderAccess({
+      protocol: provider.protocol,
+      endpoint: provider.endpoint,
+      credentialRef: provider.credential_ref,
+    })
+    let probeState: 'ok' | 'failed'
+    let probeReason: string | null
+    try {
+      const models = await fetchProviderModels(access.endpoint, access.apiKey)
+      if (models.some((item) => item.code === row.remote_model)) {
+        probeState = 'ok'
+        probeReason = null
+      } else {
+        probeState = 'failed'
+        probeReason = `供应商模型列表中未找到 ${row.remote_model}。`
+      }
+    } catch (error) {
+      if (!(error instanceof ProviderRequestError)) throw error
+      probeState = 'failed'
+      probeReason = error.message
+    }
+    const checkedAt = nowIso()
+    return this.db.transaction(() => {
+      const latest = this.requireLatestModelRow(modelId)
+      if (Number(latest.version) !== version) versionConflict(Number(latest.version))
       this.db
         .prepare(
           `UPDATE studio_models SET probe_json = ?, updated_at = ?
            WHERE id = ? AND version = ?`,
         )
         .run(
-          JSON.stringify({ state: 'ok', checkedAt: now, reason: null, source: 'fixture' }),
-          now,
+          JSON.stringify({
+            state: probeState,
+            checkedAt,
+            reason: probeReason,
+            source: 'provider',
+          }),
+          checkedAt,
           modelId,
           version,
         )
@@ -1324,7 +1562,6 @@ export class StudioCatalogAdminService {
         catalogRevision: revision,
       }
     })
-    return result
   }
 
   // ---------------------------------------------------------------------------
@@ -1408,7 +1645,32 @@ export class StudioCatalogAdminService {
   ): NormalizedProfile {
     const kind = requireEnum(kindInput, ['agent', 'bot'] as const, 'kind')
     const name = requireString(raw.name, 'name', 1, 40)
+    // `bio` is display-only profile description. It is never promoted to a role prompt.
     const bio = requireString(raw.bio, 'bio', 1, 600)
+    let instructions: string | null = null
+    if (raw.instructions !== undefined && raw.instructions !== null) {
+      if (typeof raw.instructions !== 'string') {
+        invalid('instructions 必须是字符串或 null。', 'instructions must be a string or null.', {
+          field: 'instructions',
+        })
+      }
+      const trimmed = raw.instructions.trim()
+      if (trimmed.length > MAX_BOT_ROLE_INSTRUCTIONS) {
+        invalid(
+          `Bot 角色指令最多 ${MAX_BOT_ROLE_INSTRUCTIONS} 个字符。`,
+          `Bot role instructions may contain at most ${MAX_BOT_ROLE_INSTRUCTIONS} characters.`,
+          { field: 'instructions' },
+        )
+      }
+      if (kind === 'agent' && trimmed.length > 0) {
+        invalid(
+          'Agent 不支持 instructions；角色指令字段仅用于 Bot。',
+          'Agents do not accept instructions; role instructions are only for Bots.',
+          { field: 'instructions' },
+        )
+      }
+      if (kind === 'bot' && trimmed.length > 0) instructions = trimmed
+    }
     let glyph: string | null = null
     if (raw.glyph !== undefined && raw.glyph !== null) {
       const trimmed = requireString(raw.glyph, 'glyph', 0, 8)
@@ -1497,6 +1759,7 @@ export class StudioCatalogAdminService {
         kind,
         name,
         bio,
+        instructions: null,
         glyph,
         harness,
         modelId,
@@ -1564,6 +1827,7 @@ export class StudioCatalogAdminService {
       kind,
       name,
       bio,
+      instructions,
       glyph,
       harness: null,
       modelId,
@@ -1586,6 +1850,7 @@ export class StudioCatalogAdminService {
       kind: row.kind as 'agent' | 'bot',
       name: row.name,
       bio: row.bio,
+      instructions: row.kind === 'bot' ? (row.instructions ?? null) : null,
       glyph: row.glyph,
       harness: (row.harness as ProfileHarness | null) ?? null,
       modelId: row.model_id,
@@ -1634,7 +1899,12 @@ export class StudioCatalogAdminService {
       ...(profile.glyph ? { glyph: profile.glyph } : {}),
       ...(profile.reasoningEffort ? { reasoningEffort: profile.reasoningEffort } : {}),
       ...(profile.kind === 'bot'
-        ? { template: profile.template, tools: profile.tools, projectIds: profile.projectIds }
+        ? {
+            template: profile.template,
+            tools: profile.tools,
+            projectIds: profile.projectIds,
+            instructions: profile.instructions,
+          }
         : {
             command: profile.command,
             args: profile.args,
@@ -1691,6 +1961,7 @@ export class StudioCatalogAdminService {
     kind: 'agent' | 'bot'
     name: string
     bio: string
+    instructions?: string | null
     glyph?: string | null
     harness?: ProfileHarness | null
     modelId?: string | null
@@ -1713,16 +1984,17 @@ export class StudioCatalogAdminService {
       this.db
         .prepare(
           `INSERT INTO studio_profiles(
-            id, kind, name, bio, glyph, harness, model_id, reasoning_effort, template,
+            id, kind, name, bio, instructions, glyph, harness, model_id, reasoning_effort, template,
             tools_json, project_ids_json, command, args_json, cwd, permission,
             enabled, version, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         )
         .run(
           id,
           profile.kind,
           profile.name,
           profile.bio,
+          profile.instructions,
           profile.glyph,
           profile.harness,
           profile.modelId,
@@ -1755,6 +2027,7 @@ export class StudioCatalogAdminService {
       kind?: 'agent' | 'bot'
       name?: string
       bio?: string
+      instructions?: string | null
       glyph?: string | null
       harness?: ProfileHarness | null
       modelId?: string | null
@@ -1782,6 +2055,7 @@ export class StudioCatalogAdminService {
       kind: row.kind,
       name: row.name,
       bio: row.bio,
+      instructions: row.kind === 'bot' ? (row.instructions ?? null) : null,
       glyph: row.glyph,
       harness: row.harness,
       modelId: row.model_id,
@@ -1798,6 +2072,7 @@ export class StudioCatalogAdminService {
     const mutableKeys = [
       'name',
       'bio',
+      'instructions',
       'glyph',
       'harness',
       'modelId',
@@ -1846,7 +2121,7 @@ export class StudioCatalogAdminService {
       this.db
         .prepare(
           `UPDATE studio_profiles SET
-            kind = ?, name = ?, bio = ?, glyph = ?, harness = ?, model_id = ?,
+            kind = ?, name = ?, bio = ?, instructions = ?, glyph = ?, harness = ?, model_id = ?,
             reasoning_effort = ?, template = ?, tools_json = ?, project_ids_json = ?,
             command = ?, args_json = ?, cwd = ?, permission = ?, enabled = ?,
             version = ?, updated_at = ?
@@ -1856,6 +2131,7 @@ export class StudioCatalogAdminService {
           profile.kind,
           profile.name,
           profile.bio,
+          profile.instructions,
           profile.glyph,
           profile.harness,
           profile.modelId,
@@ -2221,6 +2497,7 @@ const profileFields = {
   kind: z.enum(['agent', 'bot']).optional(),
   name: z.string().trim().min(1).max(40).optional(),
   bio: z.string().trim().min(1).max(600).optional(),
+  instructions: z.string().trim().max(MAX_BOT_ROLE_INSTRUCTIONS).nullable().optional(),
   glyph: z.string().trim().max(8).nullable().optional(),
   harness: harnessSchema.nullable().optional(),
   modelId: z.string().trim().max(128).nullable().optional(),

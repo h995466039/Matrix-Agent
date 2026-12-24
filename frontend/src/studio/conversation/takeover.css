@@ -1,0 +1,126 @@
+.takeover-section {
+  gap: 8px;
+}
+
+.takeover-hint,
+.takeover-readonly {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.takeover-readonly {
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  color: var(--warn);
+}
+
+.takeover-readonly svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.takeover-error {
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger, #e5534b) 35%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #e5534b) 8%, transparent);
+  color: var(--danger, #e5534b);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.takeover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.takeover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+}
+
+.takeover-row.is-active {
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+
+.takeover-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.takeover-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.takeover-row-title strong {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--blue);
+}
+
+.takeover-row-title > span:not(.bench-tag) {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.takeover-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.takeover-meta code {
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.takeover-notes {
+  margin: 2px 0 0;
+  padding-left: 14px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.takeover-row-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+}
+
+.takeover-row-actions .bench-btn {
+  min-width: 54px;
+}
+
+.takeover-handback .ev-spin,
+.takeover-takeover .ev-spin {
+  animation: ev-spin 0.9s linear infinite;
+}

@@ -14,9 +14,7 @@ import {
   MessageSquare,
   PackageCheck,
   Paperclip,
-  Quote,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Wrench,
 } from 'lucide-react'
@@ -28,7 +26,7 @@ import type {
   StudioUsage,
   WorkConversationItem,
 } from '../../types'
-import { useStudioActions, useStudioStore } from '../store'
+import { useModelCatalog, useStudioActions, useStudioStore } from '../store'
 import {
   formatShortTime,
   makeDefaultDraft,
@@ -36,6 +34,7 @@ import {
 } from '../types'
 import RichText from './RichText'
 import StatusCards from './StatusCards'
+import { FailureNote, presentFailure } from '../failurePresentation'
 import {
   ACTION_LABEL,
   INTENT_LABEL,
@@ -43,8 +42,11 @@ import {
   asNumber,
   asRecord,
   asString,
+  describeTargetSource,
   firstLine,
   formatTokens,
+  OPENCODE_GO_LOGIN_GUIDE,
+  OPENCODE_GO_SOURCE_LABEL,
   parseTargetAuthorRef,
   targetKindClass,
 } from './helpers'
@@ -190,13 +192,18 @@ function describeStep(item: WorkConversationItem): StepDescription {
           '需要人工核对',
       }
     case 'system':
-    default:
+    default: {
+      const failure = presentFailure(item.body ?? '')
       return {
         label: item.kind === 'system' ? '系统' : item.kind,
         icon: Info,
         state: 'done',
-        summary: firstLine(item.body, 110) || asString(p.message) || '系统事件',
+        summary:
+          firstLine(failure ? failure.summary : item.body, 110) ||
+          asString(p.message) ||
+          '系统事件',
       }
+    }
   }
 }
 
@@ -335,28 +342,27 @@ function UserMessageRow({
       </span>,
     )
   }
+  const detail = [
+    targetName ? `发给 ${targetName}` : '',
+    modelName,
+    route === 'task' ? '工程任务' : '普通回复',
+    intent && intent !== 'ask' && intent !== 'auto' ? INTENT_LABEL[intent] ?? intent : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const time = item.createdAt ? formatShortTime(item.createdAt) : ''
 
   return (
     <div className="conv-item conv-user">
-      {chips.length ? <div className="conv-user-chips">{chips}</div> : null}
-      <div className="question">
+      <div className="question cat-question">
         <div>
+          {chips.length ? <span className="conv-user-chips">{chips}</span> : null}
           <RichText text={body || '（空消息）'} />
         </div>
-      </div>
-      <div className="conv-user-meta">
-        <span>{sender}</span>
-        {route === 'task' ? <span className="conv-mini-tag conv-mini-tag--task">工程任务</span> : null}
-        {intent === 'plan' ? (
-          <span className="conv-mini-tag">{INTENT_LABEL.plan}</span>
-        ) : intent && intent !== 'ask' && intent !== 'auto' && route === 'task' ? (
-          <span className="conv-mini-tag">{INTENT_LABEL[intent] ?? intent}</span>
-        ) : null}
-        {targetName ? <span>发给 {targetName}</span> : null}
-        {modelName ? <span>{modelName}</span> : null}
-        {item.createdAt ? (
-          <time dateTime={item.createdAt}>{formatShortTime(item.createdAt)}</time>
-        ) : null}
+        <small className="conv-user-meta" title={detail || undefined}>
+          {sender}
+          {time ? ` · ${time}` : ''}
+        </small>
       </div>
     </div>
   )
@@ -367,11 +373,14 @@ interface AssistantRowProps {
   targets: StudioTarget[]
   activeGenId: string | null
   activeGenState: StudioGenerationState | null
+  activeGenError: string | null
   latestGenId: string | null
   latestGenState: StudioGenerationState | null
+  latestGenError: string | null
   isLatestReply: boolean
   canRegenerate: boolean
   readOnly: boolean
+  routeHint?: string | null
 }
 
 function AssistantMessageRow({
@@ -379,14 +388,18 @@ function AssistantMessageRow({
   targets,
   activeGenId,
   activeGenState,
+  activeGenError,
   latestGenId,
   latestGenState,
+  latestGenError,
   isLatestReply,
   canRegenerate,
   readOnly,
+  routeHint,
 }: AssistantRowProps) {
   const actions = useStudioActions()
   const store = useStudioStore()
+  const modelCatalog = useModelCatalog()
   const p = asRecord(item.payload)
   const body = item.body ?? ''
   const isStudioReply = item.sourceType === 'studio_reply'
@@ -394,14 +407,23 @@ function AssistantMessageRow({
   const isActiveGeneration = !!generationId && generationId === activeGenId
   const isLatestGeneration = !!generationId && generationId === latestGenId
   const rawState = asString(p.state)
-  const state =
+  const projectState =
     isActiveGeneration && activeGenState
       ? activeGenState
       : isLatestGeneration && latestGenState
         ? latestGenState
-        : rawState || 'completed'
+        : null
+  // SSE item payloads arrive slightly ahead of the generation projection; when
+  // the payload has already moved to streaming/terminal, prefer it over a stale
+  // "queued" projection state so the caret and stop controls stay accurate.
+  const state =
+    projectState &&
+    !(projectState === 'queued' && rawState && rawState !== 'queued')
+      ? projectState
+      : rawState || projectState || 'completed'
   const active =
-    isActiveGeneration && (state === 'queued' || state === 'streaming' || state === 'stopping')
+    (isActiveGeneration || (isStudioReply && isLatestReply)) &&
+    (state === 'queued' || state === 'streaming' || state === 'stopping')
   const isQueued = active && state === 'queued'
   const isStreaming = active && (state === 'streaming' || state === 'stopping')
 
@@ -433,10 +455,19 @@ function AssistantMessageRow({
     asString(p.projectCode),
   ].filter((part): part is string => Boolean(part))
   const meta = Array.from(new Set(metaParts)).join(' · ')
+  const replySource = describeTargetSource(
+    target ?? null,
+    modelCatalog,
+    modelId || null,
+    routeHint ?? null,
+  )
   const usage = normalizeUsage(p.usage)
   const errorRecord = asRecord(p.error)
   const errorMessage =
-    asString(errorRecord.message) || asString(errorRecord.code) || ''
+    asString(errorRecord.message) ||
+    asString(errorRecord.code) ||
+    (isActiveGeneration ? activeGenError ?? '' : '') ||
+    (isLatestGeneration ? latestGenError ?? '' : '')
 
   const copy = async () => {
     try {
@@ -481,50 +512,75 @@ function AssistantMessageRow({
     isLatestReply &&
     canRegenerate &&
     ['completed', 'stopped', 'failed', 'interrupted'].includes(state)
+  const retryLabel = state === 'failed' || state === 'interrupted' ? '重试' : '重新生成'
 
   let note: ReactNode = null
   if (state === 'failed') {
     note = (
       <div className="conv-reply-note" role="status">
         <AlertTriangle size={14} aria-hidden="true" />
-        <span>{errorMessage ? `生成失败：${errorMessage}` : '生成失败，可重新生成。'}</span>
+        <span>{errorMessage ? `生成失败：${errorMessage}` : '生成失败，可重试。'}</span>
+        {replySource.isOpenCodeGo ? (
+          <span className="conv-guide">{OPENCODE_GO_LOGIN_GUIDE}</span>
+        ) : null}
       </div>
     )
   } else if (state === 'interrupted') {
     note = (
       <div className="conv-reply-note" role="status">
         <AlertTriangle size={14} aria-hidden="true" />
-        <span>{errorMessage ? `生成已中断：${errorMessage}` : '生成已中断，可重新生成。'}</span>
+        <span>{errorMessage ? `生成已中断：${errorMessage}` : '生成已中断，可重试。'}</span>
+        {replySource.isOpenCodeGo ? (
+          <span className="conv-guide">{OPENCODE_GO_LOGIN_GUIDE}</span>
+        ) : null}
       </div>
     )
   } else if (state === 'unknown') {
     note = (
       <div className="conv-reply-note" role="status">
         <AlertTriangle size={14} aria-hidden="true" />
-        <span>生成状态未知，请刷新核对。</span>
+        <span>生成状态未知，请刷新核对或标记为已中断。</span>
         {!readOnly ? (
-          <button
-            type="button"
-            onClick={() => {
-              const tabKey = store.getState().activeTab
-              if (tabKey) void actions.refreshProjection(tabKey)
-            }}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            刷新核对
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                const tabKey = store.getState().activeTab
+                if (tabKey) void actions.refreshProjection(tabKey)
+              }}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              刷新核对
+            </button>
+            {generationId ? (
+              <button
+                type="button"
+                onClick={() => void store.reconcileGeneration(generationId)}
+              >
+                标记为已中断
+              </button>
+            ) : null}
+          </>
         ) : null}
       </div>
     )
-  } else if (state === 'stopped') {
+  } else if (state === 'stopped' && !body) {
     note = (
       <div className="conv-reply-note conv-reply-note--info" role="status">
-        <span>{body ? '已停止生成，以上为已保留的部分。' : '已停止生成。'}</span>
+        <span>已停止生成。</span>
       </div>
     )
   }
 
   const showEmptyActiveNote = !body && active
+  const showActions =
+    !active &&
+    (Boolean(body) ||
+      showRegenerate ||
+      state === 'stopped' ||
+      state === 'failed' ||
+      state === 'interrupted' ||
+      Boolean(usage))
 
   return (
     <article className="conv-item conv-reply" aria-busy={active}>
@@ -538,48 +594,32 @@ function AssistantMessageRow({
             {meta}
           </small>
         ) : null}
+        {isStudioReply ? (
+          <small
+            className={`conv-reply-source${
+              replySource.isDemo ? ' is-demo' : replySource.isOpenCodeGo ? ' is-opencode-go' : ''
+            }`}
+            data-source={
+              replySource.isDemo ? 'demo' : replySource.isOpenCodeGo ? 'opencode-go' : 'real'
+            }
+            title={replySource.detail}
+          >
+            {replySource.isOpenCodeGo
+              ? OPENCODE_GO_SOURCE_LABEL
+              : replySource.isDemo
+                ? '演示'
+                : replySource.provider
+                  ? `真实 · ${replySource.provider}`
+                  : '真实'}
+          </small>
+        ) : null}
         {item.createdAt ? (
           <time dateTime={item.createdAt}>{formatShortTime(item.createdAt)}</time>
         ) : null}
-        <div className="answer-actions">
-          <button
-            type="button"
-            className="icon conv-action-btn"
-            title="复制回复"
-            aria-label="复制回复"
-            disabled={!body}
-            onClick={() => void copy()}
-          >
-            <Copy size={15} aria-hidden="true" />
-          </button>
-          {!readOnly ? (
-            <button
-              type="button"
-              className="icon conv-action-btn"
-              title={`引用这条回复，在草稿中插入 @${name}`}
-              aria-label="引用这条回复"
-              onClick={quote}
-            >
-              <Quote size={15} aria-hidden="true" />
-            </button>
-          ) : null}
-          {showRegenerate ? (
-            <button
-              type="button"
-              className="conv-action-text"
-              title="按原问题和当前快照重新生成最新回答"
-              aria-label="重新生成"
-              onClick={regenerate}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              重新生成
-            </button>
-          ) : null}
-        </div>
       </div>
 
       {body ? (
-        <div className="conv-answer-body">
+        <div className="conv-answer-body dc-answer">
           <RichText
             text={body}
             trailing={
@@ -596,12 +636,56 @@ function AssistantMessageRow({
         </div>
       ) : null}
 
-      {usage ? <UsageRow usage={usage} /> : null}
       {note}
       {isStudioReply && isActiveGeneration && state === 'stopping' && body ? (
         <div className="conv-stream-note" role="status">
           <span className="spinner" aria-hidden="true" />
           正在停止…
+        </div>
+      ) : null}
+      {showActions ? (
+        <div className="row dc-tools conv-dc-tools">
+          {state === 'stopped' ? <small>已停止</small> : null}
+          {body ? (
+            <button
+              type="button"
+              className="conv-tool-btn"
+              title="复制回复"
+              onClick={() => void copy()}
+            >
+              <Copy size={14} aria-hidden="true" />
+              复制
+            </button>
+          ) : null}
+          {body && !readOnly ? (
+            <button
+              type="button"
+              className="conv-tool-btn"
+              title={`引用这条回复，在草稿中插入 @${name}`}
+              onClick={quote}
+            >
+              <Link2 size={14} aria-hidden="true" />
+              引用
+            </button>
+          ) : null}
+          {showRegenerate ? (
+            <button
+              type="button"
+              className="conv-tool-btn"
+              title="重试 · 按原问题和当前快照重新生成最新回答"
+              aria-label={`${retryLabel}（重新生成）`}
+              onClick={regenerate}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              {retryLabel}
+            </button>
+          ) : null}
+          {usage ? (
+            <details className="conv-usage-details">
+              <summary title="查看本次生成用量">用量</summary>
+              <UsageRow usage={usage} />
+            </details>
+          ) : null}
         </div>
       ) : null}
     </article>
@@ -667,7 +751,13 @@ const ToolStepRow = memo(function ToolStepRow({ item }: { item: WorkConversation
         <ChevronRight size={12} aria-hidden="true" />
       </summary>
       <div className="log conv-log">
-        {item.body ? <RichText text={item.body} className="conv-log-body" /> : null}
+        {item.body ? (
+          presentFailure(item.body) ? (
+            <FailureNote className="conv-log-body" text={item.body} />
+          ) : (
+            <RichText text={item.body} className="conv-log-body" />
+          )
+        ) : null}
 
         {files.length ? (
           <ul className="conv-log-list">
@@ -795,11 +885,14 @@ interface MessageRowProps {
   targets: StudioTarget[]
   activeGenId: string | null
   activeGenState: StudioGenerationState | null
+  activeGenError: string | null
   latestGenId: string | null
   latestGenState: StudioGenerationState | null
+  latestGenError: string | null
   isLatestReply: boolean
   canRegenerate: boolean
   readOnly: boolean
+  routeHint?: string | null
 }
 
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
@@ -812,11 +905,14 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       targets={targets}
       activeGenId={props.activeGenId}
       activeGenState={props.activeGenState}
+      activeGenError={props.activeGenError}
       latestGenId={props.latestGenId}
       latestGenState={props.latestGenState}
+      latestGenError={props.latestGenError}
       isLatestReply={props.isLatestReply}
       canRegenerate={props.canRegenerate}
       readOnly={props.readOnly}
+      routeHint={props.routeHint}
     />
   )
 }, areMessagePropsEqual)
@@ -833,11 +929,14 @@ function areMessagePropsEqual(prev: MessageRowProps, next: MessageRowProps): boo
     prev.targets === next.targets &&
     prev.activeGenId === next.activeGenId &&
     prev.activeGenState === next.activeGenState &&
+    prev.activeGenError === next.activeGenError &&
     prev.latestGenId === next.latestGenId &&
     prev.latestGenState === next.latestGenState &&
+    prev.latestGenError === next.latestGenError &&
     prev.isLatestReply === next.isLatestReply &&
     prev.canRegenerate === next.canRegenerate &&
-    prev.readOnly === next.readOnly
+    prev.readOnly === next.readOnly &&
+    prev.routeHint === next.routeHint
   )
 }
 
@@ -859,8 +958,10 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
     Boolean(projection.studio?.canRegenerate) && !readOnly && !activeGen
   const activeGenId = activeGen?.id ?? null
   const activeGenState = activeGen?.state ?? null
+  const activeGenError = activeGen?.error?.message ?? null
   const latestGenId = latestGen?.id ?? null
   const latestGenState = latestGen?.state ?? null
+  const latestGenError = latestGen?.error?.message ?? null
 
   const latestReplyId = useMemo(() => {
     let found: string | null = null
@@ -868,6 +969,18 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
       if (item.kind === 'message' && item.sourceType === 'studio_reply') found = item.id
     }
     return found
+  }, [sorted])
+
+  const routeByTurnId = useMemo(() => {
+    const routes = new Map<string, string>()
+    for (const item of sorted) {
+      if (item.sourceType !== 'studio_user' && item.sourceType !== 'user_input') continue
+      const payload = asRecord(item.payload)
+      const turnId = asString(payload.turnId)
+      const route = asString(payload.route)
+      if (turnId && route) routes.set(turnId, route)
+    }
+    return routes
   }, [sorted])
 
   const rendered = useMemo(() => {
@@ -886,6 +999,11 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
     for (const item of sorted) {
       if (isMessageItem(item)) {
         flushTools()
+        const payload = asRecord(item.payload)
+        const routeHint =
+          asString(payload.route) ||
+          routeByTurnId.get(asString(payload.turnId)) ||
+          null
         nodes.push(
           <MessageRow
             key={item.id}
@@ -893,11 +1011,14 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
             targets={targets}
             activeGenId={activeGenId}
             activeGenState={activeGenState}
+            activeGenError={activeGenError}
             latestGenId={latestGenId}
             latestGenState={latestGenState}
+            latestGenError={latestGenError}
             isLatestReply={item.id === latestReplyId}
             canRegenerate={canRegenerate}
             readOnly={readOnly}
+            routeHint={routeHint}
           />,
         )
       } else {
@@ -912,9 +1033,12 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
     targets,
     activeGenId,
     activeGenState,
+    activeGenError,
     latestGenId,
     latestGenState,
+    latestGenError,
     latestReplyId,
+    routeByTurnId,
     canRegenerate,
     readOnly,
   ])

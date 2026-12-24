@@ -371,7 +371,7 @@ test('Studio skills: CRUD, builtin protection, scope availability and validateSk
   assert.equal(sourceCreated.statusCode, 201, sourceCreated.body)
   const importedItem = sourceCreated.json().data.item
   assert.equal(importedItem.key, 'imported-helper')
-  assert.equal(importedItem.origin, 'local')
+  assert.equal(importedItem.origin, 'import')
   assert.deepEqual(importedItem.metadata, { owner: 'qa', tier: 'core' })
 
   const patched = await inject(
@@ -629,7 +629,7 @@ test('Studio skills: CRUD, builtin protection, scope availability and validateSk
   void importedItem
 })
 
-test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset and credential/connection errors', async context => {
+test('Studio MCP servers: configuration CRUD, scope, versioning and explicit unconnected-client errors', async context => {
   const { instance, app } = await setup('relay-studio-mcp-servers-')
   context.after(instance.close)
 
@@ -706,19 +706,12 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
     { expectedVersion: 1 },
     probeKey,
   )
-  assert.equal(probe.statusCode, 200, probe.body)
-  const probeData = probe.json().data
-  assert.equal(probeData.state, 'ok')
-  assert.equal(probeData.reason, null)
-  assert.equal(typeof probeData.checkedAt, 'string')
-  assert.equal(probeData.connectionRevision, 1)
-  assert.equal(probeData.toolsRevision, 1)
-  assert.deepEqual(
-    probeData.tools.map((tool: any) => tool.name),
-    ['docs_lookup', 'issue_lookup'],
-  )
-  assert.ok(probeData.tools.every((tool: any) => tool.allowed === false))
-  assert.equal(probeData.tools[0].inputSchema.type, 'object')
+  assert.equal(probe.statusCode, 501, probe.body)
+  assert.equal(probe.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(probe.json().error.details.configured, true)
+  assert.equal(probe.json().error.details.connected, false)
+  assert.equal(probe.json().error.details.reason, 'mcp_client_unavailable')
+  assert.equal(probe.json().data, undefined)
 
   const probeReplay = await inject(
     app,
@@ -727,79 +720,68 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
     { expectedVersion: 1 },
     probeKey,
   )
-  assert.equal(probeReplay.statusCode, 200, probeReplay.body)
-  assert.equal(probeReplay.json().data.toolsRevision, 1)
+  assert.equal(probeReplay.statusCode, 501, probeReplay.body)
 
   const serverAfterProbe = await inject(app, 'GET', `/api/v1/studio/mcp-servers/${server.id}`)
   assert.equal(serverAfterProbe.statusCode, 200, serverAfterProbe.body)
   assert.equal(serverAfterProbe.json().data.item.version, 1)
-  assert.equal(serverAfterProbe.json().data.item.toolsRevision, 1)
+  assert.equal(serverAfterProbe.json().data.item.toolsRevision, 0)
+  assert.deepEqual(serverAfterProbe.json().data.item.tools, [])
   assert.equal(serverAfterProbe.json().data.item.allowed, false)
-
-  const staleToolsRevision = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${server.id}`,
-    { expectedVersion: 1, toolsRevision: 99, allowed: ['docs_lookup'] },
-    idKey('mcp-auth-stale'),
-  )
-  assert.equal(staleToolsRevision.statusCode, 409, staleToolsRevision.body)
-  assert.equal(staleToolsRevision.json().error.code, 'VERSION_CONFLICT')
-
-  const unknownAllowed = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${server.id}`,
-    { expectedVersion: 1, toolsRevision: 1, allowed: ['docs_lookup', 'nope'] },
-    idKey('mcp-auth-unknown'),
-  )
-  assert.equal(unknownAllowed.statusCode, 400, unknownAllowed.body)
-  assert.equal(unknownAllowed.json().error.details.field, 'allowed')
-
-  const authorized = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${server.id}`,
-    { expectedVersion: 1, toolsRevision: 1, allowed: ['docs_lookup'] },
-    idKey('mcp-auth'),
-  )
-  assert.equal(authorized.statusCode, 200, authorized.body)
-  const authorizedItem = authorized.json().data.item
-  assert.equal(authorizedItem.version, 2)
-  assert.equal(authorizedItem.toolsRevision, 1)
-  assert.equal(authorizedItem.connectionRevision, 1)
-  assert.equal(authorizedItem.allowed, true)
-  assert.equal(authorizedItem.tools.find((tool: any) => tool.name === 'docs_lookup').allowed, true)
-  assert.equal(authorizedItem.tools.find((tool: any) => tool.name === 'issue_lookup').allowed, false)
 
   const sync = await inject(
     app,
     'POST',
     `/api/v1/studio/mcp-servers/${server.id}/sync`,
-    { expectedVersion: 2 },
+    { expectedVersion: 1 },
     idKey('mcp-sync'),
   )
-  assert.equal(sync.statusCode, 200, sync.body)
-  assert.equal(sync.json().data.toolsRevision, 1)
-  assert.equal(sync.json().data.tools.find((tool: any) => tool.name === 'docs_lookup').allowed, true)
-  assert.equal(sync.json().data.tools.find((tool: any) => tool.name === 'issue_lookup').allowed, false)
+  assert.equal(sync.statusCode, 501, sync.body)
+  assert.equal(sync.json().error.code, 'CAPABILITY_UNSUPPORTED')
+
+  const unknownAllowed = await inject(
+    app,
+    'PATCH',
+    `/api/v1/studio/mcp-servers/${server.id}`,
+    { expectedVersion: 1, toolsRevision: 0, allowed: ['docs_lookup'] },
+    idKey('mcp-auth-unknown'),
+  )
+  assert.equal(unknownAllowed.statusCode, 400, unknownAllowed.body)
+  assert.equal(unknownAllowed.json().error.details.field, 'allowed')
+
+  const renamed = await inject(
+    app,
+    'PATCH',
+    `/api/v1/studio/mcp-servers/${server.id}`,
+    { expectedVersion: 1, name: 'Docs MCP v2' },
+    idKey('mcp-rename'),
+  )
+  assert.equal(renamed.statusCode, 200, renamed.body)
+  assert.equal(renamed.json().data.item.version, 2)
+  assert.equal(renamed.json().data.item.name, 'Docs MCP v2')
+
+  const stalePatch = await inject(
+    app,
+    'PATCH',
+    `/api/v1/studio/mcp-servers/${server.id}`,
+    { expectedVersion: 1, name: 'Stale' },
+    idKey('mcp-stale'),
+  )
+  assert.equal(stalePatch.statusCode, 409, stalePatch.body)
+  assert.equal(stalePatch.json().error.code, 'VERSION_CONFLICT')
 
   const disabled = await inject(
     app,
     'PATCH',
     `/api/v1/studio/mcp-servers/${server.id}`,
-    { expectedVersion: 2, name: 'Docs MCP v2', enabled: false },
+    { expectedVersion: 2, enabled: false },
     idKey('mcp-disable'),
   )
   assert.equal(disabled.statusCode, 200, disabled.body)
   const disabledItem = disabled.json().data.item
   assert.equal(disabledItem.version, 3)
-  assert.equal(disabledItem.name, 'Docs MCP v2')
   assert.equal(disabledItem.enabled, false)
   assert.equal(typeof disabledItem.disabledAt, 'string')
-  assert.equal(disabledItem.allowed, true)
-  assert.equal(disabledItem.connectionRevision, 1)
-  assert.equal(disabledItem.toolsRevision, 1)
 
   const probeDisabled = await inject(
     app,
@@ -819,10 +801,10 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
     idKey('mcp-enable'),
   )
   assert.equal(reenabled.statusCode, 200, reenabled.body)
-  assert.equal(reenabled.json().data.item.version, 4)
-  assert.equal(reenabled.json().data.item.enabled, true)
-  assert.equal(reenabled.json().data.item.disabledAt, null)
-  assert.equal(reenabled.json().data.item.allowed, true)
+  const reenabledItem = reenabled.json().data.item
+  assert.equal(reenabledItem.version, 4)
+  assert.equal(reenabledItem.enabled, true)
+  assert.equal(reenabledItem.disabledAt, null)
 
   const identityChange = await inject(
     app,
@@ -835,20 +817,8 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
   const identityItem = identityChange.json().data.item
   assert.equal(identityItem.version, 5)
   assert.equal(identityItem.connectionRevision, 2)
-  assert.equal(identityItem.toolsRevision, 1)
+  assert.equal(identityItem.toolsRevision, 0)
   assert.equal(identityItem.allowed, false)
-  assert.ok(identityItem.tools.every((tool: any) => tool.allowed === false))
-
-  const reauthorized = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${server.id}`,
-    { expectedVersion: 5, toolsRevision: 1, allowed: ['docs_lookup'] },
-    idKey('mcp-reauth'),
-  )
-  assert.equal(reauthorized.statusCode, 200, reauthorized.body)
-  assert.equal(reauthorized.json().data.item.version, 6)
-  assert.equal(reauthorized.json().data.item.allowed, true)
 
   const missingCredential = await inject(
     app,
@@ -875,42 +845,6 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
   assert.equal(missingProbe.statusCode, 422, missingProbe.body)
   assert.equal(missingProbe.json().error.code, 'MCP_CREDENTIAL_MISSING')
 
-  const unreachable = await inject(
-    app,
-    'POST',
-    '/api/v1/studio/mcp-servers',
-    { name: 'Down MCP', transport: 'http', url: 'https://unreachable.example.test/mcp' },
-    idKey('mcp-down'),
-  )
-  assert.equal(unreachable.statusCode, 201, unreachable.body)
-  const unreachableProbe = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/mcp-servers/${unreachable.json().data.item.id}/probe`,
-    { expectedVersion: 1 },
-    idKey('mcp-down-probe'),
-  )
-  assert.equal(unreachableProbe.statusCode, 502, unreachableProbe.body)
-  assert.equal(unreachableProbe.json().error.code, 'MCP_UNREACHABLE')
-
-  const failingStdio = await inject(
-    app,
-    'POST',
-    '/api/v1/studio/mcp-servers',
-    { name: 'Fail stdio', transport: 'stdio', command: 'fail-mcp', args: ['--serve'] },
-    idKey('mcp-fail-stdio'),
-  )
-  assert.equal(failingStdio.statusCode, 201, failingStdio.body)
-  const failingProbe = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/mcp-servers/${failingStdio.json().data.item.id}/probe`,
-    { expectedVersion: 1 },
-    idKey('mcp-fail-probe'),
-  )
-  assert.equal(failingProbe.statusCode, 502, failingProbe.body)
-  assert.equal(failingProbe.json().error.code, 'MCP_UNREACHABLE')
-
   const stdio = await inject(
     app,
     'POST',
@@ -933,24 +867,20 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
     { expectedVersion: 1 },
     idKey('mcp-stdio-probe'),
   )
-  assert.equal(stdioProbe.statusCode, 200, stdioProbe.body)
-  assert.deepEqual(
-    stdioProbe.json().data.tools.map((tool: any) => tool.name),
-    ['docs_lookup', 'repo_search'],
-  )
-  assert.equal(stdioProbe.json().data.toolsRevision, 1)
+  assert.equal(stdioProbe.statusCode, 501, stdioProbe.body)
+  assert.equal(stdioProbe.json().error.code, 'CAPABILITY_UNSUPPORTED')
 
   const argsChange = await inject(
     app,
     'PATCH',
     `/api/v1/studio/mcp-servers/${stdioItem.id}`,
-    { expectedVersion: 1, args: ['server.js', '--verbose'], toolsRevision: 1 },
+    { expectedVersion: 1, args: ['server.js', '--verbose'] },
     idKey('mcp-stdio-args'),
   )
   assert.equal(argsChange.statusCode, 200, argsChange.body)
   assert.equal(argsChange.json().data.item.version, 2)
   assert.equal(argsChange.json().data.item.connectionRevision, 2)
-  assert.equal(argsChange.json().data.item.toolsRevision, 1)
+  assert.equal(argsChange.json().data.item.toolsRevision, 0)
   assert.deepEqual(argsChange.json().data.item.args, ['server.js', '--verbose'])
   assert.equal(argsChange.json().data.item.allowed, false)
 
@@ -964,532 +894,4 @@ test('Studio MCP servers: create/patch/probe/sync, authorization, identity reset
 
   const gone = await inject(app, 'GET', `/api/v1/studio/mcp-servers/${stdioItem.id}`)
   assert.equal(gone.statusCode, 404, gone.body)
-})
-
-test('Studio MCP calls: authorization, scope, unknown/failed states, revocation, identity reset and redacted excerpts', async context => {
-  const { root, instance, app } = await setup('relay-studio-mcp-calls-')
-  context.after(instance.close)
-
-  const orders = await registerRepo(app, root, 'ORDERS')
-  const pay = await registerRepo(app, root, 'PAY')
-  const conversation = await createStudioConversation(app)
-  await attachProjects(app, conversation.id, [orders.id], 0)
-  const otherConversation = await createStudioConversation(app)
-  await attachProjects(app, otherConversation.id, [pay.id], 0)
-
-  const createdServer = await inject(
-    app,
-    'POST',
-    '/api/v1/studio/mcp-servers',
-    { name: 'Docs MCP', transport: 'http', url: 'https://mcp.example.test/rpc' },
-    idKey('mcp-create'),
-  )
-  assert.equal(createdServer.statusCode, 201, createdServer.body)
-  const serverId = createdServer.json().data.item.id as string
-
-  const probe = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/mcp-servers/${serverId}/probe`,
-    { expectedVersion: 1 },
-    idKey('mcp-probe'),
-  )
-  assert.equal(probe.statusCode, 200, probe.body)
-  assert.equal(probe.json().data.toolsRevision, 1)
-
-  const authorized = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: 1, toolsRevision: 1, allowed: ['docs_lookup'] },
-    idKey('mcp-auth'),
-  )
-  assert.equal(authorized.statusCode, 200, authorized.body)
-  let serverVersion = authorized.json().data.item.version as number
-  let toolsRevision = authorized.json().data.item.toolsRevision as number
-  assert.equal(serverVersion, 2)
-  assert.equal(toolsRevision, 1)
-
-  const unauthorizedCall = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    {
-      serverId,
-      expectedVersion: serverVersion,
-      toolsRevision,
-      tool: 'issue_lookup',
-      arguments: { query: 'status' },
-      target: AGENT_TARGET,
-      projectIds: [orders.id],
-    },
-    idKey('call-forbidden'),
-  )
-  assert.equal(unauthorizedCall.statusCode, 403, unauthorizedCall.body)
-  assert.equal(unauthorizedCall.json().error.code, 'MCP_TOOL_FORBIDDEN')
-
-  const query = 'refund retry sk-live-secret123 token=tok_abc cookie=sid42'
-  const callPayload = {
-    serverId,
-    expectedVersion: serverVersion,
-    toolsRevision,
-    tool: 'docs_lookup',
-    arguments: { query },
-    target: AGENT_TARGET,
-    projectIds: [orders.id],
-  }
-  const callKey = idKey('call-ok')
-  const call = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    callPayload,
-    callKey,
-  )
-  assert.equal(call.statusCode, 202, call.body)
-  const callData = call.json().data
-  assert.match(callData.callId, /^MCALL-/)
-  assert.equal(callData.state, 'completed')
-  const callId = callData.callId as string
-
-  const callReplay = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    callPayload,
-    callKey,
-  )
-  assert.equal(callReplay.statusCode, 202, callReplay.body)
-  assert.equal(callReplay.json().data.callId, callId)
-
-  const callKeyReused = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, arguments: { query: 'different' } },
-    callKey,
-  )
-  assert.equal(callKeyReused.statusCode, 409, callKeyReused.body)
-  assert.equal(callKeyReused.json().error.code, 'IDEMPOTENCY_KEY_REUSED')
-
-  const expectedPreview = `tool result for docs_lookup: ${JSON.stringify({ query })}`
-  const callDetail = await inject(
-    app,
-    'GET',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}`,
-  )
-  assert.equal(callDetail.statusCode, 200, callDetail.body)
-  assert.equal(callDetail.json().data.state, 'completed')
-  assert.equal(callDetail.json().data.revision, 1)
-  assert.equal(callDetail.json().data.preview, expectedPreview)
-  assert.equal(callDetail.json().data.error, null)
-
-  const missingArgument = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, arguments: {} },
-    idKey('call-missing-arg'),
-  )
-  assert.equal(missingArgument.statusCode, 400, missingArgument.body)
-  assert.equal(missingArgument.json().error.details.field, 'arguments')
-
-  const unknownTool = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, tool: 'unknown_tool', arguments: { query: 'x' } },
-    idKey('call-unknown-tool'),
-  )
-  assert.equal(unknownTool.statusCode, 403, unknownTool.body)
-  assert.equal(unknownTool.json().error.code, 'MCP_TOOL_FORBIDDEN')
-
-  const wrongToolsRevision = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, toolsRevision: 9 },
-    idKey('call-wrong-tools'),
-  )
-  assert.equal(wrongToolsRevision.statusCode, 409, wrongToolsRevision.body)
-  assert.equal(wrongToolsRevision.json().error.code, 'VERSION_CONFLICT')
-
-  const wrongVersion = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, expectedVersion: 1 },
-    idKey('call-wrong-version'),
-  )
-  assert.equal(wrongVersion.statusCode, 409, wrongVersion.body)
-  assert.equal(wrongVersion.json().error.code, 'VERSION_CONFLICT')
-
-  const wrongProject = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, projectIds: [pay.id] },
-    idKey('call-wrong-project'),
-  )
-  assert.equal(wrongProject.statusCode, 400, wrongProject.body)
-  assert.equal(wrongProject.json().error.code, 'VALIDATION_ERROR')
-  assert.equal(wrongProject.json().error.details.field, 'projectIds')
-
-  const badTarget = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, target: { kind: 'agent', id: 'ag-nope', version: 1 } },
-    idKey('call-bad-target'),
-  )
-  assert.equal(badTarget.statusCode, 409, badTarget.body)
-  assert.equal(badTarget.json().error.code, 'TARGET_CHANGED')
-
-  const unknownState = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, arguments: { query: 'slow', simulate: 'unknown' } },
-    idKey('call-unknown'),
-  )
-  assert.equal(unknownState.statusCode, 202, unknownState.body)
-  assert.equal(unknownState.json().data.state, 'unknown')
-  const unknownDetail = await inject(
-    app,
-    'GET',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${unknownState.json().data.callId}`,
-  )
-  assert.equal(unknownDetail.statusCode, 200, unknownDetail.body)
-  assert.equal(unknownDetail.json().data.state, 'unknown')
-  assert.equal(unknownDetail.json().data.preview, null)
-
-  const unknownExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${unknownState.json().data.callId}/excerpts`,
-    { revision: 1, selection: { text: 'slow' } },
-    idKey('excerpt-unknown'),
-  )
-  assert.equal(unknownExcerpt.statusCode, 409, unknownExcerpt.body)
-  assert.equal(unknownExcerpt.json().error.code, 'STALE_REFERENCE')
-
-  const failedState = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, arguments: { query: 'boom', simulate: 'fail' } },
-    idKey('call-fail'),
-  )
-  assert.equal(failedState.statusCode, 202, failedState.body)
-  assert.equal(failedState.json().data.state, 'failed')
-  const failedDetail = await inject(
-    app,
-    'GET',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${failedState.json().data.callId}`,
-  )
-  assert.equal(failedDetail.statusCode, 200, failedDetail.body)
-  assert.equal(failedDetail.json().data.state, 'failed')
-  assert.equal(failedDetail.json().data.preview, null)
-  assert.equal(failedDetail.json().data.error.code, 'MCP_TOOL_FAILED')
-
-  const failedExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${failedState.json().data.callId}/excerpts`,
-    { revision: 1, selection: { text: 'boom' } },
-    idKey('excerpt-failed'),
-  )
-  assert.equal(failedExcerpt.statusCode, 409, failedExcerpt.body)
-  assert.equal(failedExcerpt.json().error.code, 'STALE_REFERENCE')
-
-  const crossConversation = await inject(
-    app,
-    'GET',
-    `/api/v1/studio/conversations/${otherConversation.id}/mcp-calls/${callId}`,
-  )
-  assert.equal(crossConversation.statusCode, 404, crossConversation.body)
-
-  const excerptKey = idKey('excerpt')
-  const excerptPayload = {
-    revision: 1,
-    selection: { start: 0, end: expectedPreview.length, kind: 'result' },
-  }
-  const excerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    excerptPayload,
-    excerptKey,
-  )
-  assert.equal(excerpt.statusCode, 200, excerpt.body)
-  const excerptData = excerpt.json().data
-  assert.match(excerptData.excerptId, /^EX-/)
-  assert.equal(excerptData.revision, 1)
-  assert.equal(excerptData.preview.includes('sk-live-secret123'), false)
-  assert.equal(excerptData.preview.includes('tok_abc'), false)
-  assert.equal(excerptData.preview.includes('sid42'), false)
-  assert.equal(excerptData.preview.includes('***'), true)
-  assert.equal(excerptData.preview.includes('refund retry'), true)
-  assert.equal(excerptData.preview.includes('tool result for docs_lookup'), true)
-
-  const excerptReplay = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    excerptPayload,
-    excerptKey,
-  )
-  assert.equal(excerptReplay.statusCode, 200, excerptReplay.body)
-  assert.equal(excerptReplay.json().data.excerptId, excerptData.excerptId)
-
-  const excerptText = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 1, selection: { text: 'refund retry' } },
-    idKey('excerpt-text'),
-  )
-  assert.equal(excerptText.statusCode, 200, excerptText.body)
-  assert.equal(excerptText.json().data.preview, 'refund retry')
-
-  const staleExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 0, selection: { text: 'refund retry' } },
-    idKey('excerpt-stale'),
-  )
-  assert.equal(staleExcerpt.statusCode, 409, staleExcerpt.body)
-  assert.equal(staleExcerpt.json().error.code, 'STALE_REFERENCE')
-
-  const emptySelection = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 1, selection: {} },
-    idKey('excerpt-empty'),
-  )
-  assert.equal(emptySelection.statusCode, 400, emptySelection.body)
-  assert.equal(emptySelection.json().error.code, 'VALIDATION_ERROR')
-
-  const missingSelection = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 1, selection: { text: 'not in preview' } },
-    idKey('excerpt-missing-text'),
-  )
-  assert.equal(missingSelection.statusCode, 400, missingSelection.body)
-  assert.equal(missingSelection.json().error.code, 'VALIDATION_ERROR')
-
-  // Revocation: new calls are forbidden and old references become stale.
-  const revoked = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: serverVersion, toolsRevision, allowed: [] },
-    idKey('mcp-revoke'),
-  )
-  assert.equal(revoked.statusCode, 200, revoked.body)
-  serverVersion = revoked.json().data.item.version
-  toolsRevision = revoked.json().data.item.toolsRevision
-  assert.equal(revoked.json().data.item.allowed, false)
-  assert.equal(toolsRevision, 1)
-
-  const revokedCall = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, expectedVersion: serverVersion, toolsRevision },
-    idKey('call-revoked'),
-  )
-  assert.equal(revokedCall.statusCode, 403, revokedCall.body)
-  assert.equal(revokedCall.json().error.code, 'MCP_TOOL_FORBIDDEN')
-
-  const revokedExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 1, selection: { text: 'refund retry' } },
-    idKey('excerpt-revoked'),
-  )
-  assert.equal(revokedExcerpt.statusCode, 409, revokedExcerpt.body)
-  assert.equal(revokedExcerpt.json().error.code, 'STALE_REFERENCE')
-  assert.equal(revokedExcerpt.json().error.details.reason, 'tool_revoked')
-
-  // Re-authorizing the same tool restores old references (connection unchanged).
-  const restored = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: serverVersion, toolsRevision, allowed: ['docs_lookup'] },
-    idKey('mcp-restore'),
-  )
-  assert.equal(restored.statusCode, 200, restored.body)
-  serverVersion = restored.json().data.item.version
-  toolsRevision = restored.json().data.item.toolsRevision
-  const restoredExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 1, selection: { text: 'refund retry' } },
-    idKey('excerpt-restored'),
-  )
-  assert.equal(restoredExcerpt.statusCode, 200, restoredExcerpt.body)
-
-  // Identity change clears authorization, bumps revisions and invalidates old calls.
-  const identity = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: serverVersion, url: 'https://mcp.example.test/rpc-v2' },
-    idKey('mcp-identity'),
-  )
-  assert.equal(identity.statusCode, 200, identity.body)
-  serverVersion = identity.json().data.item.version
-  toolsRevision = identity.json().data.item.toolsRevision
-  assert.equal(identity.json().data.item.connectionRevision, 2)
-  assert.equal(toolsRevision, 1)
-  assert.equal(identity.json().data.item.allowed, false)
-
-  const reauthAfterIdentity = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: serverVersion, toolsRevision, allowed: ['docs_lookup'] },
-    idKey('mcp-reauth'),
-  )
-  assert.equal(reauthAfterIdentity.statusCode, 200, reauthAfterIdentity.body)
-  serverVersion = reauthAfterIdentity.json().data.item.version
-  toolsRevision = reauthAfterIdentity.json().data.item.toolsRevision
-  assert.equal(reauthAfterIdentity.json().data.item.allowed, true)
-
-  const staleAfterIdentity = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${callId}/excerpts`,
-    { revision: 1, selection: { text: 'refund retry' } },
-    idKey('excerpt-after-identity'),
-  )
-  assert.equal(staleAfterIdentity.statusCode, 409, staleAfterIdentity.body)
-  assert.equal(staleAfterIdentity.json().error.code, 'STALE_REFERENCE')
-  assert.equal(staleAfterIdentity.json().error.details.reason, 'connection_changed')
-
-  const freshCall = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, expectedVersion: serverVersion, toolsRevision, arguments: { query: 'fresh' } },
-    idKey('call-fresh'),
-  )
-  assert.equal(freshCall.statusCode, 202, freshCall.body)
-  const freshCallId = freshCall.json().data.callId as string
-  const freshExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${freshCallId}/excerpts`,
-    { revision: 1, selection: { text: 'fresh' } },
-    idKey('excerpt-fresh'),
-  )
-  assert.equal(freshExcerpt.statusCode, 200, freshExcerpt.body)
-
-  // Disabling blocks calls and excerpts while disabled, then restores on enable.
-  const disable = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: serverVersion, enabled: false },
-    idKey('mcp-disable'),
-  )
-  assert.equal(disable.statusCode, 200, disable.body)
-  serverVersion = disable.json().data.item.version
-  assert.equal(disable.json().data.item.allowed, true)
-
-  const disabledCall = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
-    { ...callPayload, expectedVersion: serverVersion, toolsRevision, arguments: { query: 'fresh' } },
-    idKey('call-disabled'),
-  )
-  assert.equal(disabledCall.statusCode, 409, disabledCall.body)
-  assert.equal(disabledCall.json().error.code, 'ACTION_NOT_READY')
-
-  const disabledExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${freshCallId}/excerpts`,
-    { revision: 1, selection: { text: 'fresh' } },
-    idKey('excerpt-disabled'),
-  )
-  assert.equal(disabledExcerpt.statusCode, 409, disabledExcerpt.body)
-  assert.equal(disabledExcerpt.json().error.code, 'STALE_REFERENCE')
-  assert.equal(disabledExcerpt.json().error.details.reason, 'server_disabled')
-
-  const enable = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${serverId}`,
-    { expectedVersion: serverVersion, enabled: true },
-    idKey('mcp-enable'),
-  )
-  assert.equal(enable.statusCode, 200, enable.body)
-  serverVersion = enable.json().data.item.version
-  const enabledExcerpt = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${conversation.id}/mcp-calls/${freshCallId}/excerpts`,
-    { revision: 1, selection: { text: 'fresh' } },
-    idKey('excerpt-enabled'),
-  )
-  assert.equal(enabledExcerpt.statusCode, 200, enabledExcerpt.body)
-
-  // Project-scoped server cannot be called outside its project scope.
-  const scopedServerRes = await inject(
-    app,
-    'POST',
-    '/api/v1/studio/mcp-servers',
-    {
-      name: 'Orders MCP',
-      transport: 'http',
-      url: 'https://mcp.example.test/orders',
-      projectId: orders.id,
-    },
-    idKey('mcp-scoped'),
-  )
-  assert.equal(scopedServerRes.statusCode, 201, scopedServerRes.body)
-  const scopedServerId = scopedServerRes.json().data.item.id as string
-  const scopedProbe = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/mcp-servers/${scopedServerId}/probe`,
-    { expectedVersion: 1 },
-    idKey('mcp-scoped-probe'),
-  )
-  assert.equal(scopedProbe.statusCode, 200, scopedProbe.body)
-  const scopedAuth = await inject(
-    app,
-    'PATCH',
-    `/api/v1/studio/mcp-servers/${scopedServerId}`,
-    { expectedVersion: 1, toolsRevision: 1, allowed: ['docs_lookup'] },
-    idKey('mcp-scoped-auth'),
-  )
-  assert.equal(scopedAuth.statusCode, 200, scopedAuth.body)
-  const scopedOutsideCall = await inject(
-    app,
-    'POST',
-    `/api/v1/studio/conversations/${otherConversation.id}/mcp-calls`,
-    {
-      serverId: scopedServerId,
-      expectedVersion: scopedAuth.json().data.item.version,
-      toolsRevision: 1,
-      tool: 'docs_lookup',
-      arguments: { query: 'orders' },
-      target: AGENT_TARGET,
-      projectIds: [pay.id],
-    },
-    idKey('call-scoped-outside'),
-  )
-  assert.equal(scopedOutsideCall.statusCode, 403, scopedOutsideCall.body)
-  assert.equal(scopedOutsideCall.json().error.code, 'MCP_TOOL_FORBIDDEN')
 })

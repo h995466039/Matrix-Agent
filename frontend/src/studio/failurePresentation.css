@@ -1,0 +1,51 @@
+.studio-failure-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.studio-failure-summary {
+  color: var(--text);
+}
+
+.studio-failure-suggestion {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.studio-failure-raw {
+  margin-top: 1px;
+  font-size: 11.5px;
+}
+
+.studio-failure-raw > summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.studio-failure-raw > summary:hover,
+.studio-failure-raw > summary:focus-visible {
+  color: var(--text);
+}
+
+.studio-failure-raw > pre {
+  margin: 5px 0 0;
+  padding: 7px 8px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--dark, #111) 12%, transparent);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

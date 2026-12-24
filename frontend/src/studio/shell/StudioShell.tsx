@@ -9,12 +9,14 @@ import {
 } from 'react'
 import { useStudio, useStudioActions } from '../store'
 import { clamp } from './utils'
+import { playPageEntrance, playSurfaceEntrance, reveal } from './motion'
 import TitleBar from './TitleBar'
 import Nav from './Nav'
 import StatusBar from './StatusBar'
 import Toast from './Toast'
 import QuickSwitch from './QuickSwitch'
 import PendingPanel from './PendingPanel'
+import AddProjectDialog from './AddProjectDialog'
 import ConversationArea from '../conversation/ConversationArea'
 import WorkbenchPanel from '../bench/WorkbenchPanel'
 import {
@@ -26,14 +28,16 @@ import {
 } from '../pages'
 import './shell.css'
 
-const NAV_MIN = 200
-const NAV_MAX = 360
-const NAV_DEFAULT = 248
-const BENCH_MIN = 280
-const BENCH_MAX = 680
-const BENCH_DEFAULT = 420
+// The numbers mirror the prototype's `sizePanes()`/prefs defaults: widths of 0
+// in the store mean "auto" and resolve against the current viewport here.
+const NAV_MIN = 212
+const NAV_MAX = 368
+const NAV_PREF_MIN = 228
+const NAV_PREF_MAX = 280
+const BENCH_MIN = 340
+const BENCH_MAX = 740
+const BENCH_PREF_MAX = 620
 const MIN_CENTER = 540
-const MIN_BENCH = 340
 const RAIL_WIDTH = 48
 const NAV_SLOT_FALLBACK = 217
 const TOOLS_SLOT_FALLBACK = 277
@@ -83,8 +87,17 @@ interface DragState {
   frame: number
 }
 
+function focusBarButton(action: 'nav' | 'bench') {
+  window.requestAnimationFrame(() => {
+    document
+      .querySelector<HTMLElement>(`#bar [data-action="${action}"]`)
+      ?.focus({ preventScroll: true })
+  })
+}
+
 export default function StudioShell() {
   const page = useStudio((state) => state.page)
+  const activeTab = useStudio((state) => state.activeTab)
   const navOpen = useStudio((state) => state.navOpen)
   const benchOpen = useStudio((state) => state.benchOpen)
   const benchTab = useStudio((state) => state.benchTab)
@@ -99,6 +112,7 @@ export default function StudioShell() {
   const narrow = useMediaQuery('(max-width: 830px)')
   const compact = useMediaQuery('(max-width: 1130px)')
   const viewportWidth = useWindowWidth()
+  const [addProjectOpen, setAddProjectOpen] = useState(false)
 
   const appRef = useRef<HTMLDivElement | null>(null)
   const barRef = useRef<HTMLElement | null>(null)
@@ -124,22 +138,27 @@ export default function StudioShell() {
   useEffect(() => () => document.body.classList.remove('resizing'), [])
 
   useEffect(() => {
-    if (typeof document !== 'undefined') document.documentElement.dataset.font = fontScale
+    if (typeof document === 'undefined') return
+    document.documentElement.dataset.font = fontScale
+    document.documentElement.dataset.textSize = fontScale
   }, [fontScale])
 
-  const benchDocked = benchOpen && !compact
   const navDocked = navOpen && !narrow
+  const benchDocked = benchOpen && !compact
+  const splitterHidden = !benchOpen || compact
 
   const navMax = Math.min(
     NAV_MAX,
-    Math.max(NAV_MIN, viewportWidth - MIN_CENTER - (benchDocked ? MIN_BENCH : RAIL_WIDTH)),
+    Math.max(NAV_MIN, viewportWidth - MIN_CENTER - (splitterHidden ? RAIL_WIDTH : BENCH_MIN)),
   )
-  const effNav = clamp(navWidth, NAV_MIN, navMax)
+  const navPreferred = navWidth > 0 ? navWidth : clamp(viewportWidth * 0.18, NAV_PREF_MIN, NAV_PREF_MAX)
+  const effNav = clamp(navPreferred, NAV_MIN, navMax)
   const benchMax = Math.min(
     BENCH_MAX,
     Math.max(BENCH_MIN, viewportWidth - (navDocked ? effNav : RAIL_WIDTH) - MIN_CENTER),
   )
-  const effBench = clamp(benchWidth, BENCH_MIN, benchMax)
+  const benchPreferred = benchWidth > 0 ? benchWidth : Math.min(BENCH_PREF_MAX, viewportWidth * 0.315)
+  const effBench = clamp(benchPreferred, BENCH_MIN, benchMax)
 
   const navSlot = navDocked ? effNav : NAV_SLOT_FALLBACK
   const toolsSlot = benchDocked ? effBench : TOOLS_SLOT_FALLBACK
@@ -217,7 +236,7 @@ export default function StudioShell() {
     if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return
     event.preventDefault()
     if (event.key === 'Home') {
-      actions.setNavWidth(NAV_DEFAULT)
+      actions.setNavWidth(0)
       return
     }
     const delta = event.key === 'ArrowRight' ? 16 : -16
@@ -228,18 +247,75 @@ export default function StudioShell() {
     if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return
     event.preventDefault()
     if (event.key === 'Home') {
-      actions.setBenchWidth(BENCH_DEFAULT)
+      actions.setBenchWidth(0)
       return
     }
     const delta = event.key === 'ArrowLeft' ? 16 : -16
     actions.setBenchWidth(clamp(Math.round(effBench) + delta, BENCH_MIN, benchMax))
   }
 
-  const drawerOpen = (narrow && navOpen) || (compact && benchOpen)
+  const leftDrawer = narrow && navOpen
+  const rightDrawer = compact && benchOpen
+  const drawerOpen = leftDrawer || rightDrawer
   const dismissDrawers = () => {
-    if (narrow && navOpen) actions.toggleNav(false)
-    if (compact && benchOpen) actions.toggleBench(false)
+    if (leftDrawer) actions.toggleNav(false)
+    if (rightDrawer) actions.toggleBench(false)
   }
+
+  // Keep background surfaces inert while a rail drawer overlays them. This
+  // mirrors prototype `layout()` and keeps keyboard focus inside the drawer.
+  useEffect(() => {
+    const setInert = (selector: string, value: boolean) => {
+      const element = document.querySelector<HTMLElement>(selector)
+      if (element) element.inert = value
+    }
+    setInert('#desk', leftDrawer || rightDrawer)
+    setInert('#hNav', rightDrawer)
+    setInert('#navRail', leftDrawer || rightDrawer)
+    setInert('#benchRail', leftDrawer || rightDrawer)
+    setInert('#hBench', leftDrawer)
+  }, [leftDrawer, rightDrawer, page, activeTab])
+
+  // Prototype `reveal` on pane open (translateX -18px for nav, +18px for bench).
+  const paneStateRef = useRef({ navOpen, benchOpen })
+  useEffect(() => {
+    const previous = paneStateRef.current
+    if (previous.navOpen === navOpen && previous.benchOpen === benchOpen) return
+    paneStateRef.current = { navOpen, benchOpen }
+    const frame = window.requestAnimationFrame(() => {
+      if (!previous.navOpen && navOpen) {
+        const nav = document.getElementById('hNav')
+        reveal(nav, 'translateX(-18px)')
+        if (narrow) nav?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
+      }
+      if (!previous.benchOpen && benchOpen) {
+        const bench = document.getElementById('hBench')
+        reveal(bench, 'translateX(18px)')
+        if (compact) bench?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [navOpen, benchOpen, narrow, compact])
+
+  // Prototype JS-driven surface entrances: initial mount, tab/new-draft switch
+  // and page switches. The ref is updated once the frame actually runs so
+  // StrictMode's setup/cleanup cycle still gets its entrance.
+  const surfaceRef = useRef<string | null>(null)
+  useEffect(() => {
+    const key = `${page}|${activeTab ?? ''}`
+    if (surfaceRef.current === key) return
+    let cancelled = false
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled) return
+      surfaceRef.current = key
+      if (page === 'conversation') playSurfaceEntrance(document)
+      else playPageEntrance(document)
+    })
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(frame)
+    }
+  }, [page, activeTab])
 
   const latestRef = useRef({
     quickSwitchOpen,
@@ -250,8 +326,21 @@ export default function StudioShell() {
     narrow,
     compact,
     page,
+    leftDrawer,
+    rightDrawer,
   })
-  latestRef.current = { quickSwitchOpen, pendingOpen, navOpen, benchOpen, benchTab, narrow, compact, page }
+  latestRef.current = {
+    quickSwitchOpen,
+    pendingOpen,
+    navOpen,
+    benchOpen,
+    benchTab,
+    narrow,
+    compact,
+    page,
+    leftDrawer,
+    rightDrawer,
+  }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -270,18 +359,29 @@ export default function StudioShell() {
           actions.setPendingOpen(false)
           return
         }
-        if (current.page === 'conversation') {
-          if (current.narrow && current.navOpen) {
-            event.preventDefault()
-            actions.toggleNav(false)
-            return
-          }
-          if (current.compact && current.benchOpen) {
-            event.preventDefault()
-            actions.toggleBench(false)
-            return
-          }
+        if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return
+        if (current.leftDrawer) {
+          event.preventDefault()
+          actions.toggleNav(false)
+          focusBarButton('nav')
+          return
         }
+        if (current.rightDrawer) {
+          event.preventDefault()
+          actions.toggleBench(false)
+          focusBarButton('bench')
+          return
+        }
+        return
+      }
+
+      // Like the prototype, global shortcuts pause while a dialog/panel is open.
+      if (
+        typeof document !== 'undefined' &&
+        (document.querySelector('dialog[open]') ||
+          document.querySelector('[data-studio-menu]') ||
+          addProjectOpen)
+      ) {
         return
       }
 
@@ -296,11 +396,15 @@ export default function StudioShell() {
         if (event.altKey) {
           const next = !current.benchOpen
           actions.toggleBench(next)
-          if (next && current.narrow && current.navOpen) actions.toggleNav(false)
+          if (next && current.leftDrawer) {
+            actions.toggleNav(false)
+          }
         } else {
           const next = !current.navOpen
           actions.toggleNav(next)
-          if (next && current.compact && current.benchOpen) actions.toggleBench(false)
+          if (next && current.compact && current.benchOpen) {
+            actions.toggleBench(false)
+          }
         }
         return
       }
@@ -309,11 +413,11 @@ export default function StudioShell() {
         return
       }
       if (event.code === 'KeyK') {
-        actions.setQuickSwitchOpen(!current.quickSwitchOpen)
+        actions.setQuickSwitchOpen(true)
         return
       }
       if (event.code === 'KeyI') {
-        actions.setPendingOpen(!current.pendingOpen)
+        actions.setPendingOpen(true)
         return
       }
       if (event.code === 'KeyN') {
@@ -327,23 +431,20 @@ export default function StudioShell() {
           actions.toggleBench(false)
           return
         }
-        if (current.narrow && current.navOpen) actions.toggleNav(false)
+        if (current.leftDrawer) actions.toggleNav(false)
         actions.setBenchTab('terminal')
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actions])
+  }, [actions, addProjectOpen])
 
-  const overlayOpen = quickSwitchOpen || pendingOpen
   let pageNode: ReactNode = null
-  if (!overlayOpen) {
-    if (page === 'settings') pageNode = <SettingsPage />
-    else if (page === 'spaces') pageNode = <SpacesPage />
-    else if (page === 'orchestration') pageNode = <OrchestrationPage />
-    else if (page === 'automations') pageNode = <AutomationsPage />
-    else if (page === 'library') pageNode = <LibraryPage />
-  }
+  if (page === 'settings') pageNode = <SettingsPage />
+  else if (page === 'spaces') pageNode = <SpacesPage />
+  else if (page === 'orchestration') pageNode = <OrchestrationPage />
+  else if (page === 'automations') pageNode = <AutomationsPage />
+  else if (page === 'library') pageNode = <LibraryPage />
 
   const appStyle = {
     '--studio-bench-width': benchDocked ? `${Math.round(effBench)}px` : undefined,
@@ -351,12 +452,17 @@ export default function StudioShell() {
 
   return (
     <div className="studio-app" ref={appRef} data-font={fontScale} data-theme={theme} style={appStyle}>
-      <TitleBar barRef={barRef} navSlot={navSlot} toolsSlot={toolsSlot} />
+      <TitleBar
+        barRef={barRef}
+        navSlot={navSlot}
+        toolsSlot={toolsSlot}
+        onAddProject={() => setAddProjectOpen(true)}
+      />
       <div id="shell">
         <div id="veil" onClick={dismissDrawers} hidden={!drawerOpen} />
         {navDocked ? (
           <>
-            <Nav narrow={narrow} width={effNav} />
+            <Nav narrow={narrow} width={effNav} onAddProject={() => setAddProjectOpen(true)} />
             <div
               id="navSizer"
               tabIndex={0}
@@ -371,14 +477,14 @@ export default function StudioShell() {
               onPointerUp={(event) => endDrag('nav', event)}
               onPointerCancel={(event) => endDrag('nav', event)}
               onLostPointerCapture={(event) => endDrag('nav', event)}
-              onDoubleClick={() => actions.setNavWidth(NAV_DEFAULT)}
+              onDoubleClick={() => actions.setNavWidth(0)}
               onKeyDown={onNavSizerKeyDown}
             />
           </>
         ) : (
-          <Nav narrow={narrow} />
+          <Nav narrow={narrow} onAddProject={() => setAddProjectOpen(true)} />
         )}
-        {page === 'conversation' || overlayOpen ? <ConversationArea /> : null}
+        {(page === 'conversation' || Boolean(activeTab)) ? <ConversationArea /> : null}
         {benchDocked ? (
           <div
             id="splitter"
@@ -394,7 +500,7 @@ export default function StudioShell() {
             onPointerUp={(event) => endDrag('bench', event)}
             onPointerCancel={(event) => endDrag('bench', event)}
             onLostPointerCapture={(event) => endDrag('bench', event)}
-            onDoubleClick={() => actions.setBenchWidth(BENCH_DEFAULT)}
+            onDoubleClick={() => actions.setBenchWidth(0)}
             onKeyDown={onSplitterKeyDown}
           />
         ) : null}
@@ -404,6 +510,7 @@ export default function StudioShell() {
       {pageNode}
       {quickSwitchOpen ? <QuickSwitch /> : null}
       {pendingOpen ? <PendingPanel /> : null}
+      {addProjectOpen ? <AddProjectDialog onClose={() => setAddProjectOpen(false)} /> : null}
       <Toast />
     </div>
   )

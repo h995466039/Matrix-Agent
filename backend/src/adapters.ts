@@ -9,7 +9,7 @@ import type {
 } from './types.js'
 import type { RuntimeEnvironment } from './env.js'
 import { resolveHarnessCommand } from './command-resolver.js'
-import { dshRunArgs, dshVersionArgs } from './dsh-command.js'
+import { dshRunArgs, dshVersionArgs, formatDshFailureReason } from './dsh-command.js'
 import { ApiError } from './errors.js'
 import { ManagedProcess, runCommandCapture } from './process.js'
 import { makeId, truncateText } from './util.js'
@@ -61,10 +61,12 @@ interface ParserState {
   finalReason?: string
   sessionId?: string
   nonJsonLines: number
+  readOnly?: boolean
 }
 
 interface StartProcessOptions {
   context: AdapterRunContext
+  harness?: Harness
   args: string[]
   stdin?: string
   initialState?: Partial<ParserState>
@@ -148,6 +150,7 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
   }
   let managed: ManagedProcess | undefined
   let sessionId = state.sessionId
+  const stderrTail: string[] = []
 
   managed = new ManagedProcess({
     command: context.command,
@@ -157,7 +160,13 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
     ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
     stallTimeoutMs: Math.max(1, context.config.stallTimeoutSec) * 1000,
     maxLineBytes: context.maxLineBytes,
-    onLogLine: (stream, line) => context.onLog(stream, line),
+    onLogLine: (stream, line) => {
+      if (stream === 'stderr' && line.trim()) {
+        stderrTail.push(line)
+        if (stderrTail.length > 20) stderrTail.shift()
+      }
+      context.onLog(stream, line)
+    },
     onLineOverflow: (stream, bytes) => {
       state.sawError = true
       state.protocolError = `${stream} emitted a protocol line longer than the configured limit (${bytes} bytes).`
@@ -206,12 +215,17 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
       reason = 'CLI emitted an oversized protocol line and the attempt was rejected.'
     } else if (exit.exitCode !== 0) {
       reason = `CLI exited non-zero (code ${exit.exitCode})${exit.signal ? ` (signal ${exit.signal})` : ''}.`
+      const detail = stderrTail.join('\n').trim()
+      if (detail) reason = `${reason} ${detail}`
     } else if (state.sawError) {
       reason = state.protocolError ?? state.finalReason ?? 'CLI reported an error.'
     } else {
       const classification = options.classify(state)
       outcome = classification.outcome
       reason = classification.reason
+    }
+    if (options.harness === 'DSH') {
+      reason = formatDshFailureReason(reason, { writeMode: !state.readOnly })
     }
     return {
       exitCode: exit.exitCode,
@@ -562,8 +576,10 @@ export class DshAdapter extends BaseAdapter {
     })
     return startParsedProcess({
       context,
+      harness: 'DSH',
       args,
       stdin: context.prompt,
+      initialState: { readOnly: !!context.coordinatorEnv },
       parseLine: parseDshLine,
       classify: (state) => {
         const error = completionFailureReason(state)
@@ -610,8 +626,10 @@ function parseDshLine(
     const embeddedError = reasonRecord?.error ?? parsed.error
     if (embeddedError !== undefined && embeddedError !== null) {
       state.sawError = true
-      state.protocolError =
-        deepText(embeddedError) ?? 'DSH final event reported an error.'
+      state.protocolError = formatDshFailureReason(
+        deepText(embeddedError) ?? 'DSH final event reported an error.',
+        { writeMode: !state.readOnly },
+      )
       emit({
         kind: 'error',
         text: state.protocolError,
@@ -632,7 +650,10 @@ function parseDshLine(
   if (type === 'error' || /error|fatal/.test(type)) {
     state.sawProtocol = true
     state.sawError = true
-    state.protocolError = deepText(parsed.error ?? parsed.message) ?? 'DSH reported an error event.'
+    state.protocolError = formatDshFailureReason(
+      deepText(parsed.error ?? parsed.message) ?? 'DSH reported an error event.',
+      { writeMode: !state.readOnly },
+    )
     emit({
       kind: 'error',
       text: state.protocolError,
@@ -655,9 +676,14 @@ function parseDshLine(
   }
   if (type === 'tool_result' || /tool_result/.test(type)) {
     state.sawProtocol = true
+    const resultText = formatDshFailureReason(
+      deepText(parsed.output ?? parsed.result ?? parsed.content) ?? 'Tool result',
+      { writeMode: !state.readOnly },
+    )
     emit({
       kind: 'tool_result',
-      text: deepText(parsed.output ?? parsed.result ?? parsed.content) ?? 'Tool result',
+      text: resultText,
+      textEn: resultText,
       detail: stableDetail(parsed),
       tool: firstString(parsed.tool, parsed.name),
     })

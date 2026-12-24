@@ -1,0 +1,58 @@
+# Matrix Studio 便携包校验（中文）
+
+本说明只读校验发布包，不启动程序、不修改产物；若本机 PowerShell 因执行策略无法直接运行 `.ps1` 脚本，**不要修改机器策略、不要解除文件锁定，也不要绕过执行策略**，按下面手工命令核对即可。
+
+## 默认分发候选包：0.2.0 RC2
+
+- 本地相对路径：`artifacts/desktop/release-0.2.0-rc2/Matrix-Agent_0.2.0_x64-portable.zip`
+- 版本：`0.2.0`（Windows x64 便携版；同目录应含 `.sha256`、`.manifest.json` 与解压目录 `Matrix-Agent_0.2.0_x64-portable/`）
+- 大小：49,148,279 字节
+- 构建状态：仍未签名；未提供公开下载地址，请仅使用可信来源获取的副本。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `Matrix-Agent_0.2.0_x64-portable.zip` | 49,148,279 | `af0687291090bb9a5af61517a76f013d6b128fa65bbe7c00cbd7affcae0d0f68` |
+| `Matrix Agent.exe` | 6,788,096 | `70481ab671ff2186ebc29ef6038f48200aa76c531db1e8f3a81d40fb648d4160` |
+
+## 最简手工校验（Get-FileHash）
+
+在包含 `.zip`、`.manifest.json`、`.sha256` 的发布目录中打开 Windows PowerShell，执行：
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.zip"
+Get-Content -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.sha256"
+
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable\Matrix Agent.exe"
+Get-Content -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.manifest.json"
+```
+
+逐项核对：
+
+- `.zip` 的 `Hash` 应同时等于 `.sha256` 第一列的哈希，以及 `.manifest.json` 中 `archive.sha256`。
+- `Matrix Agent.exe` 的 `Hash` 应等于 `.manifest.json` 中 `executable.sha256`。
+- `.sha256` 中的文件名应为该 `.zip` 文件名；`.manifest.json` 中的 `productName`、`version` 应与文件名和 `portable.json` 一致。
+- 如任一哈希不一致，停止使用该副本，并从可信来源重新获取发布包。
+
+## 完整只读验收脚本（本机允许运行本地脚本时）
+
+仅当本机现有执行策略允许运行本地 `.ps1` 脚本时使用，命令中不要添加 `-ExecutionPolicy Bypass`：
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artifacts\desktop\release-0.2.0-rc2\Matrix-Agent_0.2.0_x64-portable.zip
+```
+
+需要强制要求可执行文件具有有效 Authenticode 签名时加 `-RequireSignature`；当前 0.2.0 RC2 为未签名构建，该选项会按预期失败。如果本地策略拦截了该脚本且无法在不改动策略的前提下运行，直接使用上面的手工 `Get-FileHash` 校验即可。
+
+## 历史测试记录：仅属于 RC1，不属于 RC2
+
+以下结果为 **RC1** 成包上已完成的主验收，**不适用于重新构建的 RC2，也不得写成 RC2 已通过**：
+
+- **RC1** 桌面单实例 9 项：同目录重复启动唤醒并恢复最小化窗口、关闭后重开草稿恢复、端口 `4080` 被占用或另一目录副本运行时中文提示并正常退出、不同目录副本独立数据隔离、退出清理与端口释放。
+- **RC1** 桌面便携窗口冒烟：内置 Node 与便携 `data/logs/webview`、窗口控制、正常关闭退出码 0 与端口/后端清理。
+- **RC1** 受控回环 OpenAI 兼容上游集成：真实收到 5 次 `POST /v1/chat/completions`（仅本机回环受控上游，不是外部云厂商验收）。
+- **RC1** 真实 OpenCode Go 固定模型 `DeepSeek V4.1 Flash`：两轮回复 `675`、`85509`，provider tokens 输入/输出 `259/3`、`361/4`，刷新后直接续问。
+- **RC1** 包内 Node + 浏览器跨仓恢复会话：暂停提交仅发往 A 仓（`TRIALA`，不含 `TRIALB`）、队列撤回与恢复调度成功，未新增 attempt 或触发引擎调用。
+
+## RC2 独立复验
+
+逐项比对 RC1 与 RC2 的 3,788 个 ZIP 条目，仅 `Matrix Agent.exe` 内容不同。RC2 全新解压后，`desktop-portable-single-instance.mjs` 9 项通过，`desktop-portable-smoke.mjs` 通过。本次未重跑云端对话或 04 的八组全部场景。旧 04 历史记录见 [STUDIO_TRIAL_04_RELEASE.zh-CN.md](STUDIO_TRIAL_04_RELEASE.zh-CN.md)。

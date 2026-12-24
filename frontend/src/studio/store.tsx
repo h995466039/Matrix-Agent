@@ -7,17 +7,29 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import type { ConversationProjection, StudioInput, StudioSelectedTarget, StudioTarget } from '../types'
+import type {
+  ConversationProjection,
+  StudioGeneration,
+  StudioGenerationState,
+  StudioInput,
+  StudioSelectedTarget,
+  StudioTarget,
+  StudioUsage,
+  WorkConversationItem,
+} from '../types'
 import {
   ApiClientError,
   attachStudioProjects,
   createStudioConversation,
   getBootstrap,
+  getConversationCollaboration,
   getConversationProjection,
   getStudioCapabilities,
   listConversations,
+  listStudioModels,
   listStudioTargets,
   newClientKey,
+  reconcileStudioGeneration,
   regenerateStudioGeneration,
   stopStudioGeneration,
   submitStudioInput,
@@ -33,6 +45,7 @@ import {
   pickDefaultTarget,
   targetKeyOf,
   type BenchTab,
+  type DraftAttachment,
   type DraftState,
   type StudioActions,
   type StudioConversationView,
@@ -43,9 +56,337 @@ import {
   type StudioTheme,
   type StudioToast,
 } from './types'
-
+import {
+  contentDraftKeys,
+  draftHasContent,
+  EMPTY_MODEL_CATALOG,
+  findOpenCodeGoTarget,
+  isOpenCodeGoTarget,
+  OPENCODE_GO_LOGIN_GUIDE,
+  pickPreferredTarget,
+  resolveTargetSelection,
+  restoredConversationTurn,
+  targetAvailabilityInfo,
+  targetUsesOpenCodeGoSource,
+  type ModelCatalog,
+  type ModelCatalogEntry,
+} from './conversation/helpers'
+import {
+  restoreDraftAttachment,
+  uploadDraftAttachments,
+  type StudioDraftAttachment,
+} from './attachments'
 const PREFS_KEY = 'relay.studio.ui.prefs.v2'
 const DRAFTS_KEY = 'relay.studio.ui.drafts.v2'
+
+type DraftSelection = 'auto' | 'explicit' | 'legacy' | 'pinned'
+
+interface DraftSkillBinding {
+  id: string
+  key: string
+  version: number
+  insertedText: string
+}
+
+type DraftRecord = DraftState & {
+  selection?: DraftSelection
+  skillBindings?: DraftSkillBinding[]
+  /**
+   * True when projectIds is an explicit/restored turn scope (including an
+   * explicit empty scope). False only for an unknown legacy fallback that
+   * still requires the user to confirm the conversation member scope.
+   */
+  projectScopeKnown?: boolean
+}
+
+function normalizeSkillBindings(value: unknown): DraftSkillBinding[] {
+  if (!Array.isArray(value)) return []
+  const result: DraftSkillBinding[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (
+      typeof record.id !== 'string' ||
+      !record.id ||
+      typeof record.key !== 'string' ||
+      !record.key ||
+      typeof record.version !== 'number' ||
+      !Number.isFinite(record.version) ||
+      typeof record.insertedText !== 'string' ||
+      !record.insertedText
+    ) {
+      continue
+    }
+    const token = `${record.id}\u0000${record.key}\u0000${record.version}\u0000${record.insertedText}`
+    if (seen.has(token)) continue
+    seen.add(token)
+    result.push({
+      id: record.id,
+      key: record.key,
+      version: record.version,
+      insertedText: record.insertedText,
+    })
+  }
+  return result
+}
+
+function filterActiveSkillBindings(
+  bindings: DraftSkillBinding[] | undefined,
+  body: string | null | undefined,
+): DraftSkillBinding[] {
+  if (!bindings?.length) return []
+  const text = body ?? ''
+  return bindings.filter(
+    (binding) => binding.insertedText.length > 0 && text.includes(binding.insertedText),
+  )
+}
+
+function payloadSkillBindings(
+  bindings: DraftSkillBinding[] | undefined,
+  body: string,
+): Array<{ id: string; key: string; version: number }> {
+  const seen = new Set<string>()
+  const result: Array<{ id: string; key: string; version: number }> = []
+  for (const binding of filterActiveSkillBindings(bindings, body)) {
+    const token = `${binding.id}\u0000${binding.key}\u0000${binding.version}`
+    if (seen.has(token)) continue
+    seen.add(token)
+    result.push({ id: binding.id, key: binding.key, version: binding.version })
+  }
+  return result
+}
+
+interface StudioInternalState extends StudioState {
+  modelCatalog: ModelCatalog
+  /** Remembered explicit pick: use direct OpenCode Go for truly new empty drafts only. */
+  openCodeGoPreferred: boolean
+}
+
+const ACTIVE_GENERATION_STATES = new Set<StudioGenerationState>([
+  'queued',
+  'streaming',
+  'stopping',
+])
+const TERMINAL_GENERATION_STATES = new Set<StudioGenerationState>([
+  'completed',
+  'stopped',
+  'failed',
+  'interrupted',
+])
+
+function isDraftSelection(value: unknown): value is DraftSelection {
+  return value === 'auto' || value === 'explicit' || value === 'legacy' || value === 'pinned'
+}
+
+function buildModelCatalog(items: Array<{
+  id: string
+  name: string
+  provider: string
+  providerId: string
+  code: string
+  enabled: boolean
+  demo?: boolean
+  source?: string
+  remoteModel?: string
+  remote_model?: string
+  credentialState?: string
+}>): ModelCatalog {
+  const catalog: ModelCatalog = {}
+  for (const item of items) {
+    if (!item?.id) continue
+    const remoteModel =
+      typeof item.remoteModel === 'string'
+        ? item.remoteModel
+        : typeof item.remote_model === 'string'
+          ? item.remote_model
+          : undefined
+    catalog[item.id] = {
+      id: item.id,
+      name: item.name ?? item.id,
+      provider: item.provider ?? item.providerId ?? '',
+      providerId: item.providerId ?? item.provider ?? '',
+      code: item.code ?? '',
+      enabled: item.enabled !== false,
+      ...(typeof item.demo === 'boolean' ? { demo: item.demo } : {}),
+      ...(typeof item.source === 'string' ? { source: item.source } : {}),
+      ...(remoteModel ? { remoteModel } : {}),
+      ...(typeof item.credentialState === 'string'
+        ? { credentialState: item.credentialState }
+        : {}),
+    } satisfies ModelCatalogEntry
+  }
+  return catalog
+}
+
+function payloadRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function isGenerationState(value: unknown): value is StudioGenerationState {
+  return (
+    value === 'queued' ||
+    value === 'streaming' ||
+    value === 'stopping' ||
+    value === 'completed' ||
+    value === 'stopped' ||
+    value === 'failed' ||
+    value === 'interrupted' ||
+    value === 'unknown'
+  )
+}
+
+function usageFromPayload(value: unknown): StudioUsage | null {
+  const record = payloadRecord(value)
+  if (!Object.keys(record).length) return null
+  const num = (key: string): number | null =>
+    typeof record[key] === 'number' && Number.isFinite(record[key])
+      ? (record[key] as number)
+      : null
+  const source =
+    record.source === 'provider' || record.source === 'estimate' || record.source === 'unknown'
+      ? record.source
+      : null
+  const usage: StudioUsage = {
+    inputTokens: num('inputTokens'),
+    outputTokens: num('outputTokens'),
+    cachedInputTokens: num('cachedInputTokens'),
+    generationMs: num('generationMs'),
+    contextWindow: num('contextWindow'),
+    source: source ?? 'unknown',
+  }
+  const hasAny =
+    usage.inputTokens != null ||
+    usage.outputTokens != null ||
+    usage.cachedInputTokens != null ||
+    usage.generationMs != null
+  return hasAny ? usage : null
+}
+
+function generationFromPayload(value: unknown): StudioGeneration | null {
+  const record = payloadRecord(value)
+  if (!record.id || typeof record.id !== 'string') return null
+  if (!isGenerationState(record.state)) return null
+  return {
+    id: record.id,
+    turnId: typeof record.turnId === 'string' ? record.turnId : '',
+    itemId: typeof record.itemId === 'string' ? record.itemId : '',
+    retryOf: typeof record.retryOf === 'string' ? record.retryOf : null,
+    revision: typeof record.revision === 'number' ? record.revision : 0,
+    state: record.state,
+    startedAt: typeof record.startedAt === 'string' ? record.startedAt : null,
+    endedAt: typeof record.endedAt === 'string' ? record.endedAt : null,
+    usage: usageFromPayload(record.usage) ?? {
+      inputTokens: null,
+      outputTokens: null,
+      cachedInputTokens: null,
+      generationMs: null,
+      contextWindow: null,
+      source: 'unknown',
+    },
+    error: null,
+  }
+}
+
+function mergeGeneration(
+  current: StudioGeneration | null | undefined,
+  incoming: StudioGeneration | null | undefined,
+): StudioGeneration | null {
+  if (!current) return incoming ?? null
+  if (!incoming) return current
+  if (current.id === incoming.id) {
+    return current.revision >= incoming.revision ? current : incoming
+  }
+  return incoming
+}
+
+function updateGenerationFromItem(
+  generation: StudioGeneration | null | undefined,
+  generationId: string,
+  payload: Record<string, unknown>,
+): StudioGeneration | null | undefined {
+  if (!generation || generation.id !== generationId) return generation
+  const state = isGenerationState(payload.state) ? payload.state : generation.state
+  const usage = usageFromPayload(payload.usage)
+  const errorRecord = payloadRecord(payload.error)
+  const errorMessage = typeof errorRecord.message === 'string' ? errorRecord.message : ''
+  const error = errorMessage
+    ? {
+        code: typeof errorRecord.code === 'string' ? errorRecord.code : 'GENERATION_FAILED',
+        message: errorMessage,
+        retryable: errorRecord.retryable !== false,
+      }
+    : generation.error
+  return {
+    ...generation,
+    state,
+    usage: usage ?? generation.usage,
+    error,
+  }
+}
+
+function mergeItemsPreservingRecent(
+  current: WorkConversationItem[],
+  incoming: WorkConversationItem[],
+): WorkConversationItem[] {
+  const byId = new Map<string, WorkConversationItem>()
+  const bySource = new Map<string, WorkConversationItem>()
+  const add = (item: WorkConversationItem, overwrite: boolean) => {
+    const existing =
+      byId.get(item.id) ?? (item.sourceKey ? bySource.get(item.sourceKey) : undefined)
+    if (existing) {
+      if (!overwrite && existing.itemRevision > item.itemRevision) return
+      if (existing.id !== item.id) {
+        byId.delete(existing.id)
+        if (existing.sourceKey) bySource.delete(existing.sourceKey)
+      }
+    }
+    byId.set(item.id, item)
+    if (item.sourceKey) bySource.set(item.sourceKey, item)
+  }
+  for (const item of current) add(item, true)
+  for (const item of incoming) add(item, false)
+  return Array.from(byId.values()).sort((left, right) => left.seq - right.seq)
+}
+
+function mergeProjectionPreservingRecent(
+  current: ConversationProjection,
+  incoming: ConversationProjection,
+): ConversationProjection {
+  const items = mergeItemsPreservingRecent(current.items ?? [], incoming.items ?? [])
+  const currentStudio = current.studio
+  const incomingStudio = incoming.studio
+  const studio =
+    currentStudio && incomingStudio
+      ? {
+          ...incomingStudio,
+          activeGeneration: mergeGeneration(
+            currentStudio.activeGeneration,
+            incomingStudio.activeGeneration,
+          ),
+          latestGeneration: mergeGeneration(
+            currentStudio.latestGeneration,
+            incomingStudio.latestGeneration,
+          ),
+        }
+      : incomingStudio ?? currentStudio
+  const conversation =
+    Number(current.conversation?.revision ?? 0) > Number(incoming.conversation?.revision ?? 0)
+      ? current.conversation
+      : incoming.conversation
+  return {
+    ...incoming,
+    conversation,
+    items,
+    itemHighWater: Math.max(
+      Number(current.itemHighWater ?? 0),
+      Number(incoming.itemHighWater ?? 0),
+    ),
+    studio,
+  }
+}
 
 interface StoredPrefs {
   theme?: StudioTheme
@@ -55,15 +396,35 @@ interface StoredPrefs {
   benchTab?: BenchTab
   navWidth?: number
   benchWidth?: number
+  openCodeGoPreferred?: boolean
+}
+
+function isStudioFontScale(value: unknown): value is StudioFontScale {
+  return value === 'compact' || value === 'standard' || value === 'large'
 }
 
 function readPrefs(): StoredPrefs {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY)
-    return raw ? (JSON.parse(raw) as StoredPrefs) : {}
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const { fontScale, ...rest } = parsed
+    return {
+      ...(rest as StoredPrefs),
+      ...(isStudioFontScale(fontScale) ? { fontScale } : {}),
+    }
   } catch {
     return {}
   }
+}
+
+function withDraftSelection(
+  draft: DraftState,
+  selection: DraftSelection | undefined,
+): DraftRecord {
+  if (selection) return { ...draft, selection }
+  return { ...draft, selection: draft.targetKey ? 'explicit' : 'legacy' }
 }
 
 function readStoredDrafts(): Record<string, DraftState> {
@@ -74,8 +435,37 @@ function readStoredDrafts(): Record<string, DraftState> {
     const result: Record<string, DraftState> = {}
     for (const [key, value] of Object.entries(parsed)) {
       if (!value || typeof value !== 'object') continue
-      const draft = makeDefaultDraft(value as Partial<DraftState>)
-      result[key] = draft
+      const rawDraft = value as Record<string, unknown>
+      const base = makeDefaultDraft(rawDraft as Partial<DraftState>)
+      const attachments: DraftAttachment[] = []
+      if (Array.isArray(rawDraft.attachments)) {
+        for (const item of rawDraft.attachments) {
+          const attachment = restoreDraftAttachment(item)
+          if (attachment) attachments.push(attachment)
+        }
+      }
+      const body = typeof rawDraft.body === 'string' ? rawDraft.body : ''
+      const draft: DraftRecord = {
+        ...base,
+        body,
+        attachments,
+        skillBindings: filterActiveSkillBindings(
+          normalizeSkillBindings(rawDraft.skillBindings),
+          body,
+        ),
+        // Persisted drafts from previous builds had no marker; trust their
+        // stored projectIds (including empty = explicitly no projects).
+        projectScopeKnown:
+          typeof rawDraft.projectScopeKnown === 'boolean'
+            ? rawDraft.projectScopeKnown
+            : true,
+      }
+      const selection = isDraftSelection(rawDraft.selection)
+        ? rawDraft.selection
+        : rawDraft.targetKey
+          ? 'explicit'
+          : 'legacy'
+      result[key] = withDraftSelection(draft, selection)
     }
     return result
   } catch {
@@ -83,7 +473,7 @@ function readStoredDrafts(): Record<string, DraftState> {
   }
 }
 
-function writePrefs(state: StudioState): void {
+function writePrefs(state: StudioState & { openCodeGoPreferred?: boolean }): void {
   try {
     const prefs: StoredPrefs = {
       theme: state.theme,
@@ -93,6 +483,7 @@ function writePrefs(state: StudioState): void {
       benchTab: state.benchTab,
       navWidth: state.navWidth,
       benchWidth: state.benchWidth,
+      openCodeGoPreferred: state.openCodeGoPreferred === true,
     }
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs))
   } catch {
@@ -115,7 +506,9 @@ const initialTheme: StudioTheme =
 
 const initialDrafts = typeof window !== 'undefined' ? readStoredDrafts() : {}
 
-const initialState: StudioState = {
+const initialState: StudioInternalState = {
+  modelCatalog: EMPTY_MODEL_CATALOG,
+  openCodeGoPreferred: initialPrefs.openCodeGoPreferred === true,
   booted: false,
   booting: false,
   bootError: null,
@@ -134,11 +527,15 @@ const initialState: StudioState = {
   views: {},
   lens: 'star',
   page: 'conversation',
+  // Clean profiles start with the right workbench collapsed to its 48px rail
+  // (matching the prototype's fresh-session layout). Users can still expand it
+  // manually; 0 width means "auto" so the shell can use the prototype's
+  // viewport-relative preferred widths instead of a fixed px default.
   navOpen: initialPrefs.navOpen ?? true,
-  benchOpen: initialPrefs.benchOpen ?? true,
+  benchOpen: initialPrefs.benchOpen ?? false,
   benchTab: initialPrefs.benchTab ?? 'diff',
-  navWidth: initialPrefs.navWidth ?? 248,
-  benchWidth: initialPrefs.benchWidth ?? 420,
+  navWidth: initialPrefs.navWidth ?? 0,
+  benchWidth: initialPrefs.benchWidth ?? 0,
   theme: initialTheme,
   fontScale: initialPrefs.fontScale ?? 'standard',
   quickSwitchOpen: false,
@@ -156,15 +553,25 @@ const initialState: StudioState = {
 type Listener = () => void
 
 export class StudioStore {
-  private state: StudioState = { ...initialState, drafts: { ...initialDrafts } }
+  private state: StudioInternalState = { ...initialState, drafts: { ...initialDrafts } }
   private listeners = new Set<Listener>()
   private bootPromise: Promise<void> | null = null
   private unsubscribeEvents: (() => void) | null = null
   private pollTimer: number | null = null
   private refreshTimers = new Map<string, number>()
+  private conversationsRefreshTimer: number | null = null
+  private targetsRefreshTimer: number | null = null
   private hashBound = false
   private pendingRequests = new Map<string, { key: string; clientId: string }>()
   private toastSeq = 0
+  private projectionSeq = new Map<string, number>()
+  private projectionEventEpoch = new Map<string, number>()
+  private targetsRefreshSeq = 0
+  private seenEventSeqs = new Set<number>()
+  private seenSeqOrder: number[] = []
+  private openedEventsOnce = false
+  private regenerating = new Set<string>()
+  private legacyDraftsChecked = false
 
   getState = (): StudioState => this.state
 
@@ -173,13 +580,15 @@ export class StudioStore {
     return () => this.listeners.delete(listener)
   }
 
-  private set(patch: Partial<StudioState> | ((state: StudioState) => Partial<StudioState>)): void {
+  private set(
+    patch: Partial<StudioInternalState> | ((state: StudioInternalState) => Partial<StudioInternalState>),
+  ): void {
     const next = typeof patch === 'function' ? patch(this.state) : patch
     this.state = { ...this.state, ...next }
     for (const listener of this.listeners) listener()
   }
 
-  private setDraft(key: string, draft: DraftState): void {
+  private setDraft(key: string, draft: DraftRecord): void {
     const drafts = { ...this.state.drafts, [key]: draft }
     this.set({ drafts })
     writeDrafts(drafts)
@@ -222,46 +631,333 @@ export class StudioStore {
     this.refreshTimers.set(conversationId, timer)
   }
 
+  private scheduleConversationsRefresh(delay = 160): void {
+    if (this.conversationsRefreshTimer != null) window.clearTimeout(this.conversationsRefreshTimer)
+    this.conversationsRefreshTimer = window.setTimeout(() => {
+      this.conversationsRefreshTimer = null
+      void this.refreshConversations()
+    }, delay)
+  }
+
+  private scheduleTargetsRefresh(delay = 60): void {
+    if (this.targetsRefreshTimer != null) window.clearTimeout(this.targetsRefreshTimer)
+    this.targetsRefreshTimer = window.setTimeout(() => {
+      this.targetsRefreshTimer = null
+      void this.refreshTargets()
+    }, delay)
+  }
+
+  private rememberEventSeq(seq: number | undefined): boolean {
+    if (seq == null || !Number.isSafeInteger(seq) || seq <= 0) return true
+    if (this.seenEventSeqs.has(seq)) return false
+    this.seenEventSeqs.add(seq)
+    this.seenSeqOrder.push(seq)
+    if (this.seenSeqOrder.length > 6000) {
+      const oldest = this.seenSeqOrder.shift()
+      if (oldest != null) this.seenEventSeqs.delete(oldest)
+    }
+    return true
+  }
+
+  private applyItemEvent(conversationId: string, rawItem: unknown): void {
+    const item = rawItem as WorkConversationItem | null
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string') return
+    const projection = this.state.projections[conversationId]
+    if (!projection) {
+      this.projectionEventEpoch.set(
+        conversationId,
+        (this.projectionEventEpoch.get(conversationId) ?? 0) + 1,
+      )
+      return
+    }
+    const existingItems = projection.items ?? []
+    const index = existingItems.findIndex(
+      (entry) => entry.id === item.id || (item.sourceKey && entry.sourceKey === item.sourceKey),
+    )
+    let nextItems = existingItems
+    let changed = false
+    if (index >= 0) {
+      const existing = existingItems[index]!
+      if (
+        item.itemRevision > existing.itemRevision ||
+        (item.itemRevision === existing.itemRevision &&
+          item.id === existing.id &&
+          existing.updatedAt !== item.updatedAt)
+      ) {
+        nextItems = existingItems.map((entry, entryIndex) =>
+          entryIndex === index ? item : entry,
+        )
+        changed = true
+      }
+    } else {
+      nextItems = [...existingItems, item].sort((left, right) => left.seq - right.seq)
+      if (nextItems.length !== existingItems.length) {
+        // Guard against duplicate source keys arriving with a fresh id.
+        const seenSources = new Set<string>()
+        nextItems = nextItems.filter((entry) => {
+          if (!entry.sourceKey) return true
+          if (seenSources.has(entry.sourceKey)) return false
+          seenSources.add(entry.sourceKey)
+          return true
+        })
+      }
+      changed = true
+    }
+    if (!changed) return
+    this.projectionEventEpoch.set(
+      conversationId,
+      (this.projectionEventEpoch.get(conversationId) ?? 0) + 1,
+    )
+    const payload = payloadRecord(item.payload)
+    const generationId =
+      typeof payload.generationId === 'string'
+        ? payload.generationId
+        : item.sourceType === 'studio_reply' && item.sourceId
+          ? item.sourceId
+          : null
+    let studio = projection.studio
+    if (generationId && studio) {
+      const activeGeneration = updateGenerationFromItem(
+        studio.activeGeneration,
+        generationId,
+        payload,
+      )
+      const latestGeneration = updateGenerationFromItem(
+        studio.latestGeneration,
+        generationId,
+        payload,
+      )
+      const activeNext =
+        activeGeneration &&
+        activeGeneration.id === generationId &&
+        isGenerationState(payload.state) &&
+        TERMINAL_GENERATION_STATES.has(payload.state)
+          ? null
+          : activeGeneration
+      const latestNext =
+        activeNext === null &&
+        activeGeneration &&
+        activeGeneration.id === generationId
+          ? activeGeneration
+          : latestGeneration
+      if (activeNext !== studio.activeGeneration || latestNext !== studio.latestGeneration) {
+        studio = {
+          ...studio,
+          activeGeneration: activeNext ?? null,
+          latestGeneration: latestNext ?? null,
+        }
+      }
+    }
+    this.set((state) => {
+      const current = state.projections[conversationId]
+      if (!current) return {}
+      return {
+        projections: {
+          ...state.projections,
+          [conversationId]: {
+            ...current,
+            items: nextItems,
+            itemHighWater: Math.max(Number(current.itemHighWater ?? 0), item.seq ?? 0),
+            studio,
+          },
+        },
+      }
+    })
+  }
+
+  private applyGenerationEvent(conversationId: string, payload: Record<string, unknown>): boolean {
+    const rawGeneration =
+      payload.generation && typeof payload.generation === 'object'
+        ? payload.generation
+        : payload.activeGeneration && typeof payload.activeGeneration === 'object'
+          ? payload.activeGeneration
+          : payload.studio && typeof payload.studio === 'object'
+            ? payloadRecord(payload.studio).activeGeneration
+            : payload
+    const generation = generationFromPayload(rawGeneration)
+    if (!generation) return false
+    this.projectionEventEpoch.set(
+      conversationId,
+      (this.projectionEventEpoch.get(conversationId) ?? 0) + 1,
+    )
+    this.set((state) => {
+      const current = state.projections[conversationId]
+      if (!current?.studio) return {}
+      const studio = current.studio
+      const activeGeneration =
+        studio.activeGeneration?.id === generation.id
+          ? mergeGeneration(studio.activeGeneration, generation)
+          : TERMINAL_GENERATION_STATES.has(generation.state)
+            ? studio.activeGeneration
+            : generation
+      const latestGeneration =
+        studio.latestGeneration?.id === generation.id
+          ? mergeGeneration(studio.latestGeneration, generation)
+          : generation
+      return {
+        projections: {
+          ...state.projections,
+          [conversationId]: {
+            ...current,
+            studio: {
+              ...studio,
+              activeGeneration:
+                TERMINAL_GENERATION_STATES.has(generation.state) &&
+                activeGeneration?.id === generation.id
+                  ? null
+                  : activeGeneration,
+              latestGeneration,
+            },
+          },
+        },
+      }
+    })
+    return true
+  }
+
+  private resyncOpenConversations(): void {
+    const active = this.activeConversationId()
+    const seen = new Set<string>()
+    for (const tab of this.state.tabs) {
+      if (isDraftKey(tab) || seen.has(tab)) continue
+      seen.add(tab)
+      if (tab === active || this.state.projections[tab]) void this.refreshProjection(tab)
+    }
+    if (active) void this.refreshProjection(active)
+    this.scheduleConversationsRefresh(40)
+    this.scheduleTargetsRefresh(40)
+  }
+
   private ensureEvents(): void {
     if (this.unsubscribeEvents) return
     this.unsubscribeEvents = subscribeToEvents({
-      onOpen: () => this.set({ online: true }),
+      onOpen: () => {
+        const reconnected = this.openedEventsOnce
+        this.openedEventsOnce = true
+        this.set({ online: true })
+        // Always reconcile once the stream opens to close the gap between the
+        // initial bootstrap requests and the SSE subscription. Reconnects also
+        // re-read projections in case the retained replay window was exceeded.
+        if (reconnected) this.resyncOpenConversations()
+        else this.scheduleRefresh(this.activeConversationId() ?? '', 80)
+      },
       onError: () => this.set({ online: false }),
-      onEvent: (type, data) => {
+      onEvent: (type, data, seq) => {
+        if (!this.rememberEventSeq(seq)) return
+        const payload = payloadRecord(data)
         if (type === 'studio.catalog.updated') {
-          void this.refreshTargets()
+          this.scheduleTargetsRefresh()
           return
         }
         if (type === 'conversation.updated') {
-          void this.refreshConversations()
+          this.scheduleConversationsRefresh()
         }
-        const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
         const directId = typeof payload.conversationId === 'string' ? payload.conversationId : null
-        const nested = payload.conversation && typeof payload.conversation === 'object'
-          ? (payload.conversation as Record<string, unknown>).id
-          : null
-        const cid = directId ?? (typeof nested === 'string' ? nested : null)
+        const nestedConversation = payloadRecord(payload.conversation)
+        const nestedItem = payloadRecord(payload.item)
+        const nestedInput = payloadRecord(payload.input)
+        const payloadId =
+          (typeof nestedConversation.id === 'string' ? nestedConversation.id : null) ??
+          (typeof nestedItem.conversationId === 'string' ? nestedItem.conversationId : null) ??
+          (typeof nestedInput.conversationId === 'string' ? nestedInput.conversationId : null)
+        const cid = directId ?? payloadId
+        const tracked =
+          !!cid &&
+          (this.state.tabs.includes(cid) || Boolean(this.state.projections[cid]))
+        if (
+          tracked &&
+          cid &&
+          this.state.replayAt !== null &&
+          cid === this.activeConversationId()
+        ) {
+          // Replay shows an immutable snapshot; live events must not be merged
+          // into it and must not trigger live-projection refreshes.
+          return
+        }
+        if (type === 'item.updated' && tracked && cid) {
+          this.applyItemEvent(cid, payload.item)
+          this.scheduleRefresh(cid, 180)
+          return
+        }
+        if (type === 'studio.run.updated' && tracked && cid) {
+          if (!this.applyGenerationEvent(cid, payload)) this.scheduleRefresh(cid, 60)
+          this.scheduleRefresh(cid, 120)
+          return
+        }
+        if (type === 'input.updated' && tracked && cid) {
+          this.applyInputEvent(cid, payload.input)
+          this.scheduleRefresh(cid, 120)
+          return
+        }
         const active = this.activeConversationId()
         if (cid) {
-          if (this.state.tabs.includes(cid)) this.scheduleRefresh(cid)
-        } else if (active && (type === 'item.updated' || type === 'attempt.updated' || type === 'input.updated' || type === 'studio.run.updated')) {
+          if (tracked) this.scheduleRefresh(cid)
+        } else if (
+          active &&
+          (type === 'attempt.updated' ||
+            type === 'activity.updated' ||
+            type === 'recovery.updated' ||
+            type === 'decision.updated' ||
+            type === 'delivery.updated' ||
+            type === 'plan.updated' ||
+            type === 'item.updated')
+        ) {
           this.scheduleRefresh(active)
         }
       },
     })
   }
 
+  private applyInputEvent(conversationId: string, rawInput: unknown): void {
+    const input = rawInput as Record<string, unknown> | null
+    if (!input || typeof input !== 'object' || typeof input.id !== 'string') return
+    this.projectionEventEpoch.set(
+      conversationId,
+      (this.projectionEventEpoch.get(conversationId) ?? 0) + 1,
+    )
+    this.set((state) => {
+      const current = state.projections[conversationId]
+      if (!current) return {}
+      const inputs = current.inputs ?? []
+      const index = inputs.findIndex((entry) => entry.id === input.id)
+      if (index < 0) return {}
+      const existing = inputs[index]!
+      const existingRevision = typeof existing.revision === 'number' ? existing.revision : 0
+      const incomingRevision = typeof input.revision === 'number' ? input.revision : 0
+      if (incomingRevision < existingRevision) return {}
+      const nextInputs = inputs.map((entry, entryIndex) =>
+        entryIndex === index ? { ...entry, ...(input as unknown as typeof entry) } : entry,
+      )
+      return {
+        projections: {
+          ...state.projections,
+          [conversationId]: { ...current, inputs: nextInputs },
+        },
+      }
+    })
+  }
+
   private ensurePolling(): void {
     if (this.pollTimer != null) return
     this.pollTimer = window.setInterval(() => {
+      if (this.state.replayAt !== null) return
       const active = this.activeConversationId()
       if (!active) return
       const projection = this.state.projections[active]
-      const gen = projection?.studio?.activeGeneration
-      if (gen && (gen.state === 'queued' || gen.state === 'streaming' || gen.state === 'stopping')) {
+      if (!projection) return
+      const studio = projection.studio
+      const generationActive =
+        (studio?.activeGeneration && ACTIVE_GENERATION_STATES.has(studio.activeGeneration.state)) ||
+        (studio?.latestGeneration && ACTIVE_GENERATION_STATES.has(studio.latestGeneration.state))
+      const streamingItem = projection.items.some((item) => {
+        if (item.sourceType !== 'studio_reply') return false
+        const payload = payloadRecord(item.payload)
+        return isGenerationState(payload.state) && ACTIVE_GENERATION_STATES.has(payload.state)
+      })
+      if (generationActive || streamingItem) {
         void this.refreshProjection(active)
       }
-    }, 450)
+    }, 420)
   }
 
   activeConversationId(): string | null {
@@ -308,13 +1004,91 @@ export class StudioStore {
     }
   }
 
-  private resolveDirectTarget(): StudioTarget | null {
-    return pickDefaultTarget(this.state.targets)
+  private makeDraftRecord(
+    seed?: Partial<DraftState> & { projectId?: string },
+    allowRemembered = true,
+  ): DraftRecord {
+    const draft = makeDefaultDraft(seed)
+    let targetKey = draft.targetKey
+    let modelId = draft.modelId
+    let selection: DraftSelection = targetKey ? 'explicit' : 'auto'
+    // Remembered only after an explicit direct OpenCode Go pick; applies to
+    // truly new empty drafts only and only while the direct Go target is
+    // actually available/enabled.
+    if (
+      allowRemembered &&
+      !targetKey &&
+      this.state.openCodeGoPreferred &&
+      !draftHasContent(draft)
+    ) {
+      const preferredOpenCode = findOpenCodeGoTarget(this.state.targets, this.state.modelCatalog)
+      if (preferredOpenCode) {
+        targetKey = targetKeyOf(preferredOpenCode)
+        modelId = modelId ?? preferredOpenCode.defaultModelId ?? null
+        selection = 'explicit'
+      }
+    }
+    const resolvedDraft: DraftState =
+      targetKey === draft.targetKey && modelId === draft.modelId
+        ? draft
+        : { ...draft, targetKey, modelId }
+    const seedRecord = seed as DraftRecord | undefined
+    const body = resolvedDraft.body ?? ''
+    const hasSeedProjectScope = Boolean(
+      seed &&
+        (Object.prototype.hasOwnProperty.call(seed, 'projectIds') ||
+          Object.prototype.hasOwnProperty.call(seed, 'projectId')),
+    )
+    return {
+      ...withDraftSelection(resolvedDraft, selection),
+      projectScopeKnown: hasSeedProjectScope,
+      skillBindings: filterActiveSkillBindings(
+        normalizeSkillBindings(seedRecord?.skillBindings),
+        body,
+      ),
+    }
   }
 
-  private buildInput(draft: DraftState, body: string, conversationId: string | null): StudioInput | null {
-    const target = findTarget(this.state.targets, draft.targetKey) ?? this.resolveDirectTarget()
-    if (!target) return null
+  /**
+   * Seed a draft for a real conversation from that conversation's own last
+   * user turn. Never reads another conversation, global preference, or the
+   * conversation's full member list.
+   */
+  private makeConversationDraft(key: string): DraftRecord {
+    const projection = this.state.projections[key]
+    const restored = restoredConversationTurn(projection)
+    if (!restored.targetKey) {
+      return { ...this.makeDraftRecord(undefined, false), projectScopeKnown: false }
+    }
+    return {
+      ...this.makeDraftRecord(
+        {
+          targetKey: restored.targetKey,
+          modelId: restored.modelId ?? null,
+          ...(restored.route ? { route: restored.route } : {}),
+          ...(restored.intent ? { intent: restored.intent } : {}),
+          projectIds: restored.projectIds,
+        },
+        false,
+      ),
+      projectScopeKnown: restored.projectScopeKnown,
+    }
+  }
+
+  private resolveEffectiveTarget(
+    draft: DraftRecord,
+    conversationId: string | null,
+  ) {
+    return resolveTargetSelection({
+      targets: this.state.targets,
+      catalog: this.state.modelCatalog,
+      draft,
+      projection: conversationId ? this.state.projections[conversationId] ?? null : null,
+      isDraft: !conversationId,
+    })
+  }
+
+  private buildInput(draft: DraftRecord, body: string, target: StudioTarget): StudioInput {
     const route = draft.route === 'task' && isTargetTaskCapable(target) ? 'task' : 'reply'
     const selectedModelId = target.kind === 'model' ? null : (draft.modelId ?? target.defaultModelId ?? null)
     const selected: StudioSelectedTarget = {
@@ -324,6 +1098,7 @@ export class StudioStore {
       ...(selectedModelId ? { modelId: selectedModelId } : {}),
     }
     const clientId = newClientKey('studio-client')
+    const skillBindings = payloadSkillBindings(draft.skillBindings, body)
     const input: StudioInput = {
       clientId,
       body,
@@ -336,10 +1111,9 @@ export class StudioStore {
       timing: draft.timing,
       context: { mode: draft.contextMode },
       ...(draft.reasoningEffort !== 'auto' ? { reasoningEffort: draft.reasoningEffort } : {}),
+      ...(skillBindings.length ? { skillBindings } : {}),
     }
-    if (conversationId) {
-      // clientId is generated per call; the idempotency key protects retries.
-    }
+    // clientId is generated per call; the idempotency key protects retries.
     return input
   }
 
@@ -351,26 +1125,28 @@ export class StudioStore {
         booting: true,
         bootError: null,
         theme: prefs.theme ?? this.state.theme,
+        openCodeGoPreferred: prefs.openCodeGoPreferred === true,
         ...(prefs.fontScale ? { fontScale: prefs.fontScale } : {}),
-        ...(prefs.navWidth ? { navWidth: prefs.navWidth } : {}),
-        ...(prefs.benchWidth ? { benchWidth: prefs.benchWidth } : {}),
+        ...(typeof prefs.navWidth === 'number' && prefs.navWidth > 0 ? { navWidth: prefs.navWidth } : {}),
+        ...(typeof prefs.benchWidth === 'number' && prefs.benchWidth > 0 ? { benchWidth: prefs.benchWidth } : {}),
         ...(typeof prefs.navOpen === 'boolean' ? { navOpen: prefs.navOpen } : {}),
         ...(typeof prefs.benchOpen === 'boolean' ? { benchOpen: prefs.benchOpen } : {}),
         ...(prefs.benchTab ? { benchTab: prefs.benchTab } : {}),
       })
       this.applyThemeDom(this.state.theme)
       try {
-        const [bootstrap, capabilities, targets, conversations] = await Promise.all([
+        const [bootstrap, capabilities, targets, conversations, models] = await Promise.all([
           getBootstrap(),
           getStudioCapabilities().catch(() => null),
           listStudioTargets({ limit: 100 }).catch(() => ({ catalogRevision: 0, items: [], nextCursor: null })),
           listConversations({ limit: 60 }).catch(() => ({ items: [], nextCursor: null })),
+          listStudioModels().catch(() => ({ items: [] })),
         ])
         const resolvedTargets = targets.items.length
           ? targets.items
           : []
         this.set({
-          booted: true,
+          booted: false,
           booting: false,
           bootError: null,
           projects: bootstrap.projects ?? [],
@@ -378,36 +1154,108 @@ export class StudioStore {
           spaces: bootstrap.spaces ?? [],
           capabilities: capabilities ?? null,
           targets: resolvedTargets,
+          modelCatalog: buildModelCatalog(models.items ?? []),
           catalogRevision: targets.catalogRevision ?? 0,
           conversations: conversations.items ?? [],
           online: true,
         })
+        this.reconcileLegacyDrafts()
         this.ensureEvents()
         this.ensurePolling()
         this.bindHash()
+        // Restore every persisted draft tab with content, regardless of which
+        // tab/hash was active when the app was closed (conversation deep link,
+        // settings page, or conversation home). Draft tabs are part of the
+        // working set and must stay reachable from the title-bar tab strip.
+        const persistedDraftKeys = contentDraftKeys(this.state.drafts)
         const hashPath = window.location.hash.replace(/^#\/?/, '').split('?')[0]
         if (['spaces', 'orchestration', 'automations', 'library', 'settings'].includes(hashPath)) {
+          if (persistedDraftKeys.length) {
+            const active = persistedDraftKeys[persistedDraftKeys.length - 1]!
+            this.set({ tabs: persistedDraftKeys, activeTab: active })
+          }
           this.applyHash()
+          this.set({ booted: true })
           return
         }
         const match = window.location.hash.match(/^#\/conversations\/([^/?]+)/)
+        // Resolve the initial tab before flipping `booted` so the shell mounts
+        // once with its final session (and plays `enterSurface()` once).
+        let opening: Promise<void> | null = null
         if (match) {
-          await this.openConversation(decodeURIComponent(match[1]), true)
+          const conversationId = decodeURIComponent(match[1])
+          const initialTabs = persistedDraftKeys.length
+            ? [conversationId, ...persistedDraftKeys.filter((key) => key !== conversationId)]
+            : this.state.tabs
+          if (persistedDraftKeys.length) {
+            this.set({ tabs: initialTabs, activeTab: conversationId })
+          }
+          opening = this.openConversation(conversationId, true)
+        } else if (persistedDraftKeys.length) {
+          const active = persistedDraftKeys[persistedDraftKeys.length - 1]!
+          this.set({
+            tabs: persistedDraftKeys,
+            activeTab: active,
+            page: 'conversation',
+            newConversationView: 'chat',
+          })
+          this.setHash('#/conversations', true)
         } else if (this.state.conversations.length) {
-          await this.openConversation(this.state.conversations[0].conversation.id, true)
+          opening = this.openConversation(this.state.conversations[0].conversation.id, true)
         } else {
           this.newDraft({}, true)
         }
+        // Await the initial projection so the shell's first render (and its
+        // enterSurface animation) targets the real conversation, not a loader.
+        if (opening) await opening
         this.applyHash()
+        this.set({ booted: true })
       } catch (error) {
         this.set({
           booting: false,
           bootError: errorText(error),
           booted: false,
         })
+        this.bootPromise = null
       }
     })()
     return this.bootPromise
+  }
+
+  private reconcileLegacyDrafts(): void {
+    if (this.legacyDraftsChecked) return
+    const targets = this.state.targets
+    if (!targets.length) return
+    this.legacyDraftsChecked = true
+    const legacyDefault = pickDefaultTarget(
+      targets.filter((target) => !isOpenCodeGoTarget(target, this.state.modelCatalog)),
+    )
+    if (!legacyDefault) return
+    let changed = false
+    const drafts: Record<string, DraftRecord> = { ...this.state.drafts }
+    for (const [key, rawDraft] of Object.entries(drafts)) {
+      const draft = rawDraft as DraftRecord
+      if (draft.selection !== 'legacy') continue
+      if (!draft.targetKey) {
+        if (draftHasContent(draft)) {
+          drafts[key] = {
+            ...draft,
+            targetKey: targetKeyOf(legacyDefault),
+            selection: 'pinned',
+          }
+        } else {
+          drafts[key] = { ...draft, selection: 'auto' }
+        }
+        changed = true
+      } else {
+        drafts[key] = { ...draft, selection: 'explicit' }
+        changed = true
+      }
+    }
+    if (changed) {
+      this.set({ drafts })
+      writeDrafts(drafts)
+    }
   }
 
   private applyThemeDom(theme: StudioTheme): void {
@@ -443,9 +1291,53 @@ export class StudioStore {
   }
 
   refreshTargets = async (): Promise<void> => {
+    const token = ++this.targetsRefreshSeq
     try {
-      const result = await listStudioTargets({ limit: 100 })
-      this.set({ targets: result.items ?? [], catalogRevision: result.catalogRevision ?? this.state.catalogRevision })
+      const [result, models] = await Promise.all([
+        listStudioTargets({ limit: 100 }).catch(() => null),
+        listStudioModels().catch(() => null),
+      ])
+      if (token !== this.targetsRefreshSeq) return
+      if (!result && !models) return
+      const previousTargets = this.state.targets
+      const previousCatalog = this.state.modelCatalog
+      const nextTargets = result ? result.items ?? [] : previousTargets
+      const nextCatalog = models ? buildModelCatalog(models.items ?? []) : previousCatalog
+      // Existing drafts with content always stay on the target they were typed
+      // against; only brand-new empty drafts follow the new catalog default.
+      const preferredBefore = previousTargets.length
+        ? pickPreferredTarget(previousTargets, previousCatalog)
+        : null
+      let draftedPinned = false
+      const drafts: Record<string, DraftRecord> = { ...this.state.drafts }
+      for (const [key, rawDraft] of Object.entries(drafts)) {
+        const draft = rawDraft as DraftRecord
+        if (
+          draft.selection === 'auto' &&
+          !draft.targetKey &&
+          draftHasContent(draft) &&
+          preferredBefore
+        ) {
+          drafts[key] = {
+            ...draft,
+            targetKey: targetKeyOf(preferredBefore),
+            selection: 'pinned',
+          }
+          draftedPinned = true
+        }
+      }
+      this.set({
+        ...(result
+          ? {
+              targets: nextTargets,
+              catalogRevision: result.catalogRevision ?? this.state.catalogRevision,
+            }
+          : {}),
+        modelCatalog: nextCatalog,
+        ...(draftedPinned ? { drafts } : {}),
+      })
+      if (draftedPinned) writeDrafts(drafts)
+      this.reconcileLegacyDrafts()
     } catch {
       // keep previous
     }
@@ -454,21 +1346,65 @@ export class StudioStore {
   refreshProjection = async (conversationId?: string): Promise<ConversationProjection | null> => {
     const cid = conversationId ?? this.activeConversationId()
     if (!cid) return null
+    const replayCursor =
+      this.state.replayAt !== null && cid === this.activeConversationId()
+        ? this.state.replayAt
+        : null
+    const token = (this.projectionSeq.get(cid) ?? 0) + 1
+    this.projectionSeq.set(cid, token)
+    const startedEpoch = this.projectionEventEpoch.get(cid) ?? 0
     this.set((state) => ({ projectionLoading: { ...state.projectionLoading, [cid]: true } }))
     try {
-      const projection = await getConversationProjection(cid)
+      const replayView =
+        replayCursor !== null
+          ? await getConversationCollaboration(cid, replayCursor)
+          : null
+      const projection = replayView
+        ? replayView.projection
+        : await getConversationProjection(cid)
+      if (this.projectionSeq.get(cid) !== token) {
+        return this.state.projections[cid] ?? projection
+      }
+      const current = this.state.projections[cid]
+      const currentEpoch = this.projectionEventEpoch.get(cid) ?? 0
+      const next = replayView
+        ? projection
+        : current && currentEpoch !== startedEpoch
+          ? mergeProjectionPreservingRecent(current, projection)
+          : projection
       this.set((state) => ({
-        projections: { ...state.projections, [cid]: projection },
+        projections: { ...state.projections, [cid]: next },
         projectionLoading: { ...state.projectionLoading, [cid]: false },
       }))
-      return projection
+      if (current && currentEpoch !== startedEpoch) {
+        this.scheduleRefresh(cid, 90)
+      }
+      return next
     } catch (error) {
-      this.set((state) => ({ projectionLoading: { ...state.projectionLoading, [cid]: false } }))
-      if (error instanceof ApiClientError && error.status === 404) {
-        this.set((state) => ({
-          tabs: state.tabs.filter((tab) => tab !== cid),
-          activeTab: state.activeTab === cid ? null : state.activeTab,
-        }))
+      if (this.projectionSeq.get(cid) === token) {
+        this.set((state) => ({ projectionLoading: { ...state.projectionLoading, [cid]: false } }))
+      }
+      if (
+        this.projectionSeq.get(cid) === token &&
+        error instanceof ApiClientError &&
+        error.status === 404
+      ) {
+        const tabs = this.state.tabs.filter((tab) => tab !== cid)
+        const wasActive = this.state.activeTab === cid
+        const nextActive = wasActive
+          ? tabs.find((tab) => this.state.projections[tab] || isDraftKey(tab)) ?? tabs[0] ?? null
+          : this.state.activeTab
+        this.set({
+          tabs,
+          activeTab: nextActive,
+          ...(wasActive && !nextActive ? { page: 'conversation' as const } : {}),
+        })
+        if (wasActive && !nextActive) {
+          this.newDraft({}, true)
+        } else if (wasActive && nextActive) {
+          if (isDraftKey(nextActive)) this.setHash('#/conversations', true)
+          else this.setHash(`#/conversations/${encodeURIComponent(nextActive)}`, true)
+        }
         this.pushToast('会话不存在', '可能已被删除或取消，已关闭该页签。', 'warn')
       }
       return null
@@ -478,7 +1414,13 @@ export class StudioStore {
   openConversation = async (conversationId: string, replaceHash = false): Promise<void> => {
     const current = this.state.tabs
     const tabs = current.includes(conversationId) ? current : [...current, conversationId]
-    this.set({ tabs, activeTab: conversationId, page: 'conversation' })
+    const previous = this.activeConversationId()
+    this.set({
+      tabs,
+      activeTab: conversationId,
+      page: 'conversation',
+      ...(previous !== conversationId ? { replayAt: null } : {}),
+    })
     this.setHash(`#/conversations/${encodeURIComponent(conversationId)}`, replaceHash)
     if (!this.state.projections[conversationId]) {
       await this.refreshProjection(conversationId)
@@ -491,26 +1433,55 @@ export class StudioStore {
     seed?: Partial<DraftState> & { projectId?: string },
     replaceHash = false,
   ): string => {
+    if (seed?.targetKey !== undefined) {
+      const picked = seed.targetKey != null ? findTarget(this.state.targets, seed.targetKey) : null
+      const preferredOpenCode = Boolean(
+        picked && isOpenCodeGoTarget(picked, this.state.modelCatalog),
+      )
+      if (preferredOpenCode !== this.state.openCodeGoPreferred) {
+        this.set({ openCodeGoPreferred: preferredOpenCode })
+        writePrefs(this.state)
+      }
+    }
     const existingInitial = Object.keys(this.state.drafts).find((key) => key === 'draft:new')
     const key = existingInitial && !this.state.tabs.includes('draft:new') ? 'draft:new' : `draft:${newClientKey('d')}`
-    const draft = this.state.drafts[key] ?? makeDefaultDraft(seed)
-    if (seed) {
-      const merged: DraftState = {
-        ...draft,
-        ...seed,
-        projectIds: seed.projectId ? [seed.projectId] : seed.projectIds ?? draft.projectIds,
+    const existingDraft = this.state.drafts[key] as DraftRecord | undefined
+    if (existingDraft) {
+      if (seed) {
+        const merged: DraftRecord = {
+          ...existingDraft,
+          ...seed,
+          projectIds: seed.projectId ? [seed.projectId] : seed.projectIds ?? existingDraft.projectIds,
+          selection:
+            seed.targetKey !== undefined
+              ? 'explicit'
+              : existingDraft.selection ?? (existingDraft.targetKey ? 'explicit' : 'auto'),
+          ...(seed.projectIds !== undefined || seed.projectId !== undefined
+            ? { projectScopeKnown: true }
+            : {}),
+        }
+        const seedRecord = seed as DraftRecord | undefined
+        const skillBindings = filterActiveSkillBindings(
+          normalizeSkillBindings(seedRecord?.skillBindings ?? merged.skillBindings),
+          merged.body,
+        )
+        this.setDraft(key, { ...merged, skillBindings })
       }
-      this.setDraft(key, merged)
-    } else if (!this.state.drafts[key]) {
-      this.setDraft(key, draft)
+    } else {
+      this.setDraft(key, this.makeDraftRecord(seed))
     }
     const tabs = this.state.tabs.includes(key) ? this.state.tabs : [...this.state.tabs, key]
     this.set({
       tabs,
       activeTab: key,
       page: 'conversation',
+      replayAt: null,
       newConversationView: 'chat',
+      // The prototype's fresh-session pane mode collapses the workbench to the
+      // rail. Keep the user's previous conversation layout untouched otherwise.
+      benchOpen: false,
     })
+    writePrefs(this.state)
     this.setHash('#/conversations', replaceHash)
     return key
   }
@@ -518,8 +1489,8 @@ export class StudioStore {
   setActiveTab = (key: string): void => {
     if (isDraftKey(key)) {
       const tabs = this.state.tabs.includes(key) ? this.state.tabs : [...this.state.tabs, key]
-      if (!this.state.drafts[key]) this.setDraft(key, makeDefaultDraft())
-      this.set({ tabs, activeTab: key, page: 'conversation' })
+      if (!this.state.drafts[key]) this.setDraft(key, this.makeDraftRecord())
+      this.set({ tabs, activeTab: key, page: 'conversation', replayAt: null })
       this.setHash('#/conversations')
     } else {
       void this.openConversation(key)
@@ -560,9 +1531,15 @@ export class StudioStore {
   }
 
   closePage = (): void => {
-    this.set({ page: 'conversation' })
     const active = this.state.activeTab
-    if (active && !isDraftKey(active)) this.setHash(`#/conversations/${encodeURIComponent(active)}`)
+    if (!active) {
+      // Direct page deep link (e.g. #/settings) booted without a tab; closing
+      // the page should land on a fresh session, not an empty desk placeholder.
+      this.newDraft({}, true)
+      return
+    }
+    this.set({ page: 'conversation' })
+    if (!isDraftKey(active)) this.setHash(`#/conversations/${encodeURIComponent(active)}`)
     else this.setHash('#/conversations')
   }
 
@@ -577,31 +1554,159 @@ export class StudioStore {
   }
 
   updateDraft = (key: string, patch: Partial<DraftState>): void => {
-    const current = this.state.drafts[key] ?? makeDefaultDraft()
-    this.setDraft(key, { ...current, ...patch })
+    const stored = this.state.drafts[key] as DraftRecord | undefined
+    const current =
+      stored ?? (isDraftKey(key) ? this.makeDraftRecord() : this.makeConversationDraft(key))
+    const patchRecord = patch as DraftRecord
+    if (patch.targetKey !== undefined) {
+      const picked =
+        patch.targetKey != null ? findTarget(this.state.targets, patch.targetKey) : null
+      const preferredOpenCode = Boolean(
+        picked && isOpenCodeGoTarget(picked, this.state.modelCatalog),
+      )
+      if (preferredOpenCode !== this.state.openCodeGoPreferred) {
+        this.set({ openCodeGoPreferred: preferredOpenCode })
+        writePrefs(this.state)
+      }
+    }
+    const next: DraftRecord = {
+      ...current,
+      ...patch,
+      selection:
+        patch.targetKey !== undefined
+          ? 'explicit'
+          : current.selection ?? (current.targetKey ? 'explicit' : 'auto'),
+    }
+    if (patch.projectIds !== undefined) {
+      next.projectScopeKnown = true
+    }
+    if (patchRecord.skillBindings !== undefined) {
+      next.skillBindings = normalizeSkillBindings(patchRecord.skillBindings)
+    }
+    // Drop bindings once their complete inserted command text is edited away.
+    if (Array.isArray(next.skillBindings)) {
+      next.skillBindings = filterActiveSkillBindings(next.skillBindings, next.body)
+    }
+    // Once a draft has content, pin its current target so a later catalog
+    // update (e.g. importing a real provider model) never silently reroutes
+    // existing demo text to an external service.
+    if ((next.selection === 'auto' || !next.selection) && !next.targetKey && draftHasContent(next)) {
+      const preferred = pickPreferredTarget(this.state.targets, this.state.modelCatalog)
+      if (preferred) {
+        next.targetKey = targetKeyOf(preferred)
+        next.selection = 'pinned'
+      }
+    }
+    this.setDraft(key, next)
   }
 
   clearDraft = (key: string): void => {
-    const current = this.state.drafts[key] ?? makeDefaultDraft()
-    this.setDraft(key, { ...current, body: '', attachments: [] })
+    const stored = this.state.drafts[key] as DraftRecord | undefined
+    const current =
+      stored ?? (isDraftKey(key) ? this.makeDraftRecord() : this.makeConversationDraft(key))
+    this.setDraft(key, { ...current, body: '', attachments: [], skillBindings: [] })
+  }
+
+  private markGenerationStopping(cid: string, generationId: string): void {
+    this.projectionEventEpoch.set(
+      cid,
+      (this.projectionEventEpoch.get(cid) ?? 0) + 1,
+    )
+    this.set((state) => {
+      const current = state.projections[cid]
+      if (!current?.studio) return {}
+      const mark = (generation: StudioGeneration | null) =>
+        generation && generation.id === generationId
+          ? { ...generation, state: 'stopping' as const, revision: generation.revision + 1 }
+          : generation
+      const activeGeneration = mark(current.studio.activeGeneration)
+      const latestGeneration = mark(current.studio.latestGeneration)
+      const items = (current.items ?? []).map((item) => {
+        if (item.sourceType !== 'studio_reply' || item.sourceId !== generationId) return item
+        const payload = payloadRecord(item.payload)
+        if (payload.state !== 'queued' && payload.state !== 'streaming') return item
+        return {
+          ...item,
+          itemRevision: item.itemRevision + 1,
+          updatedAt: new Date().toISOString(),
+          payload: { ...item.payload, state: 'stopping' },
+        }
+      })
+      return {
+        projections: {
+          ...state.projections,
+          [cid]: {
+            ...current,
+            items,
+            studio: { ...current.studio, activeGeneration, latestGeneration },
+          },
+        },
+      }
+    })
   }
 
   send = async (key: string, body?: string, overrides?: Partial<DraftState>): Promise<void> => {
-    const currentDraft = { ...(this.state.drafts[key] ?? makeDefaultDraft()), ...overrides }
+    const isDraft = isDraftKey(key)
+    const currentDraft: DraftRecord = {
+      ...(this.state.drafts[key] ??
+        (isDraft ? this.makeDraftRecord() : this.makeConversationDraft(key))),
+      ...overrides,
+    } as DraftRecord
     const text = (body ?? currentDraft.body).trim()
     if (!text) {
       this.pushToast('还没有内容', '先写下要发送的消息。', 'warn')
       return
     }
-    const isDraft = isDraftKey(key)
     const conversationId = isDraft ? null : key
     if (!isDraft && !this.state.projections[key]) {
       await this.refreshProjection(key)
     }
-    const input = this.buildInput({ ...currentDraft, body: text }, text, conversationId)
-    if (!input) {
+    if (!isDraft) {
+      const projection = this.state.projections[key]
+      if (projection) {
+        const memberIds = new Set(projection.members.map((member) => member.projectId))
+        const missing = Array.from(new Set(currentDraft.projectIds ?? [])).filter(
+          (projectId) => projectId && !memberIds.has(projectId),
+        )
+        if (missing.length) {
+          const message =
+            '所选项目尚未加入当前会话，请先在“项目范围”中点击“应用范围”将其加入会话后再发送。'
+          this.set({ lastError: message, sending: false })
+          this.pushToast('项目尚未加入会话', message, 'warn')
+          return
+        }
+      }
+    }
+    const resolution = this.resolveEffectiveTarget(currentDraft, conversationId)
+    if (resolution.unavailable) {
+      const message = resolution.unavailableReason
+      this.set({ lastError: message, sending: false })
+      this.pushToast('原目标已停用或不可用', message, 'warn')
+      return
+    }
+    const resolvedTarget = resolution.target
+    if (!resolvedTarget) {
       this.pushToast('没有可用目标', '请先在设置中配置模型或 Agent。', 'warn')
       return
+    }
+    const targetAvailability = targetAvailabilityInfo(resolvedTarget)
+    if (
+      currentDraft.route === 'task' &&
+      resolvedTarget.routes.includes('task') &&
+      targetAvailability.unavailable
+    ) {
+      const message = `${targetAvailability.label}：${targetAvailability.reason}；原草稿与工程任务意图已保留，已阻止发送。请先点击“切换为普通回复”后再发送。`
+      this.set({ lastError: message, sending: false })
+      this.pushToast('工程任务不可用', message, 'warn')
+      return
+    }
+    const input = this.buildInput({ ...currentDraft, body: text }, text, resolvedTarget)
+    const draftAttachments = (currentDraft.attachments ?? []) as StudioDraftAttachment[]
+    const syncDraftAttachments = (next: StudioDraftAttachment[]) => {
+      const latest = this.state.drafts[key] as DraftRecord | undefined
+      if (latest) {
+        this.setDraft(key, { ...latest, attachments: next as DraftAttachment[] })
+      }
     }
     const fingerprint = JSON.stringify({
       key,
@@ -613,6 +1718,13 @@ export class StudioStore {
       projectIds: input.projectIds,
       context: input.context,
       reasoningEffort: input.reasoningEffort,
+      skillBindings: input.skillBindings ?? [],
+      // Local attachment ids/keys are stable across upload retries; never key
+      // retry idempotency off volatile upload progress.
+      attachments: draftAttachments.map((attachment) => ({
+        id: attachment.id,
+        key: attachment.idempotencyKey ?? attachment.id,
+      })),
     })
     let pending = this.pendingRequests.get(fingerprint)
     if (!pending) {
@@ -623,14 +1735,85 @@ export class StudioStore {
     this.set({ sending: true, lastError: null })
     try {
       if (isDraft) {
-        const result = await createStudioConversation({
-          ...(input.projectIds.length ? { projectIds: input.projectIds } : {}),
-          input,
-        }, pending.key)
-        const newId = result.conversation.id
+        let newId: string
+        if (draftAttachments.length > 0) {
+          // Attachments need a conversation id before upload. Reuse the empty
+          // conversation created by an earlier failed attempt so retries never
+          // duplicate conversations or re-upload ready files.
+          let targetConversationId =
+            draftAttachments.find((attachment) => attachment.uploadConversationId)?.uploadConversationId ?? null
+          if (!targetConversationId) {
+            const empty = await createStudioConversation(
+              input.projectIds.length ? { projectIds: input.projectIds } : {},
+              pending.key,
+            )
+            targetConversationId = empty.conversation.id
+            const bound = draftAttachments.map((attachment) => ({
+              ...attachment,
+              uploadConversationId: targetConversationId!,
+            }))
+            syncDraftAttachments(bound)
+          }
+          const latestAttachments =
+            ((this.state.drafts[key]?.attachments ?? draftAttachments) as StudioDraftAttachment[])
+          const uploaded = await uploadDraftAttachments({
+            conversationId: targetConversationId,
+            attachments: latestAttachments,
+            onProgress: syncDraftAttachments,
+          })
+          const inputWithAttachments: StudioInput = {
+            ...input,
+            ...(uploaded.attachmentIds.length ? { attachmentIds: uploaded.attachmentIds } : {}),
+          }
+          let projection = await getConversationProjection(targetConversationId)
+          let submitted = false
+          for (let attempt = 0; attempt < 2 && !submitted; attempt += 1) {
+            try {
+              await submitStudioInput(targetConversationId, {
+                expectedConversationRevision: projection.conversation.revision,
+                input: inputWithAttachments,
+              }, pending.key)
+              submitted = true
+            } catch (error) {
+              const staleVersion =
+                error instanceof ApiClientError &&
+                error.status === 409 &&
+                error.code === 'VERSION_CONFLICT' &&
+                attempt === 0
+              if (!staleVersion) throw error
+              projection = await getConversationProjection(targetConversationId)
+            }
+          }
+          newId = targetConversationId
+        } else {
+          const result = await createStudioConversation({
+            ...(input.projectIds.length ? { projectIds: input.projectIds } : {}),
+            input,
+          }, pending.key)
+          newId = result.conversation.id
+        }
         this.pendingRequests.delete(fingerprint)
         const tabs = this.state.tabs.map((tab) => (tab === key ? newId : tab))
         const nextTabs = tabs.includes(newId) ? tabs : [...tabs, newId]
+        const carriedDraft: DraftRecord = {
+          ...currentDraft,
+          body: '',
+          attachments: [],
+          skillBindings: [],
+          targetKey: targetKeyOf(resolvedTarget),
+          modelId:
+            resolvedTarget.kind === 'model'
+              ? currentDraft.modelId ?? resolvedTarget.defaultModelId ?? null
+              : resolvedTarget.kind === 'team'
+                ? null
+                : currentDraft.modelId ?? resolvedTarget.defaultModelId ?? null,
+          route: input.route,
+          intent: input.intent ?? currentDraft.intent,
+          projectIds: input.projectIds,
+          projectScopeKnown: true,
+          selection: 'explicit',
+        }
+        this.setDraft(newId, carriedDraft)
         this.removeDraft(key)
         this.set({
           tabs: nextTabs,
@@ -642,16 +1825,79 @@ export class StudioStore {
         await this.refreshConversations()
         await this.refreshProjection(newId)
       } else {
-        const projection = this.state.projections[key] ?? await this.refreshProjection(key)
+        let projection = this.state.projections[key] ?? await this.refreshProjection(key)
         if (!projection) throw new Error('无法读取会话当前版本')
-        await submitStudioInput(key, {
-          expectedConversationRevision: projection.conversation.revision,
-          input,
-        }, pending.key)
+        const uploaded = draftAttachments.length
+          ? await uploadDraftAttachments({
+              conversationId: key,
+              attachments:
+                ((this.state.drafts[key]?.attachments ?? draftAttachments) as StudioDraftAttachment[]),
+              onProgress: syncDraftAttachments,
+            })
+          : null
+        const inputWithAttachments: StudioInput = {
+          ...input,
+          ...(uploaded?.attachmentIds.length ? { attachmentIds: uploaded.attachmentIds } : {}),
+        }
+        let submitted = false
+        for (let attempt = 0; attempt < 2 && !submitted; attempt += 1) {
+          try {
+            await submitStudioInput(key, {
+              expectedConversationRevision: projection.conversation.revision,
+              input: inputWithAttachments,
+            }, pending.key)
+            submitted = true
+          } catch (error) {
+            const staleVersion =
+              error instanceof ApiClientError &&
+              error.status === 409 &&
+              error.code === 'VERSION_CONFLICT' &&
+              attempt === 0
+            if (!staleVersion) throw error
+            projection = (await this.refreshProjection(key)) ?? projection
+          }
+        }
         this.pendingRequests.delete(fingerprint)
-        const latestDraft = this.state.drafts[key]
+        const latestDraft = this.state.drafts[key] as DraftRecord | undefined
+        const sentTargetKey = targetKeyOf(resolvedTarget)
         if (latestDraft && latestDraft.body.trim() === text) {
-          this.setDraft(key, { ...latestDraft, body: '', attachments: [] })
+          this.setDraft(key, {
+            ...latestDraft,
+            targetKey: sentTargetKey,
+            selection: 'explicit',
+            modelId:
+              resolvedTarget.kind === 'model'
+                ? latestDraft.modelId ?? resolvedTarget.defaultModelId ?? null
+                : resolvedTarget.kind === 'team'
+                  ? null
+                  : latestDraft.modelId ?? resolvedTarget.defaultModelId ?? null,
+            projectIds: input.projectIds,
+            projectScopeKnown: true,
+            body: '',
+            attachments: [],
+            skillBindings: [],
+          })
+        } else if (latestDraft) {
+          this.setDraft(key, {
+            ...latestDraft,
+            ...(latestDraft.targetKey
+              ? {}
+              : { targetKey: sentTargetKey, selection: 'explicit' as DraftSelection }),
+            skillBindings: filterActiveSkillBindings(latestDraft.skillBindings, latestDraft.body),
+          })
+        } else {
+          this.setDraft(key, {
+            ...currentDraft,
+            body: '',
+            attachments: [],
+            skillBindings: [],
+            targetKey: sentTargetKey,
+            selection: 'explicit',
+            route: input.route,
+            intent: input.intent ?? currentDraft.intent,
+            projectIds: input.projectIds,
+            projectScopeKnown: true,
+          })
         }
         this.set({ sending: false })
         await this.refreshProjection(key)
@@ -660,11 +1906,26 @@ export class StudioStore {
     } catch (error) {
       this.set({ sending: false, lastError: errorText(error) })
       const message = errorText(error)
-      if (error instanceof ApiClientError && error.status === 409) {
+      const attachmentFailure =
+        (error instanceof ApiClientError &&
+          (error.code === 'ATTACHMENT_INVALID' || error.code === 'CAPABILITY_UNSUPPORTED')) ||
+        /附件|文件/.test(message)
+      const openCodeFailure =
+        !attachmentFailure &&
+        targetUsesOpenCodeGoSource(
+          resolvedTarget,
+          this.state.modelCatalog,
+          currentDraft.modelId ?? null,
+        )
+      if (error instanceof ApiClientError && error.status === 409 && !attachmentFailure) {
         if (!isDraft) await this.refreshProjection(key)
         this.pushToast('状态已更新', message, 'warn')
       } else {
-        this.pushToast('发送失败', message, 'error')
+        this.pushToast(
+          '发送失败',
+          openCodeFailure ? `${message} · ${OPENCODE_GO_LOGIN_GUIDE}` : message,
+          'error',
+        )
       }
     }
   }
@@ -672,13 +1933,34 @@ export class StudioStore {
   stopGeneration = async (): Promise<void> => {
     const cid = this.activeConversationId()
     if (!cid) return
-    const projection = this.state.projections[cid] ?? await this.refreshProjection(cid)
-    const generation = projection?.studio?.activeGeneration ?? projection?.studio?.latestGeneration
+    let projection: ConversationProjection | null = this.state.projections[cid] ?? await this.refreshProjection(cid)
+    let generation = projection?.studio?.activeGeneration ?? null
+    if (
+      !generation &&
+      projection?.studio?.latestGeneration &&
+      ACTIVE_GENERATION_STATES.has(projection.studio.latestGeneration.state)
+    ) {
+      generation = projection.studio.latestGeneration
+    }
+    if (!generation) {
+      if (!projection) return
+      projection = await this.refreshProjection(cid)
+      generation = projection?.studio?.activeGeneration ?? null
+      if (
+        !generation &&
+        projection?.studio?.latestGeneration &&
+        ACTIVE_GENERATION_STATES.has(projection.studio.latestGeneration.state)
+      ) {
+        generation = projection.studio.latestGeneration
+      }
+    }
     if (!generation) return
+    this.markGenerationStopping(cid, generation.id)
     try {
       await stopStudioGeneration(cid, generation.id, '用户停止')
       await this.refreshProjection(cid)
     } catch (error) {
+      await this.refreshProjection(cid)
       this.pushToast('停止失败', errorText(error), 'error')
     }
   }
@@ -686,25 +1968,160 @@ export class StudioStore {
   regenerate = async (generationId?: string): Promise<void> => {
     const cid = this.activeConversationId()
     if (!cid) return
-    const projection = this.state.projections[cid] ?? await this.refreshProjection(cid)
-    const generation = generationId
-      ? { id: generationId }
-      : projection?.studio?.latestGeneration
-    if (!generation || !projection) return
-    const full = projection.studio?.latestGeneration
+    if (this.regenerating.has(cid)) return
+    this.regenerating.add(cid)
     try {
-      await regenerateStudioGeneration(cid, generation.id, {
-        expectedConversationRevision: projection.conversation.revision,
-        generationRevision: full?.revision ?? 1,
-      })
+      let projection = this.state.projections[cid] ?? await this.refreshProjection(cid)
+      if (!projection) return
+      let latest = projection.studio?.latestGeneration ?? null
+      if (generationId && latest && latest.id !== generationId) {
+        projection = (await this.refreshProjection(cid)) ?? projection
+        latest = projection.studio?.latestGeneration ?? null
+        if (latest && latest.id !== generationId) {
+          this.pushToast('无法重新生成', '只能重新生成最新一轮的最新回答。', 'warn')
+          return
+        }
+      }
+      if (!latest) return
+      if (ACTIVE_GENERATION_STATES.has(latest.state)) return
+      try {
+        await regenerateStudioGeneration(cid, latest.id, {
+          expectedConversationRevision: projection.conversation.revision,
+          generationRevision: latest.revision,
+        })
+        await this.refreshProjection(cid)
+        void this.refreshConversations()
+      } catch (error) {
+        if (error instanceof ApiClientError && error.status === 409) {
+          const fresh = await this.refreshProjection(cid)
+          const freshLatest = fresh?.studio?.latestGeneration
+          if (
+            fresh &&
+            freshLatest &&
+            freshLatest.id !== latest.id &&
+            freshLatest.state !== 'unknown' &&
+            !ACTIVE_GENERATION_STATES.has(freshLatest.state) &&
+            !generationId
+          ) {
+            try {
+              await regenerateStudioGeneration(cid, freshLatest.id, {
+                expectedConversationRevision: fresh.conversation.revision,
+                generationRevision: freshLatest.revision,
+              })
+              await this.refreshProjection(cid)
+              void this.refreshConversations()
+              return
+            } catch (retryError) {
+              this.pushToast('重新生成失败', errorText(retryError), 'error')
+              return
+            }
+          }
+        }
+        this.pushToast('重新生成失败', errorText(error), 'error')
+      }
+    } finally {
+      this.regenerating.delete(cid)
+    }
+  }
+
+  reconcileGeneration = async (generationId?: string, note = '人工核对：确认按当前已生成结果处理。'): Promise<void> => {
+    const cid = this.activeConversationId()
+    if (!cid) return
+    const projection = this.state.projections[cid] ?? await this.refreshProjection(cid)
+    const latest = projection?.studio?.latestGeneration ?? null
+    const generation = generationId
+      ? (latest && latest.id === generationId ? latest : null)
+      : latest
+    if (!generation || generation.state !== 'unknown') return
+    try {
+      await reconcileStudioGeneration(cid, generation.id, {
+        generationRevision: generation.revision,
+        note,
+      }, newClientKey('studio-reconcile'))
       await this.refreshProjection(cid)
-      void this.refreshConversations()
+      this.pushToast('已核对生成状态', '可重新生成以获取完整回答。', 'ok')
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 409) {
         await this.refreshProjection(cid)
       }
-      this.pushToast('重新生成失败', errorText(error), 'error')
+      this.pushToast('核对失败', errorText(error), 'error')
     }
+  }
+
+  attachProjectsChecked = async (
+    projectIds: string[],
+    purpose = '用户在会话中明确选择加入项目',
+    conversationId?: string,
+  ): Promise<{ ok: boolean; addedProjectIds: string[]; message?: string }> => {
+    const cid = conversationId ?? this.activeConversationId()
+    if (!cid) {
+      return { ok: false, addedProjectIds: [], message: '当前没有可加入项目的会话。' }
+    }
+    const requested = Array.from(
+      new Set((projectIds ?? []).map((id) => id.trim()).filter(Boolean)),
+    )
+    if (!requested.length) {
+      return { ok: false, addedProjectIds: [], message: '请先选择要加入会话的项目。' }
+    }
+    const cleanPurpose = purpose.trim() || '用户在会话中明确选择加入项目'
+    let projection: ConversationProjection | null =
+      this.state.projections[cid] ?? (await this.refreshProjection(cid))
+    if (!projection) {
+      return { ok: false, addedProjectIds: [], message: '无法读取会话当前版本。' }
+    }
+    let idempotencyKey = newClientKey('attach')
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const memberIds = new Set(projection.members.map((member) => member.projectId))
+      const pending = requested.filter((id) => !memberIds.has(id))
+      if (!pending.length) {
+        // Existing members are deduped: never re-attach them, but refresh the
+        // projection so the next send uses the latest revision.
+        await this.refreshProjection(cid)
+        this.set({ lastError: null })
+        return { ok: true, addedProjectIds: [] }
+      }
+      try {
+        const result = await attachStudioProjects(cid, {
+          expectedConversationRevision: projection.conversation.revision,
+          projectIds: pending,
+          purpose: cleanPurpose,
+        }, idempotencyKey)
+        await Promise.all([this.refreshProjection(cid), this.refreshConversations()])
+        this.set({ lastError: null })
+        const added =
+          Array.isArray(result.addedProjectIds) && result.addedProjectIds.length
+            ? result.addedProjectIds
+            : pending
+        if (added.length) {
+          this.pushToast(
+            '项目已加入会话',
+            `已加入 ${added.length} 个项目并刷新会话版本，可继续发送。`,
+            'ok',
+          )
+        }
+        return { ok: true, addedProjectIds: added }
+      } catch (error) {
+        if (
+          error instanceof ApiClientError &&
+          error.status === 409 &&
+          error.code === 'VERSION_CONFLICT' &&
+          attempt === 0
+        ) {
+          const fresh = await this.refreshProjection(cid)
+          if (fresh) projection = fresh
+          idempotencyKey = newClientKey('attach')
+          continue
+        }
+        const message = errorText(error)
+        this.set({ lastError: message })
+        this.pushToast('加入项目失败', message, 'error')
+        if (error instanceof ApiClientError && error.status === 409) {
+          await this.refreshProjection(cid)
+        }
+        return { ok: false, addedProjectIds: [], message }
+      }
+    }
+    return { ok: false, addedProjectIds: [], message: '加入项目失败，请重试。' }
   }
 
   attachProjects = async (projectIds: string[], purpose = '添加项目'): Promise<void> => {
@@ -713,24 +2130,13 @@ export class StudioStore {
       // For a draft, update its project selection; actual attach happens on create.
       const key = this.state.activeTab
       if (key && isDraftKey(key)) {
-        const draft = this.state.drafts[key] ?? makeDefaultDraft()
-        this.setDraft(key, { ...draft, projectIds })
+        const draft = (this.state.drafts[key] ?? this.makeDraftRecord()) as DraftRecord
+        const nextIds = Array.from(new Set((projectIds ?? []).map((id) => id.trim()).filter(Boolean)))
+        this.setDraft(key, { ...draft, projectIds: nextIds, projectScopeKnown: true })
       }
       return
     }
-    const projection = this.state.projections[cid] ?? await this.refreshProjection(cid)
-    if (!projection) return
-    try {
-      await attachStudioProjects(cid, {
-        expectedConversationRevision: projection.conversation.revision,
-        projectIds,
-        purpose,
-      }, newClientKey('attach'))
-      await Promise.all([this.refreshProjection(cid), this.refreshConversations()])
-      this.pushToast('项目已加入会话', undefined, 'ok')
-    } catch (error) {
-      this.pushToast('添加项目失败', errorText(error), 'error')
-    }
+    await this.attachProjectsChecked(projectIds, purpose, cid)
   }
 
   setBenchTab = (tab: BenchTab): void => {
@@ -749,14 +2155,15 @@ export class StudioStore {
   }
 
   setNavWidth = (width: number): void => {
-    const clamped = Math.max(200, Math.min(360, width))
-    this.set({ navWidth: clamped })
+    // 0 (or any non-positive value) restores the prototype's auto width.
+    const next = !Number.isFinite(width) || width <= 0 ? 0 : Math.max(212, Math.min(368, Math.round(width)))
+    this.set({ navWidth: next })
     writePrefs(this.state)
   }
 
   setBenchWidth = (width: number): void => {
-    const clamped = Math.max(280, Math.min(680, width))
-    this.set({ benchWidth: clamped })
+    const next = !Number.isFinite(width) || width <= 0 ? 0 : Math.max(340, Math.min(740, Math.round(width)))
+    this.set({ benchWidth: next })
     writePrefs(this.state)
   }
 
@@ -879,6 +2286,10 @@ export function useStudio<T>(selector: (state: StudioState) => T): T {
 export function useStudioActions(): StudioActions {
   const store = useStudioStore()
   return store.actions
+}
+
+export function useModelCatalog(): ModelCatalog {
+  return useStudio((state) => (state as StudioInternalState).modelCatalog ?? EMPTY_MODEL_CATALOG)
 }
 
 export function useActiveProjection(): ConversationProjection | null {

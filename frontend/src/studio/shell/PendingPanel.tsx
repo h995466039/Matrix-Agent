@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useStudio, useStudioActions } from '../store'
 import { collectPending, pendingTotal, type PendingItem, type PendingKind } from './pending'
+import { reveal } from './motion'
 import { modLabel } from './utils'
 
 function PendingMark({ kind }: { kind: PendingKind }) {
@@ -43,7 +44,15 @@ export default function PendingPanel() {
         dialog.setAttribute('open', '')
       }
     }
+    // Prototype `modal()` reveals side sheets from the nearest edge and moves
+    // focus to the first actionable row instead of the header chrome.
+    const frame = window.requestAnimationFrame(() => {
+      reveal(dialog, 'translateX(-24px)', 0, 210)
+      const target = dialog.querySelector<HTMLElement>('.modal-row')
+      ;(target ?? dialog.querySelector<HTMLElement>('button:enabled'))?.focus({ preventScroll: true })
+    })
     return () => {
+      window.cancelAnimationFrame(frame)
       if (dialog.open) dialog.close()
     }
   }, [])

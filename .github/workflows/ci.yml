@@ -65,3 +65,36 @@ jobs:
           name: relay-acceptance-report
           path: ${{ runner.temp }}/relay-ui-reports
           if-no-files-found: ignore
+
+  studio-release:
+    runs-on: ubuntu-latest
+    env:
+      # Keep the built-UI release gates off developer paths and shared state.
+      RELAY_TEST_ROOT: ${{ runner.temp }}/relay-studio-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.9.0'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - run: npm --prefix backend ci
+      - run: npm --prefix frontend ci
+      - run: npm --prefix backend run build
+      - run: npm --prefix frontend run build
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: New Studio UI smoke (built frontend, isolated backend and fake CLIs)
+        run: node tests/e2e/studio-prototype-smoke.mjs
+      - name: Controlled loopback provider integration (temporary upstream, no real credentials)
+        run: node tests/e2e/studio-provider-integration.mjs
+      - name: Studio target and draft regression (isolated profile and repositories)
+        run: node tests/e2e/studio-target-draft-regression.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-release-e2e-diagnostics
+          path: ${{ runner.temp }}/relay-studio-release
+          if-no-files-found: ignore

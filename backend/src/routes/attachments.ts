@@ -3,6 +3,7 @@ import { ok, withIdempotency } from './helpers.js'
 import type { RelayServices } from './types.js'
 import { ApiError } from '../errors.js'
 import { sha256 } from '../util.js'
+import { assertAttachmentUploadAllowed } from '../studio/attachments.js'
 
 interface MultipartPart {
   name: string
@@ -111,6 +112,11 @@ export function registerAttachmentRoutes(
       return reply.code(began.statusCode).type('application/json; charset=utf-8').send(began.body)
     }
     try {
+      assertAttachmentUploadAllowed({
+        filename: file.filename ?? 'attachment.bin',
+        mime: file.contentType ?? 'application/octet-stream',
+        bytes: file.bytes,
+      })
       const attachment = service.createAttachment(conversationId, {
         filename: file.filename ?? 'attachment.bin',
         mime: file.contentType ?? 'application/octet-stream',

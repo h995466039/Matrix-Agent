@@ -59,6 +59,7 @@ import {
   renderPromptAttachments,
   type PromptAttachment,
 } from './prompt-attachments.js'
+import { latestReworkPromptRequirement } from './rework-context.js'
 import {
   buildDeliveryEvidence,
   buildJointTestStatus,
@@ -262,6 +263,19 @@ interface DeliveryContext {
   blockers: string[]
   pendingDecisions: PendingDecision[]
   retryableJobs: RetryableJob[]
+}
+
+interface ExplicitHarnessSelection {
+  requested: boolean
+  harness: Harness | null
+  raw: unknown
+}
+
+interface HarnessValidationFailure {
+  code: 'TARGET_SCOPE_MISMATCH' | 'CAPABILITY_UNSUPPORTED'
+  message: string
+  messageEn: string
+  details: Record<string, unknown>
 }
 
 interface AttemptContextManifest {
@@ -559,6 +573,11 @@ export class WorkConversationService {
       .prepare("SELECT id FROM work_conversations WHERE state IN ('active','paused') ORDER BY updated_at DESC LIMIT 100")
       .all() as Array<{ id: string }>
     for (const row of rows) this.scheduleDispatch(row.id)
+  }
+
+  kickDispatch(conversationId: string): void {
+    if (this.shuttingDown) return
+    this.scheduleDispatch(conversationId)
   }
 
   async close(): Promise<void> {
@@ -4790,11 +4809,11 @@ export class WorkConversationService {
     }
     const coordinatorManaged =
       teamCoordinatorRecipient && requestedAction !== 'message' && !acceptedDeliveryRecipient
-    if (!coordinatorManaged) {
-      this.resolveMemberForInput(conversationRow, recipient, {
-        allowTeamAutoPrimary: acceptedDeliveryRecipient,
-      })
-    }
+    const targetMember = coordinatorManaged
+      ? undefined
+      : this.resolveMemberForInput(conversationRow, recipient, {
+          allowTeamAutoPrimary: acceptedDeliveryRecipient,
+        })
     const requestedTiming = payload.timing ?? 'auto'
     const contextRefs = payload.contextRefs ?? []
     this.validateContextRefs(conversationId, contextRefs)
@@ -4809,6 +4828,25 @@ export class WorkConversationService {
       }
     }
     const expectedRevision = payload.expectedRevision ?? {}
+    const explicitHarness = this.parseExplicitHarness(expectedRevision)
+    if (explicitHarness.requested) {
+      if (!targetMember) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          '显式目标引擎只能用于绑定了唯一项目成员的任务。',
+          'An explicit target engine requires a task bound to exactly one project member.',
+          { harness: explicitHarness.raw },
+        )
+      }
+      const harnessFailure = this.explicitHarnessFailure(
+        this.projectRow(targetMember.project_id),
+        explicitHarness,
+      )
+      if (harnessFailure) {
+        throw new ApiError(422, harnessFailure.code, harnessFailure.message, harnessFailure.messageEn, harnessFailure.details)
+      }
+    }
     const fingerprint = inputContentFingerprint({
       body: payload.body,
       recipient,
@@ -9693,7 +9731,22 @@ export class WorkConversationService {
     }
     if (this.activeTakeoverForProject(conversationId, member.project_id)) return false
     const project = this.projectRow(member.project_id)
-    const harness = this.chooseHarness(project)
+    const sourceInput = sourceInputId
+      ? (this.db
+          .prepare('SELECT * FROM user_input_queue WHERE id = ? AND work_conversation_id = ?')
+          .get(sourceInputId, conversationId) as unknown as InputRow | undefined)
+      : undefined
+    const explicitHarness = this.parseExplicitHarness(
+      sourceInput ? parseJson<Record<string, unknown>>(sourceInput.expected_revision_json, {}) : {},
+    )
+    if (explicitHarness.requested) {
+      const harnessFailure = this.explicitHarnessFailure(project, explicitHarness)
+      if (harnessFailure) {
+        this.failPlanStep(conversationId, pendingStep, harnessFailure.message)
+        return false
+      }
+    }
+    const harness = explicitHarness.requested ? explicitHarness.harness : this.chooseHarness(project)
     if (!harness) {
       this.failPlanStep(conversationId, pendingStep, '项目未启用可用引擎')
       return false
@@ -9719,6 +9772,9 @@ export class WorkConversationService {
         `SELECT * FROM harness_bindings WHERE work_conversation_id = ? AND member_id = ? AND project_id = ? AND state = 'active'`,
       )
       .get(conversationId, member.id, project.id) as unknown as BindingRow | undefined
+    let rebuilt = true
+    let nativeSessionIdForRun: string | undefined
+    let sessionRotated = false
     if (bindingRow) {
       const snapshot = parseJson<Record<string, unknown>>(bindingRow.config_snapshot_json, {})
       const compatible =
@@ -9729,20 +9785,41 @@ export class WorkConversationService {
       if (!compatible) {
         this.db.prepare("UPDATE harness_bindings SET state = 'incompatible' WHERE id = ?").run(bindingRow.id)
         bindingRow = undefined
+      } else if (snapshot.readOnly !== readOnly) {
+        const updatedSnapshot = { ...snapshot, readOnly }
+        if (harness === 'PI') {
+          // PI persists its tool loadout in the native session. Never carry a
+          // read-only planning session into an authorized write turn (or a
+          // write session back into a read-only turn).
+          const nextSessionId = nativeSupported ? makeId('SES') : null
+          this.db
+            .prepare(
+              `UPDATE harness_bindings SET native_session_id = ?, config_snapshot_json = ?, last_used_at = ? WHERE id = ?`,
+            )
+            .run(nextSessionId, JSON.stringify(updatedSnapshot), nowIso(), bindingRow.id)
+          bindingRow.native_session_id = nextSessionId
+          bindingRow.config_snapshot_json = JSON.stringify(updatedSnapshot)
+          sessionRotated = true
+        } else {
+          this.db
+            .prepare(
+              'UPDATE harness_bindings SET config_snapshot_json = ?, last_used_at = ? WHERE id = ?',
+            )
+            .run(JSON.stringify(updatedSnapshot), nowIso(), bindingRow.id)
+          bindingRow.config_snapshot_json = JSON.stringify(updatedSnapshot)
+        }
       }
     }
-    let rebuilt = true
-    let nativeSessionIdForRun: string | undefined
     if (bindingRow) {
       let nativeSessionId = bindingRow.native_session_id
-      if (nativeSupported && !nativeSessionId && harness === 'PI') {
+      if (!sessionRotated && nativeSupported && !nativeSessionId && harness === 'PI') {
         nativeSessionId = makeId('SES')
         this.db
           .prepare('UPDATE harness_bindings SET native_session_id = ?, protocol = ?, engine_version = ?, last_used_at = ? WHERE id = ?')
           .run(nativeSessionId, descriptor.protocol, descriptor.version, nowIso(), bindingRow.id)
         bindingRow.native_session_id = nativeSessionId
       }
-      rebuilt = !(nativeSupported && !!nativeSessionId)
+      rebuilt = !(nativeSupported && !!nativeSessionId && !sessionRotated)
       nativeSessionIdForRun = nativeSupported ? nativeSessionId ?? undefined : undefined
     } else {
       const bindingId = makeId('BND')
@@ -9768,7 +9845,7 @@ export class WorkConversationService {
             provider,
             model,
             reasoningEffort,
-            readOnly: true,
+            readOnly,
             harness,
             protocol: descriptor.protocol,
             engineVersion: descriptor.version,
@@ -9809,11 +9886,6 @@ export class WorkConversationService {
       // Fall back to the binding base commit when git HEAD cannot be read.
     }
     const publicContext = rebuilt ? this.collectPublicContext(conversationId, sourceInputId, member.id) : []
-    const sourceInput = sourceInputId
-      ? (this.db
-          .prepare('SELECT * FROM user_input_queue WHERE id = ? AND work_conversation_id = ?')
-          .get(sourceInputId, conversationId) as unknown as InputRow | undefined)
-      : undefined
     const contextRefs = sourceInput
       ? this.normalizeContextRefs(conversationId, parseJson<ContextRef[]>(sourceInput.context_refs_json, []))
       : []
@@ -9882,6 +9954,14 @@ export class WorkConversationService {
         })),
       },
     })
+    const reworkRequirement = latestReworkPromptRequirement(this.db, {
+      conversationId,
+      missionId: planRow.mission_id,
+      planId,
+      planVersion: Number(planRow.version),
+      projectId: member.project_id,
+      stepId: pendingStep.id,
+    })
     const prompt = buildPlanExecutionPrompt({
       conversationTitle: conversation.title,
       projectCode: project.code,
@@ -9893,6 +9973,7 @@ export class WorkConversationService {
       acceptance: pendingStep.acceptance,
       access: readOnly ? 'read' : 'write',
       userGoal: planRow.summary,
+      rework: reworkRequirement,
       rebuiltContext: rebuilt,
       publicContext,
       contextRefs,
@@ -9916,6 +9997,15 @@ export class WorkConversationService {
       authorizationId: auth.id,
       access: pendingStep.access ?? 'write',
       sourceInputId,
+      ...(reworkRequirement
+        ? {
+            rework: {
+              decisionId: reworkRequirement.decisionId,
+              deliveryRevisionId: reworkRequirement.deliveryRevisionId,
+              deliveryRevision: reworkRequirement.deliveryRevision,
+            },
+          }
+        : {}),
       contracts: boundContracts.map((contract) => ({
         interfaceId: contract.interfaceId,
         version: contract.version,
@@ -10404,6 +10494,78 @@ export class WorkConversationService {
     }
   }
 
+  private parseExplicitHarness(
+    expectedRevision: Record<string, unknown> | string | null | undefined,
+  ): ExplicitHarnessSelection {
+    const source =
+      typeof expectedRevision === 'string'
+        ? parseJson<Record<string, unknown>>(expectedRevision, {})
+        : expectedRevision && typeof expectedRevision === 'object'
+          ? expectedRevision
+          : {}
+    if (!Object.prototype.hasOwnProperty.call(source, 'targetHarness')) {
+      return { requested: false, harness: null, raw: null }
+    }
+    const raw = source.targetHarness
+    if (raw === null || raw === undefined || raw === '') {
+      return { requested: false, harness: null, raw: null }
+    }
+    if (typeof raw === 'string') {
+      const upper = raw.trim().toUpperCase()
+      if (upper === 'PI' || upper === 'DSH' || upper === 'OPENCODE') {
+        return { requested: true, harness: upper, raw }
+      }
+    }
+    return { requested: true, harness: null, raw }
+  }
+
+  private explicitHarnessFailure(
+    project: ProjectRow,
+    selection: ExplicitHarnessSelection,
+  ): HarnessValidationFailure | null {
+    if (!selection.requested) return null
+    if (!selection.harness) {
+      return {
+        code: 'CAPABILITY_UNSUPPORTED',
+        message: `未知目标引擎：${String(selection.raw ?? '')}`,
+        messageEn: `Unknown target engine: ${String(selection.raw ?? '')}`,
+        details: { projectId: project.id, harness: selection.raw, reason: 'invalid_harness' },
+      }
+    }
+    const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
+    if (!allowed.includes(selection.harness)) {
+      return {
+        code: 'TARGET_SCOPE_MISMATCH',
+        message: `项目 ${project.code} 不允许使用引擎 ${selection.harness}。`,
+        messageEn: `Project ${project.code} does not allow engine ${selection.harness}.`,
+        details: {
+          projectId: project.id,
+          harness: selection.harness,
+          allowedHarnesses: allowed,
+          reason: 'harness_not_allowed',
+        },
+      }
+    }
+    if (!this.config.harness(selection.harness).enabled) {
+      return {
+        code: 'CAPABILITY_UNSUPPORTED',
+        message: `引擎 ${selection.harness} 已在平台配置中禁用。`,
+        messageEn: `Engine ${selection.harness} is disabled in the platform configuration.`,
+        details: { projectId: project.id, harness: selection.harness, reason: 'harness_disabled' },
+      }
+    }
+    return null
+  }
+
+  private resolveHarnessForProject(
+    project: ProjectRow,
+    selection: ExplicitHarnessSelection,
+  ): Harness | null {
+    if (!selection.requested) return this.chooseHarness(project)
+    if (this.explicitHarnessFailure(project, selection)) return null
+    return selection.harness
+  }
+
   private chooseHarness(project: ProjectRow): Harness | null {
     const allowed = parseJson<Harness[]>(project.allowed_harnesses_json, [])
     for (const harness of allowed) {
@@ -10667,7 +10829,18 @@ export class WorkConversationService {
     const token = claimResult.leaseToken
     try {
       const project = this.projectRow(memberRow.project_id)
-      const harness = this.chooseHarness(project)
+      const explicitHarness = this.parseExplicitHarness(
+        parseJson<Record<string, unknown>>(claimedInput.expected_revision_json, {}),
+      )
+      const explicitFailure = explicitHarness.requested
+        ? this.explicitHarnessFailure(project, explicitHarness)
+        : null
+      if (explicitFailure) {
+        this.releaseClaim(inputId, token)
+        this.rejectInputWithReceipt(inputId, explicitFailure.message)
+        return true
+      }
+      const harness = explicitHarness.requested ? explicitHarness.harness : this.chooseHarness(project)
       if (!harness) {
         this.releaseClaim(inputId, token)
         this.rejectInputWithReceipt(inputId, '项目未启用可用的 Harness（PI/DSH/OPENCODE 均已禁用或不允许）。')
@@ -10739,6 +10912,7 @@ export class WorkConversationService {
         )
         .get(conversationId, memberRow.id, project.id) as unknown as BindingRow | undefined
       let bindingNotice: string | null = null
+      let sessionRotated = false
       if (bindingRow) {
         const snapshot = parseJson<Record<string, unknown>>(bindingRow.config_snapshot_json, {})
         const worktreeOk =
@@ -10764,6 +10938,27 @@ export class WorkConversationService {
             payload: { bindingId: bindingRow.id, state: nextState },
           })
           bindingRow = undefined
+        } else if (snapshot.readOnly !== true) {
+          const updatedSnapshot = { ...snapshot, readOnly: true }
+          if (harness === 'PI') {
+            const nextSessionId =
+              !deliveryFollowup && nativeSupported ? makeId('SES') : null
+            this.db
+              .prepare(
+                `UPDATE harness_bindings SET native_session_id = ?, config_snapshot_json = ?, last_used_at = ? WHERE id = ?`,
+              )
+              .run(nextSessionId, JSON.stringify(updatedSnapshot), nowIso(), bindingRow.id)
+            bindingRow.native_session_id = nextSessionId
+            bindingRow.config_snapshot_json = JSON.stringify(updatedSnapshot)
+            sessionRotated = true
+          } else {
+            this.db
+              .prepare(
+                'UPDATE harness_bindings SET config_snapshot_json = ?, last_used_at = ? WHERE id = ?',
+              )
+              .run(JSON.stringify(updatedSnapshot), nowIso(), bindingRow.id)
+            bindingRow.config_snapshot_json = JSON.stringify(updatedSnapshot)
+          }
         }
       }
       let rebuilt = true
@@ -10779,7 +10974,8 @@ export class WorkConversationService {
             .run(nativeSessionId, descriptor.protocol, descriptor.version, nowIso(), bindingRow.id)
           bindingRow.native_session_id = nativeSessionId
         }
-        const nativeResumable = !deliveryFollowup && nativeSupported && !!nativeSessionId
+        const nativeResumable =
+          !deliveryFollowup && nativeSupported && !!nativeSessionId && !sessionRotated
         rebuilt = !nativeResumable
         nativeSessionIdForRun =
           !deliveryFollowup && nativeSupported ? nativeSessionId ?? undefined : undefined

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 import { sha256 } from '../src/util.js'
 import { ensureStudioToolSchema } from '../src/studio/tools.js'
+import { StudioLockService } from '../src/studio/locks.js'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 
 type TestInstance = Awaited<ReturnType<typeof createTestApp>>
@@ -12,6 +14,14 @@ type TestApp = TestInstance['app']
 
 function key(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2)}`
+}
+
+function realIndexDigest(repo: string, projectId: string): string {
+  const output = execFileSync('git', ['ls-files', '--stage', '-z'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
+  return sha256(`index:${projectId}${output}`)
 }
 
 async function registerRepo(app: TestApp, root: string, code: string) {
@@ -117,176 +127,14 @@ test('studio-tools schema tables exist and are idempotent', async context => {
   }
 })
 
-test('project-actions: edit preview/confirm, conflict, receipts, read/changes/test/preview/undo', async context => {
+test('project-actions: real changes/read, unavailable test/preview/edit/undo, validation, conflicts and receipts', async context => {
   const env = await setup(context)
-  const { app, services, project, conversationId, scope, events } = env
+  const { app, services, repo, project, conversationId, scope, events } = env
   const base = `/api/v1/studio/conversations/${conversationId}/project-actions`
   const actor = { kind: 'agent', id: 'ag-qh', version: 1 }
   const expectedHead = 'a'.repeat(40)
-  const indexDigest = sha256(`index:${project.id}${expectedHead}`)
 
-  const edit = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'edit',
-    expectedHead,
-    path: 'src/store.config.ts',
-    change: { key: 'ordersTitle', value: '订单中心' },
-  })
-  assert.equal(edit.statusCode, 200, edit.body)
-  const pending = edit.json().data
-  assert.match(pending.actionId, /^ACT-/)
-  assert.equal(pending.state, 'pending')
-  assert.equal(pending.revision, 1)
-  assert.match(pending.patchHash, /^[0-9a-f]{64}$/)
-  assert.equal(pending.indexDigest, indexDigest)
-  assert.equal(pending.diff.path, 'src/store.config.ts')
-  assert.equal(pending.diff.rows.length, 2)
-  assert.equal(pending.diff.rows[0].kind, 'delete')
-  assert.equal(pending.diff.rows[1].kind, 'add')
-  assert.ok(pending.diff.rows[1].text.includes('订单中心'))
-
-  const confirmUrl = `${base}/${pending.actionId}/confirm`
-  const stale = await write(app, 'POST', confirmUrl, {
-    revision: 9,
-    patchHash: pending.patchHash,
-    indexDigest: pending.indexDigest,
-    authorizationId: 'AUTH-1',
-  })
-  assert.equal(stale.statusCode, 409, stale.body)
-  assert.equal(stale.json().error.code, 'VERSION_CONFLICT')
-
-  const wrongHash = await write(app, 'POST', confirmUrl, {
-    revision: 1,
-    patchHash: '0'.repeat(64),
-    indexDigest: pending.indexDigest,
-    authorizationId: 'AUTH-1',
-  })
-  assert.equal(wrongHash.statusCode, 409, wrongHash.body)
-  assert.equal(wrongHash.json().error.code, 'VERSION_CONFLICT')
-
-  const confirmed = await write(app, 'POST', confirmUrl, {
-    revision: 1,
-    patchHash: pending.patchHash,
-    indexDigest: pending.indexDigest,
-    authorizationId: 'AUTH-1',
-  })
-  assert.equal(confirmed.statusCode, 200, confirmed.body)
-  const done = confirmed.json().data
-  assert.equal(done.actionId, pending.actionId)
-  assert.equal(done.state, 'completed')
-  assert.equal(done.revision, 2)
-  assert.equal(done.branch, 'main')
-  assert.match(done.toolId, /^TLS-/)
-  assert.ok(done.summary.includes('src/store.config.ts'))
-  assert.deepEqual(done.scope, scope)
-  assert.deepEqual(done.actor, actor)
-
-  const confirmedAgain = await write(app, 'POST', confirmUrl, {
-    revision: 1,
-    patchHash: pending.patchHash,
-    indexDigest: pending.indexDigest,
-    authorizationId: 'AUTH-1',
-  })
-  assert.equal(confirmedAgain.statusCode, 409, confirmedAgain.body)
-  assert.equal(confirmedAgain.json().error.code, 'VERSION_CONFLICT')
-
-  const fetched = await read(app, `${base}/${pending.actionId}`)
-  assert.equal(fetched.statusCode, 200, fetched.body)
-  const fetchedData = fetched.json().data
-  assert.equal(fetchedData.state, 'completed')
-  assert.equal(fetchedData.toolId, done.toolId)
-  assert.equal(fetchedData.revision, 2)
-  assert.equal(fetchedData.diff.rows[1].kind, 'add')
-  assert.equal(fetchedData.authorizationId, 'AUTH-1')
-
-  // Receipt item in the original timeline.
-  const items = services.db
-    .prepare(
-      "SELECT * FROM work_conversation_items WHERE work_conversation_id = ? AND source_type = 'project_action'",
-    )
-    .all(conversationId) as unknown as Array<{ source_key: string; kind: string; payload_json: string; body: string }>
-  assert.equal(items.length, 1)
-  assert.equal(items[0]!.kind, 'activity')
-  assert.equal(items[0]!.source_key, `project-action:${pending.actionId}`)
-  const payload = JSON.parse(items[0]!.payload_json)
-  assert.equal(payload.actor.id, 'ag-qh')
-  assert.equal(payload.branch, 'main')
-  assert.equal(payload.state, 'completed')
-  assert.equal(payload.toolId, done.toolId)
-  assert.deepEqual(payload.scope, scope)
-
-  // Undo preview stays pending.
-  const undo = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'undo',
-    expectedHead,
-    path: 'src/store.config.ts',
-    change: { key: 'ordersTitle' },
-  })
-  assert.equal(undo.statusCode, 200, undo.body)
-  assert.equal(undo.json().data.state, 'pending')
-  assert.equal(undo.json().data.diff.rows.length, 2)
-
-  // read / changes / test / preview complete immediately.
-  const readMissing = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'read',
-    expectedHead,
-  })
-  assert.equal(readMissing.statusCode, 400, readMissing.body)
-
-  const readAction = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'read',
-    expectedHead,
-    path: 'README.md',
-  })
-  assert.equal(readAction.statusCode, 200, readAction.body)
-  const readData = readAction.json().data
-  assert.equal(readData.state, 'completed')
-  assert.match(readData.toolId, /^TLS-/)
-  assert.equal(readData.result.kind, 'read')
-  assert.ok(readData.result.content.includes('Sample Repo'))
-
-  const changes = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'changes',
-    expectedHead,
-  })
-  assert.equal(changes.statusCode, 200, changes.body)
-  assert.equal(changes.json().data.state, 'completed')
-  assert.equal(changes.json().data.result.kind, 'changes')
-
-  const testAction = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'test',
-    expectedHead,
-    checkId: 'unit',
-  })
-  assert.equal(testAction.statusCode, 200, testAction.body)
-  const testData = testAction.json().data
-  assert.equal(testData.state, 'completed')
-  assert.equal(testData.result.passed, true)
-  assert.equal(testData.result.checkId, 'unit')
-  assert.match(testData.toolId, /^TLS-/)
-
-  const preview = await write(app, 'POST', base, {
-    scope,
-    actor,
-    action: 'preview',
-    expectedHead,
-  })
-  assert.equal(preview.statusCode, 200, preview.body)
-  assert.equal(preview.json().data.state, 'completed')
-  assert.equal(preview.json().data.result.kind, 'preview')
-
-  // Validation and scope checks.
+  // Validation and scope checks stay intact even for unavailable actions.
   const traversal = await write(app, 'POST', base, {
     scope,
     actor,
@@ -326,6 +174,175 @@ test('project-actions: edit preview/confirm, conflict, receipts, read/changes/te
   })
   assert.equal(missingValue.statusCode, 400, missingValue.body)
 
+  const missingEditPath = await write(app, 'POST', base, {
+    scope,
+    actor,
+    action: 'edit',
+    expectedHead,
+    change: { key: 'ordersTitle', value: 'x' },
+  })
+  assert.equal(missingEditPath.statusCode, 400, missingEditPath.body)
+
+  const readMissing = await write(app, 'POST', base, {
+    scope,
+    actor,
+    action: 'read',
+    expectedHead,
+  })
+  assert.equal(readMissing.statusCode, 400, readMissing.body)
+
+  // No controlled executor exists for test/preview/edit/undo: refuse clearly.
+  const unavailableCases: Array<Record<string, unknown>> = [
+    {
+      scope,
+      actor,
+      action: 'edit',
+      expectedHead,
+      path: 'src/store.config.ts',
+      change: { key: 'ordersTitle', value: '订单中心' },
+    },
+    {
+      scope,
+      actor,
+      action: 'undo',
+      expectedHead,
+      path: 'src/store.config.ts',
+      change: { key: 'ordersTitle' },
+    },
+    { scope, actor, action: 'test', expectedHead, checkId: 'unit' },
+    { scope, actor, action: 'preview', expectedHead },
+  ]
+  for (const payload of unavailableCases) {
+    const refused = await write(app, 'POST', base, payload)
+    assert.equal(refused.statusCode, 409, refused.body)
+    assert.equal(refused.json().error.code, 'ACTION_NOT_AVAILABLE')
+    assert.match(refused.json().error.message, /受控|工程任务/)
+    assert.ok(!refused.body.includes('simulated'))
+    assert.ok(!refused.body.includes('applied'))
+  }
+  const refusedRows = services.db
+    .prepare('SELECT COUNT(*) AS count FROM studio_project_actions WHERE cid = ?')
+    .get(conversationId) as { count: number }
+  assert.equal(Number(refusedRows.count), 0)
+
+  // Legacy pending previews cannot be confirmed into fake applied successes.
+  const pendingId = 'ACT-PENDING1'
+  const pendingHash = sha256('pending-patch')
+  const pendingDigest = sha256('pending-index')
+  const pendingNow = new Date().toISOString()
+  services.db
+    .prepare(
+      `INSERT INTO studio_project_actions(
+        id, cid, actor_json, action, state, scope_json, path, expected_head, head_after,
+        patch_hash, index_digest, diff, change_json, revision, authorization_id, result_json,
+        created_at, updated_at, confirmed_at
+      ) VALUES (?, ?, ?, 'edit', 'pending', ?, 'README.md', ?, NULL, ?, ?, '{}', ?, 1, NULL, NULL, ?, ?, NULL)`,
+    )
+    .run(
+      pendingId,
+      conversationId,
+      JSON.stringify(actor),
+      JSON.stringify(scope),
+      expectedHead,
+      pendingHash,
+      pendingDigest,
+      JSON.stringify({ key: 'ordersTitle', value: 'x' }),
+      pendingNow,
+      pendingNow,
+    )
+  const confirmUrl = `${base}/${pendingId}/confirm`
+  const staleRevision = await write(app, 'POST', confirmUrl, {
+    revision: 9,
+    patchHash: pendingHash,
+    indexDigest: pendingDigest,
+    authorizationId: 'AUTH-1',
+  })
+  assert.equal(staleRevision.statusCode, 409, staleRevision.body)
+  assert.equal(staleRevision.json().error.code, 'VERSION_CONFLICT')
+  const wrongHash = await write(app, 'POST', confirmUrl, {
+    revision: 1,
+    patchHash: '0'.repeat(64),
+    indexDigest: pendingDigest,
+    authorizationId: 'AUTH-1',
+  })
+  assert.equal(wrongHash.statusCode, 409, wrongHash.body)
+  assert.equal(wrongHash.json().error.code, 'VERSION_CONFLICT')
+  const refusedConfirm = await write(app, 'POST', confirmUrl, {
+    revision: 1,
+    patchHash: pendingHash,
+    indexDigest: pendingDigest,
+    authorizationId: 'AUTH-1',
+  })
+  assert.equal(refusedConfirm.statusCode, 409, refusedConfirm.body)
+  assert.equal(refusedConfirm.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(refusedConfirm.json().error.message, /受控|工程任务/)
+  const pendingAfter = services.db
+    .prepare('SELECT state, revision, result_json FROM studio_project_actions WHERE id = ?')
+    .get(pendingId) as { state: string; revision: number; result_json: string | null }
+  assert.equal(pendingAfter.state, 'pending')
+  assert.equal(Number(pendingAfter.revision), 1)
+  assert.equal(pendingAfter.result_json, null)
+  services.db.prepare('DELETE FROM studio_project_actions WHERE id = ?').run(pendingId)
+
+  // Real read-only Git changes come from the temp repository.
+  fs.appendFileSync(path.join(repo, 'README.md'), '\nUpdated line\n', 'utf8')
+  fs.writeFileSync(path.join(repo, 'notes.txt'), 'hello notes\n', 'utf8')
+  const changes = await write(app, 'POST', base, {
+    scope,
+    actor,
+    action: 'changes',
+    expectedHead,
+  })
+  assert.equal(changes.statusCode, 200, changes.body)
+  const changesData = changes.json().data
+  assert.equal(changesData.state, 'completed')
+  assert.match(changesData.toolId, /^TLS-/)
+  assert.equal(changesData.result.kind, 'changes')
+  assert.equal(changesData.result.branch, 'main')
+  assert.match(changesData.result.head, /^[0-9a-f]{40}$/)
+  assert.equal(changesData.result.clean, false)
+  assert.equal(changesData.result.dirty, true)
+  const changedReadme = changesData.result.files.find((file: any) => file.path === 'README.md')
+  const changedNotes = changesData.result.files.find((file: any) => file.path === 'notes.txt')
+  assert.equal(changedReadme?.status, 'modified')
+  assert.equal(changedNotes?.status, 'untracked')
+  assert.ok(changesData.result.diff.includes('Updated line'))
+  assert.equal(changesData.result.indexDigest, realIndexDigest(repo, project.id))
+
+  // Real file reads come from the project tree, bounded and missing-safe.
+  const readKey = key('read')
+  const readBody = {
+    scope,
+    actor,
+    action: 'read',
+    expectedHead,
+    path: 'README.md',
+  }
+  const readAction = await write(app, 'POST', base, readBody, readKey)
+  assert.equal(readAction.statusCode, 200, readAction.body)
+  const readData = readAction.json().data
+  assert.equal(readData.state, 'completed')
+  assert.match(readData.toolId, /^TLS-/)
+  assert.equal(readData.result.kind, 'read')
+  assert.equal(readData.result.path, 'README.md')
+  assert.ok(readData.result.content.includes('Sample Repo'))
+  assert.ok(readData.result.content.includes('Updated line'))
+  const replayRead = await write(app, 'POST', base, readBody, readKey)
+  assert.equal(replayRead.statusCode, 200, replayRead.body)
+  assert.equal(replayRead.json().data.actionId, readData.actionId)
+
+  const readAbsent = await write(app, 'POST', base, {
+    scope,
+    actor,
+    action: 'read',
+    expectedHead,
+    path: 'missing.txt',
+  })
+  assert.equal(readAbsent.statusCode, 200, readAbsent.body)
+  assert.equal(readAbsent.json().data.result.kind, 'read')
+  assert.equal(readAbsent.json().data.result.content, null)
+
+  // Scope/actor/idempotency protocol checks.
   const staleActor = await write(app, 'POST', base, {
     scope,
     actor: { kind: 'agent', id: 'ag-qh', version: 99 },
@@ -360,15 +377,25 @@ test('project-actions: edit preview/confirm, conflict, receipts, read/changes/te
   })
   assert.equal(noKey.statusCode, 400, noKey.body)
 
+  const fetched = await read(app, `${base}/${changesData.actionId}`)
+  assert.equal(fetched.statusCode, 200, fetched.body)
+  assert.equal(fetched.json().data.actionId, changesData.actionId)
+  assert.equal(fetched.json().data.state, 'completed')
+  assert.equal(fetched.json().data.result.kind, 'changes')
+  assert.equal(fetched.json().data.indexDigest, realIndexDigest(repo, project.id))
+  const fetchedRead = await read(app, `${base}/${readData.actionId}`)
+  assert.equal(fetchedRead.statusCode, 200, fetchedRead.body)
+  assert.equal(fetchedRead.json().data.indexDigest, realIndexDigest(repo, project.id))
+
   const recentItems = services.db
     .prepare(
       "SELECT COUNT(*) AS count FROM work_conversation_items WHERE work_conversation_id = ? AND source_type = 'project_action'",
     )
     .get(conversationId) as { count: number }
-  assert.equal(Number(recentItems.count), 5)
+  assert.equal(Number(recentItems.count), 3)
 
   const toolEvents = events.filter((event) => event.type === 'studio.tool.updated')
-  assert.ok(toolEvents.length >= 5)
+  assert.equal(toolEvents.length, 3)
   for (const event of toolEvents) {
     assert.deepEqual(Object.keys(event.payload).sort(), ['conversationId', 'revision', 'state', 'toolId'])
     assert.equal(event.payload.conversationId, conversationId)
@@ -376,9 +403,9 @@ test('project-actions: edit preview/confirm, conflict, receipts, read/changes/te
   assert.ok(events.some((event) => event.type === 'item.updated'))
 })
 
-test('terminals and tool-excerpts: seq/idempotency, resize/close, buffer after, redacted preview', async context => {
+test('terminals refuse fake echo; tool-excerpts stay real and redacted', async context => {
   const env = await setup(context)
-  const { app, conversationId, scope, events } = env
+  const { app, services, conversationId, scope, events } = env
   const base = `/api/v1/studio/conversations/${conversationId}/terminals`
 
   const created = await write(app, 'POST', base, {
@@ -387,11 +414,14 @@ test('terminals and tool-excerpts: seq/idempotency, resize/close, buffer after, 
     cols: 100,
     rows: 30,
   })
-  assert.equal(created.statusCode, 201, created.body)
-  const terminal = created.json().data
-  assert.match(terminal.terminalId, /^TRM-/)
-  assert.equal(terminal.state, 'running')
-  assert.equal(terminal.seq, 0)
+  assert.equal(created.statusCode, 409, created.body)
+  assert.equal(created.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(created.json().error.message, /受控|工程任务/)
+  assert.ok(!created.body.includes('running'))
+  const terminalRows = services.db
+    .prepare('SELECT COUNT(*) AS count FROM studio_terminals WHERE cid = ?')
+    .get(conversationId) as { count: number }
+  assert.equal(Number(terminalRows.count), 0)
 
   const missingHost = await write(app, 'POST', base, {
     scope,
@@ -399,83 +429,61 @@ test('terminals and tool-excerpts: seq/idempotency, resize/close, buffer after, 
   })
   assert.equal(missingHost.statusCode, 404, missingHost.body)
 
-  const initial = await read(app, `${base}/${terminal.terminalId}?after=0`)
+  const badAfter = await read(app, `${base}/TRM-missing?after=-1`)
+  assert.equal(badAfter.statusCode, 400, badAfter.body)
+  const missing = await read(app, `${base}/TRM-missing?after=0`)
+  assert.equal(missing.statusCode, 404, missing.body)
+
+  // Legacy terminal rows cannot accept inputs or fabricate output either.
+  const legacyId = 'TRM-LEGACY1'
+  const now = new Date().toISOString()
+  services.db
+    .prepare(
+      `INSERT INTO studio_terminals(
+        id, cid, scope_json, shell, host_id, state, seq, cols, rows, buffer, created_at, updated_at, closed_at
+      ) VALUES (?, ?, ?, 'bash', NULL, 'running', 0, 80, 24, '', ?, ?, NULL)`,
+    )
+    .run(legacyId, conversationId, JSON.stringify(scope), now, now)
+  const initial = await read(app, `${base}/${legacyId}?after=0`)
   assert.equal(initial.statusCode, 200, initial.body)
   assert.equal(initial.json().data.output, '')
   assert.equal(initial.json().data.seq, 0)
 
-  const inputKey = key('input')
   const inputBody = { seq: 0, action: 'input', data: 'npm test\n' }
-  const input = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, inputBody, inputKey)
-  assert.equal(input.statusCode, 200, input.body)
-  assert.equal(input.json().data.seq, 1)
-  assert.equal(input.json().data.state, 'running')
+  const input = await write(app, 'POST', `${base}/${legacyId}/actions`, inputBody)
+  assert.equal(input.statusCode, 409, input.body)
+  assert.equal(input.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(input.json().error.message, /受控|工程任务/)
+  assert.ok(!input.body.includes('running'))
 
-  // Same key + same payload replays without appending the command twice.
-  const replay = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, inputBody, inputKey)
-  assert.equal(replay.statusCode, 200, replay.body)
-  assert.equal(replay.json().data.seq, 1)
+  const afterInput = await read(app, `${base}/${legacyId}?after=0`)
+  assert.equal(afterInput.json().data.output, '')
+  assert.equal(afterInput.json().data.seq, 0)
 
-  const staleSeq = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, {
-    seq: 0,
+  const staleSeq = await write(app, 'POST', `${base}/${legacyId}/actions`, {
+    seq: 9,
     action: 'input',
     data: 'ls\n',
   })
   assert.equal(staleSeq.statusCode, 409, staleSeq.body)
   assert.equal(staleSeq.json().error.code, 'VERSION_CONFLICT')
 
-  const second = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, {
-    seq: 1,
+  const missingData = await write(app, 'POST', `${base}/${legacyId}/actions`, {
+    seq: 0,
     action: 'input',
-    data: 'echo ok\n',
   })
-  assert.equal(second.statusCode, 200, second.body)
-  assert.equal(second.json().data.seq, 2)
+  assert.equal(missingData.statusCode, 400, missingData.body)
 
-  const whole = await read(app, `${base}/${terminal.terminalId}?after=0`)
-  assert.equal(whole.json().data.output, 'npm test\necho ok\n')
-  const suffix = await read(app, `${base}/${terminal.terminalId}?after=9`)
-  assert.equal(suffix.json().data.output, 'echo ok\n')
-  const beyond = await read(app, `${base}/${terminal.terminalId}?after=999`)
-  assert.equal(beyond.json().data.output, '')
-  const badAfter = await read(app, `${base}/${terminal.terminalId}?after=-1`)
-  assert.equal(badAfter.statusCode, 400, badAfter.body)
-
-  const resize = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, {
-    seq: 2,
-    action: 'resize',
-    cols: 120,
-    rows: 40,
-  })
-  assert.equal(resize.statusCode, 200, resize.body)
-  assert.equal(resize.json().data.seq, 3)
-
-  const resizeEmpty = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, {
-    seq: 3,
+  const resizeEmpty = await write(app, 'POST', `${base}/${legacyId}/actions`, {
+    seq: 0,
     action: 'resize',
   })
   assert.equal(resizeEmpty.statusCode, 400, resizeEmpty.body)
 
-  const closed = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, {
-    seq: 3,
-    action: 'close',
-  })
-  assert.equal(closed.statusCode, 200, closed.body)
-  assert.equal(closed.json().data.state, 'closed')
-  assert.equal(closed.json().data.seq, 4)
-
-  const afterClose = await write(app, 'POST', `${base}/${terminal.terminalId}/actions`, {
-    seq: 4,
-    action: 'input',
-    data: 'ignored\n',
-  })
-  assert.equal(afterClose.statusCode, 409, afterClose.body)
-  assert.equal(afterClose.json().error.code, 'INVALID_STATE_TRANSITION')
-
-  const closedView = await read(app, `${base}/${terminal.terminalId}?after=0`)
-  assert.equal(closedView.json().data.state, 'closed')
-  assert.equal(closedView.json().data.seq, 4)
-  assert.equal(closedView.json().data.output, 'npm test\necho ok\n')
+  const terminalEvents = events.filter(
+    (event) => event.type === 'studio.tool.updated' && String(event.payload.toolId).startsWith('TRM-'),
+  )
+  assert.equal(terminalEvents.length, 0)
 
   // Other conversation cannot read this terminal.
   const other = await app.inject({
@@ -485,15 +493,15 @@ test('terminals and tool-excerpts: seq/idempotency, resize/close, buffer after, 
     payload: {},
   })
   const otherId = other.json().data.conversation.id as string
-  const foreign = await read(app, `/api/v1/studio/conversations/${otherId}/terminals/${terminal.terminalId}`)
+  const foreign = await read(app, `/api/v1/studio/conversations/${otherId}/terminals/${legacyId}`)
   assert.equal(foreign.statusCode, 404, foreign.body)
 
   // Tool excerpts live under the conversation.
   const excerptBase = `/api/v1/studio/conversations/${conversationId}/tool-excerpts`
   const withText = await write(app, 'POST', excerptBase, {
     scope,
-    toolId: terminal.terminalId,
-    revision: 4,
+    toolId: legacyId,
+    revision: 0,
     selection: { kind: 'terminal', startLine: 1, endLine: 2, text: 'npm test\nBearer abc123' },
   })
   assert.equal(withText.statusCode, 200, withText.body)
@@ -536,16 +544,9 @@ test('terminals and tool-excerpts: seq/idempotency, resize/close, buffer after, 
     revision: 1,
   })
   assert.equal(noSelection.statusCode, 400, noSelection.body)
-
-  const terminalEvents = events.filter(
-    (event) => event.type === 'studio.tool.updated' && event.payload.toolId === terminal.terminalId,
-  )
-  assert.ok(terminalEvents.length >= 5)
-  assert.ok(terminalEvents.some((event) => event.payload.state === 'closed'))
-  assert.ok(terminalEvents.every((event) => event.payload.conversationId === conversationId))
 })
 
-test('SSH hosts, versioning, fingerprint test/connect, loopback forward conflicts and cleanup', async context => {
+test('SSH hosts: real config CRUD; test/connect/forward refuse fake fingerprint, latency and forwarding', async context => {
   const env = await setup(context)
   const { app, services, conversationId, scope } = env
   const hostsBase = '/api/v1/studio/ssh-hosts'
@@ -633,91 +634,108 @@ test('SSH hosts, versioning, fingerprint test/connect, loopback forward conflict
   assert.equal(staleTest.statusCode, 409, staleTest.body)
 
   const tested = await write(app, 'POST', `${hostsBase}/${host.hostId}/test`, { expectedVersion: 2 })
-  assert.equal(tested.statusCode, 200, tested.body)
-  const testData = tested.json().data
-  assert.equal(testData.state, 'ok')
-  assert.match(testData.fingerprint, /^SHA256:demo-/)
-  assert.equal(testData.latencyMs, 12)
-  assert.equal(testData.reason, null)
-  const stored = services.db
+  assert.equal(tested.statusCode, 409, tested.body)
+  assert.equal(tested.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(tested.json().error.message, /受控|工程任务/)
+  assert.ok(!tested.body.includes('SHA256:demo'))
+  assert.ok(!tested.body.includes('latencyMs'))
+  const storedAfterTest = services.db
     .prepare('SELECT fingerprint FROM studio_ssh_hosts WHERE id = ?')
-    .get(host.hostId) as { fingerprint: string }
-  assert.equal(stored.fingerprint, testData.fingerprint)
+    .get(host.hostId) as { fingerprint: string | null }
+  assert.equal(storedAfterTest.fingerprint, null)
 
   const list = await read(app, hostsBase)
   const listed = list.json().data.items.find((item: any) => item.hostId === host.hostId)
   assert.equal(listed.version, 2)
-  assert.equal(listed.fingerprint, testData.fingerprint)
+  assert.equal(listed.fingerprint, null)
 
   const connectionsBase = `/api/v1/studio/conversations/${conversationId}/ssh-connections`
-  const wrongFingerprint = await write(app, 'POST', connectionsBase, {
-    scope,
-    hostId: host.hostId,
-    expectedVersion: 2,
-    fingerprint: 'SHA256:demo-wrong',
-  })
-  assert.equal(wrongFingerprint.statusCode, 409, wrongFingerprint.body)
-  assert.equal(wrongFingerprint.json().error.code, 'VERSION_CONFLICT')
-
   const staleHostConnection = await write(app, 'POST', connectionsBase, {
     scope,
     hostId: host.hostId,
     expectedVersion: 1,
-    fingerprint: testData.fingerprint,
+    fingerprint: 'SHA256:real-pinned',
   })
   assert.equal(staleHostConnection.statusCode, 409, staleHostConnection.body)
+  assert.equal(staleHostConnection.json().error.code, 'VERSION_CONFLICT')
+
+  // Seed a pinned host fingerprint to keep the mismatch protocol assertion.
+  services.db
+    .prepare('UPDATE studio_ssh_hosts SET fingerprint = ? WHERE id = ?')
+    .run('SHA256:real-pinned', host.hostId)
+  const wrongFingerprint = await write(app, 'POST', connectionsBase, {
+    scope,
+    hostId: host.hostId,
+    expectedVersion: 2,
+    fingerprint: 'SHA256:wrong',
+  })
+  assert.equal(wrongFingerprint.statusCode, 409, wrongFingerprint.body)
+  assert.equal(wrongFingerprint.json().error.code, 'VERSION_CONFLICT')
 
   const connected = await write(app, 'POST', connectionsBase, {
     scope,
     hostId: host.hostId,
     expectedVersion: 2,
-    fingerprint: testData.fingerprint,
+    fingerprint: 'SHA256:real-pinned',
   })
-  assert.equal(connected.statusCode, 201, connected.body)
-  const connection = connected.json().data
-  assert.match(connection.connectionId, /^SSH-/)
-  assert.equal(connection.state, 'connected')
+  assert.equal(connected.statusCode, 409, connected.body)
+  assert.equal(connected.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(connected.json().error.message, /受控|工程任务/)
+  assert.ok(!connected.body.includes('connected'))
+  const connectionCount = services.db
+    .prepare('SELECT COUNT(*) AS count FROM studio_ssh_connections WHERE cid = ?')
+    .get(conversationId) as { count: number }
+  assert.equal(Number(connectionCount.count), 0)
+
+  // Legacy active connections can be closed, but never create local forwards.
+  const legacyConnectionId = 'SSH-LEGACY1'
+  const now = new Date().toISOString()
+  services.db
+    .prepare(
+      `INSERT INTO studio_ssh_connections(
+        id, cid, host_id, scope_json, state, fingerprint, version, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'connected', ?, 1, ?, ?)`,
+    )
+    .run(
+      legacyConnectionId,
+      conversationId,
+      host.hostId,
+      JSON.stringify(scope),
+      'SHA256:real-pinned',
+      now,
+      now,
+    )
 
   const deleteBusyHost = await write(app, 'DELETE', `${hostsBase}/${host.hostId}`, { expectedVersion: 2 })
   assert.equal(deleteBusyHost.statusCode, 409, deleteBusyHost.body)
   assert.equal(deleteBusyHost.json().error.code, 'RESOURCE_IN_USE')
 
-  const forwardsBase = `${connectionsBase}/${connection.connectionId}/forwards`
+  const forwardsBase = `${connectionsBase}/${legacyConnectionId}/forwards`
   const forward = await write(app, 'POST', forwardsBase, { localPort: 5432, remotePort: 5432 })
-  assert.equal(forward.statusCode, 201, forward.body)
-  const forwardData = forward.json().data
-  assert.match(forwardData.forwardId, /^FWD-/)
-  assert.equal(forwardData.state, 'active')
-
-  const conflict = await write(app, 'POST', forwardsBase, { localPort: 5432, remotePort: 6000 })
-  assert.equal(conflict.statusCode, 409, conflict.body)
-  assert.equal(conflict.json().error.code, 'RESOURCE_IN_USE')
+  assert.equal(forward.statusCode, 409, forward.body)
+  assert.equal(forward.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(forward.json().error.message, /受控|工程任务/)
+  assert.ok(!forward.body.includes('active'))
+  const forwardCount = services.db
+    .prepare('SELECT COUNT(*) AS count FROM studio_ssh_forwards WHERE connection_id = ?')
+    .get(legacyConnectionId) as { count: number }
+  assert.equal(Number(forwardCount.count), 0)
 
   const badLocalPort = await write(app, 'POST', forwardsBase, { localPort: 0, remotePort: 5432 })
   assert.equal(badLocalPort.statusCode, 400, badLocalPort.body)
   const badRemotePort = await write(app, 'POST', forwardsBase, { localPort: 6001, remotePort: 70000 })
   assert.equal(badRemotePort.statusCode, 400, badRemotePort.body)
 
-  const stopped = await write(app, 'DELETE', `${forwardsBase}/${forwardData.forwardId}`, {})
-  assert.equal(stopped.statusCode, 200, stopped.body)
-  assert.deepEqual(stopped.json().data, { removed: true, state: 'stopped' })
-
-  const secondForward = await write(app, 'POST', forwardsBase, { localPort: 5432, remotePort: 6000 })
-  assert.equal(secondForward.statusCode, 201, secondForward.body)
-
-  const connectionView = await read(app, `${connectionsBase}/${connection.connectionId}`)
+  const connectionView = await read(app, `${connectionsBase}/${legacyConnectionId}`)
   assert.equal(connectionView.statusCode, 200, connectionView.body)
-  assert.equal(connectionView.json().data.forwards.length, 2)
-  assert.equal(
-    connectionView.json().data.forwards.filter((entry: any) => entry.state === 'active').length,
-    1,
-  )
+  assert.equal(connectionView.json().data.state, 'connected')
+  assert.deepEqual(connectionView.json().data.forwards, [])
 
-  const disconnected = await write(app, 'DELETE', `${connectionsBase}/${connection.connectionId}`, {})
+  const disconnected = await write(app, 'DELETE', `${connectionsBase}/${legacyConnectionId}`, {})
   assert.equal(disconnected.statusCode, 200, disconnected.body)
   assert.deepEqual(disconnected.json().data, { removed: true })
 
-  const closedView = await read(app, `${connectionsBase}/${connection.connectionId}`)
+  const closedView = await read(app, `${connectionsBase}/${legacyConnectionId}`)
   assert.equal(closedView.json().data.state, 'closed')
   assert.ok(closedView.json().data.forwards.every((entry: any) => entry.state === 'stopped'))
 
@@ -750,7 +768,7 @@ test('Git: status/diff/history, stage/unstage/commit, branches, switch, compare'
   assert.equal(initial.clean, true)
   assert.equal(initial.dirty, false)
   assert.deepEqual(initial.files, [])
-  assert.equal(initial.indexDigest, sha256(`index:${project.id}${initial.head}`))
+  assert.equal(initial.indexDigest, realIndexDigest(repo, project.id))
 
   // Direct query parameters also work as a scope encoding.
   const directStatus = await read(
@@ -879,7 +897,8 @@ test('Git: status/diff/history, stage/unstage/commit, branches, switch, compare'
   assert.notEqual(commitData.head, initial.head)
   assert.equal(commitData.commit, commitData.head)
   assert.equal(commitData.branch, 'main')
-  assert.equal(commitData.indexDigest, sha256(`index:${project.id}${commitData.head}`))
+  assert.equal(commitData.indexDigest, realIndexDigest(repo, project.id))
+  assert.notEqual(commitData.indexDigest, initial.indexDigest)
 
   const cleanStatus = await read(app, `${base}/status?${scoped}`)
   assert.equal(cleanStatus.json().data.clean, true)
@@ -996,9 +1015,341 @@ test('Git: status/diff/history, stage/unstage/commit, branches, switch, compare'
   assert.equal(switchMissing.json().error.code, 'ACTION_NOT_READY')
 })
 
-test('Browsers: navigation revisions, records filters, selection/comment, history and close', async context => {
+test('Git: external staged content invalidates old index digest, stale commit 409s without committing, reread succeeds', async context => {
   const env = await setup(context)
-  const { app, conversationId, scope, events } = env
+  const { app, repo, project, conversationId, scope } = env
+  const base = `/api/v1/studio/conversations/${conversationId}/git`
+  const scoped = `scope=${scopeQuery(scope)}`
+
+  const beforeRes = await read(app, `${base}/status?${scoped}`)
+  assert.equal(beforeRes.statusCode, 200, beforeRes.body)
+  const before = beforeRes.json().data
+  assert.equal(before.head, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim())
+  assert.equal(before.indexDigest, realIndexDigest(repo, project.id))
+  const beforeHead = before.head as string
+  const beforeCount = execFileSync('git', ['rev-list', '--count', 'HEAD'], {
+    cwd: repo,
+    encoding: 'utf8',
+  }).trim()
+
+  // External staging in the temp repo changes the index while HEAD stays put.
+  fs.appendFileSync(path.join(repo, 'README.md'), '\nExternal staged content\n', 'utf8')
+  execFileSync('git', ['add', '--', 'README.md'], { cwd: repo, stdio: 'pipe' })
+
+  const staleCommit = await write(app, 'POST', `${base}/actions`, {
+    scope,
+    action: 'commit',
+    expectedHead: beforeHead,
+    indexDigest: before.indexDigest,
+    message: 'should not commit stale staged content',
+  })
+  assert.equal(staleCommit.statusCode, 409, staleCommit.body)
+  assert.equal(staleCommit.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(
+    execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
+    beforeHead,
+  )
+  assert.equal(
+    execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
+    beforeCount,
+  )
+  assert.equal(
+    execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: repo, encoding: 'utf8' }).trim(),
+    'chore: initial commit',
+  )
+
+  const afterRes = await read(app, `${base}/status?${scoped}`)
+  assert.equal(afterRes.statusCode, 200, afterRes.body)
+  const after = afterRes.json().data
+  assert.equal(after.head, beforeHead)
+  assert.notEqual(after.indexDigest, before.indexDigest)
+  assert.equal(after.indexDigest, realIndexDigest(repo, project.id))
+
+  const committed = await write(app, 'POST', `${base}/actions`, {
+    scope,
+    action: 'commit',
+    expectedHead: after.head,
+    indexDigest: after.indexDigest,
+    message: 'feat: external staged content',
+  })
+  assert.equal(committed.statusCode, 200, committed.body)
+  assert.notEqual(committed.json().data.head, beforeHead)
+  assert.equal(
+    execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: repo, encoding: 'utf8' }).trim(),
+    'feat: external staged content',
+  )
+
+  // Index read failures abort explicitly instead of falling back to HEAD-only data.
+  fs.writeFileSync(path.join(repo, '.git', 'index'), 'not-a-valid-git-index', 'utf8')
+  const brokenRes = await read(app, `${base}/status?${scoped}`)
+  assert.equal(brokenRes.statusCode, 409, brokenRes.body)
+  assert.equal(brokenRes.json().error.code, 'ACTION_NOT_READY')
+  assert.match(brokenRes.json().error.message, /索引/)
+})
+
+test('Git actions use StudioLockService: cross-session conflicts, expiry, failure/success release', async context => {
+  const env = await setup(context)
+  const { app, repo, project, conversationId, scope, services } = env
+  const base = `/api/v1/studio/conversations/${conversationId}/git`
+  const scoped = `scope=${scopeQuery(scope)}`
+  const locks = new StudioLockService(services.db)
+
+  fs.appendFileSync(path.join(repo, 'README.md'), '\nLock guarded change\n', 'utf8')
+  const statusRes = await read(app, `${base}/status?${scoped}`)
+  assert.equal(statusRes.statusCode, 200, statusRes.body)
+  const status = statusRes.json().data
+
+  // Another conversation holds the Studio project lock: reject and leave the repo untouched.
+  const other = locks.acquire({
+    projectId: project.id,
+    conversationId: 'CNV-OTHER',
+    holderKind: 'attempt',
+    holderId: 'ATT-OTHER',
+  })
+  assert.equal(other.holderId, 'ATT-OTHER')
+  const blocked = await write(app, 'POST', `${base}/actions`, {
+    scope,
+    action: 'stage',
+    expectedHead: status.head,
+    indexDigest: status.indexDigest,
+    paths: ['README.md'],
+  })
+  assert.equal(blocked.statusCode, 409, blocked.body)
+  assert.equal(blocked.json().error.code, 'WRITER_LOCK_CONFLICT')
+  assert.equal(
+    execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo, encoding: 'utf8' }).trim(),
+    '',
+  )
+  assert.equal(
+    execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
+    status.head,
+  )
+  const stillHeld = locks.inspect(project.id)
+  assert.equal(stillHeld.active, true)
+  assert.equal(stillHeld.lock?.conversationId, 'CNV-OTHER')
+  assert.equal(stillHeld.lock?.holderId, 'ATT-OTHER')
+
+  // Expired lock can be taken over; a failing action still releases only its own lock.
+  services.db
+    .prepare('UPDATE studio_project_locks SET lease_until = ? WHERE project_id = ?')
+    .run(new Date(Date.now() - 1_000).toISOString(), project.id)
+  const failed = await write(app, 'POST', `${base}/actions`, {
+    scope,
+    action: 'stage',
+    expectedHead: status.head,
+    indexDigest: '0'.repeat(64),
+    paths: ['README.md'],
+  })
+  assert.equal(failed.statusCode, 409, failed.body)
+  assert.equal(failed.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(locks.inspect(project.id).active, false)
+  assert.equal(
+    execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo, encoding: 'utf8' }).trim(),
+    '',
+  )
+
+  // Successful action releases its lock, letting another conversation acquire it.
+  const staged = await write(app, 'POST', `${base}/actions`, {
+    scope,
+    action: 'stage',
+    expectedHead: status.head,
+    indexDigest: status.indexDigest,
+    paths: ['README.md'],
+  })
+  assert.equal(staged.statusCode, 200, staged.body)
+  assert.equal(locks.inspect(project.id).active, false)
+  assert.notEqual(staged.json().data.indexDigest, status.indexDigest)
+  assert.equal(
+    execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo, encoding: 'utf8' }).trim(),
+    'README.md',
+  )
+  const next = locks.acquire({
+    projectId: project.id,
+    conversationId: 'CNV-OTHER',
+    holderKind: 'action',
+    holderId: 'ACT-NEXT',
+  })
+  assert.equal(next.holderId, 'ACT-NEXT')
+  assert.equal(locks.release(project.id, 'ACT-NEXT'), true)
+})
+
+test('Git: switch actions refuse dirty worktree (untracked/staged/unstaged), keep read-only switch_tree, and release locks', async context => {
+  const env = await setup(context)
+  const { app, repo, project, conversationId, scope, services } = env
+  const base = `/api/v1/studio/conversations/${conversationId}/git`
+  const scoped = `scope=${scopeQuery(scope)}`
+  const locks = new StudioLockService(services.db)
+  const realGit = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
+  const currentStatus = async () => {
+    const res = await read(app, `${base}/status?${scoped}`)
+    assert.equal(res.statusCode, 200, res.body)
+    return res.json().data as {
+      branch: string
+      head: string
+      indexDigest: string
+      clean: boolean
+      dirty: boolean
+      files: Array<{ path: string; status: string }>
+    }
+  }
+  const gitAction = (body: Record<string, unknown>) =>
+    write(app, 'POST', `${base}/actions`, { scope, ...body })
+  const assertLockReleased = () => {
+    assert.equal(locks.inspect(project.id).active, false)
+    const next = locks.acquire({
+      projectId: project.id,
+      conversationId: 'CNV-LOCK-PROBE',
+      holderKind: 'action',
+      holderId: 'ACT-LOCK-PROBE',
+    })
+    assert.equal(next.holderId, 'ACT-LOCK-PROBE')
+    assert.equal(locks.release(project.id, 'ACT-LOCK-PROBE'), true)
+  }
+  const expectDirtyRefusal = async (
+    response: Awaited<ReturnType<typeof write>>,
+    action: 'switch_branch' | 'switch_tree',
+    expectedPath: string,
+  ) => {
+    assert.equal(response.statusCode, 409, response.body)
+    const error = response.json().error
+    assert.equal(error.code, 'ACTION_NOT_READY')
+    assert.match(error.message, /工作区不干净.*未提交改动/)
+    assert.equal(error.details.dirty, true)
+    assert.equal(error.details.action, action)
+    assert.ok(
+      error.details.files.some((file: { path: string }) => file.path === expectedPath),
+      JSON.stringify(error.details),
+    )
+    assertLockReleased()
+  }
+  const assertStillOnMain = (expectedHead: string) => {
+    assert.equal(realGit('branch', '--show-current'), 'main')
+    assert.equal(realGit('rev-parse', 'HEAD'), expectedHead)
+  }
+
+  const initial = await currentStatus()
+  const created = await gitAction({
+    action: 'create_branch',
+    expectedHead: initial.head,
+    indexDigest: initial.indexDigest,
+    branch: 'feature/clean-switch',
+  })
+  assert.equal(created.statusCode, 200, created.body)
+  assertLockReleased()
+
+  // 1) Untracked file blocks switch_branch.
+  const untrackedPath = path.join(repo, 'untracked-only.txt')
+  fs.writeFileSync(untrackedPath, 'not tracked\n', 'utf8')
+  const withUntracked = await currentStatus()
+  assert.equal(withUntracked.branch, 'main')
+  assert.equal(
+    withUntracked.files.find((file) => file.path === 'untracked-only.txt')?.status,
+    'untracked',
+  )
+  const untrackedRefusal = await gitAction({
+    action: 'switch_branch',
+    expectedHead: withUntracked.head,
+    indexDigest: withUntracked.indexDigest,
+    branch: 'feature/clean-switch',
+  })
+  await expectDirtyRefusal(untrackedRefusal, 'switch_branch', 'untracked-only.txt')
+  assertStillOnMain(initial.head)
+  assert.equal(fs.readFileSync(untrackedPath, 'utf8'), 'not tracked\n')
+  assert.equal(realGit('status', '--porcelain=v1'), '?? untracked-only.txt')
+
+  // View-only switch_tree (no branch) is still allowed on a dirty tree and writes nothing.
+  const viewTree = await gitAction({
+    action: 'switch_tree',
+    expectedHead: withUntracked.head,
+    indexDigest: withUntracked.indexDigest,
+  })
+  assert.equal(viewTree.statusCode, 200, viewTree.body)
+  assert.equal(viewTree.json().data.branch, 'main')
+  assert.equal(viewTree.json().data.head, initial.head)
+  assert.equal(viewTree.json().data.indexDigest, withUntracked.indexDigest)
+  assert.match(viewTree.json().data.summary, /切换工作树/)
+  assertLockReleased()
+  assertStillOnMain(initial.head)
+  assert.equal(fs.readFileSync(untrackedPath, 'utf8'), 'not tracked\n')
+
+  // 2) Unstaged tracked modification blocks branch-switching switch_tree.
+  fs.rmSync(untrackedPath)
+  const readmePath = path.join(repo, 'README.md')
+  const originalReadme = fs.readFileSync(readmePath, 'utf8')
+  fs.appendFileSync(readmePath, '\nunstaged only\n', 'utf8')
+  const withUnstaged = await currentStatus()
+  assert.equal(withUnstaged.files.find((file) => file.path === 'README.md')?.status, 'modified')
+  assert.equal(realGit('diff', '--cached', '--name-only'), '')
+  const unstagedRefusal = await gitAction({
+    action: 'switch_tree',
+    expectedHead: withUnstaged.head,
+    indexDigest: withUnstaged.indexDigest,
+    branch: 'feature/clean-switch',
+  })
+  await expectDirtyRefusal(unstagedRefusal, 'switch_tree', 'README.md')
+  assertStillOnMain(initial.head)
+  assert.match(fs.readFileSync(readmePath, 'utf8'), /unstaged only/)
+  assert.equal(realGit('diff', '--cached', '--name-only'), '')
+
+  // 3) Staged change blocks both actions and leaves index/worktree untouched.
+  execFileSync('git', ['add', '--', 'README.md'], { cwd: repo, stdio: 'pipe' })
+  const withStaged = await currentStatus()
+  assert.notEqual(withStaged.indexDigest, initial.indexDigest)
+  assert.equal(withStaged.files.find((file) => file.path === 'README.md')?.status, 'modified')
+  assert.equal(realGit('diff', '--cached', '--name-only'), 'README.md')
+  const stagedDigest = withStaged.indexDigest
+  const stagedIndexBefore = realIndexDigest(repo, project.id)
+  for (const action of ['switch_branch', 'switch_tree'] as const) {
+    const refused = await gitAction({
+      action,
+      expectedHead: withStaged.head,
+      indexDigest: stagedDigest,
+      branch: 'feature/clean-switch',
+    })
+    await expectDirtyRefusal(refused, action, 'README.md')
+    assertStillOnMain(initial.head)
+    assert.equal(realGit('diff', '--cached', '--name-only'), 'README.md')
+    assert.equal(realGit('status', '--porcelain=v1'), 'M  README.md')
+    assert.equal(realIndexDigest(repo, project.id), stagedIndexBefore)
+    assert.match(fs.readFileSync(readmePath, 'utf8'), /unstaged only/)
+  }
+
+  // Restore clean tree; clean switch_tree(branch) and switch_branch still work and release locks.
+  execFileSync('git', ['reset', '-q', 'HEAD', '--', 'README.md'], { cwd: repo, stdio: 'pipe' })
+  fs.writeFileSync(readmePath, originalReadme, 'utf8')
+  const clean = await currentStatus()
+  assert.equal(clean.clean, true)
+  assert.equal(clean.files.length, 0)
+  const cleanTreeSwitch = await gitAction({
+    action: 'switch_tree',
+    expectedHead: clean.head,
+    indexDigest: clean.indexDigest,
+    branch: 'feature/clean-switch',
+  })
+  assert.equal(cleanTreeSwitch.statusCode, 200, cleanTreeSwitch.body)
+  assert.equal(cleanTreeSwitch.json().data.branch, 'feature/clean-switch')
+  assert.equal(realGit('branch', '--show-current'), 'feature/clean-switch')
+  assertLockReleased()
+
+  const featureClean = await currentStatus()
+  const cleanBranchSwitch = await gitAction({
+    action: 'switch_branch',
+    expectedHead: featureClean.head,
+    indexDigest: featureClean.indexDigest,
+    branch: 'main',
+  })
+  assert.equal(cleanBranchSwitch.statusCode, 200, cleanBranchSwitch.body)
+  assert.equal(cleanBranchSwitch.json().data.branch, 'main')
+  assert.equal(realGit('branch', '--show-current'), 'main')
+  assert.equal(realGit('rev-parse', 'HEAD'), initial.head)
+  assert.equal(realGit('status', '--porcelain=v1'), '')
+  assertLockReleased()
+})
+
+test('Browsers: refuse fabricated page/console/network output; keep validation and ownership', async context => {
+  const env = await setup(context)
+  const { app, services, conversationId, scope, events } = env
   const base = `/api/v1/studio/conversations/${conversationId}/browsers`
 
   const scriptUrl = await write(app, 'POST', base, { scope, url: 'javascript:alert(1)' })
@@ -1014,41 +1365,39 @@ test('Browsers: navigation revisions, records filters, selection/comment, histor
   assert.equal(scopeMismatch.statusCode, 400, scopeMismatch.body)
 
   const created = await write(app, 'POST', base, { scope, url: 'https://example.com/orders' })
-  assert.equal(created.statusCode, 201, created.body)
-  const browser = created.json().data
-  assert.match(browser.browserId, /^BRW-/)
-  assert.equal(browser.pageRevision, 1)
-  assert.equal(browser.title, 'example.com')
-  assert.equal(browser.url, 'https://example.com/orders')
+  assert.equal(created.statusCode, 409, created.body)
+  assert.equal(created.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(created.json().error.message, /受控|工程任务/)
+  assert.ok(!created.body.includes('pageRevision'))
+  const browserRows = services.db
+    .prepare('SELECT COUNT(*) AS count FROM studio_browsers WHERE cid = ?')
+    .get(conversationId) as { count: number }
+  assert.equal(Number(browserRows.count), 0)
 
-  const recordsUrl = `${base}/${browser.browserId}/records`
+  // Legacy rows expose no fake console/network records and reject actions.
+  const legacyId = 'BRW-LEGACY1'
+  const now = new Date().toISOString()
+  services.db
+    .prepare(
+      `INSERT INTO studio_browsers(
+        id, cid, scope_json, url, title, page_revision, state, records_json, created_at, updated_at
+      ) VALUES (?, ?, ?, 'https://example.com/orders', 'example.com', 1, 'open', '[]', ?, ?)`,
+    )
+    .run(legacyId, conversationId, JSON.stringify(scope), now, now)
+
+  const recordsUrl = `${base}/${legacyId}/records`
   const initialRecords = await read(app, `${recordsUrl}?pageRevision=1&after=0`)
-  assert.equal(initialRecords.statusCode, 200, initialRecords.body)
-  const initialData = initialRecords.json().data
-  assert.equal(initialData.records.length, 2)
-  assert.deepEqual(
-    initialData.records.map((record: any) => record.kind),
-    ['console', 'network'],
-  )
-  assert.equal(initialData.records[0].level, 'info')
-  assert.equal(initialData.records[0].text, 'page loaded')
-  assert.equal(initialData.records[1].method, 'GET')
-  assert.equal(initialData.records[1].url, 'https://example.com/orders')
-  assert.equal(initialData.records[1].status, 200)
-  assert.equal(initialData.records[1].durationMs, 42)
-  assert.equal(initialData.nextAfter, 2)
-
-  const networkOnly = await read(app, `${recordsUrl}?pageRevision=1&kind=network`)
-  assert.equal(networkOnly.statusCode, 200, networkOnly.body)
-  assert.equal(networkOnly.json().data.records.length, 1)
-  assert.equal(networkOnly.json().data.records[0].kind, 'network')
+  assert.equal(initialRecords.statusCode, 409, initialRecords.body)
+  assert.equal(initialRecords.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(initialRecords.json().error.message, /受控|工程任务/)
+  assert.ok(!initialRecords.body.includes('"records"'))
 
   const badKind = await read(app, `${recordsUrl}?kind=bogus`)
   assert.equal(badKind.statusCode, 400, badKind.body)
   const badRevisionQuery = await read(app, `${recordsUrl}?pageRevision=0`)
   assert.equal(badRevisionQuery.statusCode, 400, badRevisionQuery.body)
 
-  const actionsBase = `${base}/${browser.browserId}/actions`
+  const actionsBase = `${base}/${legacyId}/actions`
   const staleNavigate = await write(app, 'POST', actionsBase, {
     pageRevision: 99,
     action: 'navigate',
@@ -1063,120 +1412,57 @@ test('Browsers: navigation revisions, records filters, selection/comment, histor
   })
   assert.equal(missingUrl.statusCode, 400, missingUrl.body)
 
-  const navigated = await write(app, 'POST', actionsBase, {
+  const validNavigate = await write(app, 'POST', actionsBase, {
     pageRevision: 1,
     action: 'navigate',
     url: 'https://example.com/pay',
   })
-  assert.equal(navigated.statusCode, 200, navigated.body)
-  const page2 = navigated.json().data
-  assert.equal(page2.pageRevision, 2)
-  assert.equal(page2.title, 'example.com')
-  assert.equal(page2.url, 'https://example.com/pay')
-  assert.equal(page2.state, 'open')
-
-  const page2Records = await read(app, `${recordsUrl}?pageRevision=2&after=0`)
-  assert.equal(page2Records.statusCode, 200, page2Records.body)
-  const page2Data = page2Records.json().data
-  assert.equal(page2Data.records.length, 2)
-  assert.ok(page2Data.records.every((record: any) => record.pageRevision === 2))
-  assert.equal(page2Data.records[1].url, 'https://example.com/pay')
-  const page2AfterConsole = await read(app, `${recordsUrl}?pageRevision=2&after=3`)
-  assert.equal(page2AfterConsole.json().data.records.length, 1)
-  assert.equal(page2AfterConsole.json().data.records[0].kind, 'network')
-
-  const page1Records = await read(app, `${recordsUrl}?pageRevision=1`)
-  assert.equal(page1Records.json().data.records.length, 2)
-  assert.ok(page1Records.json().data.records.every((record: any) => record.pageRevision === 1))
-
-  const selected = await write(app, 'POST', actionsBase, {
-    pageRevision: 2,
-    action: 'select',
-    selector: '#pay-toggle',
-  })
-  assert.equal(selected.statusCode, 200, selected.body)
-  assert.equal(selected.json().data.pageRevision, 2)
-  assert.deepEqual(selected.json().data.selection, { selector: '#pay-toggle', pageRevision: 2 })
+  assert.equal(validNavigate.statusCode, 409, validNavigate.body)
+  assert.equal(validNavigate.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.match(validNavigate.json().error.message, /受控|工程任务/)
 
   const missingSelector = await write(app, 'POST', actionsBase, {
-    pageRevision: 2,
+    pageRevision: 1,
     action: 'select',
   })
   assert.equal(missingSelector.statusCode, 400, missingSelector.body)
 
-  const selectionRecords = await read(app, `${recordsUrl}?kind=selection`)
-  assert.equal(selectionRecords.statusCode, 200, selectionRecords.body)
-  assert.equal(selectionRecords.json().data.records.length, 1)
-  assert.equal(selectionRecords.json().data.records[0].selector, '#pay-toggle')
-
-  const staleComment = await write(app, 'POST', actionsBase, {
+  const validSelect = await write(app, 'POST', actionsBase, {
     pageRevision: 1,
-    action: 'comment',
+    action: 'select',
     selector: '#pay-toggle',
-    comment: 'stale',
   })
-  assert.equal(staleComment.statusCode, 409, staleComment.body)
-  assert.equal(staleComment.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(validSelect.statusCode, 409, validSelect.body)
+  assert.equal(validSelect.json().error.code, 'ACTION_NOT_AVAILABLE')
 
   const missingComment = await write(app, 'POST', actionsBase, {
-    pageRevision: 2,
+    pageRevision: 1,
     action: 'comment',
     selector: '#pay-toggle',
   })
   assert.equal(missingComment.statusCode, 400, missingComment.body)
 
-  const commented = await write(app, 'POST', actionsBase, {
-    pageRevision: 2,
+  const validComment = await write(app, 'POST', actionsBase, {
+    pageRevision: 1,
     action: 'comment',
     selector: '#pay-toggle',
     comment: '启用在线退款',
   })
-  assert.equal(commented.statusCode, 200, commented.body)
-  assert.equal(commented.json().data.pageRevision, 2)
-  assert.equal(commented.json().data.url, 'https://example.com/pay')
+  assert.equal(validComment.statusCode, 409, validComment.body)
+  assert.equal(validComment.json().error.code, 'ACTION_NOT_AVAILABLE')
 
-  const commentRecords = await read(app, `${recordsUrl}?kind=comment&pageRevision=2`)
-  assert.equal(commentRecords.statusCode, 200, commentRecords.body)
-  assert.equal(commentRecords.json().data.records.length, 1)
-  assert.equal(commentRecords.json().data.records[0].comment, '启用在线退款')
-  assert.equal(commentRecords.json().data.records[0].selector, '#pay-toggle')
-  assert.equal(commentRecords.json().data.records[0].pageRevision, 2)
+  const afterRejected = services.db
+    .prepare('SELECT url, page_revision, state, records_json FROM studio_browsers WHERE id = ?')
+    .get(legacyId) as { url: string; page_revision: number; state: string; records_json: string }
+  assert.equal(afterRejected.url, 'https://example.com/orders')
+  assert.equal(Number(afterRejected.page_revision), 1)
+  assert.equal(afterRejected.state, 'open')
+  assert.equal(afterRejected.records_json, '[]')
 
-  const backed = await write(app, 'POST', actionsBase, { pageRevision: 2, action: 'back' })
-  assert.equal(backed.statusCode, 200, backed.body)
-  assert.equal(backed.json().data.pageRevision, 3)
-  assert.equal(backed.json().data.url, 'https://example.com/orders')
-
-  const forwarded = await write(app, 'POST', actionsBase, { pageRevision: 3, action: 'forward' })
-  assert.equal(forwarded.statusCode, 200, forwarded.body)
-  assert.equal(forwarded.json().data.pageRevision, 4)
-  assert.equal(forwarded.json().data.url, 'https://example.com/pay')
-
-  const refreshed = await write(app, 'POST', actionsBase, { pageRevision: 4, action: 'refresh' })
-  assert.equal(refreshed.statusCode, 200, refreshed.body)
-  assert.equal(refreshed.json().data.pageRevision, 5)
-  assert.equal(refreshed.json().data.url, 'https://example.com/pay')
-
-  const refreshRecords = await read(app, `${recordsUrl}?kind=console&pageRevision=5`)
-  assert.equal(refreshRecords.statusCode, 200, refreshRecords.body)
-  assert.ok(refreshRecords.json().data.records.some((record: any) => record.text === 'page reloaded'))
-
-  const closed = await write(app, 'POST', actionsBase, { pageRevision: 5, action: 'close' })
-  assert.equal(closed.statusCode, 200, closed.body)
-  assert.equal(closed.json().data.state, 'closed')
-  assert.equal(closed.json().data.pageRevision, 5)
-
-  const afterClose = await write(app, 'POST', actionsBase, {
-    pageRevision: 5,
-    action: 'navigate',
-    url: 'https://example.com/',
-  })
-  assert.equal(afterClose.statusCode, 409, afterClose.body)
-  assert.equal(afterClose.json().error.code, 'INVALID_STATE_TRANSITION')
-
-  const browserView = await read(app, `${base}/${browser.browserId}`)
+  const browserView = await read(app, `${base}/${legacyId}`)
   assert.equal(browserView.statusCode, 200, browserView.body)
-  assert.equal(browserView.json().data.state, 'closed')
+  assert.equal(browserView.json().data.state, 'open')
+  assert.equal(browserView.json().data.pageRevision, 1)
 
   // Other conversations cannot read the browser or its records.
   const other = await app.inject({
@@ -1186,16 +1472,16 @@ test('Browsers: navigation revisions, records filters, selection/comment, histor
     payload: {},
   })
   const otherId = other.json().data.conversation.id as string
+  const foreignBrowser = await read(app, `/api/v1/studio/conversations/${otherId}/browsers/${legacyId}`)
+  assert.equal(foreignBrowser.statusCode, 404, foreignBrowser.body)
   const foreignRecords = await read(
     app,
-    `/api/v1/studio/conversations/${otherId}/browsers/${browser.browserId}/records`,
+    `/api/v1/studio/conversations/${otherId}/browsers/${legacyId}/records`,
   )
   assert.equal(foreignRecords.statusCode, 404, foreignRecords.body)
 
   const browserEvents = events.filter(
-    (event) => event.type === 'studio.tool.updated' && event.payload.toolId === browser.browserId,
+    (event) => event.type === 'studio.tool.updated' && event.payload.toolId === legacyId,
   )
-  assert.ok(browserEvents.length >= 6)
-  assert.ok(browserEvents.some((event) => event.payload.state === 'closed'))
-  assert.ok(browserEvents.every((event) => event.payload.conversationId === conversationId))
+  assert.equal(browserEvents.length, 0)
 })

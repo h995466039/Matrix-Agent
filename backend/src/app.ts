@@ -215,6 +215,7 @@ export async function createRelayApp(
   const studio = new StudioService({
     db,
     events,
+    config,
     conversations,
     logger: managerLogger,
   })

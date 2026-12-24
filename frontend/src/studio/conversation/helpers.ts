@@ -12,9 +12,96 @@ import {
   type StudioConversationView,
   type StudioLens,
 } from '../types'
+import {
+  EMPTY_MODEL_CATALOG,
+  OPENCODE_GO_DISPLAY_NAME,
+  OPENCODE_GO_PROVIDER_ID,
+  OPENCODE_GO_REMOTE_MODEL,
+  OPENCODE_GO_SOURCE_LABEL,
+  OPENCODE_GO_TARGET_ID,
+  contentDraftKeys,
+  describeTargetSource,
+  draftHasContent,
+  findOpenCodeGoTarget,
+  hasOtherRealModelTarget,
+  hasRealModelTarget,
+  isDemoModelId,
+  isDirectOpenCodeGoTarget,
+  isOpenCodeGoEntry,
+  isOpenCodeGoModel,
+  isOpenCodeGoProvider,
+  isOpenCodeGoTarget,
+  lastConversationTarget,
+  openCodeGoDisplayName,
+  pickPreferredTarget,
+  projectionUsesOpenCodeGo,
+  resolveTargetSelection,
+  restoredConversationProjectIds,
+  restoredConversationTurn,
+  targetAvailabilityInfo,
+  targetKeyFromConversationRef,
+  targetRouteSummary,
+  targetUsesOpenCodeGoSource,
+} from './targetPolicy'
+import type {
+  LastConversationTarget,
+  ModelCatalog,
+  ModelCatalogEntry,
+  OpenCodeGoEntryLike,
+  RestoredConversationTurn,
+  TargetAvailabilityInfo,
+  TargetResolution,
+  TargetResolutionInput,
+  TargetSourceInfo,
+} from './targetPolicy'
+
+export {
+  EMPTY_MODEL_CATALOG,
+  OPENCODE_GO_DISPLAY_NAME,
+  OPENCODE_GO_PROVIDER_ID,
+  OPENCODE_GO_REMOTE_MODEL,
+  OPENCODE_GO_SOURCE_LABEL,
+  OPENCODE_GO_TARGET_ID,
+  contentDraftKeys,
+  describeTargetSource,
+  draftHasContent,
+  findOpenCodeGoTarget,
+  hasOtherRealModelTarget,
+  hasRealModelTarget,
+  isDemoModelId,
+  isDirectOpenCodeGoTarget,
+  isOpenCodeGoEntry,
+  isOpenCodeGoModel,
+  isOpenCodeGoProvider,
+  isOpenCodeGoTarget,
+  lastConversationTarget,
+  openCodeGoDisplayName,
+  pickPreferredTarget,
+  projectionUsesOpenCodeGo,
+  resolveTargetSelection,
+  restoredConversationProjectIds,
+  restoredConversationTurn,
+  targetAvailabilityInfo,
+  targetKeyFromConversationRef,
+  targetRouteSummary,
+  targetUsesOpenCodeGoSource,
+}
+export type {
+  LastConversationTarget,
+  ModelCatalog,
+  ModelCatalogEntry,
+  OpenCodeGoEntryLike,
+  RestoredConversationTurn,
+  TargetAvailabilityInfo,
+  TargetResolution,
+  TargetResolutionInput,
+  TargetSourceInfo,
+}
 
 export const EMPTY_IDS: string[] = []
 export const EMPTY_DRAFT: DraftState = makeDefaultDraft()
+export const OPENCODE_GO_LOGIN_GUIDE =
+  '请确认本机已安装 OpenCode CLI 并已在本机登录 OpenCode Go（例如在终端运行 `opencode auth login` 并选择 OpenCode Go），然后重试。Matrix Studio 不代填凭据，也不会把未验证的登录状态显示为已验证。'
 
 export const TARGET_KIND_ORDER: StudioTargetKind[] = ['model', 'engine', 'agent', 'bot', 'team']
 
@@ -33,7 +120,7 @@ export const ROUTE_LABEL: Record<DraftState['route'], string> = {
 
 export const INTENT_LABEL: Record<string, string> = {
   auto: '按需审批',
-  ask: '直接问答',
+  ask: '只读追问',
   inspect: '只读调查',
   plan: '仅做计划',
 }

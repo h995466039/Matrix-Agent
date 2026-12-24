@@ -1,6 +1,24 @@
-# Matrix Agent — 本地多项目 AI 协作工作台
+# Matrix Agent / Matrix Studio — 0.2.0 候选版用户指南
 
-> **V5 · Conversation Native 基线（schema v29）**：`#/` 为会话首页，`#/conversations/:id` 为会话页；实现范围、自动协调闭环、真实 PI/DSH（经 `dsh-tui` 透传）证据、能力矩阵与已知限制见 [V5 交接记录](docs/V5_HANDOVER.md) 与 [V5 审计证据](docs/v5-audit/README.md)。旧 V2/V4 页面与深链保持可用（工作台侧栏「会话」进入 V5 入口）。
+> **当前版本：0.2.0 候选版（面向试用开发者）**。完整说明见 [Matrix Studio 0.2.0 候选版用户指南](docs/STUDIO_RELEASE.zh-CN.md)。当前不是全功能正式版，暂不承诺代码签名、全部功能可用或所有引擎/供应商组合；旧 04 内部验收记录仅保留在 [04 历史文档](docs/STUDIO_TRIAL_04_RELEASE.zh-CN.md)，不代表本候选版状态。
+>
+> **产品价值**：Matrix Studio（桌面程序名 Matrix Agent）是本地优先的多项目 AI 协作工作台——接入本机 Git 仓库，用真实模型对话，让 PI/DSH 先只读规划、经授权后在隔离 worktree 修改并留下完整文件证据；签收只冻结交付记录，不会替你合并或推送。
+
+**3 步启动**
+
+1. 将 Windows x64 便携 ZIP 解压到可写目录，双击 `Matrix Agent.exe`（需 WebView2 Runtime 与本机 Git，Node 已内置；未签名提示请按系统流程处理，不要绕过验证）。
+2. 外部 CLI 不内置：普通对话配置本机 OpenCode Go 登录或自有 OpenAI 兼容 HTTP 供应商，工程任务安装并登录 PI/DSH；设置页会提示缺失引擎并提供 OpenCode Go 安装/登录/PATH 指引。
+3. 新建会话显式选择真实模型或工程引擎后发送；或先登记本地 Git 项目再发起只读调研/小工程任务。
+
+> 一个已实测的真实案例：PI 在本地 Git 小仓只读规划，经授权后在隔离 worktree 修复 `slugify` 并补齐测试，交付完整文件证据；返工新增常量与断言后再次签收，源仓 HEAD 和原始缺陷保持不变。
+>
+> 无免费内置真实模型；OpenCode Go 消耗本人账号额度，附件正文会发往云端；DSH 默认 `workspace-write` 但 Windows ACL 可能导致命令被拒且不会自动提权，详见 [DSH_RUNTIME.md](docs/DSH_RUNTIME.md)；终端/浏览器/SSH 执行/MCP 调用/项目写入/空间独立工作树等尚未开放，预演不自动执行，升级前需备份完整 `data/`。
+
+---
+
+## 旧版历史内容（V5 / V4 / V3 / V2，非当前 0.2.0 用户指南）
+
+> 以下保留原 README 的 V5/V4/V3/V2 开发、接力与历史设计原文，仅供历史查阅；其中“当前基线”、引擎默认权限、桌面多开与能力清单等表述可能已过时，请勿据此推断 0.2.0 候选版的默认值或对外承诺。旧版 V5 · Conversation Native 基线（schema v29）：`#/` 为会话首页，`#/conversations/:id` 为会话页；实现范围、自动协调闭环、真实 PI/DSH（经 `dsh-tui` 透传）证据、能力矩阵与已知限制见 [V5 交接记录](docs/V5_HANDOVER.md) 与 [V5 审计证据](docs/v5-audit/README.md)。旧 V2/V4 页面与深链保持可用（工作台侧栏「会话」进入 V5 入口）。
 
 Matrix Agent（原 Relay）是一个本地优先的**纯 Web 应用**（另提供可选的 Tauri 2 桌面壳，支持免安装便携 ZIP 与 NSIS 安装包）：后端使用 Node.js + Fastify + 内置 `node:sqlite`，前端使用 React + Vite。它面向本机多仓库并行开发，统一编排 `PI`、`DSH`、`OPENCODE` 三种本地 CLI 编码引擎，并通过「协作空间 → 任务 → 协调员分析分发 → 仓库自决策」推进跨仓库开发，同时保留 Thread / Turn / Handoff、运行日志、Git Worktree、Diff、测试证据与审批能力。环境变量 `RELAY_*`、数据目录内的 `.relay/` 与应用内 `relay.*` 存储键为兼容旧数据保留原名。
 

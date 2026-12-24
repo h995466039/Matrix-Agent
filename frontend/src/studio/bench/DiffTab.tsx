@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FileCode, GitCompare, LoaderCircle, RefreshCw } from 'lucide-react'
+import { FileCode, GitCompare, LoaderCircle, MessageSquare, RefreshCw } from 'lucide-react'
 import {
   getAttemptDiff,
   p1ErrorMessage,
@@ -15,6 +15,13 @@ import {
   sortedAttempts,
 } from '../views/viewUtils'
 import type { BenchPaneProps } from './DetailsTab'
+import {
+  SyntaxText,
+  buildCodeQuote,
+  selectionRangeLabel,
+  useLineSelection,
+  useQuoteToDraft,
+} from './code'
 
 export default function DiffTab({ projection, conversationId }: BenchPaneProps) {
   const attempts = sortedAttempts(projection?.attempts)
@@ -33,6 +40,9 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
   } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const requestSeq = useRef(0)
+  const selectionKey = `${attemptId ?? ''}|${filePath ?? ''}|${meta?.patchHash ?? ''}|${rows.length}|${rows[0]?.text ?? ''}`
+  const lineSelection = useLineSelection(selectionKey)
+  const quoteToDraft = useQuoteToDraft(conversationId)
 
   const selectedAttempt =
     attempts.find((attempt) => attempt.id === attemptId) ??
@@ -121,6 +131,21 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
       })
       .catch((caught) => setError(p1ErrorMessage(caught, 'zh')))
       .finally(() => setLoadingMore(false))
+  }
+
+  const lineNumbers = rows.map((row) => row.newLine ?? row.oldLine ?? '')
+  const quoteSelected = () => {
+    const selection = lineSelection.selection
+    if (!selection || !selectedFile) return
+    const picked = rows.slice(selection.first, selection.last + 1).map((row) => {
+      const sign = row.kind === 'add' ? '+' : row.kind === 'delete' ? '−' : ' '
+      return {
+        line: row.newLine ?? row.oldLine ?? '',
+        text: `${sign}${row.text}`,
+      }
+    })
+    if (picked.length === 0) return
+    quoteToDraft(buildCodeQuote(selectedFile.path, picked, 'Diff'), selectedFile.path)
   }
 
   if (!projection || !conversationId) {
@@ -267,15 +292,20 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
                       ? `删除第 ${row.oldLine ?? '?'} 行`
                       : `第 ${row.newLine ?? row.oldLine ?? '?'} 行`
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={`${row.oldLine ?? 'x'}-${row.newLine ?? 'x'}-${index}`}
                     className={`code-row ${kindClass}`}
-                    title={title}
+                    aria-pressed={lineSelection.isSelected(index)}
+                    title={`${title} · Shift 连选`}
+                    onClick={(event) => lineSelection.select(index, event.shiftKey)}
                   >
                     <span className="number">{lineNumber}</span>
                     <span className="sign">{sign}</span>
-                    <code>{row.text || ' '}</code>
-                  </div>
+                    <code>
+                      <SyntaxText text={row.text} />
+                    </code>
+                  </button>
                 )
               })}
               {nextCursor ? (
@@ -295,11 +325,25 @@ export default function DiffTab({ projection, conversationId }: BenchPaneProps) 
           ) : null}
 
           <div className="codefooter between">
-            <code>
+            <code title={effectivePatchHash ? `patch ${effectivePatchHash}` : undefined}>
               {shortHash(baseCommit)} → {shortHash(headCommit)}
             </code>
-            <span className="bench-muted" title={effectivePatchHash}>
-              patch {shortHash(effectivePatchHash, 12) || '—'} · {rows.length} 行
+            <span className="bench-row bench-code-actions">
+              {lineSelection.selection ? (
+                <code className="bench-selection-label">
+                  {selectionRangeLabel(lineSelection.selection, lineNumbers)}
+                </code>
+              ) : null}
+              <button
+                type="button"
+                className="bench-btn bench-btn--sm"
+                onClick={quoteSelected}
+                disabled={!lineSelection.selection}
+                title={lineSelection.selection ? '引用所选代码到草稿' : '先点击（或 Shift 连选）代码行'}
+              >
+                <MessageSquare size={13} aria-hidden="true" />
+                引用代码
+              </button>
             </span>
           </div>
         </>

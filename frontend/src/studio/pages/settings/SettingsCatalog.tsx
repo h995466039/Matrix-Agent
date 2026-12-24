@@ -13,13 +13,12 @@ import {
   Globe,
   Inbox,
   Loader2,
+  MessageSquare,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Trash2,
   Users,
-  X,
 } from 'lucide-react'
 import {
   answerStudioProfileRequest,
@@ -61,7 +60,21 @@ import {
 } from '../../../api'
 import { useStudio, useStudioActions } from '../../store'
 import { errorText } from '../../types'
-import { LoadingLine, Pill, PrefSwitch, useIdempotencyKey, type PillTone } from '../ui'
+import {
+  isOpenCodeGoEntry,
+  isOpenCodeGoProvider,
+  OPENCODE_GO_DISPLAY_NAME,
+  OPENCODE_GO_LOGIN_GUIDE,
+  OPENCODE_GO_SOURCE_LABEL,
+} from '../../conversation/helpers'
+import { LoadingLine, Pill, PrefSwitch, formatDateTime, useIdempotencyKey, type PillTone } from '../ui'
+import {
+  engineStatusLabel,
+  OpenCodeGoGuide,
+  useEngineProbeStatuses,
+  type EngineHarness,
+  type EngineProbeStatus,
+} from './EngineCapabilityNotes'
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
@@ -89,12 +102,20 @@ const TOOL_OPTIONS: Array<{ value: StudioBotTool; label: string; hint: string }>
   { value: 'write', label: '写入', hint: '需同时启用读取文件' },
 ]
 
+const SUPPORTED_PROTOCOL: StudioProviderProtocol = 'openai-compatible'
+// Only OpenAI-compatible endpoints are implemented today. Other protocols stay labelled as unsupported
+// so existing rows are readable without presenting them as usable choices.
 const PROTOCOL_OPTIONS: Array<{ value: StudioProviderProtocol; label: string }> = [
-  { value: 'openai-compatible', label: 'OpenAI 兼容' },
-  { value: 'anthropic', label: 'Anthropic Messages' },
-  { value: 'gemini', label: 'Google Gemini' },
-  { value: 'ollama', label: 'Ollama' },
+  { value: SUPPORTED_PROTOCOL, label: 'OpenAI 兼容' },
 ]
+const LEGACY_PROTOCOL_LABELS: Record<string, string> = {
+  anthropic: 'Anthropic Messages',
+  gemini: 'Google Gemini',
+  ollama: 'Ollama',
+}
+const CREDENTIAL_REF_RE = /^env:MATRIX_STUDIO_KEY_([A-Z0-9_]+)$/
+const KEY_ENV_PREFIX = 'env:MATRIX_STUDIO_KEY_'
+const KEY_ENV_VAR_PREFIX = 'MATRIX_STUDIO_KEY_'
 
 const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string }> = [
   { value: 'auto', label: '自动' },
@@ -111,15 +132,206 @@ function permissionLabel(permission?: string | null): string {
   return PERMISSION_OPTIONS.find((item) => item.value === permission)?.label ?? permission ?? '按需审批'
 }
 
+function protocolSupported(protocol?: string | null): boolean {
+  return !protocol || protocol === SUPPORTED_PROTOCOL
+}
+
 function protocolLabel(protocol: string): string {
-  return PROTOCOL_OPTIONS.find((item) => item.value === protocol)?.label ?? protocol
+  if (protocol === SUPPORTED_PROTOCOL) return 'OpenAI 兼容'
+  const legacy = LEGACY_PROTOCOL_LABELS[protocol]
+  return legacy ? `${legacy}（暂不支持）` : `${protocol}（暂不支持）`
 }
 
 function credentialLabel(state?: string | null): string {
-  if (state === 'ready') return '已就绪'
+  if (state === 'ready') return '引用已配置'
   if (state === 'missing') return '缺少凭据'
   if (state === 'unneeded') return '无需凭据'
   return state || '未知'
+}
+
+function credentialEnvName(ref: string): string | null {
+  const match = CREDENTIAL_REF_RE.exec(ref.trim())
+  return match ? match[1]! : null
+}
+
+function providerDisplayEndpoint(provider: StudioProviderItem): string {
+  return provider.endpointRedacted || provider.endpoint || ''
+}
+
+function providerVisibleCredentialRef(provider?: StudioProviderItem | null): string {
+  const ref = provider?.credentialRef
+  if (typeof ref !== 'string') return ''
+  return CREDENTIAL_REF_RE.test(ref.trim()) ? ref.trim() : ''
+}
+
+function looksLikePlaintextSecret(value: string): boolean {
+  return (
+    /^(sk|pk|rk)-[A-Za-z0-9_-]{8,}/.test(value) ||
+    /^Bearer\s+\S+/i.test(value) ||
+    /\b(sk|pk|rk)-[A-Za-z0-9_-]{12,}/i.test(value) ||
+    /\bBearer\s+\S{8,}/i.test(value)
+  )
+}
+
+function isDemoSource(value?: string | null): boolean {
+  if (!value) return false
+  const normalized = value.toLowerCase()
+  return (
+    normalized === 'fixture' ||
+    normalized === 'demo' ||
+    normalized === 'mock' ||
+    normalized === 'simulated' ||
+    normalized === 'sample'
+  )
+}
+
+function isOpenCodeGoProviderItem(provider?: StudioProviderItem | null): boolean {
+  if (!provider) return false
+  return (
+    isOpenCodeGoProvider(provider.id) ||
+    isOpenCodeGoProvider(provider.protocol) ||
+    isOpenCodeGoProvider(provider.name) ||
+    isOpenCodeGoProvider(provider.source)
+  )
+}
+
+function isOpenCodeGoModelItem(
+  model?: StudioCatalogModelItem | null,
+  provider?: StudioProviderItem | null,
+): boolean {
+  if (!model) return false
+  return (
+    isOpenCodeGoEntry(model) ||
+    isOpenCodeGoProvider(model.providerId) ||
+    isOpenCodeGoProvider(model.provider) ||
+    isOpenCodeGoProvider(model.source) ||
+    isOpenCodeGoProviderItem(provider)
+  )
+}
+
+function isDemoProvider(provider?: StudioProviderItem | null): boolean {
+  if (!provider) return false
+  if (isOpenCodeGoProviderItem(provider)) return false
+  return provider.demo === true || isDemoSource(provider.source) || provider.protocol === 'fixture'
+}
+
+function isDemoModel(
+  model?: StudioCatalogModelItem | null,
+  provider?: StudioProviderItem | null,
+): boolean {
+  if (!model) return false
+  if (isOpenCodeGoModelItem(model, provider)) return false
+  return (
+    model.demo === true ||
+    isDemoSource(model.source) ||
+    isDemoSource(model.probe?.source) ||
+    model.providerId === 'fixture' ||
+    isDemoProvider(provider)
+  )
+}
+
+function isDemoProbeResult(result: StudioProviderProbeResult, items: StudioProviderProbeItem[]): boolean {
+  return (
+    result.demo === true ||
+    isDemoSource(result.source) ||
+    result.state === 'demo' ||
+    items.some((item) => item.demo === true || isDemoSource(item.source))
+  )
+}
+
+function isDemoTestResult(result: StudioProviderTestResult): boolean {
+  return result.demo === true || isDemoSource(result.source) || result.state === 'demo'
+}
+
+interface EndpointInspection {
+  kind: 'local' | 'https' | 'invalid'
+  error?: string
+  envName?: string
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host === '::1') return true
+  if (!/^127(?:\.\d{1,3}){3}$/.test(host)) return false
+  return host.split('.').every((part) => {
+    const numeric = Number(part)
+    return Number.isInteger(numeric) && numeric >= 0 && numeric <= 255
+  })
+}
+
+function inspectEndpoint(raw: string): EndpointInspection {
+  const value = raw.trim()
+  if (!value) return { kind: 'invalid', error: '请填写完整的服务地址。' }
+  if (/\s/.test(value)) {
+    return { kind: 'invalid', error: '服务地址不能包含空白字符。' }
+  }
+  if (looksLikePlaintextSecret(value)) {
+    return { kind: 'invalid', error: '服务地址中疑似包含明文密钥，请移除密钥后仅填写不含凭据的 base URL。' }
+  }
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return { kind: 'invalid', error: '服务地址格式无效，请填写完整的 base URL，例如 http://127.0.0.1:8080/v1。' }
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { kind: 'invalid', error: '服务地址仅支持 http（本机 127.0.0.1）或 https（外部服务）。' }
+  }
+  if (url.username || url.password) {
+    return { kind: 'invalid', error: '服务地址不能包含用户名或密码，请改用环境变量凭据引用。' }
+  }
+  if (url.search || url.hash || value.includes('?') || value.includes('#')) {
+    return { kind: 'invalid', error: '服务地址不能包含查询参数或片段（例如 ?key=），请只填写 base URL。' }
+  }
+  if (!url.hostname) {
+    return { kind: 'invalid', error: '服务地址缺少主机名。' }
+  }
+  if (url.protocol === 'http:') {
+    if (!isLoopbackHostname(url.hostname)) {
+      return {
+        kind: 'invalid',
+        error: '外部服务必须使用 HTTPS；本机无密钥服务仅支持回环地址，例如 http://127.0.0.1:<端口>/v1。',
+      }
+    }
+    if (!url.port) {
+      return {
+        kind: 'invalid',
+        error: '本机服务地址需写明端口和完整 base URL，例如 http://127.0.0.1:8080/v1。',
+      }
+    }
+    const port = Number(url.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { kind: 'invalid', error: '本机服务端口必须是 1 到 65535 之间的整数。' }
+    }
+    const path = url.pathname.replace(/\/+$/, '')
+    if (!path || path === '/') {
+      return {
+        kind: 'invalid',
+        error: '请填写完整的 base URL（通常以 /v1 结尾），例如 http://127.0.0.1:8080/v1。',
+      }
+    }
+    return { kind: 'local' }
+  }
+  return { kind: 'https' }
+}
+
+function credentialRefError(value: string): string {
+  const ref = value.trim()
+  if (!ref) return ''
+  if (looksLikePlaintextSecret(ref)) {
+    return '请勿在设置页填写或粘贴明文密钥。外部 HTTPS 仅接受 env:MATRIX_STUDIO_KEY_<NAME> 环境变量引用。'
+  }
+  if (ref.startsWith('env:MATRIX_STUDIO_KEY_')) {
+    const name = ref.slice(KEY_ENV_PREFIX.length)
+    if (!name || !/^[A-Z0-9_]+$/.test(name)) {
+      return '凭据引用名称无效：NAME 仅可包含大写字母、数字和下划线，例如 env:MATRIX_STUDIO_KEY_OPENAI。'
+    }
+    return ''
+  }
+  if (/^[a-z0-9_]+$/.test(ref) && (ref.includes('key') || ref.includes('secret') || ref.includes('token'))) {
+    return '请勿填写明文密钥或自定义密钥名。外部 HTTPS 仅支持 env:MATRIX_STUDIO_KEY_<NAME>（NAME 仅含大写字母、数字、下划线）。'
+  }
+  return '外部 HTTPS 的凭据引用仅支持 env:MATRIX_STUDIO_KEY_<NAME>，NAME 仅可包含大写字母、数字和下划线。'
 }
 
 function credentialTone(state?: string | null): PillTone {
@@ -143,22 +355,25 @@ function probeStateTone(state?: string | null): PillTone {
 
 function testStateLabel(state?: string | null): string {
   if (state === 'ok') return '通过'
-  if (state === 'failed') return '失败'
+  if (state === 'failed' || state === 'error') return '失败'
+  if (state === 'demo' || state === 'fixture' || state === 'simulated') return '演示结果（非真实连接）'
+  if (state === 'unsupported') return '协议未支持'
+  if (state === 'missing' || state === 'missing_credential') return '缺少凭据'
   return state || '未知'
+}
+
+function actionErrorHint(error: unknown): string {
+  const status = (error as { status?: number; code?: string }).status
+  const code = (error as { code?: string }).code
+  if (code === 'RESOURCE_IN_USE' || status === 409) {
+    return '配置可能已被其他窗口修改或仍被引用，请刷新后按提示重试。'
+  }
+  return ''
 }
 
 function formatContextWindow(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '—'
   return `${tokens.toLocaleString('zh-CN')} tokens`
-}
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && !!url.hostname
-  } catch {
-    return false
-  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -168,6 +383,8 @@ function isHttpUrl(value: string): boolean {
 export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const actions = useStudioActions()
   const projects = useStudio((s) => s.projects)
+  const conversations = useStudio((s) => s.conversations)
+  const drafts = useStudio((s) => s.drafts)
   const [items, setItems] = useState<StudioProfileItem[]>([])
   const [models, setModels] = useState<StudioCatalogModelItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -175,6 +392,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'on' | 'off'>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [profileTab, setProfileTab] = useState<'overview' | 'chats' | 'access' | 'activity'>(
+    'overview',
+  )
+  const [chatQuery, setChatQuery] = useState('')
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
   const [removing, setRemoving] = useState(false)
@@ -186,6 +407,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
 
   const [name, setName] = useState('')
   const [bio, setBio] = useState('')
+  const [instructions, setInstructions] = useState('')
   const [harness, setHarness] = useState<StudioProfileHarness>('PI')
   const [permission, setPermission] = useState<StudioAgentPermission>('ask')
   const [template, setTemplate] = useState<StudioBotTemplate>('blank')
@@ -195,8 +417,27 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [enabled, setEnabled] = useState(true)
   const [formError, setFormError] = useState('')
   const keys = useIdempotencyKey('studio-profile')
+  const {
+    statuses: engineStatuses,
+    loading: engineStatusLoading,
+    refresh: refreshEngineStatuses,
+  } = useEngineProbeStatuses({
+    onProbed: () => actions.refreshTargets(),
+  })
 
   const noun = kind === 'bot' ? 'Bot' : 'Agent'
+  const engineStatusOf = (harness?: StudioProfileHarness | null): EngineProbeStatus =>
+    engineStatuses[(harness ?? 'PI') as EngineHarness]
+  const engineSummary = (harness?: StudioProfileHarness | null): string => {
+    const selectedHarness = harness ?? 'PI'
+    return `${selectedHarness} · ${engineStatusLabel(engineStatusOf(selectedHarness), engineStatusLoading)}`
+  }
+  const unavailableEngines = (kind === 'agent' ? HARNESS_OPTIONS : []).filter(
+    (candidate) => engineStatuses[candidate as EngineHarness]?.state === 'unavailable',
+  )
+  const unknownEngines = (kind === 'agent' ? HARNESS_OPTIONS : []).filter(
+    (candidate) => engineStatuses[candidate as EngineHarness]?.state === 'unknown',
+  )
 
   const load = useCallback(
     async (quiet = false) => {
@@ -230,7 +471,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       if (filter === 'on' && !item.enabled) return false
       if (filter === 'off' && item.enabled) return false
       if (!term) return true
-      return [item.name, item.bio, item.harness ?? '', item.template ?? '', item.id]
+      return [item.name, item.bio, item.instructions ?? '', item.harness ?? '', item.template ?? '', item.id]
         .join(' ')
         .toLowerCase()
         .includes(term)
@@ -243,6 +484,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   )
 
   const selectedProfileId = selected?.id ?? ''
+  useEffect(() => {
+    setProfileTab('overview')
+    setChatQuery('')
+  }, [selectedProfileId, editing])
+
   useEffect(() => {
     let cancelled = false
     if (!selectedProfileId) {
@@ -274,6 +520,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const fillForm = (profile?: StudioProfileItem) => {
     setName(profile?.name ?? '')
     setBio(profile?.bio ?? '')
+    setInstructions(profile?.instructions ?? '')
     setHarness(profile?.harness ?? 'PI')
     setPermission(profile?.permission ?? 'ask')
     setTemplate(profile?.template ?? 'blank')
@@ -324,6 +571,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     if (busy) return
     const nameValue = name.trim()
     const bioValue = bio.trim()
+    const instructionsValue = instructions.trim()
     if (!nameValue) {
       setFormError('请填写名称。')
       return
@@ -333,11 +581,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       return
     }
     if (!bioValue) {
-      setFormError('请填写职责或提示词。')
+      setFormError(kind === 'bot' ? '请填写简介。' : '请填写职责或提示词。')
       return
     }
     if (bioValue.length > 600) {
-      setFormError('职责最多 600 个字符。')
+      setFormError(kind === 'bot' ? '简介最多 600 个字符。' : '职责最多 600 个字符。')
+      return
+    }
+    if (kind === 'bot' && instructionsValue.length > 4000) {
+      setFormError('角色指令最多 4000 个字符。')
       return
     }
     if (kind === 'bot' && tools.includes('write') && !tools.includes('files')) {
@@ -354,7 +606,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         enabled,
         ...(kind === 'agent'
           ? { harness, permission }
-          : { template, tools, projectIds }),
+          : { template, tools, projectIds, instructions: instructionsValue || null }),
       }
       if (editing === 'new') {
         const payload: StudioProfileInput = { kind, ...shared }
@@ -512,12 +764,24 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               onChange={(event) => setHarness(event.target.value as StudioProfileHarness)}
               disabled={busy === 'save' || editingProfile?.id === 'ag-qh'}
             >
-              {HARNESS_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
+              {HARNESS_OPTIONS.map((option) => {
+                const status = engineStatuses[option as EngineHarness]
+                return (
+                  <option key={option} value={option}>
+                    {option} · {engineStatusLabel(status, engineStatusLoading)}
+                  </option>
+                )
+              })}
             </select>
+            <small>
+              {engineStatusLoading || engineStatusOf(harness).loading
+                ? `正在通过后端探测本机 ${harness} CLI…`
+                : engineStatusOf(harness).state === 'available'
+                  ? `后端探测：本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
+                  : engineStatusOf(harness).state === 'unavailable'
+                    ? `后端探测：未检测到可用的本机 ${harness} CLI${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。保存配置不受限，但安装 CLI 并重启 Matrix Studio 前该引擎不能执行工程任务，不应视为可用工程能力。`
+                    : '后端尚未给出明确的探测结果；未知状态不会自动判定为不可用，可点击「重新探测引擎并刷新目标」后复核（无需重启）。'}
+            </small>
           </label>
         ) : (
           <label className="cat-field">
@@ -537,17 +801,40 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         )}
       </div>
       <label className="cat-field">
-        <span>职责 / 提示词</span>
+        <span>{kind === 'bot' ? '简介' : '职责 / 提示词'}</span>
         <textarea
           rows={4}
           maxLength={600}
           required
           value={bio}
           onChange={(event) => setBio(event.target.value)}
-          placeholder="说明该角色的目标、职责和期望的回答或操作方式"
+          placeholder={
+            kind === 'bot'
+              ? '用于列表和详情展示的 Bot 简介（仅展示，不会发送给模型）'
+              : '说明该角色的目标、职责和期望的回答或操作方式'
+          }
           disabled={busy === 'save'}
         />
+        {kind === 'bot' ? (
+          <small>简介仅用于展示，不会作为角色指令发送给模型；角色指令请在下方单独填写。</small>
+        ) : null}
       </label>
+      {kind === 'bot' ? (
+        <label className="cat-field">
+          <span>角色指令（仅 Bot）</span>
+          <textarea
+            rows={5}
+            maxLength={4000}
+            value={instructions}
+            onChange={(event) => setInstructions(event.target.value)}
+            placeholder="例如：你是一名严谨的发布审阅助手，请先列出风险，再给出可执行建议。留空保存表示不发送角色指令。"
+            disabled={busy === 'save'}
+          />
+          <small>
+            角色指令会随该 Bot 的模型请求发送给模型，用于限定回复角色、格式或任务重点；不会授予工具、文件、项目或外部服务权限。留空保存会清除已保存的角色指令。{instructions.length}/4000
+          </small>
+        </label>
+      ) : null}
       <div className="cat-pair">
         <label className="cat-field">
           <span>默认模型</span>
@@ -658,8 +945,97 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     const allowedProjects = (profile.projectIds ?? [])
       .map((projectId) => projects.find((project) => project.id === projectId)?.name ?? projectId)
       .join('、')
+    const allowedProjectIds = new Set(profile.projectIds ?? [])
+    const queryText = chatQuery.trim().toLowerCase()
+    const matchesProfileDraft = (targetKey: string | null | undefined) => {
+      if (!targetKey) return false
+      const parts = targetKey.split(':')
+      return (
+        parts.length >= 3 &&
+        parts[0] === profile.kind &&
+        parts.slice(1, -1).join(':') === profile.id
+      )
+    }
+    const matchedConversations = conversations.filter((item) => {
+      if (item.studio?.lastTargetName !== profile.name) return false
+      if (!queryText) return true
+      return [
+        item.conversation.title,
+        item.studio?.lastTargetName ?? '',
+        ...(item.studio?.projectCodes ?? []),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(queryText)
+    })
+    const matchedDrafts = Object.entries(drafts).filter(([, draft]) => {
+      if (!matchesProfileDraft(draft.targetKey)) return false
+      if (!draft.body.trim()) return false
+      if (!queryText) return true
+      return draft.body.toLowerCase().includes(queryText)
+    })
+    const tabs: Array<[typeof profileTab, string]> = [
+      ['overview', '概览'],
+      ['chats', '对话'],
+      ['access', kind === 'bot' ? '工具与项目' : '启动设置'],
+      ['activity', '活动'],
+    ]
+    const pendingPanel = (
+      <>
+        {requestsLoading && requests.length === 0 ? <LoadingLine label="读取请求中…" /> : null}
+        {requestsError ? (
+          <p className="cat-notice warn" role="status">
+            读取请求失败：{requestsError}{' '}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setRequestsTick((tick) => tick + 1)}
+            >
+              重试
+            </button>
+          </p>
+        ) : null}
+        {pendingRequests.map((request) => (
+          <div className="pp-decision pp-box" key={request.id}>
+            <div className="between">
+              <b>
+                <Inbox size={17} /> 需要你的决定
+              </b>
+              <small>
+                {request.projectId
+                  ? projects.find((project) => project.id === request.projectId)?.code ??
+                    request.projectId
+                  : '全局'}{' '}
+                / {request.path}
+              </small>
+            </div>
+            <p>{request.question}</p>
+            <div className="row page-inline-checks">
+              {request.options.map((option, index) => (
+                <button
+                  key={`${request.id}-${index}-${option}`}
+                  type="button"
+                  className={index === 0 ? 'btn primary' : 'btn'}
+                  disabled={!!busy}
+                  onClick={() => void answerRequest(profile.id, request, option)}
+                >
+                  {busy === `answer:${request.id}` && index === 0 ? (
+                    <Loader2 className="page-spin" size={14} />
+                  ) : null}
+                  {option}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+        {!requestsLoading && !requestsError && pendingRequests.length === 0 ? (
+          <p className="pp-empty">目前没有待处理请求。</p>
+        ) : null}
+      </>
+    )
+
     return (
-      <div className="cat-row pp-profile">
+      <div className="cat-row pp-profile page-reveal" key={profile.id}>
         <div className="pp-heading">
           <span className={`avatar ${kind === 'bot' ? 'page-avatar-lilac' : 'page-avatar-blue'}`}>
             {kind === 'bot' ? <Bot size={22} /> : <Users size={22} />}
@@ -673,11 +1049,21 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               {kind === 'bot' && !(profile.tools ?? []).includes('files') ? (
                 <Pill tone="warn">缺少文件权限</Pill>
               ) : null}
+              {kind === 'agent' &&
+              !engineStatusLoading &&
+              engineStatusOf(profile.harness).state === 'unavailable' ? (
+                <Pill tone="warn">引擎未检测到</Pill>
+              ) : null}
+              {kind === 'agent' &&
+              !engineStatusLoading &&
+              engineStatusOf(profile.harness).state === 'unknown' ? (
+                <Pill tone="muted">引擎状态未知</Pill>
+              ) : null}
             </div>
             <small>
               /{profile.kind} ·{' '}
               {kind === 'agent'
-                ? `${profile.harness ?? 'PI'} · ${permissionLabel(profile.permission)}`
+                ? `${engineSummary(profile.harness)} · ${permissionLabel(profile.permission)}`
                 : `模板 ${templateLabel(profile.template)}`}{' '}
               · v{profile.version}
             </small>
@@ -703,179 +1089,411 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
 
         <p className="pp-bio">{profile.bio}</p>
 
-        <h3>运行配置</h3>
-        <div className="pp-box">
-          <div className="pp-line">
-            <span className="pp-key">默认模型</span>
-            <div className="flex">
-              {linkedModel ? (
-                `${linkedModel.name} · ${linkedModel.code}`
-              ) : profile.modelId ? (
-                <code>{profile.modelId}</code>
-              ) : (
-                '跟随默认'
-              )}
-            </div>
-          </div>
-          {kind === 'agent' ? (
-            <>
-              <div className="pp-line">
-                <span className="pp-key">引擎</span>
-                <div className="flex">{profile.harness ?? 'PI'}</div>
-              </div>
-              <div className="pp-line">
-                <span className="pp-key">工程权限</span>
-                <div className="flex">{permissionLabel(profile.permission)}</div>
-              </div>
-              {profile.command ? (
-                <div className="pp-line">
-                  <span className="pp-key">启动命令</span>
-                  <div className="flex">
-                    <code>
-                      {profile.command} {(profile.args ?? []).join(' ')}
-                    </code>
-                  </div>
-                </div>
-              ) : null}
-              {profile.cwd ? (
-                <div className="pp-line">
-                  <span className="pp-key">工作目录</span>
-                  <div className="flex">
-                    <code>{profile.cwd}</code>
-                  </div>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <div className="pp-line">
-                <span className="pp-key">模板</span>
-                <div className="flex">{templateLabel(profile.template)}</div>
-              </div>
-              <div className="pp-line">
-                <span className="pp-key">可用工具</span>
-                <div className="flex">
-                  {(profile.tools ?? []).length
-                    ? (profile.tools ?? [])
-                        .map((tool) => TOOL_OPTIONS.find((option) => option.value === tool)?.label ?? tool)
-                        .join('、')
-                    : '仅对话'}
-                </div>
-              </div>
-              <div className="pp-line">
-                <span className="pp-key">允许项目</span>
-                <div className="flex">{allowedProjects || '仅使用对话内容'}</div>
-              </div>
-            </>
-          )}
-        </div>
-
-        <h3>
-          待处理请求
-          {!requestsLoading && pendingRequests.length > 0 ? ` · ${pendingRequests.length}` : ''}
-        </h3>
-        <div className="pp-box">
-          {requestsLoading && requests.length === 0 ? (
-            <LoadingLine label="读取请求中…" />
-          ) : null}
-          {requestsError ? (
-            <p className="cat-notice warn" role="status">
-              读取请求失败：{requestsError}
-            </p>
-          ) : null}
-          {pendingRequests.map((request) => (
-            <div className="pp-decision pp-box" key={request.id}>
-              <div className="between">
-                <b>
-                  <Inbox size={17} /> 需要你的决定
-                </b>
-                <small>
-                  {request.projectId
-                    ? projects.find((project) => project.id === request.projectId)?.code ??
-                      request.projectId
-                    : '全局'}{' '}
-                  / {request.path}
-                </small>
-              </div>
-              <p>{request.question}</p>
-              <div className="row page-inline-checks">
-                {request.options.map((option, index) => (
-                  <button
-                    key={`${request.id}-${index}-${option}`}
-                    type="button"
-                    className={index === 0 ? 'btn primary' : 'btn'}
-                    disabled={!!busy}
-                    onClick={() => void answerRequest(profile.id, request, option)}
-                  >
-                    {busy === `answer:${request.id}` && index === 0 ? (
-                      <Loader2 className="page-spin" size={14} />
-                    ) : null}
-                    {option}
-                  </button>
-                ))}
-              </div>
-            </div>
+        <div className="pp-tabs" role="group" aria-label="详情">
+          {tabs.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={profileTab === key}
+              onClick={() => setProfileTab(key)}
+            >
+              {label}
+            </button>
           ))}
-          {!requestsLoading && !requestsError && pendingRequests.length === 0 ? (
-            <p className="pp-empty">目前没有待处理请求。</p>
-          ) : null}
-          {historyRequests.length > 0 ? (
-            <details className="pp-permissions">
-              <summary>历史请求 · {historyRequests.length}</summary>
-              {historyRequests.map((request) => (
-                <div className="pp-line" key={request.id}>
-                  <span className="flex">{request.question}</span>
-                  <small>{request.state}</small>
+        </div>
+
+        <div className="pp-content page-reveal" key={profileTab}>
+          {profileTab === 'overview' ? (
+            <>
+              <h3>运行配置</h3>
+              <div className="pp-box">
+                <div className="pp-line">
+                  <span className="pp-key">默认模型</span>
+                  <div className="flex">
+                    {linkedModel ? (
+                      `${linkedModel.name} · ${linkedModel.code}`
+                    ) : profile.modelId ? (
+                      <code>{profile.modelId}</code>
+                    ) : (
+                      '跟随默认'
+                    )}
+                  </div>
                 </div>
-              ))}
-            </details>
+                {kind === 'agent' ? (
+                  <>
+                    <div className="pp-line">
+                      <span className="pp-key">引擎</span>
+                      <div className="flex">
+                        {engineSummary(profile.harness)}
+                        {engineStatusOf(profile.harness).state === 'unavailable' &&
+                        engineStatusOf(profile.harness).reason
+                          ? ` · ${engineStatusOf(profile.harness).reason}`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">工程权限</span>
+                      <div className="flex">{permissionLabel(profile.permission)}</div>
+                    </div>
+                    {profile.command ? (
+                      <div className="pp-line">
+                        <span className="pp-key">启动命令</span>
+                        <div className="flex">
+                          <code>
+                            {profile.command} {(profile.args ?? []).join(' ')}
+                          </code>
+                        </div>
+                      </div>
+                    ) : null}
+                    {profile.cwd ? (
+                      <div className="pp-line">
+                        <span className="pp-key">工作目录</span>
+                        <div className="flex">
+                          <code>{profile.cwd}</code>
+                        </div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <div className="pp-line">
+                      <span className="pp-key">模板</span>
+                      <div className="flex">{templateLabel(profile.template)}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">可用工具</span>
+                      <div className="flex">
+                        {(profile.tools ?? []).length
+                          ? (profile.tools ?? [])
+                              .map(
+                                (tool) =>
+                                  TOOL_OPTIONS.find((option) => option.value === tool)?.label ??
+                                  tool,
+                              )
+                              .join('、')
+                          : '仅对话'}
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">允许项目</span>
+                      <div className="flex">{allowedProjects || '仅使用对话内容'}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">角色指令</span>
+                      <div
+                        className="flex"
+                        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+                      >
+                        {profile.instructions
+                          ? profile.instructions
+                          : '未配置（仅简介，不发送角色指令）'}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+              {kind === 'bot' ? (
+                <small className="pp-note muted">
+                  角色指令会随该 Bot 的模型请求发送给模型，但不会授予工具、文件、项目或外部服务权限；简介仅用于展示。
+                </small>
+              ) : null}
+
+              <h3>
+                待处理请求
+                {!requestsLoading && pendingRequests.length > 0
+                  ? ` · ${pendingRequests.length}`
+                  : ''}
+              </h3>
+              <div className="pp-box">{pendingPanel}</div>
+            </>
+          ) : null}
+
+          {profileTab === 'chats' ? (
+            <>
+              <div className="pp-query">
+                <label className="pp-search">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    value={chatQuery}
+                    onChange={(event) => setChatQuery(event.target.value)}
+                    placeholder={`搜索 ${profile.name} 的对话与草稿`}
+                    aria-label={`搜索 ${profile.name} 的对话与草稿`}
+                    autoComplete="off"
+                  />
+                </label>
+              </div>
+              <h3>最近对话</h3>
+              <div className="pp-box">
+                {matchedConversations.length === 0 ? (
+                  <p className="pp-empty">
+                    {queryText ? '没有匹配的对话。' : '暂无最近以该对象为目标的会话记录。'}
+                  </p>
+                ) : (
+                  matchedConversations.map((item) => (
+                    <div className="pp-line" key={item.conversation.id}>
+                      <MessageSquare size={16} />
+                      <div className="stack flex">
+                        <b className="ellipsis">{item.conversation.title}</b>
+                        <small>
+                          {[
+                            item.studio?.lastTargetName,
+                            (item.studio?.projectCodes ?? []).join(' + '),
+                            item.conversation.state,
+                            formatDateTime(item.conversation.updatedAt),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void actions.openConversation(item.conversation.id)}
+                      >
+                        打开会话
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+              <h3>未发送草稿</h3>
+              <div className="pp-box">
+                {matchedDrafts.length === 0 ? (
+                  <p className="pp-empty">没有以该对象为目标的未发送草稿。</p>
+                ) : (
+                  matchedDrafts.map(([key, draft]) => {
+                    const conversation = conversations.find(
+                      (item) => item.conversation.id === key,
+                    )
+                    return (
+                      <div className="pp-line" key={key}>
+                        <div className="stack flex">
+                          <b>{conversation?.conversation.title ?? (key.startsWith('draft:') ? '新会话草稿' : key)}</b>
+                          <small className="ellipsis">
+                            {draft.body.replace(/\s+/g, ' ').slice(0, 120)}
+                          </small>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => actions.setActiveTab(key)}
+                        >
+                          继续编辑
+                        </button>
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            </>
+          ) : null}
+
+          {profileTab === 'access' ? (
+            <>
+              {kind === 'bot' ? (
+                <>
+                  <h3>可用工具</h3>
+                  <div className="pp-box">
+                    {TOOL_OPTIONS.map((option) => {
+                      const toolEnabled = (profile.tools ?? []).includes(option.value)
+                      return (
+                        <div className="pp-line" key={option.value}>
+                          <div className="stack flex">
+                            <b>{option.label}</b>
+                            <small>{option.hint}</small>
+                          </div>
+                          <Pill tone={toolEnabled ? 'ok' : 'muted'}>
+                            {toolEnabled ? '已启用' : '未启用'}
+                          </Pill>
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <h3>允许访问的项目</h3>
+                  <div className="pp-box">
+                    {projects.length === 0 ? (
+                      <p className="pp-empty">尚未登记任何项目。</p>
+                    ) : (
+                      projects.map((project) => {
+                        const allowed = allowedProjectIds.has(project.id)
+                        return (
+                          <div className="pp-line" key={project.id}>
+                            <div className="stack flex">
+                              <b>{project.name}</b>
+                              <small>{project.code}</small>
+                            </div>
+                            <Pill tone={allowed ? 'ok' : 'muted'}>
+                              {allowed ? '允许访问' : '未授权'}
+                            </Pill>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
+                  {allowedProjectIds.size === 0 ? (
+                    <small className="pp-note muted">未勾选项目时，仅使用对话内容。</small>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <h3>启动设置</h3>
+                  <div className="pp-box">
+                    <div className="pp-line">
+                      <span className="pp-key">引擎</span>
+                      <div className="flex">{engineSummary(profile.harness)}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">引擎检测</span>
+                      <div className="flex">
+                        {engineStatusOf(profile.harness).state === 'unavailable'
+                          ? `后端探测未检测到本机 ${profile.harness ?? 'PI'} CLI${engineStatusOf(profile.harness).reason ? `：${engineStatusOf(profile.harness).reason}` : ''}。安装并重启 Matrix Studio 前不可用于工程任务。`
+                          : engineStatusOf(profile.harness).state === 'available'
+                            ? `后端已探测到本机 ${profile.harness ?? 'PI'} CLI 可执行${engineStatusOf(profile.harness).version ? `（${engineStatusOf(profile.harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
+                            : engineStatusLoading || engineStatusOf(profile.harness).loading
+                              ? '正在探测本机 CLI…'
+                              : '尚未取得明确探测结果；未知状态不会自动判定为不可用。'}
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">工程权限</span>
+                      <div className="flex">{permissionLabel(profile.permission)}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">启动命令</span>
+                      <div className="flex">
+                        <code>{profile.command || '使用引擎默认命令'}</code>
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">启动参数</span>
+                      <div className="flex">
+                        <code>{(profile.args ?? []).join(' ') || '—'}</code>
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">工作目录</span>
+                      <div className="flex">
+                        <code>{profile.cwd || '跟随项目目录'}</code>
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">默认模型</span>
+                      <div className="flex">
+                        {linkedModel ? linkedModel.name : profile.modelId || '跟随默认'}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+              <div className="pp-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => openEdit(profile)}
+                  disabled={!!busy}
+                >
+                  <Pencil size={14} />
+                  {kind === 'bot' ? '编辑工具与项目' : '编辑启动设置'}
+                </button>
+              </div>
+            </>
+          ) : null}
+
+          {profileTab === 'activity' ? (
+            <>
+              <h3>
+                待处理请求
+                {!requestsLoading && pendingRequests.length > 0
+                  ? ` · ${pendingRequests.length}`
+                  : ''}
+              </h3>
+              <div className="pp-box">{pendingPanel}</div>
+              <h3>历史请求 · {historyRequests.length}</h3>
+              <div className="pp-box">
+                {historyRequests.length === 0 ? (
+                  <p className="pp-empty">暂无历史请求。</p>
+                ) : (
+                  historyRequests.map((request) => (
+                    <div className="pp-line" key={request.id}>
+                      <div className="stack flex">
+                        <b>{request.question}</b>
+                        <small>
+                          {[
+                            request.projectId
+                              ? projects.find((project) => project.id === request.projectId)
+                                  ?.code ?? request.projectId
+                              : '全局',
+                            request.path,
+                            request.state,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </small>
+                      </div>
+                      {request.conversationId ? (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void actions.openConversation(request.conversationId!)}
+                        >
+                          打开会话
+                        </button>
+                      ) : null}
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
           ) : null}
         </div>
 
-        <div className="pp-actions">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void toggleEnabled(profile)}
-            disabled={!!busy}
-          >
-            {profile.enabled ? '停用' : '启用'}
-          </button>
-          <span className="flex" />
-          {removing ? (
-            <>
-              <span className="warn">确认删除「{profile.name}」？</span>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setRemoving(false)}
-                disabled={!!busy}
-              >
-                取消
-              </button>
+        {profileTab === 'overview' ? (
+          <div className="pp-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void toggleEnabled(profile)}
+              disabled={!!busy}
+            >
+              {profile.enabled ? '停用' : '启用'}
+            </button>
+            <span className="flex" />
+            {removing ? (
+              <>
+                <span className="warn">确认删除「{profile.name}」？</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setRemoving(false)}
+                  disabled={!!busy}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn page-danger"
+                  onClick={() => void removeProfile(profile)}
+                  disabled={!!busy}
+                >
+                  {busy === `delete:${profile.id}` ? '删除中…' : '确认删除'}
+                </button>
+              </>
+            ) : BUILTIN_PROFILE_IDS.has(profile.id) ? (
+              <small className="page-inline-note">内置角色不可删除，可停用。</small>
+            ) : (
               <button
                 type="button"
                 className="btn page-danger"
-                onClick={() => void removeProfile(profile)}
+                onClick={() => setRemoving(true)}
                 disabled={!!busy}
               >
-                {busy === `delete:${profile.id}` ? '删除中…' : '确认删除'}
+                <Trash2 size={14} />
+                删除
               </button>
-            </>
-          ) : BUILTIN_PROFILE_IDS.has(profile.id) ? (
-            <small className="page-inline-note">内置角色不可删除，可停用。</small>
-          ) : (
-            <button
-              type="button"
-              className="btn page-danger"
-              onClick={() => setRemoving(true)}
-              disabled={!!busy}
-            >
-              <Trash2 size={14} />
-              删除
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        ) : null}
       </div>
     )
   }
@@ -936,7 +1554,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     <small className="ellipsis">
                       {item.enabled
                         ? kind === 'agent'
-                          ? `${item.harness ?? 'PI'} · Agent`
+                          ? engineSummary(item.harness)
                           : `Bot · ${templateLabel(item.template)}`
                         : '已停用'}
                     </small>
@@ -970,6 +1588,39 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               加载失败：{loadError}{' '}
               <button type="button" className="btn" onClick={() => void load()}>
                 重试
+              </button>
+            </p>
+          ) : null}
+          {kind === 'agent' && unavailableEngines.length > 0 ? (
+            <p className="cat-notice warn" role="status">
+              未检测到本机引擎 CLI：{unavailableEngines.join('、')}
+              。对应工程任务引擎在安装 CLI 并重启 Matrix Studio 前不可用，不应视为可用工程能力；HTTP 供应商模型与 OpenCode Go 普通回复不受影响。{' '}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  void refreshEngineStatuses()
+                }}
+                disabled={engineStatusLoading}
+                title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
+              >
+                {engineStatusLoading ? '探测中…' : '重新探测引擎并刷新目标'}
+              </button>
+            </p>
+          ) : kind === 'agent' && unknownEngines.length > 0 ? (
+            <p className="cat-notice" role="status">
+              本机引擎状态尚未确认：{unknownEngines.join('、')}
+              （未知状态不会判定为不可用）。{' '}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  void refreshEngineStatuses()
+                }}
+                disabled={engineStatusLoading}
+                title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
+              >
+                {engineStatusLoading ? '探测中…' : '重新探测引擎并刷新目标'}
               </button>
             </p>
           ) : null}
@@ -1010,7 +1661,9 @@ export function ModelsSettings() {
   const [filter, setFilter] = useState<'all' | 'on' | 'off' | 'vision' | 'reasoning'>('all')
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [formError, setFormError] = useState('')
+  const [actionError, setActionError] = useState('')
 
   const [fProviderId, setFProviderId] = useState('')
   const [fCode, setFCode] = useState('')
@@ -1059,17 +1712,32 @@ export function ModelsSettings() {
       if (filter === 'reasoning' && !model.reasoning) return false
       if (!term) return true
       const provider = providerMap.get(model.providerId)
-      return [model.name, model.code, model.id, model.provider, provider?.name ?? '']
+      return [
+        model.name,
+        model.code,
+        model.id,
+        model.provider,
+        model.providerId,
+        provider?.name ?? '',
+        isOpenCodeGoModelItem(model, provider) ? OPENCODE_GO_SOURCE_LABEL : '',
+      ]
         .join(' ')
         .toLowerCase()
         .includes(term)
     })
   }, [items, query, filter, providerMap])
 
+  const supportedProviders = useMemo(
+    () => providers.filter((provider) => protocolSupported(provider.protocol) && provider.supported !== false),
+    [providers],
+  )
+
   const openCreate = () => {
-    const defaultProvider = providers.find((provider) => provider.enabled) ?? providers[0]
+    const defaultProvider =
+      supportedProviders.find((provider) => provider.enabled) ?? supportedProviders[0]
     setEditing('new')
     setFormError('')
+    setActionError('')
     setFProviderId(defaultProvider?.id ?? '')
     setFCode('')
     setFName('')
@@ -1083,6 +1751,7 @@ export function ModelsSettings() {
   const openEdit = (model: StudioCatalogModelItem) => {
     setEditing(model.id)
     setFormError('')
+    setActionError('')
     setFProviderId(model.providerId)
     setFCode(model.code)
     setFName(model.name)
@@ -1102,6 +1771,11 @@ export function ModelsSettings() {
     const contextWindow = Number.parseInt(fContextWindow, 10)
     if (editing === 'new' && !providerMap.has(providerId)) {
       setFormError('请先选择或添加一个供应商。')
+      return
+    }
+    const targetProvider = providerMap.get(providerId)
+    if (targetProvider && !protocolSupported(targetProvider.protocol)) {
+      setFormError('该供应商的协议尚未支持，请先在「供应商」中改用 OpenAI 兼容协议。')
       return
     }
     if (!name || name.length > 48) {
@@ -1132,6 +1806,7 @@ export function ModelsSettings() {
         }
         const result = await createStudioModel(payload, keys.keyFor(JSON.stringify(payload)))
         keys.reset()
+        setSelectedId(result.item.id)
         actions.showToast('模型已登记', `${result.item.name} · ${result.item.code}`, 'ok')
       } else {
         const target = items.find((item) => item.id === editing)
@@ -1151,6 +1826,7 @@ export function ModelsSettings() {
           keys.keyFor(JSON.stringify([target.id, payload])),
         )
         keys.reset()
+        setSelectedId(result.item.id)
         actions.showToast('模型已保存', result.item.name, 'ok')
       }
       setEditing(null)
@@ -1169,6 +1845,7 @@ export function ModelsSettings() {
   async function toggleModel(model: StudioCatalogModelItem) {
     if (busy) return
     setBusy(`toggle:${model.id}`)
+    setActionError('')
     try {
       await updateStudioModel(
         model.id,
@@ -1179,7 +1856,9 @@ export function ModelsSettings() {
       await actions.refreshTargets()
       actions.showToast(model.enabled ? '模型已停用' : '模型已启用', model.name, 'ok')
     } catch (caught) {
-      actions.showToast('操作失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      setActionError(message)
+      actions.showToast('操作失败', message, 'error')
       void load(true)
     } finally {
       setBusy('')
@@ -1189,6 +1868,7 @@ export function ModelsSettings() {
   async function probeModel(model: StudioCatalogModelItem) {
     if (busy) return
     setBusy(`probe:${model.id}`)
+    setActionError('')
     try {
       const result = await probeStudioModel(
         model.id,
@@ -1196,16 +1876,28 @@ export function ModelsSettings() {
         newClientKey('studio-model-probe'),
       )
       const state = result.model.probe?.state
-      const ok = state === 'ok'
+      const provider = providerMap.get(result.model.providerId)
+      const demo = isDemoModel(result.model, provider)
+      const openCodeGo = isOpenCodeGoModelItem(result.model, provider)
+      const reason = result.model.probe?.reason
+      const ok = state === 'ok' && !demo && !reason
       actions.showToast(
-        ok ? '模型探测通过' : '模型探测未通过',
-        result.model.probe?.reason || `${result.model.name} · ${probeStateLabel(state)}`,
+        demo ? '演示模型探测' : openCodeGo ? (ok ? '已探测模型' : '模型探测未通过') : ok ? '模型探测通过' : '模型探测未通过',
+        reason
+          ? `${reason}${openCodeGo ? ` · ${OPENCODE_GO_LOGIN_GUIDE}` : ''}`
+          : openCodeGo
+            ? `${result.model.name} · ${OPENCODE_GO_SOURCE_LABEL}（登录状态由本机 OpenCode 管理，未在此验证）`
+            : `${result.model.name} · ${demo ? '演示模型' : probeStateLabel(state)}`,
         ok ? 'ok' : 'warn',
       )
+      if (!ok && openCodeGo) setActionError(reason ? `${reason} · ${OPENCODE_GO_LOGIN_GUIDE}` : OPENCODE_GO_LOGIN_GUIDE)
+      else if (!ok && reason) setActionError(reason)
       await load(true)
       await actions.refreshTargets()
     } catch (caught) {
-      actions.showToast('探测失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      setActionError(message)
+      actions.showToast('探测失败', message, 'error')
       void load(true)
     } finally {
       setBusy('')
@@ -1213,303 +1905,541 @@ export function ModelsSettings() {
   }
 
   const editingModel = editing && editing !== 'new' ? items.find((item) => item.id === editing) : null
-  const canCreate = providers.length > 0
+  const canCreate = supportedProviders.length > 0
+  const selectedModel = visible.find((model) => model.id === selectedId) ?? visible[0] ?? null
+  const selectedProvider = selectedModel ? providerMap.get(selectedModel.providerId) : null
+  const selectedProviderOpenCodeGo = isOpenCodeGoProviderItem(selectedProvider)
+  const selectedModelDemo = isDemoModel(selectedModel, selectedProvider)
+  const selectedModelOpenCodeGo = isOpenCodeGoModelItem(selectedModel, selectedProvider)
+  const selectedModelProbeBlocked = (model: StudioCatalogModelItem): boolean => {
+    const provider = providerMap.get(model.providerId)
+    if (isOpenCodeGoModelItem(model, provider)) return false
+    return !!provider && (!protocolSupported(provider.protocol) || !provider.enabled)
+  }
+  const goModelVisible = items.some((model) =>
+    isOpenCodeGoModelItem(model, providerMap.get(model.providerId)),
+  )
+  const goCliDetected: boolean | null =
+    loading && items.length === 0 ? null : loadError ? null : goModelVisible
+  const formProviderOptions = providers.filter(
+    (provider) =>
+      protocolSupported(provider.protocol) || provider.id === fProviderId,
+  )
 
   return (
-    <div className="cat-page">
-      <div className="page-toolbar">
-        <label className="page-search">
-          <Search size={15} />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索模型名称、模型 ID 或供应商"
-            aria-label="搜索模型"
-          />
-        </label>
-        <select
-          value={filter}
-          onChange={(event) =>
-            setFilter(event.target.value as 'all' | 'on' | 'off' | 'vision' | 'reasoning')
-          }
-          aria-label="筛选模型"
-        >
-          <option value="all">全部模型</option>
-          <option value="on">已启用</option>
-          <option value="off">已停用</option>
-          <option value="vision">图文</option>
-          <option value="reasoning">可调推理</option>
-        </select>
-        <button type="button" className="icon" aria-label="刷新模型" title="刷新模型" onClick={() => void load()} disabled={loading}>
-          <RefreshCw size={15} className={loading ? 'page-spin' : undefined} />
-        </button>
-        <button
-          type="button"
-          className="btn primary"
-          onClick={openCreate}
-          disabled={!canCreate || editing !== null || !!busy}
-          title={canCreate ? '登记新模型' : '请先在「供应商」中添加供应商'}
-        >
-          <Plus size={14} />
-          添加模型
-        </button>
-      </div>
-
-      {loadError ? (
-        <p className="cat-notice warn" role="alert">
-          加载失败：{loadError}{' '}
-          <button type="button" className="btn" onClick={() => void load()}>
-            重试
-          </button>
-        </p>
-      ) : null}
-
-      {editing !== null ? (
-        <form className="cat-form page-form-card" onSubmit={submitModel} autoComplete="off">
+    <div className="cat-page pp-page" data-page="models">
+      <div className="pp-index">
+        <div className="pp-tools">
+          <label className="pp-search">
+            <Search size={15} />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索模型名称、模型 ID 或供应商"
+              aria-label="搜索模型"
+              autoComplete="off"
+            />
+          </label>
           <div className="between">
-            <h3>{editing === 'new' ? '添加模型' : `编辑模型 · ${editingModel?.name ?? ''}`}</h3>
-            <button
-              type="button"
-              className="icon"
-              aria-label="收起表单"
-              title="收起表单"
-              onClick={() => {
-                setEditing(null)
-                setFormError('')
-              }}
-              disabled={busy === 'save'}
+            <select
+              className="pp-filter"
+              value={filter}
+              onChange={(event) =>
+                setFilter(event.target.value as 'all' | 'on' | 'off' | 'vision' | 'reasoning')
+              }
+              aria-label="筛选模型"
             >
-              <X size={16} />
-            </button>
-          </div>
-          {formError ? (
-            <p className="cat-notice warn" role="alert">
-              {formError}
-            </p>
-          ) : null}
-          <div className="cat-pair">
-            <label className="cat-field">
-              <span>供应商</span>
-              <select
-                value={fProviderId}
-                onChange={(event) => setFProviderId(event.target.value)}
-                disabled={editing !== 'new' || busy === 'save'}
-              >
-                <option value="">选择供应商</option>
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.name} · {protocolLabel(provider.protocol)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="cat-field">
-              <span>模型 ID（code）</span>
-              <input
-                value={fCode}
-                onChange={(event) => setFCode(event.target.value)}
-                placeholder="例如 gpt-5.4"
-                maxLength={100}
-                readOnly={editing !== 'new'}
-                disabled={busy === 'save'}
-              />
-            </label>
-          </div>
-          <div className="cat-pair">
-            <label className="cat-field">
-              <span>显示名称</span>
-              <input
-                value={fName}
-                onChange={(event) => setFName(event.target.value)}
-                placeholder="例如 GPT-5.4"
-                maxLength={48}
-                required
-                disabled={busy === 'save'}
-              />
-            </label>
-            <label className="cat-field">
-              <span>上下文窗口（tokens）</span>
-              <input
-                type="number"
-                min={1}
-                step={1}
-                value={fContextWindow}
-                onChange={(event) => setFContextWindow(event.target.value)}
-                required
-                disabled={busy === 'save'}
-              />
-            </label>
-          </div>
-          <div className="page-inline-checks">
-            <label className="cat-check">
-              <input
-                type="checkbox"
-                checked={fVision}
-                onChange={(event) => setFVision(event.target.checked)}
-                disabled={busy === 'save'}
-              />
-              支持图片输入
-            </label>
-            <label className="cat-check">
-              <input
-                type="checkbox"
-                checked={fReasoning}
-                onChange={(event) => setFReasoning(event.target.checked)}
-                disabled={busy === 'save'}
-              />
-              可调推理强度
-            </label>
-            <label className="cat-check">
-              <input
-                type="checkbox"
-                checked={fEnabled}
-                onChange={(event) => setFEnabled(event.target.checked)}
-                disabled={busy === 'save'}
-              />
-              启用
-            </label>
-            <label className="cat-field page-inline-field">
-              <span>默认推理强度</span>
-              <select
-                value={fEffort}
-                onChange={(event) => setFEffort(event.target.value as ReasoningEffort)}
-                disabled={!fReasoning || busy === 'save'}
-              >
-                {EFFORT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="cat-footer">
+              <option value="all">全部模型</option>
+              <option value="on">已启用</option>
+              <option value="off">已停用</option>
+              <option value="vision">图文</option>
+              <option value="reasoning">可调推理</option>
+            </select>
             <button
               type="button"
               className="btn"
-              onClick={() => {
-                setEditing(null)
-                setFormError('')
-              }}
-              disabled={busy === 'save'}
+              onClick={openCreate}
+              disabled={!canCreate || editing !== null || !!busy}
+              title={canCreate ? '登记新模型' : '请先在「供应商」中添加 OpenAI 兼容供应商'}
             >
-              取消
-            </button>
-            <button type="submit" className="btn primary" disabled={busy === 'save'}>
-              {busy === 'save' ? '保存中…' : editing === 'new' ? '登记模型' : '保存'}
-            </button>
-          </div>
-        </form>
-      ) : null}
-
-      {!canCreate ? (
-        <p className="cat-notice warn">
-          尚未添加供应商。请先在「供应商」分类中添加并启用一个供应商，再登记或探测模型。
-        </p>
-      ) : null}
-
-      {loading && items.length === 0 ? (
-        <LoadingLine label="加载模型目录…" />
-      ) : visible.length === 0 ? (
-        <div className="page-empty">
-          <Cpu size={22} />
-          <b>{items.length ? '没有匹配的模型' : '暂无模型'}</b>
-          <span>
-            {items.length
-              ? '调整搜索词或筛选条件。'
-              : '通过供应商探测自动导入，或手动登记模型 ID 与能力。'}
-          </span>
-          {!items.length && canCreate ? (
-            <button type="button" className="btn primary" onClick={openCreate}>
               <Plus size={14} />
               添加模型
             </button>
-          ) : null}
+          </div>
         </div>
-      ) : (
-        <div className="pref-group">
+        <div className="pp-list" aria-label="模型目录">
+          {loading && items.length === 0 ? <LoadingLine label="加载模型目录…" /> : null}
+          {!loading && visible.length === 0 ? (
+            <p className="pp-empty">{items.length ? '没有匹配的模型' : '暂无模型'}</p>
+          ) : null}
           {visible.map((model) => {
             const provider = providerMap.get(model.providerId)
-            const probe = model.probe
+            const current = editing === null && selectedModel?.id === model.id
+            const openCodeGo = isOpenCodeGoModelItem(model, provider)
+            const demo = isDemoModel(model, provider)
+            const blocked = selectedModelProbeBlocked(model)
+            const displayName = openCodeGo ? (model.name && /deepseek/i.test(model.name) ? model.name : OPENCODE_GO_DISPLAY_NAME) : model.name
             return (
-              <div className="cat-row" key={model.id}>
-                <span className="avatar page-avatar-blue">
-                  <Cpu size={16} />
-                </span>
-                <div className="flex stack page-row-main">
-                  <div className="row page-row-title">
-                    <b>{model.name}</b>
-                    <code className="page-code-inline">{model.code}</code>
-                    <Pill tone={model.enabled ? 'ok' : 'muted'}>
-                      {model.enabled ? '已启用' : '已停用'}
-                    </Pill>
-                  </div>
-                  <small>
-                    {provider?.name ?? model.provider ?? model.providerId} ·{' '}
-                    {model.vision ? '图文' : '仅文本'} · 上下文{' '}
-                    {formatContextWindow(model.contextWindow)}
-                  </small>
-                  <div className="chip-row">
-                    <Pill tone={probeStateTone(probe?.state)}>
-                      探测：{probeStateLabel(probe?.state)}
-                    </Pill>
-                    <Pill tone={credentialTone(model.credentialState)}>
-                      凭据：{credentialLabel(model.credentialState)}
-                    </Pill>
-                    {model.reasoning ? (
-                      <Pill tone="info">
-                        可调推理
-                        {model.reasoningEffort ? ` · ${model.reasoningEffort}` : ''}
-                      </Pill>
+              <div className={`pp-entry ${current ? 'pp-selected' : ''}`} key={model.id}>
+                <button
+                  type="button"
+                  className="pp-pick"
+                  aria-current={current ? 'true' : undefined}
+                  title={`${displayName} · ${
+                    openCodeGo ? OPENCODE_GO_SOURCE_LABEL : (provider?.name ?? model.provider ?? model.providerId)
+                  } · ${model.code}${demo ? ' · 演示模型' : ''}`}
+                  onClick={() => {
+                    setSelectedId(model.id)
+                    setEditing(null)
+                    setFormError('')
+                    setActionError('')
+                  }}
+                >
+                  <span className="avatar page-avatar-blue">
+                    <Cpu size={16} />
+                  </span>
+                  <span className="stack flex">
+                    <b className="ellipsis">{displayName}</b>
+                    <small className="ellipsis">
+                      {openCodeGo
+                        ? OPENCODE_GO_SOURCE_LABEL
+                        : `${provider?.name ?? model.provider ?? model.providerId} · ${
+                            model.vision ? '图文' : '仅文本'
+                          }${demo ? ' · 演示' : ''}`}
+                    </small>
+                  </span>
+                  {demo ? (
+                    <small className="warn">演示模型</small>
+                  ) : !model.enabled ? (
+                    <small>已停用</small>
+                  ) : openCodeGo ? (
+                    model.probe?.state === 'failed' ? (
+                      <small className="warn">需检查登录/安装</small>
                     ) : (
-                      <Pill tone="muted">固定推理</Pill>
-                    )}
-                    <small className="page-inline-note">v{model.version}</small>
-                    {probe?.reason ? (
-                      <span className="page-inline-note">{probe.reason}</span>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="cat-actions page-row-actions">
+                      <small>云端生成</small>
+                    )
+                  ) : provider && !protocolSupported(provider.protocol) ? (
+                    <small className="warn">协议未支持</small>
+                  ) : model.probe?.state === 'ok' ? (
+                    <small className="ok">可用</small>
+                  ) : model.probe?.state ? (
+                    <small className="warn">{probeStateLabel(model.probe.state)}</small>
+                  ) : null}
+                </button>
+                {current || openCodeGo ? null : (
                   <button
                     type="button"
-                    className="btn"
+                    className="icon pp-quick"
+                    title={
+                      blocked
+                        ? provider && !protocolSupported(provider.protocol)
+                          ? '供应商协议暂不支持'
+                          : '供应商已停用，无法探测'
+                        : '探测模型'
+                    }
+                    aria-label={`探测模型 ${model.name}`}
                     onClick={() => void probeModel(model)}
-                    disabled={!!busy}
-                    title="检测模型连通性与实际能力"
+                    disabled={!!busy || blocked}
                   >
                     {busy === `probe:${model.id}` ? (
-                      <Loader2 className="page-spin" size={14} />
+                      <Loader2 className="page-spin" size={15} />
                     ) : (
-                      <Activity size={14} />
+                      <Activity size={15} />
                     )}
-                    {busy === `probe:${model.id}` ? '探测中…' : '探测'}
                   </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        <button
+          type="button"
+          className="pp-bottom"
+          onClick={() => actions.openSettings('providers')}
+        >
+          <Search size={15} />
+          从供应商导入
+        </button>
+      </div>
+
+      <div className="pp-main">
+        <div className="pp-width">
+          {loadError ? (
+            <p className="cat-notice warn" role="alert">
+              加载失败：{loadError}{' '}
+              <button type="button" className="btn" onClick={() => void load()}>
+                重试
+              </button>
+            </p>
+          ) : null}
+          {!canCreate ? (
+            <p className="cat-notice warn">
+              尚未添加可用的 OpenAI 兼容供应商。请先在「供应商」分类中添加并启用一个供应商，再登记或探测模型。
+            </p>
+          ) : null}
+          {actionError && editing === null ? (
+            <p className="cat-notice warn" role="alert">
+              操作未完成：{actionError}
+            </p>
+          ) : null}
+          <OpenCodeGoGuide cliDetected={goCliDetected} />
+
+          {editing !== null ? (
+            <form className="cat-form pp-editor" onSubmit={submitModel} autoComplete="off">
+              <div className="pp-edit-title">
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="返回模型详情"
+                  title="返回模型详情"
+                  onClick={() => {
+                    setEditing(null)
+                    setFormError('')
+                  }}
+                  disabled={busy === 'save'}
+                >
+                  <ArrowLeft size={16} />
+                </button>
+                <strong>
+                  {editing === 'new' ? '添加模型' : `编辑模型 · ${editingModel?.name ?? ''}`}
+                </strong>
+              </div>
+              {formError ? (
+                <p className="cat-notice warn" role="alert">
+                  {formError}
+                </p>
+              ) : null}
+              <div className="cat-pair">
+                <label className="cat-field">
+                  <span>供应商</span>
+                  <select
+                    value={fProviderId}
+                    onChange={(event) => setFProviderId(event.target.value)}
+                    disabled={editing !== 'new' || busy === 'save'}
+                  >
+                    <option value="">选择供应商</option>
+                    {formProviderOptions.map((provider) => (
+                      <option
+                        key={provider.id}
+                        value={provider.id}
+                        disabled={!protocolSupported(provider.protocol)}
+                      >
+                        {provider.name} · {protocolLabel(provider.protocol)}
+                      </option>
+                    ))}
+                  </select>
+                  <small>仅显示支持 OpenAI 兼容协议的供应商；其他协议尚未接入。</small>
+                </label>
+                <label className="cat-field">
+                  <span>模型 ID（code）</span>
+                  <input
+                    value={fCode}
+                    onChange={(event) => setFCode(event.target.value)}
+                    placeholder="例如 gpt-5.4"
+                    maxLength={100}
+                    readOnly={editing !== 'new'}
+                    disabled={busy === 'save'}
+                  />
+                </label>
+              </div>
+              <div className="cat-pair">
+                <label className="cat-field">
+                  <span>显示名称</span>
+                  <input
+                    value={fName}
+                    onChange={(event) => setFName(event.target.value)}
+                    placeholder="例如 GPT-5.4"
+                    maxLength={48}
+                    required
+                    disabled={busy === 'save'}
+                  />
+                </label>
+                <label className="cat-field">
+                  <span>上下文窗口（tokens）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={fContextWindow}
+                    onChange={(event) => setFContextWindow(event.target.value)}
+                    required
+                    disabled={busy === 'save'}
+                  />
+                </label>
+              </div>
+              <div className="page-inline-checks">
+                <label className="cat-check">
+                  <input
+                    type="checkbox"
+                    checked={fVision}
+                    onChange={(event) => setFVision(event.target.checked)}
+                    disabled={busy === 'save'}
+                  />
+                  支持图片输入
+                </label>
+                <label className="cat-check">
+                  <input
+                    type="checkbox"
+                    checked={fReasoning}
+                    onChange={(event) => setFReasoning(event.target.checked)}
+                    disabled={busy === 'save'}
+                  />
+                  可调推理强度
+                </label>
+                <label className="cat-check">
+                  <input
+                    type="checkbox"
+                    checked={fEnabled}
+                    onChange={(event) => setFEnabled(event.target.checked)}
+                    disabled={busy === 'save'}
+                  />
+                  启用
+                </label>
+                <label className="cat-field page-inline-field">
+                  <span>默认推理强度</span>
+                  <select
+                    value={fEffort}
+                    onChange={(event) => setFEffort(event.target.value as ReasoningEffort)}
+                    disabled={!fReasoning || busy === 'save'}
+                  >
+                    {EFFORT_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="cat-footer">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setEditing(null)
+                    setFormError('')
+                  }}
+                  disabled={busy === 'save'}
+                >
+                  取消
+                </button>
+                <button type="submit" className="btn primary" disabled={busy === 'save'}>
+                  {busy === 'save' ? '保存中…' : editing === 'new' ? '登记模型' : '保存'}
+                </button>
+              </div>
+            </form>
+          ) : selectedModel ? (
+            <div className="cat-row pp-profile page-reveal" key={selectedModel.id}>
+              <div className="pp-heading">
+                <span className="avatar page-avatar-blue">
+                  <Cpu size={22} />
+                </span>
+                <div className="stack flex">
+                  <div className="row">
+                    <strong>
+                      {selectedModelOpenCodeGo
+                        ? selectedModel.name && /deepseek/i.test(selectedModel.name)
+                          ? selectedModel.name
+                          : OPENCODE_GO_DISPLAY_NAME
+                        : selectedModel.name}
+                    </strong>
+                    <Pill tone={selectedModel.enabled ? 'ok' : 'muted'}>
+                      {selectedModel.enabled ? '已启用' : '已停用'}
+                    </Pill>
+                    {selectedModelDemo ? <Pill tone="warn">演示模型</Pill> : null}
+                    {selectedModelOpenCodeGo ? <Pill tone="info">云端生成</Pill> : null}
+                    {selectedProvider &&
+                    !selectedProviderOpenCodeGo &&
+                    !protocolSupported(selectedProvider.protocol) ? (
+                      <Pill tone="warn">协议未支持</Pill>
+                    ) : null}
+                    {selectedModelOpenCodeGo ? (
+                      <Pill tone="muted" title="OpenCode Go 固定模型使用本机 CLI 登录；目录不读取、不验证登录状态，也不执行在线探测。">
+                        未在线探测
+                      </Pill>
+                    ) : (
+                      <Pill tone={probeStateTone(selectedModel.probe?.state)}>
+                        探测：{probeStateLabel(selectedModel.probe?.state)}
+                      </Pill>
+                    )}
+                  </div>
+                  <small>
+                    {selectedModelOpenCodeGo
+                      ? `${OPENCODE_GO_SOURCE_LABEL} · ${selectedModel.code}`
+                      : `${selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId} · ${
+                          selectedModel.code
+                        }${selectedModelDemo ? ' · 演示模型，不代表真实供应商可用性' : ''}`}
+                  </small>
+                </div>
+                <div className="row">
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => openEdit(model)}
+                    onClick={() => openEdit(selectedModel)}
                     disabled={!!busy}
                   >
                     <Pencil size={14} />
                     编辑
                   </button>
-                  <PrefSwitch
-                    checked={model.enabled}
-                    label={model.enabled ? `停用模型 ${model.name}` : `启用模型 ${model.name}`}
-                    onChange={() => void toggleModel(model)}
-                    disabled={!!busy}
-                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void probeModel(selectedModel)}
+                    disabled={
+                      !!busy || selectedModelOpenCodeGo || selectedModelProbeBlocked(selectedModel)
+                    }
+                    title={
+                      selectedModelOpenCodeGo
+                        ? 'OpenCode Go 依赖本机 CLI 登录；模型目录不做在线探测，实际发送时再调用本机 OpenCode CLI'
+                        : selectedModelProbeBlocked(selectedModel)
+                          ? selectedProvider && !protocolSupported(selectedProvider.protocol)
+                            ? '供应商协议暂不支持，无法探测'
+                            : '供应商已停用，无法探测'
+                          : '检测模型连通性与实际能力'
+                    }
+                  >
+                    {busy === `probe:${selectedModel.id}` ? (
+                      <Loader2 className="page-spin" size={14} />
+                    ) : (
+                      <Activity size={14} />
+                    )}
+                    {busy === `probe:${selectedModel.id}` ? '探测中…' : '探测'}
+                  </button>
                 </div>
               </div>
-            )
-          })}
+
+              <div className="pp-content">
+                {selectedModelDemo ? (
+                  <p className="page-notice page-notice--warn" role="status">
+                    演示模型：来自演示/占位数据，不能证明已连接真实供应商，也不会产生真实模型回复。
+                  </p>
+                ) : null}
+                {selectedModelOpenCodeGo ? (
+                  <p className="page-notice" role="status">
+                    来源：{OPENCODE_GO_SOURCE_LABEL}。消息将发往云端生成；登录由本机 OpenCode Go 管理，Matrix Studio 未在此验证登录状态，也不将其视为普通 HTTP 供应商或 fixture。仅在会话中明确选择该模型后才会用于发送。
+                  </p>
+                ) : null}
+                {selectedProvider &&
+                !selectedProviderOpenCodeGo &&
+                !protocolSupported(selectedProvider.protocol) ? (
+                  <p className="cat-notice warn" role="status">
+                    当前供应商协议（{protocolLabel(selectedProvider.protocol)}）尚未接入，无法用于对话或探测。
+                  </p>
+                ) : null}
+                <h3>能力与状态</h3>
+                <div className="pp-box">
+                  <div className="pp-line">
+                    <span className="pp-key">模型 ID</span>
+                    <div className="flex">
+                      <code>{selectedModel.code}</code>
+                    </div>
+                  </div>
+                  <div className="pp-line">
+                    <span className="pp-key">供应商 / 来源</span>
+                    <div className="flex">
+                      {selectedModelOpenCodeGo
+                        ? OPENCODE_GO_SOURCE_LABEL
+                        : `${selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId}${
+                            selectedProvider ? ` · ${protocolLabel(selectedProvider.protocol)}` : ''
+                          }`}
+                    </div>
+                  </div>
+                  {selectedModelDemo ? (
+                    <div className="pp-line">
+                      <span className="pp-key">来源</span>
+                      <div className="flex">演示模型（非真实供应商）</div>
+                    </div>
+                  ) : null}
+                  {selectedModelOpenCodeGo ? (
+                    <div className="pp-line">
+                      <span className="pp-key">登录</span>
+                      <div className="flex">本机 OpenCode Go 登录管理（未在此验证）</div>
+                    </div>
+                  ) : null}
+                  <div className="pp-line">
+                    <span className="pp-key">输入类型</span>
+                    <div className="flex">
+                      {selectedModel.vision ? '图文 · 文字与图片' : '仅文本'}
+                    </div>
+                  </div>
+                  <div className="pp-line">
+                    <span className="pp-key">推理强度</span>
+                    <div className="flex">
+                      {selectedModel.reasoning
+                        ? `可调推理${selectedModel.reasoningEffort ? ` · ${selectedModel.reasoningEffort}` : ''}`
+                        : '固定推理'}
+                    </div>
+                  </div>
+                  <div className="pp-line">
+                    <span className="pp-key">上下文</span>
+                    <div className="flex">{formatContextWindow(selectedModel.contextWindow)}</div>
+                  </div>
+                  <div className="pp-line">
+                    <span className="pp-key">凭据 / 登录</span>
+                    <div className="flex">
+                      {selectedModelOpenCodeGo
+                        ? '由本机 OpenCode Go 管理（非普通 HTTP 凭据；登录状态未在此验证）'
+                        : `${credentialLabel(selectedModel.credentialState)}${
+                            selectedModel.credentialReason
+                              ? ` · ${selectedModel.credentialReason}`
+                              : ''
+                          }`}
+                    </div>
+                  </div>
+                  <div className="pp-line">
+                    <span className="pp-key">版本</span>
+                    <div className="flex">v{selectedModel.version}</div>
+                  </div>
+                  {selectedModelOpenCodeGo ? (
+                    <div className="pp-line">
+                      <span className="pp-key">登录/安装指引</span>
+                      <div className="flex">{OPENCODE_GO_LOGIN_GUIDE}</div>
+                    </div>
+                  ) : null}
+                  {selectedModel.probe?.reason ? (
+                    <div className="pp-line">
+                      <span className="pp-key">探测信息</span>
+                      <div className="flex">{selectedModel.probe.reason}</div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="pp-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void toggleModel(selectedModel)}
+                  disabled={!!busy}
+                >
+                  {selectedModel.enabled ? '停用' : '启用'}
+                </button>
+                <span className="flex" />
+                <small className="page-inline-note">
+                  共 {items.length} 个模型
+                  {query || filter !== 'all' ? `，当前显示 ${visible.length} 个` : ''}
+                </small>
+              </div>
+            </div>
+          ) : (
+            <div className="page-empty">
+              <Cpu size={22} />
+              <b>{items.length ? '没有匹配的模型' : '暂无模型'}</b>
+              <span>
+                {items.length
+                  ? '调整搜索词或筛选条件。'
+                  : '通过供应商探测自动导入，或手动登记模型 ID 与能力；OpenCode Go 固定模型按本机 OpenCode CLI 检测结果自动显示，不在此手工登记。'}
+              </span>
+              {!items.length && canCreate ? (
+                <button type="button" className="btn primary" onClick={openCreate}>
+                  <Plus size={14} />
+                  添加模型
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
-      )}
-      <p className="page-muted" style={{ marginTop: 12 }}>
-        共 {items.length} 个模型{query || filter !== 'all' ? `，当前显示 ${visible.length} 个` : ''}。模型或供应商变更后会刷新新会话可选目标。
-      </p>
+      </div>
     </div>
   )
 }
@@ -1528,19 +2458,22 @@ export function ProvidersSettings() {
   const actions = useStudioActions()
   const [providers, setProviders] = useState<StudioProviderItem[]>([])
   const [models, setModels] = useState<StudioCatalogModelItem[]>([])
+  const [modelsKnown, setModelsKnown] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | 'on' | 'off' | 'ready'>('all')
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [removingId, setRemovingId] = useState<string | null>(null)
   const [probe, setProbe] = useState<ProbeState | null>(null)
   const [testResults, setTestResults] = useState<Record<string, StudioProviderTestResult>>({})
   const [formError, setFormError] = useState('')
+  const [actionError, setActionError] = useState<{ providerId: string; message: string } | null>(null)
 
   const [fName, setFName] = useState('')
-  const [fProtocol, setFProtocol] = useState<StudioProviderProtocol>('openai-compatible')
+  const [fProtocol, setFProtocol] = useState<StudioProviderProtocol>(SUPPORTED_PROTOCOL)
   const [fEndpoint, setFEndpoint] = useState('')
   const [fCredentialRef, setFCredentialRef] = useState('')
   const [fEnabled, setFEnabled] = useState(true)
@@ -1552,10 +2485,11 @@ export function ProvidersSettings() {
       try {
         const [providerResult, modelResult] = await Promise.all([
           listStudioProviders(),
-          listStudioModels().catch(() => ({ items: [] as StudioCatalogModelItem[] })),
+          listStudioModels().catch(() => null),
         ])
         setProviders(Array.isArray(providerResult.items) ? providerResult.items : [])
-        setModels(Array.isArray(modelResult.items) ? modelResult.items : [])
+        setModels(Array.isArray(modelResult?.items) ? modelResult.items : [])
+        setModelsKnown(modelResult !== null)
         setLoadError('')
       } catch (caught) {
         const message = errorText(caught)
@@ -1579,7 +2513,14 @@ export function ProvidersSettings() {
       if (filter === 'off' && provider.enabled) return false
       if (filter === 'ready' && provider.credentialState === 'missing') return false
       if (!term) return true
-      return [provider.name, provider.protocol, provider.endpoint, provider.id, provider.credentialState]
+      return [
+        provider.name,
+        protocolLabel(provider.protocol),
+        provider.endpoint,
+        provider.endpointRedacted ?? '',
+        provider.id,
+        provider.credentialState,
+      ]
         .join(' ')
         .toLowerCase()
         .includes(term)
@@ -1599,8 +2540,9 @@ export function ProvidersSettings() {
   const openCreate = () => {
     setEditing('new')
     setFormError('')
+    setActionError(null)
     setFName('')
-    setFProtocol('openai-compatible')
+    setFProtocol(SUPPORTED_PROTOCOL)
     setFEndpoint('')
     setFCredentialRef('')
     setFEnabled(true)
@@ -1609,9 +2551,12 @@ export function ProvidersSettings() {
   const openEdit = (provider: StudioProviderItem) => {
     setEditing(provider.id)
     setFormError('')
+    setActionError(null)
     setFName(provider.name)
-    setFProtocol((provider.protocol as StudioProviderProtocol) ?? 'openai-compatible')
-    setFEndpoint(provider.endpoint)
+    // Unsupported legacy protocols are migrated to OpenAI compatible when the form is saved.
+    setFProtocol(SUPPORTED_PROTOCOL)
+    // Leave the address empty so a redacted display value can never overwrite the real stored endpoint.
+    setFEndpoint('')
     setFCredentialRef('')
     setFEnabled(provider.enabled)
   }
@@ -1620,60 +2565,152 @@ export function ProvidersSettings() {
     event.preventDefault()
     if (busy) return
     const name = fName.trim()
-    const endpoint = fEndpoint.trim()
+    const endpointInput = fEndpoint.trim()
+    const credentialRef = fCredentialRef.trim()
+    const isEdit = editing !== 'new'
+    const target = isEdit ? providers.find((item) => item.id === editing) : null
     if (!name || name.length > 80) {
       setFormError('请填写 1 到 80 个字符的供应商名称。')
       return
     }
-    if (!endpoint || !isHttpUrl(endpoint)) {
-      setFormError('请填写完整的 HTTP(S) 服务地址，例如 https://api.example.com/v1。')
+    if (looksLikePlaintextSecret(name)) {
+      setFormError('供应商名称中疑似包含明文密钥，请移除密钥；设置页不接收或保存任何明文密钥。')
       return
     }
-    if (fCredentialRef.trim().length > 200) {
-      setFormError('凭据引用名称过长。')
+    if (fProtocol !== SUPPORTED_PROTOCOL) {
+      setFormError('当前仅支持 OpenAI 兼容协议，请将协议改为 OpenAI 兼容后保存。')
       return
     }
-    const credentialRef = fCredentialRef.trim()
+    if (credentialRef.length > 200) {
+      setFormError('凭据引用过长；仅填写 env:MATRIX_STUDIO_KEY_<NAME> 形式的环境变量引用。')
+      return
+    }
+    if (isEdit && !target) {
+      setFormError('供应商已不存在，请刷新后重试。')
+      return
+    }
+    const endpointToSend = endpointInput || undefined
+    if (!isEdit && !endpointToSend) {
+      setFormError('请填写完整的服务地址，例如本机 http://127.0.0.1:8080/v1 或外部 https://api.example.com/v1。')
+      return
+    }
+    const inspected = endpointToSend
+      ? inspectEndpoint(endpointToSend)
+      : inspectEndpoint(target ? providerDisplayEndpoint(target) : '')
+    if (endpointToSend && inspected.kind === 'invalid') {
+      setFormError(inspected.error || '服务地址格式无效。')
+      return
+    }
+    const refIssue = credentialRef ? credentialRefError(credentialRef) : ''
+    if (refIssue) {
+      setFormError(refIssue)
+      return
+    }
+    let credentialAction: 'keep' | 'set' | 'clear' = 'keep'
+    if (inspected.kind === 'local') {
+      // Loopback HTTP works without a key; an env credential reference is also allowed when the local
+      // server requires Bearer auth. Switching an existing external provider to loopback clears the old ref.
+      const targetWasLocal =
+        !!target && inspectEndpoint(providerDisplayEndpoint(target)).kind === 'local'
+      if (credentialRef) {
+        credentialAction = 'set'
+      } else if (
+        isEdit &&
+        target &&
+        endpointToSend &&
+        !targetWasLocal &&
+        target.credentialState !== 'unneeded'
+      ) {
+        credentialAction = 'clear'
+      } else {
+        credentialAction = 'keep'
+      }
+    } else if (inspected.kind === 'https') {
+      const hasExistingReadyCredential = !!target && target.credentialState === 'ready'
+      if (!credentialRef) {
+        if (endpointToSend) {
+          setFormError(
+            '外部 HTTPS 地址必须与后端环境变量 MATRIX_STUDIO_URL_<NAME> 的完整 base URL 一致。请同时填写匹配的 env:MATRIX_STUDIO_KEY_<NAME> 凭据引用。',
+          )
+          return
+        }
+        if (!hasExistingReadyCredential) {
+          setFormError(
+            '外部 HTTPS 供应商必须填写 env:MATRIX_STUDIO_KEY_<NAME> 凭据引用，并在后端设置 MATRIX_STUDIO_URL_<NAME> 与 MATRIX_STUDIO_KEY_<NAME>。',
+          )
+          return
+        }
+        credentialAction = 'keep'
+      } else {
+        credentialAction = 'set'
+      }
+    } else if (credentialRef) {
+      // Existing address is opaque/redacted and left unchanged: validate the new reference shape only.
+      credentialAction = 'set'
+    }
+    const payloadBase = {
+      name,
+      protocol: SUPPORTED_PROTOCOL,
+      enabled: fEnabled,
+    }
     setBusy('save')
     setFormError('')
+    setActionError(null)
     try {
-      if (editing === 'new') {
+      if (!isEdit) {
         const payload = {
-          name,
-          protocol: fProtocol,
-          endpoint,
-          ...(credentialRef ? { credentialRef } : {}),
-          enabled: fEnabled,
+          ...payloadBase,
+          endpoint: endpointToSend!,
+          ...(credentialAction === 'set' ? { credentialRef } : {}),
         }
         const result = await createStudioProvider(payload, keys.keyFor(JSON.stringify(payload)))
         keys.reset()
-        actions.showToast('供应商已添加', `${result.item.name} · ${protocolLabel(result.item.protocol)}`, 'ok')
+        setSelectedId(result.item.id)
+        const credentialMissing = result.item.credentialState === 'missing'
+        actions.showToast(
+          credentialMissing ? '供应商已添加，但凭据不可用' : '供应商已添加',
+          credentialMissing
+            ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再测试连接。'
+            : `${result.item.name} · ${protocolLabel(result.item.protocol)} · 下一步：测试连接`,
+          credentialMissing ? 'warn' : 'ok',
+        )
       } else {
-        const target = providers.find((item) => item.id === editing)
-        if (!target) throw new Error('供应商已不存在，请刷新后重试。')
         const payload: StudioProviderUpdateInput = {
-          expectedVersion: target.version,
-          name,
-          protocol: fProtocol,
-          endpoint,
-          enabled: fEnabled,
-          ...(credentialRef ? { credentialRef } : {}),
+          expectedVersion: target!.version,
+          ...payloadBase,
+          ...(endpointToSend ? { endpoint: endpointToSend } : {}),
+          ...(credentialAction === 'set' ? { credentialRef } : {}),
+          ...(credentialAction === 'clear' ? { credentialRef: null } : {}),
         }
         const result = await updateStudioProvider(
-          target.id,
+          target!.id,
           payload,
-          keys.keyFor(JSON.stringify([target.id, payload])),
+          keys.keyFor(JSON.stringify([target!.id, payload])),
         )
         keys.reset()
-        if (probe?.providerId === target.id) setProbe(null)
-        actions.showToast('供应商已保存', result.item.name, 'ok')
+        if (probe?.providerId === target!.id) setProbe(null)
+        setTestResults((current) => {
+          const next = { ...current }
+          delete next[target!.id]
+          return next
+        })
+        setSelectedId(result.item.id)
+        const credentialMissing = result.item.credentialState === 'missing'
+        actions.showToast(
+          credentialMissing ? '供应商已保存，但凭据不可用' : '供应商已保存',
+          credentialMissing
+            ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再重新测试连接。'
+            : `${result.item.name} · 下一步：重新测试连接并探测模型`,
+          credentialMissing ? 'warn' : 'ok',
+        )
       }
       setEditing(null)
       await load(true)
       await actions.refreshTargets()
     } catch (caught) {
       const message = errorText(caught)
-      setFormError(message)
+      const hint = actionErrorHint(caught)
+      setFormError(hint && !message.includes(hint) ? `${message} ${hint}` : message)
       actions.showToast('保存失败', message, 'error')
       if ((caught as { status?: number }).status === 409) void load(true)
     } finally {
@@ -1684,17 +2721,33 @@ export function ProvidersSettings() {
   async function toggleProvider(provider: StudioProviderItem) {
     if (busy) return
     setBusy(`toggle:${provider.id}`)
+    setActionError(null)
     try {
       await updateStudioProvider(
         provider.id,
         { expectedVersion: provider.version, enabled: !provider.enabled },
         newClientKey('studio-provider'),
       )
+      setTestResults((current) => {
+        const next = { ...current }
+        delete next[provider.id]
+        return next
+      })
       await load(true)
       await actions.refreshTargets()
-      actions.showToast(provider.enabled ? '供应商已停用' : '供应商已启用', provider.name, 'ok')
+      actions.showToast(
+        provider.enabled ? '供应商已停用' : '供应商已启用',
+        provider.enabled ? provider.name : `${provider.name} · 下一步：测试连接并探测模型`,
+        'ok',
+      )
     } catch (caught) {
-      actions.showToast('操作失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      const hint = actionErrorHint(caught)
+      setActionError({
+        providerId: provider.id,
+        message: hint && !message.includes(hint) ? `${message} ${hint}` : message,
+      })
+      actions.showToast('操作失败', message, 'error')
       void load(true)
     } finally {
       setBusy('')
@@ -1703,18 +2756,33 @@ export function ProvidersSettings() {
 
   async function testProvider(provider: StudioProviderItem) {
     if (busy) return
+    if (!protocolSupported(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
+      setActionError({
+        providerId: provider.id,
+        message: `当前协议（${protocolLabel(provider.protocol)}）尚未接入，无法测试。请先编辑并改为 OpenAI 兼容。`,
+      })
+      return
+    }
     setBusy(`test:${provider.id}`)
+    setActionError(null)
     try {
       const result = await testStudioProvider(provider.id, newClientKey('studio-provider-test'))
       setTestResults((current) => ({ ...current, [provider.id]: result }))
-      const ok = result.state === 'ok'
+      const demo = isDemoTestResult(result)
+      const ok = result.state === 'ok' && !demo && !result.reason
+      const detail = result.reason || result.hint || `${provider.name} · ${testStateLabel(result.state)}`
       actions.showToast(
-        ok ? '连接测试通过' : '连接测试未通过',
-        result.reason || `${provider.name} · ${testStateLabel(result.state)}`,
+        demo ? '连接测试返回演示结果' : ok ? '连接测试通过' : '连接测试未通过',
+        detail,
         ok ? 'ok' : 'warn',
       )
+      if (!ok) setActionError({ providerId: provider.id, message: detail })
     } catch (caught) {
-      actions.showToast('测试失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      const hint = actionErrorHint(caught)
+      const detail = hint && !message.includes(hint) ? `${message} ${hint}` : message
+      setActionError({ providerId: provider.id, message: detail })
+      actions.showToast('测试失败', message, 'error')
     } finally {
       setBusy('')
     }
@@ -1722,8 +2790,17 @@ export function ProvidersSettings() {
 
   async function probeProvider(provider: StudioProviderItem) {
     if (busy) return
+    if (!protocolSupported(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
+      setActionError({
+        providerId: provider.id,
+        message: `当前协议（${protocolLabel(provider.protocol)}）尚未接入，无法探测。请先编辑并改为 OpenAI 兼容。`,
+      })
+      return
+    }
     setBusy(`probe:${provider.id}`)
     setRemovingId(null)
+    setActionError(null)
+    setProbe(null)
     try {
       const result = await probeStudioProvider(
         provider.id,
@@ -1731,17 +2808,37 @@ export function ProvidersSettings() {
         newClientKey('studio-provider-probe'),
       )
       const items = Array.isArray(result.items) ? result.items : []
+      const demo = isDemoProbeResult(result, items)
+      const emptyList = items.length === 0
+      const ok = result.state === 'ok' && !demo && !result.reason && !emptyList
       setProbe({
         providerId: provider.id,
         result: { ...result, items },
         selected: items.filter((item) => !item.imported).map((item) => item.code),
       })
+      const emptyMessage =
+        '供应商未返回任何模型。请确认服务地址指向 OpenAI 兼容 base URL（通常以 /v1 结尾），且服务已加载模型。'
       const message = result.reason
         ? result.reason
-        : `发现 ${items.length} 个模型（${items.filter((item) => !item.imported).length} 个待导入）`
-      actions.showToast('探测完成', message, result.reason ? 'warn' : 'ok')
+        : result.hint
+          ? result.hint
+          : emptyList
+            ? emptyMessage
+            : `发现 ${items.length} 个模型（${items.filter((item) => !item.imported).length} 个待导入）`
+      actions.showToast(
+        demo ? '探测返回演示数据' : ok ? '探测完成' : '探测未通过',
+        message,
+        ok ? 'ok' : 'warn',
+      )
+      if (!ok) setActionError({ providerId: provider.id, message })
     } catch (caught) {
-      actions.showToast('探测失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      const hint = actionErrorHint(caught)
+      setActionError({
+        providerId: provider.id,
+        message: hint && !message.includes(hint) ? `${message} ${hint}` : message,
+      })
+      actions.showToast('探测失败', message, 'error')
       if ((caught as { status?: number }).status === 409) void load(true)
     } finally {
       setBusy('')
@@ -1772,6 +2869,7 @@ export function ProvidersSettings() {
     if (busy || !probe || probe.providerId !== provider.id) return
     if (!probe.result.probeId || probe.selected.length === 0) return
     setBusy(`import:${provider.id}`)
+    setActionError(null)
     try {
       const imported = await importStudioProviderModels(
         provider.id,
@@ -1782,17 +2880,35 @@ export function ProvidersSettings() {
         },
         newClientKey('studio-provider-import'),
       )
-      const count = Array.isArray(imported.items) ? imported.items.length : probe.selected.length
-      actions.showToast(
-        '已导入模型',
-        `导入 ${count} 个，跳过 ${imported.skipped ?? 0} 个重复项`,
-        'ok',
-      )
+      const importedItems = Array.isArray(imported.items) ? imported.items : []
+      const count = importedItems.length
+      const skipped = imported.skipped ?? 0
+      const demoCount = importedItems.filter((item) => isDemoModel(item, provider)).length
       setProbe(null)
       await load(true)
+      // Refresh the global target directory immediately so imported models appear in session pickers without restart.
       await actions.refreshTargets()
+      if (count === 0) {
+        actions.showToast(
+          '没有导入新模型',
+          skipped > 0 ? `所选模型均已存在，跳过 ${skipped} 个重复项。` : '后端未返回新导入的模型，请重新探测后重试。',
+          'warn',
+        )
+      } else {
+        actions.showToast(
+          demoCount > 0 ? '已导入演示模型' : '已导入模型',
+          `导入 ${count} 个，跳过 ${skipped} 个重复项${demoCount > 0 ? `（其中 ${demoCount} 个为演示模型，非真实供应商）` : ''}。已刷新会话可选目标。`,
+          demoCount > 0 ? 'warn' : 'ok',
+        )
+      }
     } catch (caught) {
-      actions.showToast('导入失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      const hint = actionErrorHint(caught)
+      setActionError({
+        providerId: provider.id,
+        message: hint && !message.includes(hint) ? `${message} ${hint}` : message,
+      })
+      actions.showToast('导入失败', message, 'error')
       if ((caught as { status?: number }).status === 409) {
         setProbe(null)
         void load(true)
@@ -1805,6 +2921,7 @@ export function ProvidersSettings() {
   async function removeProvider(provider: StudioProviderItem) {
     if (busy) return
     setBusy(`delete:${provider.id}`)
+    setActionError(null)
     try {
       await deleteStudioProvider(provider.id, provider.version, newClientKey('studio-provider'))
       setRemovingId(null)
@@ -1819,7 +2936,15 @@ export function ProvidersSettings() {
       await actions.refreshTargets()
       actions.showToast('供应商已删除', provider.name, 'ok')
     } catch (caught) {
-      actions.showToast('删除失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      const code = (caught as { code?: string }).code
+      const hint =
+        code === 'RESOURCE_IN_USE'
+          ? '请先到「模型」中删除或迁移该供应商下的关联模型，再删除供应商。'
+          : actionErrorHint(caught)
+      const detail = hint && !message.includes(hint) ? `${message} ${hint}` : message
+      setActionError({ providerId: provider.id, message: detail })
+      actions.showToast('删除失败', message, 'error')
       void load(true)
     } finally {
       setBusy('')
@@ -1829,40 +2954,65 @@ export function ProvidersSettings() {
   const renderProbePanel = (provider: StudioProviderItem) => {
     if (!probe || probe.providerId !== provider.id) return null
     const selectable = probe.result.items.filter((item) => !item.imported)
+    const probeDemo = isDemoProbeResult(probe.result, probe.result.items)
+    const expiresAt = Date.parse(probe.result.expiresAt)
     return (
       <div className="page-probe">
         <div className="between">
-          <b>探测结果 · {probe.result.items.length} 个模型</b>
-          <small>批次有效至 {new Date(probe.result.expiresAt).toLocaleString('zh-CN', { hour12: false })}</small>
+          <b>
+            探测结果 · {probe.result.items.length} 个模型
+            {probeDemo ? ' · 演示数据' : ''}
+            {probe.result.state && probe.result.state !== 'ok'
+              ? ` · ${testStateLabel(probe.result.state)}`
+              : ''}
+          </b>
+          <small>
+            {Number.isFinite(expiresAt)
+              ? `批次有效至 ${new Date(expiresAt).toLocaleString('zh-CN', { hour12: false })}`
+              : '批次有效期未知'}
+          </small>
         </div>
-        {probe.result.reason ? (
-          <p className="page-notice page-notice--warn">{probe.result.reason}</p>
+        {probeDemo ? (
+          <p className="page-notice page-notice--warn" role="status">
+            以下为演示/占位数据，不代表真实供应商已连接或这些模型真实可用；导入后会标记为演示模型。
+          </p>
+        ) : null}
+        {probe.result.reason || probe.result.hint ? (
+          <p className="page-notice page-notice--warn" role="alert">
+            {probe.result.reason || probe.result.hint}
+          </p>
         ) : null}
         {probe.result.items.length === 0 ? (
-          <p className="page-muted">供应商没有返回可用模型。</p>
+          <p className="page-muted">供应商没有返回可用模型。请检查服务地址、凭据引用与后端环境变量后重新探测。</p>
         ) : (
           <div className="page-probe-list">
-            {probe.result.items.map((item) => (
-              <label
-                className={`cat-check page-probe-item ${item.imported ? 'is-imported' : ''}`}
-                key={item.code}
-              >
-                <input
-                  type="checkbox"
-                  disabled={item.imported || busy === `import:${provider.id}`}
-                  checked={item.imported || probe.selected.includes(item.code)}
-                  onChange={() => toggleProbeCode(item.code)}
-                />
-                <span className="stack">
-                  <b>{item.name || item.code}</b>
-                  <small>
-                    <code>{item.code}</code>
-                    {item.imported ? ' · 已导入' : ''}
-                    {probeCapabilities(item) ? ` · ${probeCapabilities(item)}` : ''}
-                  </small>
-                </span>
-              </label>
-            ))}
+            {probe.result.items.map((item) => {
+              const itemDemo = probeDemo || item.demo === true || isDemoSource(item.source)
+              return (
+                <label
+                  className={`cat-check page-probe-item ${item.imported ? 'is-imported' : ''}`}
+                  key={item.code}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={item.imported || busy === `import:${provider.id}`}
+                    checked={item.imported || probe.selected.includes(item.code)}
+                    onChange={() => toggleProbeCode(item.code)}
+                  />
+                  <span className="stack">
+                    <b>
+                      {item.name || item.code}
+                      {itemDemo ? ' · 演示模型' : ''}
+                    </b>
+                    <small>
+                      <code>{item.code}</code>
+                      {item.imported ? ' · 已导入' : ''}
+                      {probeCapabilities(item) ? ` · ${probeCapabilities(item)}` : ''}
+                    </small>
+                  </span>
+                </label>
+              )
+            })}
           </div>
         )}
         <div className="row page-probe-actions">
@@ -1907,328 +3057,735 @@ export function ProvidersSettings() {
   }
 
   const editingProvider = editing && editing !== 'new' ? providers.find((item) => item.id === editing) : null
+  const selectedProvider = visible.find((provider) => provider.id === selectedId) ?? visible[0] ?? null
+  const editingEndpointDisplay = editingProvider ? providerDisplayEndpoint(editingProvider) : ''
+  const editingCredentialRef = providerVisibleCredentialRef(editingProvider)
+  const pendingEnvName = credentialEnvName(fCredentialRef)
+  const selectedProviderOpenCodeGo = isOpenCodeGoProviderItem(selectedProvider)
+  const selectedProviderSupported =
+    !!selectedProvider &&
+    (selectedProviderOpenCodeGo ||
+      (protocolSupported(selectedProvider.protocol) && selectedProvider.supported !== false))
+  const selectedProviderDemo = isDemoProvider(selectedProvider)
+  const selectedTestResult = selectedProvider ? testResults[selectedProvider.id] : undefined
+  const goCliDetected: boolean | null = modelsKnown
+    ? models.some((model) => isOpenCodeGoModelItem(model, null))
+    : null
+  const selectedProviderError =
+    actionError && selectedProvider && actionError.providerId === selectedProvider.id
+      ? actionError.message
+      : ''
+  const selectedProbeBlocked =
+    !selectedProvider ||
+    !selectedProvider.enabled ||
+    !selectedProviderSupported ||
+    (!selectedProviderOpenCodeGo && selectedProvider.credentialState === 'missing')
 
   return (
-    <div className="cat-page">
-      <div className="page-toolbar">
-        <label className="page-search">
-          <Search size={15} />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索供应商名称、协议或地址"
-            aria-label="搜索供应商"
-          />
-        </label>
-        <select
-          value={filter}
-          onChange={(event) => setFilter(event.target.value as 'all' | 'on' | 'off' | 'ready')}
-          aria-label="筛选供应商"
-        >
-          <option value="all">全部供应商</option>
-          <option value="on">已启用</option>
-          <option value="off">已停用</option>
-          <option value="ready">凭据就绪</option>
-        </select>
-        <button
-          type="button"
-          className="icon"
-          aria-label="刷新供应商"
-          title="刷新供应商"
-          onClick={() => void load()}
-          disabled={loading}
-        >
-          <RefreshCw size={15} className={loading ? 'page-spin' : undefined} />
-        </button>
-        <button
-          type="button"
-          className="btn primary"
-          onClick={openCreate}
-          disabled={editing !== null || !!busy}
-        >
-          <Plus size={14} />
-          添加供应商
-        </button>
-      </div>
-
-      {loadError ? (
-        <p className="cat-notice warn" role="alert">
-          加载失败：{loadError}{' '}
-          <button type="button" className="btn" onClick={() => void load()}>
-            重试
-          </button>
-        </p>
-      ) : null}
-
-      {editing !== null ? (
-        <form className="cat-form page-form-card" onSubmit={submitProvider} autoComplete="off">
+    <div className="cat-page pp-page" data-page="providers">
+      <div className="pp-index">
+        <div className="pp-tools">
+          <label className="pp-search">
+            <Search size={15} />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索供应商名称、协议或地址"
+              aria-label="搜索供应商"
+              autoComplete="off"
+            />
+          </label>
           <div className="between">
-            <h3>
-              {editing === 'new' ? '添加供应商' : `编辑供应商 · ${editingProvider?.name ?? ''}`}
-            </h3>
-            <button
-              type="button"
-              className="icon"
-              aria-label="收起表单"
-              title="收起表单"
-              onClick={() => {
-                setEditing(null)
-                setFormError('')
-              }}
-              disabled={busy === 'save'}
+            <select
+              className="pp-filter"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value as 'all' | 'on' | 'off' | 'ready')}
+              aria-label="筛选供应商"
             >
-              <X size={16} />
-            </button>
-          </div>
-          {formError ? (
-            <p className="cat-notice warn" role="alert">
-              {formError}
-            </p>
-          ) : null}
-          <div className="cat-pair">
-            <label className="cat-field">
-              <span>名称</span>
-              <input
-                value={fName}
-                onChange={(event) => setFName(event.target.value)}
-                maxLength={80}
-                required
-                placeholder="例如 团队 OpenAI 网关"
-                disabled={busy === 'save'}
-              />
-            </label>
-            <label className="cat-field">
-              <span>协议</span>
-              <select
-                value={fProtocol}
-                onChange={(event) => setFProtocol(event.target.value as StudioProviderProtocol)}
-                disabled={busy === 'save'}
-              >
-                {PROTOCOL_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <label className="cat-field">
-            <span>服务地址（Endpoint）</span>
-            <input
-              value={fEndpoint}
-              onChange={(event) => setFEndpoint(event.target.value)}
-              placeholder={
-                fProtocol === 'ollama'
-                  ? 'http://127.0.0.1:11434/v1'
-                  : 'https://api.example.com/v1'
-              }
-              maxLength={2048}
-              required
-              disabled={busy === 'save'}
-            />
-          </label>
-          <label className="cat-field">
-            <span>凭据引用（可选）</span>
-            <input
-              value={fCredentialRef}
-              onChange={(event) => setFCredentialRef(event.target.value)}
-              placeholder={
-                editing !== 'new'
-                  ? '留空则保持不变；填写新的凭据引用可更新'
-                  : '例如 env:OPENAI_API_KEY 或本地凭据名称'
-              }
-              maxLength={200}
-              disabled={busy === 'save'}
-            />
-            <small>
-              只填写凭据引用名称，不要在此粘贴明文密钥。
-              {editing !== 'new' && editingProvider?.credentialState === 'missing'
-                ? ' 当前供应商缺少凭据。'
-                : ''}
-            </small>
-          </label>
-          <label className="cat-check">
-            <input
-              type="checkbox"
-              checked={fEnabled}
-              onChange={(event) => setFEnabled(event.target.checked)}
-              disabled={busy === 'save'}
-            />
-            启用该供应商
-          </label>
-          <div className="cat-footer">
+              <option value="all">全部供应商</option>
+              <option value="on">已启用</option>
+              <option value="off">已停用</option>
+              <option value="ready">凭据就绪</option>
+            </select>
             <button
               type="button"
               className="btn"
-              onClick={() => {
-                setEditing(null)
-                setFormError('')
-              }}
-              disabled={busy === 'save'}
+              onClick={openCreate}
+              disabled={editing !== null || !!busy}
             >
-              取消
-            </button>
-            <button type="submit" className="btn primary" disabled={busy === 'save'}>
-              {busy === 'save' ? '保存中…' : editing === 'new' ? '添加供应商' : '保存'}
-            </button>
-          </div>
-        </form>
-      ) : null}
-
-      {loading && providers.length === 0 ? (
-        <LoadingLine label="加载供应商…" />
-      ) : visible.length === 0 ? (
-        <div className="page-empty">
-          <Globe size={22} />
-          <b>{providers.length ? '没有匹配的供应商' : '暂无供应商'}</b>
-          <span>
-            {providers.length
-              ? '调整搜索词或筛选条件。'
-              : '添加 OpenAI 兼容、Anthropic、Gemini 或 Ollama 供应商后即可探测并导入模型。'}
-          </span>
-          {!providers.length ? (
-            <button type="button" className="btn primary" onClick={openCreate}>
               <Plus size={14} />
               添加供应商
             </button>
-          ) : null}
+          </div>
         </div>
-      ) : (
-        <div className="pref-group">
+        <div className="pp-list" aria-label="供应商目录">
+          {loading && providers.length === 0 ? <LoadingLine label="加载供应商…" /> : null}
+          {!loading && visible.length === 0 ? (
+            <p className="pp-empty">{providers.length ? '没有匹配的供应商' : '暂无供应商'}</p>
+          ) : null}
           {visible.map((provider) => {
-            const providerModels = modelsByProvider.get(provider.id) ?? []
+            const current = editing === null && selectedProvider?.id === provider.id
             const testResult = testResults[provider.id]
-            const names = providerModels
-              .slice(0, 3)
-              .map((model) => model.name)
-              .join('、')
-            const more = providerModels.length > 3 ? ` 等 ${providerModels.length} 个` : ''
+            const openCodeGo = isOpenCodeGoProviderItem(provider)
+            const supported =
+              openCodeGo || (protocolSupported(provider.protocol) && provider.supported !== false)
+            const demo = isDemoProvider(provider)
+            const testDemo = !!testResult && isDemoTestResult(testResult)
+            const probeBlocked = openCodeGo
+              ? !provider.enabled
+              : !provider.enabled || !supported || provider.credentialState === 'missing'
+            const displayEndpoint = providerDisplayEndpoint(provider)
             return (
-              <div className="cat-row" key={provider.id}>
-                <span className="avatar page-avatar-blue">
-                  <Globe size={16} />
-                </span>
-                <div className="flex stack page-row-main">
-                  <div className="row page-row-title">
-                    <b>{provider.name}</b>
-                    <Pill tone={provider.enabled ? 'ok' : 'muted'}>
-                      {provider.enabled ? '已启用' : '已停用'}
-                    </Pill>
-                    <Pill tone={credentialTone(provider.credentialState)}>
-                      凭据：{credentialLabel(provider.credentialState)}
-                    </Pill>
-                  </div>
-                  <small>
-                    {protocolLabel(provider.protocol)} · <code>{provider.endpoint}</code>
-                  </small>
-                  <div className="chip-row">
-                    {providerModels.length > 0 ? (
-                      <Pill tone="info">
-                        {providerModels.length} 个模型 · {names}
-                        {more}
-                      </Pill>
-                    ) : (
-                      <span className="page-inline-note">尚未关联模型</span>
-                    )}
-                    {testResult ? (
-                      <Pill
-                        tone={testResult.state === 'ok' ? 'ok' : 'warn'}
-                        title={testResult.reason ?? undefined}
+              <div className={`pp-entry ${current ? 'pp-selected' : ''}`} key={provider.id}>
+                <button
+                  type="button"
+                  className="pp-pick"
+                  aria-current={current ? 'true' : undefined}
+                  title={
+                    openCodeGo
+                      ? `${provider.name} · ${OPENCODE_GO_SOURCE_LABEL}`
+                      : `${provider.name} · ${protocolLabel(provider.protocol)} · ${displayEndpoint}${demo ? ' · 演示数据' : ''}`
+                  }
+                  onClick={() => {
+                    setSelectedId(provider.id)
+                    setEditing(null)
+                    setFormError('')
+                    setRemovingId(null)
+                    setActionError(null)
+                    if (probe && probe.providerId !== provider.id) setProbe(null)
+                  }}
+                >
+                  <span className="avatar page-avatar-blue">
+                    <Globe size={16} />
+                  </span>
+                  <span className="stack flex">
+                    <b className="ellipsis">{openCodeGo ? 'OpenCode Go' : provider.name}</b>
+                    <small className="ellipsis">
+                      {openCodeGo
+                        ? OPENCODE_GO_SOURCE_LABEL
+                        : `${protocolLabel(provider.protocol)} · ${displayEndpoint.replace(/^https?:\/\//, '')}`}
+                    </small>
+                  </span>
+                  {!provider.enabled ? (
+                    <small>已停用</small>
+                  ) : openCodeGo ? (
+                    testResult ? (
+                      <small
+                        className={
+                          testResult.state === 'ok' && !testResult.reason ? 'ok' : 'warn'
+                        }
                       >
-                        连接测试：{testStateLabel(testResult.state)}
-                        {testResult.reason ? ` · ${testResult.reason}` : ''}
-                      </Pill>
-                    ) : null}
-                    <small className="page-inline-note">v{provider.version}</small>
-                  </div>
-                </div>
-                <div className="cat-actions page-row-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void testProvider(provider)}
-                    disabled={!!busy}
-                  >
-                    {busy === `test:${provider.id}` ? (
-                      <Loader2 className="page-spin" size={14} />
+                        {testStateLabel(testResult.state)}
+                      </small>
                     ) : (
-                      <Activity size={14} />
-                    )}
-                    {busy === `test:${provider.id}` ? '测试中…' : '测试'}
-                  </button>
+                      <small>本机登录</small>
+                    )
+                  ) : !supported ? (
+                    <small className="warn">协议未支持</small>
+                  ) : demo ? (
+                    <small className="warn">演示数据</small>
+                  ) : provider.credentialState === 'missing' ? (
+                    <small className="warn">缺少凭据</small>
+                  ) : testResult ? (
+                    <small
+                      className={
+                        testResult.state === 'ok' && !testDemo && !testResult.reason ? 'ok' : 'warn'
+                      }
+                    >
+                      {testDemo ? '演示结果' : testStateLabel(testResult.state)}
+                    </small>
+                  ) : null}
+                </button>
+                {current ? null : (
                   <button
                     type="button"
-                    className="btn"
-                    onClick={() => void probeProvider(provider)}
-                    disabled={!!busy || editing !== null}
-                    title="探测可用模型并选择导入"
+                    className="icon pp-quick"
+                    title={
+                      openCodeGo
+                        ? '探测本机 OpenCode Go 可用模型'
+                        : !supported
+                          ? '供应商协议暂不支持'
+                          : !provider.enabled
+                            ? '供应商已停用，无法探测'
+                            : provider.credentialState === 'missing'
+                              ? '缺少凭据引用，无法探测'
+                              : '探测模型'
+                    }
+                    aria-label={`探测供应商 ${provider.name}`}
+                    onClick={() => {
+                      setSelectedId(provider.id)
+                      setEditing(null)
+                      void probeProvider(provider)
+                    }}
+                    disabled={!!busy || probeBlocked}
                   >
                     {busy === `probe:${provider.id}` ? (
-                      <Loader2 className="page-spin" size={14} />
+                      <Loader2 className="page-spin" size={15} />
                     ) : (
-                      <Search size={14} />
+                      <Search size={15} />
                     )}
-                    {busy === `probe:${provider.id}` ? '探测中…' : '探测模型'}
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => openEdit(provider)}
-                    disabled={!!busy}
-                  >
-                    <Pencil size={14} />
-                    编辑
-                  </button>
-                  <PrefSwitch
-                    checked={provider.enabled}
-                    label={
-                      provider.enabled ? `停用供应商 ${provider.name}` : `启用供应商 ${provider.name}`
-                    }
-                    onChange={() => void toggleProvider(provider)}
-                    disabled={!!busy}
-                  />
-                  {removingId === provider.id ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setRemovingId(null)}
-                        disabled={!!busy}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        className="btn page-danger"
-                        onClick={() => void removeProvider(provider)}
-                        disabled={!!busy}
-                      >
-                        {busy === `delete:${provider.id}` ? '删除中…' : '确认删除'}
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn page-danger"
-                      aria-label={`删除供应商 ${provider.name}`}
-                      title="删除供应商"
-                      onClick={() => setRemovingId(provider.id)}
-                      disabled={!!busy}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                </div>
-                {renderProbePanel(provider)}
+                )}
               </div>
             )
           })}
         </div>
-      )}
-      <p className="page-muted" style={{ marginTop: 12 }}>
-        共 {providers.length} 个供应商、{models.length} 个模型。删除前请先处理其关联模型；变更会刷新新会话可选目标。
-      </p>
+        <button
+          type="button"
+          className="pp-bottom"
+          onClick={() => actions.openSettings('models')}
+        >
+          <Cpu size={15} />
+          查看模型
+        </button>
+      </div>
+
+      <div className="pp-main">
+        <div className="pp-width">
+          {loadError ? (
+            <p className="cat-notice warn" role="alert">
+              加载失败：{loadError}{' '}
+              <button type="button" className="btn" onClick={() => void load()}>
+                重试
+              </button>
+            </p>
+          ) : null}
+          <OpenCodeGoGuide cliDetected={goCliDetected} />
+
+          {editing !== null ? (
+            <form className="cat-form pp-editor" onSubmit={submitProvider} autoComplete="off">
+              <div className="pp-edit-title">
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="返回供应商详情"
+                  title="返回供应商详情"
+                  onClick={() => {
+                    setEditing(null)
+                    setFormError('')
+                  }}
+                  disabled={busy === 'save'}
+                >
+                  <ArrowLeft size={16} />
+                </button>
+                <strong>
+                  {editing === 'new' ? '添加供应商' : `编辑供应商 · ${editingProvider?.name ?? ''}`}
+                </strong>
+              </div>
+              {formError ? (
+                <p className="cat-notice warn" role="alert">
+                  {formError}
+                </p>
+              ) : null}
+              <div className="cat-pair">
+                <label className="cat-field">
+                  <span>名称</span>
+                  <input
+                    value={fName}
+                    onChange={(event) => setFName(event.target.value)}
+                    maxLength={80}
+                    required
+                    placeholder="例如 本机推理服务 / 团队 OpenAI 网关"
+                    disabled={busy === 'save'}
+                  />
+                </label>
+                <label className="cat-field">
+                  <span>协议</span>
+                  <select
+                    value={fProtocol}
+                    onChange={(event) => setFProtocol(event.target.value as StudioProviderProtocol)}
+                    disabled={busy === 'save'}
+                  >
+                    {PROTOCOL_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <small>
+                    当前仅支持 OpenAI 兼容协议；Anthropic、Gemini、Ollama 尚未接入，不可用于测试、探测或对话。
+                    {editingProvider && !protocolSupported(editingProvider.protocol)
+                      ? ` 原协议 ${protocolLabel(editingProvider.protocol)} 将在保存时改为 OpenAI 兼容。`
+                      : ''}
+                  </small>
+                </label>
+              </div>
+              <label className="cat-field">
+                <span>
+                  服务地址（Endpoint）
+                  {editing !== 'new' ? ' · 留空保持不变' : ''}
+                </span>
+                <input
+                  value={fEndpoint}
+                  onChange={(event) => setFEndpoint(event.target.value)}
+                  placeholder={
+                    editing !== 'new'
+                      ? editingEndpointDisplay
+                        ? `留空保持现有地址（可能已脱敏）：${editingEndpointDisplay}`
+                        : '留空保持现有地址'
+                      : 'http://127.0.0.1:8080/v1 或 https://api.example.com/v1'
+                  }
+                  maxLength={2048}
+                  required={editing === 'new'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy === 'save'}
+                />
+                <small>
+                  {editing !== 'new'
+                    ? '为避免脱敏地址覆盖真实地址，编辑时不会预填现有地址；只有填写新地址才会更新。'
+                    : '本机仅支持 http://127.0.0.1:<端口>/v1；外部服务必须使用 HTTPS，且地址需与后端 MATRIX_STUDIO_URL_<NAME> 完全一致。'}
+                </small>
+              </label>
+              <label className="cat-field">
+                <span>凭据引用（仅环境变量引用，可选）</span>
+                <input
+                  value={fCredentialRef}
+                  onChange={(event) => setFCredentialRef(event.target.value)}
+                  placeholder={
+                    editing !== 'new'
+                      ? '留空保持不变；填写 env:MATRIX_STUDIO_KEY_<NAME> 可更新'
+                      : '外部 HTTPS 必填：env:MATRIX_STUDIO_KEY_<NAME>；本机无需密钥可留空'
+                  }
+                  maxLength={200}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy === 'save'}
+                />
+                <small>
+                  只接受 <code>env:MATRIX_STUDIO_KEY_&lt;NAME&gt;</code> 形式的环境变量引用，绝不在此输入或粘贴明文密钥。
+                  {editing !== 'new' && editingProvider?.credentialState === 'missing'
+                    ? ' 当前供应商缺少凭据，外部 HTTPS 必须补齐凭据引用。'
+                    : ''}
+                  {editing !== 'new' && editingCredentialRef
+                    ? ` 当前引用：${editingCredentialRef}。`
+                    : ''}
+                </small>
+                {editing !== 'new' && editingProvider?.credentialReason ? (
+                  <small className="warn" role="status">
+                    当前凭据问题：{editingProvider.credentialReason}
+                  </small>
+                ) : null}
+              </label>
+              {pendingEnvName ? (
+                <p className="cat-notice" role="status">
+                  保存前请确认后端已设置环境变量：<code>MATRIX_STUDIO_URL_{pendingEnvName}</code>{' '}
+                  （完整 base URL，与上方服务地址完全一致）和{' '}
+                  <code>{KEY_ENV_VAR_PREFIX}{pendingEnvName}</code>（真实密钥仅保存在后端环境中）。
+                </p>
+              ) : null}
+              <div className="pp-box" role="note" aria-label="供应商接入步骤与安全提示">
+                <div className="pp-line">
+                  <span className="pp-key">步骤 1</span>
+                  <div className="flex">
+                    本机无密钥服务：填写 <code>http://127.0.0.1:&lt;端口&gt;/v1</code>（仅回环地址允许 HTTP），凭据引用留空；仅当本机服务也要求 Bearer 时才填下方环境变量引用。
+                  </div>
+                </div>
+                <div className="pp-line">
+                  <span className="pp-key">步骤 2</span>
+                  <div className="flex">
+                    外部 HTTPS 服务：在后端设置环境变量{' '}
+                    <code>MATRIX_STUDIO_URL_&lt;NAME&gt;</code>（完整 base URL，与所填地址完全一致）和{' '}
+                    <code>MATRIX_STUDIO_KEY_&lt;NAME&gt;</code>（真实密钥），此处只填{' '}
+                    <code>env:MATRIX_STUDIO_KEY_&lt;NAME&gt;</code>。
+                  </div>
+                </div>
+                <div className="pp-line">
+                  <span className="pp-key">步骤 3</span>
+                  <div className="flex">
+                    保存后依次点击「测试连接」→「探测模型」→ 勾选导入；导入后会话可选目标会立即刷新，无需重启。
+                  </div>
+                </div>
+                <div className="pp-line">
+                  <span className="pp-key">安全提示</span>
+                  <div className="flex">
+                    <code>NAME</code> 仅可包含大写字母、数字和下划线。设置页不接收、不展示、不保存明文密钥；不要把密钥粘贴到名称、地址或凭据引用输入框，地址也不能包含用户名、密码、查询参数或片段。
+                  </div>
+                </div>
+              </div>
+              <label className="cat-check">
+                <input
+                  type="checkbox"
+                  checked={fEnabled}
+                  onChange={(event) => setFEnabled(event.target.checked)}
+                  disabled={busy === 'save'}
+                />
+                启用该供应商
+              </label>
+              <div className="cat-footer">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setEditing(null)
+                    setFormError('')
+                  }}
+                  disabled={busy === 'save'}
+                >
+                  取消
+                </button>
+                <button type="submit" className="btn primary" disabled={busy === 'save'}>
+                  {busy === 'save' ? '保存中…' : editing === 'new' ? '添加供应商' : '保存'}
+                </button>
+              </div>
+            </form>
+          ) : selectedProvider ? (
+            <div className="cat-row pp-profile page-reveal" key={selectedProvider.id}>
+              <div className="pp-heading">
+                <span className="avatar page-avatar-blue">
+                  <Globe size={22} />
+                </span>
+                <div className="stack flex">
+                  <div className="row">
+                    <strong>
+                      {selectedProviderOpenCodeGo ? 'OpenCode Go' : selectedProvider.name}
+                    </strong>
+                    <Pill tone={selectedProvider.enabled ? 'ok' : 'muted'}>
+                      {selectedProvider.enabled ? '已启用' : '已停用'}
+                    </Pill>
+                    {selectedProviderOpenCodeGo ? (
+                      <Pill tone="info">云端生成</Pill>
+                    ) : (
+                      <>
+                        {selectedProviderDemo ? <Pill tone="warn">演示数据</Pill> : null}
+                        {!selectedProviderSupported ? <Pill tone="warn">协议未支持</Pill> : null}
+                        <Pill tone={credentialTone(selectedProvider.credentialState)}>
+                          凭据：{credentialLabel(selectedProvider.credentialState)}
+                        </Pill>
+                      </>
+                    )}
+                    {selectedProviderOpenCodeGo ? <Pill tone="info">本机登录</Pill> : null}
+                  </div>
+                  <small>
+                    {selectedProviderOpenCodeGo
+                      ? OPENCODE_GO_SOURCE_LABEL
+                      : `${protocolLabel(selectedProvider.protocol)} · ${providerDisplayEndpoint(selectedProvider)}`}
+                  </small>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => openEdit(selectedProvider)}
+                    disabled={!!busy || selectedProviderOpenCodeGo}
+                    title={
+                      selectedProviderOpenCodeGo
+                        ? 'OpenCode Go 由本机登录管理，不在此配置服务地址或 HTTP 凭据'
+                        : undefined
+                    }
+                  >
+                    <Pencil size={14} />
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void testProvider(selectedProvider)}
+                    disabled={!!busy || !selectedProviderSupported}
+                    title={
+                      selectedProviderOpenCodeGo
+                        ? '检测本机 OpenCode Go 登录/可用性；不将其显示为已验证登录'
+                        : selectedProviderSupported
+                          ? '向真实供应商发起连通性测试'
+                          : '当前协议尚未支持，无法测试'
+                    }
+                  >
+                    {busy === `test:${selectedProvider.id}` ? (
+                      <Loader2 className="page-spin" size={14} />
+                    ) : (
+                      <Activity size={14} />
+                    )}
+                    {busy === `test:${selectedProvider.id}` ? '测试中…' : '测试连接'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => void probeProvider(selectedProvider)}
+                    disabled={!!busy || editing !== null || selectedProbeBlocked}
+                    title={
+                      selectedProviderOpenCodeGo
+                        ? '探测本机 OpenCode Go 可用模型'
+                        : !selectedProviderSupported
+                          ? '当前协议尚未支持，无法探测'
+                          : !selectedProvider.enabled
+                            ? '请先启用供应商'
+                            : selectedProvider.credentialState === 'missing'
+                              ? '请先补齐 env:MATRIX_STUDIO_KEY_<NAME> 凭据引用'
+                              : '探测可用模型并选择导入'
+                    }
+                  >
+                    {busy === `probe:${selectedProvider.id}` ? (
+                      <Loader2 className="page-spin" size={14} />
+                    ) : (
+                      <Search size={14} />
+                    )}
+                    {busy === `probe:${selectedProvider.id}` ? '探测中…' : '探测模型'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pp-content">
+                {!selectedProviderSupported && !selectedProviderOpenCodeGo ? (
+                  <p className="cat-notice warn" role="alert">
+                    当前协议（{protocolLabel(selectedProvider.protocol)}）尚未接入，不能测试、探测或用于对话。请点击「编辑」改为 OpenAI 兼容协议并保存。
+                  </p>
+                ) : null}
+                {selectedProviderOpenCodeGo ? (
+                  <p className="page-notice" role="status">
+                    来源：{OPENCODE_GO_SOURCE_LABEL}。由本机 OpenCode Go 登录提供云端模型，不是普通 HTTP 供应商，也不通过环境变量凭据或 endpoint 配置；Matrix Studio 未在此验证登录状态，仅在会话中明确选择该模型后才会发往云端。
+                  </p>
+                ) : null}
+                {selectedProviderDemo ? (
+                  <p className="page-notice page-notice--warn" role="status">
+                    演示供应商：当前显示的是演示/占位数据，不代表真实供应商已连接。
+                  </p>
+                ) : null}
+                {!selectedProviderOpenCodeGo && selectedProvider.credentialState === 'missing' ? (
+                  <p className="cat-notice warn" role="status">
+                    {selectedProvider.credentialReason
+                      ? `凭据不可用：${selectedProvider.credentialReason}`
+                      : '缺少凭据：本机服务请使用 http://127.0.0.1:<端口>/v1（无需凭据）；外部 HTTPS 请在后端设置 MATRIX_STUDIO_URL_<NAME> 与 MATRIX_STUDIO_KEY_<NAME>，并在「编辑」中填写 env:MATRIX_STUDIO_KEY_<NAME>。'}
+                  </p>
+                ) : null}
+                {selectedProviderError ? (
+                  <p className="cat-notice warn" role="alert">
+                    操作未完成：{selectedProviderError}
+                  </p>
+                ) : null}
+                {selectedProviderOpenCodeGo && selectedProviderError ? (
+                  <p className="cat-notice warn" role="status">
+                    {OPENCODE_GO_LOGIN_GUIDE}
+                  </p>
+                ) : null}
+                <p className="cat-notice">
+                  {selectedProviderOpenCodeGo
+                    ? '本机 OpenCode Go 登录由 OpenCode 管理；可测试连接或探测模型，失败时按登录/安装指引处理。会话中只有明确选择该模型后才会发往云端。'
+                    : '操作顺序：保存配置 → 测试连接 → 探测模型 → 勾选导入所选模型。导入后会立即刷新全局会话可选目标，无需重启。'}
+                </p>
+                <h3>{selectedProviderOpenCodeGo ? '来源与登录' : '连接配置'}</h3>
+                {selectedProviderOpenCodeGo ? (
+                  <div className="pp-box">
+                    <div className="pp-line">
+                      <span className="pp-key">来源</span>
+                      <div className="flex">{OPENCODE_GO_SOURCE_LABEL}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">登录</span>
+                      <div className="flex">由本机 OpenCode Go 管理（未在此验证登录状态）</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">调用方式</span>
+                      <div className="flex">
+                        本机 OpenCode Go 登录后调用云端生成；不是普通 HTTP endpoint，也不是 fixture 演示回复。需在会话收件人/模型选择器中明确选择 DeepSeek V4.1 Flash 才会发送。
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">登录/安装指引</span>
+                      <div className="flex">{OPENCODE_GO_LOGIN_GUIDE}</div>
+                    </div>
+                    {selectedTestResult ? (
+                      <div className="pp-line">
+                        <span className="pp-key">连接测试</span>
+                        <div className="flex">
+                          <Pill
+                            tone={
+                              selectedTestResult.state === 'ok' && !selectedTestResult.reason
+                                ? 'ok'
+                                : 'warn'
+                            }
+                            title={selectedTestResult.reason ?? undefined}
+                          >
+                            {testStateLabel(selectedTestResult.state)}
+                            {selectedTestResult.reason ? ` · ${selectedTestResult.reason}` : ''}
+                            {selectedTestResult.hint ? ` · ${selectedTestResult.hint}` : ''}
+                          </Pill>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="pp-box">
+                    <div className="pp-line">
+                      <span className="pp-key">协议</span>
+                      <div className="flex">{protocolLabel(selectedProvider.protocol)}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">服务地址</span>
+                      <div className="flex">
+                        <code>{providerDisplayEndpoint(selectedProvider)}</code>
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">凭据状态</span>
+                      <div className="flex">
+                        {credentialLabel(selectedProvider.credentialState)}
+                        {selectedProvider.credentialState === 'unneeded'
+                          ? '（本机 127.0.0.1 无密钥服务）'
+                          : providerVisibleCredentialRef(selectedProvider)
+                            ? ` · ${providerVisibleCredentialRef(selectedProvider)}`
+                            : ''}
+                      </div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">版本</span>
+                      <div className="flex">v{selectedProvider.version}</div>
+                    </div>
+                    <div className="pp-line">
+                      <span className="pp-key">凭据说明</span>
+                      <div className="flex">
+                        {selectedProvider.credentialReason
+                          ? selectedProvider.credentialReason
+                          : '“引用已配置”仅表示后端已登记引用并校验环境变量；密钥有效性与真实连通性以「测试连接」结果为准。'}
+                      </div>
+                    </div>
+                    {selectedTestResult ? (
+                      <div className="pp-line">
+                        <span className="pp-key">连接测试</span>
+                        <div className="flex">
+                          <Pill
+                            tone={
+                              selectedTestResult.state === 'ok' &&
+                              !isDemoTestResult(selectedTestResult) &&
+                              !selectedTestResult.reason &&
+                              !selectedProviderDemo
+                                ? 'ok'
+                                : 'warn'
+                            }
+                            title={selectedTestResult.reason ?? undefined}
+                          >
+                            {isDemoTestResult(selectedTestResult) || selectedProviderDemo
+                              ? '演示结果（非真实连接）'
+                              : testStateLabel(selectedTestResult.state)}
+                            {selectedTestResult.reason ? ` · ${selectedTestResult.reason}` : ''}
+                            {selectedTestResult.hint ? ` · ${selectedTestResult.hint}` : ''}
+                          </Pill>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
+                <h3>关联模型</h3>
+                <div className="pp-box">
+                  {(modelsByProvider.get(selectedProvider.id) ?? []).length === 0 ? (
+                    <p className="pp-empty">
+                      {selectedProbeBlocked
+                        ? '供应商已停用、缺少凭据或协议未支持，暂时无法探测导入。'
+                        : '尚未关联模型。启用供应商后点击「探测模型」导入。'}
+                    </p>
+                  ) : (
+                    (modelsByProvider.get(selectedProvider.id) ?? []).map((model) => {
+                      const modelDemo = isDemoModel(model, selectedProvider)
+                      const modelOpenCodeGo = isOpenCodeGoModelItem(model, selectedProvider)
+                      return (
+                        <div className="pp-line" key={model.id}>
+                          <span className="avatar page-avatar-blue">
+                            <Cpu size={14} />
+                          </span>
+                          <div className="stack flex">
+                            <b>
+                              {modelOpenCodeGo &&
+                              !(model.name && /deepseek/i.test(model.name))
+                                ? OPENCODE_GO_DISPLAY_NAME
+                                : model.name}
+                              {modelDemo ? ' · 演示模型' : ''}
+                            </b>
+                            <small>
+                              {modelOpenCodeGo ? `${OPENCODE_GO_SOURCE_LABEL} · ` : ''}
+                              <code>{model.code}</code> · {model.vision ? '图文' : '仅文本'} ·{' '}
+                              {formatContextWindow(model.contextWindow)}
+                            </small>
+                          </div>
+                          <small>
+                            {modelDemo ? '演示模型 · ' : ''}
+                            {model.enabled ? '已启用' : '已停用'}
+                          </small>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+
+                {renderProbePanel(selectedProvider)}
+              </div>
+
+              <div className="pp-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void toggleProvider(selectedProvider)}
+                  disabled={!!busy || (!selectedProvider.enabled && !selectedProviderSupported)}
+                  title={
+                    !selectedProvider.enabled && !selectedProviderSupported
+                      ? '协议未支持，请先编辑改为 OpenAI 兼容后再启用'
+                      : undefined
+                  }
+                >
+                  {selectedProvider.enabled ? '停用' : '启用'}
+                </button>
+                <span className="flex" />
+                {selectedProviderOpenCodeGo ? (
+                  <small className="page-inline-note">
+                    OpenCode Go 为内置本机登录来源，不在此配置地址/凭据，也不可删除。
+                  </small>
+                ) : removingId === selectedProvider.id ? (
+                  <>
+                    <span className="warn">
+                      确认删除「{selectedProvider.name}」？关联模型需先处理。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setRemovingId(null)}
+                      disabled={!!busy}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn page-danger"
+                      onClick={() => void removeProvider(selectedProvider)}
+                      disabled={!!busy}
+                    >
+                      {busy === `delete:${selectedProvider.id}` ? '删除中…' : '确认删除'}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn page-danger"
+                    onClick={() => setRemovingId(selectedProvider.id)}
+                    disabled={!!busy}
+                  >
+                    <Trash2 size={14} />
+                    删除
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="page-empty">
+              <Globe size={22} />
+              <b>{providers.length ? '没有匹配的供应商' : '暂无供应商'}</b>
+              <span>
+                {providers.length
+                  ? '调整搜索词或筛选条件。'
+                  : '这里仅列出可配置的 OpenAI 兼容 HTTP 供应商：可接入本机无密钥服务（http://127.0.0.1:<端口>/v1），或通过后端环境变量凭据引用接入外部 HTTPS 服务；保存后测试连接、探测并导入模型。OpenCode Go 为内置本机登录来源，不出现在供应商列表中，安装/登录与 PATH 指引见上方说明。'}
+              </span>
+              {!providers.length ? (
+                <button type="button" className="btn primary" onClick={openCreate}>
+                  <Plus size={14} />
+                  添加供应商
+                </button>
+              ) : null}
+              <small className="page-inline-note">
+                共 {providers.length} 个供应商、{models.length} 个模型（不含内置 OpenCode Go 来源）。保存、启停与导入后会立即刷新新会话可选目标，无需重启；Go CLI/PATH 变更需重启应用。
+              </small>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

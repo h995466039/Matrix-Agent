@@ -25,7 +25,7 @@ import {
   type ItemRow,
   type MemberRow,
 } from '../work-conversation/store.js'
-import { seedStudioCatalog } from './catalog.js'
+import { seedStudioCatalog, STUDIO_FEATURES } from './catalog.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
 
 export type StudioSpaceTreeMode = 'base' | 'space'
@@ -95,18 +95,7 @@ interface TargetRow {
   name: string
   bio: string
   enabled: number | bigint
-}
-
-interface BindingRow {
-  id: string
-  work_conversation_id: string
-  member_id: string
-  project_id: string
-  worktree_path: string | null
-  branch: string | null
-  base_commit: string | null
-  head_commit: string | null
-  state: string
+  config_json: string
 }
 
 /**
@@ -272,6 +261,7 @@ function validateExchangeParentDir(raw: string): string {
   }
   const resolved = path.resolve(value)
   const root = path.parse(resolved).root
+  if (samePath(resolved, root)) throw pathNotAllowed()
   const segments = resolved.slice(root.length).split(path.sep).filter(Boolean)
   let cursor = root
   for (const segment of segments) {
@@ -346,48 +336,55 @@ function ensureDirectorySafe(dir: string): void {
   }
 }
 
-const PUBLIC_FORK_KINDS = new Set([
-  'message',
-  'activity',
-  'plan',
-  'change',
-  'test',
-  'collaboration',
-  'decision',
-  'delivery',
-])
+/**
+ * Forking is only truthful once every member repository gets its own Git
+ * worktree/branch. Until that exists, never copy the source conversation's
+ * worktree paths into a new conversation: reject explicitly so callers cannot
+ * mistake metadata copying for an isolated fork.
+ */
+const FORK_WORKTREE_IMPLEMENTED = false
+// Space independent worktrees are also not implemented yet. Until they are,
+// treeMode="space" must be rejected on create/update/bind so API callers
+// cannot mistake persisted configuration for real isolation.
+const SPACE_WORKTREE_IMPLEMENTED = false
 
-const COMPLETED_ITEM_STATES = new Set([
-  'completed',
-  'complete',
-  'final',
-  'done',
-  'passed',
-  'accepted',
-  'resolved',
-  'succeeded',
-  'success',
-])
-
-function isPublicCompletedItem(row: ItemRow): boolean {
-  if (!PUBLIC_FORK_KINDS.has(row.kind)) return false
-  const payload = parseJson<Record<string, unknown>>(row.payload_json, {})
-  if (payload.private === true || payload.hidden === true || payload.visibility === 'private') {
-    return false
-  }
-  if (payload.state !== undefined && payload.state !== null) {
-    if (typeof payload.state !== 'string') return false
-    if (!COMPLETED_ITEM_STATES.has(payload.state.toLowerCase())) return false
-  }
-  return true
+function forkUnavailableError(): ApiError {
+  return new ApiError(
+    422,
+    'STUDIO_FEATURE_DISABLED',
+    '独立工作树派生尚未实现，当前禁止派生会话，以免复用原工作树路径造成隔离假象。',
+    'Forking is disabled until independent worktrees per repository are implemented; the source worktrees are never reused.',
+    {
+      feature: 'fork',
+      operation: 'forkConversation',
+      capabilityEnabled: STUDIO_FEATURES.fork,
+      worktreeImplemented: FORK_WORKTREE_IMPLEMENTED,
+    },
+  )
 }
 
-function defaultForkTitle(sourceTitle: string): string {
-  const suffix = ' · fork'
-  const base = sourceTitle.trim() || '新会话'
-  const composed = `${base}${suffix}`
-  if (composed.length <= 200) return composed
-  return `${base.slice(0, 200 - suffix.length)}${suffix}`
+function spaceWorktreeUnavailableError(
+  operation: 'createSpace' | 'updateSpace' | 'bindConversationSpace',
+  extra: { projectId?: string; spaceId?: string } = {},
+): ApiError {
+  const legacyBinding = operation === 'bindConversationSpace'
+  return new ApiError(
+    422,
+    'STUDIO_FEATURE_DISABLED',
+    legacyBinding
+      ? `空间 ${extra.spaceId ?? ''} 含有旧版 treeMode=space 配置，独立工作树尚未实现，不能绑定为已隔离空间；请先将所有成员改回 base。`
+      : '空间独立工作树尚未实现，当前禁止创建或变更为 treeMode=space；请使用 base（主工作树）。',
+    legacyBinding
+      ? `Space ${extra.spaceId ?? ''} contains legacy treeMode="space" members while independent worktrees are not implemented; change all members to "base" before binding.`
+      : 'Independent space worktrees are not implemented; treeMode "space" is rejected until real per-repository worktrees exist. Use "base".',
+    {
+      feature: 'spaceWorktree',
+      operation,
+      capabilityEnabled: false,
+      worktreeImplemented: SPACE_WORKTREE_IMPLEMENTED,
+      ...extra,
+    },
+  )
 }
 
 function isRelayDatabase(value: StudioSpaceServiceDeps | RelayDatabase): value is RelayDatabase {
@@ -428,10 +425,14 @@ export class StudioSpaceService {
     exchangeParentDir: string
     members: Array<{ projectId: string; target: StudioTargetKey; treeMode: StudioSpaceTreeMode }>
   }): { item: StudioSpaceItem } {
+    this.assertSpaceTreeModesSupported(input.members, 'createSpace')
     const validated = this.validateMembers(input.members)
     const exchangeParentDir = validateExchangeParentDir(input.exchangeParentDir)
     const id = makeId('SPC')
     const exchangeDir = path.join(exchangeParentDir, id, 'exchange')
+    if (!insidePath(exchangeParentDir, exchangeDir) || samePath(exchangeParentDir, exchangeDir)) {
+      throw pathNotAllowed()
+    }
     assertExchangeDirAllowed(this.db, exchangeDir)
     const now = nowIso()
     const item = this.db.transaction(() => {
@@ -466,6 +467,7 @@ export class StudioSpaceService {
         'Updating a space requires name or members.',
       )
     }
+    if (input.members) this.assertSpaceTreeModesSupported(input.members, 'updateSpace')
     const validated = input.members ? this.validateMembers(input.members) : null
     const now = nowIso()
     const item = this.db.transaction(() => {
@@ -492,43 +494,28 @@ export class StudioSpaceService {
     expectedVersion: number,
   ): { removed: true; item: StudioSpaceItem } {
     const now = nowIso()
-    const unboundConversationIds: string[] = []
     const item = this.db.transaction(() => {
       const current = this.requireSpaceRow(spaceId)
       this.requireActiveSpace(current)
       this.requireSpaceVersion(current, expectedVersion)
       const linked = this.db
         .prepare(
-          `SELECT binding.conversation_id AS conversationId, conversation.active_mission_id AS activeMissionId
+          `SELECT binding.conversation_id AS conversationId
            FROM studio_conversation_spaces binding
            JOIN work_conversations conversation ON conversation.id = binding.conversation_id
            WHERE binding.space_id = ?`,
         )
-        .all(spaceId) as Array<{ conversationId: string; activeMissionId: string | null }>
-      const inFlight = linked.filter(
-        (row) => row.activeMissionId !== null && row.activeMissionId !== '',
-      )
-      if (inFlight.length > 0) {
+        .all(spaceId) as Array<{ conversationId: string }>
+      if (linked.length > 0) {
+        // Archiving must never rewrite bound conversations' space_id, revision
+        // or immutable space snapshot. The user must exit the binding first.
         throw new ApiError(
           409,
           'RESOURCE_IN_USE',
-          `空间 ${spaceId} 仍被在途会话引用，不能归档。`,
-          `Space ${spaceId} is still referenced by in-flight conversations.`,
-          { spaceId, conversationIds: inFlight.map((row) => row.conversationId) },
+          `空间 ${spaceId} 仍被会话引用，请先退出空间绑定再归档。`,
+          `Space ${spaceId} is still bound to conversations; exit those bindings before archiving.`,
+          { spaceId, conversationIds: linked.map((row) => row.conversationId) },
         )
-      }
-      for (const row of linked) {
-        this.db
-          .prepare('DELETE FROM studio_conversation_spaces WHERE conversation_id = ?')
-          .run(row.conversationId)
-        this.db
-          .prepare(
-            `UPDATE work_conversations
-             SET space_id = NULL, revision = revision + 1, updated_at = ?
-             WHERE id = ? AND space_id = ?`,
-          )
-          .run(now, row.conversationId, spaceId)
-        unboundConversationIds.push(row.conversationId)
       }
       this.db
         .prepare(
@@ -537,13 +524,6 @@ export class StudioSpaceService {
         .run(now, now, spaceId)
       return this.hydrate(this.requireSpaceRow(spaceId))
     })
-    for (const conversationId of unboundConversationIds) {
-      this.events?.emit(
-        'conversation.updated',
-        { conversation: mapConversation(this.conversationRow(conversationId)) },
-        { conversationId },
-      )
-    }
     this.events?.emit('space.updated', { space: item }, {})
     return { removed: true, item }
   }
@@ -607,7 +587,15 @@ export class StudioSpaceService {
     if (Number(initialSpace.version) !== requestedSpace.version) {
       throw this.spaceVersionConflict(requestedSpace.id, requestedSpace.version, Number(initialSpace.version))
     }
-    const validated = this.validateMembers(this.hydrate(initialSpace).members)
+    const hydratedSpace = this.hydrate(initialSpace)
+    const legacySpaceMember = hydratedSpace.members.find((member) => member.treeMode === 'space')
+    if (legacySpaceMember && !SPACE_WORKTREE_IMPLEMENTED) {
+      throw spaceWorktreeUnavailableError('bindConversationSpace', {
+        spaceId: requestedSpace.id,
+        projectId: legacySpaceMember.projectId,
+      })
+    }
+    const validated = this.validateMembers(hydratedSpace.members)
     if (this.hasInFlightWork(conversationId)) {
       throw new ApiError(
         409,
@@ -772,198 +760,21 @@ export class StudioSpaceService {
     throughSeq: number
     worktrees: StudioForkWorktree[]
   } {
+    // Preserve the Studio-vs-legacy protocol boundary before rejecting the
+    // operation; legacy callers still get CONVERSATION_MODE_MISMATCH.
     requireStudioConversationRow(this.db, conversationId)
-    const initial = this.conversationRow(conversationId)
-    this.requireWritableConversation(initial)
-    this.requireConversationRevision(initial, input.expectedConversationRevision)
-    const now = nowIso()
-    const conversationIdForFork = makeId('CNV')
+    void input
+    throw forkUnavailableError()
+  }
 
-    const result = this.db.transaction(() => {
-      requireStudioConversationRow(this.db, conversationId)
-      const source = this.conversationRow(conversationId)
-      this.requireWritableConversation(source)
-      this.requireConversationRevision(source, input.expectedConversationRevision)
-      const highWaterRow = this.db
-        .prepare(
-          'SELECT COALESCE(MAX(seq), 0) AS seq FROM work_conversation_items WHERE work_conversation_id = ?',
-        )
-        .get(conversationId) as { seq: number | bigint }
-      const highWater = Number(highWaterRow.seq)
-      if (input.throughSeq > highWater) {
-        throw new ApiError(
-          400,
-          'VALIDATION_ERROR',
-          `throughSeq ${input.throughSeq} 超过当前时间线最大序号 ${highWater}。`,
-          `throughSeq ${input.throughSeq} exceeds the current high-water mark ${highWater}.`,
-          { throughSeq: input.throughSeq, highWater },
-        )
-      }
-      const sourceItems = this.db
-        .prepare(
-          `SELECT * FROM work_conversation_items
-           WHERE work_conversation_id = ? AND seq <= ? ORDER BY seq ASC`,
-        )
-        .all(conversationId, input.throughSeq) as unknown as ItemRow[]
-      const copiedItems = sourceItems.filter(isPublicCompletedItem)
-      if (copiedItems.length === 0) {
-        throw new ApiError(
-          400,
-          'VALIDATION_ERROR',
-          `截至序号 ${input.throughSeq} 没有可派生的已完成公开条目。`,
-          `No visible completed public item exists at or before seq ${input.throughSeq}.`,
-          { throughSeq: input.throughSeq, highWater },
-        )
-      }
-      const sourceMembers = this.db
-        .prepare(
-          `SELECT * FROM work_conversation_members
-           WHERE work_conversation_id = ? AND state = 'active'
-           ORDER BY created_at ASC, rowid ASC`,
-        )
-        .all(conversationId) as unknown as MemberRow[]
-      const sourceBindings = this.db
-        .prepare(
-          `SELECT * FROM harness_bindings
-           WHERE work_conversation_id = ? AND state = 'active'
-           ORDER BY created_at ASC, rowid ASC`,
-        )
-        .all(conversationId) as unknown as BindingRow[]
-      const worktrees: StudioForkWorktree[] = sourceBindings
-        .filter((binding) => typeof binding.worktree_path === 'string' && binding.worktree_path.trim() !== '')
-        .map((binding) => ({
-          projectId: binding.project_id,
-          memberId: binding.member_id,
-          worktreePath: binding.worktree_path as string,
-          branch: binding.branch ?? null,
-          baseCommit: binding.base_commit ?? null,
-          headCommit: binding.head_commit ?? null,
-        }))
-      const title = input.title ? input.title : defaultForkTitle(source.title)
-      const memberProjectIds = Array.from(
-        new Set(sourceMembers.map((member) => member.project_id)),
-      )
-      let missionId: string | null = null
-      if (source.active_mission_id) {
-        missionId = makeId('MSN')
-      }
-      this.db
-        .prepare(
-          `INSERT INTO work_conversations(
-            id, code, title, title_en, space_id, primary_project_id, kind, state, revision,
-            active_mission_id, created_at, updated_at, archived_at, canceled_at
-          ) VALUES (?, ?, ?, ?, NULL, ?, ?, 'active', 1, ?, ?, ?, NULL, NULL)`,
-        )
-        .run(
-          conversationIdForFork,
-          conversationIdForFork,
-          title,
-          title,
-          source.primary_project_id,
-          source.kind,
-          missionId,
-          now,
-          now,
-        )
-      if (missionId) {
-        this.db
-          .prepare(
-            `INSERT INTO missions(
-              id, code, name, name_en, status, intent, phase, summary, summary_en, brief, brief_en,
-              owner, owner_en, updated_at, space_id, project_ids_json, dependencies_json, gates_json,
-              coordinator_json, created_at
-            ) VALUES (?, ?, ?, ?, 'watching', 'research', 'analyzing', ?, ?, ?, ?, 'Matrix Agent', 'Matrix Agent',
-              ?, NULL, ?, '[]', '[]', '', ?)`,
-          )
-          .run(
-            missionId,
-            missionId,
-            title,
-            title,
-            title,
-            title,
-            title,
-            title,
-            now,
-            JSON.stringify(memberProjectIds),
-            now,
-          )
-        this.db
-          .prepare(
-            `INSERT INTO mission_links(work_conversation_id, mission_id, episode, role, owner, created_at, updated_at)
-             VALUES (?, ?, 1, 'primary', 'v5', ?, ?)`,
-          )
-          .run(conversationIdForFork, missionId, now, now)
-      }
-      this.db
-        .prepare(
-          'INSERT INTO studio_conversations(cid, protocol, created_at, upgraded_at) VALUES (?, 1, ?, NULL)',
-        )
-        .run(conversationIdForFork, now)
-      for (const member of sourceMembers) {
-        this.db
-          .prepare(
-            `INSERT INTO work_conversation_members(
-              id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-          )
-          .run(
-            makeId('MEM'),
-            conversationIdForFork,
-            member.project_id,
-            member.custom_agent_id,
-            member.display_name,
-            member.role_label,
-            now,
-            now,
-          )
-      }
-      copiedItems.forEach((item, index) => {
-        this.db
-          .prepare(
-            `INSERT INTO work_conversation_items(
-              id, work_conversation_id, seq, kind, source_type, source_id, source_key, author_ref, body,
-              payload_json, item_revision, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?)`,
-          )
-          .run(
-            makeId('ITM'),
-            conversationIdForFork,
-            index + 1,
-            item.kind,
-            item.source_type,
-            `fork:${source.id}:${item.id}`,
-            item.author_ref,
-            item.body,
-            item.payload_json,
-            item.created_at,
-            item.updated_at,
-          )
-      })
-      this.db
-        .prepare(
-          `INSERT INTO studio_forks(conversation_id, parent_id, through_seq, worktrees_json, created_at)
-           VALUES (?, ?, ?, ?, ?)`,
-        )
-        .run(
-          conversationIdForFork,
-          source.id,
-          input.throughSeq,
-          JSON.stringify(worktrees),
-          now,
-        )
-      return { row: this.conversationRow(conversationIdForFork), worktrees }
-    })
-    this.events?.emit(
-      'conversation.updated',
-      { conversation: mapConversation(result.row) },
-      { conversationId: conversationIdForFork },
-    )
-    return {
-      conversation: mapConversation(result.row),
-      parentId: conversationId,
-      throughSeq: input.throughSeq,
-      worktrees: result.worktrees,
+  private assertSpaceTreeModesSupported(
+    members: Array<{ projectId: string; treeMode: StudioSpaceTreeMode }>,
+    operation: 'createSpace' | 'updateSpace',
+  ): void {
+    if (SPACE_WORKTREE_IMPLEMENTED) return
+    const unsupported = members.find((member) => member.treeMode === 'space')
+    if (unsupported) {
+      throw spaceWorktreeUnavailableError(operation, { projectId: unsupported.projectId })
     }
   }
 
@@ -984,13 +795,22 @@ export class StudioSpaceService {
       seen.add(member.projectId)
     }
     seedStudioCatalog(this.db)
-    const projectQuery = this.db.prepare('SELECT id, code, name FROM projects WHERE id = ?')
-    const targetQuery = this.db.prepare(
-      'SELECT kind, id, version, name, bio, enabled FROM studio_targets WHERE kind = ? AND id = ? AND version = ?',
+    const projectQuery = this.db.prepare(
+      'SELECT id, code, name, allowed_harnesses_json, default_agent_id FROM projects WHERE id = ?',
     )
+    const targetQuery = this.db.prepare(
+      'SELECT kind, id, version, name, bio, enabled, config_json FROM studio_targets WHERE kind = ? AND id = ? AND version = ?',
+    )
+    const customAgentQuery = this.db.prepare('SELECT enabled FROM custom_agents WHERE id = ?')
     return members.map((member) => {
       const project = projectQuery.get(member.projectId) as
-        | { id: string; code: string; name: string }
+        | {
+            id: string
+            code: string
+            name: string
+            allowed_harnesses_json: string | null
+            default_agent_id: string | null
+          }
         | undefined
       if (!project) {
         throw targetScopeMismatch(
@@ -1017,6 +837,57 @@ export class StudioSpaceService {
           `Target ${member.target.kind}:${member.target.id}@${member.target.version} is missing or disabled.`,
           { projectId: project.id, target: member.target },
         )
+      }
+      const config = parseJson<{ routes?: unknown; harness?: unknown }>(target.config_json, {})
+      const routes = Array.isArray(config.routes)
+        ? config.routes.filter((route): route is string => typeof route === 'string')
+        : []
+      if (routes.length > 0 && !routes.includes('task')) {
+        throw targetScopeMismatch(
+          `目标 ${member.target.kind}:${member.target.id}@${member.target.version} 未开放任务路线，不能作为空间成员。`,
+          `Target ${member.target.kind}:${member.target.id}@${member.target.version} does not allow the task route.`,
+          { projectId: project.id, target: member.target, routes },
+        )
+      }
+      if (target.kind === 'engine') {
+        const harness = typeof config.harness === 'string' ? config.harness.trim() : ''
+        const allowedHarnesses = parseJson<unknown[]>(project.allowed_harnesses_json, []).filter(
+          (entry): entry is string => typeof entry === 'string',
+        )
+        if (!harness) {
+          throw targetScopeMismatch(
+            `引擎目标 ${target.id} 缺少可校验的 harness 配置。`,
+            `Engine target ${target.id} has no harness configured for authorization.`,
+            { projectId: project.id, target: member.target },
+          )
+        }
+        if (allowedHarnesses.length > 0 && !allowedHarnesses.includes(harness)) {
+          throw targetScopeMismatch(
+            `项目 ${project.code} 不允许使用引擎 ${harness}。`,
+            `Project ${project.code} does not allow engine ${harness}.`,
+            { projectId: project.id, harness, allowedHarnesses, target: member.target },
+          )
+        }
+      } else if (target.kind === 'agent') {
+        if (project.default_agent_id && project.default_agent_id !== target.id) {
+          throw targetScopeMismatch(
+            `项目 ${project.code} 已绑定其他默认智能体 ${project.default_agent_id}，不能授权 ${target.id}。`,
+            `Project ${project.code} is bound to agent ${project.default_agent_id}, not ${target.id}.`,
+            {
+              projectId: project.id,
+              defaultAgentId: project.default_agent_id,
+              target: member.target,
+            },
+          )
+        }
+        const customAgent = customAgentQuery.get(target.id) as { enabled: number | bigint } | undefined
+        if (customAgent && Number(customAgent.enabled) !== 1) {
+          throw targetScopeMismatch(
+            `智能体 ${target.id} 已停用，不能作为空间成员。`,
+            `Agent ${target.id} is disabled and cannot be a space member.`,
+            { projectId: project.id, target: member.target },
+          )
+        }
       }
       return {
         projectId: project.id,

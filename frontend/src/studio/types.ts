@@ -35,7 +35,7 @@ export type BenchTab =
   | 'git'
 
 export type StudioTheme = 'dark' | 'light'
-export type StudioFontScale = 'standard' | 'large'
+export type StudioFontScale = 'compact' | 'standard' | 'large'
 
 export interface DraftAttachment {
   id: string
@@ -43,6 +43,13 @@ export interface DraftAttachment {
   size?: number
   mime?: string
   state?: string
+}
+
+export interface DraftSkillBinding {
+  id: string
+  key: string
+  version: number
+  insertedText: string
 }
 
 export interface DraftState {
@@ -56,6 +63,7 @@ export interface DraftState {
   projectIds: string[]
   contextMode: StudioContextMode
   attachments: DraftAttachment[]
+  skillBindings?: DraftSkillBinding[]
 }
 
 export interface StudioToast {
@@ -184,6 +192,7 @@ export function makeDefaultDraft(seed?: Partial<DraftState> & { projectId?: stri
     projectIds: seed?.projectIds ?? (seed?.projectId ? [seed.projectId] : []),
     contextMode: seed?.contextMode ?? 'thread',
     attachments: seed?.attachments ?? [],
+    skillBindings: seed?.skillBindings ?? [],
   }
 }
 
@@ -192,7 +201,14 @@ export function isTargetReplyCapable(target: StudioTarget | null | undefined): b
 }
 
 export function isTargetTaskCapable(target: StudioTarget | null | undefined): boolean {
+  // Raw route declaration. Availability gating is separate so an existing task
+  // draft keeps its original intent and is blocked instead of being rewritten
+  // into a reply that could silently send demo output.
   return !!target && target.routes.includes('task')
+}
+
+export function isTargetTaskBlocked(target: StudioTarget | null | undefined): boolean {
+  return isTargetTaskCapable(target) && target?.availability?.state === 'unavailable'
 }
 
 export function targetInitials(name: string): string {

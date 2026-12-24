@@ -5,12 +5,15 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { DshAdapter } from '../src/adapters.js'
 import {
+  DshPermissionModeError,
   dshHelpArgs,
   dshRunArgs,
   dshTransport,
   dshVersionArgs,
   dshWritePermissionMode,
+  formatDshFailureReason,
   isDshTuiCommand,
+  isDshWorkspaceIsolationFailure,
 } from '../src/dsh-command.js'
 import { startV5Attempt } from '../src/harnesses/drivers.js'
 import { parseTestToolResult, summarizeToolActivity } from '../src/work-conversation/service.js'
@@ -109,16 +112,131 @@ test('dsh-tui detection and argument builders preserve native DSH behavior', () 
       '-',
     ],
   )
-  assert.equal(dshWritePermissionMode({ env: {} }), 'danger-full-access')
-  assert.equal(dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: '' } }), 'danger-full-access')
+  assert.deepEqual(
+    dshRunArgs('dsh-tui', { env: {} }),
+    [
+      'dsh',
+      '--profile',
+      'headless',
+      '--permission-mode',
+      'workspace-write',
+      '--approval-policy',
+      'never',
+      '--json',
+      '-',
+    ],
+  )
+  assert.deepEqual(
+    dshRunArgs('dsh', { env: { DSH_PERMISSION_MODE: 'danger-full-access' } }),
+    [
+      '--profile',
+      'headless',
+      '--permission-mode',
+      'danger-full-access',
+      '--approval-policy',
+      'never',
+      '--json',
+      '-',
+    ],
+  )
+  assert.equal(dshWritePermissionMode({ env: {} }), 'workspace-write')
+  assert.equal(dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: '' } }), 'workspace-write')
   assert.equal(
     dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'workspace-write' } }),
     'workspace-write',
   )
   assert.equal(
-    dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'read-only' } }),
-    'read-only',
+    dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'danger-full-access' } }),
+    'danger-full-access',
   )
+  assert.throws(
+    () => dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'read-only' } }),
+    (error: unknown) =>
+      error instanceof DshPermissionModeError &&
+      /reserved for planning/.test(error.message) &&
+      /DSH_PERMISSION_MODE=danger-full-access/.test(error.message),
+  )
+  assert.throws(
+    () => dshWritePermissionMode({ env: { DSH_PERMISSION_MODE: 'auto' } }),
+    (error: unknown) =>
+      error instanceof DshPermissionModeError &&
+      /Invalid DSH_PERMISSION_MODE/.test(error.message) &&
+      /workspace-write, danger-full-access/.test(error.message),
+  )
+  assert.throws(
+    () => dshRunArgs('dsh-tui', { permissionMode: 'full-access' }),
+    DshPermissionModeError,
+  )
+})
+
+test('DSH workspace isolation failures stay fail-closed with an explicit manual configuration path', () => {
+  const sandboxFailure =
+    'sandbox-local: windows-acl workspace grant failed: Win32Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(F:\\temp\\repo).'
+  assert.equal(isDshWorkspaceIsolationFailure(sandboxFailure), true)
+  assert.equal(isDshWorkspaceIsolationFailure("error: unknown option '--permission-mode'"), true)
+  assert.equal(isDshWorkspaceIsolationFailure('write denied: path outside workspace'), false)
+  const formatted = formatDshFailureReason(sandboxFailure, { writeMode: true })
+  assert.ok(formatted.startsWith(sandboxFailure))
+  assert.match(formatted, /DSH_PERMISSION_MODE=danger-full-access/)
+  assert.match(formatted, /never switches to it automatically/i)
+  assert.match(formatted, /docs\/DSH_RUNTIME\.md/)
+  assert.match(formatted, /workspace-write/)
+  const readOnlyFormatted = formatDshFailureReason('SANDBOX_UNAVAILABLE', { writeMode: false })
+  assert.equal(readOnlyFormatted.includes('DSH_PERMISSION_MODE=danger-full-access'), false)
+  assert.match(readOnlyFormatted, /never escalates/i)
+})
+
+test('dsh-tui write attempts reject invalid DSH_PERMISSION_MODE without spawning or escalating', async (context) => {
+  const root = makeTempDir('relay-dsh-tui-invalid-mode-')
+  const wrapper = createDshTuiWrapper(root)
+  const instance = await createTestApp(root, {
+    commandOverrides: {
+      PI: fixtureCommand('fake-pi'),
+      DSH: wrapper,
+      OPENCODE: fixtureCommand('fake-opencode'),
+    },
+  })
+  context.after(instance.close)
+  const traceFile = path.join(root, 'invalid-mode-trace.jsonl')
+  const previousMode = process.env.DSH_PERMISSION_MODE
+  const previousTrace = process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE
+  process.env.DSH_PERMISSION_MODE = 'auto'
+  process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE = traceFile
+  context.after(() => {
+    if (previousMode === undefined) delete process.env.DSH_PERMISSION_MODE
+    else process.env.DSH_PERMISSION_MODE = previousMode
+    if (previousTrace === undefined) delete process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE
+    else process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE = previousTrace
+  })
+  const config = instance.services.config.harness('DSH')
+  assert.throws(
+    () =>
+      startV5Attempt({
+        attemptId: 'ATT-invalid-mode',
+        runId: 'RUN-invalid-mode',
+        prompt: 'Write a file.',
+        cwd: root,
+        tempDir: root,
+        command: wrapper,
+        harness: 'DSH',
+        config,
+        provider: '',
+        model: '',
+        reasoningEffort: '',
+        readOnly: false,
+        nativeSession: false,
+        maxLineBytes: 1_000_000,
+        onEvent: () => {},
+        onSessionId: () => {},
+        onLog: () => {},
+        onProcessSpawned: () => {},
+      }),
+    (error: unknown) =>
+      error instanceof DshPermissionModeError &&
+      /Invalid DSH_PERMISSION_MODE/.test(error.message) &&
+      /DSH_PERMISSION_MODE=danger-full-access/.test(error.message),
+  )
+  assert.equal(fs.existsSync(traceFile), false, 'invalid mode must fail before spawning dsh-tui')
 })
 
 test('dsh-tui probe records launcher/runtime versions and passthrough capabilities', async (context) => {
@@ -231,6 +349,61 @@ test('V5 DSH driver invokes dsh-tui dsh for read-only and native-session attempt
     '--session-id',
     'session-resume-42',
   ])
+})
+
+test('V5 DSH write failure from workspace isolation fails closed without elevating permissions', async (context) => {
+  const root = makeTempDir('relay-dsh-sandbox-failure-')
+  const wrapper = createDshTuiWrapper(root)
+  const instance = await createTestApp(root, {
+    commandOverrides: {
+      PI: fixtureCommand('fake-pi'),
+      DSH: wrapper,
+      OPENCODE: fixtureCommand('fake-opencode'),
+    },
+  })
+  context.after(instance.close)
+  const traceFile = path.join(root, 'sandbox-failure-trace.jsonl')
+  const previousMode = process.env.DSH_PERMISSION_MODE
+  const previousTrace = process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE
+  delete process.env.DSH_PERMISSION_MODE
+  process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE = traceFile
+  context.after(() => {
+    if (previousMode === undefined) delete process.env.DSH_PERMISSION_MODE
+    else process.env.DSH_PERMISSION_MODE = previousMode
+    if (previousTrace === undefined) delete process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE
+    else process.env.RELAY_FAKE_DSH_TUI_TRACE_FILE = previousTrace
+  })
+  const config = instance.services.config.harness('DSH')
+  const handle = startV5Attempt({
+    attemptId: 'ATT-sandbox-failure',
+    runId: 'RUN-sandbox-failure',
+    prompt: 'MODE:SANDBOX_FAILURE run a write command',
+    cwd: root,
+    tempDir: root,
+    command: wrapper,
+    harness: 'DSH',
+    config,
+    provider: '',
+    model: '',
+    reasoningEffort: '',
+    readOnly: false,
+    nativeSession: false,
+    maxLineBytes: 1_000_000,
+    onEvent: () => {},
+    onSessionId: () => {},
+    onLog: () => {},
+    onProcessSpawned: () => {},
+  })
+  const completion = await handle.completion
+  assert.equal(completion.outcome, 'failure')
+  assert.match(completion.reason, /workspace isolation is unavailable/i)
+  assert.match(completion.reason, /DSH_PERMISSION_MODE=danger-full-access/)
+  assert.match(completion.reason, /docs\/DSH_RUNTIME\.md/)
+  const trace = readTrace(traceFile)
+  assert.equal(trace.length, 1, 'failure must not retry with escalated permissions')
+  assert.equal(trace[0]!.args[trace[0]!.args.indexOf('--permission-mode') + 1], 'workspace-write')
+  assert.equal(trace[0]!.args[trace[0]!.args.indexOf('--approval-policy') + 1], 'never')
+  assert.equal(trace[0]!.args.includes('danger-full-access'), false)
 })
 
 test('legacy DSH adapter routes runs and version probes through dsh-tui', async (context) => {

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -15,6 +16,7 @@ import {
   ChevronDown,
   Clock,
   Folder,
+  FolderPlus,
   GitBranch,
   Globe,
   Layers,
@@ -43,6 +45,35 @@ interface DesktopBridge {
 function getDesktopBridge(): DesktopBridge | undefined {
   if (typeof window === 'undefined') return undefined
   return (window as unknown as { relayDesktop?: DesktopBridge }).relayDesktop
+}
+
+function hasTauriDragRegionRuntime(): boolean {
+  if (typeof window === 'undefined') return false
+  const internals = (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__']
+  return Boolean(internals)
+}
+
+function findTabButton(key: string | null): HTMLButtonElement | null {
+  if (typeof document === 'undefined') return null
+  if (!key) return document.querySelector<HTMLButtonElement>('#bar .title-tab.current [role="tab"]')
+  const buttons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#bar .title-tab [role="tab"]'),
+  )
+  return buttons.find((button) => button.getAttribute('data-name') === key) ?? null
+}
+
+function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+  if (!items.length) return
+  event.preventDefault()
+  const index = items.indexOf(document.activeElement as HTMLElement)
+  let next = index
+  if (event.key === 'ArrowDown') next = index < 0 ? 0 : (index + 1) % items.length
+  else if (event.key === 'ArrowUp') next = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length
+  else if (event.key === 'Home') next = 0
+  else next = items.length - 1
+  items[next]?.focus({ preventScroll: true })
 }
 
 interface TabHistoryState {
@@ -103,9 +134,10 @@ interface TitleBarProps {
   barRef: RefObject<HTMLElement | null>
   navSlot: number
   toolsSlot: number
+  onAddProject?: () => void
 }
 
-export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) {
+export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: TitleBarProps) {
   const tabs = useStudio((state) => state.tabs)
   const activeTab = useStudio((state) => state.activeTab)
   const projections = useStudio((state) => state.projections)
@@ -121,9 +153,64 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
   const actions = useStudioActions()
 
   const [menu, setMenu] = useState<'tabs' | 'projects' | null>(null)
-  const activeTabRef = useRef<HTMLDivElement | null>(null)
+  const centerRef = useRef<HTMLDivElement | null>(null)
+  const tabsRef = useRef<HTMLDivElement | null>(null)
+  const moreRef = useRef<HTMLButtonElement | null>(null)
+  const pendingTabFocusRef = useRef<{ key: string; timer: number } | null>(null)
 
   const { canBack, canForward, goBack, goForward } = useTabHistory(activeTab, actions.setActiveTab)
+
+  // Keyboard tab switching focuses the tab strip. A destination draft mounts
+  // Composer with autoFocus (its own requestAnimationFrame), which would steal
+  // focus to #message and break continuous ArrowLeft/ArrowRight navigation.
+  // While a keyboard switch is settling, bounce that specific autofocus back
+  // to the tab button; pointer interaction clears the guard immediately so
+  // mouse clicks / new-tab autoFocus behavior stay unchanged.
+  useEffect(() => {
+    const clearPendingTabFocus = () => {
+      const pending = pendingTabFocusRef.current
+      if (!pending) return
+      window.clearTimeout(pending.timer)
+      pendingTabFocusRef.current = null
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      const pending = pendingTabFocusRef.current
+      if (!pending) return
+      const target = event.target instanceof Element ? event.target : null
+      if (!target || target.id !== 'message') return
+      const tab = findTabButton(pending.key)
+      if (tab) tab.focus({ preventScroll: true })
+    }
+    const onPointerDown = () => clearPendingTabFocus()
+    document.addEventListener('focusin', onFocusIn, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      clearPendingTabFocus()
+    }
+  }, [])
+
+  const focusTabAfterKeyboardNav = useCallback((key: string | null) => {
+    if (typeof window === 'undefined') return
+    const previous = pendingTabFocusRef.current
+    if (previous) window.clearTimeout(previous.timer)
+    const entry = { key: key ?? '', timer: 0 }
+    entry.timer = window.setTimeout(() => {
+      if (pendingTabFocusRef.current === entry) pendingTabFocusRef.current = null
+    }, 400)
+    pendingTabFocusRef.current = entry
+    const focusTab = () => {
+      const tab = findTabButton(key)
+      if (tab) tab.focus({ preventScroll: true })
+      return Boolean(tab)
+    }
+    window.requestAnimationFrame(() => {
+      if (focusTab()) return
+      // The destination tab may mount on the next commit; retry once.
+      window.requestAnimationFrame(focusTab)
+    })
+  }, [])
 
   const scope = resolveScope({
     activeTab,
@@ -135,9 +222,57 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
     activeProjectFilter,
   })
 
+  /**
+   * Port of prototype `alignTabs()`: keep whole tabs visible, center the
+   * current one and only show the "更多" tab list when tabs actually overflow.
+   */
+  const alignTabs = useCallback(() => {
+    const strip = tabsRef.current
+    const center = centerRef.current
+    const more = moreRef.current
+    if (!strip || !center || !more) return
+    const style = getComputedStyle(center)
+    const gap = Number.parseFloat(style.gap) || 0
+    const tabMin = Number.parseFloat(getComputedStyle(strip).getPropertyValue('--tab-min')) || 110
+    const tabWidth = tabMin + gap
+    const last = center.lastElementChild as HTMLElement | null
+    const space =
+      center.clientWidth -
+      (Number.parseFloat(style.paddingLeft) || 0) -
+      (Number.parseFloat(style.paddingRight) || 0) -
+      (last?.offsetWidth ?? 0)
+    const tabNodes = Array.from(strip.children).filter(
+      (node): node is HTMLElement => node instanceof HTMLElement,
+    )
+    const small = window.matchMedia('(max-width:670px)').matches
+    const overflow = tabNodes.length > 1 && (small || tabNodes.length * tabWidth > space)
+    more.hidden = !overflow
+    const reserved = overflow ? (more.offsetWidth || 0) + gap : 0
+    const visible = small ? 1 : Math.max(1, Math.floor((space - reserved) / tabWidth))
+    const selected = tabNodes.findIndex((tab) => tab.classList.contains('current'))
+    const first = Math.max(0, Math.min(selected - Math.floor(visible / 2), tabNodes.length - visible))
+    tabNodes.forEach((tab, index) => {
+      tab.hidden = index < first || index >= first + visible
+    })
+  }, [])
+
+  useLayoutEffect(() => {
+    alignTabs()
+  }, [alignTabs, tabs, activeTab])
+
   useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [activeTab, tabs.length])
+    const center = centerRef.current
+    if (!center) return
+    const observer = new ResizeObserver(alignTabs)
+    observer.observe(center)
+    window.addEventListener('resize', alignTabs)
+    const frame = window.requestAnimationFrame(alignTabs)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      observer.disconnect()
+      window.removeEventListener('resize', alignTabs)
+    }
+  }, [alignTabs])
 
   useEffect(() => {
     if (!menu) return
@@ -231,6 +366,11 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
   const onBarDoubleClick = (event: ReactMouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement
     if (target.closest('button, .title-tab, .studio-menu')) return
+    // Tauri's native drag-region handler already toggles maximize for targets
+    // carrying data-tauri-drag-region. Calling the bridge here as well toggles
+    // twice (maximize then immediately restore), so defer to the native
+    // handler for those elements and keep this fallback for the rest.
+    if (hasTauriDragRegionRuntime() && target.hasAttribute('data-tauri-drag-region')) return
     toggleMaximize()
   }
 
@@ -251,10 +391,9 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
       return
     }
     event.preventDefault()
+    const focusKey = nextKey ?? activeTab
+    focusTabAfterKeyboardNav(focusKey)
     if (nextKey && nextKey !== activeTab) actions.setActiveTab(nextKey)
-    window.requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>('#bar .title-tab.current [role="tab"]')?.focus()
-    })
   }
 
   const tabMarker = (key: string) => {
@@ -354,12 +493,14 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
         </button>
       </div>
 
-      <div className="title-center" data-tauri-drag-region>
+      <div className="title-center" ref={centerRef} data-tauri-drag-region>
         <div
           className="title-tabs"
+          ref={tabsRef}
           role="tablist"
           aria-label="会话标签"
           onKeyDown={onTabStripKeyDown}
+          data-tauri-drag-region
         >
           {tabs.map((key) => {
             const current = key === activeTab
@@ -367,7 +508,6 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
             return (
               <div
                 key={key}
-                ref={current ? activeTabRef : undefined}
                 className={`title-tab${current ? ' current' : ''}`}
                 role="presentation"
               >
@@ -405,13 +545,13 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
           })}
         </div>
         <button
+          ref={moreRef}
           type="button"
           data-action="tab-list"
           aria-label="查看所有标签"
           aria-haspopup="menu"
           aria-expanded={menu === 'tabs'}
           title="查看所有标签"
-          hidden={tabs.length <= 1}
           onClick={() => setMenu(menu === 'tabs' ? null : 'tabs')}
         >
           <span>更多</span>
@@ -428,7 +568,13 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
           <Plus size={14} aria-hidden="true" />
         </button>
         {menu === 'tabs' ? (
-          <div className="studio-menu studio-menu--tabs" role="menu" aria-label="打开的标签" data-studio-menu>
+          <div
+            className="studio-menu studio-menu--tabs"
+            role="menu"
+            aria-label="打开的标签"
+            data-studio-menu
+            onKeyDown={onMenuKeyDown}
+          >
             {tabs.length === 0 ? (
               <small className="studio-empty">暂无打开的标签</small>
             ) : (
@@ -486,7 +632,13 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
           <ChevronDown size={11} aria-hidden="true" />
         </button>
         {menu === 'projects' ? (
-          <div className="studio-menu studio-menu--projects" role="menu" aria-label="切换项目" data-studio-menu>
+          <div
+            className="studio-menu studio-menu--projects"
+            role="menu"
+            aria-label="切换项目"
+            data-studio-menu
+            onKeyDown={onMenuKeyDown}
+          >
             <button
               type="button"
               role="menuitem"
@@ -529,6 +681,18 @@ export default function TitleBar({ barRef, navSlot, toolsSlot }: TitleBarProps) 
               )
             })}
             {projects.length === 0 ? <small className="studio-empty">还没有项目</small> : null}
+            <button
+              type="button"
+              role="menuitem"
+              className="modal-row studio-menu__action"
+              onClick={() => {
+                setMenu(null)
+                onAddProject?.()
+              }}
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+              <span className="flex">添加项目</span>
+            </button>
           </div>
         ) : null}
         <button

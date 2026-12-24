@@ -32,6 +32,8 @@ import {
   SectionCard,
   ToneBadge,
 } from './SharedBits'
+import { useStudioActions } from '../store'
+import { FailureNote } from '../failurePresentation'
 import { useActionRunner } from './useActionRunner'
 import {
   acceptanceStateLabel,
@@ -40,6 +42,7 @@ import {
   activeAttempts,
   attemptOutcomeLabel,
   decisionActionLabel,
+  deliveryGateBlockers,
   deliveryStateLabel,
   deliveryStateTone,
   formatDateTime,
@@ -54,6 +57,7 @@ import {
   sortedDeliveries,
   sortedDeliveryDecisions,
   sortedSteps,
+  type Tone,
 } from './viewUtils'
 
 export interface ReviewViewProps {
@@ -78,6 +82,7 @@ function CheckList({ checks }: { checks: Array<{ name?: string; passed?: boolean
 
 export default function ReviewView({ projection, conversationId, onChanged }: ReviewViewProps) {
   const runner = useActionRunner(onChanged)
+  const actions = useStudioActions()
   const [reworkStepId, setReworkStepId] = useState('')
   const [reworkReason, setReworkReason] = useState('')
   const [revisionReason, setRevisionReason] = useState('')
@@ -104,7 +109,8 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
     (projection.takeovers ?? []).some((takeover) => takeover.active) ||
     (projection.takeoverTargets ?? []).some((target) => Boolean(target.activeTakeoverId))
   const gate = projection.deliveryGate
-  const blockers = gate?.blockers ?? []
+  const blockers = deliveryGateBlockers(gate)
+  const gateEnabled = gate?.enabled === true
   const joint = projection.jointTest
   const planSteps = sortedSteps(plan)
 
@@ -127,8 +133,8 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
                 方案 v{plan.version} · {planStateLabel(plan.state)}
               </ToneBadge>
             ) : null}
-            <ToneBadge tone={blockers.length ? 'warn' : 'idle'}>
-              交付门禁 · {gate?.enabled ? (blockers.length ? `${blockers.length} 项阻塞` : '已启用') : '未启用'}
+            <ToneBadge tone={!gateEnabled ? 'idle' : blockers.length ? 'warn' : 'idle'}>
+              交付门禁 · {gateEnabled ? (blockers.length ? `${blockers.length} 项阻塞` : '已启用') : '未启用'}
             </ToneBadge>
           </div>
         </EmptyCard>
@@ -339,6 +345,56 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
 
   const latestJoint = joint?.latest ?? null
 
+  const heroTitleSource = evidence?.planSummary || plan?.summary || ''
+  const summaryParts: string[] = []
+  const goalText = evidence?.goal || plan?.summary || ''
+  if (goalText && goalText !== heroTitleSource) summaryParts.push(goalText.replace(/[。.!！]+$/, ''))
+  if (verification) summaryParts.push(`验证 ${verification.passed} 通过、${verification.failed} 失败`)
+  if (joint) summaryParts.push(`联调${jointStateLabel(joint.state)}`)
+  const heroSummary = summaryParts.length
+    ? `${summaryParts.join('；')}。`
+    : delivery.state === 'accepted'
+      ? '交付已签收，记录冻结。'
+      : '核对门禁、验证与步骤证据后签收，或请求返工。'
+
+  const resultRows = evidenceSteps.map((step) => {
+    const files = step.files ?? []
+    const tests = step.tests ?? []
+    const additions = files.reduce((total, file) => total + (file.additions || 0), 0)
+    const deletions = files.reduce((total, file) => total + (file.deletions || 0), 0)
+    const testPassed = tests.reduce((total, test) => total + (test.passed || 0), 0)
+    const testFailed = tests.reduce((total, test) => total + (test.failed || 0), 0)
+    const hasFiles = files.length > 0
+    const hasTests = tests.length > 0
+    let status = `验收 · ${acceptanceStateLabel(step.acceptanceState)}`
+    let tone: Tone = acceptanceStateTone(step.acceptanceState)
+    if (hasTests) {
+      status = `${testPassed} 通过${testFailed ? ` · ${testFailed} 失败` : ''}`
+      tone = testFailed ? 'warn' : 'ok'
+    } else if (hasFiles) {
+      status = `+${additions} −${deletions}`
+      tone = 'info'
+    }
+    const detail = hasFiles
+      ? `${files
+          .slice(0, 2)
+          .map((file) => file.path)
+          .join('、')}${files.length > 2 ? ` +${files.length - 2}` : ''}`
+      : step.attemptId
+        ? `${attemptOutcomeLabel(step.attemptOutcome)} · 尝试 ${shortId(step.attemptId, 10)}`
+        : step.description || '无执行尝试'
+    return {
+      id: step.stepId,
+      title: `${step.projectCode || shortId(step.projectId, 6)} · ${step.title || step.stepId}`,
+      detail,
+      icon: hasTests ? FlaskConical : hasFiles ? Files : FileText,
+      tone,
+      status,
+      benchTab: (hasFiles ? 'diff' : hasTests ? 'checks' : 'trace') as 'diff' | 'checks' | 'trace',
+      benchLabel: hasFiles ? 'Diff' : hasTests ? '检查' : '轨迹',
+    }
+  })
+
   return (
     <div className="ev-root" data-view="review">
       {isPausedConversation(projection) ? (
@@ -356,7 +412,7 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
                 <span className="ev-card-icon">
                   <ShieldCheck size={17} />
                 </span>
-                <h2>交付审阅</h2>
+                <h2>{evidence?.planSummary || plan?.summary || '交付审阅'}</h2>
                 <ToneBadge tone={deliveryStateTone(delivery.state)}>{deliveryStateLabel(delivery.state)}</ToneBadge>
                 <ToneBadge tone="info">交付 v{delivery.revision}</ToneBadge>
                 <ToneBadge tone="info">
@@ -369,56 +425,113 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
               </div>
             </div>
 
-            <p className="ev-plan-summary">
-              {evidence?.planSummary || evidence?.goal || plan?.summary || '（无交付摘要）'}
-            </p>
+            <p className="ev-plan-summary">{heroSummary}</p>
 
-            <dl className="ev-meta-grid">
-              <div>
-                <dt>交付修订</dt>
-                <dd>
-                  v{delivery.revision} · episode {delivery.episode} · <code>{shortId(delivery.id, 14)}</code>
-                </dd>
+            {resultRows.length > 0 ? (
+              <div className="ev-result-list" aria-label="交付结果">
+                {resultRows.map((row) => {
+                  const Icon = row.icon
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      className="ev-result"
+                      onClick={() => actions.setBenchTab(row.benchTab)}
+                      title={`在右侧工作台查看${row.benchLabel}`}
+                    >
+                      <span className="ev-result-icon">
+                        <Icon size={16} aria-hidden="true" />
+                      </span>
+                      <span className="ev-result-main">
+                        <strong>{row.title}</strong>
+                        {row.detail ? <small>{row.detail}</small> : null}
+                      </span>
+                      <span className={`ev-result-status ev-tone-text--${row.tone}`}>{row.status}</span>
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  )
+                })}
               </div>
-              <div>
-                <dt>内容摘要</dt>
-                <dd className="ev-mono" title={delivery.digest}>
-                  {delivery.digest || '—'}
-                </dd>
-              </div>
-              <div>
-                <dt>方案</dt>
-                <dd>
-                  <code>{delivery.planId || '—'}</code> · v{delivery.planVersion}
-                  {evidence?.planDigest ? ` · ${shortHash(evidence.planDigest, 12)}` : ''}
-                </dd>
-              </div>
-              <div>
-                <dt>报告 / 动作</dt>
-                <dd>
-                  报告 #{delivery.reportSeq ?? '—'} · 动作 <code>{shortId(delivery.actionId || gate?.actionId, 14)}</code>
-                </dd>
-              </div>
-              <div>
-                <dt>生成时间</dt>
-                <dd>{formatDateTime(delivery.createdAt) || '—'}</dd>
-              </div>
-              <div>
-                <dt>决定</dt>
-                <dd>
-                  {delivery.decidedAt
-                    ? `${formatDateTime(delivery.decidedAt)}${delivery.decidedBy ? ` · ${delivery.decidedBy}` : ''}`
-                    : '尚未决定'}
-                  {delivery.acceptedAt ? ` · 签收 ${formatDateTime(delivery.acceptedAt)}` : ''}
-                </dd>
-              </div>
-            </dl>
+            ) : null}
 
             {runner.error ? (
               <div className="ev-inline-error" role="alert">
                 {runner.error}
               </div>
             ) : null}
+
+            <div className={`ev-decision-bar${acceptBlocked && delivery.state === 'pending' ? ' is-blocked' : ''}`}>
+              <span>
+                {delivery.state === 'accepted'
+                  ? '交付记录已冻结，可继续查看报告、证据与修订历史。'
+                  : delivery.state === 'rework_requested'
+                    ? '已请求返工，等待新的交付修订。'
+                    : acceptBlocked
+                      ? `暂不可签收：${acceptBlocked}`
+                      : '证据与门禁已就绪，可签收本次交付或请求返工。'}
+              </span>
+              {delivery.state === 'pending' ? (
+                <button
+                  type="button"
+                  className="ev-btn ev-btn--primary ev-btn--lg"
+                  onClick={onAccept}
+                  disabled={busy || acceptBlocked !== null}
+                  title={acceptBlocked ?? '签收交付并冻结交付证据'}
+                >
+                  {runner.busy === 'accept' ? (
+                    <LoaderCircle size={15} className="ev-spin" />
+                  ) : (
+                    <ShieldCheck size={15} />
+                  )}
+                  签收本次交付
+                  <ArrowRight size={15} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            <details className="ev-details ev-review-meta">
+              <summary>交付明细 · 修订、摘要与动作</summary>
+              <dl className="ev-meta-grid">
+                <div>
+                  <dt>交付修订</dt>
+                  <dd>
+                    v{delivery.revision} · episode {delivery.episode} · <code>{shortId(delivery.id, 14)}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>内容摘要</dt>
+                  <dd className="ev-mono" title={delivery.digest}>
+                    {delivery.digest || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>方案</dt>
+                  <dd>
+                    <code>{delivery.planId || '—'}</code> · v{delivery.planVersion}
+                    {evidence?.planDigest ? ` · ${shortHash(evidence.planDigest, 12)}` : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt>报告 / 动作</dt>
+                  <dd>
+                    报告 #{delivery.reportSeq ?? '—'} · 动作 <code>{shortId(delivery.actionId || gate?.actionId, 14)}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>生成时间</dt>
+                  <dd>{formatDateTime(delivery.createdAt) || '—'}</dd>
+                </div>
+                <div>
+                  <dt>决定</dt>
+                  <dd>
+                    {delivery.decidedAt
+                      ? `${formatDateTime(delivery.decidedAt)}${delivery.decidedBy ? ` · ${delivery.decidedBy}` : ''}`
+                      : '尚未决定'}
+                    {delivery.acceptedAt ? ` · 签收 ${formatDateTime(delivery.acceptedAt)}` : ''}
+                  </dd>
+                </div>
+              </dl>
+            </details>
           </section>
 
           <div className="ev-two-col">
@@ -426,15 +539,15 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
               title="交付门禁"
               icon={<ShieldCheck size={15} />}
               extra={
-                <ToneBadge tone={blockers.length ? 'warn' : 'ok'}>
-                  {blockers.length ? `${blockers.length} 项阻塞` : '门禁通过'}
+                <ToneBadge tone={!gateEnabled ? 'idle' : blockers.length ? 'warn' : 'ok'}>
+                  {!gateEnabled ? '未启用' : blockers.length ? `${blockers.length} 项阻塞` : '门禁通过'}
                 </ToneBadge>
               }
             >
               <div className="ev-kv-grid">
                 <div>
                   <span className="ev-field-label">状态</span>
-                  <span>{gate ? (gate.enabled ? '已启用' : '未启用') : '投影未提供'}</span>
+                  <span>{gate ? (gateEnabled ? '已启用' : '未启用') : '投影未提供'}</span>
                 </div>
                 <div>
                   <span className="ev-field-label">报告序号</span>
@@ -447,7 +560,11 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
                   </span>
                 </div>
               </div>
-              {blockers.length > 0 ? (
+              {!gateEnabled ? (
+                <p className="ev-muted">
+                  {gate ? '交付门禁未启用，不参与交付签收校验。' : '当前投影没有交付门禁信息。'}
+                </p>
+              ) : blockers.length > 0 ? (
                 <ul className="ev-blocker-list">
                   {blockers.map((blocker, index) => (
                     <li key={`blocker-${index}`} className="ev-blocker">
@@ -655,7 +772,9 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
                     </header>
 
                     {step.description ? <p className="ev-evidence-desc">{step.description}</p> : null}
-                    {step.acceptanceNote ? <p className="ev-acceptance-note">{step.acceptanceNote}</p> : null}
+                    {step.acceptanceNote ? (
+                      <FailureNote className="ev-acceptance-note" text={step.acceptanceNote} />
+                    ) : null}
 
                     {step.acceptance?.length ? (
                       <ul className="ev-acceptance-list">
@@ -782,34 +901,6 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
 
         <aside className="ev-review-side">
           <SectionCard title="交付操作" icon={<Play size={15} />} className="ev-action-card">
-            <div className="ev-action-block ev-action-block--accept">
-              <div className="ev-stack">
-                <strong>签收本次交付</strong>
-                <small className="ev-muted">
-                  {delivery.state === 'accepted'
-                    ? `已于 ${formatDateTime(delivery.acceptedAt) || '—'} 签收，交付记录已冻结。`
-                    : '门禁通过后签收，将冻结交付证据与联调结果。'}
-                </small>
-              </div>
-              <button
-                type="button"
-                className="ev-btn ev-btn--primary ev-btn--lg ev-btn--block"
-                onClick={onAccept}
-                disabled={busy || acceptBlocked !== null}
-                title={acceptBlocked ?? '签收交付并冻结交付证据'}
-              >
-                {runner.busy === 'accept' ? (
-                  <LoaderCircle size={15} className="ev-spin" />
-                ) : (
-                  <ShieldCheck size={15} />
-                )}
-                {delivery.state === 'accepted' ? '已签收' : '签收本次交付'}
-              </button>
-              {acceptBlocked && delivery.state === 'pending' ? (
-                <small className="ev-muted ev-action-hint">{acceptBlocked}</small>
-              ) : null}
-            </div>
-
             <div className="ev-action-block">
               <strong>请求返工</strong>
               <label className="ev-field">
