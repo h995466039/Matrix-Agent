@@ -97,6 +97,7 @@ export interface StudioFeatures {
   turnReasoning: boolean
   visionInput: boolean
   spaceBinding: boolean
+  branch: boolean
   fork: boolean
   workflows: boolean
   automations: boolean

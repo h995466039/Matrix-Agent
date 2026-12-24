@@ -143,6 +143,11 @@ export interface StudioActions {
   updateDraft: (key: string, patch: Partial<DraftState>) => void
   clearDraft: (key: string) => void
   send: (key: string, body?: string, overrides?: SendOverrides) => Promise<boolean>
+  branchConversation: (
+    conversationId: string,
+    itemId: string,
+    options?: { editResend?: boolean },
+  ) => Promise<string | null>
   stopGeneration: () => Promise<void>
   regenerate: (generationId?: string) => Promise<void>
   attachProjects: (projectIds: string[], purpose?: string) => Promise<void>

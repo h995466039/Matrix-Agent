@@ -32,6 +32,11 @@ import {
   type Tone,
 } from './viewUtils'
 import { useActionRunner } from './useActionRunner'
+import {
+  buildDecideAction,
+  decisionChoices,
+  type ApprovalDecisionValue,
+} from './decisionActions'
 
 export function ToneBadge({
   tone,
@@ -353,6 +358,43 @@ export function DecisionsSection({
   const decisions = projection.decisions ?? []
   const busy = runner.busy !== null
   const readOnly = isReadOnlyConversation(projection)
+  const revision = projection.conversation.revision
+
+  const submitDecision = (
+    key: string,
+    decision: { kind: string; targetId: string; title?: string },
+    text: string,
+    decisionValue?: ApprovalDecisionValue,
+  ) => {
+    const built = buildDecideAction({
+      kind: decision.kind,
+      targetId: decision.targetId,
+      resolution: text,
+      expectedConversationRevision: revision,
+      ...(decisionValue ? { decision: decisionValue } : {}),
+    })
+    if (!built.ok) return
+    const busyKey = `decide:${key}:${decisionValue ?? 'submit'}`
+    const choice = decisionChoices(decision.kind).find((item) => item.decision === decisionValue)
+    void runner
+      .run(
+        busyKey,
+        () =>
+          performConversationAction(
+            conversationId,
+            { ...built.body },
+            newIdempotencyKey('decide'),
+          ),
+        {
+          success: choice?.successTitle ?? '决定已提交',
+          detail: decision.title || undefined,
+          error: '提交决定失败',
+        },
+      )
+      .then((result) => {
+        if (result) setResolutions((prev) => ({ ...prev, [key]: '' }))
+      })
+  }
 
   const body = (
     <>
@@ -364,7 +406,8 @@ export function DecisionsSection({
           {decisions.map((decision) => {
             const key = `${decision.kind}:${decision.targetId}:${decision.id ?? ''}`
             const text = resolutions[key] ?? ''
-            const pending = busy || !text.trim()
+            const isApproval = decision.kind === 'approval'
+            const choices = decisionChoices(decision.kind)
             return (
               <article key={key} className={`ev-decision${decision.blocking ? ' is-blocking' : ''}`}>
                 <div className="ev-decision-head">
@@ -378,55 +421,64 @@ export function DecisionsSection({
                 <strong className="ev-decision-title">{decision.title || decisionKindLabel(decision.kind)}</strong>
                 {decision.body ? <p className="ev-decision-body">{decision.body}</p> : null}
                 {decision.state ? <small className="ev-muted">状态：{decision.state}</small> : null}
+                {isApproval ? (
+                  <small className="ev-muted">审批需要明确选择批准或拒绝，并填写公开说明（必填）。</small>
+                ) : null}
                 <div className="ev-decision-form">
                   <textarea
                     rows={2}
                     value={text}
-                    disabled={readOnly}
-                    placeholder={readOnly ? '历史回放/只读状态下不可提交决定…' : '填写决定或处理结果…'}
-                    aria-label={`处理 ${decision.title || decisionKindLabel(decision.kind)}`}
+                    disabled={readOnly || busy}
+                    placeholder={
+                      readOnly
+                        ? '历史回放/只读状态下不可提交决定…'
+                        : isApproval
+                          ? '填写审批说明（必填）…'
+                          : '填写决定或处理结果…'
+                    }
+                    aria-label={`${isApproval ? '审批说明' : '处理'} ${decision.title || decisionKindLabel(decision.kind)}`}
                     onChange={(event) => setResolutions((prev) => ({ ...prev, [key]: event.target.value }))}
                   />
-                  <button
-                    type="button"
-                    className="ev-btn ev-btn--primary"
-                    disabled={pending || readOnly}
-                    title={
-                      readOnly
+                  <div className="ev-decision-actions">
+                    {choices.map((choice) => {
+                      const busyKey = `decide:${key}:${choice.decision ?? 'submit'}`
+                      const disabled = busy || readOnly || !text.trim()
+                      const title = readOnly
                         ? '历史回放/只读状态下不可提交决定'
                         : busy
                           ? '正在处理其他操作'
                           : !text.trim()
-                            ? '先填写处理结果'
-                            : '提交决定'
-                    }
-                    onClick={() => {
-                      const resolution = text.trim()
-                      void runner
-                        .run(
-                          `decide:${key}`,
-                          () =>
-                            performConversationAction(
-                              conversationId,
-                              {
-                                action: 'decide',
-                                kind: decision.kind,
-                                targetId: decision.targetId,
-                                resolution,
-                                expectedConversationRevision: projection.conversation.revision,
-                              },
-                              newIdempotencyKey('decide'),
-                            ),
-                          { success: '决定已提交', detail: decision.title || undefined, error: '提交决定失败' },
-                        )
-                        .then((result) => {
-                          if (result) setResolutions((prev) => ({ ...prev, [key]: '' }))
-                        })
-                    }}
-                  >
-                    {runner.busy === `decide:${key}` ? <LoaderCircle size={14} className="ev-spin" /> : <Send size={14} />}
-                    提交决定
-                  </button>
+                            ? isApproval
+                              ? '先填写审批说明'
+                              : '先填写处理结果'
+                            : choice.decision
+                              ? `${choice.label}（${choice.decision}）`
+                              : '提交决定'
+                      return (
+                        <button
+                          key={busyKey}
+                          type="button"
+                          className={`ev-btn${choice.tone === 'danger' ? ' ev-btn--danger' : ' ev-btn--primary'}`}
+                          disabled={disabled}
+                          title={title}
+                          onClick={() =>
+                            submitDecision(key, decision, text, choice.decision)
+                          }
+                        >
+                          {runner.busy === busyKey ? (
+                            <LoaderCircle size={14} className="ev-spin" />
+                          ) : choice.decision === 'approved' ? (
+                            <CheckCircle2 size={14} />
+                          ) : choice.decision === 'rejected' ? (
+                            <Ban size={14} />
+                          ) : (
+                            <Send size={14} />
+                          )}
+                          {runner.busy === busyKey ? choice.busyLabel : choice.label}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
               </article>
             )

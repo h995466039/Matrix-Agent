@@ -872,3 +872,69 @@
 :root[data-reduce-motion] .af-pane .af-events .af-event {
   animation: none !important;
 }
+
+/* Work-area pages keep a compact rail on narrow screens; unlike the settings
+   drawer they must not dim or disable the page body. */
+@media (max-width: 555px) {
+  #panel.preferences .prefs-shell:has(> .work-rail):not(.short-nav) > .prefs-main {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Profile request answer state: real conversation link, block reasons and errors. */
+.pp-box.pp-decision.pp-decision-result {
+  border-left-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 5%, var(--panel));
+}
+
+.pp-decision-result .row {
+  margin-top: 8px;
+}
+
+/* Automation detail warnings: disabled / active-run notices and timeout errors. */
+.page-auto-detail .dt-detail > .page-notice--warn {
+  margin: 8px 0 0;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 7%, var(--panel));
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ow-record-body > .page-notice--error {
+  margin: 6px 0 8px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, light-dark(#b52d3f, #ff8d8d) 30%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, light-dark(#b52d3f, #ff8d8d) 7%, var(--panel));
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.pp-request-conv {
+  justify-content: space-between;
+  margin: 4px 0 8px;
+}
+
+.pp-request-block {
+  display: block;
+  margin: 4px 0 10px;
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 520px) {
+  .pp-request-conv {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .pp-decision-result .row .btn,
+  .pp-request-conv .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}

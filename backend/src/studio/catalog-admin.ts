@@ -36,6 +36,7 @@ import {
   OPENCODE_GO_REASONING_OPTIONS,
   OPENCODE_GO_LOCKED_MODEL_FIELDS,
 } from './opencode-go.js'
+import type { StudioService } from './service.js'
 
 const PROVIDER_PROTOCOLS = ['openai-compatible', 'anthropic', 'gemini', 'ollama'] as const
 type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number]
@@ -262,6 +263,7 @@ interface NormalizedProfile {
 export interface StudioCatalogAdminDeps {
   db: RelayDatabase
   events: EventBus
+  studio?: StudioService
 }
 
 export function ensureCatalogAdminSchema(db: RelayDatabase): void {
@@ -619,9 +621,27 @@ function parseStringArray(raw: string): string[] {
 }
 
 export class StudioCatalogAdminService {
+  private readonly requestLocks = new Map<string, Promise<void>>()
+
   constructor(private readonly deps: StudioCatalogAdminDeps) {
     ensureCatalogAdminSchema(deps.db)
     seedStudioCatalog(deps.db)
+  }
+
+  private async withRequestLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.requestLocks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.requestLocks.set(key, current)
+    await previous.catch(() => undefined)
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.requestLocks.get(key) === current) this.requestLocks.delete(key)
+    }
   }
 
   private get db(): RelayDatabase {
@@ -2357,12 +2377,22 @@ export class StudioCatalogAdminService {
     return row
   }
 
-  answerProfileRequest(
+  async answerProfileRequest(
     profileId: string,
     requestId: string,
     payload: { expectedVersion: number; optionId: string | number },
-  ): { conversationId: string; turnId: string; state: 'answered' } {
-    this.requireProfileRow(profileId)
+  ): Promise<{ conversationId: string; turnId: string; state: 'answered' }> {
+    return this.withRequestLock(`${profileId}:${requestId}`, () =>
+      this.answerProfileRequestLocked(profileId, requestId, payload),
+    )
+  }
+
+  private async answerProfileRequestLocked(
+    profileId: string,
+    requestId: string,
+    payload: { expectedVersion: number; optionId: string | number },
+  ): Promise<{ conversationId: string; turnId: string; state: 'answered' }> {
+    const profile = this.requireProfileRow(profileId)
     const row = this.requireProfileRequestRow(profileId, requestId)
     const input = (payload ?? {}) as Record<string, unknown>
     const expectedVersion = requirePositiveInt(input.expectedVersion, 'expectedVersion')
@@ -2397,17 +2427,278 @@ export class StudioCatalogAdminService {
         options,
       })
     }
-    const conversationId = row.conversation_id ?? makeId('CNV')
-    const turnId = makeId('TURN')
-    const now = nowIso()
-    this.db
+
+    if (!profile.enabled) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '该角色已停用，无法答复请求；请先启用角色后再试。',
+        'This profile is disabled and cannot answer requests; enable the profile first.',
+        { profileId, requestId, reason: 'profile_disabled' },
+      )
+    }
+    const studio = this.deps.studio
+    if (!studio) {
+      throw new ApiError(
+        503,
+        'CAPABILITY_UNSUPPORTED',
+        'Studio 会话服务尚未接入，无法真实创建或复用会话；本次请求未受理。',
+        'The Studio conversation service is not connected; the request was not accepted.',
+        { profileId, requestId, reason: 'studio_unavailable' },
+      )
+    }
+    const targetRow = this.db
+      .prepare(
+        `SELECT enabled, config_json FROM studio_targets
+         WHERE kind = ? AND id = ? AND version = ?`,
+      )
+      .get(profile.kind, profile.id, Number(profile.version)) as
+      | { enabled: number; config_json: string }
+      | undefined
+    if (!targetRow || !Number(targetRow.enabled)) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '该角色当前没有可用的 Studio 执行目标，无法答复请求。',
+        'The profile has no available Studio target and cannot answer requests.',
+        { profileId, requestId, reason: 'target_unavailable' },
+      )
+    }
+    const targetConfig = parseJson<{ routes?: unknown }>(targetRow.config_json, {})
+    const targetRoutes = Array.isArray(targetConfig.routes)
+      ? targetConfig.routes.filter((route): route is string => typeof route === 'string')
+      : []
+    if (!targetRoutes.includes('reply')) {
+      throw new ApiError(
+        422,
+        'ROUTE_UNSUPPORTED',
+        '该角色的 Studio 目标不支持普通回复路线，无法答复请求。',
+        'The profile target does not support the reply route.',
+        { profileId, requestId, targetRoutes },
+      )
+    }
+
+    const projectId = row.project_id
+    if (projectId) {
+      const project = this.db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId)
+      if (!project) {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `请求关联的项目 ${projectId} 不存在，无法创建或复用会话。`,
+          `The project ${projectId} referenced by the request no longer exists.`,
+          { profileId, requestId, projectId, reason: 'project_missing' },
+        )
+      }
+      if (profile.kind === 'bot') {
+        const allowedProjects = parseStringArray(profile.project_ids_json)
+        if (allowedProjects.length > 0 && !allowedProjects.includes(projectId)) {
+          throw new ApiError(
+            422,
+            'TARGET_SCOPE_MISMATCH',
+            `项目 ${projectId} 不在该 Bot 允许访问的项目范围内，无法答复请求。`,
+            `Project ${projectId} is outside this bot's allowed project scope.`,
+            {
+              profileId,
+              requestId,
+              projectId,
+              allowedProjectIds: allowedProjects,
+              reason: 'profile_project_forbidden',
+            },
+          )
+        }
+      }
+    }
+
+    let conversationId = row.conversation_id
+    if (conversationId) {
+      const conversation = this.db
+        .prepare('SELECT id, state FROM work_conversations WHERE id = ?')
+        .get(conversationId) as { id: string; state: string } | undefined
+      if (!conversation) {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `请求关联的会话 ${conversationId} 不存在，无法复用；未创建新回合。`,
+          `The conversation ${conversationId} referenced by the request no longer exists.`,
+          { profileId, requestId, conversationId, reason: 'conversation_missing' },
+        )
+      }
+      if (!studio.isStudioConversation(conversationId)) {
+        throw new ApiError(
+          409,
+          'CONVERSATION_MODE_MISMATCH',
+          '请求关联的会话不是 Studio 会话，不能写入角色回复。',
+          'The conversation linked to this request is not a Studio conversation.',
+          { profileId, requestId, conversationId },
+        )
+      }
+      if (conversation.state !== 'active' && conversation.state !== 'paused') {
+        throw new ApiError(
+          409,
+          'CONVERSATION_READ_ONLY',
+          '请求关联的会话已取消或归档，只读，无法写入新的回复回合。',
+          'The conversation linked to this request is read-only.',
+          { profileId, requestId, conversationId, state: conversation.state },
+        )
+      }
+    }
+
+    const claimedAt = nowIso()
+    const claimed = this.db
+      .prepare(
+        `UPDATE studio_profile_requests
+         SET state = 'answering', updated_at = ?
+         WHERE id = ? AND profile_id = ? AND version = ? AND state = 'pending'`,
+      )
+      .run(claimedAt, requestId, profileId, currentVersion)
+    if (Number(claimed.changes) !== 1) {
+      const latest = this.requireProfileRequestRow(profileId, requestId)
+      if (Number(latest.version) !== currentVersion) versionConflict(Number(latest.version), { requestId })
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '该请求已处理，不能重复受理。',
+        'This request has already been answered.',
+        { requestId, state: latest.state },
+      )
+    }
+
+    const clientId = `profile-request:${requestId}:v${currentVersion}`
+    const body = [
+      `角色请求 ${row.id}`,
+      `文件：${row.path}`,
+      `问题：${row.question}`,
+      `决定：${chosen}`,
+      '请确认该决定并给出下一步。',
+    ].join('\n')
+    const studioInput = {
+      clientId,
+      body,
+      target: {
+        kind: profile.kind as 'agent' | 'bot',
+        id: profile.id,
+        version: Number(profile.version),
+      },
+      route: 'reply' as const,
+      intent: 'ask' as const,
+      projectIds: projectId ? [projectId] : [],
+    }
+
+    let receipt: { conversationId: string; turnId: string }
+    try {
+      if (conversationId) {
+        if (projectId) {
+          const member = this.db
+            .prepare(
+              'SELECT 1 AS ok FROM work_conversation_members WHERE work_conversation_id = ? AND project_id = ?',
+            )
+            .get(conversationId, projectId)
+          if (!member) {
+            const current = this.db
+              .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+              .get(conversationId) as { revision: number } | undefined
+            if (!current) {
+              throw new ApiError(
+                409,
+                'INVALID_STATE_TRANSITION',
+                `请求关联的会话 ${conversationId} 不存在，无法复用。`,
+                `The conversation ${conversationId} referenced by the request no longer exists.`,
+                { profileId, requestId, conversationId, reason: 'conversation_missing' },
+              )
+            }
+            await studio.attachProjects(conversationId, {
+              expectedConversationRevision: Number(current.revision),
+              projectIds: [projectId],
+              purpose: `答复角色请求 ${requestId}`,
+            })
+          }
+        }
+        const current = this.db
+          .prepare('SELECT revision, state FROM work_conversations WHERE id = ?')
+          .get(conversationId) as { revision: number; state: string } | undefined
+        if (!current) {
+          throw new ApiError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            `请求关联的会话 ${conversationId} 不存在，无法复用。`,
+            `The conversation ${conversationId} referenced by the request no longer exists.`,
+            { profileId, requestId, conversationId, reason: 'conversation_missing' },
+          )
+        }
+        if (current.state !== 'active' && current.state !== 'paused') {
+          throw new ApiError(
+            409,
+            'CONVERSATION_READ_ONLY',
+            '请求关联的会话已取消或归档，只读，无法写入新的回复回合。',
+            'The conversation linked to this request is read-only.',
+            { profileId, requestId, conversationId, state: current.state },
+          )
+        }
+        const submitted = await studio.submitInput(conversationId, {
+          expectedConversationRevision: Number(current.revision),
+          input: studioInput,
+        })
+        receipt = {
+          conversationId: submitted.receipt.conversationId,
+          turnId: submitted.receipt.turnId,
+        }
+      } else {
+        const created = await studio.createConversation({
+          title: `角色请求 · ${profile.name}`,
+          ...(projectId ? { projectIds: [projectId] } : {}),
+          input: studioInput,
+        })
+        if (!created.receipt || created.receipt.route !== 'reply') {
+          throw new ApiError(
+            500,
+            'INTERNAL_ERROR',
+            '角色请求未能创建真实的回复回合。',
+            'The profile request did not create a real reply turn.',
+            { profileId, requestId },
+          )
+        }
+        conversationId = created.conversation.id
+        receipt = {
+          conversationId: created.conversation.id,
+          turnId: created.receipt.turnId,
+        }
+      }
+    } catch (error) {
+      this.db
+        .prepare(
+          `UPDATE studio_profile_requests
+           SET state = 'pending', updated_at = ?
+           WHERE id = ? AND profile_id = ? AND version = ? AND state = 'answering'`,
+        )
+        .run(row.updated_at, requestId, profileId, currentVersion)
+      throw error
+    }
+
+    const answeredAt = nowIso()
+    const updated = this.db
       .prepare(
         `UPDATE studio_profile_requests
          SET state = 'answered', version = ?, conversation_id = ?, updated_at = ?
-         WHERE id = ? AND profile_id = ? AND version = ?`,
+         WHERE id = ? AND profile_id = ? AND version = ? AND state = 'answering'`,
       )
-      .run(currentVersion + 1, conversationId, now, requestId, profileId, currentVersion)
-    return { conversationId, turnId, state: 'answered' }
+      .run(currentVersion + 1, receipt.conversationId, answeredAt, requestId, profileId, currentVersion)
+    if (Number(updated.changes) !== 1) {
+      const latest = this.requireProfileRequestRow(profileId, requestId)
+      if (Number(latest.version) !== currentVersion) versionConflict(Number(latest.version), { requestId })
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '请求状态已变化，答复未登记；已创建的真实回合保留在会话中。',
+        'The request changed before the answer was recorded; the real turn remains in the conversation.',
+        { requestId, conversationId: receipt.conversationId, turnId: receipt.turnId },
+      )
+    }
+    return {
+      conversationId: receipt.conversationId,
+      turnId: receipt.turnId,
+      state: 'answered',
+    }
   }
 }
 
@@ -2431,6 +2722,8 @@ function requireIdempotencyKey(request: FastifyRequest): string {
   return value
 }
 
+const catalogIdempotencyLocks = new Map<string, Promise<void>>()
+
 async function withCatalogIdempotency<T>(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -2443,15 +2736,15 @@ async function withCatalogIdempotency<T>(
   const path = request.url.split('?')[0] ?? request.url
   const digest = sha256(JSON.stringify(request.body ?? null))
   const db = services.db
-  const existing = db
-    .prepare(
-      `SELECT request_digest, status, response_json FROM studio_requests
-       WHERE actor = ? AND method = ? AND path = ? AND key = ?`,
-    )
-    .get(ACTOR, method, path, key) as
-    | { request_digest: string; status: number; response_json: string }
-    | undefined
-  if (existing) {
+  type StoredResponse = { request_digest: string; status: number; response_json: string }
+  const findExisting = (): StoredResponse | undefined =>
+    db
+      .prepare(
+        `SELECT request_digest, status, response_json FROM studio_requests
+         WHERE actor = ? AND method = ? AND path = ? AND key = ?`,
+      )
+      .get(ACTOR, method, path, key) as StoredResponse | undefined
+  const replay = (existing: StoredResponse): FastifyReply => {
     if (existing.request_digest !== digest) {
       throw new ApiError(
         409,
@@ -2466,31 +2759,36 @@ async function withCatalogIdempotency<T>(
       .type('application/json; charset=utf-8')
       .send(JSON.parse(existing.response_json) as unknown)
   }
-  const data = await execute()
-  const envelope = ok(data)
+  const initial = findExisting()
+  if (initial) return replay(initial)
+  const lockKey = `${ACTOR}\u0000${method}\u0000${path}\u0000${key}`
+  const previous = catalogIdempotencyLocks.get(lockKey) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  catalogIdempotencyLocks.set(lockKey, current)
+  await previous.catch(() => undefined)
   try {
-    db.prepare(
-      `INSERT INTO studio_requests(actor, method, path, key, request_digest, status, response_json, cid, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-    ).run(ACTOR, method, path, key, digest, statusCode, JSON.stringify(envelope), nowIso())
-  } catch (error) {
-    const raced = db
-      .prepare(
-        `SELECT request_digest, status, response_json FROM studio_requests
-         WHERE actor = ? AND method = ? AND path = ? AND key = ?`,
-      )
-      .get(ACTOR, method, path, key) as
-      | { request_digest: string; status: number; response_json: string }
-      | undefined
-    if (raced && raced.request_digest === digest) {
-      return reply
-        .code(Number(raced.status))
-        .type('application/json; charset=utf-8')
-        .send(JSON.parse(raced.response_json) as unknown)
+    const existing = findExisting()
+    if (existing) return replay(existing)
+    const data = await execute()
+    const envelope = ok(data)
+    try {
+      db.prepare(
+        `INSERT INTO studio_requests(actor, method, path, key, request_digest, status, response_json, cid, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      ).run(ACTOR, method, path, key, digest, statusCode, JSON.stringify(envelope), nowIso())
+    } catch (error) {
+      const raced = findExisting()
+      if (raced && raced.request_digest === digest) return replay(raced)
+      throw error
     }
-    throw error
+    return reply.code(statusCode).type('application/json; charset=utf-8').send(envelope)
+  } finally {
+    release()
+    if (catalogIdempotencyLocks.get(lockKey) === current) catalogIdempotencyLocks.delete(lockKey)
   }
-  return reply.code(statusCode).type('application/json; charset=utf-8').send(envelope)
 }
 
 const providerProtocolSchema = z.enum(PROVIDER_PROTOCOLS)
@@ -2651,7 +2949,11 @@ export function registerStudioCatalogAdminRoutes(
   prefix: string,
 ): void {
   ensureCatalogAdminSchema(services.db)
-  const admin = new StudioCatalogAdminService({ db: services.db, events: services.events })
+  const admin = new StudioCatalogAdminService({
+    db: services.db,
+    events: services.events,
+    studio: services.studio,
+  })
 
   // Providers -----------------------------------------------------------------
   app.get(`${prefix}/studio/providers`, async (_request, reply) => {

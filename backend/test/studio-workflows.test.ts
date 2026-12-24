@@ -774,7 +774,7 @@ test('manual workflow failure is recorded from the real attempt and retry create
 })
 
 test('automations CRUD validates schedule/timezone/target/scope and recomputes nextRunAt', async context => {
-  const { app, space, orders, pay } = await setupStudio(context, 'relay-automations-crud-')
+  const { app, services, space, orders, pay } = await setupStudio(context, 'relay-automations-crud-')
 
   const createPayload = {
     name: '工作日回归简报',
@@ -851,6 +851,26 @@ test('automations CRUD validates schedule/timezone/target/scope and recomputes n
   assert.equal(disabled.statusCode, 200, disabled.body)
   assert.equal(disabled.json().data.item.version, 2)
   assert.equal(disabled.json().data.item.nextRunAt, null)
+
+  // A disabled automation cannot be run formally through the API and leaves no fake run.
+  const disabledFormal = await post(app, `/api/v1/studio/automations/${created.id}/runs`, {
+    expectedVersion: 2,
+    dryRun: false,
+    now: '2026-12-23T01:30:00.000Z',
+  })
+  assert.equal(disabledFormal.statusCode, 422, disabledFormal.body)
+  assert.equal(disabledFormal.json().error.code, 'INVALID_STATE_TRANSITION')
+  assert.match(disabledFormal.json().error.message, /已停用/)
+  assert.equal(
+    Number(
+      (
+        services.db
+          .prepare('SELECT COUNT(*) AS count FROM studio_automation_runs WHERE automation_id = ?')
+          .get(created.id) as { count: number | bigint }
+      ).count,
+    ),
+    0,
+  )
 
   const reenabled = await patch(app, `/api/v1/studio/automations/${created.id}`, {
     expectedVersion: 2,
@@ -1082,6 +1102,107 @@ test('automation runs: previews never execute, unavailable precheck is explicit,
   assert.equal(multiRun.json().data.state, 'failed')
   assert.match(multiRun.json().data.error, /一次只支持一个项目/)
   assert.equal(countConversations(), initialConversations + 2)
+})
+
+test('automation timeout_sec stops queued work and records failure; delete rejects active runs and cleans run history', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-automation-timeout-')
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: '超时任务',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: 'V5_SLOW_5000 只读调查订单超时场景',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    timeout: 1,
+    reuse: false,
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+  assert.equal(automation.timeout, 1)
+  const started = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: new Date().toISOString(),
+  })
+  assert.equal(started.statusCode, 202, started.body)
+  const run = started.json().data
+  assert.equal(run.state, 'queued')
+  assert.equal(run.schedulerKind, 'task')
+  assert.match(run.inputId ?? '', /^INP-/)
+  assert.match(run.conversationId ?? '', /^CNV-/)
+
+  const activeDelete = await del(app, `/api/v1/studio/automations/${automation.id}`, {
+    expectedVersion: 1,
+  })
+  assert.equal(activeDelete.statusCode, 409, activeDelete.body)
+  assert.equal(activeDelete.json().error.code, 'RESOURCE_IN_USE')
+  assert.ok((activeDelete.json().error.details.activeRunIds as string[]).includes(run.runId))
+  assert.ok(services.db.prepare('SELECT 1 AS ok FROM studio_automations WHERE id = ?').get(automation.id))
+  assert.ok(services.db.prepare('SELECT 1 AS ok FROM studio_automation_runs WHERE id = ?').get(run.runId))
+
+  const timedOut = await waitFor(
+    () => automationRunDetail(app, automation.id, run.runId),
+    (detail) => detail.state === 'failed',
+    10_000,
+  )
+  assert.equal(timedOut.state, 'failed')
+  assert.match(timedOut.error ?? '', /执行超时/)
+  assert.match(timedOut.error ?? '', /1 秒/)
+  assert.match(timedOut.error ?? '', /不会记为成功/)
+  assert.ok(timedOut.endedAt)
+  assert.equal(timedOut.conversationId, run.conversationId)
+
+  const stopped = await waitFor(
+    () => {
+      const input = services.db
+        .prepare('SELECT state FROM user_input_queue WHERE id = ?')
+        .get(run.inputId) as { state: string } | undefined
+      const pending = Number(
+        (
+          services.db
+            .prepare(
+              "SELECT COUNT(*) AS count FROM run_attempts WHERE work_conversation_id = ? AND outcome = 'pending'",
+            )
+            .get(run.conversationId) as { count: number | bigint }
+        ).count,
+      )
+      const conversation = services.db
+        .prepare('SELECT state FROM work_conversations WHERE id = ?')
+        .get(run.conversationId) as { state: string } | undefined
+      return { inputState: input?.state ?? null, pending, conversationState: conversation?.state ?? null }
+    },
+    (state) => state.pending === 0 && state.inputState !== 'accepted' && state.inputState !== 'queued',
+    5_000,
+  )
+  assert.equal(stopped.pending, 0)
+  assert.ok(
+    stopped.conversationState === 'paused' || stopped.inputState === 'canceled',
+    `expected timeout to pause the conversation or cancel the queued input: ${JSON.stringify(stopped)}`,
+  )
+
+  const runRow = services.db
+    .prepare('SELECT state, error FROM studio_automation_runs WHERE id = ?')
+    .get(run.runId) as { state: string; error: string | null }
+  assert.equal(runRow.state, 'failed')
+  assert.match(runRow.error ?? '', /执行超时/)
+
+  const deleted = await del(app, `/api/v1/studio/automations/${automation.id}`, {
+    expectedVersion: 1,
+  })
+  assert.equal(deleted.statusCode, 200, deleted.body)
+  assert.equal(
+    Number(
+      (
+        services.db
+          .prepare('SELECT COUNT(*) AS count FROM studio_automation_runs WHERE automation_id = ?')
+          .get(automation.id) as { count: number | bigint }
+      ).count,
+    ),
+    0,
+  )
 })
 
 test('workflow reply steps using fixture template models are rejected and never marked successful', async context => {

@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -14,6 +14,7 @@ import {
   MessageSquare,
   PackageCheck,
   Paperclip,
+  PencilLine,
   RefreshCw,
   ShieldCheck,
   Wrench,
@@ -26,7 +27,7 @@ import type {
   StudioUsage,
   WorkConversationItem,
 } from '../../types'
-import { useModelCatalog, useStudioActions, useStudioStore } from '../store'
+import { useModelCatalog, useStudio, useStudioActions, useStudioStore } from '../store'
 import {
   formatShortTime,
   makeDefaultDraft,
@@ -295,10 +296,16 @@ function UsageRow({ usage }: { usage: StudioUsage }) {
 function UserMessageRow({
   item,
   targets,
+  canBranch,
+  branchDisabledReason,
 }: {
   item: WorkConversationItem
   targets: StudioTarget[]
+  canBranch: boolean
+  branchDisabledReason?: string
 }) {
+  const actions = useStudioActions()
+  const [branching, setBranching] = useState<'branch' | 'edit' | null>(null)
   const p = asRecord(item.payload)
   const body = item.body ?? ''
   const requestedAction = asString(p.requestedAction)
@@ -351,6 +358,17 @@ function UserMessageRow({
     .filter(Boolean)
     .join(' · ')
   const time = item.createdAt ? formatShortTime(item.createdAt) : ''
+  const branchDisabled = branching !== null || Boolean(branchDisabledReason)
+
+  const startBranch = async (editResend: boolean) => {
+    if (branchDisabled) return
+    setBranching(editResend ? 'edit' : 'branch')
+    try {
+      await actions.branchConversation(item.conversationId, item.id, { editResend })
+    } finally {
+      setBranching(null)
+    }
+  }
 
   return (
     <div className="conv-item conv-user">
@@ -364,6 +382,40 @@ function UserMessageRow({
           {time ? ` · ${time}` : ''}
         </small>
       </div>
+      {canBranch ? (
+        <div className="row dc-tools conv-dc-tools conv-user-tools">
+          <button
+            type="button"
+            className="conv-tool-btn"
+            title={
+              branchDisabledReason ??
+              '编辑并重发：从这条消息分支到新会话，预填正文、目标和项目范围，不自动发送'
+            }
+            aria-label="编辑并重发"
+            aria-busy={branching === 'edit'}
+            disabled={branchDisabled}
+            onClick={() => void startBranch(true)}
+          >
+            <PencilLine size={14} aria-hidden="true" />
+            {branching === 'edit' ? '分支中…' : '编辑并重发'}
+          </button>
+          <button
+            type="button"
+            className="conv-tool-btn"
+            title={
+              branchDisabledReason ??
+              '从此分支：复制到这条用户消息为止（不含其回复），打开独立新会话'
+            }
+            aria-label="从此分支"
+            aria-busy={branching === 'branch'}
+            disabled={branchDisabled}
+            onClick={() => void startBranch(false)}
+          >
+            <GitFork size={14} aria-hidden="true" />
+            {branching === 'branch' ? '分支中…' : '从此分支'}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -379,6 +431,8 @@ interface AssistantRowProps {
   latestGenError: string | null
   isLatestReply: boolean
   canRegenerate: boolean
+  canBranch: boolean
+  branchDisabledReason?: string
   readOnly: boolean
   routeHint?: string | null
 }
@@ -394,12 +448,15 @@ function AssistantMessageRow({
   latestGenError,
   isLatestReply,
   canRegenerate,
+  canBranch,
+  branchDisabledReason,
   readOnly,
   routeHint,
 }: AssistantRowProps) {
   const actions = useStudioActions()
   const store = useStudioStore()
   const modelCatalog = useModelCatalog()
+  const [branching, setBranching] = useState(false)
   const p = asRecord(item.payload)
   const body = item.body ?? ''
   const isStudioReply = item.sourceType === 'studio_reply'
@@ -512,6 +569,16 @@ function AssistantMessageRow({
 
   const regenerate = () => {
     void actions.regenerate(generationId || undefined)
+  }
+
+  const branchFromReply = async () => {
+    if (branching || branchDisabledReason) return
+    setBranching(true)
+    try {
+      await actions.branchConversation(item.conversationId, item.id)
+    } finally {
+      setBranching(false)
+    }
   }
 
   const showRegenerate =
@@ -685,6 +752,23 @@ function AssistantMessageRow({
             >
               <RefreshCw size={14} aria-hidden="true" />
               {retryLabel}
+            </button>
+          ) : null}
+          {canBranch && !readOnly ? (
+            <button
+              type="button"
+              className="conv-tool-btn"
+              title={
+                branchDisabledReason ??
+                '从此分支：复制到这条回复为止，打开独立新会话'
+              }
+              aria-label="从此分支"
+              aria-busy={branching}
+              disabled={branching || Boolean(branchDisabledReason)}
+              onClick={() => void branchFromReply()}
+            >
+              <GitFork size={14} aria-hidden="true" />
+              {branching ? '分支中…' : '从此分支'}
             </button>
           ) : null}
           {usage ? (
@@ -898,14 +982,34 @@ interface MessageRowProps {
   latestGenError: string | null
   isLatestReply: boolean
   canRegenerate: boolean
+  canBranch: boolean
+  branchDisabledReason?: string
   readOnly: boolean
   routeHint?: string | null
 }
 
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
   const { item, targets } = props
-  if (item.sourceType === 'studio_user') return <UserMessageRow item={item} targets={targets} />
-  if (item.sourceType === 'user_input') return <UserMessageRow item={item} targets={targets} />
+  if (item.sourceType === 'studio_user') {
+    return (
+      <UserMessageRow
+        item={item}
+        targets={targets}
+        canBranch={props.canBranch && !props.readOnly}
+        branchDisabledReason={props.branchDisabledReason}
+      />
+    )
+  }
+  if (item.sourceType === 'user_input') {
+    return (
+      <UserMessageRow
+        item={item}
+        targets={targets}
+        canBranch={props.canBranch && !props.readOnly}
+        branchDisabledReason={props.branchDisabledReason}
+      />
+    )
+  }
   return (
     <AssistantMessageRow
       item={item}
@@ -918,6 +1022,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       latestGenError={props.latestGenError}
       isLatestReply={props.isLatestReply}
       canRegenerate={props.canRegenerate}
+      canBranch={props.canBranch}
+      branchDisabledReason={props.branchDisabledReason}
       readOnly={props.readOnly}
       routeHint={props.routeHint}
     />
@@ -942,6 +1048,8 @@ function areMessagePropsEqual(prev: MessageRowProps, next: MessageRowProps): boo
     prev.latestGenError === next.latestGenError &&
     prev.isLatestReply === next.isLatestReply &&
     prev.canRegenerate === next.canRegenerate &&
+    prev.canBranch === next.canBranch &&
+    prev.branchDisabledReason === next.branchDisabledReason &&
     prev.readOnly === next.readOnly &&
     prev.routeHint === next.routeHint
   )
@@ -969,6 +1077,11 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
   const latestGenId = latestGen?.id ?? null
   const latestGenState = latestGen?.state ?? null
   const latestGenError = latestGen?.error?.message ?? null
+  const branchFeatureEnabled = useStudio(
+    (state) => state.capabilities?.features?.branch !== false,
+  )
+  const branchDisabledReason = activeGen ? '当前生成尚未结束，结束后可分支' : undefined
+  const canBranch = branchFeatureEnabled && !readOnly
 
   const latestReplyId = useMemo(() => {
     let found: string | null = null
@@ -1024,6 +1137,8 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
             latestGenError={latestGenError}
             isLatestReply={item.id === latestReplyId}
             canRegenerate={canRegenerate}
+            canBranch={canBranch}
+            branchDisabledReason={branchDisabledReason}
             readOnly={readOnly}
             routeHint={routeHint}
           />,
@@ -1047,6 +1162,8 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
     latestReplyId,
     routeByTurnId,
     canRegenerate,
+    canBranch,
+    branchDisabledReason,
     readOnly,
   ])
 

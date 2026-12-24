@@ -1599,6 +1599,31 @@ export function createStudioConversation(
   })
 }
 
+export function branchStudioConversation(
+  conversationId: string,
+  payload: { itemId?: string; title?: string },
+  idempotencyKey?: string,
+): Promise<{
+  conversation: WorkConversation
+  members: ConversationMember[]
+  parentId: string
+  throughSeq: number
+  throughItemId: string | null
+  receipt: StudioReceipt | null
+  branch: {
+    parentId: string
+    throughSeq: number
+    throughItemId: string | null
+    sourceItemId: string | null
+  }
+}> {
+  return request(`/studio/conversations/${encodeURIComponent(conversationId)}/branch`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
 export function submitStudioInput(
   conversationId: string,
   payload: { expectedConversationRevision: number; input: StudioInputPayload },

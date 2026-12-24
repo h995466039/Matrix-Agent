@@ -77,6 +77,21 @@ function errorCode(response: { json: () => any }): string {
   return response.json().error.code
 }
 
+async function waitFor<T>(
+  probe: () => T,
+  predicate: (value: T) => boolean,
+  timeoutMs = 15_000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  let last: T | undefined
+  while (Date.now() < deadline) {
+    last = probe()
+    if (predicate(last)) return last
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  throw new Error(`Timed out waiting for condition; last=${JSON.stringify(last)}`)
+}
+
 test('catalog admin schema is idempotent and creates required tables/columns', () => {
   const db = new RelayDatabase(':memory:')
   try {
@@ -1014,6 +1029,50 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   assert.equal(badOption.statusCode, 400)
   assert.equal(errorCode(badOption), 'VALIDATION_ERROR')
 
+  const countConversations = () =>
+    Number(
+      (services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as {
+        count: number | bigint
+      }).count,
+    )
+  const countTurns = (conversationId?: string) => {
+    const row = (conversationId
+      ? services.db
+          .prepare('SELECT COUNT(*) AS count FROM studio_turns WHERE cid = ?')
+          .get(conversationId)
+      : services.db.prepare('SELECT COUNT(*) AS count FROM studio_turns').get()) as {
+      count: number | bigint
+    }
+    return Number(row.count)
+  }
+  const conversationsBeforeDisabled = countConversations()
+  const turnsBeforeDisabled = countTurns()
+
+  // A disabled profile cannot answer through a ghost conversation.
+  const disabledAnswer = await write(
+    app,
+    'POST',
+    `/api/v1/studio/profiles/${bot.id}/requests/REQ-1/answer`,
+    { expectedVersion: 1, optionId: '补充回滚步骤' },
+  )
+  assert.equal(disabledAnswer.statusCode, 409, disabledAnswer.body)
+  assert.equal(errorCode(disabledAnswer), 'INVALID_STATE_TRANSITION')
+  assert.equal(disabledAnswer.json().error.details.reason, 'profile_disabled')
+  assert.equal(countConversations(), conversationsBeforeDisabled)
+  assert.equal(countTurns(), turnsBeforeDisabled)
+  const stillPending = dataOf(await read(app, `/api/v1/studio/profiles/${bot.id}/requests`)).items[0]
+  assert.equal(stillPending.state, 'pending')
+  assert.equal(stillPending.version, 1)
+
+  const reenabledBot = dataOf(
+    await write(app, 'PATCH', `/api/v1/studio/profiles/${bot.id}`, {
+      expectedVersion: 2,
+      enabled: true,
+    }),
+  ).item
+  assert.equal(reenabledBot.version, 3)
+  assert.equal(reenabledBot.enabled, true)
+
   const answerKey = key('answer')
   const answeredResponse = await write(
     app,
@@ -1028,7 +1087,84 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   assert.match(answer.conversationId, /^CNV-/)
   assert.match(answer.turnId, /^TURN-/)
 
-  // Idempotent replay returns the same conversation/turn.
+  // The answer creates real conversation, member target/turn and generation rows.
+  const conversationRow = services.db
+    .prepare('SELECT id, state FROM work_conversations WHERE id = ?')
+    .get(answer.conversationId) as { id: string; state: string } | undefined
+  assert.ok(conversationRow, 'real work_conversations row exists')
+  assert.equal(conversationRow.state, 'active')
+  const studioConversationRow = services.db
+    .prepare('SELECT cid, protocol FROM studio_conversations WHERE cid = ?')
+    .get(answer.conversationId) as { cid: string; protocol: number } | undefined
+  assert.ok(studioConversationRow, 'real studio_conversations row exists')
+  assert.equal(Number(studioConversationRow.protocol), 1)
+  const turnRow = services.db
+    .prepare(
+      `SELECT id, cid, route, target_kind, target_id, target_version
+       FROM studio_turns WHERE id = ?`,
+    )
+    .get(answer.turnId) as
+    | {
+        id: string
+        cid: string
+        route: string
+        target_kind: string
+        target_id: string
+        target_version: number
+      }
+    | undefined
+  assert.ok(turnRow, 'real studio_turns row exists')
+  assert.equal(turnRow.cid, answer.conversationId)
+  assert.equal(turnRow.route, 'reply')
+  assert.equal(turnRow.target_kind, 'bot')
+  assert.equal(turnRow.target_id, bot.id)
+  assert.equal(Number(turnRow.target_version), 3)
+  const generationRow = services.db
+    .prepare('SELECT id, cid, turn_id, state FROM studio_generations WHERE turn_id = ?')
+    .get(answer.turnId) as
+    | { id: string; cid: string; turn_id: string; state: string }
+    | undefined
+  assert.ok(generationRow, 'real studio_generations row exists')
+  assert.equal(generationRow.cid, answer.conversationId)
+  const userItems = services.db
+    .prepare(
+      `SELECT source_type, body FROM work_conversation_items
+       WHERE work_conversation_id = ? ORDER BY seq ASC`,
+    )
+    .all(answer.conversationId) as Array<{ source_type: string; body: string | null }>
+  assert.ok(
+    userItems.some(
+      (item) => item.source_type === 'studio_user' && String(item.body ?? '').includes('补充回滚步骤'),
+    ),
+    'the chosen option is written as a real user input',
+  )
+  await waitFor(
+    () =>
+      services.db
+        .prepare('SELECT state FROM studio_generations WHERE id = ?')
+        .get(generationRow.id) as { state: string },
+    (row) => row.state === 'completed' || row.state === 'failed' || row.state === 'stopped',
+  )
+  const completedGeneration = services.db
+    .prepare('SELECT state FROM studio_generations WHERE id = ?')
+    .get(generationRow.id) as { state: string }
+  assert.equal(completedGeneration.state, 'completed')
+  const replyItem = services.db
+    .prepare(
+      `SELECT body FROM work_conversation_items
+       WHERE work_conversation_id = ? AND source_type = 'studio_reply'
+       ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(answer.conversationId) as { body: string | null } | undefined
+  assert.ok(String(replyItem?.body ?? '').trim().length > 0, 'a real reply item was produced')
+  assert.equal(countTurns(answer.conversationId), 1)
+
+  const opened = await read(app, `/api/v1/conversations/${answer.conversationId}`)
+  assert.equal(opened.statusCode, 200, opened.body)
+  assert.equal(opened.json().data.conversation.id, answer.conversationId)
+  assert.equal(opened.json().data.studio.latestTurnId, answer.turnId)
+
+  // Idempotent replay returns the same conversation/turn and adds no second turn.
   const replay = dataOf(
     await write(
       app,
@@ -1039,6 +1175,7 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
     ),
   )
   assert.deepEqual(replay, answer)
+  assert.equal(countTurns(answer.conversationId), 1)
 
   const repeat = await write(
     app,
@@ -1048,15 +1185,77 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   )
   assert.equal(repeat.statusCode, 409)
   assert.equal(errorCode(repeat), 'VERSION_CONFLICT')
+  assert.equal(countTurns(answer.conversationId), 1)
 
   const afterAnswer = dataOf(await read(app, `/api/v1/studio/profiles/${bot.id}/requests`)).items[0]
   assert.equal(afterAnswer.state, 'answered')
   assert.equal(afterAnswer.version, 2)
   assert.equal(afterAnswer.conversationId, answer.conversationId)
 
+  // A request linked to an existing writable Studio conversation reuses it.
+  services.db
+    .prepare(
+      `INSERT INTO studio_profile_requests(
+        id, profile_id, version, project_id, path, question, options_json, state,
+        conversation_id, created_at, updated_at
+      ) VALUES ('REQ-2', ?, 1, NULL, 'README.md', '继续补充发布检查', ?, 'pending', ?, ?, ?)`,
+    )
+    .run(bot.id, JSON.stringify(['继续', '停止']), answer.conversationId, now, now)
+  const reusedResponse = await write(
+    app,
+    'POST',
+    `/api/v1/studio/profiles/${bot.id}/requests/REQ-2/answer`,
+    { expectedVersion: 1, optionId: '继续' },
+  )
+  assert.equal(reusedResponse.statusCode, 200, reusedResponse.body)
+  const reusedAnswer = dataOf(reusedResponse)
+  assert.equal(reusedAnswer.conversationId, answer.conversationId)
+  assert.notEqual(reusedAnswer.turnId, answer.turnId)
+  assert.equal(countTurns(answer.conversationId), 2)
+  assert.ok(
+    services.db.prepare('SELECT 1 AS ok FROM studio_turns WHERE id = ?').get(reusedAnswer.turnId),
+  )
+
+  // A canceled/archived conversation is read-only and must not receive a turn.
+  services.db
+    .prepare(
+      `INSERT INTO work_conversations(
+        id, code, title, title_en, space_id, primary_project_id, kind, state, revision,
+        active_mission_id, created_at, updated_at, archived_at, canceled_at
+      ) VALUES ('CNV-READONLY', 'CNV-READONLY', '只读会话', '只读会话', NULL, NULL, 'solo', 'canceled', 0,
+        NULL, ?, ?, NULL, ?)`,
+    )
+    .run(now, now, now)
+  services.db
+    .prepare('INSERT INTO studio_conversations(cid, protocol, created_at, upgraded_at) VALUES (?, 1, ?, NULL)')
+    .run('CNV-READONLY', now)
+  services.db
+    .prepare(
+      `INSERT INTO studio_profile_requests(
+        id, profile_id, version, project_id, path, question, options_json, state,
+        conversation_id, created_at, updated_at
+      ) VALUES ('REQ-3', ?, 1, NULL, 'README.md', '只读会话中的请求', ?, 'pending', 'CNV-READONLY', ?, ?)`,
+    )
+    .run(bot.id, JSON.stringify(['继续']), now, now)
+  const readOnlyAnswer = await write(
+    app,
+    'POST',
+    `/api/v1/studio/profiles/${bot.id}/requests/REQ-3/answer`,
+    { expectedVersion: 1, optionId: '继续' },
+  )
+  assert.equal(readOnlyAnswer.statusCode, 409, readOnlyAnswer.body)
+  assert.equal(errorCode(readOnlyAnswer), 'CONVERSATION_READ_ONLY')
+  assert.equal(countTurns('CNV-READONLY'), 0)
+  const request3 = services.db
+    .prepare('SELECT state, version, conversation_id FROM studio_profile_requests WHERE id = ?')
+    .get('REQ-3') as { state: string; version: number; conversation_id: string | null }
+  assert.equal(request3.state, 'pending')
+  assert.equal(Number(request3.version), 1)
+  assert.equal(request3.conversation_id, 'CNV-READONLY')
+
   // A profile with request history cannot be deleted; the agent can.
   const botDeleteInUse = await write(app, 'DELETE', `/api/v1/studio/profiles/${bot.id}`, {
-    expectedVersion: 2,
+    expectedVersion: 3,
   })
   assert.equal(botDeleteInUse.statusCode, 409)
   assert.equal(errorCode(botDeleteInUse), 'RESOURCE_IN_USE')

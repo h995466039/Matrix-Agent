@@ -645,6 +645,21 @@ pre.conv-code-block {
   font-size: 12px;
 }
 
+.conv-user-tools {
+  justify-content: flex-end;
+  margin: 0 2px 0 0;
+}
+
+.conv-dc-tools .conv-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.conv-dc-tools .conv-tool-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
 .conv-usage-details {
   margin-left: 2px;
   color: var(--muted);
@@ -2776,6 +2791,10 @@ button.conv-under-chip[aria-expanded='true'] {
 
   .conv-dc-tools {
     margin-left: 0;
+  }
+
+  .conv-user-tools {
+    margin-right: 0;
   }
 
   .conv-sendbar .project-trigger {

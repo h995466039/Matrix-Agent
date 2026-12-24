@@ -3,7 +3,12 @@
   "private": true,
   "version": "0.2.0",
   "description": "Matrix Agent local multi-repository AI collaboration workbench",
+  "bin": {
+    "matrix": "bin/matrix.mjs"
+  },
   "scripts": {
+    "matrix": "node bin/matrix.mjs",
+    "test:cli": "node --test \"tests/cli/*.test.mjs\"",
     "setup": "npm --prefix backend install && npm --prefix frontend install",
     "dev": "concurrently -n api,web -c blue,green \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",

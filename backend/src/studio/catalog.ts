@@ -43,6 +43,8 @@ export const STUDIO_FEATURES: StudioFeatures = {
   turnReasoning: true,
   visionInput: true,
   spaceBinding: true,
+  // Ordinary reply conversations can branch into an independent copy.
+  branch: true,
   // No real fork/worktree executor is wired for Studio conversations yet.
   fork: false,
   workflows: true,

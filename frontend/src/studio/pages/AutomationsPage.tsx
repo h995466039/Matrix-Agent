@@ -43,6 +43,11 @@ import {
   pageWrite,
   useIdempotencyKey,
 } from './ui'
+import {
+  automationActiveRunsNotice,
+  automationFormalRunBlockReason,
+  isAutomationRunActive,
+} from './automationUi'
 
 const SCHEDULE_OPTIONS: Array<{ value: P1AutomationSchedule; label: string }> = [
   { value: 'weekdays', label: '工作日' },
@@ -100,7 +105,7 @@ function automationRunLabel(state: string): string {
   if (state === 'queued') return '已排队'
   if (state === 'completed') return '已完成'
   if (state === 'skipped_precheck') return '跳过（预检未执行）'
-  if (state === 'failed') return '失败（未执行）'
+  if (state === 'failed') return '失败'
   if (state === 'running') return '运行中'
   if (state === 'canceled') return '已取消'
   if (state === 'unknown') return '待核对'
@@ -329,16 +334,22 @@ export default function AutomationsPage() {
       ? '—'
       : `${scheduleAutoEnabled ? '下次运行' : '计划时刻（未开启自动触发）'} ${formatDateTime(iso)}`
 
-  const activeRuns = runs.some(
-    (run) => run.state === 'queued' || run.state === 'running' || run.state === 'dispatching',
-  )
+  const activeRuns = runs.filter((run) => isAutomationRunActive(run.state))
+  const activeRunsNotice = automationActiveRunsNotice(activeRuns.length)
+  const formalRunBlock = selected
+    ? automationFormalRunBlockReason({
+        automationsEnabled,
+        itemEnabled: selected.enabled,
+      })
+    : null
+  const hasActiveRuns = activeRuns.length > 0
   useEffect(() => {
-    if (!activeRuns) return
+    if (!hasActiveRuns) return
     const timer = window.setInterval(() => {
       setRunsTick((tick) => tick + 1)
     }, 2500)
     return () => window.clearInterval(timer)
-  }, [activeRuns])
+  }, [hasActiveRuns])
 
   const formSpace = spaceOptions.find((space) => space.id === fSpaceId) ?? null
   const formProjectOptions = useMemo(() => {
@@ -445,7 +456,10 @@ export default function AutomationsPage() {
       const message = errorText(caught)
       setItemError(message)
       actions.showToast('删除失败', message, 'error')
-      if ((caught as { status?: number }).status === 409) void load(true)
+      if ((caught as { status?: number }).status === 409) {
+        void load(true)
+        setRunsTick((tick) => tick + 1)
+      }
     } finally {
       setItemBusy('')
     }
@@ -584,6 +598,17 @@ export default function AutomationsPage() {
 
   async function runAutomation(item: P1AutomationItem, dryRun: boolean) {
     if (runBusy) return
+    if (!dryRun) {
+      const blocked = automationFormalRunBlockReason({
+        automationsEnabled,
+        itemEnabled: item.enabled,
+      })
+      if (blocked) {
+        setRunError(blocked)
+        actions.showToast('正式运行失败', blocked, 'error')
+        return
+      }
+    }
     setRunBusy(`${item.id}:${dryRun ? 'dry' : 'formal'}`)
     setRunError('')
     try {
@@ -1252,6 +1277,16 @@ export default function AutomationsPage() {
                         </span>
                         <span>上次运行：{formatDateTime(selected.lastRunAt)}</span>
                       </div>
+                      {formalRunBlock ? (
+                        <p className="page-notice page-notice--warn" role="status">
+                          {formalRunBlock}
+                        </p>
+                      ) : null}
+                      {activeRunsNotice ? (
+                        <p className="page-notice page-notice--warn" role="status">
+                          {activeRunsNotice}
+                        </p>
+                      ) : null}
                       <div className="dt-wrap ow-simulate">
                         <div className="dt-stack dt-grow">
                           <small>
@@ -1281,8 +1316,11 @@ export default function AutomationsPage() {
                           type="button"
                           className="btn primary"
                           onClick={() => void runAutomation(selected, false)}
-                          disabled={!!runBusy || !automationsEnabled}
-                          title="正式运行：提交受控任务调度器（只读调查或普通回复），不会自动放权"
+                          disabled={!!runBusy || formalRunBlock !== null}
+                          title={
+                            formalRunBlock ??
+                            '正式运行：提交受控任务调度器（只读调查或普通回复），不会自动放权'
+                          }
                         >
                           {runBusy === `${selected.id}:formal` ? (
                             <Loader2 className="page-spin" size={14} />

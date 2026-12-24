@@ -46,6 +46,7 @@ import {
   type ReviewNotesSummary,
 } from '../reviewNotesApi'
 import { FailureNote } from '../failurePresentation'
+import HandoffCard from './HandoffCard'
 import { useActionRunner } from './useActionRunner'
 import {
   acceptanceStateLabel,
@@ -740,6 +741,13 @@ export default function ReviewView({ projection, conversationId, onChanged }: Re
               </dl>
             </details>
           </section>
+
+          <HandoffCard
+            key={`${conversationId}:${delivery.id}`}
+            projection={projection}
+            delivery={delivery}
+            conversationId={conversationId}
+          />
 
           {notesCard}
 

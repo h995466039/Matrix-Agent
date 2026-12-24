@@ -77,6 +77,10 @@ import {
   type EngineHarness,
   type EngineProbeStatus,
 } from './EngineCapabilityNotes'
+import {
+  profileRequestBlockReason,
+  profileRequestSemanticsNote,
+} from './profileRequestPolicy'
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
@@ -407,6 +411,14 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [requestsLoading, setRequestsLoading] = useState(false)
   const [requestsError, setRequestsError] = useState('')
   const [requestsTick, setRequestsTick] = useState(0)
+  const [requestActionError, setRequestActionError] = useState('')
+  const [answering, setAnswering] = useState<{ requestId: string; option: string } | null>(null)
+  const [lastAnswered, setLastAnswered] = useState<{
+    profileId: string
+    requestId: string
+    conversationId: string
+    turnId: string
+  } | null>(null)
 
   const [name, setName] = useState('')
   const [bio, setBio] = useState('')
@@ -501,6 +513,9 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   useEffect(() => {
     setProfileTab('overview')
     setChatQuery('')
+    setRequestActionError('')
+    setLastAnswered(null)
+    setAnswering(null)
   }, [selectedProfileId, editing])
 
   useEffect(() => {
@@ -697,31 +712,48 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   }
 
   async function answerRequest(
-    profileId: string,
+    profile: StudioProfileItem,
     request: StudioProfileRequestItem,
     option: string,
   ) {
     if (busy) return
+    const blocked = profileRequestBlockReason(profile, request)
+    if (blocked) {
+      setRequestActionError(blocked)
+      actions.showToast('无法答复请求', blocked, 'warn')
+      return
+    }
     setBusy(`answer:${request.id}`)
+    setAnswering({ requestId: request.id, option })
+    setRequestActionError('')
     try {
       const result = await answerStudioProfileRequest(
-        profileId,
+        profile.id,
         request.id,
         { expectedVersion: request.version, optionId: option },
         newClientKey('studio-answer'),
       )
+      setLastAnswered({
+        profileId: profile.id,
+        requestId: request.id,
+        conversationId: result.conversationId,
+        turnId: result.turnId,
+      })
       actions.showToast(
-        '已答复请求',
+        '已答复请求并创建真实会话',
         `会话 ${result.conversationId} · 回合 ${result.turnId} · ${result.state}`,
         'ok',
       )
       setRequestsTick((tick) => tick + 1)
       await actions.refreshConversations()
     } catch (caught) {
-      actions.showToast('答复失败', errorText(caught), 'error')
+      const message = errorText(caught)
+      setRequestActionError(message)
+      actions.showToast('答复失败', message, 'error')
       setRequestsTick((tick) => tick + 1)
     } finally {
       setBusy('')
+      setAnswering(null)
     }
   }
 
@@ -1015,6 +1047,37 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     const pendingPanel = (
       <>
         {requestsLoading && requests.length === 0 ? <LoadingLine label="读取请求中…" /> : null}
+        {!profile.enabled ? (
+          <p className="cat-notice warn" role="status">
+            角色已停用，无法答复待处理请求；请先启用该角色后再处理。
+          </p>
+        ) : null}
+        <small className="pp-note muted">{profileRequestSemanticsNote(profile)}</small>
+        {requestActionError ? (
+          <p className="cat-notice warn" role="alert">
+            请求未受理：{requestActionError}
+          </p>
+        ) : null}
+        {lastAnswered && lastAnswered.profileId === profile.id ? (
+          <div className="pp-decision pp-box pp-decision-result" role="status">
+            <div className="between">
+              <b>已答复并创建真实会话</b>
+              <small>{lastAnswered.conversationId}</small>
+            </div>
+            <small>
+              请求 {lastAnswered.requestId} · 回合 {lastAnswered.turnId} · 已写入真实会话与回复轮次。
+            </small>
+            <div className="row">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void actions.openConversation(lastAnswered.conversationId)}
+              >
+                打开会话
+              </button>
+            </div>
+          </div>
+        ) : null}
         {requestsError ? (
           <p className="cat-notice warn" role="status">
             读取请求失败：{requestsError}{' '}
@@ -1027,39 +1090,62 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             </button>
           </p>
         ) : null}
-        {pendingRequests.map((request) => (
-          <div className="pp-decision pp-box" key={request.id}>
-            <div className="between">
-              <b>
-                <Inbox size={17} /> 需要你的决定
-              </b>
-              <small>
-                {request.projectId
-                  ? projects.find((project) => project.id === request.projectId)?.code ??
-                    request.projectId
-                  : '全局'}{' '}
-                / {request.path}
-              </small>
+        {pendingRequests.map((request) => {
+          const blocked = profileRequestBlockReason(profile, request)
+          return (
+            <div className="pp-decision pp-box" key={request.id}>
+              <div className="between">
+                <b>
+                  <Inbox size={17} /> 需要你的决定
+                </b>
+                <small>
+                  {request.projectId
+                    ? projects.find((project) => project.id === request.projectId)?.code ??
+                      request.projectId
+                    : '全局'}{' '}
+                  / {request.path}
+                </small>
+              </div>
+              <p>{request.question}</p>
+              {request.conversationId ? (
+                <div className="pp-line pp-request-conv">
+                  <small className="muted">已关联会话 {request.conversationId}</small>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void actions.openConversation(request.conversationId!)}
+                  >
+                    打开会话
+                  </button>
+                </div>
+              ) : null}
+              {blocked ? (
+                <small className="pp-request-block" role="note">
+                  {blocked}
+                </small>
+              ) : null}
+              <div className="row page-inline-checks">
+                {request.options.map((option, index) => {
+                  const optionBusy =
+                    answering?.requestId === request.id && answering.option === option
+                  return (
+                    <button
+                      key={`${request.id}-${index}-${option}`}
+                      type="button"
+                      className={index === 0 ? 'btn primary' : 'btn'}
+                      disabled={!!busy || !!blocked}
+                      title={blocked ?? undefined}
+                      onClick={() => void answerRequest(profile, request, option)}
+                    >
+                      {optionBusy ? <Loader2 className="page-spin" size={14} /> : null}
+                      {option}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-            <p>{request.question}</p>
-            <div className="row page-inline-checks">
-              {request.options.map((option, index) => (
-                <button
-                  key={`${request.id}-${index}-${option}`}
-                  type="button"
-                  className={index === 0 ? 'btn primary' : 'btn'}
-                  disabled={!!busy}
-                  onClick={() => void answerRequest(profile.id, request, option)}
-                >
-                  {busy === `answer:${request.id}` && index === 0 ? (
-                    <Loader2 className="page-spin" size={14} />
-                  ) : null}
-                  {option}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
+          )
+        })}
         {!requestsLoading && !requestsError && pendingRequests.length === 0 ? (
           <p className="pp-empty">目前没有待处理请求。</p>
         ) : null}

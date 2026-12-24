@@ -821,6 +821,10 @@ function isUniqueConstraintError(error: unknown): boolean {
   return /UNIQUE constraint failed|SQLITE_CONSTRAINT_UNIQUE/i.test(message)
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 const FIXTURE_REPLY_UNSUPPORTED =
   '执行对象使用内置 fixture 演示模型模板；fixture 输出仅用于演示，不能计为真实流程成功。请配置真实模型供应商后重试，或改用支持 task 路线的 Agent/Engine。'
 
@@ -1356,6 +1360,7 @@ export class StudioWorkflowService {
   private readonly studio?: StudioService
   private readonly conversations?: WorkConversationService
   private readonly runLocks = new Map<string, Promise<unknown>>()
+  private readonly automationRunLocks = new Map<string, Promise<void>>()
   private runtimeChain: Promise<void> = Promise.resolve()
   private runtime: WorkflowRuntimeStatus = {
     scheduleEnabled: false,
@@ -3447,7 +3452,30 @@ export class StudioWorkflowService {
     if (expectedVersion !== undefined && Number(expectedVersion) !== Number(row.version)) {
       throw versionConflict('定时任务', automationId, Number(expectedVersion), Number(row.version))
     }
-    this.db.prepare('DELETE FROM studio_automations WHERE id = ?').run(automationId)
+    const activeRuns = this.db
+      .prepare(
+        `SELECT id, state FROM studio_automation_runs
+         WHERE automation_id = ? AND state IN ('queued','running','dispatching')
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all(automationId) as Array<{ id: string; state: string }>
+    if (activeRuns.length > 0) {
+      throw new ApiError(
+        409,
+        'RESOURCE_IN_USE',
+        '定时任务仍有活动运行，无法删除；请等待运行完成或先停止后再删除。',
+        'The automation still has active runs and cannot be deleted; wait for completion or stop them first.',
+        {
+          automationId,
+          activeRunIds: activeRuns.map((run) => run.id),
+          activeStates: activeRuns.map((run) => run.state),
+        },
+      )
+    }
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM studio_automation_runs WHERE automation_id = ?').run(automationId)
+      this.db.prepare('DELETE FROM studio_automations WHERE id = ?').run(automationId)
+    })
     return { removed: true, id: automationId }
   }
 
@@ -3662,6 +3690,9 @@ export class StudioWorkflowService {
       ended: boolean
     },
   ): AutomationRunRow {
+    // Wall-clock execution start is separate from the simulated/scheduled
+    // clock used for schedule bookkeeping so timeout_sec measures real waits.
+    const startedAt = nowIso()
     this.db
       .prepare(
         `INSERT INTO studio_automation_runs(
@@ -3689,8 +3720,8 @@ export class StudioWorkflowService {
         automation.owner_json,
         automation.project_ids_json,
         automation.space_id,
-        input.clockIso,
-        input.ended ? input.clockIso : null,
+        startedAt,
+        input.ended ? startedAt : null,
         input.clockIso,
         input.clockIso,
       )
@@ -3999,7 +4030,141 @@ export class StudioWorkflowService {
     return { run: mapAutomationRunRow(row), created: true }
   }
 
+  private async stopTimedOutAutomationRunWork(
+    row: AutomationRunRow,
+    reason: string,
+  ): Promise<string | null> {
+    const notes: string[] = []
+    if (row.scheduler_kind === 'reply' && row.scheduler_generation_id) {
+      const generation = this.db
+        .prepare('SELECT state FROM studio_generations WHERE id = ?')
+        .get(row.scheduler_generation_id) as { state: string } | undefined
+      if (!generation) {
+        notes.push('未找到回复生成记录，无需停止。')
+      } else if (['queued', 'streaming', 'stopping'].includes(generation.state)) {
+        if (!this.studio) {
+          notes.push('Studio 服务未接入，未能停止回复生成。')
+        } else if (!row.conversation_id) {
+          notes.push('缺少会话关联，未能停止回复生成。')
+        } else {
+          try {
+            const stopped = this.studio.stopGeneration(
+              row.conversation_id,
+              row.scheduler_generation_id,
+              { reason },
+            )
+            if (stopped.alreadyTerminal) notes.push('回复生成已结束。')
+            else if (generation.state === 'queued') notes.push('已停止排队中的回复生成。')
+            else notes.push('已请求停止回复生成。')
+          } catch (caught) {
+            notes.push(`停止回复生成失败：${errorMessage(caught)}`)
+          }
+        }
+      } else {
+        notes.push(`回复生成状态为 ${generation.state}，未再发送停止信号。`)
+      }
+    } else if (row.scheduler_kind === 'task' && row.input_id) {
+      const input = this.db
+        .prepare(
+          `SELECT id, work_conversation_id, state, delivery_stage, revision, delivered_attempt_id
+           FROM user_input_queue WHERE id = ?`,
+        )
+        .get(row.input_id) as
+        | {
+            id: string
+            work_conversation_id: string
+            state: string
+            delivery_stage: string
+            revision: number | bigint
+            delivered_attempt_id: string | null
+          }
+        | undefined
+      if (!input) {
+        notes.push('未找到任务输入记录，无法撤回。')
+      } else {
+        let withdrewQueued = false
+        if (
+          (input.state === 'accepted' || input.state === 'queued') &&
+          input.delivery_stage === 'idle'
+        ) {
+          if (!this.conversations) {
+            notes.push('会话服务未接入，未能撤回排队中的任务输入。')
+          } else {
+            try {
+              this.conversations.deleteInput(input.id, { revision: Number(input.revision) })
+              withdrewQueued = true
+              notes.push('已撤回排队中的任务输入。')
+            } catch (caught) {
+              notes.push(`撤回排队任务输入失败：${errorMessage(caught)}`)
+            }
+          }
+        }
+        const conversationId = input.work_conversation_id || row.conversation_id
+        if (conversationId) {
+          const pending = this.db
+            .prepare(
+              `SELECT id FROM run_attempts
+               WHERE work_conversation_id = ? AND outcome = 'pending'
+               ORDER BY started_at ASC, rowid ASC`,
+            )
+            .all(conversationId) as Array<{ id: string }>
+          if (pending.length > 0) {
+            if (!this.conversations) {
+              notes.push('会话服务未接入，未能停止在途执行尝试。')
+            } else {
+              try {
+                const conversation = this.db
+                  .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+                  .get(conversationId) as { revision: number | bigint } | undefined
+                if (!conversation) {
+                  notes.push('会话记录不存在，未能停止在途执行尝试。')
+                } else {
+                  await this.conversations.performAction(conversationId, {
+                    action: 'stop_current_run',
+                    attemptIds: pending.map((item) => item.id),
+                    expectedConversationRevision: Number(conversation.revision),
+                    reason,
+                  })
+                  notes.push(`已请求停止 ${pending.length} 个在途执行尝试。`)
+                }
+              } catch (caught) {
+                notes.push(`停止在途执行尝试失败：${errorMessage(caught)}`)
+              }
+            }
+          } else if (
+            !withdrewQueued &&
+            ['accepted', 'queued', 'delivered'].includes(input.state)
+          ) {
+            notes.push(`任务输入状态为 ${input.state}，没有可停止的在途执行尝试。`)
+          }
+        }
+      }
+    } else {
+      notes.push('缺少可停止的调度关联标识，底层执行结果需人工核对。')
+    }
+    return notes.length > 0 ? notes.join('；') : null
+  }
+
   private async syncAutomationRunRow(row: AutomationRunRow): Promise<AutomationRunRow> {
+    const previous = this.automationRunLocks.get(row.id) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.automationRunLocks.set(row.id, current)
+    await previous.catch(() => undefined)
+    try {
+      const fresh = this.db
+        .prepare('SELECT * FROM studio_automation_runs WHERE id = ?')
+        .get(row.id) as AutomationRunRow | undefined
+      return await this.syncAutomationRunRowLocked(fresh ?? row)
+    } finally {
+      release()
+      if (this.automationRunLocks.get(row.id) === current) this.automationRunLocks.delete(row.id)
+    }
+  }
+
+  private async syncAutomationRunRowLocked(row: AutomationRunRow): Promise<AutomationRunRow> {
     if (!['queued', 'running', 'dispatching'].includes(row.state)) return row
     let nextState = row.state
     let nextError = row.error
@@ -4008,8 +4173,6 @@ export class StudioWorkflowService {
       if (Number.isFinite(started) && Date.now() - started > 60_000) {
         nextState = 'failed'
         nextError = '调度提交超过 60 秒未收到回执，可能因服务中断未完成；不会假定已执行或自动重试。'
-      } else {
-        return row
       }
     } else if (row.scheduler_kind === 'task' && row.input_id) {
       const input = this.db
@@ -4115,6 +4278,26 @@ export class StudioWorkflowService {
       nextState = 'failed'
       nextError = '自动化运行缺少受控调度器关联标识，无法确认结果。'
     }
+
+    if (['queued', 'running', 'dispatching'].includes(nextState)) {
+      const automation = this.db
+        .prepare('SELECT timeout_sec FROM studio_automations WHERE id = ?')
+        .get(row.automation_id) as { timeout_sec: number | bigint } | undefined
+      const timeoutSec = Number(automation?.timeout_sec ?? 60)
+      const startedMs = Date.parse(row.started_at)
+      if (
+        Number.isFinite(startedMs) &&
+        Number.isFinite(timeoutSec) &&
+        timeoutSec > 0 &&
+        Date.now() - startedMs >= timeoutSec * 1000
+      ) {
+        const timeoutReason = `执行超时：超过 ${timeoutSec} 秒未完成，已停止本次受控运行（不会记为成功）。`
+        const stopNote = await this.stopTimedOutAutomationRunWork(row, timeoutReason)
+        nextState = 'failed'
+        nextError = stopNote ? `${timeoutReason} ${stopNote}` : timeoutReason
+      }
+    }
+
     const terminal = ['completed', 'failed', 'canceled', 'unknown'].includes(nextState)
     if (nextState === row.state && nextError === row.error) return row
     const now = nowIso()
@@ -4137,6 +4320,16 @@ export class StudioWorkflowService {
     if (Number(body.expectedVersion) !== Number(automation.version)) {
       throw versionConflict('定时任务', automationId, Number(body.expectedVersion), Number(automation.version))
     }
+    const dryRun = body.dryRun !== false
+    if (!dryRun && !Boolean(automation.enabled)) {
+      throw new ApiError(
+        422,
+        'INVALID_STATE_TRANSITION',
+        '定时任务已停用，不能手动正式运行；请先启用任务或改用试运行。',
+        'The automation is disabled and cannot be run formally; enable it or use a dry run.',
+        { automationId, enabled: false, dryRun: false },
+      )
+    }
     let clock = new Date()
     if (body.now !== undefined) {
       const parsed = Date.parse(body.now)
@@ -4155,7 +4348,6 @@ export class StudioWorkflowService {
         throw notFound('定时任务运行', body.previousRunId)
       }
     }
-    const dryRun = body.dryRun !== false
     let scheduledAt = clockIso
     let existing = this.findAutomationRunBySchedule(automationId, scheduledAt)
     if (existing) {

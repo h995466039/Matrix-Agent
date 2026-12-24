@@ -20,6 +20,7 @@ import type {
 import {
   ApiClientError,
   attachStudioProjects,
+  branchStudioConversation,
   createStudioConversation,
   getBootstrap,
   getConversationCollaboration,
@@ -578,6 +579,7 @@ export class StudioStore {
   private seenSeqOrder: number[] = []
   private openedEventsOnce = false
   private regenerating = new Set<string>()
+  private branching = new Set<string>()
   private legacyDraftsChecked = false
 
   getState = (): StudioState => this.state
@@ -1079,6 +1081,89 @@ export class StudioStore {
         false,
       ),
       projectScopeKnown: restored.projectScopeKnown,
+    }
+  }
+
+  /**
+   * Seed a branch tab draft from the copied user turn at or before the branch
+   * point. "编辑并重发" keeps the original message body prefilled; a plain
+   * branch keeps the draft body empty. Never sends automatically.
+   */
+  private makeBranchDraft(
+    sourceProjection: ConversationProjection | null,
+    members: Array<{ projectId: string }>,
+    throughSeq: number,
+    editResend: boolean,
+  ): DraftRecord {
+    const items = (sourceProjection?.items ?? [])
+      .filter((item) => item.seq <= throughSeq)
+      .toSorted((left, right) => left.seq - right.seq)
+    let userItem: WorkConversationItem | null = null
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]!
+      if (item.sourceType === 'studio_user' || item.sourceType === 'user_input') {
+        userItem = item
+        break
+      }
+    }
+    const payload = payloadRecord(userItem?.payload)
+    const rawTarget = payloadRecord(payload.target)
+    const targetKind = typeof rawTarget.kind === 'string' ? rawTarget.kind.trim() : ''
+    const targetId = typeof rawTarget.id === 'string' ? rawTarget.id.trim() : ''
+    const targetVersion =
+      typeof rawTarget.version === 'number' && Number.isFinite(rawTarget.version)
+        ? rawTarget.version
+        : 1
+    const targetKey = targetKind && targetId ? `${targetKind}:${targetId}:${targetVersion}` : null
+    const modelId =
+      typeof payload.modelId === 'string' && payload.modelId.trim() ? payload.modelId.trim() : null
+    const intentRaw = typeof payload.intent === 'string' ? payload.intent : ''
+    const intent: DraftState['intent'] = intentRaw === 'plan' ? 'plan' : 'ask'
+    const contextRecord = payloadRecord(payload.context)
+    const contextMode: DraftState['contextMode'] =
+      contextRecord.mode === 'thread' ||
+      contextRecord.mode === 'latest' ||
+      contextRecord.mode === 'fresh' ||
+      contextRecord.mode === 'anchor'
+        ? contextRecord.mode
+        : 'thread'
+    const reasoningRaw = typeof payload.reasoningEffort === 'string' ? payload.reasoningEffort : ''
+    const reasoningEffort: DraftState['reasoningEffort'] =
+      reasoningRaw === 'low' || reasoningRaw === 'medium' || reasoningRaw === 'high'
+        ? reasoningRaw
+        : 'auto'
+    const memberIds = new Set(members.map((member) => member.projectId))
+    const rawProjectIds = Array.isArray(payload.projectIds) ? payload.projectIds : null
+    const projectIds = rawProjectIds
+      ? Array.from(
+          new Set(
+            rawProjectIds.filter(
+              (entry): entry is string => typeof entry === 'string' && memberIds.has(entry),
+            ),
+          ),
+        )
+      : []
+    const body = editResend ? userItem?.body ?? '' : ''
+    const record = this.makeDraftRecord(
+      {
+        body,
+        targetKey,
+        modelId,
+        reasoningEffort,
+        route: 'reply',
+        intent,
+        timing: 'auto',
+        projectIds,
+        contextMode,
+        attachments: [],
+        skillBindings: [],
+      },
+      false,
+    )
+    return {
+      ...record,
+      body,
+      projectScopeKnown: rawProjectIds !== null,
     }
   }
 
@@ -1997,6 +2082,77 @@ export class StudioStore {
     }
   }
 
+  branchConversation = async (
+    conversationId: string,
+    itemId: string,
+    options: { editResend?: boolean } = {},
+  ): Promise<string | null> => {
+    const lockKey = `${conversationId}:${itemId}`
+    if (this.branching.has(lockKey)) return null
+    this.branching.add(lockKey)
+    try {
+      let sourceProjection: ConversationProjection | null =
+        this.state.projections[conversationId] ?? null
+      if (!sourceProjection) sourceProjection = await this.refreshProjection(conversationId)
+      const result = await branchStudioConversation(
+        conversationId,
+        { itemId },
+        newClientKey('studio-branch'),
+      )
+      const newId = result.conversation.id
+      const draft = this.makeBranchDraft(
+        sourceProjection,
+        result.members,
+        result.throughSeq,
+        options.editResend === true,
+      )
+      this.setDraft(newId, draft)
+      let newProjection: ConversationProjection | null = null
+      try {
+        newProjection = await getConversationProjection(newId)
+      } catch {
+        newProjection = null
+      }
+      const tabs = this.state.tabs.includes(newId) ? this.state.tabs : [...this.state.tabs, newId]
+      this.set((state) => ({
+        tabs,
+        activeTab: newId,
+        page: 'conversation',
+        replayAt: null,
+        lastError: null,
+        projectionLoading: { ...state.projectionLoading, [newId]: false },
+        ...(newProjection
+          ? { projections: { ...state.projections, [newId]: newProjection } }
+          : {}),
+      }))
+      this.setHash(`#/conversations/${encodeURIComponent(newId)}`)
+      await this.refreshConversations()
+      if (newProjection) {
+        this.pushToast(
+          options.editResend ? '已创建分支并预填草稿' : '已创建分支',
+          options.editResend
+            ? '原会话保持不变；已把该条正文、目标与项目范围填入新分支草稿，尚未发送。'
+            : '已打开新分支标签，原会话保持不变。',
+          'ok',
+        )
+      } else {
+        this.pushToast(
+          '分支已创建',
+          '新分支标签已打开，但暂时无法载入会话投影，请稍后刷新重试。',
+          'warn',
+        )
+      }
+      return newId
+    } catch (error) {
+      const message = errorText(error)
+      this.set({ lastError: message })
+      this.pushToast('分支失败', message, 'error')
+      return null
+    } finally {
+      this.branching.delete(lockKey)
+    }
+  }
+
   stopGeneration = async (): Promise<void> => {
     const cid = this.activeConversationId()
     if (!cid) return
@@ -2302,6 +2458,7 @@ export class StudioStore {
     updateDraft: this.updateDraft,
     clearDraft: this.clearDraft,
     send: this.send,
+    branchConversation: this.branchConversation,
     stopGeneration: this.stopGeneration,
     regenerate: this.regenerate,
     attachProjects: this.attachProjects,
