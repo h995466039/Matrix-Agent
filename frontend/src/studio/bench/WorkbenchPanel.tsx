@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   CheckCircle2,
+  FileCode,
   Files,
   GitBranch,
   GitCompare,
@@ -9,11 +10,12 @@ import {
   ListTree,
   MessageCircle,
   PanelRightClose,
+  Server,
   Terminal,
   type LucideIcon,
 } from 'lucide-react'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
-import { isDraftKey, type BenchTab } from '../types'
+import { isBenchTab, isDraftKey, type BenchTab } from '../types'
 import {
   changeEvidenceForAttempt,
   deliveryFileRefs,
@@ -24,7 +26,10 @@ import { clearTeamSelection, useTeamSelection } from '../views/teamSelection'
 import { TeamNodeInspector } from '../views/TeamViews'
 import BrowserWorkbench from '../tools/BrowserWorkbench'
 import GitWorkbench from '../tools/GitWorkbench'
+import SshWorkbench from '../tools/SshWorkbench'
 import TerminalWorkbench from '../tools/TerminalWorkbench'
+import { useFeatureFlag } from '../tools/shared'
+import EditorWorkbench from '../ide/EditorWorkbench'
 import ChecksTab from './ChecksTab'
 import DetailsTab from './DetailsTab'
 import DiffTab from './DiffTab'
@@ -34,9 +39,9 @@ import '../views/views.css'
 import './bench.css'
 
 type PrimaryTab = 'details' | 'diff' | 'file' | 'trace' | 'checks'
-type ToolTab = 'terminal' | 'browser' | 'git'
+type ToolTab = 'editor' | 'terminal' | 'browser' | 'ssh' | 'git'
 
-interface TabDef<T extends string> {
+export interface TabDef<T extends string> {
   key: T
   label: string
   Icon: LucideIcon
@@ -58,15 +63,24 @@ const SUB_TABS: Array<TabDef<PrimaryTab>> = [
 ]
 
 const DOCK_TABS: Array<TabDef<'details' | ToolTab>> = [
-  { key: 'details', label: '详情', Icon: GitCompare },
+  { key: 'details', label: '详情', Icon: Info },
+  { key: 'editor', label: '编辑器', Icon: FileCode },
   { key: 'terminal', label: '终端', Icon: Terminal },
   { key: 'browser', label: '浏览器', Icon: Globe },
+  { key: 'ssh', label: 'SSH', Icon: Server },
   { key: 'git', label: 'Git', Icon: GitBranch },
 ]
 
 const PRIMARY_KEYS: PrimaryTab[] = ['details', 'diff', 'file', 'trace', 'checks']
-const DOCK_KEYS: Array<'details' | ToolTab> = ['details', 'terminal', 'browser', 'git']
-const TOOL_KEYS: ToolTab[] = ['terminal', 'browser', 'git']
+const DOCK_KEYS: Array<'details' | ToolTab> = [
+  'details',
+  'editor',
+  'terminal',
+  'browser',
+  'ssh',
+  'git',
+]
+const TOOL_KEYS: ToolTab[] = ['editor', 'terminal', 'browser', 'ssh', 'git']
 
 function isPrimaryTab(tab: BenchTab): tab is PrimaryTab {
   return (PRIMARY_KEYS as string[]).includes(tab)
@@ -107,6 +121,25 @@ function handleTabListKeyDown<T extends string>(
   focusTabById(`${idPrefix}${nextKey}`)
 }
 
+function ToolUnavailable({ label, feature }: { label: string; feature: string }) {
+  return (
+    <div className="bench-pane bench-details">
+      <section className="bench-section">
+        <header className="bench-section-head">
+          <h3>
+            <Info size={14} aria-hidden="true" />
+            {label}不可用
+          </h3>
+          <span className="bench-tag bench-tag--warn">能力已关闭</span>
+        </header>
+        <p className="bench-note bench-muted">
+          当前服务未开启{label}能力（capabilities.features.{feature}=false）。请刷新能力与配置，或由操作员在设置中启用后再试。
+        </p>
+      </section>
+    </div>
+  )
+}
+
 export default function WorkbenchPanel() {
   const actions = useStudioActions()
   const benchOpen = useStudio((state) => state.benchOpen)
@@ -119,6 +152,9 @@ export default function WorkbenchPanel() {
   const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
   const replayReadOnly = projection?.replay?.mode === 'replay'
   const selection = useTeamSelection()
+  const terminalEnabled = useFeatureFlag('terminal')
+  const browserEnabled = useFeatureFlag('browser')
+  const sshEnabled = useFeatureFlag('ssh')
 
   const onChanged = useCallback(() => {
     if (conversationId) void actions.refreshProjection(conversationId)
@@ -142,6 +178,7 @@ export default function WorkbenchPanel() {
    * empty Diff pane.
    */
   const effectiveTab: BenchTab = useMemo(() => {
+    if (!isBenchTab(benchTab)) return 'details'
     if (benchTab === 'diff' && !hasDiff) {
       if (!projection) return 'details'
       return hasFiles ? 'file' : 'details'
@@ -238,13 +275,21 @@ export default function WorkbenchPanel() {
               <span className="bench-muted">写操作已停用</span>
             </header>
             <p className="bench-note bench-muted">
-              历史回放只展示该快照的只读证据；终端、浏览器与 Git 写操作在回放期间已停用。返回实时后可继续使用。
+              历史回放只展示该快照的只读证据；编辑器、终端、浏览器、SSH 与 Git 写操作在回放期间已停用。返回实时后可继续使用。
             </p>
           </section>
         </div>
       )
     }
+    if (effectiveTab === 'editor') {
+      return (
+        <div className="bench-tool-host">
+          <EditorWorkbench conversationId={conversationId} />
+        </div>
+      )
+    }
     if (effectiveTab === 'terminal') {
+      if (!terminalEnabled) return <ToolUnavailable label="终端" feature="terminal" />
       return (
         <div className="bench-tool-host">
           <TerminalWorkbench conversationId={conversationId} />
@@ -252,9 +297,18 @@ export default function WorkbenchPanel() {
       )
     }
     if (effectiveTab === 'browser') {
+      if (!browserEnabled) return <ToolUnavailable label="浏览器" feature="browser" />
       return (
         <div className="bench-tool-host">
           <BrowserWorkbench conversationId={conversationId} />
+        </div>
+      )
+    }
+    if (effectiveTab === 'ssh') {
+      if (!sshEnabled) return <ToolUnavailable label="SSH" feature="ssh" />
+      return (
+        <div className="bench-tool-host">
+          <SshWorkbench />
         </div>
       )
     }
@@ -268,36 +322,39 @@ export default function WorkbenchPanel() {
   return (
     <>
       <aside id="hBench" aria-label="工作台" hidden={!benchOpen}>
-        <div
-          className="studio-dock bench-dock"
-          role="tablist"
-          aria-label="工作台标签"
-          onKeyDown={(event) =>
-            handleTabListKeyDown(event, DOCK_KEYS, dockActiveKey, [], 'bench-dock-tab-')
-          }
-        >
-          {DOCK_TABS.map(({ key, label, Icon }) => {
-            const active = key === 'details' ? group === 'primary' : benchTab === key
-            return (
-              <button
-                key={key}
-                id={`bench-dock-tab-${key}`}
-                type="button"
-                role="tab"
-                data-bench-tab={key}
-                aria-selected={active}
-                aria-pressed={active}
-                aria-controls="bench-panel-body"
-                tabIndex={dockActiveKey === key ? 0 : -1}
-                title={label}
-                className="bench-dock-tab"
-                onClick={() => goTab(key)}
-              >
-                <Icon size={15} aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            )
-          })}
+        <div className="studio-dock bench-dock">
+          <div
+            className="bench-dock-tabs"
+            role="tablist"
+            aria-label="工作台标签"
+            aria-orientation="horizontal"
+            onKeyDown={(event) =>
+              handleTabListKeyDown(event, DOCK_KEYS, dockActiveKey, [], 'bench-dock-tab-')
+            }
+          >
+            {DOCK_TABS.map(({ key, label, Icon }) => {
+              const active = key === 'details' ? group === 'primary' : benchTab === key
+              return (
+                <button
+                  key={key}
+                  id={`bench-dock-tab-${key}`}
+                  type="button"
+                  role="tab"
+                  data-bench-tab={key}
+                  aria-selected={active}
+                  aria-pressed={active}
+                  aria-controls="bench-panel-body"
+                  tabIndex={dockActiveKey === key ? 0 : -1}
+                  title={label}
+                  className="bench-dock-tab"
+                  onClick={() => goTab(key)}
+                >
+                  <Icon size={15} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              )
+            })}
+          </div>
           <button
             type="button"
             className="icon bench-close"

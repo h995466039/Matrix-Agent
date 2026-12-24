@@ -352,9 +352,13 @@ try {
   const afterBlockedDiff = await benchSelection()
   assert.deepEqual(afterBlockedDiff, beforeBlockedDiff, 'clicking disabled Diff must not change selection')
 
-  for (const tab of ['details', 'trace', 'checks', 'terminal', 'browser', 'git', 'file']) {
+  for (const tab of ['details', 'trace', 'checks', 'editor', 'terminal', 'browser', 'ssh', 'git', 'file']) {
     await selectBenchTab(tab)
   }
+  await selectBenchTab('editor')
+  await page.locator('#hBench [data-bench-body="editor"] .ide').waitFor({ state: 'visible' })
+  await selectBenchTab('ssh')
+  await page.locator('#hBench [data-bench-body="ssh"] .ssh-workbench').waitFor({ state: 'visible' })
 
   // The bench can also be collapsed back to the rail and explicitly re-opened.
   const benchToggle = page
@@ -376,17 +380,21 @@ try {
   await settings.getByRole('button', { name: /深色/ }).first().click()
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
 
-  // SSH is disabled when features.ssh=false: no add-host CTA or configuration form.
+  // SSH is enabled when features.ssh=true: the host manager loads and exposes its form.
   await settings.getByRole('button', { name: 'SSH 主机' }).click()
   const sshPane = page.locator('#prefContent[data-page="ssh"]')
   await sshPane.waitFor({ state: 'visible' })
+  await sshPane.getByRole('heading', { name: /SSH 主机/ }).waitFor({ state: 'visible' })
   const sshText = await sshPane.innerText()
-  assert.ok(sshText.includes('SSH 主机管理未开放'), `SSH disabled state missing: ${sshText}`)
-  assert.ok(sshText.includes('不可从界面进入'), `SSH disabled state must explain the blocked UI: ${sshText}`)
-  assert.ok(!sshText.includes('添加主机'), `SSH disabled state must not prompt to add a host: ${sshText}`)
-  assert.ok(!sshText.includes('点击'), `SSH disabled state must not show click CTA: ${sshText}`)
-  assert.ok(!sshText.includes('当前服务未启用'), `SSH disabled wording must be unified: ${sshText}`)
-  assert.equal(await sshPane.locator('button, form, input, select').count(), 0, 'SSH disabled state must not expose configuration controls')
+  assert.ok(sshText.includes('管理全局 SSH 主机配置'), `SSH enabled state missing: ${sshText}`)
+  assert.ok(sshText.includes('添加主机'), `SSH enabled state must expose add-host CTA: ${sshText}`)
+  assert.ok(sshText.includes('ssh-agent'), `SSH enabled state must explain auth modes: ${sshText}`)
+  assert.ok(!sshText.includes('SSH 主机管理未开放'), `SSH enabled state must not show disabled wording: ${sshText}`)
+  const openSshForm = sshPane.getByRole('button', { name: /添加主机/ }).first()
+  await openSshForm.click()
+  await sshPane.locator('form.mt-host-form').waitFor({ state: 'visible' })
+  await sshPane.getByRole('button', { name: '关闭表单' }).click()
+  await sshPane.locator('form.mt-host-form').waitFor({ state: 'hidden' })
 
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'hidden' })

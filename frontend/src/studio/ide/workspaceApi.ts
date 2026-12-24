@@ -1,0 +1,228 @@
+/* Matrix Studio workspace editor API helper.
+ * Talks only to the membership-scoped /studio/conversations/:id/workspace routes. */
+import { newIdempotencyKey, P2ApiError, request } from '../../features/studio/p2/p2Api'
+
+export interface WorkspaceInfo {
+  projectId: string
+  projectCode: string
+  projectName: string
+  branch: string
+  rootLabel: string
+  rootKind: 'project_root'
+}
+
+export interface WorkspaceEntry {
+  name: string
+  path: string
+  kind: 'directory' | 'file'
+  size?: number
+  supported?: boolean
+}
+
+export interface WorkspaceTree {
+  workspace: WorkspaceInfo
+  path: string
+  entries: WorkspaceEntry[]
+  truncated: boolean
+}
+
+export interface WorkspaceFile {
+  workspace: WorkspaceInfo
+  path: string
+  content: string
+  encoding: 'utf8'
+  eol: 'lf' | 'crlf'
+  sha256: string
+  size: number
+  bytes: number
+  modifiedAt: string
+}
+
+export interface WorkspaceSaveResult {
+  workspace: WorkspaceInfo
+  path: string
+  encoding: 'utf8'
+  sha256: string
+  size: number
+  bytes: number
+  modifiedAt: string
+  savedAt: string
+}
+
+export interface WorkspaceSearchItem {
+  path: string
+  name: string
+  size: number
+}
+
+export interface WorkspaceSearchResult {
+  workspace: WorkspaceInfo
+  query: string
+  items: WorkspaceSearchItem[]
+  truncated: boolean
+  scanned: number
+}
+
+export interface WorkspaceErrorInfo {
+  title: string
+  message: string
+  diagnostic: string
+  conflict: boolean
+  code: string | null
+  status: number | null
+  reason: string | null
+}
+
+/** Keep in sync with backend WORKSPACE_LIMITS.maxFileBytes for hints only. */
+export const WORKSPACE_SOFT_FILE_LIMIT = 512 * 1024
+
+function conversationBase(conversationId: string): string {
+  return `/studio/conversations/${encodeURIComponent(conversationId)}/workspace`
+}
+
+export function listWorkspaceTree(
+  conversationId: string,
+  projectId: string,
+  path = '',
+): Promise<WorkspaceTree> {
+  const search = new URLSearchParams({ projectId })
+  if (path) search.set('path', path)
+  return request<WorkspaceTree>(`${conversationBase(conversationId)}/tree?${search.toString()}`)
+}
+
+export function readWorkspaceFile(
+  conversationId: string,
+  projectId: string,
+  path: string,
+): Promise<WorkspaceFile> {
+  const search = new URLSearchParams({ projectId, path })
+  return request<WorkspaceFile>(`${conversationBase(conversationId)}/file?${search.toString()}`)
+}
+
+export function saveWorkspaceFile(
+  conversationId: string,
+  projectId: string,
+  path: string,
+  content: string,
+  expectedSha256: string,
+): Promise<WorkspaceSaveResult> {
+  return request<WorkspaceSaveResult>(`${conversationBase(conversationId)}/file`, {
+    method: 'PUT',
+    headers: { 'Idempotency-Key': newIdempotencyKey('editor') },
+    body: JSON.stringify({ projectId, path, content, expectedSha256 }),
+  })
+}
+
+export function searchWorkspaceFiles(
+  conversationId: string,
+  projectId: string,
+  query: string,
+  limit = 40,
+): Promise<WorkspaceSearchResult> {
+  const search = new URLSearchParams({ projectId, q: query, limit: String(limit) })
+  return request<WorkspaceSearchResult>(
+    `${conversationBase(conversationId)}/search?${search.toString()}`,
+  )
+}
+
+const REASON_TITLES: Record<string, string> = {
+  extension_not_allowed: '不支持的文件类型',
+  binary_file: '无法作为文本打开',
+  file_too_large: '文件过大',
+  sha256_mismatch: '保存冲突',
+  target_changed: '保存冲突',
+  path_traversal: '路径越界',
+  path_escape: '路径越界',
+  protected_path: '受保护路径',
+  symlink: '不允许的链接路径',
+  outside_workspace: '路径越界',
+  unreadable_path: '无法访问路径',
+  unreadable_directory: '无法读取目录',
+  not_a_directory: '目录无效',
+  unresolvable_path: '路径无效',
+  unresolvable_root: '工作树无效',
+  not_a_file: '不是普通文件',
+}
+
+const CODE_TITLES: Record<string, string> = {
+  VERSION_CONFLICT: '保存冲突',
+  WRITER_LOCK_CONFLICT: '项目正在写入',
+  CONVERSATION_READ_ONLY: '会话只读',
+  TARGET_SCOPE_MISMATCH: '项目不在会话范围内',
+  RESOURCE_NOT_FOUND: '资源不存在',
+  REQUEST_TOO_LARGE: '请求或文件过大',
+  PATH_NOT_ALLOWED: '路径不被允许',
+  IDEMPOTENCY_KEY_REUSED: '请求重复冲突',
+  NETWORK_ERROR: '无法连接本机服务',
+  REQUEST_TIMEOUT: '请求超时',
+}
+
+function serverMessage(error: P2ApiError): string {
+  const zh = typeof error.message === 'string' ? error.message : ''
+  if (zh && /[\u3400-\u9fff]/.test(zh)) return zh
+  if (error.messageEn) return error.messageEn
+  return zh || error.code
+}
+
+export function workspaceErrorInfo(error: unknown): WorkspaceErrorInfo {
+  if (error instanceof P2ApiError) {
+    const details =
+      error.details && typeof error.details === 'object'
+        ? (error.details as Record<string, unknown>)
+        : null
+    const reason = typeof details?.reason === 'string' ? details.reason : null
+    const conflict = error.code === 'VERSION_CONFLICT'
+    const title =
+      (reason && REASON_TITLES[reason]) ||
+      CODE_TITLES[error.code] ||
+      (error.status === 0 ? '网络错误' : '操作失败')
+    let message = serverMessage(error)
+    if (reason === 'file_too_large' && typeof details?.maxBytes === 'number') {
+      message = `${REASON_TITLES.file_too_large}：文件超过编辑器上限 ${details.maxBytes.toLocaleString('en-US')} 字节。`
+    } else if (reason === 'sha256_mismatch') {
+      message = '文件已在别处被修改，本次保存已取消；你的草稿仍保留，请重新加载后再保存。'
+    } else if (error.code === 'WRITER_LOCK_CONFLICT') {
+      message = message || '项目正在被其他会话或任务写入，请稍后重试。'
+    }
+    const diagnosticParts = [
+      `HTTP ${error.status}`,
+      error.code,
+      reason,
+      typeof details?.path === 'string' ? details.path : null,
+    ].filter((part): part is string => Boolean(part))
+    return {
+      title,
+      message,
+      diagnostic: diagnosticParts.join(' · '),
+      conflict,
+      code: error.code,
+      status: error.status,
+      reason,
+    }
+  }
+  if (error instanceof Error) {
+    return {
+      title: '请求失败',
+      message: error.message || error.name,
+      diagnostic: error.name,
+      conflict: false,
+      code: null,
+      status: null,
+      reason: null,
+    }
+  }
+  return {
+    title: '请求失败',
+    message: typeof error === 'string' && error ? error : '未知错误。',
+    diagnostic: '',
+    conflict: false,
+    code: null,
+    status: null,
+    reason: null,
+  }
+}
+
+export function workspaceErrorText(error: unknown): string {
+  const info = workspaceErrorInfo(error)
+  return info.diagnostic ? `${info.title}：${info.message}（${info.diagnostic}）` : `${info.title}：${info.message}`
+}

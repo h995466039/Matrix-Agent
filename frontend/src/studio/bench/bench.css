@@ -2,15 +2,33 @@
 
 #hBench .studio-dock.bench-dock {
   gap: 2px;
-  padding: 4px 8px 4px 10px;
+  padding: 4px 8px;
   height: 46px;
+  min-width: 0;
+}
+
+#hBench .bench-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+#hBench .bench-dock-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 #hBench .bench-dock-tab {
   flex: none;
   height: 30px;
-  padding: 4px 9px;
-  gap: 6px;
+  padding: 4px 8px;
+  gap: 5px;
   border-radius: 7px;
   color: var(--muted);
   font-size: 13px;
@@ -32,7 +50,7 @@
 }
 
 #hBench .bench-dock .bench-close {
-  margin-left: auto;
+  margin-left: 0;
   flex: none;
   width: 30px;
   height: 30px;
@@ -154,6 +172,17 @@
 
 :root[data-reduce-motion] .bench-view-enter {
   animation: none !important;
+}
+
+@container (max-width: 440px) {
+  #hBench .bench-dock-tab {
+    gap: 0;
+    padding-inline: 7px;
+  }
+
+  #hBench .bench-dock-tab > svg {
+    display: none;
+  }
 }
 
 @media (max-height: 815px) {

@@ -1,0 +1,305 @@
+/* Matrix Studio SSH API helper (system OpenSSH vertical slice).
+ * Self-contained: does not import p2Api or the private API client. */
+
+const API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) ?? '/api/v1').replace(/\/+$/, '')
+const TOKEN_KEY = 'relay.token'
+const ENV_TOKEN = ((import.meta.env.VITE_RELAY_TOKEN as string | undefined) ?? '').trim()
+
+function getToken(): string {
+  if (ENV_TOKEN) return ENV_TOKEN
+  try {
+    return window.localStorage.getItem(TOKEN_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function newSshIdempotencyKey(prefix = 'ssh'): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID()}`
+    }
+  } catch {
+    // fall through
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+export class SshApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly messageEn?: string
+  readonly details?: unknown
+
+  constructor(
+    status: number,
+    failure: { code?: string; message?: string; messageEn?: string; details?: unknown },
+  ) {
+    super(failure.message ?? failure.code ?? `HTTP ${status}`)
+    this.name = 'SshApiError'
+    this.status = status
+    this.code = failure.code ?? 'UNKNOWN_ERROR'
+    this.messageEn = failure.messageEn
+    this.details = failure.details
+  }
+}
+
+export function sshErrorText(error: unknown): string {
+  if (error instanceof SshApiError) {
+    const head = error.status > 0 ? `HTTP ${error.status} · ${error.code}` : error.code
+    return error.message ? `${head} · ${error.message}` : head
+  }
+  if (error instanceof Error) return error.message || error.name
+  if (typeof error === 'string') return error
+  return '请求失败。'
+}
+
+interface Envelope<T> {
+  ok?: boolean
+  data?: T
+  error?: { code?: string; message?: string; messageEn?: string; details?: unknown }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken()
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+    })
+  } catch (error) {
+    throw new SshApiError(0, {
+      code: 'NETWORK_ERROR',
+      message: `无法连接后端服务：${error instanceof Error ? error.message : String(error)}`,
+      messageEn: 'Unable to reach the backend service.',
+    })
+  }
+  const text = await response.text()
+  let payload: Envelope<T>
+  try {
+    payload = JSON.parse(text) as Envelope<T>
+  } catch {
+    throw new SshApiError(response.status, {
+      code: 'INVALID_RESPONSE',
+      message: `后端返回了非 JSON 响应（HTTP ${response.status}）。`,
+      messageEn: `Backend returned a non-JSON response (HTTP ${response.status}).`,
+    })
+  }
+  if (!payload || payload.ok !== true) {
+    throw new SshApiError(response.status, payload?.error ?? { code: 'UNKNOWN_ERROR' })
+  }
+  return payload.data as T
+}
+
+function write<T>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { 'Idempotency-Key': newSshIdempotencyKey() },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  })
+}
+
+const enc = encodeURIComponent
+
+export type SshAuthMode = 'agent' | 'key'
+
+export interface SshHost {
+  hostId?: string
+  id: string
+  name: string
+  address: string
+  port: number
+  user: string
+  auth: string
+  credentialRef?: 'configured' | string | null
+  credentialConfigured?: boolean
+  dir?: string | null
+  jump?: unknown
+  version: number
+  fingerprint?: string | null
+  supported?: boolean
+  authSupported?: boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface SshHostCreateInput {
+  name: string
+  address: string
+  port: number
+  user: string
+  auth: SshAuthMode
+  credentialRef?: string
+  dir?: string
+}
+
+export interface SshHostPatchInput {
+  expectedVersion: number
+  name?: string
+  address?: string
+  port?: number
+  user?: string
+  auth?: SshAuthMode
+  credentialRef?: string | null
+  dir?: string | null
+}
+
+export interface SshTestResult {
+  hostId?: string
+  state: 'ok' | 'failed' | 'blocked'
+  fingerprint: string | null
+  expectedFingerprint?: string | null
+  observedFingerprint?: string | null
+  latencyMs: number
+  reason: string | null
+  checkedAt?: string
+}
+
+export interface SshExecResult {
+  hostId: string
+  state: 'completed' | 'exited' | 'timed_out'
+  exitCode: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  timedOut: boolean
+  truncated: boolean
+}
+
+export type SshSessionState = 'starting' | 'running' | 'exited' | 'canceled' | 'closed' | 'failed'
+
+export interface SshSession {
+  sessionId: string
+  hostId: string
+  hostName?: string
+  state: SshSessionState
+  pty: false
+  limitation?: string
+  pid?: number | null
+  startedAt?: string
+  endedAt?: string | null
+  exitCode?: number | null
+  signal?: string | null
+  reason?: string | null
+  seq: number
+  next: number
+  after?: number
+  output: string
+  truncated?: boolean
+}
+
+export interface SshSessionInputResult {
+  sessionId: string
+  state: string
+  accepted: boolean
+  bytes: number
+  seq: number
+  next: number
+}
+
+export type SshForwardMode = 'local' | 'remote'
+
+export interface SshForwardInput {
+  mode?: SshForwardMode
+  localPort: number
+  remotePort: number
+  remoteHost?: string
+  localHost?: string
+}
+
+export interface SshForward {
+  forwardId: string
+  hostId: string
+  mode: SshForwardMode
+  state: 'starting' | 'active' | 'stopped' | 'failed'
+  localHost: string
+  localPort: number
+  remoteHost: string
+  remotePort: number
+  bindHost?: string
+  pid?: number | null
+  startedAt?: string
+  endedAt?: string | null
+  exitCode?: number | null
+  reason?: string | null
+}
+
+export function sshHostId(host: Pick<SshHost, 'id' | 'hostId'>): string {
+  return host.hostId ?? host.id
+}
+
+export const sshApi = {
+  listSshHosts(): Promise<{ items: SshHost[] }> {
+    return request<{ items: SshHost[] }>('/studio/ssh-hosts')
+  },
+
+  getSshHost(hostId: string): Promise<SshHost> {
+    return request<SshHost>(`/studio/ssh-hosts/${enc(hostId)}`)
+  },
+
+  createSshHost(body: SshHostCreateInput): Promise<SshHost> {
+    return write<SshHost>('POST', '/studio/ssh-hosts', body)
+  },
+
+  updateSshHost(hostId: string, body: SshHostPatchInput): Promise<SshHost> {
+    return write<SshHost>('PATCH', `/studio/ssh-hosts/${enc(hostId)}`, body)
+  },
+
+  deleteSshHost(hostId: string, expectedVersion: number): Promise<{ removed: boolean }> {
+    return write<{ removed: boolean }>('DELETE', `/studio/ssh-hosts/${enc(hostId)}`, { expectedVersion })
+  },
+
+  testSshHost(hostId: string, expectedVersion: number): Promise<SshTestResult> {
+    return write<SshTestResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/test`, { expectedVersion })
+  },
+
+  execRemote(
+    hostId: string,
+    body: { command: string; cwd?: string; timeoutMs?: number },
+  ): Promise<SshExecResult> {
+    return write<SshExecResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/exec`, body)
+  },
+
+  createShell(hostId: string): Promise<SshSession> {
+    return write<SshSession>('POST', `/studio/ssh-hosts/${enc(hostId)}/shell`, {})
+  },
+
+  listShells(hostId: string): Promise<{ items: SshSession[] }> {
+    return request<{ items: SshSession[] }>(`/studio/ssh-hosts/${enc(hostId)}/shells`)
+  },
+
+  getSession(sessionId: string, after = 0): Promise<SshSession> {
+    return request<SshSession>(`/studio/ssh-sessions/${enc(sessionId)}?after=${Math.max(0, Math.floor(after))}`)
+  },
+
+  inputSession(sessionId: string, data: string): Promise<SshSessionInputResult> {
+    return write<SshSessionInputResult>('POST', `/studio/ssh-sessions/${enc(sessionId)}/input`, { data })
+  },
+
+  cancelSession(sessionId: string): Promise<SshSession> {
+    return write<SshSession>('POST', `/studio/ssh-sessions/${enc(sessionId)}/cancel`, {})
+  },
+
+  closeSession(sessionId: string): Promise<SshSession> {
+    return write<SshSession>('POST', `/studio/ssh-sessions/${enc(sessionId)}/close`, {})
+  },
+
+  createForward(hostId: string, body: SshForwardInput): Promise<SshForward> {
+    return write<SshForward>('POST', `/studio/ssh-hosts/${enc(hostId)}/forward`, body)
+  },
+
+  listForwards(hostId: string): Promise<{ items: SshForward[] }> {
+    return request<{ items: SshForward[] }>(`/studio/ssh-hosts/${enc(hostId)}/forwards`)
+  },
+
+  deleteForward(forwardId: string): Promise<SshForward & { removed: boolean }> {
+    return write<SshForward & { removed: boolean }>('DELETE', `/studio/ssh-forwards/${enc(forwardId)}`)
+  },
+}

@@ -1,6 +1,62 @@
 import crossSpawn from 'cross-spawn'
 import type { ChildProcess } from 'node:child_process'
 
+const SECRET_ENV_NAME = /(^|_)(?:API_?KEY|APIKEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_?KEY|ACCESS_?KEY|SECRET_?KEY|CREDENTIALS?|COOKIE|AUTHORIZATION)(_|$)/i
+const DROPPED_ENV_PREFIXES = ['RELAY_', 'MATRIX_STUDIO_', 'MCP_', 'NPM_PACKAGE_']
+const DROPPED_ENV_EXACT = new Set([
+  'INIT_CWD',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_PAGER',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+])
+
+/**
+ * Build the environment for an engine/helper subprocess. Control-plane tokens,
+ * Studio provider credentials and generic secret-looking variables are never
+ * inherited; credentials must come from the CLI's own local login/profile.
+ * Test fixtures use the non-secret RELAY_FAKE_* tracing seam and keep it.
+ */
+export function sanitizeChildProcessEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  options: { allow?: readonly string[] } = {},
+): NodeJS.ProcessEnv {
+  const allow = new Set((options.allow ?? []).map((key) => key.toUpperCase()))
+  const secretValues = new Set<string>()
+  for (const [key, value] of Object.entries(source)) {
+    if (!value || value.length < 4) continue
+    const upper = key.toUpperCase()
+    if (upper.startsWith('RELAY_FAKE_')) continue
+    const secretKey =
+      upper.startsWith('MATRIX_STUDIO_KEY_') ||
+      upper.startsWith('MATRIX_STUDIO_URL_') ||
+      SECRET_ENV_NAME.test(upper)
+    if (secretKey) secretValues.add(value)
+  }
+  const child: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue
+    const upper = key.toUpperCase()
+    if (!allow.has(upper)) {
+      if (DROPPED_ENV_EXACT.has(upper)) continue
+      if (DROPPED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix)) && !upper.startsWith('RELAY_FAKE_')) {
+        continue
+      }
+      if (SECRET_ENV_NAME.test(upper)) continue
+      if ([...secretValues].some((secret) => value.includes(secret))) continue
+    }
+    child[key] = value
+  }
+  return child
+}
+
 export interface KillPlanWindows {
   kind: 'windows-taskkill'
   command: 'taskkill'
@@ -222,7 +278,7 @@ export class ManagedProcess {
 
     this.child = crossSpawn(options.command, options.args, {
       cwd: options.cwd,
-      env: options.env ?? process.env,
+      env: sanitizeChildProcessEnv(options.env ?? process.env),
       shell: false,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -374,7 +430,7 @@ export function runCommandCapture(
     let errorMessage: string | undefined
     const child = crossSpawn(command, args, {
       ...(options.cwd ? { cwd: options.cwd } : {}),
-      env: options.env ?? process.env,
+      env: sanitizeChildProcessEnv(options.env ?? process.env),
       shell: false,
       windowsHide: true,
       stdio: 'pipe',

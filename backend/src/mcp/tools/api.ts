@@ -3,6 +3,7 @@ import { enumField, objectField, stringField } from '../schema.js'
 import { McpToolError } from '../types.js'
 import type { RelayToolContext } from './shared.js'
 import { requireString, objectArg, bounded } from './shared.js'
+import { currentAuthContext, authorizeAgentRequest, agentScopeDeniedMessage } from '../../auth.js'
 
 export function apiTools(context: RelayToolContext): ToolDefinition[] {
   const { services, app, authToken } = context
@@ -49,10 +50,22 @@ export function apiTools(context: RelayToolContext): ToolDefinition[] {
           }
         }
         const payload = objectArg(args, 'body')
+        const caller = currentAuthContext()
+        const callerRole = caller?.role ?? 'operator'
+        if (callerRole === 'agent') {
+          const decision = authorizeAgentRequest(method, url.pathname)
+          if (!decision.allowed) {
+            throw new McpToolError(
+              'FORBIDDEN',
+              agentScopeDeniedMessage(`${method} ${url.pathname}`),
+            )
+          }
+        }
+        const callerToken = caller?.token ?? authToken
         const response = await app.inject({
           method: method as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
           url: `${url.pathname}${url.search}`,
-          headers: authToken ? { 'x-relay-token': authToken } : {},
+          headers: callerToken ? { 'x-relay-token': callerToken } : {},
           ...(payload === undefined ? {} : { payload }),
         })
         const contentType = String(response.headers['content-type'] ?? '')

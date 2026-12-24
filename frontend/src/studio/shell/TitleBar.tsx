@@ -15,6 +15,7 @@ import {
   Check,
   ChevronDown,
   Clock,
+  FileCode,
   Folder,
   FolderPlus,
   GitBranch,
@@ -27,6 +28,7 @@ import {
   PenLine,
   Plus,
   Search,
+  Server,
   Square,
   Sun,
   Terminal,
@@ -349,7 +351,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
     actions.toggleBench(next)
   }
 
-  const openBenchTab = (tab: 'git' | 'terminal' | 'browser') => {
+  const openBenchTab = (tab: 'git' | 'editor' | 'terminal' | 'browser' | 'ssh') => {
     if (typeof window !== 'undefined' && window.matchMedia('(max-width: 830px)').matches && navOpen) {
       actions.toggleNav(false)
     }
@@ -721,6 +723,18 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
           type="button"
           className="icon"
           data-action="studio"
+          data-name="editor"
+          aria-pressed={benchOpen && benchTab === 'editor'}
+          aria-label="编辑器"
+          title="编辑器"
+          onClick={() => openBenchTab('editor')}
+        >
+          <FileCode aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="icon"
+          data-action="studio"
           data-name="terminal"
           aria-pressed={benchOpen && benchTab === 'terminal'}
           aria-label={`终端 · ${modLabel('`')}`}
@@ -740,6 +754,18 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
           onClick={() => openBenchTab('browser')}
         >
           <Globe aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="icon"
+          data-action="studio"
+          data-name="ssh"
+          aria-pressed={benchOpen && benchTab === 'ssh'}
+          aria-label="SSH 远程终端"
+          title="SSH 远程终端"
+          onClick={() => openBenchTab('ssh')}
+        >
+          <Server aria-hidden="true" />
         </button>
         <button
           type="button"

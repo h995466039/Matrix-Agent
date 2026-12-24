@@ -9,7 +9,8 @@ import type {
   NormalizedAdapterEvent,
 } from '../types.js'
 import { dshRunArgs, formatDshFailureReason } from '../dsh-command.js'
-import { LfLineDecoder, terminateProcessTree } from '../process.js'
+import { LfLineDecoder, sanitizeChildProcessEnv, terminateProcessTree } from '../process.js'
+import { redactRuntimeText } from '../logs.js'
 import { truncateText } from '../util.js'
 
 type ProtocolRecord = Record<string, unknown>
@@ -227,7 +228,7 @@ class PiRpcDriver implements V5DriverHandle {
     const styled = driverArgs({ ...input, harness: 'PI' })
     this.child = crossSpawn(input.command, styled.args, {
       cwd: input.cwd,
-      env: process.env,
+      env: sanitizeChildProcessEnv(process.env),
       shell: false,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -483,7 +484,12 @@ class PiRpcDriver implements V5DriverHandle {
   }
 
   private emit(event: NormalizedAdapterEvent): void {
-    this.input.onEvent(event)
+    this.input.onEvent({
+      ...event,
+      text: redactRuntimeText(event.text),
+      ...(event.textEn === undefined ? {} : { textEn: redactRuntimeText(event.textEn) }),
+      ...(event.detail === undefined ? {} : { detail: redactRuntimeText(event.detail) }),
+    })
   }
 
   steer(message: string): Promise<V5CommandResult> {
@@ -555,7 +561,7 @@ class PiRpcDriver implements V5DriverHandle {
       exitCode: code,
       signal,
       outcome,
-      reason,
+      reason: redactRuntimeText(reason),
       protocolFinal: this.sawFinal,
       ...(this._sessionId ? { sessionId: this._sessionId } : {}),
     })
@@ -583,7 +589,7 @@ class JsonCliDriver implements V5DriverHandle {
     this.styled = driverArgs(input)
     this.child = crossSpawn(input.command, this.styled.args, {
       cwd: input.cwd,
-      env: this.styled.env ?? process.env,
+      env: sanitizeChildProcessEnv(this.styled.env ?? process.env),
       shell: false,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -822,7 +828,12 @@ class JsonCliDriver implements V5DriverHandle {
   }
 
   private emit(event: NormalizedAdapterEvent): void {
-    this.input.onEvent(event)
+    this.input.onEvent({
+      ...event,
+      text: redactRuntimeText(event.text),
+      ...(event.textEn === undefined ? {} : { textEn: redactRuntimeText(event.textEn) }),
+      ...(event.detail === undefined ? {} : { detail: redactRuntimeText(event.detail) }),
+    })
   }
 
   steer(): Promise<V5CommandResult> {
@@ -878,7 +889,7 @@ class JsonCliDriver implements V5DriverHandle {
       exitCode: code,
       signal,
       outcome,
-      reason,
+      reason: redactRuntimeText(reason),
       protocolFinal: this.sawFinal,
       ...(this._sessionId ? { sessionId: this._sessionId } : {}),
     })

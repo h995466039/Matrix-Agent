@@ -2,6 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { clampInt } from './util.js'
+import { isLoopbackHost } from './auth.js'
 
 export interface RuntimeEnvironment {
   backendRoot: string
@@ -84,7 +85,7 @@ export function loadEnvironment(
   if (source.RELAY_DSH_COMMAND) commandOverrides.DSH = source.RELAY_DSH_COMMAND
   if (source.RELAY_OPENCODE_COMMAND) commandOverrides.OPENCODE = source.RELAY_OPENCODE_COMMAND
 
-  return {
+  const configured = {
     backendRoot,
     host: overrides.host ?? source.RELAY_HOST ?? source.HOST ?? '127.0.0.1',
     port: clampInt(overrides.port ?? source.RELAY_PORT ?? source.PORT, 4080, 0, 65535),
@@ -181,5 +182,11 @@ export function loadEnvironment(
       .map((entry) => entry.trim())
       .filter(Boolean),
     commandOverrides,
+  } satisfies RuntimeEnvironment
+  if (!isLoopbackHost(configured.host) && !configured.authToken.trim()) {
+    throw new Error(
+      `RELAY_HOST=${configured.host} is not a loopback address; set RELAY_AUTH_TOKEN before exposing the control plane beyond 127.0.0.1/localhost.`,
+    )
   }
+  return configured
 }

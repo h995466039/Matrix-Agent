@@ -12,6 +12,7 @@ import { resolveHarnessCommand } from './command-resolver.js'
 import { dshRunArgs, dshVersionArgs, formatDshFailureReason } from './dsh-command.js'
 import { ApiError } from './errors.js'
 import { ManagedProcess, runCommandCapture } from './process.js'
+import { redactRuntimeText } from './logs.js'
 import { makeId, truncateText } from './util.js'
 
 export interface AdapterRunContext {
@@ -186,7 +187,13 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
         // Keep the original event so the step tracker can derive exactly the
         // steps the engine reported, not a fixed template.
         options.parseLine(parsed, state, (event) =>
-          context.onEvent({ ...event, raw: parsed }),
+          context.onEvent({
+            ...event,
+            text: redactRuntimeText(event.text),
+            ...(event.textEn === undefined ? {} : { textEn: redactRuntimeText(event.textEn) }),
+            ...(event.detail === undefined ? {} : { detail: redactRuntimeText(event.detail) }),
+            raw: parsed,
+          }),
         )
       } catch (error) {
         state.sawError = true
@@ -227,6 +234,7 @@ async function startParsedProcess(options: StartProcessOptions): Promise<Adapter
     if (options.harness === 'DSH') {
       reason = formatDshFailureReason(reason, { writeMode: !state.readOnly })
     }
+    reason = redactRuntimeText(reason)
     return {
       exitCode: exit.exitCode,
       signal: exit.signal,
@@ -905,7 +913,7 @@ export async function probeCommand(
       latencyMs,
       version: '',
       lastProbeAt,
-      probeError: `${result.errorCode}: ${result.errorMessage ?? 'spawn failed'}`,
+      probeError: redactRuntimeText(`${result.errorCode}: ${result.errorMessage ?? 'spawn failed'}`),
       resolvedCommand: command,
     }
   }
@@ -925,7 +933,9 @@ export async function probeCommand(
       latencyMs,
       version,
       lastProbeAt,
-      probeError: `--version exited ${result.exitCode}${firstLine ? `: ${firstLine}` : ''}`,
+      probeError: redactRuntimeText(
+        `--version exited ${result.exitCode}${firstLine ? `: ${firstLine}` : ''}`,
+      ),
       resolvedCommand: command,
     }
   }
@@ -934,7 +944,9 @@ export async function probeCommand(
     latencyMs,
     version,
     lastProbeAt,
-    ...(version ? {} : { probeError: firstLine || 'No semver found in --version output' }),
+    ...(version
+      ? {}
+      : { probeError: redactRuntimeText(firstLine || 'No semver found in --version output') }),
     resolvedCommand: command,
   }
 }

@@ -29,6 +29,12 @@ import { registerRoutes, type RelayServices } from './routes/index.js'
 import { RelayMcpServer } from './mcp/server.js'
 import { registerMcpHttp } from './mcp/http.js'
 import { ApiError, sendError } from './errors.js'
+import {
+  agentScopeDeniedMessage,
+  authorizeAgentRequest,
+  resolveAuthRole,
+  type RelayAuthContext,
+} from './auth.js'
 import { HarnessHandshake } from './harnesses/probe.js'
 import { WorkConversationService } from './work-conversation/service.js'
 import { StudioService } from './studio/service.js'
@@ -73,7 +79,10 @@ export async function createRelayApp(
   })
 
   app.addHook('onRequest', async (request, reply) => {
-    if (!env.authToken) return
+    if (!env.authToken) {
+      request.relayAuth = { role: 'operator', token: '' }
+      return
+    }
     // The MCP endpoint is a first-class control surface, not a static asset.
     // Protect it with the same bearer token as the REST API.
     if (!request.url.startsWith('/api/') && !request.url.startsWith('/mcp')) return
@@ -92,7 +101,14 @@ export async function createRelayApp(
     } catch {
       queryToken = ''
     }
-    if (headerToken !== env.authToken && queryToken !== env.authToken) {
+    const resolvedToken =
+      headerToken && resolveAuthRole(headerToken, env.authToken)
+        ? headerToken
+        : queryToken && resolveAuthRole(queryToken, env.authToken)
+          ? queryToken
+          : ''
+    const role = resolvedToken ? resolveAuthRole(resolvedToken, env.authToken) : null
+    if (!role) {
       return reply.code(401).type('application/json; charset=utf-8').send({
         ok: false,
         error: {
@@ -102,6 +118,23 @@ export async function createRelayApp(
         },
         serverTime: new Date().toISOString(),
       })
+    }
+    const auth: RelayAuthContext = { role, token: resolvedToken }
+    request.relayAuth = auth
+    if (role === 'agent' && request.url.startsWith('/api/')) {
+      const pathname = request.url.split('?')[0] ?? request.url
+      const decision = authorizeAgentRequest(request.method, pathname)
+      if (!decision.allowed) {
+        return reply.code(403).type('application/json; charset=utf-8').send({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: `受限的 Agent Token 不能执行 ${request.method} ${pathname}。审批、授权、配置写入与维护接口仅允许本地操作员 Token。`,
+            messageEn: agentScopeDeniedMessage(`${request.method} ${pathname}`),
+          },
+          serverTime: new Date().toISOString(),
+        })
+      }
     }
   })
 

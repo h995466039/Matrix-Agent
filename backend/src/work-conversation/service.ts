@@ -22,6 +22,7 @@ import {
 import { startV5Attempt, type V5CommandResult, type V5DriverHandle } from '../harnesses/drivers.js'
 import { PublicOutputCapture } from '../conversation/public-output.js'
 import { redactPublicText } from '../conversation/public-text.js'
+import { redactRuntimeText } from '../logs.js'
 import { AttemptLedger, type AttemptFence } from '../runs/attempt-ledger.js'
 import { defaultCoordinator } from '../coordinator-defaults.js'
 import { CoordinatorBusyError, CoordinatorEngine } from '../coordinator-runtime/engine.js'
@@ -11645,7 +11646,11 @@ export class WorkConversationService {
     const logLine = (stream: 'stdout' | 'stderr', line: string) => {
       try {
         fs.mkdirSync(this.env.logsDir, { recursive: true })
-        fs.appendFileSync(logFile, `${nowIso()} [${stream}] ${line}\n`, 'utf8')
+        fs.appendFileSync(
+          logFile,
+          `${nowIso()} [${stream}] ${redactRuntimeText(line, this.env.authToken)}\n`,
+          'utf8',
+        )
       } catch {
         // Diagnostic logging must never block execution.
       }
@@ -12657,7 +12662,7 @@ export class WorkConversationService {
       : completion.outcome === 'success' && completion.protocolFinal
         ? 'completed'
         : 'failed'
-    let effectiveReason = completion.reason
+    let effectiveReason = redactRuntimeText(completion.reason, this.env.authToken)
     let readOnlyViolation: { files: string[]; headChanged: boolean; error?: string } | null = null
     if (active.readOnly) {
       const worktree = this.ledger.find(attemptId)?.worktree ?? ''
@@ -12790,6 +12795,7 @@ export class WorkConversationService {
         : outcome === 'canceled'
           ? 'Turn stopped'
           : 'Attempt failed'
+    effectiveReason = redactRuntimeText(effectiveReason, this.env.authToken)
     const eventText =
       outcome === 'completed'
         ? active.turnMode === 'execute'

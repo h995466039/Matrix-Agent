@@ -48,14 +48,15 @@ export const STUDIO_FEATURES: StudioFeatures = {
   workflows: true,
   automations: true,
   skills: true,
-  // MCP clients, terminals, SSH and browsers are configurable surfaces only;
-  // their real executors are not available in this build.
+  // Real local executors are wired for terminal, browser, SSH, workspace
+  // editing, Git and tool excerpts. MCP client execution and conversation
+  // fork/worktree executors are still unavailable.
   mcpClient: false,
-  terminal: false,
-  ssh: false,
+  terminal: true,
+  ssh: true,
   // Git status/diff/history are real read-only operations.
   git: true,
-  browser: false,
+  browser: true,
 }
 
 export const STUDIO_LIMITS: StudioLimits = {

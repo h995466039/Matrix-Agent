@@ -19,6 +19,7 @@ import { ApiError } from '../errors.js'
 import { isContractFile } from '../contracts.js'
 import { evaluateStepAcceptance } from '../collaboration/prompts.js'
 import { controlPlaneAddress, buildControlPlaneSkillMarkdown } from '../control-plane-skill.js'
+import { deriveAgentToken } from '../auth.js'
 import { EdgeRow, MAX_AGENT_MESSAGE_CHARS, MAX_HANDOFF_BYTES, MAX_MESSAGE_BYTES, MAX_MESSAGE_TOPIC_CHARS, MAX_QUESTION_ROUNDS, MESSAGE_STYLE_GUIDE, MESSAGE_TYPES, MessageRow, MissionRowLite, RunRowLike, TurnRowLite, clampText, messageTopic, normalizeMessageBody, text } from './shared.js'
 import { plainMessage, plainTopic } from './plain-language.js'
 import { routeCaseMessage } from '../collaboration-broker/messages.js'
@@ -846,12 +847,13 @@ async prepareTurn(input: { run: RunRowLike; worktree: string }): Promise<{ promp
 
     // Give every repository agent a live map of the control plane. The skill is
     // written inside .relay/ so it never appears in the run diff, and the JSON
-    // sidecar carries the endpoint/token needed by any engine (not only MCP-
-    // capable ones). This is what closes the self-control loop.
+    // sidecar carries the endpoint plus a restricted, derived agent token (never
+    // the human operator token) needed by engines without MCP support.
+    const agentToken = deriveAgentToken(this.env.authToken)
     const address = controlPlaneAddress({
       host: this.env.host,
       port: this.env.port,
-      authToken: this.env.authToken,
+      authToken: agentToken,
     })
     const controlSkillDir = path.join(relayDir, 'skills', 'relay-control')
     fs.mkdirSync(controlSkillDir, { recursive: true })

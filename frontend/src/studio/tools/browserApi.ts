@@ -1,0 +1,316 @@
+/* Independent client for the Matrix Studio embedded browser runtime.
+ * Self-contained: does not import the private request() in src/api.ts or the
+ * P2 API helper. All paths are relative to the /api/v1 base. */
+
+const API_BASE = (
+  (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api/v1'
+).replace(/\/+$/, '')
+const TOKEN_KEY = 'relay.token'
+const ENV_TOKEN = ((import.meta.env.VITE_RELAY_TOKEN as string | undefined) ?? '').trim()
+
+function getToken(): string {
+  if (ENV_TOKEN) return ENV_TOKEN
+  try {
+    return window.localStorage.getItem(TOKEN_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function newBrowserIdempotencyKey(prefix = 'browser'): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID()}`
+    }
+  } catch {
+    // fall through to time/random key
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+export interface BrowserApiFailure {
+  code?: string
+  message?: string
+  messageEn?: string
+  details?: unknown
+}
+
+export class BrowserApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly messageEn?: string
+  readonly details?: unknown
+
+  constructor(status: number, failure: BrowserApiFailure) {
+    super(failure.message ?? failure.code ?? `HTTP ${status}`)
+    this.name = 'BrowserApiError'
+    this.status = status
+    this.code = failure.code ?? 'UNKNOWN_ERROR'
+    this.messageEn = failure.messageEn
+    this.details = failure.details
+  }
+}
+
+export function browserErrorText(error: unknown): string {
+  if (error instanceof BrowserApiError) {
+    const head = `HTTP ${error.status} · ${error.code}`
+    return [head, error.message].filter((part) => part.length > 0).join(' · ')
+  }
+  if (error instanceof Error) return error.message || error.name
+  if (typeof error === 'string') return error
+  return '浏览器请求失败。'
+}
+
+export function isBrowserUnavailableError(error: unknown): boolean {
+  if (!(error instanceof BrowserApiError)) return false
+  if (error.code === 'ACTION_NOT_AVAILABLE') return true
+  const details = error.details
+  return (
+    typeof details === 'object' &&
+    details !== null &&
+    (details as { capability?: unknown }).capability === 'browser' &&
+    (details as { executor?: unknown }).executor === 'unavailable'
+  )
+}
+
+export type BrowserSessionState = 'open' | 'closed'
+
+export interface BrowserViewport {
+  width: number
+  height: number
+}
+
+export interface BrowserView {
+  browserId: string
+  pageRevision: number
+  title: string
+  url: string
+  loading: boolean
+  state: BrowserSessionState
+  canGoBack: boolean
+  canGoForward: boolean
+  viewport: BrowserViewport
+  error: string | null
+  createdAt: string
+  updatedAt: string
+  closedAt: string | null
+}
+
+export type BrowserConsoleLevel = 'debug' | 'log' | 'info' | 'warning' | 'error'
+
+export interface BrowserConsoleRecord {
+  seq: number
+  kind: 'console'
+  pageRevision: number
+  level: BrowserConsoleLevel
+  text: string
+  url: string | null
+  lineNumber: number | null
+  source: 'console' | 'exception' | 'log'
+  timestamp: string
+}
+
+export interface BrowserNetworkRecord {
+  seq: number
+  kind: 'network'
+  pageRevision: number
+  url: string
+  method: string
+  resourceType: string | null
+  status: number | null
+  statusText: string | null
+  mimeType: string | null
+  durationMs: number | null
+  failed: boolean
+  errorText: string | null
+  redirected: boolean
+  timestamp: string
+}
+
+export type BrowserRecord = BrowserConsoleRecord | BrowserNetworkRecord
+
+export interface BrowserRecordsResult {
+  records: BrowserRecord[]
+  nextAfter: number
+  latestSeq: number
+  dropped: number
+}
+
+export type BrowserActionPayload =
+  | { action: 'navigate'; url: string }
+  | { action: 'back' }
+  | { action: 'forward' }
+  | { action: 'reload' }
+  | { action: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { action: 'dblclick'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { action: 'type'; text: string }
+  | { action: 'key'; key: string }
+  | { action: 'scroll'; x?: number; y?: number; deltaX?: number; deltaY?: number }
+
+export type BrowserActionRequest = BrowserActionPayload & { pageRevision: number }
+
+interface Envelope<T> {
+  ok?: boolean
+  data?: T
+  error?: BrowserApiFailure
+}
+
+async function failureFromResponse(response: Response): Promise<BrowserApiError> {
+  let failure: BrowserApiFailure = {}
+  try {
+    const text = await response.text()
+    const parsed = JSON.parse(text) as Envelope<unknown>
+    if (parsed?.error) failure = parsed.error
+    else if (text) failure = { message: text.slice(0, 300) }
+  } catch {
+    failure = { message: `HTTP ${response.status} ${response.statusText}`.trim() }
+  }
+  if (!failure.code && !failure.message) {
+    failure = { message: `HTTP ${response.status} ${response.statusText}`.trim() }
+  }
+  return new BrowserApiError(response.status, failure)
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...authHeaders(),
+        ...init?.headers,
+      },
+    })
+  } catch (error) {
+    throw new BrowserApiError(0, {
+      code: 'NETWORK_ERROR',
+      message: `无法连接控制面：${error instanceof Error ? error.message : String(error)}`,
+      messageEn: 'Unable to reach the control plane.',
+    })
+  }
+  if (!response.ok) throw await failureFromResponse(response)
+  const text = await response.text()
+  let payload: Envelope<T>
+  try {
+    payload = JSON.parse(text) as Envelope<T>
+  } catch {
+    throw new BrowserApiError(response.status, {
+      code: 'INVALID_RESPONSE',
+      message: `后端返回了非 JSON 响应（HTTP ${response.status}）。`,
+      messageEn: `Backend returned a non-JSON response (HTTP ${response.status}).`,
+    })
+  }
+  if (!payload || payload.ok !== true) {
+    throw new BrowserApiError(response.status, payload?.error ?? { code: 'UNKNOWN_ERROR' })
+  }
+  return payload.data as T
+}
+
+function write<T>(
+  method: 'POST' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { 'Idempotency-Key': newBrowserIdempotencyKey() },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  })
+}
+
+function qs(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === '') continue
+    search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
+const enc = encodeURIComponent
+
+function conversationBase(conversationId: string): string {
+  return `/studio/conversations/${enc(conversationId)}/browsers`
+}
+
+export interface BrowserScreenshot {
+  blob: Blob
+  revision: number | null
+}
+
+export const browserApi = {
+  create(conversationId: string, url: string): Promise<BrowserView> {
+    return write<BrowserView>('POST', conversationBase(conversationId), { url })
+  },
+
+  get(conversationId: string, browserId: string): Promise<BrowserView> {
+    return request<BrowserView>(`${conversationBase(conversationId)}/${enc(browserId)}`)
+  },
+
+  action(conversationId: string, browserId: string, body: BrowserActionRequest): Promise<BrowserView> {
+    return write<BrowserView>(
+      'POST',
+      `${conversationBase(conversationId)}/${enc(browserId)}/actions`,
+      body,
+    )
+  },
+
+  close(conversationId: string, browserId: string): Promise<BrowserView> {
+    return write<BrowserView>('DELETE', `${conversationBase(conversationId)}/${enc(browserId)}`)
+  },
+
+  records(
+    conversationId: string,
+    browserId: string,
+    query: { after?: number; kind?: 'all' | 'console' | 'network'; limit?: number } = {},
+  ): Promise<BrowserRecordsResult> {
+    return request<BrowserRecordsResult>(
+      `${conversationBase(conversationId)}/${enc(browserId)}/records${qs({
+        after: query.after,
+        kind: query.kind,
+        limit: query.limit,
+      })}`,
+    )
+  },
+
+  async screenshot(
+    conversationId: string,
+    browserId: string,
+    signal?: AbortSignal,
+  ): Promise<BrowserScreenshot> {
+    let response: Response
+    try {
+      response = await fetch(
+        `${API_BASE}${conversationBase(conversationId)}/${enc(browserId)}/screenshot`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          signal,
+          headers: { Accept: 'image/png', ...authHeaders() },
+        },
+      )
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new BrowserApiError(0, {
+        code: 'NETWORK_ERROR',
+        message: `无法获取页面截图：${error instanceof Error ? error.message : String(error)}`,
+        messageEn: 'Unable to fetch the page screenshot.',
+      })
+    }
+    if (!response.ok) throw await failureFromResponse(response)
+    const header = response.headers.get('x-browser-revision')
+    const parsed = header === null ? NaN : Number(header)
+    return {
+      blob: await response.blob(),
+      revision: Number.isFinite(parsed) ? parsed : null,
+    }
+  },
+}

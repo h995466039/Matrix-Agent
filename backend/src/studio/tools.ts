@@ -2106,30 +2106,8 @@ export function registerStudioToolsRoutes(
     return ok(tools.getProjectAction(id, actionId))
   })
 
-  // ----- B. terminals & tool excerpts -------------------------------------
-
-  app.post(`${prefix}/studio/conversations/:id/terminals`, async (request, reply) => {
-    const { id } = request.params as { id: string }
-    return withStudioIdempotency(request, reply, db, 201, () => {
-      const body = parseWith(terminalCreateSchema, request.body)
-      return tools.createTerminal(id, body)
-    })
-  })
-
-  app.get(`${prefix}/studio/conversations/:id/terminals/:tid`, async (request, reply) => {
-    const { id, tid } = request.params as { id: string; tid: string }
-    const query = parseWith(terminalQuerySchema, request.query)
-    reply.header('Cache-Control', 'no-store')
-    return ok(tools.getTerminal(id, tid, query))
-  })
-
-  app.post(`${prefix}/studio/conversations/:id/terminals/:tid/actions`, async (request, reply) => {
-    const { id, tid } = request.params as { id: string; tid: string }
-    return withStudioIdempotency(request, reply, db, 200, () => {
-      const body = parseWith(terminalActionSchema, request.body)
-      return tools.terminalAction(id, tid, body)
-    })
-  })
+  // ----- B. tool excerpts --------------------------------------------------
+  // Terminals are served by studio/terminal-routes.ts (registered separately).
 
   app.post(`${prefix}/studio/conversations/:id/tool-excerpts`, async (request, reply) => {
     const { id } = request.params as { id: string }
@@ -2140,85 +2118,8 @@ export function registerStudioToolsRoutes(
   })
 
   // ----- C. SSH hosts, connections & forwards -----------------------------
-
-  app.get(`${prefix}/studio/ssh-hosts`, async (_request, reply) => {
-    reply.header('Cache-Control', 'no-store')
-    return ok(tools.listSshHosts())
-  })
-
-  app.post(`${prefix}/studio/ssh-hosts`, async (request, reply) => {
-    return withStudioIdempotency(request, reply, db, 201, () => {
-      const body = parseWith(sshHostCreateSchema, request.body)
-      return tools.createSshHost(body)
-    })
-  })
-
-  app.get(`${prefix}/studio/ssh-hosts/:hid`, async (request, reply) => {
-    const { hid } = request.params as { hid: string }
-    reply.header('Cache-Control', 'no-store')
-    return ok(tools.getSshHost(hid))
-  })
-
-  app.patch(`${prefix}/studio/ssh-hosts/:hid`, async (request, reply) => {
-    const { hid } = request.params as { hid: string }
-    return withStudioIdempotency(request, reply, db, 200, () => {
-      const body = parseWith(sshHostPatchSchema, request.body)
-      return tools.updateSshHost(hid, body)
-    })
-  })
-
-  app.delete(`${prefix}/studio/ssh-hosts/:hid`, async (request, reply) => {
-    const { hid } = request.params as { hid: string }
-    return withStudioIdempotency(request, reply, db, 200, () => {
-      const body = parseWith(sshHostVersionBodySchema, request.body ?? {})
-      const query = parseWith(sshHostVersionBodySchema, request.query ?? {})
-      const expectedVersion = body.expectedVersion ?? query.expectedVersion
-      return tools.deleteSshHost(hid, expectedVersion)
-    })
-  })
-
-  app.post(`${prefix}/studio/ssh-hosts/:hid/test`, async (request, reply) => {
-    const { hid } = request.params as { hid: string }
-    return withStudioIdempotency(request, reply, db, 200, () => {
-      const body = parseWith(sshHostTestSchema, request.body)
-      return tools.testSshHost(hid, body)
-    })
-  })
-
-  app.post(`${prefix}/studio/conversations/:id/ssh-connections`, async (request, reply) => {
-    const { id } = request.params as { id: string }
-    return withStudioIdempotency(request, reply, db, 201, () => {
-      const body = parseWith(sshConnectSchema, request.body)
-      return tools.createSshConnection(id, body)
-    })
-  })
-
-  app.get(`${prefix}/studio/conversations/:id/ssh-connections/:cid`, async (request, reply) => {
-    const { id, cid } = request.params as { id: string; cid: string }
-    reply.header('Cache-Control', 'no-store')
-    return ok(tools.getSshConnection(id, cid))
-  })
-
-  app.delete(`${prefix}/studio/conversations/:id/ssh-connections/:cid`, async (request, reply) => {
-    const { id, cid } = request.params as { id: string; cid: string }
-    return withStudioIdempotency(request, reply, db, 200, () => tools.deleteSshConnection(id, cid))
-  })
-
-  app.post(`${prefix}/studio/conversations/:id/ssh-connections/:cid/forwards`, async (request, reply) => {
-    const { id, cid } = request.params as { id: string; cid: string }
-    return withStudioIdempotency(request, reply, db, 201, () => {
-      const body = parseWith(sshForwardSchema, request.body)
-      return tools.createSshForward(id, cid, body)
-    })
-  })
-
-  app.delete(
-    `${prefix}/studio/conversations/:id/ssh-connections/:cid/forwards/:fid`,
-    async (request, reply) => {
-      const { id, cid, fid } = request.params as { id: string; cid: string; fid: string }
-      return withStudioIdempotency(request, reply, db, 200, () => tools.deleteSshForward(id, cid, fid))
-    },
-  )
+  // SSH hosts, tests, execs, interactive sessions and forwards are served by
+  // studio/ssh-routes.ts (registered separately).
 
   // ----- D. Git ------------------------------------------------------------
 
@@ -2270,33 +2171,5 @@ export function registerStudioToolsRoutes(
   })
 
   // ----- E. Browsers -------------------------------------------------------
-
-  app.post(`${prefix}/studio/conversations/:id/browsers`, async (request, reply) => {
-    const { id } = request.params as { id: string }
-    return withStudioIdempotency(request, reply, db, 201, () => {
-      const body = parseWith(browserCreateSchema, request.body)
-      return tools.createBrowser(id, body)
-    })
-  })
-
-  app.get(`${prefix}/studio/conversations/:id/browsers/:bid`, async (request, reply) => {
-    const { id, bid } = request.params as { id: string; bid: string }
-    reply.header('Cache-Control', 'no-store')
-    return ok(tools.getBrowser(id, bid))
-  })
-
-  app.post(`${prefix}/studio/conversations/:id/browsers/:bid/actions`, async (request, reply) => {
-    const { id, bid } = request.params as { id: string; bid: string }
-    return withStudioIdempotency(request, reply, db, 200, () => {
-      const body = parseWith(browserActionSchema, request.body)
-      return tools.browserAction(id, bid, body)
-    })
-  })
-
-  app.get(`${prefix}/studio/conversations/:id/browsers/:bid/records`, async (request, reply) => {
-    const { id, bid } = request.params as { id: string; bid: string }
-    const query = parseWith(browserRecordsQuerySchema, request.query)
-    reply.header('Cache-Control', 'no-store')
-    return ok(tools.browserRecords(id, bid, query))
-  })
+  // Browsers are served by studio/browser-routes.ts (registered separately).
 }

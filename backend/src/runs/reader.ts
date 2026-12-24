@@ -32,7 +32,7 @@ import type {
   RunState,
 } from '../types.js'
 import { ApiError } from '../errors.js'
-import { readLogPage } from '../logs.js'
+import { readLogPage, redactRuntimeText } from '../logs.js'
 import { parseJson } from '../util.js'
 import { getSteps, getStepsForRuns, rawRun } from './store.js'
 
@@ -75,6 +75,7 @@ export class RunReader {
     private readonly artifactService: ArtifactService,
     private readonly stopRequests: Map<string, StopRequest>,
     private readonly logWriters: Map<string, RunLogWriter>,
+    private readonly authToken = '',
   ) {}
 
 
@@ -93,6 +94,10 @@ export class RunReader {
         ? this.getRecentRunEvents(runId, options.eventLimit)
         : this.getRunEvents(runId)
     return this.projectView(row, summary, getSteps(this.db, runId), this.artifactService.listForRun(runId), events)
+  }
+
+  private mask(value: string): string {
+    return redactRuntimeText(value, this.authToken)
   }
 
   private projectView(
@@ -123,7 +128,10 @@ export class RunReader {
       ...emptyResult(row.harness),
       ...parseJson<Partial<RunResult>>(row.result_json, {}),
     }
+    result.summary = this.mask(result.summary)
+    result.summaryEn = this.mask(result.summaryEn)
     if (summary) result.rawLogs = []
+    else result.rawLogs = (result.rawLogs ?? []).map((line) => this.mask(line))
     const capabilities = parseJson<Capability[]>(
       row.capabilities_json,
       capabilitiesFor(this.config, row.harness),
@@ -152,7 +160,7 @@ export class RunReader {
       ? {
           state: row.finalization_state as RunFinalizationState,
           attempts: Number(row.finalization_attempts) || 0,
-          ...(row.finalization_last_error ? { lastError: row.finalization_last_error } : {}),
+          ...(row.finalization_last_error ? { lastError: this.mask(row.finalization_last_error) } : {}),
           ...(row.finalization_next_retry_at ? { nextRetryAt: row.finalization_next_retry_at } : {}),
           startedAt: row.finalization_started_at ?? row.created_at,
           ...(row.finalization_completed_at ? { completedAt: row.finalization_completed_at } : {}),
@@ -184,17 +192,17 @@ export class RunReader {
       branch: row.branch,
       worktree: row.worktree,
       capabilities,
-      currentActivity: row.current_activity,
-      currentActivityEn: row.current_activity_en,
-      lastEvent: row.last_event,
-      lastEventEn: row.last_event_en,
+      currentActivity: this.mask(row.current_activity),
+      currentActivityEn: this.mask(row.current_activity_en),
+      lastEvent: this.mask(row.last_event),
+      lastEventEn: this.mask(row.last_event_en),
       events,
       evidence,
       steps,
       ...(row.last_output_at ? { lastOutputAt: row.last_output_at } : {}),
-      ...(row.last_output ? { lastOutput: row.last_output } : {}),
+      ...(row.last_output ? { lastOutput: this.mask(row.last_output) } : {}),
       ...(row.engine_result
-        ? { engineResult: row.engine_result, engineResultEn: row.engine_result }
+        ? { engineResult: this.mask(row.engine_result), engineResultEn: this.mask(row.engine_result) }
         : {}),
       ...(coordinator ? { coordinator } : {}),
       idleSeconds,
@@ -204,8 +212,8 @@ export class RunReader {
         ? { cancelRequested: true }
         : {}),
       result,
-      ...(row.blocked_reason ? { blockedReason: row.blocked_reason } : {}),
-      ...(row.blocked_reason_en ? { blockedReasonEn: row.blocked_reason_en } : {}),
+      ...(row.blocked_reason ? { blockedReason: this.mask(row.blocked_reason) } : {}),
+      ...(row.blocked_reason_en ? { blockedReasonEn: this.mask(row.blocked_reason_en) } : {}),
       attempt: Number(row.attempt),
       createdAt: row.created_at,
       ...(row.session_id ? { sessionId: row.session_id } : {}),
@@ -384,7 +392,7 @@ export class RunReader {
     const writer = this.logWriters.get(runId)
     if (writer) return writer.readPage(offset, limit)
     if (!row.log_path) return { lines: [], nextOffset: offset }
-    return readLogPage(row.log_path, offset, limit)
+    return readLogPage(row.log_path, offset, limit, this.authToken)
   }
 
 

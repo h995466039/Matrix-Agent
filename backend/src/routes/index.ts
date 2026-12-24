@@ -19,6 +19,10 @@ import { registerStudioRoutes } from '../studio/routes.js'
 import { registerStudioCatalogAdminRoutes } from '../studio/catalog-admin.js'
 import { registerStudioSpaceRoutes } from '../studio/spaces.js'
 import { registerStudioToolsRoutes } from '../studio/tools.js'
+import { registerStudioTerminalRoutes } from '../studio/terminal-routes.js'
+import { registerStudioBrowserRoutes } from '../studio/browser-routes.js'
+import { registerStudioSshRoutes } from '../studio/ssh-routes.js'
+import { registerStudioWorkspaceRoutes } from '../studio/workspace-routes.js'
 import { registerStudioSkillsRoutes } from '../studio/skills.js'
 import { registerStudioScopeRoutes } from '../studio/scope.js'
 import { registerStudioWorkflowRoutes } from '../studio/workflows.js'
@@ -49,6 +53,10 @@ export async function registerRoutes(
   registerStudioCatalogAdminRoutes(app, services, API_PREFIX)
   registerStudioSpaceRoutes(app, services, API_PREFIX)
   registerStudioToolsRoutes(app, services, API_PREFIX)
+  registerStudioTerminalRoutes(app, services, API_PREFIX)
+  registerStudioBrowserRoutes(app, services, API_PREFIX)
+  registerStudioSshRoutes(app, services, API_PREFIX)
+  registerStudioWorkspaceRoutes(app, services, API_PREFIX)
   registerStudioSkillsRoutes(app, services, API_PREFIX)
   registerStudioScopeRoutes(app, services, API_PREFIX)
   registerStudioWorkflowRoutes(app, services, API_PREFIX)

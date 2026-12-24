@@ -39,6 +39,7 @@ import {
   errorText,
   findTarget,
   formatShortTime,
+  isBenchTab,
   isDraftKey,
   isTargetTaskCapable,
   makeDefaultDraft,
@@ -409,10 +410,11 @@ function readPrefs(): StoredPrefs {
     if (!raw) return {}
     const parsed = JSON.parse(raw) as Record<string, unknown>
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const { fontScale, ...rest } = parsed
+    const { fontScale, benchTab, ...rest } = parsed
     return {
       ...(rest as StoredPrefs),
       ...(isStudioFontScale(fontScale) ? { fontScale } : {}),
+      ...(isBenchTab(benchTab) ? { benchTab } : {}),
     }
   } catch {
     return {}

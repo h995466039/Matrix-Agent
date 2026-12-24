@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import crossSpawn from 'cross-spawn'
+import { sanitizeChildProcessEnv } from '../process.js'
 import { LfLineDecoder, terminateProcessTree } from '../process.js'
 import type { StudioUsage } from '../types/studio.js'
 import {
@@ -455,10 +456,10 @@ function shouldRemovePrivateEnv(name: string): boolean {
 }
 
 function buildCliEnvironment(configDir: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
-  // Drop inherited OpenCode overrides and unrelated Studio backend secrets
-  // (case-insensitive), while preserving HOME/APPDATA/etc. so the locally
-  // logged-in OpenCode CLI can find its own existing login state.
+  // Drop inherited control-plane tokens, Studio secrets and generic secrets,
+  // while preserving HOME/APPDATA/etc. so the locally logged-in OpenCode CLI
+  // can find its own existing login state.
+  const env: NodeJS.ProcessEnv = sanitizeChildProcessEnv(process.env)
   for (const name of Object.keys(env)) {
     if (shouldRemovePrivateEnv(name)) delete env[name]
   }

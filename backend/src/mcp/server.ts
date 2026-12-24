@@ -3,6 +3,12 @@ import { createRelayTools } from './tools/index.js'
 import { McpToolError, type JsonObject, type PromptDefinition, type ResourceDefinition, type ResourceTemplateDefinition, type ToolDefinition } from './types.js'
 import { buildControlPlaneSkillMarkdown, controlPlaneAddress } from '../control-plane-skill.js'
 import { configView } from '../routes/index.js'
+import {
+  agentScopeDeniedMessage,
+  currentAuthContext,
+  isAgentToolAllowed,
+} from '../auth.js'
+import { redactRuntimeText } from '../logs.js'
 
 const SERVER_NAME = 'relay-control-plane'
 const SERVER_VERSION = '1.0.0'
@@ -56,12 +62,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function textOf(error: unknown): string {
   if (error instanceof McpToolError) {
-    return error.details === undefined
-      ? `[${error.code}] ${error.message}`
-      : `[${error.code}] ${error.message}\n${JSON.stringify(error.details, null, 2)}`
+    const text =
+      error.details === undefined
+        ? `[${error.code}] ${error.message}`
+        : `[${error.code}] ${error.message}\n${JSON.stringify(error.details, null, 2)}`
+    return redactRuntimeText(text)
   }
-  if (error instanceof Error) return error.message
-  return String(error)
+  if (error instanceof Error) return redactRuntimeText(error.message)
+  return redactRuntimeText(String(error))
 }
 
 /**
@@ -303,13 +311,18 @@ Required workflow:
         throw new JsonRpcError(-32601, 'Method not found: server/discover')
       case 'tools/list':
         return {
-          tools: this.tools.map((tool) => ({
-            name: tool.name,
-            title: tool.title,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-            ...(tool.annotations ? { annotations: tool.annotations } : {}),
-          })),
+          tools: this.tools
+            .filter((tool) => {
+              const auth = currentAuthContext()
+              return auth?.role !== 'agent' || isAgentToolAllowed(tool.name, tool.annotations)
+            })
+            .map((tool) => ({
+              name: tool.name,
+              title: tool.title,
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+              ...(tool.annotations ? { annotations: tool.annotations } : {}),
+            })),
         }
       case 'tools/call':
         return this.callTool(params)
@@ -368,6 +381,18 @@ Required workflow:
     if (!tool) {
       return {
         content: [{ type: 'text', text: `[RESOURCE_NOT_FOUND] Unknown tool: ${params.name}` }],
+        isError: true,
+      }
+    }
+    const auth = currentAuthContext()
+    if (auth?.role === 'agent' && !isAgentToolAllowed(tool.name, tool.annotations)) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `[FORBIDDEN] ${agentScopeDeniedMessage(`tool ${tool.name}`)}`,
+          },
+        ],
         isError: true,
       }
     }

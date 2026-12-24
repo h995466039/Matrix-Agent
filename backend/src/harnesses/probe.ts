@@ -6,7 +6,7 @@ import type { ConfigService } from '../config-service.js'
 import type { Harness, HarnessDescriptor, SupportState } from '../types.js'
 import { resolveHarnessCommand } from '../command-resolver.js'
 import { dshHelpArgs, dshTransport, dshVersionArgs, isDshTuiCommand } from '../dsh-command.js'
-import { runCommandCapture, type CommandCaptureResult } from '../process.js'
+import { runCommandCapture, sanitizeChildProcessEnv, type CommandCaptureResult } from '../process.js'
 import { nowIso, sha256 } from '../util.js'
 
 const HARNESSES: Harness[] = ['PI', 'DSH', 'OPENCODE']
@@ -115,7 +115,7 @@ function probePiRpc(
     let stderr = ''
     const child = crossSpawn(command, args, {
       cwd,
-      env: process.env,
+      env: sanitizeChildProcessEnv(process.env),
       shell: false,
       windowsHide: true,
       stdio: 'pipe',

@@ -25,6 +25,7 @@ import {
   OpenCodeGoReplyAdapter,
 } from './opencode-go-adapter.js'
 import type { GenerationRow, TurnRow } from './rows.js'
+import { redactRuntimeText } from '../logs.js'
 
 interface StudioLogger {
   info: (obj: unknown, message?: string) => void
@@ -580,7 +581,7 @@ function sanitizeCode(code: string): string {
 }
 
 function sanitizeMessage(message: string): string {
-  const cleaned = message
+  const cleaned = redactRuntimeText(message)
     .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, '[REDACTED]')
     .replace(/((?:api[_-]?key|authorization)\s*[:=]\s*)\S+/gi, '$1[REDACTED]')

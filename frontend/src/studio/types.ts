@@ -24,15 +24,24 @@ export type StudioConversationView = 'chat' | 'plan' | 'team' | 'swarm' | 'revie
 
 export type StudioLens = 'star' | 'swarm' | 'list' | 'communication' | 'map'
 
-export type BenchTab =
-  | 'details'
-  | 'file'
-  | 'diff'
-  | 'trace'
-  | 'checks'
-  | 'terminal'
-  | 'browser'
-  | 'git'
+export const BENCH_TABS = [
+  'details',
+  'file',
+  'diff',
+  'trace',
+  'checks',
+  'terminal',
+  'browser',
+  'git',
+  'editor',
+  'ssh',
+] as const
+
+export type BenchTab = (typeof BENCH_TABS)[number]
+
+export function isBenchTab(value: unknown): value is BenchTab {
+  return typeof value === 'string' && (BENCH_TABS as readonly string[]).includes(value)
+}
 
 export type StudioTheme = 'dark' | 'light'
 export type StudioFontScale = 'compact' | 'standard' | 'large'

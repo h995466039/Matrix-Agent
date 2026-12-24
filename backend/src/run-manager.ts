@@ -40,7 +40,7 @@ import { classifyFailure } from './failure-classifier.js'
 import { PublicOutputCapture } from './conversation/public-output.js'
 import { appendPublicOutput } from './conversation/reader.js'
 import { StepTracker } from './step-tracker.js'
-import { RunLogWriter, readLogPage } from './logs.js'
+import { RunLogWriter, readLogPage, redactRuntimeText } from './logs.js'
 import { assertRunTransition } from './run-state.js'
 import { makeId, nowIso, parseJson, truncateText } from './util.js'
 import { getDispatchHold } from './collaboration/dispatch-control.js'
@@ -387,6 +387,7 @@ export class RunManager {
       artifactService,
       this.stopRequests,
       this.logWriters,
+      env.authToken,
     )
   }
 
@@ -946,7 +947,10 @@ export class RunManager {
       })
       return { started: true, lockAcquired, reason: 'Run started.' }
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
+      const reason = redactRuntimeText(
+        error instanceof Error ? error.message : String(error),
+        this.env.authToken,
+      )
       this.logger.error({ err: error, runId }, 'Unable to start run')
       const active = this.activeHandles.get(runId)
       if (active) {
@@ -1922,12 +1926,13 @@ export class RunManager {
   private handleLogLine(runId: string, stream: 'stdout' | 'stderr', line: string): void {
     const writer = this.logWriters.get(runId)
     if (!writer) return
+    const safeLine = redactRuntimeText(line, this.env.authToken)
     const offset = writer.append(line)
     const row = rawRun(this.db, runId)
     if (!row) return
     this.events.emitTransient(
       'run.log.chunk',
-      { runId, lines: [line], offset },
+      { runId, lines: [safeLine], offset },
       { runId, missionId: row.mission_id, projectId: row.project_id },
     )
     // Persist the latest output for the live panel without turning every
@@ -1938,7 +1943,7 @@ export class RunManager {
       this.lastOutputWrites.set(runId, now)
       this.updateRun(runId, {
         last_output_at: nowIso(),
-        last_output: truncateText(line, 400),
+        last_output: truncateText(safeLine, 400),
       })
     }
     void stream
@@ -2009,6 +2014,7 @@ export class RunManager {
       state = 'blocked'
       reason = stop.reason
     }
+    reason = redactRuntimeText(reason, this.env.authToken)
     const tracker = this.stepTrackers.get(runId)
     const engineResult = tracker?.finalText()?.trim() || null
     if (state === 'completed' && row.turn_kind === 'answer' && !engineResult) {
@@ -2156,6 +2162,7 @@ export class RunManager {
       const classified = classifyFailure(`${reason}\n${testLines.join('\n')}`)
       if (classified) reason = classified
     }
+    reason = redactRuntimeText(reason, this.env.authToken)
     if (row.thread_id && row.worktree && ['waiting', 'passed', 'completed'].includes(state) && diff.filesTouched > 0) {
       commit = await this.workspace.commitAll(
         row.worktree,
@@ -2200,6 +2207,7 @@ export class RunManager {
       state = stop.state
       reason = stop.reason
     }
+    reason = redactRuntimeText(reason, this.env.authToken)
     if (row.thread_id) {
       const turnState: TurnState =
         state === 'waiting'
@@ -2760,7 +2768,7 @@ export class RunManager {
     const logPath =
       row.log_path ??
       path.join(this.env.logsDir, `${row.id}-attempt-${row.attempt}.log`)
-    const writer = new RunLogWriter(logPath)
+    const writer = new RunLogWriter(logPath, undefined, this.env.authToken)
     this.logWriters.set(row.id, writer)
     this.updateRun(row.id, { log_path: logPath })
   }
@@ -2789,7 +2797,10 @@ export class RunManager {
   private async forceFailure(runId: string, error: unknown): Promise<RunView | null> {
     const row = rawRun(this.db, runId)
     if (!row) return null
-    const reason = error instanceof Error ? error.message : String(error)
+    const reason = redactRuntimeText(
+      error instanceof Error ? error.message : String(error),
+      this.env.authToken,
+    )
     const holdLock = this.stopRequests.get(runId)?.holdLock
     const now = nowIso()
     this.db.transaction(() => {

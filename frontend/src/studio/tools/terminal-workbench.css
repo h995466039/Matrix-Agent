@@ -1,0 +1,167 @@
+/* Local styles for TerminalWorkbench. Layout tokens come from tools.css and
+ * prototype.css; everything is scoped under .tw to avoid leaking. */
+
+.tw .tw-bar {
+  gap: 6px 8px;
+}
+
+.tw .tw-meta {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font: 500 11.5px/1.4 var(--mono);
+}
+
+.tw .tw-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 12px 12px;
+}
+
+.tw .tw-capabilities {
+  flex: none;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.tw .tw-viewport {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 220px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: light-dark(#10151c, #0c1016);
+}
+
+.tw .tw-output {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: light-dark(#e6edf5, #dce5ef);
+  background: transparent;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 4;
+}
+
+.tw .tw-output:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tw .tw-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  padding: 24px 18px;
+  color: light-dark(#8b98a8, #93a0b0);
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.tw .tw-placeholder strong {
+  color: light-dark(#e6edf5, #dce5ef);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.tw .tw-placeholder > span:not(.tw-placeholder__icon) {
+  max-width: 420px;
+  text-wrap: pretty;
+}
+
+.tw .tw-placeholder__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.tw .tw-inputbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.tw .tw-inputbar .tw-prompt {
+  flex: none;
+  color: var(--muted);
+  font: 600 12px/1 var(--mono);
+}
+
+.tw .tw-inputbar .tw-input {
+  flex: 1 1 180px;
+  min-width: 80px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.tw .tw-statusline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.tw .tw-statusline strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tw .tw-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warn);
+}
+
+.tw .tw-exitline {
+  flex: none;
+  color: var(--muted);
+  font: 11.5px/1.5 var(--mono);
+}
+
+@container mt (max-width: 620px) {
+  .tw .tw-meta {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+
+  .tw .tw-inputbar {
+    flex-wrap: wrap;
+  }
+}

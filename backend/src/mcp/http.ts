@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { FastifyInstance } from 'fastify'
 import type { RelayMcpServer } from './server.js'
+import { runWithAuthContext } from '../auth.js'
 
 /**
  * MCP Streamable HTTP transport.
@@ -26,7 +27,8 @@ export async function registerMcpHttp(
   })
 
   app.post(routePath, async (request, reply) => {
-    const result = await server.handleMessage(request.body)
+    const auth = request.relayAuth ?? { role: 'operator' as const, token: '' }
+    const result = await runWithAuthContext(auth, () => server.handleMessage(request.body))
     const existing = request.headers['mcp-session-id']
     const sessionId =
       typeof existing === 'string' && existing.trim() ? existing : randomUUID()
