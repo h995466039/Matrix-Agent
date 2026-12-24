@@ -4,7 +4,7 @@
 
 > 说明：本指南按当前最终实现编写。当前只支持 `openai-compatible` 协议；`anthropic`、`gemini`、`ollama` 等协议尚未接入，测试、探测、导入和解析会明确失败。下文的 `<NAME>`、`<YOUR_KEY_PLACEHOLDER>` 都是占位符，不要粘贴真实密钥到文档、仓库或设置页。HTTP 供应商主验收只验证本机回环受控兼容上游，**不是其他云厂商或第三方网关的验收/兼容承诺**；OpenCode Go 固定模型路径另有本机登录下的真实浏览器与桌面 `--app` 验收（仅 `DeepSeek V4.1 Flash`，不代表其他厂商或其他模型通过）。
 >
-> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node），边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
+> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node，不依赖系统 Node、不改 PATH）。**第六阶段未新增 CLI 命令**：Forge、工作树创建/删除、QuickSwitch 全局搜索与 SSH 远程任务运行仅桌面工作台提供；边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
 
 ## OpenCode Go 本机已登录路径（可选，文本普通回复，可选小文本/代码附件）
 
@@ -31,6 +31,7 @@
 3. 打开 **设置 → 智能与模型 → 供应商** → **添加供应商**：协议选 **OpenAI 兼容**，填服务地址，本机无密钥时凭据引用留空，保存。
 4. 依次点击 **测试连接** → **探测模型** → 勾选模型 → **导入所选**；再到 **模型** 页确认已启用并可通过 **探测**。
 5. 新建会话，在底部收件对象选择器中明确选中刚导入的模型（徽标显示真实供应商而非“演示”），发送消息验证流式回复；失败会显示失败状态，不会回退为演示文本。
+6. 需要快速导航时按 `Ctrl+K` 打开 QuickSwitch，可搜索真实会话、项目、角色/模型、技能、编排、自动化与协作空间；条目只用于打开对应会话/页面/设置，不执行动作。
 
 外部 HTTPS 或有鉴权的本机服务：先按第 2 节配置 Windows 环境变量专有 `key/url` 配对并重启进程，再在供应商页填写 `env:MATRIX_STUDIO_KEY_<NAME>`。
 
@@ -316,11 +317,14 @@ npm start
 - 自动化支持禁用；正式运行按 `timeout_sec` 计时，超时停止底层工作并记为失败；存在活动运行时拒绝删除；
 - Diff 行内批注与 Review 本地交接包：可导出摘要、变更、验证证据与签收记录，不联网、不自动推送/合并或创建 PR/Issue；
 - 内嵌浏览器实时 CDP screencast 画面与精确本地 dev 预览；桌面后台通知与活动任务关闭保护；OpenCode Go 推理强度与受控临时目录/CLI TEMP 修复；
-- SSH 远程项目登记/校验，选中后文件、Git、worktree 与远程终端按项目根运行（仅本地工作台操作，未接入本地任务调度远程执行）；
-- Git 远端只读卡与 Review 交接包：读取本地 `git remote`/上游并脱敏，仅为 GitHub/GitLab/Gitea 安全地址生成 compare 与新建 PR 链接，点击时复制/打开，不自动 fetch、push、合并或创建 PR；
+- SSH 远程项目登记/校验，选中后文件、Git、worktree 与远程终端按项目根运行；SSH 工作台新增独立的“运行任务”面板，可在远程项目根或远程工作树中运行白名单引擎 `pi`/`dsh`/`opencode`/`git`（只读参数）/`shell`，支持流式输出、取消/关闭与真实退出状态；**该执行入口尚未合并进本地 Studio 任务调度器，不走本地工程任务审批/预算链路**；
+- Forge（仅本地操作员，交付页）：离线检测系统 `gh`/`glab` 安装与版本，不保存 Token；只读读取 GitHub/GitLab Issue 与 Checks；创建 PR/MR 必须在确认弹层显式确认后才真实调用系统 CLI，不自动 commit/push/merge；`gh`/`glab` 不可用或远端不受支持时明确提示，并可复制回退的新建 PR 链接或交接 Markdown；
+- 本地并行工作树（Git 工作台）：列出真实 `git worktree`，按分支/base 创建本地 linked worktree，受控删除须显式确认并校验 HEAD，仅限受控工作树且拒绝主工作树/锁定/使用中/未受控项，脏工作树需二次确认并显式强制删除（可能丢失未提交改动，分支保留）；终端可在启动前选定受控 linked 工作树；
+- QuickSwitch 全局搜索（`Ctrl+K`）：结合本地条目与服务端只读搜索真实会话、项目、角色/模型、技能、编排（工作流与运行）、自动化与协作空间，支持键盘导航；结果脱敏并限量，不伪造条目或执行命令；
+- Git 远端只读卡与 Review 交接包：读取本地 `git remote`/上游并脱敏，仅为 GitHub/GitLab/Gitea 安全地址生成 compare 与新建 PR 链接，点击时复制/打开，不自动 fetch、push、合并或创建 PR（Forge 创建 PR/MR 是独立的显式确认动作）；
 - 编辑器 Markdown 安全预览/分栏（原始 HTML 作为文本、仅允许 http(s)/mailto 链接）与 CSV/TSV 表格视图（最多 500 行 × 32 列并提示截断）；
 - 主题浅色/深色/跟随系统持久化并实时响应系统切换；桌面恢复窗口位置、大小与最大化（越界自动收敛）；
-- `matrix` CLI 入口 `node bin/matrix.mjs --help`，详见 [STUDIO_CLI.zh-CN.md](STUDIO_CLI.zh-CN.md)；重新打包后的便携包提供根 `matrix.cmd` 与内置 Node。当前构建未签名；远程任务调度执行、外部 LSP/调试器均未实现。
+- `matrix` CLI 入口 `node bin/matrix.mjs --help`，详见 [STUDIO_CLI.zh-CN.md](STUDIO_CLI.zh-CN.md)；重新打包后的便携包提供根 `matrix.cmd` 与内置 Node。第六阶段未新增 CLI 命令，Forge/工作树写入/QuickSwitch/SSH 远程任务仅桌面工作台可用；当前构建未签名；SSH 远程任务尚未并入本地任务调度，外部 LSP/调试器均未实现。
 
 本次已接入真实请求并通过主验收的范围：
 
@@ -338,4 +342,4 @@ npm start
 - 测试/探测只验证 `GET /models` 与模型 ID 存在；真实对话还依赖上游正确实现第 3.2 节的 `/chat/completions` SSE 契约。上下文窗口、视觉、推理能力字段仅作配置/展示与请求参数依据，上游真实能力与生成质量需自行确认。
 - HTTP 供应商附件只支持图片（默认 PNG/JPEG/WebP、单张 8 MiB 上限且模型启用视觉，可粘贴/拖拽上传并纯图发送），不支持任意文件、音频或 PDF；OpenCode Go 文本模型仅支持小文本/代码附件并明确拒绝图片；多模态图片理解能力取决于上游实现。
 - 对话解析只处理文本内容与 usage，不支持工具调用/函数调用等扩展协议；`reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。
-- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、MCP、工作流、自动化等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm，Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，但 SSH 远程项目与工作树尚未接入本地任务调度远程执行）。当前构建未签名；外部 LSP/调试器未接入；MCP 调用、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。
+- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、Forge、MCP、工作流、自动化、QuickSwitch 等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm（可选定受控工作树），Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，以及独立的 SSH 远程任务面板：引擎白名单 `pi`/`dsh`/`opencode`/`git`（只读）/`shell`，流式输出/取消/真实退出状态；该远程任务尚未合并进本地 Studio 任务调度器，本地任务调度不会调度 SSH 远程项目/工作树）。本地并行工作树支持列表/创建/受控删除，终端可选择受控工作树；交付页 Forge 集成仅本地操作员可用，检测系统 `gh`/`glab`、只读读取 Issue/Checks、显式确认后创建 PR/MR，不保存 Token、不自动 push/merge；QuickSwitch 搜索真实会话/项目/角色/技能/编排/自动化/空间但不执行动作。`matrix` CLI 未新增第六阶段命令。当前构建未签名；外部 LSP/调试器未接入；MCP 调用、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。

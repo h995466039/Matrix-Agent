@@ -158,6 +158,25 @@ const sshGitWorktreeRemoveSchema = z
   })
   .strict()
 
+const sshTaskCreateSchema = z
+  .object({
+    worktreeId: z.string().trim().max(500).nullable().optional(),
+    remotePath: z.string().trim().max(500).nullable().optional(),
+    engine: z.enum(['pi', 'dsh', 'opencode', 'git', 'shell']),
+    prompt: z.string().max(8_000).nullable().optional(),
+    args: z.array(z.string().max(200)).max(16).nullable().optional(),
+    timeoutMs: z.coerce.number().int().min(100).max(600_000).optional(),
+  })
+  .strict()
+
+const sshTaskInputSchema = z
+  .object({
+    data: z.string().min(1).max(8192),
+  })
+  .strict()
+
+const sshTaskEmptyBodySchema = z.object({}).strict()
+
 function requireSshOperator(request: FastifyRequest): void {
   if (request.relayAuth?.role === 'operator') return
   throw new ApiError(
@@ -194,6 +213,7 @@ export function registerStudioSshRoutes(
   const projectsBase = `${prefix}/studio/ssh-projects`
   const sessionsBase = `${prefix}/studio/ssh-sessions`
   const forwardsBase = `${prefix}/studio/ssh-forwards`
+  const tasksBase = `${prefix}/studio/ssh-tasks`
 
   // ----- Host CRUD ---------------------------------------------------------
 
@@ -272,6 +292,57 @@ export function registerStudioSshRoutes(
       const body = parseWith(sshRemoteProjectVersionBodySchema, request.body ?? {})
       const query = parseWith(sshRemoteProjectVersionBodySchema, request.query ?? {})
       return runtime.deleteRemoteProject(pid, body.expectedVersion ?? query.expectedVersion)
+    })
+  })
+
+  // ----- Controlled remote SSH tasks (real remote CLI execution) -----------
+
+  app.get(`${projectsBase}/:pid/tasks`, async (request, reply) => {
+    const { pid } = request.params as { pid: string }
+    reply.header('Cache-Control', 'no-store')
+    return ok(runtime.listTasks(pid))
+  })
+
+  app.post(`${projectsBase}/:pid/tasks`, async (request, reply) => {
+    requireSshOperator(request)
+    const { pid } = request.params as { pid: string }
+    return withStudioIdempotency(request, reply, db, 201, () => {
+      const body = parseWith(sshTaskCreateSchema, request.body)
+      return runtime.createTask(pid, body)
+    })
+  })
+
+  app.get(`${tasksBase}/:tid`, async (request, reply) => {
+    const { tid } = request.params as { tid: string }
+    const query = parseWith(sshSessionQuerySchema, request.query ?? {})
+    reply.header('Cache-Control', 'no-store')
+    return ok(runtime.getTask(tid, query.after ?? 0))
+  })
+
+  app.post(`${tasksBase}/:tid/input`, async (request, reply) => {
+    requireSshOperator(request)
+    const { tid } = request.params as { tid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(sshTaskInputSchema, request.body)
+      return runtime.inputTask(tid, body.data)
+    })
+  })
+
+  app.post(`${tasksBase}/:tid/cancel`, async (request, reply) => {
+    requireSshOperator(request)
+    const { tid } = request.params as { tid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      parseWith(sshTaskEmptyBodySchema, request.body ?? {})
+      return runtime.cancelTask(tid)
+    })
+  })
+
+  app.post(`${tasksBase}/:tid/close`, async (request, reply) => {
+    requireSshOperator(request)
+    const { tid } = request.params as { tid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      parseWith(sshTaskEmptyBodySchema, request.body ?? {})
+      return runtime.closeTask(tid)
     })
   })
 

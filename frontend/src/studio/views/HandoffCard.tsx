@@ -20,6 +20,7 @@ import { copyText, saveTextFile } from '../../desktop'
 import { p2Api } from '../../features/studio/p2/p2Api'
 import { useStudio, useStudioActions } from '../store'
 import { InlineNotice, ProjectChip, SectionCard, ToneBadge } from './SharedBits'
+import ForgePanel from './ForgePanel'
 import {
   acceptanceStateLabel,
   acceptanceStateTone,
@@ -724,6 +725,14 @@ export default function HandoffCard({ projection, delivery, conversationId }: Ha
           </p>
         )}
       </div>
+
+      <ForgePanel
+        conversationId={conversationId}
+        projects={model.projects}
+        markdown={markdown}
+        fallbackTitle={model.conversationTitle}
+        issueInput={issueDraft.trim() || issueUrl || ''}
+      />
 
       <details className="ev-details ev-handoff-preview">
         <summary>Markdown 交接包预览（{markdown.length} 字符）</summary>

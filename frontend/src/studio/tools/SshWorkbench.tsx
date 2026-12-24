@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   Network,
   Pencil,
+  Play,
   Plug,
   RefreshCw,
   Save,
@@ -31,11 +32,15 @@ import {
   type SshFsEntry,
   type SshGitBranchesResult,
   type SshGitStatusResult,
+  type SshGitWorktree,
   type SshGitWorktreeListResult,
   type SshHost,
   type SshRemoteProject,
   type SshSession,
   type SshSessionState,
+  type SshTask,
+  type SshTaskEngine,
+  type SshTaskState,
   type SshTestResult,
 } from './sshApi'
 import './ssh.css'
@@ -47,7 +52,60 @@ export interface SshWorkbenchProps {
 }
 
 const TERMINAL_STATE: SshSessionState[] = ['exited', 'canceled', 'closed', 'failed']
-type WorkbenchTab = 'terminal' | 'files' | 'git' | 'forwards'
+const TERMINAL_TASK_STATES: SshTaskState[] = ['completed', 'failed', 'canceled', 'closed', 'lost']
+type WorkbenchTab = 'terminal' | 'files' | 'git' | 'forwards' | 'tasks'
+
+const TASK_ENGINE_OPTIONS: Array<{
+  value: SshTaskEngine
+  label: string
+  hint: string
+}> = [
+  { value: 'pi', label: 'PI', hint: '固定模板：pi --mode json --no-session -p @prompt 临时文件' },
+  { value: 'dsh', label: 'DSH', hint: '固定模板：dsh --profile headless --json -（prompt 经 stdin）' },
+  { value: 'opencode', label: 'OpenCode', hint: '固定模板：opencode run --format json --auto <prompt 临时文件>' },
+  { value: 'git', label: '只读 Git', hint: '固定模板：git --no-pager -C <路径> <只读 args>' },
+  { value: 'shell', label: 'Shell 命令', hint: '固定模板：sh <远程临时脚本>（命令文本经 stdin/base64 传递）' },
+]
+
+function taskEngineLabel(engine: SshTaskEngine): string {
+  return TASK_ENGINE_OPTIONS.find((option) => option.value === engine)?.label ?? engine
+}
+
+function isTerminalTaskState(state: SshTaskState | undefined): boolean {
+  return state !== undefined && TERMINAL_TASK_STATES.includes(state)
+}
+
+function isActiveTaskState(state: SshTaskState | undefined): boolean {
+  return state === 'starting' || state === 'running'
+}
+
+function taskStateLabel(state: SshTaskState): string {
+  switch (state) {
+    case 'starting':
+      return '启动中'
+    case 'running':
+      return '运行中'
+    case 'completed':
+      return '已完成'
+    case 'failed':
+      return '失败'
+    case 'canceled':
+      return '已取消'
+    case 'closed':
+      return '已关闭'
+    case 'lost':
+      return '状态未知'
+  }
+}
+
+function taskStateTone(state: SshTaskState): 'idle' | 'busy' | 'ok' | 'warn' | 'error' {
+  if (state === 'running') return 'ok'
+  if (state === 'starting') return 'busy'
+  if (state === 'completed') return 'ok'
+  if (state === 'failed' || state === 'lost') return 'error'
+  if (state === 'canceled') return 'warn'
+  return 'idle'
+}
 
 interface OpenRemoteFile {
   root: string
@@ -256,17 +314,56 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   const [fwdRemotePort, setFwdRemotePort] = useState('80')
   const [fwdBusy, setFwdBusy] = useState<string | null>(null)
 
+  const [taskEngine, setTaskEngine] = useState<SshTaskEngine>('pi')
+  const [taskPrompt, setTaskPrompt] = useState('')
+  const [taskArgs, setTaskArgs] = useState('')
+  const [taskRemotePath, setTaskRemotePath] = useState('')
+  const [taskWorktreeId, setTaskWorktreeId] = useState('')
+  const [task, setTask] = useState<SshTask | null>(null)
+  const [taskId, setTaskId] = useState<string | null>(null)
+  const [taskOutput, setTaskOutput] = useState('')
+  const [taskCreating, setTaskCreating] = useState(false)
+  const [taskActing, setTaskActing] = useState<'cancel' | 'close' | null>(null)
+  const [taskError, setTaskError] = useState<string | null>(null)
+
   const cursorRef = useRef(0)
   const sessionIdRef = useRef<string | null>(null)
   const activeRef = useRef(false)
   const pollBusyRef = useRef(false)
   const outputRef = useRef<HTMLPreElement | null>(null)
+  const taskCursorRef = useRef(0)
+  const taskIdRef = useRef<string | null>(null)
+  const taskActiveRef = useRef(false)
+  const taskPollBusyRef = useRef(false)
+  const taskOutputRef = useRef<HTMLPreElement | null>(null)
+  const taskRequestSeq = useRef(0)
   const requestSeq = useRef(0)
   const fileListSeq = useRef(0)
   const fileOpenSeq = useRef(0)
   const gitSeq = useRef(0)
   const forwardSeq = useRef(0)
   const projectSeq = useRef(0)
+
+  const resetTaskView = () => {
+    taskRequestSeq.current += 1
+    setTask(null)
+    setTaskId(null)
+    taskIdRef.current = null
+    taskCursorRef.current = 0
+    taskActiveRef.current = false
+    taskPollBusyRef.current = false
+    setTaskOutput('')
+    setTaskError(null)
+    setTaskActing(null)
+  }
+
+  const closeActiveTaskForSwitch = () => {
+    const id = taskIdRef.current
+    if (taskActiveRef.current && id) {
+      taskActiveRef.current = false
+      void sshApi.closeRemoteTask(id).catch(() => undefined)
+    }
+  }
 
   const loadHosts = useCallback(async () => {
     const seq = ++requestSeq.current
@@ -351,6 +448,10 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   // Reset project selection when the host changes, then load that host's projects.
   useEffect(() => {
     projectSeq.current += 1
+    closeActiveTaskForSwitch()
+    resetTaskView()
+    setTaskRemotePath('')
+    setTaskWorktreeId('')
     setProjects([])
     setSelectedProjectId('')
     setProjectsError(null)
@@ -405,13 +506,52 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     }
   }, [sessionId])
 
-  // Close an active remote session when the workbench unmounts.
+  // Poll incremental remote task output while a task is open.
+  useEffect(() => {
+    if (!taskId) return
+    let cancelled = false
+    let timer: ReturnType<typeof setInterval> | undefined
+    const poll = async () => {
+      if (cancelled || taskPollBusyRef.current) return
+      taskPollBusyRef.current = true
+      try {
+        const snapshot = await sshApi.getRemoteTask(taskId, taskCursorRef.current)
+        if (cancelled) return
+        taskCursorRef.current = snapshot.next
+        if (snapshot.output) {
+          setTaskOutput((prev) => (prev + snapshot.output).slice(-256_000))
+        }
+        setTask(snapshot)
+        if (isTerminalTaskState(snapshot.state)) {
+          taskActiveRef.current = false
+          if (timer) clearInterval(timer)
+        }
+      } catch (caught) {
+        if (!cancelled) setTaskError(sshErrorText(caught))
+      } finally {
+        taskPollBusyRef.current = false
+      }
+    }
+    void poll()
+    timer = setInterval(() => void poll(), 250)
+    return () => {
+      cancelled = true
+      if (timer) clearInterval(timer)
+    }
+  }, [taskId])
+
+  // Close active remote sessions/tasks when the workbench unmounts.
   useEffect(
     () => () => {
       if (activeRef.current && sessionIdRef.current) {
         const id = sessionIdRef.current
         activeRef.current = false
         void sshApi.closeSession(id).catch(() => undefined)
+      }
+      if (taskActiveRef.current && taskIdRef.current) {
+        const id = taskIdRef.current
+        taskActiveRef.current = false
+        void sshApi.closeRemoteTask(id).catch(() => undefined)
       }
     },
     [],
@@ -421,6 +561,11 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     const node = outputRef.current
     if (node) node.scrollTop = node.scrollHeight
   }, [output])
+
+  useEffect(() => {
+    const node = taskOutputRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [taskOutput])
 
   const resetSessionView = () => {
     setSession(null)
@@ -444,6 +589,8 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     if (nextId === selectedProjectId) return
     closeActiveSessionForSwitch()
     resetSessionView()
+    closeActiveTaskForSwitch()
+    resetTaskView()
     setSelectedProjectId(nextId)
     setConfirmDeleteProject(false)
     setCreatedWorktree(null)
@@ -501,6 +648,8 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
       await sshApi.deleteRemoteProject(sshProjectId(selectedProject), selectedProject.version)
       closeActiveSessionForSwitch()
       resetSessionView()
+      closeActiveTaskForSwitch()
+      resetTaskView()
       setSelectedProjectId('')
       setConfirmDeleteProject(false)
       setCreatedWorktree(null)
@@ -910,16 +1059,149 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     }
   }
 
+  const openWorktreeInTasks = (worktreePath: string) => {
+    setTab('tasks')
+    const base = (selectedProject?.remotePath || gitStatus?.root || workspaceRoot || effectiveRoot || '').trim()
+    setTaskRemotePath(worktreePath)
+    const rel = relativeWorktreePath(base, worktreePath)
+    setTaskWorktreeId(
+      rel ?? (worktreePath.replace(/\/+$/, '') === base.replace(/\/+$/, '') ? '' : worktreePath),
+    )
+    setTaskError(null)
+    if (selectedHost) void loadGit(effectiveRoot)
+  }
+
+  const selectTaskPath = (pathValue: string) => {
+    setTaskRemotePath(pathValue)
+    const base = (selectedProject?.remotePath || gitStatus?.root || workspaceRoot || effectiveRoot || '').trim()
+    const rel = relativeWorktreePath(base, pathValue)
+    setTaskWorktreeId(
+      rel ?? (pathValue.replace(/\/+$/, '') === base.replace(/\/+$/, '') ? '' : pathValue),
+    )
+  }
+
+  const startTask = async (event?: FormEvent<HTMLFormElement>) => {
+    event?.preventDefault()
+    if (!selectedHost || !selectedProject || taskCreating) return
+    if (isActiveTaskState(task?.state)) return
+    const engine = taskEngine
+    const prompt = taskPrompt
+    const args = taskArgs.trim() ? taskArgs.trim().split(/\s+/) : []
+    if (engine === 'git') {
+      if (args.length > 16) {
+        setTaskError('只读 Git 参数最多 16 项。')
+        return
+      }
+      if (args.some((arg) => arg.length > 200)) {
+        setTaskError('每个 Git 参数最多 200 个字符。')
+        return
+      }
+    } else if (!prompt.trim()) {
+      setTaskError(
+        engine === 'shell'
+          ? '请输入要执行的远程 Shell 命令。'
+          : `请输入 ${taskEngineLabel(engine)} 任务描述 / prompt。`,
+      )
+      return
+    } else if (prompt.length > 8000) {
+      setTaskError('任务描述不能超过 8000 个字符。')
+      return
+    }
+    const remotePath = taskRemotePath.trim() || selectedProject.remotePath
+    if (!remotePath.startsWith('/') || remotePath.includes('\\')) {
+      setTaskError('远程路径必须是绝对 POSIX 路径（以 / 开头，不含反斜杠）。')
+      return
+    }
+    closeActiveTaskForSwitch()
+    taskRequestSeq.current += 1
+    const seq = taskRequestSeq.current
+    taskIdRef.current = null
+    taskCursorRef.current = 0
+    taskActiveRef.current = false
+    setTaskId(null)
+    setTask(null)
+    setTaskOutput('')
+    setTaskError(null)
+    setTaskActing(null)
+    setTaskCreating(true)
+    try {
+      const created = await sshApi.createRemoteTask(selectedProjectKey, {
+        engine,
+        remotePath,
+        ...(taskWorktreeId.trim() ? { worktreeId: taskWorktreeId.trim() } : {}),
+        ...(engine === 'git' ? { args } : { prompt }),
+      })
+      if (seq !== taskRequestSeq.current) {
+        if (isActiveTaskState(created.state)) {
+          void sshApi.closeRemoteTask(created.taskId).catch(() => undefined)
+        }
+        return
+      }
+      taskIdRef.current = created.taskId
+      taskCursorRef.current = created.next ?? 0
+      taskActiveRef.current = isActiveTaskState(created.state)
+      setTaskId(created.taskId)
+      setTask(created)
+      setTaskOutput(created.output ?? '')
+    } catch (caught) {
+      if (seq === taskRequestSeq.current) setTaskError(sshErrorText(caught))
+    } finally {
+      if (seq === taskRequestSeq.current) setTaskCreating(false)
+    }
+  }
+
+  const restartTask = () => {
+    if (taskCreating || isActiveTaskState(task?.state)) return
+    void startTask()
+  }
+
+  const cancelTask = async () => {
+    const id = taskIdRef.current
+    if (!id || taskActing) return
+    setTaskActing('cancel')
+    setTaskError(null)
+    try {
+      const snapshot = await sshApi.cancelRemoteTask(id)
+      taskActiveRef.current = false
+      setTask(snapshot)
+    } catch (caught) {
+      setTaskError(sshErrorText(caught))
+    } finally {
+      setTaskActing(null)
+    }
+  }
+
+  const closeTask = async () => {
+    const id = taskIdRef.current
+    if (!id || taskActing) return
+    setTaskActing('close')
+    setTaskError(null)
+    try {
+      const snapshot = await sshApi.closeRemoteTask(id)
+      taskActiveRef.current = false
+      setTask(snapshot)
+    } catch (caught) {
+      setTaskError(sshErrorText(caught))
+    } finally {
+      setTaskActing(null)
+    }
+  }
+
   const selectTab = (next: WorkbenchTab) => {
     setTab(next)
     if (!selectedHost) return
     if (next === 'files') void loadDirectory(filePath, effectiveRoot)
     else if (next === 'git') void loadGit(effectiveRoot)
     else if (next === 'forwards') void loadForwards()
+    else if (next === 'tasks') void loadGit(effectiveRoot)
   }
 
   // Reset the workspace slice when the chosen host/project/root changes; load the active tab.
   useEffect(() => {
+    closeActiveTaskForSwitch()
+    resetTaskView()
+    setTaskRemotePath(effectiveRoot)
+    setTaskWorktreeId('')
     setWorkspaceRoot(effectiveRoot)
     setFilePath('')
     setFileEntries([])
@@ -953,6 +1235,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     if (tab === 'files') void loadDirectory('', effectiveRoot)
     else if (tab === 'git') void loadGit(effectiveRoot)
     else if (tab === 'forwards') void loadForwards()
+    else if (tab === 'tasks') void loadGit(effectiveRoot)
     // Intentionally keyed by host/project/root identity; manual root edits load on action.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedHostKey, selectedHostDir, selectedProjectKey, effectiveRoot])
@@ -1001,6 +1284,46 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
       : '例如 /srv/app（主机未配置默认目录时必须填写）'
   const gitRootBase = (gitStatus?.root || workspaceRoot || effectiveRoot).trim()
   const canUseWorkspace = Boolean(selectedHost)
+
+  const taskActive = isActiveTaskState(task?.state)
+  const taskEngineOption =
+    TASK_ENGINE_OPTIONS.find((option) => option.value === taskEngine) ?? TASK_ENGINE_OPTIONS[0]!
+  const taskKnownPaths = new Set<string>(
+    [selectedProject?.remotePath ?? '', ...(gitWorktrees?.items ?? []).map((item) => item.path)].filter(
+      (value): value is string => Boolean(value),
+    ),
+  )
+  const taskPathSelectValue = taskKnownPaths.has(taskRemotePath) ? taskRemotePath : ''
+  const taskEmptyText = (() => {
+    if (taskOutput.length > 0) return ''
+    if (task) {
+      const exit =
+        task.exitCode !== null && task.exitCode !== undefined ? `（退出码 ${task.exitCode}）` : ''
+      const reason = task.reason ? `：${task.reason}` : ''
+      switch (task.state) {
+        case 'starting':
+          return '正在建立远程 SSH 任务进程并等待固定脚本启动…'
+        case 'running':
+          return '远程任务已启动，等待真实远端输出…'
+        case 'completed':
+          return `${sentence(`远程任务已完成${exit}${reason}`)}当前没有收到远端输出。`
+        case 'failed':
+          return `${sentence(`远程任务失败${exit}${reason}`)}可在上方调整后点击「重新开始」。`
+        case 'canceled':
+          return `${sentence(`远程任务已取消${reason}`)}可点击「重新开始」再次启动。`
+        case 'closed':
+          return `${sentence(`远程任务已关闭${reason}`)}可点击「重新开始」再次启动。`
+        case 'lost':
+          return `${sentence(`远程任务状态未知（服务重启或所属资源已变化）${reason}`)}不会伪装为运行中。`
+      }
+    }
+    if (taskCreating) return '正在创建远程任务并发送固定 stdin 配置…'
+    if (taskError) return `无法启动远程任务：${taskError}`
+    if (!selectedProject) {
+      return '请先在上方「远程项目」中选择一个远程项目；远程 SSH 任务只能在受控项目根目录及其 Git 工作树中运行。'
+    }
+    return '尚未启动远程任务。选择引擎并输入任务描述 / 命令后点击「启动远程任务」；输出仅来自真实 SSH 远程进程，不会伪造。'
+  })()
 
   return (
     <section className={`ssh-workbench mt${className ? ` ${className}` : ''}`} aria-label="SSH 远程终端工作台">
@@ -1341,6 +1664,16 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
           onClick={() => selectTab('terminal')}
         >
           <Terminal size={13} aria-hidden="true" /> 远程终端
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'tasks'}
+          className={`ssh-tab${tab === 'tasks' ? ' is-active' : ''}`}
+          onClick={() => selectTab('tasks')}
+        >
+          <Play size={13} aria-hidden="true" /> 运行任务
+          {taskActive ? <span className="ssh-tab__dot" aria-label="远程任务运行中" /> : null}
         </button>
         <button
           type="button"
@@ -1717,6 +2050,13 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                   >
                     <Folder size={14} aria-hidden="true" /> 打开工作树目录
                   </button>
+                  <button
+                    type="button"
+                    className="mt-btn mt-primary"
+                    onClick={() => openWorktreeInTasks(createdWorktree.remotePath)}
+                  >
+                    <Play size={14} aria-hidden="true" /> 运行任务
+                  </button>
                 </div>
               ) : null}
               {gitLoading ? (
@@ -1837,6 +2177,14 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                             </div>
                           </div>
                           <div className="ssh-worktree-item__actions">
+                            <button
+                              type="button"
+                              className="mt-btn"
+                              onClick={() => openWorktreeInTasks(worktree.path)}
+                              title="在「运行任务」面板中使用该远程工作树路径启动远程 SSH 任务"
+                            >
+                              <Play size={14} aria-hidden="true" /> 运行
+                            </button>
                             <button
                               type="button"
                               className="mt-btn"
@@ -2105,6 +2453,276 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
               <div className="ssh-git-card__hint">
                 端口转发使用真实 <code>ssh -N -L/-R</code> 子进程（固定 <code>ExitOnForwardFailure=yes</code>），仅绑定
                 127.0.0.1；停止转发会终止对应 ssh 子进程。转发状态来自后端真实子进程状态。
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
+      {tab === 'tasks' ? (
+        <div className="ssh-workbench__panel ssh-workspace" role="tabpanel" aria-label="远程任务">
+          <div className="ssh-workspace-toolbar">
+            <span className="ssh-workspace-toolbar__title">
+              <Play size={14} aria-hidden="true" /> 远程 SSH 任务
+            </span>
+            <span className="ssh-task-disclaimer" role="note">
+              真实启动远端 CLI；与本地 Studio 调度器 / 自动任务尚未合并，不会进入本地任务队列。
+            </span>
+            <span className="mt-grow" />
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => selectedHost && void loadGit(effectiveRoot)}
+              disabled={!canUseWorkspace || gitLoading}
+              title="刷新用于任务路径选择的工作树列表"
+            >
+              <RefreshCw size={14} className={gitLoading ? 'mt-spin' : undefined} aria-hidden="true" /> 刷新工作树
+            </button>
+          </div>
+
+          {!selectedHost ? (
+            <div className="ssh-workspace-empty">请先选择一台 SSH 主机。</div>
+          ) : !selectedProject ? (
+            <div className="ssh-workspace-empty">
+              请先在上方「远程项目」中选择远程项目；远程 SSH 任务只能在受控远程项目根目录及其 Git
+              工作树中运行。
+            </div>
+          ) : (
+            <div className="ssh-tasks">
+              <form className="ssh-task-form" onSubmit={(event) => void startTask(event)}>
+                <label className="ssh-root-field ssh-task-field--engine">
+                  <span>引擎 / 程序（远端需已安装并登录）</span>
+                  <select
+                    className="mt-select"
+                    value={taskEngine}
+                    onChange={(event) => setTaskEngine(event.target.value as SshTaskEngine)}
+                    aria-label="任务引擎"
+                    disabled={taskCreating || taskActive}
+                  >
+                    {TASK_ENGINE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="ssh-root-field ssh-task-field--worktree">
+                  <span>工作树 / 目录</span>
+                  <select
+                    className="mt-select"
+                    value={taskPathSelectValue}
+                    onChange={(event) => {
+                      if (event.target.value) selectTaskPath(event.target.value)
+                    }}
+                    aria-label="选择任务工作树"
+                    disabled={taskCreating || taskActive}
+                  >
+                    <option value={selectedProject.remotePath}>
+                      项目根目录 · {selectedProject.remotePath}
+                    </option>
+                    {(gitWorktrees?.items ?? [])
+                      .filter(
+                        (item, index, list) =>
+                          item.path !== selectedProject.remotePath &&
+                          list.findIndex((candidate) => candidate.path === item.path) === index,
+                      )
+                      .map((item: SshGitWorktree) => (
+                        <option key={item.path} value={item.path}>
+                          {item.branch ? `${item.branch} · ` : item.detached ? 'detached · ' : ''}
+                          {item.path}
+                        </option>
+                      ))}
+                    {taskPathSelectValue === '' ? <option value="">自定义路径（请编辑下方路径）</option> : null}
+                  </select>
+                </label>
+                <label className="ssh-root-field ssh-task-field--path">
+                  <span>远程工作树路径（位于项目根 / 受控主机目录内）</span>
+                  <input
+                    className="mt-input"
+                    value={taskRemotePath}
+                    onChange={(event) => {
+                      setTaskRemotePath(event.target.value)
+                      const base = (selectedProject.remotePath || '').trim()
+                      const value = event.target.value.trim()
+                      if (!value || value === base) setTaskWorktreeId('')
+                      else {
+                        const rel = relativeWorktreePath(base, value)
+                        setTaskWorktreeId(rel ?? value)
+                      }
+                    }}
+                    placeholder={selectedProject.remotePath}
+                    aria-label="远程任务工作树路径"
+                    disabled={taskCreating || taskActive}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+
+                {taskEngine === 'git' ? (
+                  <label className="ssh-root-field ssh-task-field--prompt">
+                    <span>只读 Git 参数（空格分隔，留空默认 status）</span>
+                    <input
+                      className="mt-input ssh-task-prompt"
+                      value={taskArgs}
+                      onChange={(event) => setTaskArgs(event.target.value)}
+                      placeholder="status --porcelain=v1 --branch --untracked-files=normal"
+                      aria-label="只读 Git 参数"
+                      disabled={taskCreating || taskActive}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                ) : (
+                  <label className="ssh-root-field ssh-task-field--prompt">
+                    <span>
+                      {taskEngine === 'shell'
+                        ? 'Shell 命令（经 stdin/base64 传给远端固定脚本）'
+                        : '任务描述 / Prompt'}
+                    </span>
+                    <textarea
+                      className="mt-input ssh-task-prompt"
+                      value={taskPrompt}
+                      onChange={(event) => setTaskPrompt(event.target.value)}
+                      rows={3}
+                      placeholder={
+                        taskEngine === 'shell'
+                          ? '例如：git status --short && ls -la'
+                          : `输入要交给远端 ${taskEngineLabel(taskEngine)} CLI 的任务描述…`
+                      }
+                      aria-label="任务描述"
+                      disabled={taskCreating || taskActive}
+                      spellCheck={false}
+                    />
+                  </label>
+                )}
+
+                <div className="ssh-task-actions">
+                  <button
+                    type="submit"
+                    className="mt-btn mt-primary"
+                    disabled={taskCreating || taskActive || !selectedProject || !selectedHost}
+                  >
+                    {taskCreating ? (
+                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                    ) : (
+                      <Play size={14} aria-hidden="true" />
+                    )}
+                    {taskCreating ? '启动中…' : '启动远程任务'}
+                  </button>
+                  <button
+                    type="button"
+                    className="mt-btn"
+                    onClick={() => restartTask()}
+                    disabled={taskCreating || taskActive || !selectedProject || !selectedHost}
+                    title="使用当前路径、引擎与输入重新开始一个新的远程任务"
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={taskCreating ? 'mt-spin' : undefined}
+                      aria-hidden="true"
+                    />{' '}
+                    重新开始
+                  </button>
+                  <button
+                    type="button"
+                    className="mt-btn mt-btn-danger"
+                    onClick={() => void cancelTask()}
+                    disabled={!taskId || !taskActive || taskActing !== null}
+                    title="终止本地 ssh 子进程并关闭远端进程组（远端脚本 trap 会清理临时文件）"
+                  >
+                    {taskActing === 'cancel' ? (
+                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                    ) : (
+                      <Square size={13} aria-hidden="true" />
+                    )}
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="mt-btn"
+                    onClick={() => void closeTask()}
+                    disabled={!taskId || !taskActive || taskActing !== null}
+                    title="关闭当前远程任务会话"
+                  >
+                    {taskActing === 'close' ? (
+                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                    ) : (
+                      <X size={14} aria-hidden="true" />
+                    )}
+                    关闭
+                  </button>
+                </div>
+                <div className="ssh-field-hint ssh-task-hint">
+                  {taskEngineOption.hint}。固定调用模板 + stdin/base64
+                  传递参数；远端缺失 CLI 或执行失败会显示真实退出码与错误，不降级、不伪造输出。需要远端已安装对应
+                  CLI 并完成登录。
+                </div>
+              </form>
+
+              {taskError ? (
+                <div className="ssh-workbench__notice is-error" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>远程任务失败：{taskError}</span>
+                </div>
+              ) : null}
+
+              {task ? (
+                <div className="ssh-task-session">
+                  <div className="ssh-task-session__head">
+                    <span className={`ssh-state-pill is-${taskStateTone(task.state)}`} role="status">
+                      {task.state === 'starting' || task.state === 'running' ? (
+                        <LoaderCircle
+                          size={12}
+                          className={task.state === 'starting' ? 'mt-spin' : undefined}
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      {taskStateLabel(task.state)}
+                    </span>
+                    <code>{task.taskId}</code>
+                    <span>引擎 {taskEngineLabel(task.engine)}</span>
+                    {task.exitCode !== null && task.exitCode !== undefined ? (
+                      <span>exit {task.exitCode}</span>
+                    ) : null}
+                    {task.timedOut ? <span>超时</span> : null}
+                    {task.durationMs !== null && task.durationMs !== undefined ? (
+                      <span>{task.durationMs}ms</span>
+                    ) : null}
+                    {task.truncated ? <span className="ssh-task-truncated">输出已截断为环形缓冲尾部</span> : null}
+                  </div>
+                  <div className="ssh-task-meta">
+                    <span>
+                      远程路径 <code>{task.remotePath}</code>
+                    </span>
+                    {task.worktreeId ? (
+                      <span>
+                        worktree <code>{task.worktreeId}</code>
+                      </span>
+                    ) : null}
+                    {task.args.length > 0 ? (
+                      <span>
+                        args <code>{task.args.join(' ')}</code>
+                      </span>
+                    ) : null}
+                    <span>startedBy {task.startedBy}</span>
+                    <span>timeout {Math.round(task.timeoutMs / 1000)}s</span>
+                    {task.reason ? <span className="ssh-task-reason">{task.reason}</span> : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <pre
+                className="ssh-terminal ssh-task-output"
+                ref={taskOutputRef}
+                aria-live="polite"
+                aria-label="远程任务输出"
+              >
+                {taskOutput.length > 0 ? taskOutput : taskEmptyText}
+              </pre>
+              <div className="ssh-git-card__hint">
+                运行任务使用真实 <code>ssh -T</code> 子进程（固定 <code>StrictHostKeyChecking=yes</code>、
+                <code>BatchMode=yes</code>），引擎命令与参数来自固定模板，prompt
+                不会拼入 ssh 命令行；取消/关闭/超时会终止本地 ssh
+                并触发远端脚本清理，服务或所属项目/主机被删除时也会清理任务。
               </div>
             </div>
           )}

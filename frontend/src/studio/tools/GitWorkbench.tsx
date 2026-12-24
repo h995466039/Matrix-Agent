@@ -4,6 +4,7 @@ import {
   ExternalLink,
   FileCode,
   FileDiff,
+  FolderGit2,
   GitBranch,
   GitBranchPlus,
   GitCommitHorizontal,
@@ -12,6 +13,8 @@ import {
   History,
   LoaderCircle,
   RefreshCw,
+  Terminal,
+  Trash2,
   X,
 } from 'lucide-react'
 import {
@@ -27,11 +30,19 @@ import {
   type GitStatusResult,
 } from '../../features/studio/p2/p2Api'
 import { copyText } from '../../desktop'
+import { useStudioActions } from '../store'
 import {
   handoffRemoteProviderLabel,
   resolveGitRemoteContext,
 } from '../views/handoffModel'
 import { formatShortTime } from '../types'
+import {
+  createProjectWorktree,
+  deleteProjectWorktree,
+  listProjectWorktrees,
+  requestOpenTerminalForWorktree,
+  type StudioWorktreeItem,
+} from './gitWorktreesApi'
 import {
   Loading,
   NoConversation,
@@ -164,6 +175,7 @@ function GitPanel({ conversationId }: { conversationId: string }) {
   const [projectId, selectProject] = useProjectSelection(projects)
   const enabled = useFeatureFlag('git')
   const toast = useToolToast()
+  const actions = useStudioActions()
 
   const [status, setStatus] = useState<GitStatusResult | null>(null)
   const [diff, setDiff] = useState<GitDiffResult | null>(null)
@@ -186,6 +198,15 @@ function GitPanel({ conversationId }: { conversationId: string }) {
   const [compareHead, setCompareHead] = useState('')
   const [compareView, setCompareView] = useState<GitCompareView | null>(null)
   const [compareError, setCompareError] = useState<string | null>(null)
+  const [worktrees, setWorktrees] = useState<StudioWorktreeItem[]>([])
+  const [worktreesError, setWorktreesError] = useState<string | null>(null)
+  const [worktreesRoot, setWorktreesRoot] = useState('')
+  const [wtBranch, setWtBranch] = useState('')
+  const [wtBase, setWtBase] = useState('')
+  const [wtName, setWtName] = useState('')
+  const [wtDelete, setWtDelete] = useState<{ item: StudioWorktreeItem; force: boolean } | null>(
+    null,
+  )
   const requestSeq = useRef(0)
 
   const refreshAll = useCallback(
@@ -196,18 +217,32 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         setHistory(null)
         setRemote(null)
         setRemoteError(null)
+        setWorktrees([])
+        setWorktreesError(null)
+        setWorktreesRoot('')
         return
       }
       const seq = ++requestSeq.current
       setBusy('refresh')
       try {
-        const [statusRes, diffRes, historyRes, remoteRes] = await Promise.allSettled([
-          p2Api.gitStatus(conversationId, projectId),
-          p2Api.gitDiff(conversationId, projectId),
-          p2Api.gitHistory(conversationId, projectId),
-          p2Api.gitRemote(conversationId, projectId),
-        ])
+        const [statusRes, diffRes, historyRes, remoteRes, worktreesRes] =
+          await Promise.allSettled([
+            p2Api.gitStatus(conversationId, projectId),
+            p2Api.gitDiff(conversationId, projectId),
+            p2Api.gitHistory(conversationId, projectId),
+            p2Api.gitRemote(conversationId, projectId),
+            listProjectWorktrees(projectId, conversationId),
+          ])
         if (seq !== requestSeq.current) return
+        if (worktreesRes.status === 'fulfilled') {
+          setWorktrees(worktreesRes.value.items)
+          setWorktreesRoot(worktreesRes.value.worktreeRoot)
+          setWorktreesError(null)
+        } else {
+          setWorktrees([])
+          setWorktreesRoot('')
+          setWorktreesError(toolError(worktreesRes.reason))
+        }
         if (statusRes.status === 'rejected') {
           setStatus(null)
           setDiff(null)
@@ -279,6 +314,13 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     setCompareHead('')
     setCompareView(null)
     setCompareError(null)
+    setWorktrees([])
+    setWorktreesError(null)
+    setWorktreesRoot('')
+    setWtBranch('')
+    setWtBase('')
+    setWtName('')
+    setWtDelete(null)
     if (!enabled) return
     void refreshAll()
     return () => {
@@ -523,6 +565,96 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     } finally {
       setBusy(null)
     }
+  }
+
+  const submitWorktree = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!projectId || busy) return
+    const branch = wtBranch.trim()
+    const name = wtName.trim()
+    const base = wtBase.trim()
+    if (!branch) {
+      toast.warn('请填写分支名称', '例如 feature/checkout；本地工作树会在新分支上创建。')
+      return
+    }
+    if (name && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+      toast.warn('工作树名称无效', '名称只能包含字母、数字、点、下划线或连字符，且不能以符号开头。')
+      return
+    }
+    setBusy('worktree-create')
+    setActionError(null)
+    setNotice(null)
+    setWtDelete(null)
+    try {
+      const res = await createProjectWorktree(projectId, {
+        branch,
+        ...(name ? { name } : {}),
+        ...(base ? { base } : {}),
+        conversationId,
+      })
+      const summary = `已创建本地工作树 ${res.worktree.branch ?? res.worktree.id}`
+      setNotice(summary)
+      toast.success(summary, res.worktree.path)
+      setWtBranch('')
+      setWtBase('')
+      setWtName('')
+      await refreshAll(true)
+    } catch (err) {
+      setActionError({ message: `创建本地工作树失败：${toolError(err)}` })
+      toast.error('创建本地工作树失败', err)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const confirmDeleteWorktree = async () => {
+    if (!projectId || !wtDelete || busy) return
+    const item = wtDelete.item
+    if (!item.head) {
+      setWtDelete(null)
+      toast.warn('无法删除本地工作树', '工作树缺少 HEAD，无法校验 expectedHead。')
+      return
+    }
+    setBusy(`worktree-delete:${item.id}`)
+    setActionError(null)
+    setNotice(null)
+    try {
+      const res = await deleteProjectWorktree(projectId, item.id, {
+        expectedHead: item.head,
+        confirm: true,
+        ...(wtDelete.force ? { force: true } : {}),
+      })
+      const summary = `已删除本地工作树 ${item.branch ?? res.path}（分支保留）`
+      setNotice(summary)
+      toast.success('已删除本地工作树', item.branch ?? res.path)
+      setWtDelete(null)
+      await refreshAll(true)
+    } catch (err) {
+      setWtDelete(null)
+      setActionError({ message: `删除本地工作树失败：${toolError(err)}` })
+      toast.error('删除本地工作树失败', err)
+      await refreshAll(true)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const copyWorktreePath = async (item: StudioWorktreeItem) => {
+    try {
+      await copyText(item.path)
+      toast.success('已复制工作树路径', item.path)
+    } catch {
+      toast.error('复制路径失败', '当前环境无法写入剪贴板，请手动选择路径复制。')
+    }
+  }
+
+  const openTerminalForWorktree = (item: StudioWorktreeItem) => {
+    requestOpenTerminalForWorktree({
+      conversationId,
+      projectId,
+      worktreeId: item.isMain ? '' : item.id,
+    })
+    actions.setBenchTab('terminal')
   }
 
   const submitCompare = async (event: FormEvent<HTMLFormElement>) => {
@@ -934,6 +1066,225 @@ function GitPanel({ conversationId }: { conversationId: string }) {
                 ) : null}
               </>
             )}
+          </section>
+
+          <section className="mt-card mt-wt-card" aria-label="本地工作树">
+            <div className="mt-card__head">
+              <h4 className="mt-title">
+                <FolderGit2 size={14} aria-hidden="true" /> 本地工作树
+              </h4>
+              <Pill tone="neutral">{worktrees.length} 个</Pill>
+              <Pill tone="neutral">本机 Git</Pill>
+              <span className="mt-grow" />
+              {busy?.startsWith('worktree') ? (
+                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+              ) : null}
+            </div>
+            {worktreesError ? <Notice tone="error">{worktreesError}</Notice> : null}
+            {worktrees.length === 0 && !worktreesError ? (
+              <p className="mt-muted mt-small">
+                {busy === 'refresh' ? '正在读取真实 git worktree 列表…' : '尚未读取本地工作树。'}
+              </p>
+            ) : null}
+            {worktrees.length > 0 ? (
+              <ul className="mt-wt-list" aria-label="本地工作树列表">
+                {worktrees.map((item) => (
+                  <li
+                    key={item.id}
+                    className="mt-wt-row"
+                    data-dirty={item.dirty ? 'true' : undefined}
+                    data-main={item.isMain ? 'true' : undefined}
+                  >
+                    <div className="mt-wt-row__head">
+                      <GitBranch size={13} aria-hidden="true" />
+                      <Pill tone={item.branch ? 'blue' : 'neutral'}>
+                        {item.branch ?? (item.detached ? 'detached HEAD' : 'HEAD')}
+                      </Pill>
+                      <Pill tone={item.isMain ? 'accent' : item.managed ? 'ok' : 'warn'}>
+                        {item.isMain ? '主工作树' : item.managed ? '受控' : '未受控'}
+                      </Pill>
+                      <Pill tone={item.dirty ? 'warn' : 'ok'}>
+                        {item.dirty ? '有未提交' : '干净'}
+                      </Pill>
+                      {item.inUse ? <Pill tone="danger">使用中</Pill> : null}
+                      {item.locked ? <Pill tone="warn">已锁定</Pill> : null}
+                      <span className="mt-grow" />
+                      <span className="mt-meta-text">
+                        HEAD{' '}
+                        <code className="mt-code" title={item.head ?? ''}>
+                          {item.head ? item.head.slice(0, 7) : '—'}
+                        </code>
+                      </span>
+                    </div>
+                    <div className="mt-wt-path">
+                      <code className="mt-code" title={item.path}>
+                        {item.path}
+                      </code>
+                    </div>
+                    <div className="mt-wt-actions">
+                      <button
+                        type="button"
+                        className="mt-mini"
+                        onClick={() => void copyWorktreePath(item)}
+                        disabled={busyNow}
+                        title="复制工作树绝对路径"
+                      >
+                        <Copy size={11} aria-hidden="true" />
+                        复制路径
+                      </button>
+                      <button
+                        type="button"
+                        className="mt-mini"
+                        onClick={() => openTerminalForWorktree(item)}
+                        disabled={busyNow}
+                        title="在终端标签页中打开该工作树（主工作区或受控 linked worktree）"
+                      >
+                        <Terminal size={11} aria-hidden="true" />
+                        打开终端
+                      </button>
+                      <button
+                        type="button"
+                        className="mt-mini mt-mini--danger"
+                        onClick={() => setWtDelete({ item, force: false })}
+                        disabled={busyNow || !item.canDelete || !item.head}
+                        title={
+                          !item.canDelete
+                            ? item.deleteBlockedReason ?? '不能删除该工作树'
+                            : item.dirty
+                              ? '工作树有未提交改动，需二次确认并显式选择强制删除'
+                              : '删除受控 linked worktree（保留分支）'
+                        }
+                        aria-label={`删除工作树 ${item.branch ?? item.id}`}
+                      >
+                        <Trash2 size={11} aria-hidden="true" />
+                        删除
+                      </button>
+                    </div>
+                    {item.deleteBlockedReason && !item.isMain ? (
+                      <small className="mt-muted mt-wt-blocked">{item.deleteBlockedReason}</small>
+                    ) : null}
+                    {wtDelete?.item.id === item.id ? (
+                      <div className="mt-confirm" role="group" aria-label="确认删除本地工作树">
+                        <div className="mt-confirm__head">
+                          <strong>确认删除工作树 {item.branch ?? item.id}？</strong>
+                          <Pill tone="warn">需确认</Pill>
+                        </div>
+                        <p className="mt-confirm__text">
+                          将执行 <code>git worktree remove</code> 删除 <code>{item.path}</code>；
+                          分支 <code>{item.branch ?? '（detached）'}</code> 会保留。
+                          {item.dirty
+                            ? ' 注意：该工作树有未提交改动，强制删除会永久丢弃这些改动，不会自动 force。'
+                            : ''}
+                        </p>
+                        {item.dirty ? (
+                          <label className="mt-wt-force">
+                            <input
+                              type="checkbox"
+                              checked={wtDelete.force}
+                              onChange={(event) =>
+                                setWtDelete((current) =>
+                                  current
+                                    ? { ...current, force: event.target.checked }
+                                    : current,
+                                )
+                              }
+                              disabled={busyNow}
+                            />
+                            <span>我已知晓会丢弃未提交改动，显式传入 force 强制删除</span>
+                          </label>
+                        ) : null}
+                        <div className="mt-confirm__actions">
+                          <button
+                            type="button"
+                            className="mt-btn"
+                            onClick={() => setWtDelete(null)}
+                            disabled={busyNow}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="mt-btn mt-btn-danger"
+                            onClick={() => void confirmDeleteWorktree()}
+                            disabled={busyNow}
+                          >
+                            {busy === `worktree-delete:${item.id}` ? (
+                              <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                            ) : (
+                              <Trash2 size={14} aria-hidden="true" />
+                            )}
+                            确认删除
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="mt-divider" role="separator" />
+            <form className="mt-form mt-form--compact mt-wt-form" onSubmit={(event) => void submitWorktree(event)}>
+              <label className="mt-field">
+                <span>新分支名称</span>
+                <input
+                  className="mt-input"
+                  value={wtBranch}
+                  onChange={(event) => setWtBranch(event.target.value)}
+                  placeholder="feature/checkout"
+                  aria-label="工作树新分支名称"
+                  maxLength={120}
+                  disabled={busyNow}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="mt-field">
+                <span>基准 base（可选）</span>
+                <input
+                  className="mt-input"
+                  value={wtBase}
+                  onChange={(event) => setWtBase(event.target.value)}
+                  placeholder="main / HEAD"
+                  aria-label="工作树基准 base"
+                  maxLength={128}
+                  disabled={busyNow}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="mt-field">
+                <span>名称（可选，决定目录）</span>
+                <input
+                  className="mt-input"
+                  value={wtName}
+                  onChange={(event) => setWtName(event.target.value)}
+                  placeholder="checkout-wt"
+                  aria-label="工作树名称"
+                  maxLength={48}
+                  disabled={busyNow}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <div className="mt-form__actions mt-wt-form__actions">
+                <button
+                  type="submit"
+                  className="mt-btn mt-primary"
+                  disabled={busyNow || wtBranch.trim().length === 0}
+                >
+                  {busy === 'worktree-create' ? (
+                    <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                  ) : (
+                    <GitBranchPlus size={14} aria-hidden="true" />
+                  )}
+                  创建本地工作树
+                </button>
+              </div>
+            </form>
+            <small className="mt-muted">
+              只列出真实 <code>git worktree list</code> 结果；创建仅落在本项目受控 worktree_root 下，不覆盖已有分支或路径，失败自动清理；删除仅限受控 linked worktree，需二次确认且保留分支，有活动任务/终端或未提交改动时会被拒绝。
+              {worktreesRoot ? ` 允许根：${worktreesRoot}` : ''}
+            </small>
           </section>
 
           <section className="mt-card" aria-label="Diff">

@@ -9,6 +9,11 @@ import { ApiError, invalidState, notFound } from '../errors.js'
 import { isInside, makeId, nowIso } from '../util.js'
 import { terminateProcessTree } from '../process.js'
 import { requireStudioConversationRow } from './http.js'
+import {
+  readGitWorktreeList,
+  worktreeIdForPath,
+  type GitWorktreeEntry,
+} from './worktree-routes.js'
 
 /**
  * Real local terminal runtime for the human Studio workbench.
@@ -1130,7 +1135,7 @@ export class StudioTerminalRuntime {
         'The service is shutting down and cannot create a terminal.',
       )
     }
-    const binding = this.resolveBinding(conversationId, input)
+    const binding = await this.resolveBinding(conversationId, input)
     if (input.hostId) this.rejectSshHost(input.hostId)
     const shell = resolveShell(input.shell, process.platform)
     const cols = positiveInt(input.cols, 100, 1, 500, 'cols')
@@ -1600,7 +1605,7 @@ export class StudioTerminalRuntime {
     )
   }
 
-  private resolveBinding(conversationId: string, input: CreateTerminalInput): ResolvedBinding {
+  private async resolveBinding(conversationId: string, input: CreateTerminalInput): Promise<ResolvedBinding> {
     requireStudioConversationRow(this.db, conversationId)
     const conversation = this.db
       .prepare('SELECT id, state FROM work_conversations WHERE id = ?')
@@ -1671,7 +1676,13 @@ export class StudioTerminalRuntime {
     let baseRoot = projectRoot
     let boundWorktreeId: string | null = null
     if (worktreeId) {
-      const resolved = this.resolveControlledWorktree(conversationId, projectId, worktreeId, project, projectRoot)
+      const resolved = await this.resolveControlledWorktree(
+        conversationId,
+        projectId,
+        worktreeId,
+        project,
+        projectRoot,
+      )
       baseRoot = resolved.root
       boundWorktreeId = worktreeId
     }
@@ -1693,13 +1704,13 @@ export class StudioTerminalRuntime {
     }
   }
 
-  private resolveControlledWorktree(
+  private async resolveControlledWorktree(
     conversationId: string,
     projectId: string,
     worktreeId: string,
     project: ProjectRow,
     projectRoot: string,
-  ): { root: string } {
+  ): Promise<{ root: string }> {
     let candidate: string | null = null
     const binding = this.db
       .prepare(
@@ -1733,11 +1744,33 @@ export class StudioTerminalRuntime {
       if (attempt?.worktree) candidate = attempt.worktree
     }
     if (!candidate) {
-      throw terminalPathError('工作树不在当前会话的受控范围内。', 'The worktree is not controlled by this conversation.', {
-        conversationId,
-        projectId,
-        worktreeId,
-      })
+      // Studio local worktree management exposes linked worktrees discovered
+      // from the real `git worktree list`. Only those listed, controlled paths
+      // are accepted; arbitrary paths are never resolved from the request.
+      let entry: GitWorktreeEntry | undefined
+      try {
+        const entries = await readGitWorktreeList(projectRoot)
+        entry = entries.find(
+          (item) => !item.isMain && worktreeIdForPath(item.realPath) === worktreeId,
+        )
+      } catch {
+        entry = undefined
+      }
+      if (
+        !entry ||
+        !entry.exists ||
+        entry.bare ||
+        entry.prunable ||
+        entry.isMain ||
+        !fs.existsSync(path.join(entry.realPath, '.git'))
+      ) {
+        throw terminalPathError('工作树不在当前会话的受控范围内。', 'The worktree is not controlled by this conversation.', {
+          conversationId,
+          projectId,
+          worktreeId,
+        })
+      }
+      candidate = entry.realPath
     }
     let real: string
     try {
@@ -1763,7 +1796,8 @@ export class StudioTerminalRuntime {
       !allowedRoot ||
       !isInside(allowedRoot, real) ||
       samePath(allowedRoot, real, process.platform) ||
-      samePath(projectRoot, real, process.platform)
+      samePath(projectRoot, real, process.platform) ||
+      isInside(projectRoot, real)
     ) {
       throw terminalPathError('受控工作树必须位于项目 worktree_root 之内，且不能是项目根目录。', 'The controlled worktree must be inside the project worktree_root and cannot be the project root.', {
         conversationId,

@@ -16,6 +16,7 @@ import {
   Inbox,
   Layers,
   LibraryBig,
+  Loader2,
   MessageSquare,
   Moon,
   PenLine,
@@ -29,23 +30,49 @@ import {
 import { useStudio, useStudioActions } from '../store'
 import type { StudioTarget } from '../../types'
 import {
+  errorText,
   findTarget,
   formatShortTime,
   isDraftKey,
   targetKeyOf,
   type StudioPage,
 } from '../types'
+import {
+  isStudioSearchAbort,
+  searchStudio,
+  studioSearchErrorText,
+} from '../searchApi'
+import {
+  STUDIO_SEARCH_DEBOUNCE_MS,
+  STUDIO_SEARCH_DEFAULT_LIMIT,
+  studioSearchDedupeKey,
+  studioSearchAliases,
+  studioSearchGroupName,
+  studioSearchTargetSection,
+  type StudioSearchItem,
+} from '../searchModel'
 import { firstLine, modLabel, targetKindLabel } from './utils'
+import './quick-switch.css'
 
 interface QuickItem {
   key: string
+  /** Stable identity shared by local and server results so one real object appears once. */
+  dedupeKey: string
   group: string
   name: string
   detail: string
   status: string
+  typeLabel: string
   aliases: string[]
   mark: ReactNode
   run: () => void
+}
+
+interface RemoteSearchState {
+  status: 'idle' | 'loading' | 'done' | 'error'
+  term: string
+  items: StudioSearchItem[]
+  error: string
 }
 
 const PAGE_ITEMS: Array<{
@@ -96,6 +123,20 @@ function normalize(text: string): string {
   return text.toLowerCase().replace(/\s+/g, '')
 }
 
+function scoreItem(
+  term: string,
+  item: Pick<QuickItem, 'name' | 'aliases' | 'group' | 'detail' | 'status'>,
+): number {
+  if (!term) return 0
+  const labels = [item.name, ...item.aliases].map(normalize)
+  if (labels[0] === term) return 5
+  if (labels.includes(term)) return 4
+  if (labels.some((label) => label.startsWith(term))) return 3
+  if (labels.some((label) => label.includes(term))) return 2
+  if (normalize([item.group, item.detail, item.status].join(' ')).includes(term)) return 1
+  return 0
+}
+
 function targetMark(target: StudioTarget): ReactNode {
   if (target.kind === 'bot') {
     return (
@@ -115,6 +156,52 @@ function targetMark(target: StudioTarget): ReactNode {
   return <Cpu size={17} aria-hidden="true" />
 }
 
+function remoteMark(item: StudioSearchItem): ReactNode {
+  if (item.type === 'conversation') return <MessageSquare size={16} aria-hidden="true" />
+  if (item.type === 'project') return <Folder size={17} aria-hidden="true" />
+  if (item.type === 'skill') return <LibraryBig size={17} aria-hidden="true" />
+  if (item.type === 'workflow' || item.type === 'workflow-run') {
+    return <Workflow size={17} aria-hidden="true" />
+  }
+  if (item.type === 'automation') return <Clock size={17} aria-hidden="true" />
+  if (item.type === 'space') return <Boxes size={17} aria-hidden="true" />
+  if (item.targetKind === 'bot') {
+    return (
+      <span className="avatar">
+        <Bot size={14} aria-hidden="true" />
+      </span>
+    )
+  }
+  if (item.targetKind === 'agent') {
+    return (
+      <span className="avatar">
+        <Sparkles size={14} aria-hidden="true" />
+      </span>
+    )
+  }
+  if (item.targetKind === 'team') return <Layers size={17} aria-hidden="true" />
+  return <Cpu size={17} aria-hidden="true" />
+}
+
+function buildRemoteQuickItem(
+  item: StudioSearchItem,
+  run: (item: StudioSearchItem) => void,
+): QuickItem {
+  const dedupeKey = studioSearchDedupeKey(item)
+  return {
+    key: dedupeKey,
+    dedupeKey,
+    group: studioSearchGroupName(item),
+    name: item.name || item.id,
+    detail: item.detail || '',
+    status: item.status || '',
+    typeLabel: item.typeLabel || '对象',
+    aliases: studioSearchAliases(item),
+    mark: remoteMark(item),
+    run: () => run(item),
+  }
+}
+
 export default function QuickSwitch() {
   const conversations = useStudio((state) => state.conversations)
   const projections = useStudio((state) => state.projections)
@@ -130,6 +217,14 @@ export default function QuickSwitch() {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [retryTick, setRetryTick] = useState(0)
+  const [remote, setRemote] = useState<RemoteSearchState>({
+    status: 'idle',
+    term: '',
+    items: [],
+    error: '',
+  })
+  const trimmedQuery = query.trim()
 
   const allItems = useMemo<QuickItem[]>(() => {
     const items: QuickItem[] = []
@@ -147,10 +242,12 @@ export default function QuickSwitch() {
       const detail = [target?.name, projectNames.join(' + '), '草稿'].filter(Boolean).join(' · ')
       items.push({
         key: `draft:${key}`,
+        dedupeKey: `draft:${key}`,
         group: '最近会话',
         name: firstLine(draft.body) || '新会话',
         detail,
         status: '草稿',
+        typeLabel: '草稿',
         aliases: projectNames,
         mark: <PenLine size={16} aria-hidden="true" />,
         run: () => actions.setActiveTab(key),
@@ -180,10 +277,12 @@ export default function QuickSwitch() {
             : formatShortTime(conversation.updatedAt)
       items.push({
         key: `conversation:${id}`,
+        dedupeKey: `conversation:${id}`,
         group: '最近会话',
         name: title,
         detail,
         status,
+        typeLabel: '会话',
         aliases: [
           conversation.code,
           item.primaryProjectCode ?? '',
@@ -193,7 +292,9 @@ export default function QuickSwitch() {
         ],
         mark: <MessageSquare size={16} aria-hidden="true" />,
         run: () => {
-          void actions.openConversation(id)
+          void actions.openConversation(id).catch((error: unknown) => {
+            actions.showToast('无法打开会话', errorText(error), 'error')
+          })
         },
       })
     }
@@ -204,14 +305,18 @@ export default function QuickSwitch() {
       const projection = projections[key]
       items.push({
         key: `conversation:${key}`,
+        dedupeKey: `conversation:${key}`,
         group: '最近会话',
         name: projection?.conversation.title || '新会话',
         detail: '打开的标签',
         status: '',
+        typeLabel: '会话',
         aliases: [],
         mark: <MessageSquare size={16} aria-hidden="true" />,
         run: () => {
-          void actions.openConversation(key)
+          void actions.openConversation(key).catch((error: unknown) => {
+            actions.showToast('无法打开会话', errorText(error), 'error')
+          })
         },
       })
     }
@@ -223,10 +328,12 @@ export default function QuickSwitch() {
       ).length
       items.push({
         key: `project:${project.id}`,
+        dedupeKey: `project:${project.id}`,
         group: '项目',
         name: project.name || project.code,
         detail: [project.code, project.branch].filter(Boolean).join(' · ') || project.path,
         status: count > 0 ? `${count} 个会话` : '新项目',
+        typeLabel: '项目',
         aliases: [project.code],
         mark: <Folder size={17} aria-hidden="true" />,
         run: () => {
@@ -246,10 +353,12 @@ export default function QuickSwitch() {
         kindLabel
       items.push({
         key: `target:${targetKeyOf(target)}`,
+        dedupeKey: `target:${target.kind}:${target.id}`,
         group,
         name: target.name,
         detail,
         status: kindLabel,
+        typeLabel: kindLabel,
         aliases: [target.id, target.kind, target.harness ?? '', target.defaultModelId ?? ''],
         mark: targetMark(target),
         run: () => {
@@ -261,10 +370,12 @@ export default function QuickSwitch() {
     for (const page of PAGE_ITEMS) {
       items.push({
         key: `page:${page.page}`,
+        dedupeKey: `page:${page.page}`,
         group: '页面与设置',
         name: page.name,
         detail: page.detail,
         status: '页面',
+        typeLabel: '页面',
         aliases: page.aliases,
         mark: page.mark,
         run: () => {
@@ -277,10 +388,12 @@ export default function QuickSwitch() {
     items.push(
       {
         key: 'action:new',
+        dedupeKey: 'action:new',
         group: '操作',
         name: '新建会话',
         detail: '打开空白草稿标签',
         status: modLabel('N'),
+        typeLabel: '操作',
         aliases: ['new', '新建', '新会话', 'new chat'],
         mark: <SquarePen size={16} aria-hidden="true" />,
         run: () => {
@@ -289,10 +402,12 @@ export default function QuickSwitch() {
       },
       {
         key: 'action:theme',
+        dedupeKey: 'action:theme',
         group: '操作',
         name: '切换主题',
         detail: theme === 'dark' ? '当前：深色主题' : '当前：浅色主题',
         status: theme === 'dark' ? '深色' : '浅色',
+        typeLabel: '操作',
         aliases: ['theme', '主题', '外观', '深色', '浅色'],
         mark: theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />,
         run: () => {
@@ -301,10 +416,12 @@ export default function QuickSwitch() {
       },
       {
         key: 'action:pending',
+        dedupeKey: 'action:pending',
         group: '操作',
         name: '待处理',
         detail: '查看待决策、失败、恢复与交付阻塞',
         status: modLabel('I'),
+        typeLabel: '操作',
         aliases: ['pending', 'inbox', '待办', '待处理'],
         mark: <Inbox size={16} aria-hidden="true" />,
         run: () => {
@@ -316,20 +433,12 @@ export default function QuickSwitch() {
     return items
   }, [tabs, drafts, conversations, projections, projects, spaces, targets, theme, actions])
 
-  const groups = useMemo(() => {
+  const localGroups = useMemo(() => {
     const term = normalize(query)
     const buckets = new Map<string, Array<QuickItem & { score: number }>>()
     for (const item of allItems) {
-      const labels = [item.name, ...item.aliases].map(normalize)
-      let score = 0
-      if (term) {
-        if (labels[0] === term) score = 5
-        else if (labels.includes(term)) score = 4
-        else if (labels.some((label) => label.startsWith(term))) score = 3
-        else if (labels.some((label) => label.includes(term))) score = 2
-        else if (normalize([item.group, item.detail, item.status].join(' ')).includes(term)) score = 1
-        else continue
-      }
+      const score = scoreItem(term, item)
+      if (term && score === 0) continue
       const row = { ...item, score }
       const bucket = buckets.get(item.group)
       if (bucket) bucket.push(row)
@@ -341,8 +450,153 @@ export default function QuickSwitch() {
     })).toSorted((a, b) => b.rows[0].score - a.rows[0].score)
   }, [allItems, query])
 
+  // Debounced, abortable real search. Old responses are ignored by both the
+  // AbortController and the cancelled flag so slow replies cannot overwrite a
+  // newer query's results.
+  useEffect(() => {
+    if (!trimmedQuery) {
+      setRemote({ status: 'idle', term: '', items: [], error: '' })
+      return
+    }
+    let cancelled = false
+    const controller = new AbortController()
+    setRemote({ status: 'loading', term: trimmedQuery, items: [], error: '' })
+    const timer = window.setTimeout(() => {
+      void searchStudio(trimmedQuery, {
+        limit: STUDIO_SEARCH_DEFAULT_LIMIT,
+        signal: controller.signal,
+      })
+        .then((response) => {
+          if (cancelled || controller.signal.aborted) return
+          setRemote({
+            status: 'done',
+            term: trimmedQuery,
+            items: response.groups.flatMap((entry) => entry.items),
+            error: '',
+          })
+        })
+        .catch((error: unknown) => {
+          if (cancelled || controller.signal.aborted || isStudioSearchAbort(error)) return
+          setRemote({
+            status: 'error',
+            term: trimmedQuery,
+            items: [],
+            error: studioSearchErrorText(error),
+          })
+        })
+    }, STUDIO_SEARCH_DEBOUNCE_MS)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [trimmedQuery, retryTick])
+
+  const remoteStatus: RemoteSearchState['status'] = !trimmedQuery
+    ? 'idle'
+    : remote.term === trimmedQuery
+      ? remote.status
+      : 'loading'
+  const remoteItems = useMemo(
+    () => (remoteStatus === 'done' && remote.term === trimmedQuery ? remote.items : []),
+    [remoteStatus, remote.term, remote.items, trimmedQuery],
+  )
+  const remoteError = remote.term === trimmedQuery ? remote.error : ''
+
+  const runRemoteItem = (item: StudioSearchItem): void => {
+    if (item.type === 'conversation') {
+      void actions.openConversation(item.id).catch((error: unknown) => {
+        actions.showToast('无法打开会话', errorText(error), 'error')
+      })
+      return
+    }
+    if (item.type === 'project') {
+      actions.newDraft({ projectId: item.id })
+      return
+    }
+    if (item.type === 'target') {
+      const localTarget = targets.find((target) => target.kind === item.targetKind && target.id === item.id)
+      if (localTarget && item.enabled !== false) {
+        actions.newDraft({ targetKey: targetKeyOf(localTarget) })
+        return
+      }
+      actions.openSettings(studioSearchTargetSection(item.targetKind))
+      actions.showToast(
+        '已打开设置',
+        `${item.name} · ${item.id}${item.enabled === false ? ' · 已停用' : ' · 请在设置中确认该目标'}`,
+        'info',
+      )
+      return
+    }
+    if (item.type === 'skill') {
+      const hint = item.key || item.name
+      actions.openPage('library', `#/library?q=${encodeURIComponent(hint)}`)
+      actions.showToast(
+        '已打开技能库',
+        `${item.name} · 搜索词 ${hint}${item.enabled === false ? ' · 已停用' : ''}`,
+        'info',
+      )
+      return
+    }
+    if (item.type === 'automation') {
+      actions.openPage('automations', `#/automations?selected=${encodeURIComponent(item.id)}`)
+      actions.showToast(
+        '已打开自动化',
+        `定位 ${item.name} · ${item.id}${item.enabled === false ? ' · 已暂停' : ''}`,
+        'info',
+      )
+      return
+    }
+    if (item.type === 'workflow') {
+      actions.openPage('orchestration', `#/orchestration?definition=${encodeURIComponent(item.id)}`)
+      actions.showToast('已打开编排', `定义 ${item.name} · ${item.id}`, 'info')
+      return
+    }
+    if (item.type === 'workflow-run') {
+      actions.openPage('orchestration', `#/orchestration?run=${encodeURIComponent(item.id)}`)
+      actions.showToast('已打开编排', `运行 ${item.name} · ${item.id}`, 'info')
+      return
+    }
+    actions.openPage('spaces', `#/spaces?selected=${encodeURIComponent(item.id)}`)
+    actions.showToast('已打开协作空间', `定位 ${item.name} · ${item.id}`, 'info')
+  }
+
+  const groups = useMemo(() => {
+    const buckets = new Map<string, Array<QuickItem & { score: number }>>()
+    const seen = new Set<string>()
+    const push = (row: QuickItem & { score: number }) => {
+      const bucket = buckets.get(row.group)
+      if (bucket) bucket.push(row)
+      else buckets.set(row.group, [row])
+    }
+    for (const bucket of localGroups) {
+      for (const row of bucket.rows) {
+        push(row)
+        seen.add(row.dedupeKey)
+      }
+    }
+    if (trimmedQuery) {
+      const term = normalize(query)
+      for (const item of remoteItems) {
+        const dedupeKey = studioSearchDedupeKey(item)
+        if (seen.has(dedupeKey)) continue
+        seen.add(dedupeKey)
+        const quick = buildRemoteQuickItem(item, runRemoteItem)
+        push({ ...quick, score: Math.max(1, scoreItem(term, quick)) })
+      }
+    }
+    return Array.from(buckets, ([group, rows]) => ({
+      group,
+      rows: rows.toSorted((a, b) => b.score - a.score),
+    })).toSorted((a, b) => b.rows[0].score - a.rows[0].score)
+    // runRemoteItem closes over the latest store actions/targets.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localGroups, remoteItems, trimmedQuery, query, actions, targets])
+
   const flat = useMemo(() => groups.flatMap((group) => group.rows), [groups])
   const current = flat.length ? Math.min(activeIndex, flat.length - 1) : 0
+  const showLoading = Boolean(trimmedQuery) && remoteStatus === 'loading'
+  const showError = Boolean(trimmedQuery) && remoteStatus === 'error'
 
   useEffect(() => {
     setActiveIndex(0)
@@ -371,7 +625,7 @@ export default function QuickSwitch() {
   useEffect(() => {
     if (!flat.length) return
     document.getElementById(`match-${current}`)?.scrollIntoView({ block: 'nearest' })
-  }, [current, flat.length, query])
+  }, [current, flat.length, query, remoteStatus])
 
   const close = () => actions.setQuickSwitchOpen(false)
 
@@ -443,11 +697,34 @@ export default function QuickSwitch() {
         </button>
       </header>
       <div className="modal-body">
-        <div id="matches" role="listbox" aria-label="快速切换结果">
+        {showLoading ? (
+          <p className="switch-search-note" role="status" aria-live="polite">
+            <Loader2 size={14} className="studio-spin" aria-hidden="true" />
+            正在搜索真实对象…
+          </p>
+        ) : null}
+        {showError ? (
+          <div className="switch-search-error" role="alert">
+            <span className="flex">搜索服务暂不可用：{remoteError}</span>
+            <button
+              type="button"
+              className="switch-retry"
+              onClick={() => {
+                setRetryTick((tick) => tick + 1)
+                inputRef.current?.focus()
+              }}
+            >
+              重试
+            </button>
+          </div>
+        ) : null}
+        <div id="matches" role="listbox" aria-label="快速切换结果" aria-busy={showLoading}>
           {groups.length === 0 ? (
-            <p role="status" className="switch-empty">
-              没有匹配项，试试其他关键词。
-            </p>
+            showLoading || showError ? null : (
+              <p role="status" className="switch-empty">
+                没有匹配项，试试其他关键词。
+              </p>
+            )
           ) : (
             (() => {
               let index = -1
@@ -467,7 +744,7 @@ export default function QuickSwitch() {
                         tabIndex={-1}
                         aria-current={rowIndex === current}
                         aria-selected={rowIndex === current}
-                        title={[row.name, row.detail, row.status].filter(Boolean).join(' · ')}
+                        title={[row.typeLabel, row.name, row.detail, row.status].filter(Boolean).join(' · ')}
                         onMouseEnter={() => setActiveIndex(rowIndex)}
                         onClick={() => execute(row)}
                       >
@@ -476,7 +753,12 @@ export default function QuickSwitch() {
                           <b className="ellipsis">{row.name}</b>
                           {row.detail ? <small className="ellipsis">{row.detail}</small> : null}
                         </span>
-                        <span className="switch-status ellipsis">{row.status}</span>
+                        <span className="switch-meta">
+                          <span className="switch-kind">{row.typeLabel}</span>
+                          {row.status ? (
+                            <span className="switch-status ellipsis">{row.status}</span>
+                          ) : null}
+                        </span>
                       </button>
                     )
                   })}

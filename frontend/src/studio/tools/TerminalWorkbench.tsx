@@ -13,6 +13,7 @@ import {
   ClipboardPaste,
   Copy,
   Eraser,
+  GitBranch,
   LoaderCircle,
   Minus,
   Play,
@@ -33,6 +34,14 @@ import {
   type TerminalSnapshot,
   type TerminalState,
 } from './terminalApi'
+import {
+  clearOpenTerminalTarget,
+  clearOpenTerminalTargetsExcept,
+  consumeOpenTerminalTarget,
+  listProjectWorktrees,
+  peekOpenTerminalTarget,
+  type StudioWorktreeItem,
+} from './gitWorktreesApi'
 import {
   NoConversation,
   Notice,
@@ -174,6 +183,21 @@ function actionLabel(action: TerminalActionName): string {
   }
 }
 
+function worktreePathBase(pathValue: string): string {
+  const parts = pathValue.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? pathValue
+}
+
+function worktreeBranchLabel(item: StudioWorktreeItem): string {
+  if (item.branch) return item.branch
+  if (item.detached) return item.head ? `detached@${item.head.slice(0, 7)}` : 'detached'
+  return item.head ? item.head.slice(0, 7) : 'HEAD'
+}
+
+function worktreeOptionLabel(item: StudioWorktreeItem): string {
+  return `${worktreeBranchLabel(item)} · ${worktreePathBase(item.path)}`
+}
+
 function exitSummary(meta: TerminalSnapshot): string | null {
   const parts: string[] = []
   if (meta.exitCode !== null) parts.push(`exit=${meta.exitCode}`)
@@ -236,10 +260,15 @@ function TerminalWorkbenchView({
   conversationId: string
   projects: ToolProject[]
 }) {
-  const [selectedProject, setSelectedProject] = useProjectSelection(projects)
+  const [selectedProject, selectProject] = useProjectSelection(projects)
   const isWindows = useMemo(() => isWindowsPlatform(), [])
   const shells = useMemo(() => shellChoices(isWindows), [isWindows])
   const [shell, setShell] = useState(() => (isWindows ? 'powershell' : 'bash'))
+  const [worktrees, setWorktrees] = useState<StudioWorktreeItem[]>([])
+  const [worktreesProject, setWorktreesProject] = useState('')
+  const [worktreesLoading, setWorktreesLoading] = useState(false)
+  const [worktreeError, setWorktreeError] = useState<string | null>(null)
+  const [selectedWorktree, setSelectedWorktree] = useState('')
 
   const [meta, setMeta] = useState<TerminalSnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -277,7 +306,60 @@ function TerminalWorkbenchView({
   const pollActive =
     meta !== null && (meta.state === 'running' || meta.state === 'exiting') && !lost
   const viewportActive = meta !== null && meta.state === 'running' && !lost
-  const canStart = !busyStart && !activeSession && !!selectedProject && projects.length > 0
+  const canStart =
+    !busyStart &&
+    !activeSession &&
+    !worktreesLoading &&
+    !!selectedProject &&
+    projects.length > 0
+  const visibleWorktrees = useMemo(
+    () => (worktreesProject === selectedProject ? worktrees : []),
+    [worktrees, worktreesProject, selectedProject],
+  )
+  const worktreeOptions = useMemo(
+    () =>
+      visibleWorktrees.filter(
+        (item) =>
+          !item.isMain &&
+          item.managed &&
+          item.exists &&
+          !item.bare &&
+          !item.prunable,
+      ),
+    [visibleWorktrees],
+  )
+  const mainWorktree = useMemo(
+    () => visibleWorktrees.find((item) => item.isMain) ?? null,
+    [visibleWorktrees],
+  )
+  const selectedWorktreeItem = selectedWorktree
+    ? visibleWorktrees.find((item) => item.id === selectedWorktree) ?? null
+    : null
+  const activeWorktreeItem = meta
+    ? meta.worktreeId
+      ? visibleWorktrees.find((item) => item.id === meta.worktreeId) ?? null
+      : mainWorktree
+    : null
+  const activeBranchLabel = meta
+    ? activeWorktreeItem
+      ? worktreeBranchLabel(activeWorktreeItem)
+      : meta.worktreeId
+        ? meta.worktreeId
+        : 'HEAD'
+    : selectedWorktreeItem
+      ? worktreeBranchLabel(selectedWorktreeItem)
+      : mainWorktree
+        ? worktreeBranchLabel(mainWorktree)
+        : null
+  const activeWorktreeLabel = meta
+    ? meta.worktreeId
+      ? activeWorktreeItem
+        ? `工作树 ${worktreePathBase(activeWorktreeItem.path)}`
+        : `工作树 ${meta.worktreeId}`
+      : '主工作区'
+    : selectedWorktreeItem
+      ? `工作树 ${worktreePathBase(selectedWorktreeItem.path)}`
+      : '主工作区'
 
   const commitMeta = useCallback((next: TerminalSnapshot | null) => {
     metaRef.current = next
@@ -552,7 +634,11 @@ function TerminalWorkbenchView({
     const dims = measureDims()
     try {
       const snapshot = await createStudioTerminal(conversationId, {
-        scope: { conversationId, projectId: selectedProject },
+        scope: {
+          conversationId,
+          projectId: selectedProject,
+          ...(selectedWorktree ? { worktreeId: selectedWorktree } : {}),
+        },
         shell,
         cols: dims.cols,
         rows: dims.rows,
@@ -573,7 +659,16 @@ function TerminalWorkbenchView({
       creatingRef.current = false
       setBusyStart(false)
     }
-  }, [conversationId, selectedProject, shell, measureDims, applySnapshot, commitLost, commitMeta])
+  }, [
+    conversationId,
+    selectedProject,
+    selectedWorktree,
+    shell,
+    measureDims,
+    applySnapshot,
+    commitLost,
+    commitMeta,
+  ])
 
   const stopTerminal = useCallback(() => {
     const current = metaRef.current
@@ -885,6 +980,7 @@ function TerminalWorkbenchView({
 
   // Reset view state when switching conversations.
   useEffect(() => {
+    clearOpenTerminalTargetsExcept(conversationId)
     tidRef.current = null
     seqRef.current = 0
     cursorRef.current = 0
@@ -905,8 +1001,93 @@ function TerminalWorkbenchView({
     setPending(0)
     setBusyStart(false)
     setHasSelection(false)
+    setSelectedWorktree('')
     termRef.current?.reset()
   }, [conversationId])
+
+  // Apply a worktree handoff from GitWorkbench ("打开终端"). The pending target
+  // is read repeatably: StrictMode's mount effect replay (setup -> cleanup ->
+  // setup) re-applies it after the conversation reset effect rather than losing
+  // the one-shot selection. It is only consumed once the committed selection
+  // has been validated against the loaded worktree list below.
+  useEffect(() => {
+    const target = peekOpenTerminalTarget(conversationId)
+    if (!target) return
+    if (!projects.some((project) => project.id === target.projectId)) return
+    selectProject(target.projectId)
+    setSelectedWorktree(target.worktreeId)
+  }, [conversationId, projects, selectProject])
+
+  // Load real local worktrees for the selected member project. Project changes
+  // reset the selection to the main workspace unless a handoff selected one.
+  useEffect(() => {
+    if (!selectedProject) {
+      setWorktrees([])
+      setWorktreesProject('')
+      setWorktreeError(null)
+      setWorktreesLoading(false)
+      return
+    }
+    let cancelled = false
+    setWorktreesLoading(true)
+    setWorktreeError(null)
+    void listProjectWorktrees(selectedProject, conversationId)
+      .then((list) => {
+        if (cancelled) return
+        setWorktrees(list.items)
+        setWorktreesProject(selectedProject)
+        setSelectedWorktree((current) =>
+          current &&
+          list.items.some(
+            (item) =>
+              item.id === current &&
+              !item.isMain &&
+              item.managed &&
+              item.exists &&
+              !item.bare &&
+              !item.prunable,
+          )
+            ? current
+            : '',
+        )
+      })
+      .catch((caught) => {
+        if (cancelled) return
+        setWorktrees([])
+        setWorktreesProject(selectedProject)
+        setWorktreeError(toolError(caught))
+        setSelectedWorktree('')
+      })
+      .finally(() => {
+        if (!cancelled) setWorktreesLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, selectedProject])
+
+  // Confirm the handoff only after the target project is selected and its real
+  // worktree list has settled. If the requested worktree vanished, the loader
+  // falls back to the main workspace and the handoff is still consumed so it
+  // cannot linger or override a later manual selection.
+  useEffect(() => {
+    const target = peekOpenTerminalTarget(conversationId)
+    if (!target) return
+    if (selectedProject !== target.projectId) return
+    if (worktreesLoading || worktreesProject !== selectedProject) return
+    const targetAvailable =
+      !target.worktreeId || worktreeOptions.some((item) => item.id === target.worktreeId)
+    const expectedWorktree = targetAvailable ? target.worktreeId : ''
+    if (selectedWorktree !== expectedWorktree) return
+    consumeOpenTerminalTarget(conversationId, target.handoffId)
+  }, [
+    conversationId,
+    selectedProject,
+    selectedWorktree,
+    worktreesLoading,
+    worktreesProject,
+    worktreeOptions,
+  ])
 
   // Best-effort DELETE on unmount so closing the panel does not leave a shell.
   useEffect(() => {
@@ -932,10 +1113,38 @@ function TerminalWorkbenchView({
         <ProjectSelect
           projects={projects}
           value={selectedProject}
-          onChange={setSelectedProject}
+          onChange={(nextProject) => {
+            clearOpenTerminalTarget(conversationId)
+            selectProject(nextProject)
+            setSelectedWorktree('')
+          }}
           disabled={activeSession || busyStart}
           label="终端绑定项目"
         />
+        <label className="mt-pick tw-worktree-pick" title="终端绑定工作树（主工作区或受控 linked worktree）">
+          <GitBranch size={14} aria-hidden="true" />
+          <span className="mt-sr-only">终端工作树</span>
+          <select
+            className="mt-select"
+            aria-label="终端工作树"
+            value={selectedWorktree}
+            onChange={(event) => {
+              clearOpenTerminalTarget(conversationId)
+              setSelectedWorktree(event.target.value)
+            }}
+            disabled={activeSession || busyStart || worktreesLoading || projects.length === 0}
+            title={worktreeError ?? '选择主工作区或受控 linked worktree'}
+          >
+            <option value="">
+              主工作区{mainWorktree?.branch ? ` · ${mainWorktree.branch}` : ''}
+            </option>
+            {worktreeOptions.map((item) => (
+              <option key={item.id} value={item.id}>
+                {worktreeOptionLabel(item)}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="mt-pick" title="本机 Shell">
           <Terminal size={14} aria-hidden="true" />
           <span className="mt-sr-only">Shell</span>
@@ -1000,6 +1209,17 @@ function TerminalWorkbenchView({
             {lost ? '句柄失效' : stateLabel(meta.state)}
           </Pill>
         ) : null}
+        {selectedProject ? (
+          <span
+            className="tw-meta tw-context"
+            title={`${activeBranchLabel ?? 'HEAD'} · ${activeWorktreeLabel}`}
+          >
+            <GitBranch size={12} aria-hidden="true" />
+            <span className="tw-context__branch">{activeBranchLabel ?? 'HEAD'}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tw-context__worktree">{activeWorktreeLabel}</span>
+          </span>
+        ) : null}
         {meta ? (
           <span className="tw-meta" title={`终端 ${meta.terminalId}`}>
             {meta.terminalId} · {meta.pty ? 'PTY' : '管道 fallback'} · {meta.cols}×{meta.rows}
@@ -1014,6 +1234,9 @@ function TerminalWorkbenchView({
           </Notice>
         ) : null}
         {error ? <Notice tone="error">{error}</Notice> : null}
+        {worktreeError ? (
+          <Notice tone="warn">工作树列表读取失败，当前仅可启动到主工作区：{worktreeError}</Notice>
+        ) : null}
         {notice ? <Notice tone="info">{notice}</Notice> : null}
         {truncated ? (
           <Notice tone="warn">
@@ -1139,7 +1362,12 @@ function TerminalWorkbenchView({
           <div className="tw-statusline" aria-live="polite">
             <span>
               <strong>项目</strong> {meta.projectId}
-              {meta.worktreeId ? ` · 工作树 ${meta.worktreeId}` : ''}
+            </span>
+            <span>
+              <strong>分支</strong> {activeBranchLabel ?? '—'}
+            </span>
+            <span>
+              <strong>工作树</strong> {activeWorktreeLabel}
             </span>
             <span>
               <strong>目录</strong> {meta.cwdRelative ? `./${meta.cwdRelative}` : './'}

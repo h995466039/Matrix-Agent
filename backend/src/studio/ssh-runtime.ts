@@ -28,6 +28,18 @@ const SESSION_OUTPUT_LIMITATION =
 
 const TERMINAL_SESSION_STATES = new Set(['exited', 'canceled', 'closed', 'failed'])
 const TERMINAL_FORWARD_STATES = new Set(['stopped', 'failed'])
+const TERMINAL_TASK_STATES = new Set(['completed', 'failed', 'canceled', 'closed', 'lost'])
+
+export const SSH_TASK_ENGINES = ['pi', 'dsh', 'opencode', 'git', 'shell'] as const
+export type SshTaskEngine = (typeof SSH_TASK_ENGINES)[number]
+export type SshTaskState = 'starting' | 'running' | 'completed' | 'failed' | 'canceled' | 'closed' | 'lost'
+const DEFAULT_TASK_TIMEOUT_MS = 300_000
+const MAX_TASK_TIMEOUT_MS = 600_000
+const MAX_TASK_PROMPT_CHARS = 8_000
+const MAX_TASK_PROMPT_BYTES = 24_000
+const MAX_TASK_ARGS = 16
+const MAX_TASK_ARG_CHARS = 200
+const TASK_PERSIST_INTERVAL_MS = 120
 
 export interface SshHostRow {
   id: string
@@ -355,6 +367,65 @@ export interface SshRemoteProjectPatchInput {
   enabled?: boolean
 }
 
+export interface SshTaskRow {
+  id: string
+  host_id: string
+  project_id: string
+  worktree_id: string | null
+  remote_path: string
+  engine: string
+  args_json: string
+  state: string
+  exit_code: number | null
+  signal: string | null
+  reason: string | null
+  timed_out: number
+  output: string
+  seq: number
+  truncated: number
+  started_by: string
+  started_at: string
+  ended_at: string | null
+  updated_at: string
+  timeout_ms: number
+}
+
+export interface SshTaskView {
+  taskId: string
+  hostId: string
+  hostName: string
+  projectId: string
+  projectName: string
+  worktreeId: string | null
+  remotePath: string
+  engine: SshTaskEngine
+  args: string[]
+  state: SshTaskState
+  startedBy: string
+  startedAt: string
+  endedAt: string | null
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  reason: string | null
+  timedOut: boolean
+  timeoutMs: number
+  durationMs: number | null
+  seq: number
+  next: number
+  after: number
+  output: string
+  truncated: boolean
+}
+
+export interface SshTaskCreateInput {
+  worktreeId?: string | null
+  remotePath?: string | null
+  engine: string
+  prompt?: string | null
+  args?: string[] | null
+  timeoutMs?: number
+}
+
 export interface SshSessionView {
   sessionId: string
   hostId: string
@@ -391,6 +462,7 @@ export interface StudioSshRuntimeOptions {
   maxBufferChars?: number
   maxFileBytes?: number
   maxListEntries?: number
+  taskTimeoutMs?: number
 }
 
 export interface SshInvocationContext {
@@ -438,6 +510,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_remote_projects_host_code
   ON studio_remote_projects(host_id, code COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_remote_projects_host_name
   ON studio_remote_projects(host_id, name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS studio_ssh_tasks (
+  id TEXT PRIMARY KEY,
+  host_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  worktree_id TEXT,
+  remote_path TEXT NOT NULL,
+  engine TEXT NOT NULL,
+  args_json TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL,
+  exit_code INTEGER,
+  signal TEXT,
+  reason TEXT,
+  timed_out INTEGER NOT NULL DEFAULT 0,
+  output TEXT NOT NULL DEFAULT '',
+  seq INTEGER NOT NULL DEFAULT 0,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  started_by TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  updated_at TEXT NOT NULL,
+  timeout_ms INTEGER NOT NULL DEFAULT 300000
+);
+CREATE INDEX IF NOT EXISTS idx_studio_ssh_tasks_project
+  ON studio_ssh_tasks(project_id, started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_studio_ssh_tasks_host
+  ON studio_ssh_tasks(host_id, state);
 `)
 }
 
@@ -698,7 +796,87 @@ const REMOTE_DIR_PREFIX: string[] = [
   'if [ -z "$REL" ]; then DIR="$ROOT"; else joinp "$ROOT" "$REL"; [ -d "$JP" ] || fail "directory not found" 44; DIR=$(CDPATH= cd -P "$JP" 2>/dev/null && pwd -P) || fail "directory not accessible" 44; is_in "$ROOT" "$DIR" || fail "path escapes controlled root" 43; fi',
 ]
 
+const REMOTE_TASK_PATH_HELPERS: string[] = [
+  ...REMOTE_SH_PRELUDE,
+  'check_abs_path() { case "$1" in /*) ;; *) fail "path must be absolute" 41 ;; esac; case "$1" in *\\\\*) fail "path must not contain backslashes" 41 ;; esac; case "$1/" in *"/../"*|*"/./"*|*"//"*) fail "path must not contain . .. or empty segments" 41 ;; esac; [ "$1" != "/" ] || fail "path must not be root" 41; [ -d "$1" ] || fail "directory not found" 44; }',
+]
+
+const REMOTE_TASK_VALIDATE_BODY: string[] = [
+  ...REMOTE_TASK_PATH_HELPERS,
+  'rd', 'TARGET_RAW=$(b64d "$IN")',
+  'rd', 'PROJ_RAW=$(b64d "$IN")',
+  'rd', 'HOST_RAW=$(b64d "$IN")',
+  'check_abs_path "$PROJ_RAW"',
+  'PROJ=$(CDPATH= cd -P "$PROJ_RAW" 2>/dev/null && pwd -P) || fail "project path not accessible" 44',
+  'if [ -n "$HOST_RAW" ]; then case "$HOST_RAW" in "~/"*) HOST_RAW="$HOME/${HOST_RAW#~/}" ;; "~") HOST_RAW="$HOME" ;; esac; check_abs_path "$HOST_RAW"; HOSTREAL=$(CDPATH= cd -P "$HOST_RAW" 2>/dev/null && pwd -P) || fail "host directory not accessible" 44; is_in "$HOSTREAL" "$PROJ" || fail "project path escapes host directory" 43; else HOSTREAL=""; fi',
+  'check_abs_path "$TARGET_RAW"',
+  '[ -L "$TARGET_RAW" ] && fail "task path must not be a symlink" 43',
+  'TARGET=$(CDPATH= cd -P "$TARGET_RAW" 2>/dev/null && pwd -P) || fail "task directory not accessible" 44',
+  'is_in "$PROJ" "$TARGET" || fail "task path escapes project root" 43',
+  'if [ -n "$HOSTREAL" ]; then is_in "$HOSTREAL" "$TARGET" || fail "task path escapes host directory" 43; fi',
+  'GITTOP=""; GITFLAG=0; if TOP_RAW=$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null); then if TOP_REAL=$(CDPATH= cd -P "$TOP_RAW" 2>/dev/null && pwd -P) && [ "$TOP_REAL" = "$TARGET" ]; then GITFLAG=1; GITTOP="$TOP_REAL"; fi; fi',
+  'printf "OK\\t%s\\t%s\\t%s\\t%s\\n" "$(printf "%s" "$TARGET" | base64 | tr -d "\\n")" "$(printf "%s" "$PROJ" | base64 | tr -d "\\n")" "$(printf "%s" "$GITTOP" | base64 | tr -d "\\n")" "$GITFLAG"',
+]
+
+function remoteTaskRunBody(extraReads: string[], engineLaunch: string[]): string[] {
+  return [
+    ...REMOTE_TASK_PATH_HELPERS,
+    'rd', 'DIR_RAW=$(b64d "$IN")',
+    'rd', 'PROJ_RAW=$(b64d "$IN")',
+    'rd', 'HOST_RAW=$(b64d "$IN")',
+    'rd', 'PROMPT_B64="$IN"',
+    'check_abs_path "$PROJ_RAW"',
+    'PROJ=$(CDPATH= cd -P "$PROJ_RAW" 2>/dev/null && pwd -P) || fail "project path not accessible" 44',
+    'if [ -n "$HOST_RAW" ]; then case "$HOST_RAW" in "~/"*) HOST_RAW="$HOME/${HOST_RAW#~/}" ;; "~") HOST_RAW="$HOME" ;; esac; check_abs_path "$HOST_RAW"; HOSTREAL=$(CDPATH= cd -P "$HOST_RAW" 2>/dev/null && pwd -P) || fail "host directory not accessible" 44; is_in "$HOSTREAL" "$PROJ" || fail "project path escapes host directory" 43; else HOSTREAL=""; fi',
+    'check_abs_path "$DIR_RAW"',
+    '[ -L "$DIR_RAW" ] && fail "task path must not be a symlink" 43',
+    'DIR=$(CDPATH= cd -P "$DIR_RAW" 2>/dev/null && pwd -P) || fail "task directory not accessible" 44',
+    'is_in "$PROJ" "$DIR" || fail "task path escapes project root" 43',
+    'if [ -n "$HOSTREAL" ]; then is_in "$HOSTREAL" "$DIR" || fail "task path escapes host directory" 43; fi',
+    'cd -- "$DIR" || fail "cannot enter task directory" 44',
+    'umask 077',
+    'TMPBASE=$(mktemp -d "${TMPDIR:-/tmp}/studio-ssh-task.XXXXXX") || fail "cannot create temp dir" 45',
+    'cleanup() { trap - EXIT HUP INT TERM; rm -rf -- "$TMPBASE" 2>/dev/null || true; }',
+    'trap cleanup EXIT',
+    'CHILD_PID=""; CHILD_GROUP=0',
+    'stop_child() { [ -n "$CHILD_PID" ] || return 0; if [ "$CHILD_GROUP" = 1 ]; then kill -TERM "-$CHILD_PID" 2>/dev/null || kill -TERM "$CHILD_PID" 2>/dev/null || true; else if command -v pkill >/dev/null 2>&1; then pkill -TERM -P "$CHILD_PID" 2>/dev/null || true; fi; kill -TERM "$CHILD_PID" 2>/dev/null || true; fi; sleep 0.1 2>/dev/null || true; if [ "$CHILD_GROUP" = 1 ]; then kill -KILL "-$CHILD_PID" 2>/dev/null || kill -KILL "$CHILD_PID" 2>/dev/null || true; else if command -v pkill >/dev/null 2>&1; then pkill -KILL -P "$CHILD_PID" 2>/dev/null || true; fi; kill -KILL "$CHILD_PID" 2>/dev/null || true; fi; }',
+    'on_signal() { trap - HUP INT TERM; stop_child; if [ -n "$CHILD_PID" ]; then wait "$CHILD_PID" 2>/dev/null || true; fi; exit 130; }',
+    'trap on_signal HUP INT TERM',
+    'PROMPT_FILE="$TMPBASE/prompt"; printf "%s" "$PROMPT_B64" | base64 -d > "$PROMPT_FILE" 2>/dev/null || printf "%s" "$PROMPT_B64" | base64 -D > "$PROMPT_FILE" 2>/dev/null || fail "prompt decode failed" 41',
+    ...extraReads,
+    ...engineLaunch,
+    'wait "$CHILD_PID"; RC=$?; CHILD_PID=""; exit "$RC"',
+  ]
+}
+
+function taskLaunchLine(command: string): string[] {
+  return [
+    `if command -v setsid >/dev/null 2>&1; then setsid ${command} & CHILD_PID=$!; CHILD_GROUP=1; else ${command} & CHILD_PID=$!; fi`,
+  ]
+}
+
+const REMOTE_TASK_GIT_ARG_READS: string[] = [
+  'ARGS_FILE="$TMPBASE/args"; : > "$ARGS_FILE"',
+  'while IFS= read -r ALINE; do [ -n "$ALINE" ] || continue; ADEC=$(b64d "$ALINE") || exit 41; printf "%s\\n" "$ADEC" >> "$ARGS_FILE"; done',
+  'set --',
+  'while IFS= read -r ALINE; do set -- "$@" "$ALINE"; done < "$ARGS_FILE"',
+]
+
+const REMOTE_TASK_BODIES: Record<SshTaskEngine, string[]> = {
+  pi: remoteTaskRunBody([], taskLaunchLine('pi --mode json --no-session -p "@$PROMPT_FILE"')),
+  dsh: remoteTaskRunBody([], taskLaunchLine('dsh --profile headless --permission-mode workspace-write --approval-policy never --json - < "$PROMPT_FILE"')),
+  opencode: remoteTaskRunBody([], taskLaunchLine('opencode run --format json --auto "$PROMPT_FILE"')),
+  git: remoteTaskRunBody(REMOTE_TASK_GIT_ARG_READS, taskLaunchLine('git --no-pager -C "$DIR" "$@"')),
+  shell: remoteTaskRunBody([], taskLaunchLine('sh "$PROMPT_FILE"')),
+}
+
 const REMOTE_OP_SCRIPTS: Record<string, string[]> = {
+  'task-validate': REMOTE_TASK_VALIDATE_BODY,
+  'task-run-pi': REMOTE_TASK_BODIES.pi,
+  'task-run-dsh': REMOTE_TASK_BODIES.dsh,
+  'task-run-opencode': REMOTE_TASK_BODIES.opencode,
+  'task-run-git': REMOTE_TASK_BODIES.git,
+  'task-run-shell': REMOTE_TASK_BODIES.shell,
   'fs-list': [
     ...REMOTE_SH_PRELUDE,
     'rd', 'R=$(b64d "$IN")', 'load_root',
@@ -802,6 +980,13 @@ export function buildRemoteWorkspaceScript(op: keyof typeof REMOTE_OP_SCRIPTS): 
   const parts = [`STUDIO_SSH_OP=${op}`, ...body]
   // Windows cmd wrappers cap argv at 8191 chars; keep the fixed script on one line.
   return parts.join('; ')
+}
+
+export function buildRemoteTaskScript(engine: SshTaskEngine): string {
+  const op = `task-run-${engine}`
+  const body = REMOTE_OP_SCRIPTS[op]
+  if (!body) throw new Error(`Unknown SSH remote task engine: ${engine}`)
+  return [`STUDIO_SSH_OP=${op}`, ...body].join('; ')
 }
 
 function validateAuth(raw: string): SshAuthMode {
@@ -957,6 +1142,14 @@ export function buildSshExecArgs(
   remoteCommand: string,
 ): string[] {
   return ['-T', ...buildSshCommonArgs(ctx), ...destinationArgs(host), remoteCommand]
+}
+
+export function buildSshTaskArgs(
+  host: Pick<SshHostRow, 'address' | 'user' | 'port'>,
+  ctx: SshInvocationContext,
+  remoteCommand: string,
+): string[] {
+  return ['-T', ...buildSshCommonArgs({ ...ctx, keepalive: true }), ...destinationArgs(host), remoteCommand]
 }
 
 export function buildSshShellArgs(
@@ -1529,6 +1722,676 @@ export class SshForwardProcess {
   }
 }
 
+const GIT_TASK_DEFAULT_ARGS = ['status', '--porcelain=v1', '--branch', '--untracked-files=normal'] as const
+
+const GIT_TASK_FLAG_ALLOWLIST: Record<string, Set<string>> = {
+  status: new Set([
+    '--porcelain=v1',
+    '--porcelain=v2',
+    '--short',
+    '--branch',
+    '--untracked-files=normal',
+    '--untracked-files=all',
+    '--untracked-files=no',
+    '--show-stash',
+    '--ahead-behind',
+    '--no-ahead-behind',
+  ]),
+  log: new Set([
+    '--oneline',
+    '--decorate',
+    '--decorate=short',
+    '--decorate=full',
+    '--stat',
+    '--name-only',
+    '--name-status',
+    '--graph',
+    '--all',
+    '--no-color',
+    '--abbrev-commit',
+    '--pretty=oneline',
+    '--pretty=short',
+    '--pretty=medium',
+    '-n',
+  ]),
+  diff: new Set([
+    '--stat',
+    '--name-only',
+    '--name-status',
+    '--cached',
+    '--staged',
+    '--check',
+    '--no-color',
+    '--color=never',
+    '--shortstat',
+    '--numstat',
+    '--summary',
+    '--word-diff',
+    '--',
+  ]),
+  show: new Set(['--stat', '--name-only', '--name-status', '--no-patch', '--oneline', '--no-color']),
+  branch: new Set(['--list', '--show-current', '--all', '--remotes', '--verbose', '--no-color', '--no-abbrev', '-a', '-r', '-v', '-vv']),
+  'rev-parse': new Set([
+    '--show-toplevel',
+    '--abbrev-ref',
+    '--git-dir',
+    '--is-inside-work-tree',
+    '--short',
+    '--verify',
+    '--absolute-git-dir',
+    '--show-prefix',
+  ]),
+  'ls-files': new Set(['-m', '--modified', '--deleted', '--others', '--exclude-standard', '--cached', '--stage', '--short', '-o']),
+  'ls-tree': new Set(['-r', '--name-only', '--full-name', '-d', '--name-status']),
+}
+
+const GIT_TASK_TOKEN_RE = /^[A-Za-z0-9_.,:=@%+^~/-]+$/
+
+function validateGitTaskArgs(rawArgs: string[]): string[] {
+  const args = rawArgs.length === 0 ? [...GIT_TASK_DEFAULT_ARGS] : rawArgs
+  if (args.length > MAX_TASK_ARGS) {
+    throw validationError(`git args 不能超过 ${MAX_TASK_ARGS} 项。`, `git args must have at most ${MAX_TASK_ARGS} entries.`, { field: 'args' })
+  }
+  const totalChars = args.reduce((sum, token) => sum + token.length, 0)
+  if (totalChars > 1024) {
+    throw validationError('git args 总长度不能超过 1024 个字符。', 'git args must be at most 1024 characters in total.', { field: 'args' })
+  }
+  const subcommand = args[0] ?? ''
+  const allowedFlags = GIT_TASK_FLAG_ALLOWLIST[subcommand]
+  if (!allowedFlags) {
+    throw validationError(
+      `git 只读引擎仅允许子命令：${Object.keys(GIT_TASK_FLAG_ALLOWLIST).join(', ')}。`,
+      'The read-only git engine only allows an explicit read-only subcommand allowlist.',
+      { field: 'args', subcommand },
+    )
+  }
+  let previousWasCountFlag = false
+  for (let index = 1; index < args.length; index += 1) {
+    const token = args[index] ?? ''
+    if (!token) {
+      throw validationError('git args 不能包含空字符串。', 'git args must not contain empty values.', { field: 'args' })
+    }
+    if (token.startsWith('-')) {
+      const numericFlag = subcommand === 'log' && (/^-n\d{1,4}$/.test(token) || /^--max-count=\d{1,4}$/.test(token))
+      if (!allowedFlags.has(token) && !numericFlag) {
+        throw validationError(`git args 包含不允许的选项：${token}。`, `git args contains a disallowed option: ${token}.`, { field: 'args', token })
+      }
+      previousWasCountFlag = subcommand === 'log' && token === '-n'
+      continue
+    }
+    if (!GIT_TASK_TOKEN_RE.test(token)) {
+      throw validationError('git args 包含不允许的字符。', 'git args contains disallowed characters.', { field: 'args', token })
+    }
+    if (previousWasCountFlag) {
+      if (!/^\d{1,4}$/.test(token)) {
+        throw validationError('git log -n 后必须是 1–4 位数字。', 'git log -n must be followed by a 1-4 digit count.', { field: 'args' })
+      }
+      previousWasCountFlag = false
+      continue
+    }
+    previousWasCountFlag = false
+    if (subcommand === 'branch') {
+      throw validationError('git branch 只读引擎不接受位置参数。', 'The read-only git branch engine does not accept positional arguments.', { field: 'args' })
+    }
+  }
+  if (previousWasCountFlag) {
+    throw validationError('git log -n 后缺少数量。', 'git log -n is missing its count argument.', { field: 'args' })
+  }
+  return args
+}
+
+function validateTaskEngine(raw: unknown): SshTaskEngine {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (!(SSH_TASK_ENGINES as readonly string[]).includes(value)) {
+    throw validationError(
+      `engine 必须是以下之一：${SSH_TASK_ENGINES.join(', ')}。`,
+      `engine must be one of: ${SSH_TASK_ENGINES.join(', ')}.`,
+      { field: 'engine' },
+    )
+  }
+  return value as SshTaskEngine
+}
+
+function validateTaskPromptText(raw: unknown): string {
+  if (raw === undefined || raw === null) return ''
+  if (typeof raw !== 'string') {
+    throw validationError('prompt 必须是字符串。', 'prompt must be a string.', { field: 'prompt' })
+  }
+  if (raw.length > MAX_TASK_PROMPT_CHARS) {
+    throw validationError(`prompt 不能超过 ${MAX_TASK_PROMPT_CHARS} 个字符。`, `prompt must be at most ${MAX_TASK_PROMPT_CHARS} characters.`, { field: 'prompt' })
+  }
+  if (Buffer.byteLength(raw, 'utf8') > MAX_TASK_PROMPT_BYTES) {
+    throw validationError('prompt 的 UTF-8 字节数超过限制。', 'prompt exceeds the UTF-8 byte limit.', { field: 'prompt' })
+  }
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(raw)) {
+    throw validationError('prompt 不能包含控制字符（换行和制表符除外）。', 'prompt must not contain control characters other than newlines and tabs.', { field: 'prompt' })
+  }
+  return raw
+}
+
+function validateTaskArgs(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    throw validationError('args 必须是字符串数组。', 'args must be an array of strings.', { field: 'args' })
+  }
+  if (raw.length > MAX_TASK_ARGS) {
+    throw validationError(`args 不能超过 ${MAX_TASK_ARGS} 项。`, `args must have at most ${MAX_TASK_ARGS} entries.`, { field: 'args' })
+  }
+  const args: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      throw validationError('args 必须是字符串数组。', 'args must be an array of strings.', { field: 'args' })
+    }
+    if (!entry || entry.length > MAX_TASK_ARG_CHARS) {
+      throw validationError(`每个 arg 必须为 1–${MAX_TASK_ARG_CHARS} 个字符。`, `Each arg must be 1-${MAX_TASK_ARG_CHARS} characters.`, { field: 'args' })
+    }
+    if (/[\u0000-\u001f\u007f]/.test(entry)) {
+      throw validationError('args 不能包含控制字符。', 'args must not contain control characters.', { field: 'args' })
+    }
+    args.push(entry)
+  }
+  return args
+}
+
+function validateTaskWorktreeId(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw !== 'string') {
+    throw validationError('worktreeId 必须是字符串。', 'worktreeId must be a string.', { field: 'worktreeId' })
+  }
+  const value = raw.trim()
+  if (!value) return null
+  if (value.length > 500) {
+    throw validationError('worktreeId 不能超过 500 个字符。', 'worktreeId must be at most 500 characters.', { field: 'worktreeId' })
+  }
+  if (hasControlChars(value)) {
+    throw validationError('worktreeId 不能包含控制字符。', 'worktreeId must not contain control characters.', { field: 'worktreeId' })
+  }
+  return value
+}
+
+function validateTaskTimeoutMs(raw: unknown, defaultTimeoutMs: number): number {
+  if (raw === undefined || raw === null) return defaultTimeoutMs
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 100 || value > MAX_TASK_TIMEOUT_MS) {
+    throw validationError(`timeoutMs 必须是 100–${MAX_TASK_TIMEOUT_MS} 之间的整数。`, `timeoutMs must be an integer between 100 and ${MAX_TASK_TIMEOUT_MS}.`, {
+      field: 'timeoutMs',
+    })
+  }
+  return value
+}
+
+function redactTaskSecrets(text: string, secrets: Array<string | null | undefined>): string {
+  if (!text) return ''
+  let value = text
+  for (const secret of secrets) {
+    if (!secret) continue
+    const trimmed = secret.trim()
+    if (trimmed.length >= 3) {
+      value = value.split(secret).join('<redacted>')
+      if (trimmed !== secret) value = value.split(trimmed).join('<redacted>')
+    }
+  }
+  return value
+}
+
+const PEM_BEGIN_RE = /-----BEGIN [^-]*PRIVATE KEY-----/
+const PEM_END_RE = /-----END [^-]*PRIVATE KEY-----/
+
+function partialPemTailLength(text: string): number {
+  const markers = ['-----BEGIN ', '-----END ', 'PRIVATE KEY-----']
+  let best = 0
+  for (const marker of markers) {
+    const max = Math.min(marker.length - 1, text.length)
+    for (let length = max; length > 0; length -= 1) {
+      if (text.endsWith(marker.slice(0, length))) {
+        if (length > best) best = length
+        break
+      }
+    }
+  }
+  return best
+}
+
+/** Streaming redactor for private key blocks (without buffering ordinary output). */
+class TaskOutputRedactor {
+  private inKeyBlock = false
+  private carrying = ''
+  constructor(private readonly secrets: Array<string | null | undefined>) {}
+
+  push(chunk: string): string {
+    if (!chunk) return ''
+    let text = this.carrying + chunk
+    this.carrying = ''
+    let out = ''
+    while (text.length > 0) {
+      if (this.inKeyBlock) {
+        const endIndex = text.search(PEM_END_RE)
+        if (endIndex < 0) {
+          // Keep only a short tail so a split END marker can still be recognized.
+          this.carrying = text.slice(-40)
+          return redactTaskSecrets(out, this.secrets)
+        }
+        const match = PEM_END_RE.exec(text.slice(endIndex))
+        text = text.slice(endIndex + (match?.[0].length ?? 0))
+        this.inKeyBlock = false
+        continue
+      }
+      const beginIndex = text.search(PEM_BEGIN_RE)
+      if (beginIndex >= 0) {
+        const match = PEM_BEGIN_RE.exec(text.slice(beginIndex))
+        out += `${text.slice(0, beginIndex)}[redacted-private-key]`
+        text = text.slice(beginIndex + (match?.[0].length ?? 0))
+        this.inKeyBlock = true
+        continue
+      }
+      const keep = partialPemTailLength(text)
+      if (keep > 0) {
+        out += text.slice(0, text.length - keep)
+        this.carrying = text.slice(text.length - keep)
+      } else {
+        out += text
+      }
+      text = ''
+    }
+    return redactTaskSecrets(out, this.secrets)
+  }
+
+  flush(): string {
+    if (this.inKeyBlock) {
+      this.carrying = ''
+      return ''
+    }
+    const trailing = redactTaskSecrets(this.carrying, this.secrets)
+    this.carrying = ''
+    return trailing
+  }
+}
+
+export class SshTaskProcess {
+  readonly id: string
+  readonly hostId: string
+  readonly hostName: string
+  readonly projectId: string
+  readonly projectName: string
+  readonly worktreeId: string | null
+  readonly remotePath: string
+  readonly engine: SshTaskEngine
+  readonly args: string[]
+  readonly startedBy: string
+  readonly timeoutMs: number
+  readonly startedAt: string
+  state: SshTaskState = 'starting'
+  exitCode: number | null = null
+  signal: NodeJS.Signals | null = null
+  reason: string | null = null
+  timedOut = false
+  endedAt: string | null = null
+  spawnError: NodeJS.ErrnoException | null = null
+
+  private readonly child: ChildProcess
+  private readonly decoderOut = new StringDecoder('utf8')
+  private readonly decoderErr = new StringDecoder('utf8')
+  private readonly redactorOut: TaskOutputRedactor
+  private readonly redactorErr: TaskOutputRedactor
+  private readonly maxBufferChars: number
+  private readonly sanitizeSecrets: Array<string | null | undefined>
+  private readonly onPersist: (task: SshTaskProcess) => void
+  private output = ''
+  private bufferStart = 0
+  private totalChars = 0
+  private dropped = false
+  private intent: 'cancel' | 'close' | 'timeout' | 'lost' | null = null
+  private settled = false
+  private disposed = false
+  private readyResolved = false
+  private resolveClosed!: () => void
+  private readonly closedPromise: Promise<void>
+  private resolveReady!: () => void
+  private readonly readyPromise: Promise<void>
+  private timeoutTimer: NodeJS.Timeout | null = null
+  private persistTimer: NodeJS.Timeout | null = null
+
+  constructor(params: {
+    id: string
+    hostId: string
+    hostName: string
+    projectId: string
+    projectName: string
+    worktreeId: string | null
+    remotePath: string
+    engine: SshTaskEngine
+    args: string[]
+    startedBy: string
+    timeoutMs: number
+    child: ChildProcess
+    maxBufferChars: number
+    sanitizeSecrets?: Array<string | null | undefined>
+    onPersist: (task: SshTaskProcess) => void
+  }) {
+    this.id = params.id
+    this.hostId = params.hostId
+    this.hostName = params.hostName
+    this.projectId = params.projectId
+    this.projectName = params.projectName
+    this.worktreeId = params.worktreeId
+    this.remotePath = params.remotePath
+    this.engine = params.engine
+    this.args = [...params.args]
+    this.startedBy = params.startedBy
+    this.timeoutMs = params.timeoutMs
+    this.child = params.child
+    this.maxBufferChars = params.maxBufferChars
+    this.sanitizeSecrets = params.sanitizeSecrets ?? []
+    this.onPersist = params.onPersist
+    this.redactorOut = new TaskOutputRedactor(this.sanitizeSecrets)
+    this.redactorErr = new TaskOutputRedactor(this.sanitizeSecrets)
+    this.startedAt = nowIso()
+    this.closedPromise = new Promise((resolve) => {
+      this.resolveClosed = resolve
+    })
+    this.readyPromise = new Promise((resolve) => {
+      this.resolveReady = resolve
+    })
+
+    this.child.stdout?.on('data', (chunk: Buffer | string) => {
+      this.append(this.redactorOut.push(this.decoderOut.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))))
+    })
+    this.child.stderr?.on('data', (chunk: Buffer | string) => {
+      this.append(this.redactorErr.push(this.decoderErr.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))))
+    })
+    this.child.stdout?.on('error', () => undefined)
+    this.child.stderr?.on('error', () => undefined)
+    this.child.stdin?.on('error', () => {
+      // EPIPE after the remote command exits is expected; close handling reports state.
+    })
+    this.child.once('spawn', () => {
+      if (this.state === 'starting') this.state = 'running'
+      this.resolveReadyOnce()
+      this.persistNow()
+    })
+    this.child.once('error', (error) => {
+      this.spawnError = error as NodeJS.ErrnoException
+      this.clearTimers()
+      this.reason = sanitizeSshText(`SSH 任务子进程启动失败：${error.message}`, this.sanitizeSecrets) || 'SSH 任务子进程启动失败。'
+      if (!this.intent) this.state = 'failed'
+      this.endedAt = this.endedAt ?? nowIso()
+      this.resolveReadyOnce()
+      this.persistNow()
+      this.finishClosed()
+    })
+    this.child.once('close', (code, signal) => {
+      this.flushDecoders()
+      this.clearTimeoutTimer()
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer)
+        this.persistTimer = null
+      }
+      this.exitCode = code
+      this.signal = signal
+      this.endedAt = this.endedAt ?? nowIso()
+      if (this.intent === 'cancel') this.state = 'canceled'
+      else if (this.intent === 'close') this.state = 'closed'
+      else if (this.intent === 'lost') this.state = 'lost'
+      else if (this.intent === 'timeout') {
+        this.timedOut = true
+        this.state = 'failed'
+      } else if (this.state !== 'failed') {
+        if (code === 0) {
+          this.state = 'completed'
+        } else {
+          this.state = 'failed'
+          if (!this.reason) this.reason = this.buildExitReason()
+        }
+      }
+      if (this.state === 'failed' && !this.reason) this.reason = this.buildExitReason()
+      this.resolveReadyOnce()
+      this.persistNow()
+      this.finishClosed()
+    })
+
+    this.timeoutTimer = setTimeout(() => {
+      if (this.isTerminal() || this.settled || this.intent) return
+      this.timedOut = true
+      const seconds = Math.max(1, Math.round(this.timeoutMs / 1000))
+      const reason = `远程任务执行超时（${seconds}s），已终止 SSH 通道并请求终止远端进程组。`
+      void this.terminate('timeout', reason)
+    }, Math.max(100, this.timeoutMs))
+    this.timeoutTimer.unref?.()
+  }
+
+  private clearTimeoutTimer(): void {
+    if (this.timeoutTimer) {
+      clearTimeout(this.timeoutTimer)
+      this.timeoutTimer = null
+    }
+  }
+
+  private clearTimers(): void {
+    this.clearTimeoutTimer()
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+  }
+
+  private resolveReadyOnce(): void {
+    if (this.readyResolved) return
+    this.readyResolved = true
+    this.resolveReady()
+  }
+
+  private finishClosed(): void {
+    if (this.settled) return
+    this.settled = true
+    this.resolveClosed()
+  }
+
+  private flushDecoders(): void {
+    this.append(this.redactorOut.push(this.decoderOut.end()))
+    this.append(this.redactorOut.flush())
+    this.append(this.redactorErr.push(this.decoderErr.end()))
+    this.append(this.redactorErr.flush())
+  }
+
+  private append(text: string): void {
+    if (!text) return
+    this.totalChars += text.length
+    this.output += text
+    if (this.output.length > this.maxBufferChars) {
+      const drop = this.output.length - this.maxBufferChars
+      this.output = this.output.slice(drop)
+      this.bufferStart += drop
+      this.dropped = true
+    }
+    this.schedulePersist()
+  }
+
+  private schedulePersist(): void {
+    if (this.settled || this.disposed || this.persistTimer) return
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null
+      this.persistNow()
+    }, TASK_PERSIST_INTERVAL_MS)
+    this.persistTimer.unref?.()
+  }
+
+  persistNow(): void {
+    if (this.disposed) return
+    try {
+      this.onPersist(this)
+    } catch {
+      // Persistence must not crash the task stream.
+    }
+  }
+
+  /** Stop all late persistence/cleanup callbacks after the runtime removes this task row. */
+  dispose(): void {
+    this.disposed = true
+    this.clearTimers()
+  }
+
+  private buildExitReason(): string {
+    const tail = sanitizeSshText(this.output.slice(-1600), this.sanitizeSecrets)
+    const lastLine = tail
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .at(-1)
+    const detail = lastLine ? `：${lastLine}` : ''
+    const raw = `远程任务失败（退出码 ${this.exitCode ?? 'unknown'}${this.signal ? `，信号 ${this.signal}` : ''}）${detail}`
+    return sanitizeSshText(raw, this.sanitizeSecrets)
+  }
+
+  get pid(): number | null {
+    return typeof this.child.pid === 'number' ? this.child.pid : null
+  }
+
+  async waitSpawn(): Promise<void> {
+    await this.readyPromise
+  }
+
+  isActive(): boolean {
+    return this.state === 'starting' || this.state === 'running'
+  }
+
+  isTerminal(): boolean {
+    return TERMINAL_TASK_STATES.has(this.state)
+  }
+
+  writeConfig(payload: string): void {
+    try {
+      this.child.stdin?.end(payload, 'utf8')
+    } catch {
+      // The ssh child may have exited before consuming the fixed stdin payload.
+    }
+  }
+
+  snapshot(after = 0): SshTaskView {
+    const cursor = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0
+    const truncated = cursor < this.bufferStart
+    const start = Math.max(cursor, this.bufferStart)
+    const relative = Math.min(this.output.length, Math.max(0, start - this.bufferStart))
+    let durationMs: number | null = null
+    if (this.endedAt) {
+      const started = Date.parse(this.startedAt)
+      const ended = Date.parse(this.endedAt)
+      if (Number.isFinite(started) && Number.isFinite(ended) && ended >= started) durationMs = ended - started
+    }
+    return {
+      taskId: this.id,
+      hostId: this.hostId,
+      hostName: this.hostName,
+      projectId: this.projectId,
+      projectName: this.projectName,
+      worktreeId: this.worktreeId,
+      remotePath: this.remotePath,
+      engine: this.engine,
+      args: [...this.args],
+      state: this.state,
+      startedBy: this.startedBy,
+      startedAt: this.startedAt,
+      endedAt: this.endedAt,
+      exitCode: this.exitCode,
+      signal: this.signal,
+      reason: this.reason,
+      timedOut: this.timedOut,
+      timeoutMs: this.timeoutMs,
+      durationMs,
+      seq: this.totalChars,
+      next: this.totalChars,
+      after: cursor,
+      output: redactTaskSecrets(this.output.slice(relative), this.sanitizeSecrets),
+      truncated,
+    }
+  }
+
+  persistRow(): SshTaskRow {
+    return {
+      id: this.id,
+      host_id: this.hostId,
+      project_id: this.projectId,
+      worktree_id: this.worktreeId,
+      remote_path: this.remotePath,
+      engine: this.engine,
+      args_json: JSON.stringify(this.args),
+      state: this.state,
+      exit_code: this.exitCode,
+      signal: this.signal,
+      reason: this.reason,
+      timed_out: this.timedOut ? 1 : 0,
+      output: this.output,
+      seq: this.totalChars,
+      truncated: this.dropped ? 1 : 0,
+      started_by: this.startedBy,
+      started_at: this.startedAt,
+      ended_at: this.endedAt,
+      updated_at: nowIso(),
+      timeout_ms: this.timeoutMs,
+    }
+  }
+
+  private async terminate(intent: 'cancel' | 'close' | 'timeout' | 'lost', reason?: string): Promise<void> {
+    if (this.settled) return
+    if (this.intent && intent !== 'timeout' && intent !== 'lost') return
+    this.intent = intent
+    if (reason) this.reason = sanitizeSshText(reason, this.sanitizeSecrets)
+    if (intent === 'cancel') this.state = 'canceled'
+    else if (intent === 'close') this.state = 'closed'
+    else if (intent === 'timeout') {
+      this.timedOut = true
+      this.state = 'failed'
+      if (!this.reason) this.reason = `远程任务执行超时（${this.timeoutMs}ms），已终止 SSH 通道。`
+    } else if (intent === 'lost') {
+      this.state = 'lost'
+      if (!this.reason) this.reason = '服务或所属项目已关闭，远程任务状态未知。'
+    }
+    this.endedAt = this.endedAt ?? nowIso()
+    this.clearTimers()
+    try {
+      this.child.stdin?.end()
+    } catch {
+      // ignore
+    }
+    const pid = this.pid
+    if (pid) {
+      await terminateProcessTree(pid, { processGroup: false, graceMs: 100 })
+    } else {
+      try {
+        this.child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+    }
+    await Promise.race([this.closedPromise, sleep(1500)])
+    if (!this.settled) {
+      try {
+        this.child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+    }
+    this.persistNow()
+  }
+
+  async cancel(reason = '用户取消远程任务'): Promise<SshTaskView> {
+    if (this.isTerminal()) return this.snapshot()
+    await this.terminate('cancel', reason)
+    return this.snapshot()
+  }
+
+  async close(reason = '用户关闭远程任务'): Promise<SshTaskView> {
+    if (this.isTerminal()) return this.snapshot()
+    await this.terminate('close', reason)
+    return this.snapshot()
+  }
+
+  async shutdown(reason = '服务正在关闭，远程任务被中断，远端进程状态未知。'): Promise<SshTaskView> {
+    if (this.isTerminal()) return this.snapshot()
+    await this.terminate('lost', reason)
+    return this.snapshot()
+  }
+}
+
 export class StudioSshRuntime {
   readonly db: RelayDatabase
   readonly sshBinary: string
@@ -1543,8 +2406,10 @@ export class StudioSshRuntime {
   private readonly maxBufferChars: number
   private readonly maxFileBytes: number
   private readonly maxListEntries: number
+  private readonly taskTimeoutMs: number
   private readonly sessions = new Map<string, SshShellSession>()
   private readonly forwards = new Map<string, SshForwardProcess>()
+  private readonly tasks = new Map<string, SshTaskProcess>()
 
   constructor(options: StudioSshRuntimeOptions) {
     this.db = options.db
@@ -1572,7 +2437,26 @@ export class StudioSshRuntime {
     this.maxBufferChars = Math.max(4096, Math.floor(options.maxBufferChars ?? DEFAULT_SHELL_BUFFER_CHARS))
     this.maxFileBytes = Math.max(1024, Math.floor(options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES))
     this.maxListEntries = Math.max(1, Math.min(2000, Math.floor(options.maxListEntries ?? DEFAULT_MAX_LIST_ENTRIES)))
+    this.taskTimeoutMs = Math.max(
+      100,
+      Math.min(MAX_TASK_TIMEOUT_MS, Math.floor(options.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS)),
+    )
     ensureStudioSshSchema(this.db)
+    this.markOrphanTasks()
+  }
+
+  private markOrphanTasks(): void {
+    const now = nowIso()
+    this.db
+      .prepare(
+        `UPDATE studio_ssh_tasks
+         SET state = 'lost',
+             reason = CASE WHEN reason IS NULL OR reason = '' THEN ? ELSE reason END,
+             ended_at = COALESCE(ended_at, ?),
+             updated_at = ?
+         WHERE state IN ('starting', 'running')`,
+      )
+      .run('服务重启后遗留任务状态未知（原远程进程可能仍在运行，未伪装为运行中）。', now, now)
   }
 
   private connectTimeoutMs(): number {
@@ -1780,7 +2664,7 @@ export class StudioSshRuntime {
     return this.getHost(hostId)
   }
 
-  deleteHost(hostId: string, expectedVersion?: number): { removed: boolean } {
+  async deleteHost(hostId: string, expectedVersion?: number): Promise<{ removed: boolean }> {
     const row = this.requireHost(hostId)
     this.assertVersion(row, expectedVersion)
     const active = this.hasActiveWork(hostId)
@@ -1812,6 +2696,7 @@ export class StudioSshRuntime {
       if (error instanceof ApiError) throw error
       // Older databases may not have created the legacy connections table.
     }
+    await this.stopTasksForHost(hostId, 'SSH 主机已删除，远程任务被终止。')
     this.db.prepare('DELETE FROM studio_remote_projects WHERE host_id = ?').run(hostId)
     this.db.prepare('DELETE FROM studio_ssh_hosts WHERE id = ?').run(hostId)
     return { removed: true }
@@ -2395,6 +3280,7 @@ export class StudioSshRuntime {
       }
     }
     await Promise.all(closing)
+    await this.stopTasksForProject(projectId, '远程项目已删除，远程任务被终止。')
     this.db.prepare('DELETE FROM studio_remote_projects WHERE id = ?').run(projectId)
     return { removed: true, projectId }
   }
@@ -3122,6 +4008,343 @@ export class StudioSshRuntime {
     }
   }
 
+  // ----- Controlled remote tasks (one-shot real remote CLI execution) ------
+
+  private taskHostDir(row: SshHostRow): string {
+    const raw = row.dir?.trim() ?? ''
+    if (!raw) return ''
+    let value = raw.replace(/\/+$/, '')
+    if (!value) value = '/'
+    // Host root '/' imposes no additional restriction beyond absolute confinement.
+    return value === '/' ? '' : value
+  }
+
+  private persistTask(task: SshTaskProcess): void {
+    const row = task.persistRow()
+    this.db
+      .prepare(
+        `INSERT INTO studio_ssh_tasks(
+          id, host_id, project_id, worktree_id, remote_path, engine, args_json, state,
+          exit_code, signal, reason, timed_out, output, seq, truncated, started_by,
+          started_at, ended_at, updated_at, timeout_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          state = excluded.state,
+          exit_code = excluded.exit_code,
+          signal = excluded.signal,
+          reason = excluded.reason,
+          timed_out = excluded.timed_out,
+          output = excluded.output,
+          seq = excluded.seq,
+          truncated = excluded.truncated,
+          ended_at = excluded.ended_at,
+          updated_at = excluded.updated_at,
+          timeout_ms = excluded.timeout_ms`,
+      )
+      .run(
+        row.id,
+        row.host_id,
+        row.project_id,
+        row.worktree_id,
+        row.remote_path,
+        row.engine,
+        row.args_json,
+        row.state,
+        row.exit_code,
+        row.signal,
+        row.reason,
+        row.timed_out,
+        row.output,
+        row.seq,
+        row.truncated,
+        row.started_by,
+        row.started_at,
+        row.ended_at,
+        row.updated_at,
+        row.timeout_ms,
+      )
+  }
+
+  private mapTaskRow(row: SshTaskRow, after = 0): SshTaskView {
+    const host = this.db
+      .prepare('SELECT name FROM studio_ssh_hosts WHERE id = ?')
+      .get(row.host_id) as { name: string } | undefined
+    const project = this.db
+      .prepare('SELECT name FROM studio_remote_projects WHERE id = ?')
+      .get(row.project_id) as { name: string } | undefined
+    const parsedArgs = parseJson<unknown>(row.args_json, [])
+    const args = Array.isArray(parsedArgs)
+      ? parsedArgs.filter((entry): entry is string => typeof entry === 'string')
+      : []
+    const storedOutput = typeof row.output === 'string' ? row.output : ''
+    const seq = Math.max(0, Number(row.seq) || 0)
+    const cursor = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0
+    const bufferStart = Math.max(0, seq - storedOutput.length)
+    const truncated = cursor < bufferStart
+    const start = Math.max(cursor, bufferStart)
+    const relative = Math.min(storedOutput.length, Math.max(0, start - bufferStart))
+    const engine = (SSH_TASK_ENGINES as readonly string[]).includes(row.engine)
+      ? (row.engine as SshTaskEngine)
+      : 'shell'
+    const validStates: SshTaskState[] = ['starting', 'running', 'completed', 'failed', 'canceled', 'closed', 'lost']
+    const state = validStates.includes(row.state as SshTaskState) ? (row.state as SshTaskState) : 'lost'
+    let durationMs: number | null = null
+    if (row.ended_at) {
+      const started = Date.parse(row.started_at)
+      const ended = Date.parse(row.ended_at)
+      if (Number.isFinite(started) && Number.isFinite(ended) && ended >= started) durationMs = ended - started
+    }
+    return {
+      taskId: row.id,
+      hostId: row.host_id,
+      hostName: host?.name ?? row.host_id,
+      projectId: row.project_id,
+      projectName: project?.name ?? row.project_id,
+      worktreeId: row.worktree_id ?? null,
+      remotePath: row.remote_path,
+      engine,
+      args,
+      state,
+      startedBy: row.started_by,
+      startedAt: row.started_at,
+      endedAt: row.ended_at ?? null,
+      exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
+      signal: (row.signal as NodeJS.Signals | null) ?? null,
+      reason: row.reason ?? null,
+      timedOut: Boolean(row.timed_out),
+      timeoutMs: Number(row.timeout_ms) || DEFAULT_TASK_TIMEOUT_MS,
+      durationMs,
+      seq,
+      next: seq,
+      after: cursor,
+      output: storedOutput.slice(relative),
+      truncated,
+    }
+  }
+
+  private requireTaskRow(taskId: string): SshTaskRow {
+    const row = this.db.prepare('SELECT * FROM studio_ssh_tasks WHERE id = ?').get(taskId) as unknown as
+      | SshTaskRow
+      | undefined
+    if (!row) throw notFound('SSH 任务', taskId)
+    return row
+  }
+
+  private async validateTaskTarget(
+    row: SshHostRow,
+    keyPath: string | null,
+    projectPath: string,
+    targetPath: string,
+  ): Promise<string> {
+    const result = await this.runRemoteWorkspaceOp(
+      row,
+      keyPath,
+      'task-validate',
+      [b64Field(targetPath), b64Field(projectPath), b64Field(this.taskHostDir(row))],
+      { maxOutputBytes: Math.max(this.maxOutputBytes, 16 * 1024) },
+    )
+    if (result.spawnError) throw this.spawnFailure(result.spawnError, keyPath)
+    if (result.timedOut || result.exitCode !== 0) throw this.remoteFailure(result, keyPath, '任务路径校验')
+    if (result.truncated) {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程任务路径校验输出超过限制。', 'Remote task path validation output exceeded the limit.')
+    }
+    const header = (result.stdout.split(/\r?\n/)[0] ?? '').split('\t')
+    if (header.length < 5 || header[0] !== 'OK') {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程任务路径校验响应格式无效。', 'Malformed remote task path validation response.')
+    }
+    let resolvedTarget: string
+    let resolvedProject: string
+    try {
+      resolvedTarget = validateSshRemoteProjectPath(Buffer.from(header[1] ?? '', 'base64').toString('utf8'))
+      resolvedProject = validateSshRemoteProjectPath(Buffer.from(header[2] ?? '', 'base64').toString('utf8'))
+    } catch {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程任务路径校验响应解码失败。', 'Failed to decode remote task path validation response.')
+    }
+    const inside = resolvedTarget === resolvedProject || resolvedTarget.startsWith(`${resolvedProject}/`)
+    if (!inside) {
+      throw new ApiError(403, 'PATH_NOT_ALLOWED', '远程任务路径必须位于所选远程项目根目录内。', 'The remote task path must stay inside the selected remote project root.', {
+        projectPath: resolvedProject,
+      })
+    }
+    return resolvedTarget
+  }
+
+  async createTask(projectId: string, input: SshTaskCreateInput): Promise<SshTaskView> {
+    const project = this.requireRemoteProject(projectId)
+    const host = this.requireHost(project.host_id)
+    const keyPath = this.validateHostForOperation(host)
+    const projectPath = validateSshRemoteProjectPath(project.remote_path)
+    const worktreeId = validateTaskWorktreeId(input.worktreeId)
+    const engine = validateTaskEngine(input.engine)
+    const prompt = validateTaskPromptText(input.prompt)
+    let args = validateTaskArgs(input.args)
+    const timeoutMs = validateTaskTimeoutMs(input.timeoutMs, this.taskTimeoutMs)
+
+    if (engine === 'git') {
+      if (prompt.trim()) {
+        throw validationError('只读 Git 引擎不接受 prompt，请通过 args 选择只读子命令。', 'The read-only git engine does not accept a prompt; use args.', {
+          field: 'prompt',
+        })
+      }
+      args = validateGitTaskArgs(args)
+    } else if (engine === 'shell') {
+      if (!prompt.trim()) {
+        throw validationError('Shell 引擎需要非空命令文本（prompt）。', 'The shell engine requires a non-empty command in prompt.', { field: 'prompt' })
+      }
+      if (args.length > 0) {
+        throw validationError('Shell 引擎使用固定调用模板，不接受 args。', 'The shell engine uses a fixed invocation template and does not accept args.', {
+          field: 'args',
+        })
+      }
+    } else {
+      if (!prompt.trim()) {
+        throw validationError(`${engine} 引擎需要非空 prompt。`, `The ${engine} engine requires a non-empty prompt.`, { field: 'prompt' })
+      }
+      if (args.length > 0) {
+        throw validationError(`${engine} 引擎使用固定调用模板，不接受自定义 args。`, `The ${engine} engine uses a fixed invocation template and does not accept custom args.`, {
+          field: 'args',
+        })
+      }
+    }
+
+    let targetPath = projectPath
+    const rawRemotePath = input.remotePath
+    if (rawRemotePath !== undefined && rawRemotePath !== null) {
+      if (typeof rawRemotePath !== 'string') {
+        throw validationError('remotePath 必须是字符串。', 'remotePath must be a string.', { field: 'remotePath' })
+      }
+      const trimmed = rawRemotePath.trim()
+      if (trimmed) targetPath = validateSshRemoteProjectPath(trimmed)
+    }
+    if ((rawRemotePath === undefined || rawRemotePath === null || !rawRemotePath.trim()) && worktreeId) {
+      if (worktreeId.startsWith('/')) {
+        targetPath = validateSshRemoteProjectPath(worktreeId)
+      } else {
+        const relative = validateSshRelativePath(worktreeId, { field: 'worktreeId' })
+        targetPath = `${projectPath === '/' ? '' : projectPath}/${relative}`
+      }
+    }
+    const resolvedTarget = await this.validateTaskTarget(host, keyPath, projectPath, targetPath)
+
+    const script = buildRemoteTaskScript(engine)
+    const sshArgs = buildSshTaskArgs(
+      { address: host.address, user: host.user, port: Number(host.port) },
+      this.invocation(host, keyPath),
+      script,
+    )
+    const child = this.spawn(sshArgs, ['pipe', 'pipe', 'pipe'])
+    const taskId = makeId('TASK')
+    const task = new SshTaskProcess({
+      id: taskId,
+      hostId: host.id,
+      hostName: host.name,
+      projectId: project.id,
+      projectName: project.name,
+      worktreeId,
+      remotePath: resolvedTarget,
+      engine,
+      args,
+      startedBy: 'operator',
+      timeoutMs,
+      child,
+      maxBufferChars: this.maxBufferChars,
+      sanitizeSecrets: [keyPath],
+      onPersist: (current) => this.persistTask(current),
+    })
+    this.tasks.set(taskId, task)
+    this.persistTask(task)
+    await task.waitSpawn()
+    if (task.spawnError) {
+      task.dispose()
+      this.tasks.delete(taskId)
+      this.db.prepare('DELETE FROM studio_ssh_tasks WHERE id = ?').run(taskId)
+      throw this.spawnFailure(task.spawnError, keyPath)
+    }
+    const configLines = [b64Field(resolvedTarget), b64Field(projectPath), b64Field(this.taskHostDir(host)), b64Field(prompt)]
+    if (engine === 'git') {
+      for (const arg of args) configLines.push(b64Field(arg))
+    }
+    task.writeConfig(`${configLines.join('\n')}\n`)
+    this.pruneTasks()
+    return task.snapshot(0)
+  }
+
+  getTask(taskId: string, after = 0): SshTaskView {
+    const task = this.tasks.get(taskId)
+    if (task) return task.snapshot(after)
+    return this.mapTaskRow(this.requireTaskRow(taskId), after)
+  }
+
+  listTasks(projectId: string): { items: SshTaskView[] } {
+    this.requireRemoteProject(projectId)
+    const rows = this.db
+      .prepare('SELECT * FROM studio_ssh_tasks WHERE project_id = ? ORDER BY started_at DESC, id DESC LIMIT 50')
+      .all(projectId) as unknown as SshTaskRow[]
+    return { items: rows.map((row) => ({ ...this.mapTaskRow(row, 0), output: '' })) }
+  }
+
+  inputTask(taskId: string, _data: string): never {
+    const live = this.tasks.get(taskId)
+    if (!live) this.requireTaskRow(taskId)
+    throw new ApiError(
+      422,
+      'INVALID_STATE_TRANSITION',
+      '远程 SSH 任务为一次性非交互执行，不接受追加输入；请取消或重新开始任务。',
+      'Remote SSH tasks are one-shot non-interactive runs and do not accept additional input.',
+      { taskId },
+    )
+  }
+
+  async cancelTask(taskId: string): Promise<SshTaskView> {
+    const live = this.tasks.get(taskId)
+    if (live) return live.cancel()
+    return this.mapTaskRow(this.requireTaskRow(taskId), 0)
+  }
+
+  async closeTask(taskId: string): Promise<SshTaskView> {
+    const live = this.tasks.get(taskId)
+    if (live) return live.close()
+    return this.mapTaskRow(this.requireTaskRow(taskId), 0)
+  }
+
+  private async stopTasksForProject(projectId: string, reason: string): Promise<void> {
+    const pending: Array<Promise<unknown>> = []
+    for (const task of this.tasks.values()) {
+      if (task.projectId === projectId && !task.isTerminal()) pending.push(task.shutdown(reason).catch(() => undefined))
+    }
+    await Promise.allSettled(pending)
+    for (const [id, task] of [...this.tasks.entries()]) {
+      if (task.projectId === projectId) {
+        task.dispose()
+        this.tasks.delete(id)
+      }
+    }
+    this.db.prepare('DELETE FROM studio_ssh_tasks WHERE project_id = ?').run(projectId)
+  }
+
+  private async stopTasksForHost(hostId: string, reason: string): Promise<void> {
+    const pending: Array<Promise<unknown>> = []
+    for (const task of this.tasks.values()) {
+      if (task.hostId === hostId && !task.isTerminal()) pending.push(task.shutdown(reason).catch(() => undefined))
+    }
+    await Promise.allSettled(pending)
+    for (const [id, task] of [...this.tasks.entries()]) {
+      if (task.hostId === hostId) {
+        task.dispose()
+        this.tasks.delete(id)
+      }
+    }
+    this.db.prepare('DELETE FROM studio_ssh_tasks WHERE host_id = ?').run(hostId)
+  }
+
+  private pruneTasks(): void {
+    if (this.tasks.size <= 100) return
+    for (const [id, task] of this.tasks) {
+      if (this.tasks.size <= 80) break
+      if (task.isTerminal()) this.tasks.delete(id)
+    }
+  }
+
   async closeAll(): Promise<void> {
     const pending: Array<Promise<unknown>> = []
     for (const session of this.sessions.values()) {
@@ -3129,6 +4352,9 @@ export class StudioSshRuntime {
     }
     for (const forward of this.forwards.values()) {
       if (!forward.isTerminal()) pending.push(forward.stop().catch(() => undefined))
+    }
+    for (const task of this.tasks.values()) {
+      if (!task.isTerminal()) pending.push(task.shutdown().catch(() => undefined))
     }
     await Promise.allSettled(pending)
   }

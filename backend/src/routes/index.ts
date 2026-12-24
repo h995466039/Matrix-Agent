@@ -28,6 +28,9 @@ import { registerStudioScopeRoutes } from '../studio/scope.js'
 import { registerStudioWorkflowRoutes } from '../studio/workflows.js'
 import { registerStudioReviewNotesRoutes } from '../studio/review-notes.js'
 import { registerStudioConversationBranchRoutes } from '../studio/conversation-branch.js'
+import { registerStudioWorktreeRoutes } from '../studio/worktree-routes.js'
+import { registerStudioSearchRoutes } from '../studio/search-routes.js'
+import { registerStudioForgeRoutes } from '../studio/forge-routes.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -64,4 +67,7 @@ export async function registerRoutes(
   registerStudioWorkflowRoutes(app, services, API_PREFIX)
   registerStudioReviewNotesRoutes(app, services, API_PREFIX)
   registerStudioConversationBranchRoutes(app, services, API_PREFIX)
+  registerStudioWorktreeRoutes(app, services, API_PREFIX)
+  registerStudioSearchRoutes(app, services, API_PREFIX)
+  registerStudioForgeRoutes(app, services, API_PREFIX)
 }

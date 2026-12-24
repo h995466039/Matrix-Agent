@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -9,11 +10,14 @@ import { RelayDatabase } from '../src/db.js'
 import { ApiError, sendError } from '../src/errors.js'
 import { registerStudioSshRoutes } from '../src/studio/ssh-routes.js'
 import {
+  StudioSshRuntime,
+  buildRemoteTaskScript,
   buildRemoteWorkspaceScript,
   buildSshEnv,
   buildSshExecArgs,
   buildSshForwardArgs,
   buildSshShellArgs,
+  buildSshTaskArgs,
   buildSshTestArgs,
   fingerprintKeyBlob,
   sanitizeSshText,
@@ -126,6 +130,107 @@ function resolvePotential(want) {
 function shaBuf(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
+function checkTaskPathAbs(raw) {
+  if (!raw || !raw.startsWith('/') || raw.includes('\\\\')) fail('task path must be absolute POSIX without backslashes', 41)
+  if (raw === '/') fail('task path must not be root', 41)
+  const segments = raw.replace(/\\/+$/, '').split('/').slice(1)
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) fail('task path must not contain invalid segments', 41)
+}
+function validateTaskTarget(targetRaw, projRaw, hostRaw) {
+  checkTaskPathAbs(projRaw)
+  checkTaskPathAbs(targetRaw)
+  const remoteBase = canonicalDir(mapRemote('/'))
+  const projectLocal = canonicalDir(mapRemote(projRaw))
+  if (projectLocal === remoteBase) fail('project path must not be root', 41)
+  const targetMapped = mapRemote(targetRaw)
+  const targetStat = lstatMaybe(targetMapped)
+  if (!targetStat) fail('task directory not found', 44)
+  if (targetStat.isSymbolicLink()) fail('task path must not be a symlink', 43)
+  const targetLocal = canonicalDir(targetMapped)
+  if (!isInside(projectLocal, targetLocal)) fail('task path escapes project root', 43)
+  if (hostRaw) {
+    if (!hostRaw.startsWith('/') && !hostRaw.startsWith('~/') && hostRaw !== '~') fail('host dir must be absolute', 41)
+    const hostLocal = canonicalDir(mapRemote(hostRaw))
+    if (!isInside(hostLocal, projectLocal)) fail('project path escapes host directory', 43)
+    if (!isInside(hostLocal, targetLocal)) fail('task path escapes host directory', 43)
+  }
+  const marshal = (local) => '/' + path.relative(remoteBase, local).split(path.sep).filter(Boolean).join('/')
+  let gitTop = ''
+  const topRes = spawnSync('git', ['-C', targetLocal, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' })
+  if (topRes.status === 0) {
+    try {
+      const topReal = fs.realpathSync.native(topRes.stdout.trim())
+      if (topReal === targetLocal) gitTop = marshal(topReal)
+    } catch {}
+  }
+  return {
+    targetLocal: targetLocal,
+    targetRemote: marshal(targetLocal),
+    projectLocal: projectLocal,
+    projectRemote: marshal(projectLocal),
+    gitTop: gitTop,
+  }
+}
+function handleTaskRun(op, lines) {
+  const engine = op.slice('task-run-'.length)
+  try {
+    const dirRaw = b64d(lines[0])
+    const projRaw = b64d(lines[1])
+    const hostRaw = b64d(lines[2] || '')
+    const prompt = b64d(lines[3] || '')
+    const args = lines.slice(4).filter(Boolean).map((line) => b64d(line))
+    const resolved = validateTaskTarget(dirRaw, projRaw, hostRaw)
+    if (mode === 'task-missing-cli') {
+      process.stderr.write('sh: 1: ' + engine + ': not found\\n')
+      process.exit(127)
+    }
+    if (mode === 'task-keyleak') {
+      process.stderr.write('-----BEGIN OPENSSH PRIVATE KEY-----\\nTASK_SECRET_KEY_BASE64\\n-----END OPENSSH PRIVATE KEY-----\\n')
+      process.stderr.write('remote task failed after key\\n')
+      process.exit(1)
+    }
+    if (prompt.includes('ENDLESS')) {
+      process.stdout.write('task-started ' + engine + ' ' + resolved.targetRemote + '\\n')
+      let tick = 0
+      setInterval(() => {
+        tick += 1
+        process.stdout.write('tick-' + tick + '\\n')
+      }, 40)
+      process.on('SIGTERM', () => process.exit(143))
+      process.on('SIGINT', () => process.exit(130))
+      process.on('SIGHUP', () => process.exit(129))
+      return
+    }
+    if (prompt.includes('BIG')) {
+      process.stdout.write('BIG:' + 'B'.repeat(6000) + '\\n')
+      setTimeout(() => process.exit(0), 30)
+      return
+    }
+    if (prompt.includes('EXIT7')) {
+      process.stdout.write('engine=' + engine + ' cwd=' + resolved.targetRemote + '\\n')
+      process.stderr.write('remote task failed line\\n')
+      setTimeout(() => process.exit(7), 20)
+      return
+    }
+    if (prompt.includes('CHUNKED')) {
+      process.stdout.write('chunk-1\\n')
+      setTimeout(() => process.stdout.write('chunk-2\\n'), 40)
+      setTimeout(() => {
+        process.stdout.write('prompt=' + prompt + '\\n')
+        process.stdout.write('args=' + args.join('|') + '\\n')
+        process.exit(0)
+      }, 80)
+      return
+    }
+    process.stdout.write('engine=' + engine + ' cwd=' + resolved.targetRemote + '\\n')
+    process.stdout.write('prompt=' + prompt + '\\n')
+    if (engine === 'git' || args.length > 0) process.stdout.write('args=' + args.join(' ') + '\\n')
+    setTimeout(() => process.exit(0), 20)
+  } catch (error) {
+    process.stderr.write(String((error && error.message) || error) + '\\n')
+    process.exit((error && error.exitCode) || 1)
+  }
+}
 function runGit(args) {
   const result = spawnSync('git', args, { encoding: 'utf8' })
   if (result.error) {
@@ -157,6 +262,14 @@ function handleWorkspace(op, lines) {
   if (mode === 'slow-workspace') {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000)
     process.exit(0)
+  }
+  if (op === 'task-validate') {
+    const resolved = validateTaskTarget(b64d(lines[0]), b64d(lines[1]), b64d(lines[2] || ''))
+    const enc = (value) => Buffer.from(value, 'utf8').toString('base64')
+    process.stdout.write(
+      'OK\\t' + enc(resolved.targetRemote) + '\\t' + enc(resolved.projectRemote) + '\\t' + enc(resolved.gitTop) + '\\t' + (resolved.gitTop ? '1' : '0') + '\\n',
+    )
+    return
   }
   if (op === 'fs-list') {
     const rootRaw = b64d(lines[0])
@@ -333,12 +446,16 @@ if (opMatch) {
   process.stdin.setEncoding('utf8')
   process.stdin.on('data', (chunk) => { stdinText += chunk })
   process.stdin.on('end', () => {
-    appendLog({ argv: argv, env: Object.assign({}, process.env), stdin: stdinText })
+    appendLog({ argv: argv, env: Object.assign({}, process.env), stdin: stdinText, pid: process.pid })
     try {
       const lines = stdinText.split('\\n')
       if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
-      handleWorkspace(opMatch[1], lines)
-      process.exit(0)
+      if (opMatch[1].startsWith('task-run-')) {
+        handleTaskRun(opMatch[1], lines)
+      } else {
+        handleWorkspace(opMatch[1], lines)
+        process.exit(0)
+      }
     } catch (error) {
       process.stderr.write(String((error && error.message) || error) + '\\n')
       process.exit((error && error.exitCode) || 1)
@@ -346,7 +463,7 @@ if (opMatch) {
   })
   process.stdin.resume()
 } else {
-  appendLog({ argv: argv, env: Object.assign({}, process.env) })
+  appendLog({ argv: argv, env: Object.assign({}, process.env), pid: process.pid })
   if (argv.includes('-N')) {
     if (mode === 'fail-forward') {
       process.stderr.write('channel_setup_fwd_listener_tcpip: cannot listen to port\\n')
@@ -394,6 +511,7 @@ interface FakeRecord {
   argv: string[]
   env: Record<string, string>
   stdin?: string
+  pid?: number
 }
 
 function key(prefix = 'k'): string {
@@ -422,6 +540,8 @@ async function setup(
     execTimeoutMs?: number
     maxFileBytes?: number
     maxListEntries?: number
+    maxBufferChars?: number
+    taskTimeoutMs?: number
   } = {},
 ) {
   const root = makeTempDir('relay-studio-ssh-')
@@ -468,6 +588,8 @@ async function setup(
     forwardStartupMs: 120,
     ...(opts.maxFileBytes !== undefined ? { maxFileBytes: opts.maxFileBytes } : {}),
     ...(opts.maxListEntries !== undefined ? { maxListEntries: opts.maxListEntries } : {}),
+    ...(opts.maxBufferChars !== undefined ? { maxBufferChars: opts.maxBufferChars } : {}),
+    ...(opts.taskTimeoutMs !== undefined ? { taskTimeoutMs: opts.taskTimeoutMs } : {}),
   })
   await app.ready()
   context.after(async () => {
@@ -566,6 +688,70 @@ async function waitForLogCount(
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
   throw new Error(`Timed out waiting for ${minimum} ssh log records; got ${records().length}`)
+}
+
+async function waitForTaskOutput(
+  app: TestApp,
+  taskId: string,
+  cursor: number,
+  needle: string,
+  timeoutMs = 4000,
+): Promise<{ output: string; next: number; data: any }> {
+  const deadline = Date.now() + timeoutMs
+  let output = ''
+  let next = cursor
+  let last: any = null
+  while (Date.now() < deadline) {
+    const response = await read(app, `/api/v1/studio/ssh-tasks/${taskId}?after=${next}`)
+    assert.equal(response.statusCode, 200, response.body)
+    last = response.json().data
+    output += last.output
+    next = last.next
+    if (output.includes(needle)) return { output, next, data: last }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error(`Timed out waiting for task output ${needle}; got ${output}; last=${JSON.stringify(last)}`)
+}
+
+async function waitForTaskTerminal(
+  app: TestApp,
+  taskId: string,
+  timeoutMs = 4000,
+): Promise<any> {
+  const deadline = Date.now() + timeoutMs
+  let last: any = null
+  while (Date.now() < deadline) {
+    const response = await read(app, `/api/v1/studio/ssh-tasks/${taskId}?after=0`)
+    assert.equal(response.statusCode, 200, response.body)
+    last = response.json().data
+    if (['completed', 'failed', 'canceled', 'closed', 'lost'].includes(last.state)) return last
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error(`Timed out waiting for task ${taskId} terminal state; last=${JSON.stringify(last)}`)
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+async function waitForProcessGone(pid: number, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) return
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  }
+  throw new Error(`Process ${pid} is still alive`)
+}
+
+function decodeLines(record: FakeRecord): string[] {
+  const lines = (record.stdin ?? '').split('\n')
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return lines.map((line) => Buffer.from(line, 'base64').toString('utf8'))
 }
 
 function hasOpt(argv: string[], keyValue: string): boolean {
@@ -2259,4 +2445,486 @@ test('SSH remote project scoping drives fs/git/shell roots, rejects cross-host p
     .prepare('SELECT COUNT(*) AS count FROM studio_remote_projects WHERE id = ?')
     .get(pB.projectId) as { count: number }
   assert.equal(Number(remainingB.count), 1)
+})
+
+async function createTaskFixture(
+  context: TestContext,
+  options: {
+    mode?: string
+    execTimeoutMs?: number
+    taskTimeoutMs?: number
+    maxBufferChars?: number
+  } = {},
+) {
+  const env = await setup(context, options)
+  const srvDir = remoteLocal(env.remoteRoot, '/srv')
+  fs.mkdirSync(srvDir, { recursive: true })
+  const repoDir = createTempGitRepo(srvDir, 'app')
+  const hostCreated = await write(env.app, 'POST', '/api/v1/studio/ssh-hosts', {
+    name: 'task-host',
+    address: '10.0.0.70',
+    user: 'deploy',
+    auth: 'agent',
+    dir: '/srv',
+  })
+  assert.equal(hostCreated.statusCode, 201, hostCreated.body)
+  const host = hostCreated.json().data
+  const projectCreated = await write(env.app, 'POST', `/api/v1/studio/ssh-hosts/${host.hostId}/projects`, {
+    name: 'Task App',
+    code: 'task-app',
+    remotePath: '/srv/app',
+  })
+  assert.equal(projectCreated.statusCode, 201, projectCreated.body)
+  const project = projectCreated.json().data
+  return {
+    ...env,
+    host,
+    project,
+    repoDir,
+    tasksUrl: `/api/v1/studio/ssh-projects/${project.projectId}/tasks`,
+  }
+}
+
+test('SSH remote tasks validate allowlisted engines and worktree paths, stream output and surface real failures', async (context) => {
+  const fixture = await createTaskFixture(context, { maxBufferChars: 4096, execTimeoutMs: 4000 })
+  const { app, records, db, host, project, repoDir, remoteRoot, tasksUrl, setMode, root, knownHosts } = fixture
+  const worktreeDir = path.join(repoDir, 'worktrees', 'feat')
+  execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-b', 'feature-task', worktreeDir], { stdio: 'pipe' })
+  fs.mkdirSync(path.join(repoDir, 'sub'))
+  const taskCount = () =>
+    Number((db.prepare('SELECT COUNT(*) AS count FROM studio_ssh_tasks').get() as { count: number }).count)
+
+  // Local validation rejects invalid engines/limits/args/paths before spawning ssh.
+  const beforeInvalid = records().length
+  const invalidPayloads: Array<Record<string, unknown>> = [
+    { engine: 'bash', prompt: 'x' },
+    { engine: 'pi', prompt: '   ' },
+    { engine: 'pi', prompt: 'x'.repeat(8001) },
+    { engine: 'pi', prompt: 'x', args: ['--evil'] },
+    { engine: 'shell', prompt: 'x', args: ['echo'] },
+    { engine: 'git', prompt: 'should not be accepted' },
+    { engine: 'git', args: ['push', 'origin', 'main'] },
+    { engine: 'git', args: ['status', '--output=/tmp/leak'] },
+    { engine: 'git', args: ['branch', 'new-branch'] },
+    { engine: 'git', args: ['x'.repeat(201)] },
+    { engine: 'pi', prompt: 'x', remotePath: '/srv/app/../outside' },
+    { engine: 'shell', prompt: 'x', remotePath: 'relative/path' },
+  ]
+  for (const payload of invalidPayloads) {
+    const response = await write(app, 'POST', tasksUrl, payload)
+    assert.equal(response.statusCode, 400, `${JSON.stringify(payload)} => ${response.body}`)
+    assert.equal(response.json().error.code, 'VALIDATION_ERROR')
+  }
+  assert.equal(records().length, beforeInvalid, 'invalid task input must not spawn ssh')
+  assert.equal(taskCount(), 0)
+
+  // Operator role + Idempotency-Key are required before preflight/spawn.
+  const agentCreate = await app.inject({
+    method: 'POST',
+    url: tasksUrl,
+    headers: { 'x-test-role': 'agent', 'idempotency-key': key('agent-task') },
+    payload: { engine: 'shell', prompt: 'echo nope' },
+  })
+  assert.equal(agentCreate.statusCode, 403, agentCreate.body)
+  assert.equal(agentCreate.json().error.code, 'PATH_NOT_ALLOWED')
+  const missingKey = await app.inject({
+    method: 'POST',
+    url: tasksUrl,
+    payload: { engine: 'shell', prompt: 'echo nope' },
+  })
+  assert.equal(missingKey.statusCode, 400, missingKey.body)
+  assert.equal(records().length, beforeInvalid, 'role/key rejection must not spawn ssh')
+
+  // Remote preflight enforces project/host confinement and reports real failures.
+  const outsideDir = remoteLocal(remoteRoot, '/outside/app')
+  fs.mkdirSync(outsideDir, { recursive: true })
+  const outside = await write(app, 'POST', tasksUrl, { engine: 'shell', prompt: 'echo outside', remotePath: '/outside/app' })
+  assert.equal(outside.statusCode, 403, outside.body)
+  assert.equal(outside.json().error.code, 'PATH_NOT_ALLOWED')
+  assert.equal(taskCount(), 0)
+  const missing = await write(app, 'POST', tasksUrl, { engine: 'shell', prompt: 'echo missing', remotePath: '/srv/app/missing' })
+  assert.equal(missing.statusCode, 404, missing.body)
+  assert.equal(taskCount(), 0)
+  const fileTarget = await write(app, 'POST', tasksUrl, { engine: 'shell', prompt: 'echo file', remotePath: '/srv/app/README.md' })
+  assert.notEqual(fileTarget.statusCode, 201, fileTarget.body)
+  assert.equal(taskCount(), 0)
+  let symlinkReady = false
+  try {
+    fs.symlinkSync(outsideDir, path.join(repoDir, 'link-out'), process.platform === 'win32' ? 'junction' : 'dir')
+    symlinkReady = true
+  } catch {
+    symlinkReady = false
+  }
+  if (symlinkReady) {
+    const escaped = await write(app, 'POST', tasksUrl, { engine: 'shell', prompt: 'echo escape', remotePath: '/srv/app/link-out' })
+    assert.equal(escaped.statusCode, 403, escaped.body)
+    assert.equal(escaped.json().error.code, 'PATH_NOT_ALLOWED')
+    assert.equal(taskCount(), 0)
+  }
+
+  // Worktree-relative path resolves to the real canonical worktree and streams chunks with cursors.
+  const prompt = 'CHUNKED 远程任务 "quoted"\nsecond line'
+  const recordsBeforePi = records().length
+  const created = await write(app, 'POST', tasksUrl, {
+    engine: 'pi',
+    worktreeId: 'worktrees/feat',
+    prompt,
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const task = created.json().data
+  assert.match(task.taskId, /^TASK-/)
+  assert.equal(task.engine, 'pi')
+  assert.equal(task.worktreeId, 'worktrees/feat')
+  assert.equal(task.remotePath, '/srv/app/worktrees/feat')
+  assert.equal(task.startedBy, 'operator')
+  assert.equal(task.projectId, project.projectId)
+  assert.equal(task.hostId, host.hostId)
+  assert.equal(task.timeoutMs, 300000)
+  await waitForLogCount(records, recordsBeforePi + 2)
+  assert.equal(records().length, recordsBeforePi + 2, 'one preflight + one task ssh spawn')
+
+  const piRecord = records().at(-1)!
+  assert.equal(piRecord.argv.at(-1), buildRemoteTaskScript('pi'))
+  assert.ok(!piRecord.argv.join(' ').includes('CHUNKED'))
+  assert.ok(!piRecord.argv.join(' ').includes('/srv/app'))
+  assert.ok(hasOpt(piRecord.argv, 'StrictHostKeyChecking=yes'))
+  assert.ok(hasOpt(piRecord.argv, 'BatchMode=yes'))
+  assert.ok(hasOpt(piRecord.argv, 'ServerAliveInterval=30'))
+  assert.ok(piRecord.argv.includes('-T'))
+  assert.deepEqual(decodeLines(piRecord).slice(0, 4), ['/srv/app/worktrees/feat', '/srv/app', '/srv', prompt])
+
+  const first = await waitForTaskOutput(app, task.taskId, 0, 'chunk-1')
+  const second = await waitForTaskOutput(app, task.taskId, first.next, 'chunk-2')
+  await waitForTaskOutput(app, task.taskId, second.next, `prompt=${prompt}`)
+  const terminal = await waitForTaskTerminal(app, task.taskId)
+  assert.equal(terminal.state, 'completed')
+  assert.equal(terminal.exitCode, 0)
+  assert.equal(terminal.timedOut, false)
+  assert.ok(terminal.output.includes('chunk-1\nchunk-2\n'))
+  assert.ok(terminal.output.includes(`prompt=${prompt}`))
+  const noReplay = await read(app, `/api/v1/studio/ssh-tasks/${task.taskId}?after=${terminal.next}`)
+  assert.equal(noReplay.statusCode, 200, noReplay.body)
+  assert.equal(noReplay.json().data.output, '')
+  const persisted = db.prepare('SELECT * FROM studio_ssh_tasks WHERE id = ?').get(task.taskId) as Record<string, unknown>
+  assert.equal(persisted.state, 'completed')
+  assert.equal(persisted.exit_code, 0)
+  assert.equal(persisted.engine, 'pi')
+  assert.equal(persisted.remote_path, '/srv/app/worktrees/feat')
+  assert.equal(persisted.started_by, 'operator')
+
+  // All fixed templates are selected per engine and prompts travel only via stdin base64.
+  for (const engine of ['dsh', 'opencode', 'shell'] as const) {
+    const before = records().length
+    const response = await write(app, 'POST', tasksUrl, { engine, prompt: `${engine} fixed template task` })
+    assert.equal(response.statusCode, 201, response.body)
+    const id = response.json().data.taskId
+    const done = await waitForTaskTerminal(app, id)
+    assert.equal(done.state, 'completed', JSON.stringify(done))
+    assert.equal(done.exitCode, 0)
+    assert.ok(done.output.includes(`engine=${engine} cwd=/srv/app`))
+    assert.ok(done.output.includes(`prompt=${engine} fixed template task`))
+    assert.equal(records().length, before + 2)
+    const record = records().at(-1)!
+    assert.equal(record.argv.at(-1), buildRemoteTaskScript(engine))
+    assert.ok(!record.argv.join(' ').includes(`${engine} fixed template task`))
+    assert.equal(decodeLines(record)[3], `${engine} fixed template task`)
+  }
+
+  // Read-only Git engine has its own arguments allowlist; default and custom safe args.
+  const gitDefault = await write(app, 'POST', tasksUrl, { engine: 'git' })
+  assert.equal(gitDefault.statusCode, 201, gitDefault.body)
+  const gitTask = gitDefault.json().data
+  assert.deepEqual(gitTask.args, ['status', '--porcelain=v1', '--branch', '--untracked-files=normal'])
+  const gitDone = await waitForTaskTerminal(app, gitTask.taskId)
+  assert.equal(gitDone.state, 'completed')
+  assert.ok(gitDone.output.includes('args=status --porcelain=v1 --branch --untracked-files=normal'))
+  const gitRecord = records().at(-1)!
+  assert.equal(gitRecord.argv.at(-1), buildRemoteTaskScript('git'))
+  assert.deepEqual(decodeLines(gitRecord), [
+    '/srv/app',
+    '/srv/app',
+    '/srv',
+    '',
+    'status',
+    '--porcelain=v1',
+    '--branch',
+    '--untracked-files=normal',
+  ])
+  const gitCustom = await write(app, 'POST', tasksUrl, { engine: 'git', args: ['log', '--oneline', '-n', '3'] })
+  assert.equal(gitCustom.statusCode, 201, gitCustom.body)
+  const gitCustomDone = await waitForTaskTerminal(app, gitCustom.json().data.taskId)
+  assert.equal(gitCustomDone.state, 'completed')
+  assert.ok(gitCustomDone.output.includes('args=log --oneline -n 3'))
+  assert.deepEqual(decodeLines(records().at(-1)!).slice(4), ['log', '--oneline', '-n', '3'])
+
+  // Non-zero exit codes and missing remote CLIs fail honestly without fallback.
+  const exitSeven = await write(app, 'POST', tasksUrl, { engine: 'pi', prompt: 'EXIT7 remote task' })
+  assert.equal(exitSeven.statusCode, 201, exitSeven.body)
+  const exitSevenDone = await waitForTaskTerminal(app, exitSeven.json().data.taskId)
+  assert.equal(exitSevenDone.state, 'failed')
+  assert.equal(exitSevenDone.exitCode, 7)
+  assert.ok(exitSevenDone.output.includes('remote task failed line'))
+
+  setMode('task-missing-cli')
+  const missingCli = await write(app, 'POST', tasksUrl, { engine: 'dsh', prompt: 'needs missing cli' })
+  assert.equal(missingCli.statusCode, 201, missingCli.body)
+  const missingCliDone = await waitForTaskTerminal(app, missingCli.json().data.taskId)
+  assert.equal(missingCliDone.state, 'failed')
+  assert.equal(missingCliDone.exitCode, 127)
+  assert.match(missingCliDone.output, /not found/)
+  assert.ok(!missingCliDone.output.includes('prompt='), 'missing CLI must not be replaced by a successful fallback')
+
+  // Private key material is sanitized from streamed output and persisted rows.
+  setMode('task-keyleak')
+  const leak = await write(app, 'POST', tasksUrl, { engine: 'opencode', prompt: 'leak test' })
+  assert.equal(leak.statusCode, 201, leak.body)
+  const leakDone = await waitForTaskTerminal(app, leak.json().data.taskId)
+  assert.equal(leakDone.state, 'failed')
+  assert.equal(leakDone.exitCode, 1)
+  const leakSerialized = JSON.stringify(leakDone)
+  assert.ok(!leakSerialized.includes('TASK_SECRET_KEY_BASE64'))
+  assert.ok(!leakSerialized.includes('BEGIN OPENSSH PRIVATE KEY'))
+  assert.ok(leakDone.output.includes('[redacted-private-key]'))
+  const leakRow = db.prepare('SELECT output, reason FROM studio_ssh_tasks WHERE id = ?').get(leakDone.taskId) as {
+    output: string
+    reason: string | null
+  }
+  assert.ok(!leakRow.output.includes('TASK_SECRET_KEY_BASE64'))
+  assert.ok(!String(leakRow.reason).includes('TASK_SECRET_KEY_BASE64'))
+  setMode('task-stream')
+
+  // Bounded ring buffer reports truncation/seq and keeps cursor semantics.
+  const big = await write(app, 'POST', tasksUrl, { engine: 'shell', prompt: 'BIG output' })
+  assert.equal(big.statusCode, 201, big.body)
+  const bigDone = await waitForTaskTerminal(app, big.json().data.taskId)
+  assert.equal(bigDone.state, 'completed')
+  assert.equal(bigDone.truncated, true)
+  assert.ok(bigDone.seq > bigDone.output.length)
+  assert.ok(bigDone.output.length <= 4096 + 64)
+  const bigAfter = await read(app, `/api/v1/studio/ssh-tasks/${bigDone.taskId}?after=${bigDone.next}`)
+  assert.equal(bigAfter.json().data.output, '')
+  assert.equal(bigAfter.json().data.truncated, false)
+
+  // Idempotent create replays without another ssh spawn; mismatched body conflicts.
+  const idemKey = key('task-idem')
+  const idemBody = { engine: 'shell', prompt: 'idempotent remote task' }
+  const beforeIdem = records().length
+  const idemFirst = await write(app, 'POST', tasksUrl, idemBody, idemKey)
+  assert.equal(idemFirst.statusCode, 201, idemFirst.body)
+  const idemTask = idemFirst.json().data
+  await waitForTaskTerminal(app, idemTask.taskId)
+  const countAfterIdem = records().length
+  assert.equal(countAfterIdem, beforeIdem + 2)
+  const idemReplay = await write(app, 'POST', tasksUrl, idemBody, idemKey)
+  assert.equal(idemReplay.statusCode, 201, idemReplay.body)
+  assert.equal(idemReplay.json().data.taskId, idemTask.taskId)
+  assert.equal(records().length, countAfterIdem, 'idempotent replay must not spawn ssh again')
+  const idemReuse = await write(app, 'POST', tasksUrl, { engine: 'shell', prompt: 'different' }, idemKey)
+  assert.equal(idemReuse.statusCode, 409, idemReuse.body)
+  assert.equal(idemReuse.json().error.code, 'IDEMPOTENCY_KEY_REUSED')
+
+  // Listing/get/input routes report real task metadata and reject non-interactive input.
+  const listed = await read(app, tasksUrl)
+  assert.equal(listed.statusCode, 200, listed.body)
+  assert.ok(listed.json().data.items.length >= 5)
+  assert.ok(listed.json().data.items.every((item: any) => item.output === ''))
+  assert.ok(listed.json().data.items.some((item: any) => item.taskId === task.taskId))
+  assert.equal((await read(app, '/api/v1/studio/ssh-tasks/TASK-MISSING')).statusCode, 404)
+  const inputRejected = await write(app, 'POST', `/api/v1/studio/ssh-tasks/${task.taskId}/input`, { data: 'late' })
+  assert.equal(inputRejected.statusCode, 422, inputRejected.body)
+  assert.equal(inputRejected.json().error.code, 'INVALID_STATE_TRANSITION')
+
+  // Pure argv builder keeps keepalive + strict OpenSSH options and fixed command.
+  const taskArgs = buildSshTaskArgs(
+    hostForArgs(),
+    { knownHostsFile: knownHosts, connectTimeoutMs: 1000, keyPath: null, platform: process.platform },
+    'STUDIO_SSH_OP=task-run-pi; echo fixed',
+  )
+  assert.ok(hasOpt(taskArgs, 'StrictHostKeyChecking=yes'))
+  assert.ok(hasOpt(taskArgs, 'ServerAliveInterval=30'))
+  assert.equal(taskArgs.at(-1), 'STUDIO_SSH_OP=task-run-pi; echo fixed')
+  assert.ok(root.length > 0)
+})
+
+test('SSH remote tasks cancel/close/timeout, run concurrently and clean up on deletion, shutdown and restart', async (context) => {
+  const fixture = await createTaskFixture(context, { execTimeoutMs: 4000, taskTimeoutMs: 4000 })
+  const { app, db, records, remoteRoot, host, project, tasksUrl, runtime, knownHosts } = fixture
+
+  const startLongTask = async (url: string, body: Record<string, unknown>) => {
+    const response = await write(app, 'POST', url, body)
+    assert.equal(response.statusCode, 201, response.body)
+    const task = response.json().data
+    await waitForTaskOutput(app, task.taskId, 0, 'tick-')
+    const record = records().at(-1)!
+    assert.equal(typeof record.pid, 'number')
+    return { task, pid: record.pid! }
+  }
+
+  // Cancel kills the local ssh process tree and reports canceled.
+  const cancelStarted = await startLongTask(tasksUrl, {
+    engine: 'shell',
+    prompt: 'ENDLESS cancel task',
+    timeoutMs: 10000,
+  })
+  assert.ok(isProcessAlive(cancelStarted.pid))
+  const canceled = await write(app, 'POST', `/api/v1/studio/ssh-tasks/${cancelStarted.task.taskId}/cancel`, {})
+  assert.equal(canceled.statusCode, 200, canceled.body)
+  const canceledData = canceled.json().data
+  assert.equal(canceledData.state, 'canceled')
+  assert.ok(canceledData.endedAt)
+  await waitForProcessGone(cancelStarted.pid)
+  const cancelAfter = await read(app, `/api/v1/studio/ssh-tasks/${cancelStarted.task.taskId}?after=0`)
+  assert.equal(cancelAfter.json().data.state, 'canceled')
+
+  // Close terminates an active task and marks it closed.
+  const closeStarted = await startLongTask(tasksUrl, {
+    engine: 'pi',
+    prompt: 'ENDLESS close task',
+    timeoutMs: 10000,
+  })
+  const closed = await write(app, 'POST', `/api/v1/studio/ssh-tasks/${closeStarted.task.taskId}/close`, {})
+  assert.equal(closed.statusCode, 200, closed.body)
+  assert.equal(closed.json().data.state, 'closed')
+  await waitForProcessGone(closeStarted.pid)
+
+  // Timeout terminates the process tree and reports failed + timedOut.
+  const timeoutStartedAt = Date.now()
+  const timeoutCreate = await write(app, 'POST', tasksUrl, {
+    engine: 'dsh',
+    prompt: 'ENDLESS timeout task',
+    timeoutMs: 400,
+  })
+  assert.equal(timeoutCreate.statusCode, 201, timeoutCreate.body)
+  const timeoutId = timeoutCreate.json().data.taskId
+  await waitForTaskOutput(app, timeoutId, 0, 'tick-')
+  const timeoutPid = records().at(-1)!.pid
+  if (typeof timeoutPid === 'number') await waitForProcessGone(timeoutPid)
+  const timedOut = await waitForTaskTerminal(app, timeoutId, 3000)
+  const elapsed = Date.now() - timeoutStartedAt
+  assert.equal(timedOut.state, 'failed')
+  assert.equal(timedOut.timedOut, true)
+  assert.match(String(timedOut.reason), /超时/)
+  assert.ok(elapsed < 3000, `timeout took too long: ${elapsed}ms`)
+
+  // Concurrent tasks keep independent stdin/output/cursor state.
+  const concurrentPrompts = ['CHUNKED concurrent-A', 'CHUNKED concurrent-B', 'CHUNKED concurrent-C']
+  const concurrentEngines = ['pi', 'dsh', 'opencode'] as const
+  const beforeConcurrent = records().length
+  const concurrentResponses = await Promise.all(
+    concurrentPrompts.map((prompt, index) =>
+      write(app, 'POST', tasksUrl, { engine: concurrentEngines[index], prompt }),
+    ),
+  )
+  for (const response of concurrentResponses) assert.equal(response.statusCode, 201, response.body)
+  const concurrentIds = concurrentResponses.map((response) => response.json().data.taskId as string)
+  assert.equal(new Set(concurrentIds).size, 3)
+  const concurrentDone = await Promise.all(concurrentIds.map((id) => waitForTaskTerminal(app, id, 5000)))
+  for (let index = 0; index < concurrentDone.length; index += 1) {
+    const done = concurrentDone[index]
+    assert.equal(done.state, 'completed', JSON.stringify(done))
+    assert.ok(done.output.includes(`prompt=${concurrentPrompts[index]}`))
+    for (let other = 0; other < concurrentPrompts.length; other += 1) {
+      if (other !== index) assert.ok(!done.output.includes(`prompt=${concurrentPrompts[other]}`))
+    }
+    assert.equal(done.remotePath, '/srv/app')
+  }
+  assert.ok(records().length >= beforeConcurrent + 6, 'each concurrent task preflights and spawns independently')
+
+  // Project deletion terminates active tasks and removes task rows.
+  const projectTask = await startLongTask(tasksUrl, {
+    engine: 'shell',
+    prompt: 'ENDLESS project delete',
+    timeoutMs: 10000,
+  })
+  const deleteProject = await write(app, 'DELETE', `/api/v1/studio/ssh-projects/${project.projectId}`, {
+    expectedVersion: 1,
+  })
+  assert.equal(deleteProject.statusCode, 200, deleteProject.body)
+  await waitForProcessGone(projectTask.pid)
+  assert.equal((await read(app, `/api/v1/studio/ssh-tasks/${projectTask.task.taskId}`)).statusCode, 404)
+  const projectTaskRows = db
+    .prepare('SELECT COUNT(*) AS count FROM studio_ssh_tasks WHERE project_id = ?')
+    .get(project.projectId) as { count: number }
+  assert.equal(Number(projectTaskRows.count), 0)
+
+  // Host deletion terminates remaining host tasks and removes task rows.
+  const project2Created = await write(app, 'POST', `/api/v1/studio/ssh-hosts/${host.hostId}/projects`, {
+    name: 'Task App 2',
+    code: 'task-app2',
+    remotePath: '/srv/app',
+  })
+  assert.equal(project2Created.statusCode, 201, project2Created.body)
+  const project2 = project2Created.json().data
+  const hostTask = await startLongTask(`/api/v1/studio/ssh-projects/${project2.projectId}/tasks`, {
+    engine: 'shell',
+    prompt: 'ENDLESS host delete',
+    timeoutMs: 10000,
+  })
+  const deleteHost = await write(app, 'DELETE', `/api/v1/studio/ssh-hosts/${host.hostId}`, { expectedVersion: 1 })
+  assert.equal(deleteHost.statusCode, 200, deleteHost.body)
+  await waitForProcessGone(hostTask.pid)
+  assert.equal((await read(app, `/api/v1/studio/ssh-tasks/${hostTask.task.taskId}`)).statusCode, 404)
+  const hostTaskRows = db
+    .prepare('SELECT COUNT(*) AS count FROM studio_ssh_tasks WHERE host_id = ?')
+    .get(host.hostId) as { count: number }
+  assert.equal(Number(hostTaskRows.count), 0)
+
+  // Graceful shutdown marks interrupted tasks lost (never stays running).
+  const host2Created = await write(app, 'POST', '/api/v1/studio/ssh-hosts', {
+    name: 'task-host-2',
+    address: '10.0.0.71',
+    user: 'deploy',
+    auth: 'agent',
+    dir: '/srv',
+  })
+  assert.equal(host2Created.statusCode, 201, host2Created.body)
+  const host2 = host2Created.json().data
+  const project3Created = await write(app, 'POST', `/api/v1/studio/ssh-hosts/${host2.hostId}/projects`, {
+    name: 'Task App 3',
+    code: 'task-app3',
+    remotePath: '/srv/app',
+  })
+  assert.equal(project3Created.statusCode, 201, project3Created.body)
+  const project3 = project3Created.json().data
+  const shutdownTask = await startLongTask(`/api/v1/studio/ssh-projects/${project3.projectId}/tasks`, {
+    engine: 'shell',
+    prompt: 'ENDLESS shutdown task',
+    timeoutMs: 10000,
+  })
+  await runtime.closeAll()
+  await waitForProcessGone(shutdownTask.pid)
+  const shutdownAfter = await read(app, `/api/v1/studio/ssh-tasks/${shutdownTask.task.taskId}`)
+  assert.equal(shutdownAfter.statusCode, 200, shutdownAfter.body)
+  assert.equal(shutdownAfter.json().data.state, 'lost')
+
+  // Leftover running rows from a prior process are marked lost on runtime startup.
+  const now = new Date().toISOString()
+  db.prepare(
+    `INSERT INTO studio_ssh_tasks(
+      id, host_id, project_id, worktree_id, remote_path, engine, args_json, state,
+      exit_code, signal, reason, timed_out, output, seq, truncated, started_by,
+      started_at, ended_at, updated_at, timeout_ms
+    ) VALUES ('TASK-ORPHAN', ?, ?, NULL, '/srv/app', 'pi', '[]', 'running', NULL, NULL, NULL, 0,
+      'partial-output', 14, 0, 'operator', ?, NULL, ?, 300000)`,
+  ).run(host2.hostId, project3.projectId, now, now)
+  const restartedRuntime = new StudioSshRuntime({
+    db,
+    knownHostsFile: knownHosts,
+    execTimeoutMs: 1000,
+    env: {
+      FAKE_SSH_LOG: fixture.logPath,
+      FAKE_SSH_MODE_FILE: fixture.modeFile,
+      FAKE_SSH_REMOTE_ROOT: remoteRoot,
+    },
+  })
+  const orphan = restartedRuntime.getTask('TASK-ORPHAN', 0)
+  assert.equal(orphan.state, 'lost')
+  assert.match(String(orphan.reason), /重启|未知/)
+  assert.equal(orphan.output, 'partial-output')
+  const orphanRow = db.prepare('SELECT state, reason FROM studio_ssh_tasks WHERE id = ?').get('TASK-ORPHAN') as {
+    state: string
+    reason: string
+  }
+  assert.equal(orphanRow.state, 'lost')
+  assert.match(orphanRow.reason, /重启|未知/)
 })

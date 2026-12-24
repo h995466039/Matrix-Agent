@@ -398,6 +398,53 @@ export interface SshGitWorktreeAddInput {
   startPoint?: string | null
 }
 
+export type SshTaskEngine = 'pi' | 'dsh' | 'opencode' | 'git' | 'shell'
+
+export type SshTaskState =
+  | 'starting'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'closed'
+  | 'lost'
+
+export interface SshTask {
+  taskId: string
+  hostId: string
+  hostName: string
+  projectId: string
+  projectName: string
+  worktreeId: string | null
+  remotePath: string
+  engine: SshTaskEngine
+  args: string[]
+  state: SshTaskState
+  startedBy: string
+  startedAt: string
+  endedAt: string | null
+  exitCode: number | null
+  signal?: string | null
+  reason: string | null
+  timedOut: boolean
+  timeoutMs: number
+  durationMs: number | null
+  seq: number
+  next: number
+  after?: number
+  output: string
+  truncated: boolean
+}
+
+export interface SshTaskCreateInput {
+  worktreeId?: string | null
+  remotePath?: string | null
+  engine: SshTaskEngine
+  prompt?: string
+  args?: string[]
+  timeoutMs?: number
+}
+
 export function sshHostId(host: Pick<SshHost, 'id' | 'hostId'>): string {
   return host.hostId ?? host.id
 }
@@ -561,5 +608,25 @@ export const sshApi = {
     body: { root?: string; path: string; confirm: boolean; projectId?: string },
   ): Promise<SshGitWorktreeActionResult> {
     return write<SshGitWorktreeActionResult>('DELETE', `/studio/ssh-hosts/${enc(hostId)}/git/worktrees`, body)
+  },
+
+  listRemoteTasks(projectId: string): Promise<{ items: SshTask[] }> {
+    return request<{ items: SshTask[] }>(`/studio/ssh-projects/${enc(projectId)}/tasks`)
+  },
+
+  createRemoteTask(projectId: string, body: SshTaskCreateInput): Promise<SshTask> {
+    return write<SshTask>('POST', `/studio/ssh-projects/${enc(projectId)}/tasks`, body)
+  },
+
+  getRemoteTask(taskId: string, after = 0): Promise<SshTask> {
+    return request<SshTask>(`/studio/ssh-tasks/${enc(taskId)}?after=${Math.max(0, Math.floor(after))}`)
+  },
+
+  cancelRemoteTask(taskId: string): Promise<SshTask> {
+    return write<SshTask>('POST', `/studio/ssh-tasks/${enc(taskId)}/cancel`, {})
+  },
+
+  closeRemoteTask(taskId: string): Promise<SshTask> {
+    return write<SshTask>('POST', `/studio/ssh-tasks/${enc(taskId)}/close`, {})
   },
 }

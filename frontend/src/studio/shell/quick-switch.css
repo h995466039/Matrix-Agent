@@ -1,0 +1,169 @@
+/* QuickSwitch server-search states, type badges and responsive row metadata. */
+
+.quick-switch .modal-body {
+  overscroll-behavior: contain;
+}
+
+.quick-switch .switch-search-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 9px 12px 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.quick-switch .switch-search-note svg {
+  color: var(--accent);
+}
+
+.quick-switch .switch-search-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 10px 3px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.quick-switch .switch-search-error .flex {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quick-switch .switch-retry {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--elevated);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+#panel.quick-switch #matches .modal-row {
+  height: auto;
+  min-height: 47px;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  white-space: normal;
+}
+
+#panel.quick-switch #matches .modal-row .switch-mark {
+  flex: none;
+  margin-top: 2px;
+}
+
+#panel.quick-switch #matches .modal-row .stack {
+  min-width: 0;
+  gap: 2px;
+  line-height: 1.45;
+  overflow: visible;
+}
+
+#panel.quick-switch #matches .modal-row .stack b,
+#panel.quick-switch #matches .modal-row .stack small {
+  max-width: 100%;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+#panel.quick-switch #matches .modal-row .stack small {
+  line-height: 1.45;
+}
+
+.quick-switch .switch-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  flex: none;
+  max-width: 40%;
+  min-width: 0;
+  align-self: flex-start;
+}
+
+.quick-switch .switch-kind {
+  flex: none;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-switch .switch-meta .switch-status {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 440px) {
+  #panel.quick-switch {
+    width: calc(100% - 16px);
+    max-height: calc(100dvh - 24px);
+    margin-top: 6vh;
+  }
+
+  .quick-switch .modal-head {
+    padding: 10px 11px;
+    gap: 6px;
+  }
+
+  #panel.quick-switch #matches .modal-row {
+    gap: 7px;
+    padding: 7px 8px;
+  }
+
+  .quick-switch .switch-meta {
+    max-width: 38%;
+    gap: 4px;
+  }
+
+  .quick-switch .switch-kind {
+    padding-inline: 5px;
+  }
+
+  .quick-switch .switch-search-error {
+    margin-inline: 7px;
+  }
+
+  .quick-switch .modal-actions {
+    padding-inline: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #panel.quick-switch[open],
+  .quick-switch .studio-spin {
+    animation: none;
+  }
+}
+
+html[data-reduce-motion] #panel.quick-switch[open],
+html[data-reduce-motion] .quick-switch .studio-spin {
+  animation: none;
+}

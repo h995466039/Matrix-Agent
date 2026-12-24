@@ -15,6 +15,46 @@
   font: 500 11.5px/1.4 var(--mono);
 }
 
+.tw .tw-context {
+  margin-left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(100%, 320px);
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--base) 60%, var(--panel));
+}
+
+.tw .tw-context > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.tw .tw-context__branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-family: var(--mono);
+}
+
+.tw .tw-context__worktree {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tw .tw-worktree-pick .mt-select {
+  max-width: 240px;
+}
+
 .tw .tw-body {
   display: flex;
   flex-direction: column;
@@ -220,6 +260,22 @@
 
   .tw .tw-placeholder {
     padding: 18px 14px;
+  }
+}
+
+@container mt (max-width: 390px) {
+  .tw .tw-worktree-pick {
+    flex: 1 1 100%;
+  }
+
+  .tw .tw-worktree-pick .mt-select {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .tw .tw-context {
+    max-width: 100%;
   }
 }
 
