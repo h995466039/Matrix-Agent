@@ -4,7 +4,7 @@ import type { RelayDatabase } from '../db.js'
 import { parseJson } from '../util.js'
 import type { StudioReasoningEffort } from '../types/studio.js'
 import type { ReplyAdapterAttachment } from './reply-adapter.js'
-import { OPENCODE_GO_MODEL_ID } from './opencode-go-adapter.js'
+import { OPENCODE_GO_MODEL_ID, OPENCODE_GO_REASONING_OPTIONS } from './opencode-go-adapter.js'
 import {
   buildBodyWithInlineTextAttachments,
   isExecutableFilename,
@@ -253,7 +253,7 @@ export function resolveGenerationModel(
     // text-only CLI adapter, regardless of broader catalog metadata.
     mimeTypes = []
     maxBytes = 0
-    reasoningOptions = []
+    reasoningOptions = [...OPENCODE_GO_REASONING_OPTIONS]
     isFixture = false
   }
   return {

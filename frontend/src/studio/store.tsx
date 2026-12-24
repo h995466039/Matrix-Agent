@@ -64,7 +64,7 @@ import {
   EMPTY_MODEL_CATALOG,
   findOpenCodeGoTarget,
   isOpenCodeGoTarget,
-  OPENCODE_GO_LOGIN_GUIDE,
+  appendOpenCodeFailureGuide,
   pickPreferredTarget,
   resolveTargetSelection,
   restoredConversationTurn,
@@ -1989,7 +1989,7 @@ export class StudioStore {
       } else {
         this.pushToast(
           '发送失败',
-          openCodeFailure ? `${message} · ${OPENCODE_GO_LOGIN_GUIDE}` : message,
+          openCodeFailure ? appendOpenCodeFailureGuide(message, error) : message,
           'error',
         )
       }

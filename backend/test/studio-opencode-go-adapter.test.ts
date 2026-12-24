@@ -10,6 +10,8 @@ import {
   OPENCODE_GO_AGENT_ID,
   OPENCODE_GO_MODEL_ID,
   OPENCODE_GO_MODEL_REF,
+  OPENCODE_TEMP_UNAVAILABLE_CODE,
+  OPENCODE_TEMP_UNAVAILABLE_MESSAGE,
   OpenCodeGoReplyAdapter,
 } from '../src/studio/opencode-go-adapter.js'
 import { makeTempDir } from './helper.js'
@@ -45,6 +47,7 @@ function writeFixtureScript(
   const scriptPath = path.join(root, 'fake-opencode.mjs')
   const source = [
     "import fs from 'node:fs'",
+    "import path from 'node:path'",
     `const promptFile = ${JSON.stringify(promptFile)}`,
     "const input = fs.readFileSync(0, 'utf8')",
     "fs.writeFileSync(promptFile, input, 'utf8')",
@@ -97,7 +100,7 @@ function baseRequest(overrides: Partial<ReplyAdapterRequest> = {}): ReplyAdapter
       name: 'DeepSeek V4.1 Flash',
       mimeTypes: [],
       maxBytes: 0,
-      reasoningOptions: [],
+      reasoningOptions: ['low', 'medium', 'high'],
     },
     body: '请只回复：OK',
     history: [],
@@ -110,6 +113,26 @@ function assertNoSecrets(value: unknown, secrets: string[]): void {
   for (const secret of secrets) {
     assert.ok(!serialized.includes(secret), `leaked secret: ${secret}`)
   }
+}
+
+function useTempEnv(
+  context: { after: (fn: () => unknown) => void },
+  tempDir: string,
+): () => void {
+  const names = ['TEMP', 'TMP', 'TMPDIR']
+  const previous = new Map(names.map((name) => [name, process.env[name]]))
+  for (const name of names) process.env[name] = tempDir
+  let restored = false
+  const restore = () => {
+    if (restored) return
+    restored = true
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+  context.after(restore)
+  return restore
 }
 
 const SUCCESS_BEHAVIOR = `
@@ -217,6 +240,14 @@ test('OpenCode Go adapter invokes the fixed CLI safely, streams text, reports re
   assert.equal(captured.env.OPENCODE_CONFIG, undefined)
   assert.equal(captured.env.OPENCODE_CONFIG_CONTENT, undefined)
   assert.equal(captured.env.OPENCODE_PERMISSION, undefined)
+  const controlledTempDir = path.join(path.dirname(captured.cwd), 'tmp')
+  assert.equal(path.resolve(captured.env.TEMP ?? ''), controlledTempDir)
+  assert.equal(path.resolve(captured.env.TMP ?? ''), controlledTempDir)
+  assert.equal(path.resolve(captured.env.TMPDIR ?? ''), controlledTempDir)
+  const tempEnvKeys = Object.keys(captured.env).filter((name) =>
+    ['TEMP', 'TMP', 'TMPDIR'].includes(name.toUpperCase()),
+  )
+  assert.deepEqual(tempEnvKeys.toSorted(), ['TEMP', 'TMP', 'TMPDIR'])
   const serializedEnv = JSON.stringify(captured.env)
   for (const secret of [
     'studio-key-secret-fake',
@@ -319,13 +350,8 @@ test('OpenCode Go adapter rejects attachments, unsupported parameters and wrong 
       },
       code: 'CAPABILITY_UNSUPPORTED',
     },
-    { request: { reasoningEffort: 'low' }, code: 'CAPABILITY_UNSUPPORTED' },
-    { request: { reasoningEffort: 'medium' }, code: 'CAPABILITY_UNSUPPORTED' },
-    { request: { reasoningEffort: 'high' }, code: 'CAPABILITY_UNSUPPORTED' },
-    {
-      request: { reasoningEffort: 'extreme' as any },
-      code: 'INVALID_REQUEST',
-    },
+    { request: { reasoningEffort: 'extreme' as any }, code: 'INVALID_REQUEST' },
+    { request: { reasoningEffort: 'max' as any }, code: 'INVALID_REQUEST' },
     { request: { body: '   ' }, code: 'INVALID_REQUEST' },
   ]
   for (const entry of cases) {
@@ -340,6 +366,243 @@ test('OpenCode Go adapter rejects attachments, unsupported parameters and wrong 
     )
   }
   assert.equal(spawns, 0)
+})
+
+test('OpenCode Go adapter maps Studio reasoning effort to CLI model variants and omits suffix for auto', async (context) => {
+  const root = makeTempDir('relay-opencode-go-adapter-variants-')
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const promptFile = path.join(root, 'prompt.txt')
+  const scriptPath = writeFixtureScript(
+    root,
+    promptFile,
+    `
+emit({ type: 'step_start', timestamp: 1, sessionID: 'ses_variant' })
+emit({ type: 'text', timestamp: 2, sessionID: 'ses_variant', part: { id: 'p1', type: 'text', text: 'OK' } })
+emit({
+  type: 'step_finish',
+  timestamp: 3,
+  sessionID: 'ses_variant',
+  part: { id: 'p2', type: 'step-finish', tokens: { input: 4, output: 1, cache: { read: 0 } } },
+})
+`,
+  )
+  const captures: CapturedSpawn[] = []
+  const adapter = new OpenCodeGoReplyAdapter({
+    spawnProcess: createFakeSpawn(captures, scriptPath, promptFile),
+  })
+  const cases: Array<{ effort: ReplyAdapterRequest['reasoningEffort']; expected: string }> = [
+    { effort: undefined, expected: OPENCODE_GO_MODEL_REF },
+    { effort: 'auto', expected: OPENCODE_GO_MODEL_REF },
+    { effort: 'low', expected: `${OPENCODE_GO_MODEL_REF}#low` },
+    { effort: 'medium', expected: `${OPENCODE_GO_MODEL_REF}#high` },
+    { effort: 'high', expected: `${OPENCODE_GO_MODEL_REF}#max` },
+  ]
+  for (const entry of cases) {
+    const result = await adapter.generate(
+      baseRequest(entry.effort === undefined ? {} : { reasoningEffort: entry.effort }),
+      new AbortController().signal,
+      () => {},
+    )
+    assert.equal(result.text, 'OK')
+    assert.equal(result.usage.inputTokens, 4)
+    assert.equal(result.usage.outputTokens, 1)
+    assert.equal(result.usage.source, 'provider')
+    const captured = captures.at(-1)!
+    assert.equal(captured.args[captured.args.indexOf('--model') + 1], entry.expected)
+    const config = JSON.parse(captured.configContent!) as any
+    assert.equal(
+      config.agents[OPENCODE_GO_AGENT_ID].system,
+      'You are a text-only assistant. No tools, files, repositories, or external services are available. Answer the user message directly in plain text.',
+    )
+    assert.deepEqual(config.permissions, [{ action: '*', resource: '*', effect: 'deny' }])
+    assert.equal(fs.existsSync(path.dirname(captured.cwd)), false, 'temporary root must be removed')
+  }
+  assert.equal(captures.length, cases.length)
+  assert.ok(
+    !captures[0]!.args.some((arg) => arg.includes('#')),
+    'auto/undefined must not append a variant suffix',
+  )
+})
+
+test('OpenCode Go adapter forces controlled TEMP/TMP/TMPDIR for the CLI even when parent temp is a file', async (context) => {
+  const root = makeTempDir('relay-opencode-go-adapter-cli-temp-')
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dataDir = path.join(root, 'data')
+  const badParentTemp = path.join(root, 'temp-is-a-file')
+  fs.writeFileSync(badParentTemp, 'not a directory', 'utf8')
+  const restoreTemp = useTempEnv(context, badParentTemp)
+  const promptFile = path.join(root, 'prompt.txt')
+  const scriptPath = writeFixtureScript(
+    root,
+    promptFile,
+    `
+const tempValues = [process.env.TEMP, process.env.TMP, process.env.TMPDIR]
+if (tempValues.some((value) => !value)) throw new Error('missing controlled temp env')
+const resolvedTemps = new Set(tempValues.map((value) => path.resolve(value)))
+if (resolvedTemps.size !== 1) throw new Error('TEMP/TMP/TMPDIR must point to one controlled directory')
+const opencodeTempDir = path.join(process.env.TEMP, 'opencode')
+fs.mkdirSync(opencodeTempDir, { recursive: true })
+fs.writeFileSync(path.join(opencodeTempDir, 'probe.txt'), 'ok', 'utf8')
+emit({ type: 'text', timestamp: 1, sessionID: 'ses_temp_env', part: { id: 'p1', type: 'text', text: 'TEMP_OK' } })
+emit({
+  type: 'step_finish',
+  timestamp: 2,
+  sessionID: 'ses_temp_env',
+  part: { id: 'p2', type: 'step-finish', tokens: { input: 6, output: 2, cache: { read: 0 } } },
+})
+`,
+  )
+  const captures: CapturedSpawn[] = []
+  const adapter = new OpenCodeGoReplyAdapter({
+    dataDir,
+    spawnProcess: createFakeSpawn(captures, scriptPath, promptFile),
+  })
+  let result
+  try {
+    result = await adapter.generate(baseRequest(), new AbortController().signal, () => {})
+  } finally {
+    restoreTemp()
+  }
+  assert.equal(result.text, 'TEMP_OK')
+  assert.equal(captures.length, 1)
+  const captured = captures[0]!
+  const workspaceRoot = path.dirname(captured.cwd)
+  const controlledTempDir = path.join(workspaceRoot, 'tmp')
+  assert.equal(path.resolve(captured.env.TEMP ?? ''), controlledTempDir)
+  assert.equal(path.resolve(captured.env.TMP ?? ''), controlledTempDir)
+  assert.equal(path.resolve(captured.env.TMPDIR ?? ''), controlledTempDir)
+  assert.notEqual(path.resolve(captured.env.TEMP ?? ''), path.resolve(badParentTemp))
+  assert.equal(fs.existsSync(controlledTempDir), false, 'workspace tmp/opencode must be cleaned with root')
+  assert.equal(fs.existsSync(workspaceRoot), false, 'temporary root must be removed')
+  assert.equal(fs.existsSync(badParentTemp), true, 'parent temp file is untouched')
+  assert.equal(fs.statSync(badParentTemp).isFile(), true)
+})
+
+test('OpenCode Go adapter prefers dataDir/tmp and succeeds even when TEMP is unusable', async (context) => {
+  const root = makeTempDir('relay-opencode-go-adapter-datadir-')
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dataDir = path.join(root, 'data')
+  const unusableTemp = path.join(root, 'missing-temp-parent', 'tmp')
+  const restoreTemp = useTempEnv(context, unusableTemp)
+  const promptFile = path.join(root, 'prompt.txt')
+  const scriptPath = writeFixtureScript(
+    root,
+    promptFile,
+    `
+emit({ type: 'text', timestamp: 1, sessionID: 'ses_data', part: { id: 'p1', type: 'text', text: 'DATA' } })
+`,
+  )
+  const captures: CapturedSpawn[] = []
+  const warnings: unknown[] = []
+  const adapter = new OpenCodeGoReplyAdapter({
+    dataDir,
+    spawnProcess: createFakeSpawn(captures, scriptPath, promptFile),
+    logger: { warn: (obj) => warnings.push(obj) },
+  })
+  try {
+    const result = await adapter.generate(
+      baseRequest({ reasoningEffort: 'low' }),
+      new AbortController().signal,
+      () => {},
+    )
+    assert.equal(result.text, 'DATA')
+  } finally {
+    restoreTemp()
+  }
+  assert.equal(captures.length, 1)
+  const captured = captures[0]!
+  const expectedTempRoot = path.join(dataDir, 'tmp')
+  assert.equal(path.dirname(path.dirname(captured.cwd)), expectedTempRoot)
+  assert.ok(captured.cwd.startsWith(expectedTempRoot + path.sep))
+  assert.equal(fs.existsSync(expectedTempRoot), true)
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(expectedTempRoot).mode & 0o777, 0o700)
+    assert.equal(fs.statSync(path.dirname(captured.cwd)).mode & 0o777, 0o700)
+  }
+  assert.equal(fs.existsSync(path.dirname(captured.cwd)), false, 'temporary root must be removed')
+  assert.deepEqual(warnings, [])
+})
+
+test('OpenCode Go adapter falls back to os.tmpdir when dataDir/tmp is unusable and sanitizes failure logs', async (context) => {
+  const root = makeTempDir('relay-opencode-go-adapter-fallback-')
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const blocker = path.join(root, 'not-a-directory')
+  fs.writeFileSync(blocker, 'blocker', 'utf8')
+  const fallbackTemp = path.join(root, 'os-temp')
+  fs.mkdirSync(fallbackTemp, { recursive: true })
+  const restoreTemp = useTempEnv(context, fallbackTemp)
+  const promptFile = path.join(root, 'prompt.txt')
+  const scriptPath = writeFixtureScript(
+    root,
+    promptFile,
+    `
+emit({ type: 'text', timestamp: 1, sessionID: 'ses_fallback', part: { id: 'p1', type: 'text', text: 'FALLBACK' } })
+`,
+  )
+  const captures: CapturedSpawn[] = []
+  const warnings: unknown[] = []
+  const adapter = new OpenCodeGoReplyAdapter({
+    dataDir: blocker,
+    spawnProcess: createFakeSpawn(captures, scriptPath, promptFile),
+    logger: { warn: (obj) => warnings.push(obj) },
+  })
+  let result
+  try {
+    result = await adapter.generate(baseRequest(), new AbortController().signal, () => {})
+  } finally {
+    restoreTemp()
+  }
+  assert.equal(result.text, 'FALLBACK')
+  assert.equal(captures.length, 1)
+  const captured = captures[0]!
+  assert.equal(path.dirname(path.dirname(captured.cwd)), fallbackTemp)
+  assert.equal(fs.existsSync(path.dirname(captured.cwd)), false)
+  assert.equal(warnings.length, 1)
+  const logged = JSON.stringify(warnings)
+  assert.match(logged, /dataDir/)
+  assert.match(logged, /ENOTDIR|EEXIST|ENOENT/)
+  assert.ok(!logged.includes(root), 'failure logs must not contain raw paths')
+  assert.ok(!logged.includes('blocker'), 'failure logs must not contain raw filesystem messages')
+})
+
+test('OpenCode Go adapter reports a clear temp-unavailable error when every candidate fails', async (context) => {
+  const root = makeTempDir('relay-opencode-go-adapter-tempfail-')
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const blocker = path.join(root, 'not-a-directory')
+  fs.writeFileSync(blocker, 'blocker', 'utf8')
+  const restoreTemp = useTempEnv(context, path.join(blocker, 'missing-temp'))
+  let spawns = 0
+  const warnings: unknown[] = []
+  const adapter = new OpenCodeGoReplyAdapter({
+    dataDir: blocker,
+    spawnProcess: () => {
+      spawns += 1
+      throw new Error('must not spawn without a temp workspace')
+    },
+    logger: { warn: (obj) => warnings.push(obj) },
+  })
+  try {
+    await assert.rejects(
+      () => adapter.generate(baseRequest(), new AbortController().signal, () => {}),
+      (error: unknown) => {
+        assert.ok(error instanceof ReplyAdapterError)
+        assert.equal(error.code, OPENCODE_TEMP_UNAVAILABLE_CODE)
+        assert.equal(error.code, 'OPENCODE_TEMP_UNAVAILABLE')
+        assert.equal(error.message, OPENCODE_TEMP_UNAVAILABLE_MESSAGE)
+        assert.match(error.message, /无法创建 OpenCode 临时工作目录/)
+        assert.match(error.message, /权限|磁盘空间/)
+        assert.ok(!/未安装|未登录/.test(error.message))
+        return true
+      },
+    )
+  } finally {
+    restoreTemp()
+  }
+  assert.equal(spawns, 0)
+  assert.ok(warnings.length >= 1)
+  const logged = JSON.stringify(warnings)
+  assert.ok(!logged.includes(root), 'failure logs must not contain raw paths')
+  assert.match(logged, /ENOENT|ENOTDIR|EEXIST/)
 })
 
 test('OpenCode Go adapter rejects pre-aborted signals before spawning', async () => {

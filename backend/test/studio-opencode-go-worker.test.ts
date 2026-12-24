@@ -269,7 +269,7 @@ test('OpenCode Go fixed model routes to the dedicated adapter with filtered mult
   assert.equal(realReplies.length, 3)
 })
 
-test('OpenCode Go fixed model rejects unsupported images/reasoning and inlines selected small text attachments', async (context) => {
+test('OpenCode Go fixed model supports reasoning effort, rejects unsupported images and inlines selected small text attachments', async (context) => {
   const requests: ReplyAdapterRequest[] = []
   const spy: ReplyAdapter = {
     name: 'opencode-go-text-attachment-spy',
@@ -300,7 +300,7 @@ test('OpenCode Go fixed model rejects unsupported images/reasoning and inlines s
   assert.equal(imageRejected.response.statusCode, 422)
   assert.equal(imageRejected.response.json().error.code, 'CAPABILITY_UNSUPPORTED')
 
-  const reasoningRejected = await submitInput(app, conversationId, {
+  const reasoningAccepted = await submitInput(app, conversationId, {
     expectedConversationRevision: 0,
     input: {
       clientId: 'reason-1',
@@ -311,13 +311,15 @@ test('OpenCode Go fixed model rejects unsupported images/reasoning and inlines s
       reasoningEffort: 'high',
     },
   })
-  assert.equal(reasoningRejected.response.statusCode, 422)
-  assert.equal(reasoningRejected.response.json().error.code, 'CAPABILITY_UNSUPPORTED')
-  assert.equal(requests.length, 0)
+  assert.ok(reasoningAccepted.receipt, reasoningAccepted.response.body)
+  const reasoningCompleted = await waitReceiptState(app, conversationId, 'reason-1', ['completed'])
+  assert.equal(reasoningCompleted.generation.state, 'completed')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]!.reasoningEffort, 'high')
 
   const textFile = await uploadFile(app, conversationId, 'notes.txt', 'text/plain', Buffer.from('hello'))
   const textAccepted = await submitInput(app, conversationId, {
-    expectedConversationRevision: 0,
+    expectedConversationRevision: 1,
     input: {
       clientId: 'text-1',
       body: '带文本附件',
@@ -330,14 +332,15 @@ test('OpenCode Go fixed model rejects unsupported images/reasoning and inlines s
   assert.ok(textAccepted.receipt)
   const completed = await waitReceiptState(app, conversationId, 'text-1', ['completed'])
   assert.equal(completed.generation.state, 'completed')
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0]!.attachments, undefined)
-  assert.match(requests[0]!.body, /hello/)
-  assert.match(requests[0]!.body, /用户选择的文本\/代码附件/)
-  assert.match(requests[0]!.body, /云端/)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1]!.attachments, undefined)
+  assert.match(requests[1]!.body, /hello/)
+  assert.match(requests[1]!.body, /用户选择的文本\/代码附件/)
+  assert.match(requests[1]!.body, /云端/)
 
-  // Even if a stale or manually edited catalog row claims vision/reasoning,
-  // the fixed model stays text-only and non-reasoning in generation context.
+  // Even if a stale or manually edited catalog row claims vision or different
+  // reasoning options, the fixed model stays text-only with its fixed options
+  // in generation context.
   db.prepare('UPDATE studio_models SET limits_json = ? WHERE id = ?').run(
     JSON.stringify({
       name: 'Tampered',
@@ -353,7 +356,7 @@ test('OpenCode Go fixed model rejects unsupported images/reasoning and inlines s
   assert.equal(model.isFixture, false)
   assert.deepEqual(model.mimeTypes, [])
   assert.equal(model.maxBytes, 0)
-  assert.deepEqual(model.reasoningOptions, [])
+  assert.deepEqual(model.reasoningOptions, ['low', 'medium', 'high'])
   assert.equal(model.contextWindow, 16_384)
 })
 

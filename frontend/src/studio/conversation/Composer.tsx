@@ -123,7 +123,7 @@ import {
   isDirectOpenCodeGoTarget,
   isReadOnlyProjection,
   restoredConversationTurn,
-  OPENCODE_GO_LOGIN_GUIDE,
+  openCodeFailureGuide,
   OPENCODE_GO_SOURCE_LABEL,
   openCodeGoDisplayName,
   patchForTargetSelection,
@@ -2207,6 +2207,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : !target && !readOnly
       ? '没有可用目标，请先在设置中配置模型、引擎、Agent 或 Bot。'
       : ''
+  const feedbackGuide =
+    lastError && targetSource.isOpenCodeGo ? openCodeFailureGuide(lastError) : null
   const replyQueueMode =
     !isDraft &&
     effectiveRoute === 'reply' &&
@@ -2431,8 +2433,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       {feedback ? (
         <div className="feedback conv-feedback" role="status">
           {feedback}
-          {lastError && targetSource.isOpenCodeGo ? (
-            <span className="conv-guide"> {OPENCODE_GO_LOGIN_GUIDE}</span>
+          {feedbackGuide ? (
+            <span className="conv-guide"> {feedbackGuide}</span>
           ) : null}
         </div>
       ) : null}

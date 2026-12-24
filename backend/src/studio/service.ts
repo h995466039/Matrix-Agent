@@ -74,6 +74,7 @@ interface StudioServiceDeps {
   conversations?: WorkConversationService
   logger?: StudioLogger
   chunkDelayMs?: number
+  dataDir?: string
 }
 
 const ACTIVE_GENERATION_STATES = ['queued', 'streaming', 'stopping'] as const
@@ -139,6 +140,7 @@ export class StudioService {
       journal: this.journal,
       logger: this.logger,
       ...(deps.chunkDelayMs !== undefined ? { chunkDelayMs: deps.chunkDelayMs } : {}),
+      ...(deps.dataDir !== undefined ? { dataDir: deps.dataDir } : {}),
     })
   }
 

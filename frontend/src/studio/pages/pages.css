@@ -805,3 +805,70 @@
 .ow-task .dt-head .pref-switch {
   margin-left: 2px;
 }
+
+/* ---------------------------------------------- page / list motion details */
+
+@keyframes page-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes af-event-in {
+  from {
+    opacity: 0;
+    transform: translateX(-5px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .lib-index .lib-entry {
+    animation: page-row-in 0.22s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) .page-auto-list .dt-item,
+  :root:not([data-reduce-motion]) .ow-records .dt-run {
+    animation: page-row-in 0.22s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) .page-auto-list .dt-item:nth-child(2),
+  :root:not([data-reduce-motion]) .ow-records .dt-run:nth-child(2) {
+    animation-delay: 25ms;
+  }
+
+  :root:not([data-reduce-motion]) .page-auto-list .dt-item:nth-child(3),
+  :root:not([data-reduce-motion]) .ow-records .dt-run:nth-child(3) {
+    animation-delay: 50ms;
+  }
+
+  :root:not([data-reduce-motion]) .page-auto-list .dt-item:nth-child(4),
+  :root:not([data-reduce-motion]) .ow-records .dt-run:nth-child(4) {
+    animation-delay: 75ms;
+  }
+
+  :root:not([data-reduce-motion]) .page-auto-list .dt-item:nth-child(n + 5),
+  :root:not([data-reduce-motion]) .ow-records .dt-run:nth-child(n + 5) {
+    animation-delay: 100ms;
+  }
+
+  :root:not([data-reduce-motion]) .af-pane .af-events .af-event {
+    animation: af-event-in 0.2s var(--ease) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-index .lib-entry,
+  .page-auto-list .dt-item,
+  .ow-records .dt-run,
+  .af-pane .af-events .af-event {
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] .lib-index .lib-entry,
+:root[data-reduce-motion] .page-auto-list .dt-item,
+:root[data-reduce-motion] .ow-records .dt-run,
+:root[data-reduce-motion] .af-pane .af-events .af-event {
+  animation: none !important;
+}

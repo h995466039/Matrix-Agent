@@ -84,7 +84,7 @@ test('new catalog idempotently seeds the fixed OpenCode Go model without faking 
   assert.deepEqual(descriptor.mimeTypes, [])
   assert.equal(descriptor.maxBytes, 0)
   assert.equal(descriptor.contextWindow, 131_072)
-  assert.deepEqual(descriptor.reasoningOptions, [])
+  assert.deepEqual(descriptor.reasoningOptions, ['low', 'medium', 'high'])
 
   const models = dataOf(await read(app, '/api/v1/studio/models')).items
   const model = models.find((item: any) => item.id === OPENCODE_GO_MODEL_ID)
@@ -103,7 +103,7 @@ test('new catalog idempotently seeds the fixed OpenCode Go model without faking 
   assert.equal(model.probe.state, 'stale')
   assert.equal(model.probe.checkedAt, null)
   assert.equal(model.vision, false)
-  assert.equal(model.reasoning, false)
+  assert.equal(model.reasoning, true)
   assert.equal(model.reasoningEffort, undefined)
   assert.equal(model.contextWindow, 131_072)
   assert.ok(!JSON.stringify({ target, model }).includes('fixture'))
@@ -120,7 +120,7 @@ test('new catalog idempotently seeds the fixed OpenCode Go model without faking 
   assert.equal(row.enabled, 1)
   const limits = JSON.parse(row.limits_json)
   assert.equal(limits.vision, false)
-  assert.equal(limits.reasoning, false)
+  assert.equal(limits.reasoning, true)
   assert.equal(limits.reasoningEffort, null)
   assert.deepEqual(limits.mimeTypes, [])
   assert.equal(limits.maxBytes, 0)
@@ -218,6 +218,83 @@ test('old databases receive the fixed model idempotently and keep user-disabled 
   assert.equal(disabledTarget.enabled, 0)
   assert.equal(disabledTarget.name, 'DeepSeek V4.1 Flash')
   assert.equal(disabledTarget.bio, 'OpenCode Go · 本机登录 · 云端生成')
+
+  // A legacy disabled row with old non-reasoning limits/config is repaired
+  // in place without re-enabling it or creating a new version.
+  services.db
+    .prepare('UPDATE studio_models SET limits_json = ? WHERE id = ? AND version = 2')
+    .run(
+      JSON.stringify({
+        name: 'DeepSeek V4.1 Flash',
+        contextWindow: 131_072,
+        vision: false,
+        reasoning: false,
+        reasoningEffort: null,
+        mimeTypes: [],
+        maxBytes: 0,
+        routes: ['reply'],
+        stream: 'token',
+        canAbort: true,
+      }),
+      OPENCODE_GO_MODEL_ID,
+    )
+  services.db
+    .prepare(
+      `UPDATE studio_targets SET config_json = ?
+       WHERE kind = 'model' AND id = ? AND version = 2`,
+    )
+    .run(
+      JSON.stringify({
+        routes: ['reply'],
+        reason: null,
+        models: [
+          {
+            id: OPENCODE_GO_MODEL_ID,
+            version: 2,
+            name: 'DeepSeek V4.1 Flash',
+            routes: ['reply'],
+            stream: 'token',
+            canAbort: true,
+            mimeTypes: [],
+            maxBytes: 0,
+            contextWindow: 131_072,
+            reasoningOptions: [],
+          },
+        ],
+      }),
+      OPENCODE_GO_MODEL_ID,
+    )
+  const revisionBeforeLegacyRepair = catalogRevision(services.db)
+  seedStudioCatalog(services.db)
+  const repairedLegacyModel = services.db
+    .prepare('SELECT * FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1')
+    .get(OPENCODE_GO_MODEL_ID) as any
+  assert.equal(Number(repairedLegacyModel.version), 2)
+  assert.equal(Number(repairedLegacyModel.enabled), 0)
+  const repairedLegacyLimits = JSON.parse(repairedLegacyModel.limits_json)
+  assert.equal(repairedLegacyLimits.reasoning, true)
+  assert.equal(repairedLegacyLimits.reasoningEffort, null)
+  const repairedLegacyTarget = services.db
+    .prepare(
+      `SELECT * FROM studio_targets
+       WHERE kind = 'model' AND id = ? ORDER BY version DESC LIMIT 1`,
+    )
+    .get(OPENCODE_GO_MODEL_ID) as any
+  assert.equal(Number(repairedLegacyTarget.version), 2)
+  assert.equal(Number(repairedLegacyTarget.enabled), 0)
+  const repairedLegacyConfig = JSON.parse(repairedLegacyTarget.config_json)
+  assert.deepEqual(repairedLegacyConfig.models[0].reasoningOptions, ['low', 'medium', 'high'])
+  const revisionAfterLegacyRepair = catalogRevision(services.db)
+  assert.ok(revisionAfterLegacyRepair > revisionBeforeLegacyRepair)
+  seedStudioCatalog(services.db)
+  seedStudioCatalog(services.db)
+  assert.equal(catalogRevision(services.db), revisionAfterLegacyRepair)
+  const repairedLegacyModelApi = dataOf(
+    await read(app, `/api/v1/studio/models/${OPENCODE_GO_MODEL_ID}`),
+  ).item
+  assert.equal(repairedLegacyModelApi.version, 2)
+  assert.equal(repairedLegacyModelApi.enabled, false)
+  assert.equal(repairedLegacyModelApi.reasoning, true)
 
   // Re-enabling is explicit and remains supported.
   const reenabled = dataOf(
@@ -344,7 +421,7 @@ test('reserved fixed model ID cannot be impersonated and catalog repair never fa
   assert.equal(repaired.enabled, 0)
   const repairedLimits = JSON.parse(repaired.limits_json)
   assert.equal(repairedLimits.vision, false)
-  assert.equal(repairedLimits.reasoning, false)
+  assert.equal(repairedLimits.reasoning, true)
   assert.equal(repairedLimits.reasoningEffort, null)
   assert.deepEqual(repairedLimits.routes, ['reply'])
   assert.deepEqual(repairedLimits.mimeTypes, [])
@@ -353,13 +430,15 @@ test('reserved fixed model ID cannot be impersonated and catalog repair never fa
   assert.equal(repairedProbe.source, undefined)
   const repairedTarget = services.db
     .prepare(
-      `SELECT name, bio, enabled FROM studio_targets
+      `SELECT name, bio, enabled, config_json FROM studio_targets
        WHERE kind = 'model' AND id = ? ORDER BY version DESC LIMIT 1`,
     )
     .get(OPENCODE_GO_MODEL_ID) as any
   assert.equal(repairedTarget.name, 'DeepSeek V4.1 Flash')
   assert.equal(repairedTarget.bio, 'OpenCode Go · 本机登录 · 云端生成')
   assert.equal(repairedTarget.enabled, 0)
+  const repairedTargetConfig = JSON.parse(repairedTarget.config_json)
+  assert.deepEqual(repairedTargetConfig.models[0].reasoningOptions, ['low', 'medium', 'high'])
   const revisionAfterRepair = dataOf(await read(app, '/api/v1/studio/capabilities')).catalogRevision
   assert.ok(revisionAfterRepair > revisionBeforeRepair)
   seedStudioCatalog(services.db)

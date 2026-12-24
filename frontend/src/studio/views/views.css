@@ -497,10 +497,12 @@
 
 .ev-progress > i {
   display: block;
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   border-radius: inherit;
   background: var(--ok);
-  transition: width 0.3s var(--ease);
+  transition: transform 0.3s var(--ease);
 }
 
 .ev-progress--active > i {
@@ -3904,5 +3906,45 @@
 :root[data-reduce-motion] .ev-note-jump,
 :root[data-reduce-motion] .ev-note-actions .ev-btn {
   transition: none !important;
+  animation: none !important;
+}
+
+/* ------------------------------------------------- live motion (team views) */
+
+@keyframes ev-dot-pulse {
+  50% {
+    transform: scale(1.35);
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .ev-status-dot.is-live,
+  :root:not([data-reduce-motion]) .ev-status-dot.is-active {
+    animation: ev-dot-pulse 1.8s ease-in-out infinite;
+  }
+
+  :root:not([data-reduce-motion]) .ev-root .lanes .lane[data-live='true'] .mx-owner small::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: middle;
+    animation: ev-dot-pulse 1.8s ease-in-out infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ev-status-dot,
+  .ev-root .lanes .lane[data-live='true'] .mx-owner small::before {
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] .ev-status-dot,
+:root[data-reduce-motion] .ev-root .lanes .lane[data-live='true'] .mx-owner small::before {
   animation: none !important;
 }

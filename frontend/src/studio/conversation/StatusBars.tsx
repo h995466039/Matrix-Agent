@@ -17,9 +17,9 @@ import {
   ACTION_LABEL,
   GEN_STATE_LABEL,
   INPUT_STATE_LABEL,
-  OPENCODE_GO_LOGIN_GUIDE,
   formatDuration,
   isReadOnlyProjection,
+  openCodeFailureGuide,
   projectionUsesOpenCodeGo,
 } from './helpers'
 
@@ -52,9 +52,14 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
   const activeLike = NON_TERMINAL_STATES.includes(state)
   const label = GEN_STATE_LABEL[state] ?? state
   const errorMessage = generation.error?.message?.trim() ?? ''
-  const showOpenCodeGuide =
+  const openCodeFailureGuideText =
     (state === 'failed' || state === 'interrupted') &&
     projectionUsesOpenCodeGo(projection, targets, modelCatalog)
+      ? openCodeFailureGuide({
+          code: generation.error?.code,
+          message: errorMessage,
+        })
+      : null
   const canStop = activeLike && !readOnly
   const canRegenerate =
     !active &&
@@ -104,8 +109,8 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
             {errorMessage}
           </span>
         ) : null}
-        {showOpenCodeGuide ? (
-          <span className="conv-genbar-guide conv-guide">{OPENCODE_GO_LOGIN_GUIDE}</span>
+        {openCodeFailureGuideText ? (
+          <span className="conv-genbar-guide conv-guide">{openCodeFailureGuideText}</span>
         ) : null}
         {duration ? <span className="conv-genbar-meta">用时 {duration}</span> : null}
       </div>

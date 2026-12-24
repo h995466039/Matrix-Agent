@@ -402,6 +402,7 @@ function StarLens({
   const gate = gateDisplay(projection)
   const bridge = bridgeDisplay(projection)
   const live = activeAttempts(projection).length > 0
+  const motionKey = `${projection.conversation.id}:${live ? 'live' : 'idle'}`
   const selectedKey =
     selection?.conversationId === projection.conversation.id ? selection.nodeKey : null
 
@@ -430,6 +431,7 @@ function StarLens({
           detail: `计划 ${progress.done}/${progress.total}`,
         }}
         live={live}
+        motionKey={motionKey}
         selectedKey={selectedKey}
         onSelect={inspect}
         onOpenTrace={() => {
@@ -800,9 +802,19 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
             return Number.isFinite(time)
           })
           const ink = inkClass(index)
+          const laneStatus = projectNodeStatus(node, projection, activeIds)
+          const laneAttempts = sortedAttempts(attemptsForNode(node, projection.attempts, laneStatus.steps))
+          const laneLive =
+            laneStatus.tone === 'active' ||
+            laneAttempts.some((attempt) => attempt.outcome === 'pending' || activeIds.has(attempt.id))
           return (
             <Fragment key={node.key}>
-              <div className={`lane ev-ink--${ink}`} data-ink={ink} role="listitem">
+              <div
+                className={`lane ev-ink--${ink}`}
+                data-ink={ink}
+                data-live={laneLive ? 'true' : undefined}
+                role="listitem"
+              >
                 <button
                   type="button"
                   className="mx-owner"
@@ -847,6 +859,7 @@ function SwarmLens({ projection, nodes }: { projection: ConversationProjection; 
                         type="button"
                         className={`mx-run ${toneClass}`}
                         data-ink={ink}
+                        data-live={running ? 'true' : undefined}
                         style={{ gridColumn: `${columnOf(startMs)} / span ${span}` }}
                         title={`${node.projectCode} #${attempt.attemptNo} · ${attemptOutcomeLabel(attempt.outcome)}`}
                         onClick={() => {
@@ -1296,6 +1309,7 @@ function MapLens({
           : 'idle'
     : 'idle'
   const stageHeight = Math.max(330, nodes.length * 118 + 70)
+  const nodeStatuses = nodes.map((node) => projectNodeStatus(node, projection, activeIds))
 
   return (
     <div className="ev-map-view">
@@ -1318,10 +1332,15 @@ function MapLens({
                 const yPercent = mapNodeYPercent(index, nodes.length)
                 const y = yPercent * 5
                 const ink = inkClass(index)
+                const live = nodeStatuses[index]?.tone === 'active'
+                const edgePath = `M 120 250 C 230 250, 270 ${y}, 360 ${y}`
+                const outputPath = `M 640 ${y} C 730 ${y}, 770 250, 880 250`
                 return (
-                  <g key={`map-edge-${index}`} className={`ev-edge-group ev-ink--${ink}`}>
-                    <path className="ev-edge" d={`M 120 250 C 230 250, 270 ${y}, 360 ${y}`} />
-                    <path className="ev-edge ev-edge--dashed" d={`M 640 ${y} C 730 ${y}, 770 250, 880 250`} />
+                  <g key={`map-edge-${index}`} className={`ev-edge-group ev-ink--${ink}${live ? ' is-live' : ''}`}>
+                    <path className="ev-edge" d={edgePath} />
+                    {live ? <path className="ev-edge ev-edge-pulse" d={edgePath} pathLength={100} /> : null}
+                    <path className="ev-edge ev-edge--dashed" d={outputPath} />
+                    {live ? <path className="ev-edge ev-edge-pulse" d={outputPath} pathLength={100} /> : null}
                   </g>
                 )
               })}
@@ -1379,7 +1398,7 @@ function MapLens({
 
             {nodes.map((node, index) => {
               const yPercent = mapNodeYPercent(index, nodes.length)
-              const status = projectNodeStatus(node, projection, activeIds)
+              const status = nodeStatuses[index]!
               const binding = bindingForProject(projection.bindings, node.projectId)
               const ink = inkClass(index)
               const stepCount = status.steps.length
@@ -1387,6 +1406,7 @@ function MapLens({
                 <div
                   key={node.key}
                   className={`ev-map-node ev-map-project ev-ink--${ink}`}
+                  data-live={status.tone === 'active' ? 'true' : undefined}
                   style={{ left: '50%', top: `${yPercent}%` }}
                 >
                   <div className="ev-row ev-wrap">

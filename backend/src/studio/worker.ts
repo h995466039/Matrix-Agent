@@ -1,3 +1,4 @@
+import path from 'node:path'
 import type { RelayDatabase } from '../db.js'
 import type { EventBus } from '../events.js'
 import type { ConversationJournal } from '../work-conversation/store.js'
@@ -403,9 +404,25 @@ export class StudioGenerationWorker {
     }
     if (this.injectedOpenCodeGoAdapter) return this.injectedOpenCodeGoAdapter
     const timeoutMs = this.providerTimeoutMs ?? environmentTimeoutMs()
+    const dataDir = this.resolveStudioDataDir()
     return new OpenCodeGoReplyAdapter({
       ...(timeoutMs !== undefined ? { requestTimeoutMs: timeoutMs } : {}),
+      ...(dataDir !== undefined ? { dataDir } : {}),
+      logger: this.logger,
     })
+  }
+
+  private resolveStudioDataDir(): string | undefined {
+    if (typeof this.dataDir === 'string' && this.dataDir.trim()) {
+      return path.resolve(this.dataDir.trim())
+    }
+    const filename = this.db.filename
+    if (typeof filename === 'string' && filename && filename !== ':memory:') {
+      return path.dirname(path.resolve(filename))
+    }
+    const fromEnv = process.env.RELAY_DATA_DIR?.trim()
+    if (fromEnv) return path.resolve(fromEnv)
+    return undefined
   }
 
   private finalizeStopped(generation: GenerationRow, partial: string): void {

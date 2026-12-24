@@ -98,10 +98,17 @@ export type {
   TargetSourceInfo,
 }
 
+export {
+  OPENCODE_GO_LOGIN_GUIDE,
+  OPENCODE_GO_TEMP_GUIDE,
+  appendOpenCodeFailureGuide,
+  classifyOpenCodeFailure,
+  openCodeFailureGuide,
+} from './opencodeFailure'
+export type { OpenCodeFailureKind } from './opencodeFailure'
+
 export const EMPTY_IDS: string[] = []
 export const EMPTY_DRAFT: DraftState = makeDefaultDraft()
-export const OPENCODE_GO_LOGIN_GUIDE =
-  '请确认本机已安装 OpenCode CLI 并已在本机登录 OpenCode Go（例如在终端运行 `opencode auth login` 并选择 OpenCode Go），然后重试。Matrix Studio 不代填凭据，也不会把未验证的登录状态显示为已验证。'
 
 export const TARGET_KIND_ORDER: StudioTargetKind[] = ['model', 'engine', 'agent', 'bot', 'team']
 

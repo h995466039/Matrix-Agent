@@ -1,6 +1,6 @@
 import {
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -42,7 +42,9 @@ export function PageDialog({
   const actions = useStudioActions()
   const ref = useRef<HTMLDialogElement>(null)
 
-  useEffect(() => {
+  // Open the modal in a layout effect so the shell's page entrance (also a
+  // layout effect) sees `dialog#panel[open]` in the same commit before paint.
+  useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
     const handleCancel = (event: Event) => {

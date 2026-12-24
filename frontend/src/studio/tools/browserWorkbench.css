@@ -570,6 +570,23 @@
   background: color-mix(in srgb, var(--bw-danger) 14%, transparent);
 }
 
+.bw .bw-alert-preview {
+  flex: none;
+  white-space: nowrap;
+}
+
+.bw .bw-alert-btn {
+  flex: none;
+  min-height: 25px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.bw .bw-alert-bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
 .bw .bw-info .bw-alert-close:hover {
   background: color-mix(in srgb, var(--bw-ok) 14%, transparent);
 }
@@ -738,7 +755,7 @@
   cursor: crosshair;
   user-select: none;
   -webkit-user-drag: none;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .bw .bw-canvas.is-picking {
@@ -810,6 +827,65 @@
 
 .bw .bw-stage-refresh:disabled {
   opacity: 0.6;
+}
+
+.bw .bw-stage-status {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--bw-fg) 12%, var(--bw-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bw-panel) 92%, transparent);
+  color: var(--bw-fg);
+  font-size: 11.5px;
+  line-height: 1.4;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  white-space: nowrap;
+}
+
+.bw .bw-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bw-muted);
+}
+
+.bw .bw-stage-status.is-live {
+  color: var(--bw-ok);
+  border-color: color-mix(in srgb, var(--bw-ok) 32%, var(--bw-line));
+}
+
+.bw .bw-stage-status.is-live .bw-live-dot {
+  background: var(--bw-ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bw-ok) 18%, transparent);
+}
+
+.bw .bw-stage-status.is-snapshot .bw-live-dot {
+  background: var(--bw-warn);
+}
+
+.bw .bw-stage-status.is-paused .bw-live-dot {
+  background: var(--bw-muted);
+}
+
+.bw .bw-stage-status.is-error {
+  color: var(--bw-danger);
+  border-color: color-mix(in srgb, var(--bw-danger) 35%, var(--bw-line));
+}
+
+.bw .bw-stage-status.is-error .bw-live-dot,
+.bw .bw-stage-status.is-connecting .bw-live-dot {
+  background: var(--bw-danger);
+}
+
+.bw .bw-stage-status.is-connecting .bw-live-dot {
+  background: var(--bw-blue);
 }
 
 /* ----- interaction controls ---------------------------------------------- */
@@ -1405,6 +1481,17 @@
 @container bw (max-width: 560px) {
   .bw .bw-toolbar {
     padding: 7px 8px;
+  }
+
+  .bw .bw-stage-status {
+    top: 6px;
+    right: 6px;
+    padding: 3px 7px;
+    font-size: 10.5px;
+  }
+
+  .bw .bw-alert-preview {
+    white-space: normal;
   }
 
   .bw .bw-address {

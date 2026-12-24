@@ -3318,3 +3318,91 @@ button.conv-under-chip[aria-expanded='true'] {
     max-width: 120px;
   }
 }
+
+/* ------------------------------------------ Popover / menu / notice motion */
+
+@keyframes conv-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.985);
+  }
+}
+
+@keyframes conv-doc-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+}
+
+@keyframes conv-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes conv-switch-on {
+  from {
+    opacity: 0.65;
+    transform: translateY(1px);
+  }
+}
+
+@keyframes conv-log-in {
+  from {
+    opacity: 0;
+    transform: translateY(-7px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .conv-pop,
+  :root:not([data-reduce-motion]) .conv-suggest,
+  :root:not([data-reduce-motion]) .conv-help-pop {
+    transform-origin: bottom left;
+    animation: conv-pop-in 0.16s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) .conv-doc-pop {
+    transform-origin: top right;
+    animation: conv-doc-pop-in 0.16s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) .conv-queue-row,
+  :root:not([data-reduce-motion]) .conv-followup-row {
+    animation: conv-row-in 0.18s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) .conv-switch .conv-switch-btn[aria-pressed='true'] {
+    animation: conv-switch-on 0.18s var(--ease);
+  }
+
+  :root:not([data-reduce-motion]) .conv-activity[open] > .conv-log {
+    animation: conv-log-in 0.18s var(--ease);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-pop,
+  .conv-suggest,
+  .conv-help-pop,
+  .conv-doc-pop,
+  .conv-queue-row,
+  .conv-followup-row,
+  .conv-switch .conv-switch-btn,
+  .conv-activity[open] > .conv-log {
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] .conv-pop,
+:root[data-reduce-motion] .conv-suggest,
+:root[data-reduce-motion] .conv-help-pop,
+:root[data-reduce-motion] .conv-doc-pop,
+:root[data-reduce-motion] .conv-queue-row,
+:root[data-reduce-motion] .conv-followup-row,
+:root[data-reduce-motion] .conv-switch .conv-switch-btn,
+:root[data-reduce-motion] .conv-activity[open] > .conv-log {
+  animation: none !important;
+}

@@ -36,6 +36,8 @@ export interface StarPanoramaProps {
   gate: PanoramaGate
   coordinator: { status: string; detail: string }
   live: boolean
+  /** Changes when the session or live state changes so the fork entrance replays. */
+  motionKey?: string
   selectedKey: string | null
   onSelect: (nodeKey: string) => void
   onOpenTrace: () => void
@@ -364,9 +366,17 @@ function Tracks({ nodes, gate }: { nodes: PanoramaNode[]; gate: PanoramaGate }) 
 }
 
 function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined') return false
+  if (typeof window === 'undefined' || typeof document === 'undefined') return true
   if (document.documentElement.hasAttribute('data-reduce-motion')) return true
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  try {
+    if (window.localStorage.getItem('matrix.studio.reducedMotion') === '1') return true
+  } catch {
+    // storage unavailable
+  }
+  return (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
 }
 
 function runPanoramaAnimation(
@@ -374,44 +384,68 @@ function runPanoramaAnimation(
   frames: Keyframe[],
   duration: number,
   delay: number,
-): void {
-  if (!element || typeof element.animate !== 'function') return
-  element.animate(frames, {
-    id: 'mx-fork',
-    duration,
-    delay,
-    fill: 'backwards',
-    easing: 'cubic-bezier(.22,1,.36,1)',
-  })
+): Animation | null {
+  if (!element || typeof (element as HTMLElement).animate !== 'function') return null
+  try {
+    if (typeof element.getAnimations === 'function') {
+      for (const running of element.getAnimations()) {
+        if (running.id === 'mx-fork') running.cancel()
+      }
+    }
+    return element.animate(frames, {
+      id: 'mx-fork',
+      duration,
+      delay,
+      fill: 'backwards',
+      easing: 'cubic-bezier(.22,1,.36,1)',
+    })
+  } catch {
+    return null
+  }
 }
 
-function animatePanorama(root: HTMLElement | null): void {
-  if (!root || prefersReducedMotion()) return
+function animatePanorama(root: HTMLElement | null): Animation[] {
+  if (!root || prefersReducedMotion()) return []
   const stage = root.querySelector<HTMLElement>('.mx-space')
-  if (!stage || typeof stage.animate !== 'function') return
+  if (!stage || typeof stage.animate !== 'function') return []
   if (typeof stage.getAnimations === 'function') {
     for (const animation of stage.getAnimations({ subtree: true })) {
       if (animation.id === 'mx-fork') animation.cancel()
     }
   }
+  const animations: Animation[] = []
+  const run = (
+    element: Element | null,
+    frames: Keyframe[],
+    duration: number,
+    delay: number,
+  ) => {
+    const animation = runPanoramaAnimation(element, frames, duration, delay)
+    if (animation) animations.push(animation)
+  }
   stage.querySelectorAll('.mx-repo,.mx-gate,.mx-bridge').forEach((node, index) => {
-    runPanoramaAnimation(node, [{ opacity: 0.3, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], 460, 50 + index * 55)
+    run(node, [{ opacity: 0.3, translate: '0 8px' }, { opacity: 1, translate: '0 0' }], 460, 50 + index * 55)
   })
   stage.querySelectorAll('.mx-spine').forEach((path, index) => {
-    runPanoramaAnimation(path, [{ strokeDasharray: '100 100', strokeDashoffset: 100 }, { strokeDasharray: '100 100', strokeDashoffset: 0 }], 580, index * 60)
+    run(path, [{ strokeDasharray: '100 100', strokeDashoffset: 100 }, { strokeDasharray: '100 100', strokeDashoffset: 0 }], 580, index * 60)
   })
-  const signal = stage.querySelector('.mx-transfer[data-tone="done"] .mx-signal')
-  runPanoramaAnimation(
-    signal,
-    [
-      { top: '0%', opacity: 0 },
-      { opacity: 1, offset: 0.15 },
-      { opacity: 1, offset: 0.8 },
-      { top: '100%', opacity: 0 },
-    ],
-    1200,
-    320,
-  )
+  const transfer = stage.querySelector<HTMLElement>('.mx-transfer[data-tone="done"]')
+  const signal = transfer?.querySelector<HTMLElement>('.mx-signal')
+  if (signal) {
+    const distance = Math.max(0, transfer?.clientHeight ?? 0)
+    run(
+      signal,
+      [
+        { transform: 'translateY(0px)', opacity: 0 },
+        { opacity: 1, offset: 0.15 },
+        { opacity: 1, offset: 0.8 },
+        { transform: `translateY(${distance}px)`, opacity: 0 },
+      ],
+      1200,
+      320,
+    )
+  }
+  return animations
 }
 
 export default function StarPanorama({
@@ -420,6 +454,7 @@ export default function StarPanorama({
   gate,
   coordinator,
   live,
+  motionKey,
   selectedKey,
   onSelect,
   onOpenTrace,
@@ -430,8 +465,11 @@ export default function StarPanorama({
   const [zoom, setZoom] = useState(1)
 
   useEffect(() => {
-    animatePanorama(rootRef.current)
-  }, [])
+    const animations = animatePanorama(rootRef.current)
+    return () => {
+      for (const animation of animations) animation.cancel()
+    }
+  }, [motionKey, live])
 
   const primary = nodes.slice(0, 2)
   const extra = nodes.slice(2)

@@ -1846,7 +1846,12 @@ export default function OrchestrationPage() {
                           ) : null}
                           <div
                             className="dt-runbar dt-wrap"
-                            style={{ '--af-pct': `${progressPercent}%` } as CSSProperties}
+                            style={
+                              {
+                                '--af-pct': `${progressPercent}%`,
+                                '--af-scale': String(Math.max(0, Math.min(1, progressPercent / 100))),
+                              } as CSSProperties
+                            }
                           >
                             <div className="dt-stack dt-grow">
                               <b data-dt-state={runStateLabel(run.state)}>

@@ -1314,7 +1314,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .af-pane .dt-menu [data-dt=edit] {margin-left:auto}
 .af-pane .dt-menu .af-new {color:var(--accent)}
 .af-pane .dt-runbar {gap:9px;padding:10px 14px;position:relative;isolation:isolate}
-.af-pane .dt-runbar::after {content:"";position:absolute;left:0;bottom:-1px;height:2px;width:var(--af-pct);background:var(--ok);transition:width .3s var(--ease)}
+.af-pane .dt-runbar::after {content:"";position:absolute;left:0;bottom:-1px;height:2px;width:100%;background:var(--ok);transform-origin:left;transform:scaleX(var(--af-scale,0));transition:transform .3s var(--ease)}
 .af-pane .dt-map {position:relative;overflow:auto;min-width:0;align-content:safe center;padding:14px 7px;background-color:var(--dark);background-image:radial-gradient(color-mix(in srgb,var(--hairline) 72%,transparent) .7px,transparent .9px);background-size:14px 14px}
 .af-pane .dt-network>svg {stroke:color-mix(in srgb,var(--muted) 60%,var(--line));stroke-width:1.45;stroke-linecap:round}
 .af-pane .dt-layer:has(.dt-cell:nth-child(3)) .dt-node {padding-inline:6px;gap:3px}

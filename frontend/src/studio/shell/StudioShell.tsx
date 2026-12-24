@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -100,6 +101,10 @@ function focusBarButton(action: 'nav' | 'bench') {
 export default function StudioShell() {
   const page = useStudio((state) => state.page)
   const activeTab = useStudio((state) => state.activeTab)
+  const view = useStudio((state) =>
+    state.activeTab ? (state.views[state.activeTab] ?? 'chat') : 'chat',
+  )
+  const lens = useStudio((state) => state.lens)
   const navOpen = useStudio((state) => state.navOpen)
   const benchOpen = useStudio((state) => state.benchOpen)
   const benchTab = useStudio((state) => state.benchTab)
@@ -286,44 +291,46 @@ export default function StudioShell() {
 
   // Prototype `reveal` on pane open (translateX -18px for nav, +18px for bench).
   const paneStateRef = useRef({ navOpen, benchOpen })
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = paneStateRef.current
     if (previous.navOpen === navOpen && previous.benchOpen === benchOpen) return
     paneStateRef.current = { navOpen, benchOpen }
-    const frame = window.requestAnimationFrame(() => {
-      if (!previous.navOpen && navOpen) {
-        const nav = document.getElementById('hNav')
-        reveal(nav, 'translateX(-18px)')
-        if (narrow) nav?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
-      }
-      if (!previous.benchOpen && benchOpen) {
-        const bench = document.getElementById('hBench')
-        reveal(bench, 'translateX(18px)')
-        if (compact) bench?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
-      }
-    })
-    return () => window.cancelAnimationFrame(frame)
+    const animations: Animation[] = []
+    if (!previous.navOpen && navOpen) {
+      const nav = document.getElementById('hNav')
+      const animation = reveal(nav, 'translateX(-18px)')
+      if (animation) animations.push(animation)
+      if (narrow) nav?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
+    }
+    if (!previous.benchOpen && benchOpen) {
+      const bench = document.getElementById('hBench')
+      const animation = reveal(bench, 'translateX(18px)')
+      if (animation) animations.push(animation)
+      if (compact) bench?.querySelector<HTMLElement>('button:enabled')?.focus({ preventScroll: true })
+    }
+    return () => {
+      for (const animation of animations) animation.cancel()
+    }
   }, [navOpen, benchOpen, narrow, compact])
 
-  // Prototype JS-driven surface entrances: initial mount, tab/new-draft switch
-  // and page switches. The ref is updated once the frame actually runs so
-  // StrictMode's setup/cleanup cycle still gets its entrance.
-  const surfaceRef = useRef<string | null>(null)
-  useEffect(() => {
-    const key = `${page}|${activeTab ?? ''}`
-    if (surfaceRef.current === key) return
-    let cancelled = false
-    const frame = window.requestAnimationFrame(() => {
-      if (cancelled) return
-      surfaceRef.current = key
-      if (page === 'conversation') playSurfaceEntrance(document)
-      else playPageEntrance(document)
-    })
-    return () => {
-      cancelled = true
-      window.cancelAnimationFrame(frame)
+  // Prototype JS-driven surface entrances: initial mount, session/tab switch,
+  // page switches and view/lens changes inside the same conversation. Run as a
+  // layout effect so the entrance starts on the freshly committed DOM before
+  // the first paint (no flash of unanimated content). No cached key guard:
+  // dependencies only change on real switches, and StrictMode's setup/cleanup
+  // cycle must be able to replay the entrance.
+  useLayoutEffect(() => {
+    if (page === 'conversation') {
+      const animations = playSurfaceEntrance(document)
+      return () => {
+        for (const animation of animations) animation.cancel()
+      }
     }
-  }, [page, activeTab])
+    const animation = playPageEntrance(document)
+    return () => {
+      animation?.cancel()
+    }
+  }, [page, activeTab, view, lens])
 
   const latestRef = useRef({
     quickSwitchOpen,

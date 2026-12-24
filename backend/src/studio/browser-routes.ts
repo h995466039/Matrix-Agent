@@ -62,6 +62,7 @@ const browserActionSchema = z
       'refresh',
       'click',
       'dblclick',
+      'drag',
       'type',
       'key',
       'shortcut',
@@ -78,6 +79,8 @@ const browserActionSchema = z
     x: finiteNumber.optional(),
     y: finiteNumber.optional(),
     button: z.enum(['left', 'right', 'middle']).optional(),
+    toX: finiteNumber.optional(),
+    toY: finiteNumber.optional(),
     text: z.string().min(1).max(4_000).optional(),
     key: z.string().trim().min(1).max(100).optional(),
     deltaX: finiteNumber.min(-100_000).max(100_000).optional(),
@@ -100,6 +103,12 @@ const browserActionSchema = z
       case 'dblclick':
         if (value.x === undefined) issue('x', `${value.action} requires x`)
         if (value.y === undefined) issue('y', `${value.action} requires y`)
+        break
+      case 'drag':
+        if (value.x === undefined) issue('x', 'drag requires x')
+        if (value.y === undefined) issue('y', 'drag requires y')
+        if (value.toX === undefined) issue('toX', 'drag requires toX')
+        if (value.toY === undefined) issue('toY', 'drag requires toY')
         break
       case 'inspect':
         if (value.x === undefined) issue('x', 'inspect requires x')
@@ -137,6 +146,39 @@ const browserCloseQuerySchema = z
   })
   .strict()
 
+const browserLiveQuerySchema = z
+  .object({
+    since: z.coerce.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+type BrowserLiveQuery = z.infer<typeof browserLiveQuerySchema>
+
+function etagMatches(headerValue: string | string[] | undefined, etag: string | null): boolean {
+  if (!etag || !headerValue) return false
+  const raw = Array.isArray(headerValue) ? headerValue.join(',') : headerValue
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .some((entry) => entry === '*' || entry === etag || entry === `W/${etag}`)
+}
+
+function applyLiveHeaders(
+  reply: {
+    header: (name: string, value: string) => unknown
+  },
+  result: { revision: number; sequence: number; etag?: string | null; tabId?: string | null; capturedAt?: string | null; mimeType?: string | null },
+): void {
+  reply.header('Cache-Control', 'no-store')
+  reply.header('X-Content-Type-Options', 'nosniff')
+  reply.header('X-Browser-Revision', String(result.revision))
+  reply.header('X-Browser-Frame-Sequence', String(result.sequence))
+  if (result.etag) reply.header('ETag', result.etag)
+  if (result.tabId) reply.header('X-Browser-Frame-Tab', result.tabId)
+  if (result.capturedAt) reply.header('X-Browser-Frame-Timestamp', result.capturedAt)
+  if (result.mimeType) reply.header('X-Browser-Frame-Type', result.mimeType)
+}
+
 type BrowserActionBody = z.infer<typeof browserActionSchema>
 
 function toRuntimeAction(body: BrowserActionBody): BrowserActionInput {
@@ -169,6 +211,16 @@ function toRuntimeAction(body: BrowserActionBody): BrowserActionInput {
         action: 'dblclick',
         x: body.x as number,
         y: body.y as number,
+        ...(body.button ? { button: body.button } : {}),
+        ...revision,
+      }
+    case 'drag':
+      return {
+        action: 'drag',
+        x: body.x as number,
+        y: body.y as number,
+        toX: body.toX as number,
+        toY: body.toY as number,
         ...(body.button ? { button: body.button } : {}),
         ...revision,
       }
@@ -366,6 +418,41 @@ export function registerStudioBrowserRoutes(
       .header('X-Browser-Revision', String(shot.revision))
       .type('image/png')
     return reply.send(shot.data)
+  })
+
+  app.get(`${prefix}/studio/conversations/:id/browsers/:bid/live`, async (request, reply) => {
+    const { id, bid } = request.params as { id: string; bid: string }
+    requireStudioConversationRow(services.db, id)
+    const query = parseWith(browserLiveQuerySchema, request.query) as BrowserLiveQuery
+    const result = await runBrowser(() => runtime.liveFrame(id, bid))
+    const frame = result.frame
+    if (!frame) {
+      applyLiveHeaders(reply, {
+        revision: result.pageRevision,
+        sequence: 0,
+        tabId: null,
+        etag: null,
+        capturedAt: null,
+        mimeType: null,
+      })
+      return reply.code(204).send()
+    }
+    applyLiveHeaders(reply, {
+      revision: result.pageRevision,
+      sequence: frame.sequence,
+      etag: frame.etag,
+      tabId: frame.tabId,
+      capturedAt: frame.capturedAt,
+      mimeType: frame.mimeType,
+    })
+    reply.header('X-Browser-Frame-Revision', String(frame.revision))
+    const ifNoneMatch = etagMatches(request.headers['if-none-match'], frame.etag)
+    const since = query.since
+    if (ifNoneMatch || (since !== undefined && since >= frame.sequence)) {
+      return reply.code(304).send()
+    }
+    reply.header('Content-Length', String(frame.data.length)).type(frame.mimeType)
+    return reply.send(frame.data)
   })
 
   app.get(`${prefix}/studio/conversations/:id/browsers/:bid/records`, async (request, reply) => {

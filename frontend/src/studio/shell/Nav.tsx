@@ -327,7 +327,9 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
     treeRef.current
       .querySelectorAll('.bot-node, .rail-label, .project, .session, #agentList > button')
       .forEach((row) => {
-        if (row instanceof HTMLElement && row.offsetHeight) previous.set(row, row.offsetTop)
+        if (row instanceof HTMLElement && row.getClientRects().length) {
+          previous.set(row, row.getBoundingClientRect().top)
+        }
       })
     return previous
   }
@@ -373,17 +375,25 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
     flipRef.current = null
     if (!pending || prefersReducedMotion()) return
     const timing = { duration: 180, easing: NAV_MOTION_EASE }
+    const animations: Animation[] = []
     const list = document.getElementById(pending.listId)
-    if (list && !list.hidden) animateNavList(list)
+    if (list && !list.hidden) {
+      const animation = animateNavList(list)
+      if (animation) animations.push(animation)
+    }
     pending.previous.forEach((top, row) => {
-      if (!(row instanceof HTMLElement) || !row.isConnected || !row.offsetHeight) return
-      const offset = top - row.offsetTop
+      if (!(row instanceof HTMLElement) || !row.isConnected || !row.getClientRects().length) return
+      const offset = top - row.getBoundingClientRect().top
       if (!offset) return
-      row.animate([{ transform: `translateY(${offset}px)` }, { transform: 'none' }], {
-        ...timing,
-        id: 'studio-nav-row-shift',
-      })
+      const animation = row.animate(
+        [{ transform: `translateY(${offset}px)` }, { transform: 'none' }],
+        { ...timing, id: 'studio-nav-row-shift' },
+      )
+      if (animation) animations.push(animation)
     })
+    return () => {
+      for (const animation of animations) animation.cancel()
+    }
   }, [botsOpen, projectsOpen, sessionsOpen, agentsOpen, expandedBots])
 
   if (!navOpen) {

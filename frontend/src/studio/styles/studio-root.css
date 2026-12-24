@@ -145,3 +145,96 @@ html[data-reduce-motion] .studio-boot__spinner {
   height: 100%;
   color: var(--muted);
 }
+
+/* ---------------------------------------------- Shell chrome / dialog motion */
+
+@keyframes studio-tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+
+@keyframes studio-tab-dot {
+  from {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+}
+
+@keyframes studio-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+}
+
+@keyframes studio-veil-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes studio-sheet-left-in {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+
+@keyframes studio-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes studio-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.98);
+  }
+}
+
+.title-tab {
+  transition:
+    background-color 0.16s var(--ease),
+    box-shadow 0.16s var(--ease);
+}
+
+.title-tab > .icon {
+  transition:
+    opacity 0.15s var(--ease),
+    background-color 0.15s var(--ease);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .title-tab {
+    animation: studio-tab-in 0.22s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) .title-tab.current .tab-name > .dot {
+    animation: studio-tab-dot 0.18s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) #bar .studio-menu {
+    transform-origin: top right;
+    animation: studio-menu-in 0.14s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) #veil:not([hidden]) {
+    animation: studio-veil-in 0.18s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) #panel.side-sheet.from-left[open] {
+    animation: studio-sheet-left-in 0.21s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) dialog.studio-close-confirm[open] {
+    animation: studio-dialog-in 0.16s var(--ease) both;
+  }
+
+  :root:not([data-reduce-motion]) #toast.studio-toast {
+    animation: studio-toast-in 0.36s var(--ease) both;
+  }
+}

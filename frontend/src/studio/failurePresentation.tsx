@@ -60,6 +60,9 @@ const FAILURE_RULES: FailureRule[] = [
   },
 ]
 
+const OPENCODE_TEMP_FAILURE_PATTERN =
+  /OPENCODE_TEMP_UNAVAILABLE|无法创建\s*OpenCode\s*临时(?:工作)?目录/i
+
 function looksLikeTechnicalFailure(text: string): boolean {
   if (/[\u3400-\u9fff]/.test(text)) return false
   return /(?:PI|DSH|RPC|agent_settled|ENOENT|EACCES|EPERM|ETIMEDOUT|spawn|stderr|exit(?:ed)?(?:\s+with)?\s+code|protocol|timed?\s*out|abort(?:ed)?)/i.test(
@@ -74,6 +77,14 @@ function looksLikeTechnicalFailure(text: string): boolean {
 export function presentFailure(text: string): FailurePresentation | null {
   const raw = text.trim()
   if (!raw) return null
+  const openCodeTemp = OPENCODE_TEMP_FAILURE_PATTERN.test(raw)
+  if (openCodeTemp) {
+    return {
+      summary: '无法创建 OpenCode 临时工作目录。',
+      suggestion: '请检查应用数据目录/临时目录的写入权限或磁盘空间后重试。',
+      raw,
+    }
+  }
   for (const rule of FAILURE_RULES) {
     if (!rule.pattern.test(raw)) continue
     const summary = raw.replace(rule.pattern, rule.replace)

@@ -25,6 +25,10 @@ export const BROWSER_MAX_ELEMENT_TEXT = 500
 export const BROWSER_MAX_ELEMENT_HTML = 1_200
 export const BROWSER_MAX_ELEMENT_ATTRIBUTES = 20
 export const BROWSER_CONTROL_PLANE_PORT = 4080
+export const BROWSER_MAX_FRAME_BYTES = 8 * 1024 * 1024
+const BROWSER_SCREENCAST_FORMAT = 'jpeg'
+const BROWSER_SCREENCAST_QUALITY = 70
+const BROWSER_SCREENCAST_EVERY_NTH_FRAME = 2
 
 export type BrowserRuntimeErrorCode =
   | 'VALIDATION_ERROR'
@@ -710,6 +714,32 @@ export interface BrowserElementSnapshot {
   capturedAt: string
 }
 
+export interface BrowserFrameMetadata {
+  timestamp: number
+  offsetTop: number
+  pageScaleFactor: number
+  deviceWidth: number
+  deviceHeight: number
+  scrollOffsetX: number
+  scrollOffsetY: number
+}
+
+export interface BrowserLiveFrame {
+  data: Buffer
+  sequence: number
+  revision: number
+  mimeType: string
+  etag: string
+  tabId: string
+  capturedAt: string
+  metadata: BrowserFrameMetadata
+}
+
+export interface BrowserLiveFrameResult {
+  frame: BrowserLiveFrame | null
+  pageRevision: number
+}
+
 export interface BrowserView {
   browserId: string
   pageRevision: number
@@ -802,6 +832,7 @@ export type BrowserActionInput =
   | { action: 'reload'; pageRevision?: number }
   | { action: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
   | { action: 'dblclick'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
+  | { action: 'drag'; x: number; y: number; toX: number; toY: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
   | { action: 'type'; text: string; pageRevision?: number }
   | { action: 'key'; key: string; pageRevision?: number }
   | { action: 'shortcut'; key: string; pageRevision?: number }
@@ -852,6 +883,21 @@ function remoteObjectText(raw: unknown): string {
   if (typeof obj.description === 'string' && obj.description) return obj.description
   if (obj.type === 'undefined') return 'undefined'
   return typeof obj.type === 'string' ? obj.type : ''
+}
+
+function normalizeFrameMetadata(raw: unknown): BrowserFrameMetadata {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const numberValue = (value: unknown, fallback = 0): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback
+  return {
+    timestamp: numberValue(source.timestamp),
+    offsetTop: numberValue(source.offsetTop),
+    pageScaleFactor: numberValue(source.pageScaleFactor, 1),
+    deviceWidth: numberValue(source.deviceWidth),
+    deviceHeight: numberValue(source.deviceHeight),
+    scrollOffsetX: numberValue(source.scrollOffsetX),
+    scrollOffsetY: numberValue(source.scrollOffsetY),
+  }
 }
 
 function processAlive(child: ChildProcess | null): boolean {
@@ -1686,6 +1732,9 @@ interface BrowserTab {
   closing: boolean
   error: string | null
   pendingNetwork: Map<string, PendingNetwork>
+  screencastActive: boolean
+  screencastStarting: boolean
+  screencastToken: number
 }
 
 export interface BrowserSessionSnapshot {
@@ -1742,10 +1791,13 @@ export class BrowserSession {
   private creatingTabs = 0
   private readonly adoptingTargets = new Set<string>()
   private readonly popupTimers = new Set<NodeJS.Timeout>()
+  private readonly screencastTimers = new Set<NodeJS.Timeout>()
 
   private logRecords: BrowserRecord[] = []
   private nextSeq = 1
   private droppedRecords = 0
+  private frameSequence = 0
+  private latestFrame: BrowserLiveFrame | null = null
 
   constructor(options: BrowserSessionOptions) {
     this.id = options.id
@@ -1827,6 +1879,8 @@ export class BrowserSession {
       this.state = 'open'
       this.error = null
       this.updatedAt = nowIso()
+      const active = this.activeTab()
+      if (active) await this.startScreencast(active)
       this.notifyUpdate()
     } catch (error) {
       await this.disposeResources()
@@ -2109,7 +2163,10 @@ export class BrowserSession {
       const next = this.tabs.get(this.tabOrder[0] ?? '') ?? [...this.tabs.values()][0]
       if (next) {
         this.activeTabId = next.tabId
-        void this.activateTabTarget(next).then(() => this.refreshMetadata(next))
+        void this.activateTabTarget(next).then(async () => {
+          await this.refreshMetadata(next)
+          await this.startScreencast(next)
+        })
       }
     }
     this.pageRevision += 1
@@ -2119,6 +2176,10 @@ export class BrowserSession {
   private removeTabReference(tab: BrowserTab): void {
     tab.closing = true
     tab.loading = false
+    tab.screencastToken += 1
+    tab.screencastActive = false
+    tab.screencastStarting = false
+    if (this.latestFrame?.tabId === tab.tabId) this.latestFrame = null
     this.tabs.delete(tab.tabId)
     this.tabOrder = this.tabOrder.filter((id) => id !== tab.tabId)
     tab.pendingNetwork.clear()
@@ -2175,6 +2236,174 @@ export class BrowserSession {
     }
   }
 
+  // ----- live screencast ----------------------------------------------------
+
+  private async startScreencast(tab: BrowserTab): Promise<void> {
+    if (!this.isOpen || this.closing || tab.closing) return
+    if (this.activeTabId !== tab.tabId) return
+    if (tab.screencastActive || tab.screencastStarting) return
+    const token = tab.screencastToken + 1
+    tab.screencastToken = token
+    tab.screencastStarting = true
+    try {
+      await tab.cdp.send(
+        'Page.startScreencast',
+        {
+          format: BROWSER_SCREENCAST_FORMAT,
+          quality: BROWSER_SCREENCAST_QUALITY,
+          maxWidth: this.viewport.width,
+          maxHeight: this.viewport.height,
+          everyNthFrame: BROWSER_SCREENCAST_EVERY_NTH_FRAME,
+        },
+        Math.min(this.actionTimeoutMs, 3_500),
+      )
+      if (
+        token !== tab.screencastToken ||
+        !this.isOpen ||
+        this.closing ||
+        tab.closing ||
+        this.activeTabId !== tab.tabId
+      ) {
+        if (this.latestFrame?.tabId === tab.tabId) this.latestFrame = null
+        try {
+          await tab.cdp.send('Page.stopScreencast', {}, 1_000)
+        } catch {
+          // The tab or connection may already be gone.
+        }
+        return
+      }
+      tab.screencastActive = true
+      this.schedulePrimedFrame(tab, token)
+    } catch {
+      if (token === tab.screencastToken) {
+        tab.screencastActive = false
+        if (this.latestFrame?.tabId === tab.tabId) this.latestFrame = null
+      }
+    } finally {
+      if (token === tab.screencastToken) tab.screencastStarting = false
+    }
+  }
+
+  /**
+   * Page.startScreencast only emits on subsequent compositor frames. For a
+   * freshly activated static tab, take one bounded fallback capture so the
+   * live endpoint has an initial frame; continuous updates still come from
+   * the screencast and polling never calls captureScreenshot.
+   */
+  private schedulePrimedFrame(tab: BrowserTab, token: number): void {
+    const timer = setTimeout(() => {
+      this.screencastTimers.delete(timer)
+      if (token !== tab.screencastToken) return
+      if (!this.isOpen || this.closing || tab.closing) return
+      if (this.activeTabId !== tab.tabId) return
+      if (this.latestFrame?.tabId === tab.tabId) return
+      void tab.cdp
+        .send<{ data?: string }>(
+          'Page.captureScreenshot',
+          { format: BROWSER_SCREENCAST_FORMAT, quality: BROWSER_SCREENCAST_QUALITY, fromSurface: true, captureBeyondViewport: false },
+          Math.min(this.actionTimeoutMs, 4_000),
+        )
+        .then((result) => {
+          if (token !== tab.screencastToken) return
+          if (!this.isOpen || this.closing || tab.closing) return
+          if (this.activeTabId !== tab.tabId) return
+          if (this.latestFrame?.tabId === tab.tabId) return
+          if (typeof result.data !== 'string' || result.data.length === 0) return
+          const data = Buffer.from(result.data, 'base64')
+          if (data.length <= 0 || data.length > BROWSER_MAX_FRAME_BYTES) return
+          const sequence = this.frameSequence + 1
+          this.frameSequence = sequence
+          this.latestFrame = {
+            data,
+            sequence,
+            revision: this.pageRevision,
+            mimeType: 'image/jpeg',
+            etag: `"bw-frame-${sequence}-${sha256(data).slice(0, 16)}"`,
+            tabId: tab.tabId,
+            capturedAt: nowIso(),
+            metadata: normalizeFrameMetadata({
+              timestamp: Date.now() / 1000,
+              pageScaleFactor: 1,
+              deviceWidth: this.viewport.width,
+              deviceHeight: this.viewport.height,
+            }),
+          }
+        })
+        .catch(() => undefined)
+    }, 120)
+    timer.unref?.()
+    this.screencastTimers.add(timer)
+  }
+
+  private async stopScreencast(tab: BrowserTab): Promise<void> {
+    const shouldStop = tab.screencastActive || tab.screencastStarting
+    tab.screencastToken += 1
+    tab.screencastActive = false
+    tab.screencastStarting = false
+    for (const timer of this.screencastTimers) clearTimeout(timer)
+    this.screencastTimers.clear()
+    if (this.latestFrame?.tabId === tab.tabId) this.latestFrame = null
+    if (!shouldStop || tab.closing) return
+    try {
+      await tab.cdp.send('Page.stopScreencast', {}, 1_200)
+    } catch {
+      // ignore; the tab may have navigated or closed already
+    }
+  }
+
+  private handleScreencastFrame(tab: BrowserTab, params: any): void {
+    const sessionId = typeof params?.sessionId === 'number' ? params.sessionId : null
+    if (sessionId !== null) {
+      void tab.cdp.send('Page.screencastFrameAck', { sessionId }, 2_000).catch(() => undefined)
+    }
+    if (!this.isOpen || this.closing || tab.closing) return
+    if (this.activeTabId !== tab.tabId) return
+    if (!tab.screencastActive && !tab.screencastStarting) return
+    const encoded = typeof params?.data === 'string' ? params.data : ''
+    if (!encoded) return
+    let data: Buffer
+    try {
+      data = Buffer.from(encoded, 'base64')
+    } catch {
+      return
+    }
+    if (data.length <= 0 || data.length > BROWSER_MAX_FRAME_BYTES) return
+    const sequence = this.frameSequence + 1
+    this.frameSequence = sequence
+    const etag = `"bw-frame-${sequence}-${sha256(data).slice(0, 16)}"`
+    this.latestFrame = {
+      data,
+      sequence,
+      revision: this.pageRevision,
+      mimeType: 'image/jpeg',
+      etag,
+      tabId: tab.tabId,
+      capturedAt: nowIso(),
+      metadata: normalizeFrameMetadata(params?.metadata),
+    }
+  }
+
+  latestFrameSnapshot(): BrowserLiveFrame | null {
+    return this.latestFrame
+  }
+
+  currentPageRevision(): number {
+    return this.pageRevision
+  }
+
+  frameDiagnostics(): { active: boolean; activeTabs: number; sequence: number; bytes: number; tabId: string | null } {
+    let activeTabs = 0
+    for (const tab of this.tabs.values()) if (tab.screencastActive) activeTabs += 1
+    const active = this.activeTab()
+    return {
+      active: Boolean(active?.screencastActive),
+      activeTabs,
+      sequence: this.frameSequence,
+      bytes: this.latestFrame?.data.length ?? 0,
+      tabId: this.latestFrame?.tabId ?? null,
+    }
+  }
+
   private async adoptPageTarget(targetId: string, wsUrl: string): Promise<BrowserTab> {
     const cdp = await CdpClient.connect(wsUrl, 10_000)
     cdp.attach()
@@ -2195,6 +2424,9 @@ export class BrowserSession {
       closing: false,
       error: null,
       pendingNetwork: new Map(),
+      screencastActive: false,
+      screencastStarting: false,
+      screencastToken: 0,
     }
     this.adoptingTargets.add(targetId)
     this.tabs.set(targetId, tab)
@@ -2318,6 +2550,7 @@ export class BrowserSession {
     cdp.on('Fetch.requestPaused', (params: any) => {
       void this.handleFetchPaused(tab, params)
     })
+    cdp.on('Page.screencastFrame', (params: any) => this.handleScreencastFrame(tab, params))
     cdp.on('Page.frameStartedLoading', (params: any) => {
       if (params?.frameId && tab.mainFrameId && params.frameId === tab.mainFrameId) {
         tab.loadStartedCounter += 1
@@ -2344,7 +2577,7 @@ export class BrowserSession {
       if (!frame || frame.parentId) return
       if (typeof frame.url === 'string' && isAllowedRuntimeUrl(frame.url, this.effectiveUrlPolicy())) {
         tab.url = frame.url
-        this.syncLocalPreviewApproval(tab.url)
+        this.syncLocalPreviewApproval(tab.url, tab)
         this.touch(tab)
       }
     })
@@ -2352,7 +2585,7 @@ export class BrowserSession {
       if (params?.frameId !== tab.mainFrameId) return
       if (typeof params.url === 'string' && isAllowedRuntimeUrl(params.url, this.effectiveUrlPolicy())) {
         tab.url = params.url
-        this.syncLocalPreviewApproval(tab.url)
+        this.syncLocalPreviewApproval(tab.url, tab)
       }
       if (tab.loading) tab.loading = false
       this.touch(tab)
@@ -2702,8 +2935,9 @@ export class BrowserSession {
     }
   }
 
-  private syncLocalPreviewApproval(url: string): void {
+  private syncLocalPreviewApproval(url: string, tab?: BrowserTab): void {
     if (!this.approvedLocalPreviewOrigin) return
+    if (tab && this.activeTabId !== tab.tabId) return
     let origin: string | null = null
     try {
       const parsed = new URL(url)
@@ -2714,6 +2948,9 @@ export class BrowserSession {
     } catch {
       origin = null
     }
+    // about:blank is not a different origin; opening a blank tab must not
+    // revoke approval for an existing local preview tab.
+    if (origin === null && url.trim().toLowerCase() === 'about:blank') return
     if (origin !== this.approvedLocalPreviewOrigin) {
       this.approvedLocalPreviewOrigin = null
     }
@@ -2725,6 +2962,7 @@ export class BrowserSession {
       return
     }
     if (!this.approvedLocalPreviewOrigin) return
+    if (destinationUrl.trim().toLowerCase() === 'about:blank') return
     let destinationOrigin: string | null = null
     try {
       const parsed = new URL(destinationUrl)
@@ -2793,7 +3031,7 @@ export class BrowserSession {
         } else if (rawTitle !== null) {
           tab.title = capText(rawTitle, 500)
         }
-        this.syncLocalPreviewApproval(tab.url)
+        this.syncLocalPreviewApproval(tab.url, tab)
       }
     } catch {
       // A context can disappear during navigation; the next refresh will catch up.
@@ -3086,6 +3324,53 @@ export class BrowserSession {
           this.touch(tab)
           break
         }
+        case 'drag': {
+          this.validatePoint(input.x, input.y)
+          this.validatePoint(input.toX, input.toY)
+          const button = input.button ?? 'left'
+          const mask = CLICK_BUTTONS[button]
+          this.pageRevision += 1
+          this.error = null
+          await client.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: input.x,
+            y: input.y,
+            button: 'none',
+            buttons: 0,
+          })
+          await client.send('Input.dispatchMouseEvent', {
+            type: 'mousePressed',
+            x: input.x,
+            y: input.y,
+            button,
+            buttons: mask,
+            clickCount: 1,
+          })
+          const steps = 8
+          for (let step = 1; step <= steps; step += 1) {
+            const ratio = step / steps
+            await client.send('Input.dispatchMouseEvent', {
+              type: 'mouseMoved',
+              x: Math.round((input.x + (input.toX - input.x) * ratio) * 100) / 100,
+              y: Math.round((input.y + (input.toY - input.y) * ratio) * 100) / 100,
+              button,
+              buttons: mask,
+            })
+            await delay(12)
+          }
+          await client.send('Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x: input.toX,
+            y: input.toY,
+            button,
+            buttons: 0,
+            clickCount: 1,
+          })
+          await delay(60)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
         case 'type': {
           const text = typeof input.text === 'string' ? input.text : ''
           if (!text) {
@@ -3206,9 +3491,12 @@ export class BrowserSession {
           this.error = null
           this.selectedElement = null
           this.touch(tab)
+          const previousTab = this.activeTab()
           const created = await this.createNewTab()
+          if (previousTab) await this.stopScreencast(previousTab)
           this.activeTabId = created.tabId
           await this.activateTabTarget(created)
+          await this.startScreencast(created)
           if (url !== 'about:blank') {
             created.error = null
             try {
@@ -3226,12 +3514,15 @@ export class BrowserSession {
         case 'switchTab': {
           const target = this.requireTab(input.tabId)
           if (this.activeTabId !== target.tabId) {
+            const previousTab = this.activeTab()
+            if (previousTab) await this.stopScreencast(previousTab)
             this.activeTabId = target.tabId
             this.pageRevision += 1
             this.error = null
             this.selectedElement = null
             await this.activateTabTarget(target)
             await this.refreshMetadata(target)
+            await this.startScreencast(target)
             this.touch(target)
           } else {
             await this.refreshMetadata(target)
@@ -3253,6 +3544,7 @@ export class BrowserSession {
           const wasActive = this.activeTabId === target.tabId
           const index = this.tabOrder.indexOf(target.tabId)
           const neighborId = this.tabOrder[index + 1] ?? this.tabOrder[index - 1] ?? null
+          await this.stopScreencast(target)
           target.closing = true
           target.loading = false
           this.tabs.delete(target.tabId)
@@ -3279,6 +3571,7 @@ export class BrowserSession {
             if (next) {
               await this.activateTabTarget(next)
               await this.refreshMetadata(next)
+              await this.startScreencast(next)
             }
           }
           this.pageRevision += 1
@@ -3558,6 +3851,8 @@ export class BrowserSession {
     this.approvedLocalPreviewOrigin = null
     for (const timer of this.popupTimers) clearTimeout(timer)
     this.popupTimers.clear()
+    for (const timer of this.screencastTimers) clearTimeout(timer)
+    this.screencastTimers.clear()
     for (const tab of this.tabs.values()) tab.loading = false
     const keep =
       this.profileMode === 'persistent' && (options.keepProfile ?? this.keepProfileFlag)
@@ -3570,6 +3865,12 @@ export class BrowserSession {
     this.state = 'closed'
     this.closedAt = this.closedAt ?? nowIso()
     this.updatedAt = nowIso()
+    this.latestFrame = null
+    for (const tab of this.tabs.values()) {
+      tab.screencastToken += 1
+      tab.screencastActive = false
+      tab.screencastStarting = false
+    }
     const directory = this.profileDirectory
     this.closePromise = (async () => {
       try {
@@ -3578,6 +3879,12 @@ export class BrowserSession {
           tab.pendingNetwork.clear()
         }
         const browserCdp = this.browserCdp
+        // Stop live capture before closing the page targets/process.
+        await Promise.allSettled(
+          [...this.tabs.values()].map((tab) =>
+            tab.cdp.send('Page.stopScreencast', {}, 800).catch(() => undefined),
+          ),
+        )
         // Ask Chromium to shut down cleanly first so cookies/localStorage are
         // flushed to the persistent profile before the process-tree fallback.
         if (browserCdp) {
@@ -3625,6 +3932,14 @@ export class BrowserSession {
   private async disposeResources(): Promise<void> {
     for (const timer of this.popupTimers) clearTimeout(timer)
     this.popupTimers.clear()
+    for (const timer of this.screencastTimers) clearTimeout(timer)
+    this.screencastTimers.clear()
+    this.latestFrame = null
+    for (const tab of this.tabs.values()) {
+      tab.screencastToken += 1
+      tab.screencastActive = false
+      tab.screencastStarting = false
+    }
     try {
       this.browserCdp?.close()
     } catch {
@@ -4182,6 +4497,7 @@ export class BrowserRuntime {
     debugPort: number | null
     profileDir: string | null
     open: boolean
+    frame: { active: boolean; activeTabs: number; sequence: number; bytes: number; tabId: string | null }
   } | null {
     const session = this.sessions.get(browserId)
     if (!session) return null
@@ -4190,6 +4506,7 @@ export class BrowserRuntime {
       debugPort: session.debugPort,
       profileDir: session.activeProfileDirectory,
       open: session.isOpen,
+      frame: session.frameDiagnostics(),
     }
   }
 
@@ -4246,6 +4563,33 @@ export class BrowserRuntime {
     } catch (error) {
       this.flushPersist(session)
       throw error
+    }
+  }
+
+  liveFrame(conversationId: string, browserId: string): BrowserLiveFrameResult {
+    const session = this.findSession(conversationId, browserId)
+    if (!session) {
+      this.requireRowForConversation(conversationId, browserId)
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '浏览器已关闭，无法获取实时画面。',
+        'The browser is closed and cannot stream live frames.',
+        { browserId },
+      )
+    }
+    if (!session.isOpen) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '浏览器已关闭，无法获取实时画面。',
+        'The browser is closed and cannot stream live frames.',
+        { browserId },
+      )
+    }
+    return {
+      frame: session.latestFrameSnapshot(),
+      pageRevision: session.currentPageRevision(),
     }
   }
 

@@ -79,7 +79,7 @@ export function ProgressBar({
       aria-valuemax={100}
       aria-valuenow={Math.round(width)}
     >
-      <i style={{ width: `${animated ? 100 : width}%` }} />
+      <i style={{ transform: `scaleX(${(animated ? 100 : width) / 100})` }} />
     </div>
   )
 }

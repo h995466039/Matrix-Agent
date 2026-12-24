@@ -109,6 +109,9 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
   const progress = planProgress(plan)
   const progressPercent = progress.total > 0 ? (progress.done / progress.total) * 100 : 0
   const state = plan.state ?? ''
+  const planActive =
+    ['authorized', 'executing', 'verify', 'verifying'].includes(state) ||
+    steps.some((step) => ['running', 'executing', 'in_progress'].includes(step.state ?? ''))
 
   const authorizeBlocked = plan.authorized
     ? '方案已授权'
@@ -262,6 +265,7 @@ export default function PlanView({ projection, conversationId, onChanged }: Plan
             <ProgressBar
               value={progressPercent}
               tone={progress.done === progress.total && progress.total > 0 ? 'ok' : 'active'}
+              animated={planActive}
               label="方案步骤进度"
             />
           </div>

@@ -33,6 +33,7 @@ import {
   OPENCODE_GO_CREDENTIAL_REASON,
   OPENCODE_GO_MODEL_ID,
   OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_REASONING_OPTIONS,
   OPENCODE_GO_LOCKED_MODEL_FIELDS,
 } from './opencode-go.js'
 
@@ -1184,7 +1185,11 @@ export class StudioCatalogAdminService {
       mimeTypes: item.vision ? [...VISION_MIME_TYPES] : [],
       maxBytes: item.vision ? MAX_IMAGE_BYTES : 0,
       contextWindow: item.contextWindow,
-      reasoningOptions: item.reasoning ? [...REASONING_EFFORTS] : [],
+      reasoningOptions: isReservedOpencodeGoModelId(item.id)
+        ? [...OPENCODE_GO_REASONING_OPTIONS]
+        : item.reasoning
+          ? [...REASONING_EFFORTS]
+          : [],
     }
   }
 

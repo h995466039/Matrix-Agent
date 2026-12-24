@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { LayoutGrid, Workflow } from 'lucide-react'
 import type { StudioTargetKind } from '../../types'
 import { useStudioActions } from '../store'
+import { playBrandDraw } from '../shell/motion'
 import Composer, { type ComposerHandle } from './Composer'
-
-const MOTION_CURVE = 'cubic-bezier(.22,1,.36,1)'
 
 const RIPPLE_PATH = 'M0 85C76 85 99 67 181 81S313 80 407 73Q449 70 512 75'
 
@@ -49,35 +48,17 @@ export default function NewSession({ tabKey }: NewSessionProps) {
     composerRef.current?.openRecipient(key as StudioTargetKind, GROUP_QUERY[key])
   }
 
-  useEffect(() => {
-    const reduceMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduceMotion) return
-    const paths = wavesRef.current?.querySelectorAll<SVGPathElement>('.waves path')
-    if (!paths?.length) return
-    const animations: Animation[] = []
-    paths.forEach((path, index) => {
-      if (typeof path.animate !== 'function') return
-      animations.push(
-        path.animate(
-          [
-            { strokeDasharray: '1 1', strokeDashoffset: 1 },
-            { strokeDasharray: '1 1', strokeDashoffset: 0 },
-          ],
-          {
-            duration: 1080,
-            delay: 9 * Math.abs(index - 17),
-            fill: 'backwards',
-            easing: MOTION_CURVE,
-          },
-        ),
-      )
-    })
+  // Start the strand draw-in before paint (layout effect), and replay it when
+  // switching between fresh draft tabs. The shared helper honours system
+  // reduced-motion, the html attribute and the saved app preference.
+  useLayoutEffect(() => {
+    const svg = wavesRef.current
+    if (!svg) return
+    const animations = playBrandDraw(svg)
     return () => {
-      animations.forEach((animation) => animation.cancel())
+      for (const animation of animations) animation.cancel()
     }
-  }, [])
+  }, [tabKey])
 
   const waves = useMemo(
     () =>

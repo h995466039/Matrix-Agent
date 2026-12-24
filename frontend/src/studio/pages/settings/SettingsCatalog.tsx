@@ -61,8 +61,10 @@ import {
 import { useStudio, useStudioActions } from '../../store'
 import { errorText } from '../../types'
 import {
+  appendOpenCodeFailureGuide,
   isOpenCodeGoEntry,
   isOpenCodeGoProvider,
+  openCodeFailureGuide,
   OPENCODE_GO_DISPLAY_NAME,
   OPENCODE_GO_LOGIN_GUIDE,
   OPENCODE_GO_SOURCE_LABEL,
@@ -1919,21 +1921,33 @@ export function ModelsSettings() {
       const openCodeGo = isOpenCodeGoModelItem(result.model, provider)
       const reason = result.model.probe?.reason
       const ok = state === 'ok' && !demo && !reason
+      const guide = openCodeGo
+        ? openCodeFailureGuide({ code: (result.model.probe as { code?: string } | undefined)?.code, message: reason ?? '' })
+        : null
       actions.showToast(
         demo ? '演示模型探测' : openCodeGo ? (ok ? '已探测模型' : '模型探测未通过') : ok ? '模型探测通过' : '模型探测未通过',
         reason
-          ? `${reason}${openCodeGo ? ` · ${OPENCODE_GO_LOGIN_GUIDE}` : ''}`
+          ? `${reason}${guide ? ` · ${guide}` : ''}`
           : openCodeGo
             ? `${result.model.name} · ${OPENCODE_GO_SOURCE_LABEL}（登录状态由本机 OpenCode 管理，未在此验证）`
             : `${result.model.name} · ${demo ? '演示模型' : probeStateLabel(state)}`,
         ok ? 'ok' : 'warn',
       )
-      if (!ok && openCodeGo) setActionError(reason ? `${reason} · ${OPENCODE_GO_LOGIN_GUIDE}` : OPENCODE_GO_LOGIN_GUIDE)
-      else if (!ok && reason) setActionError(reason)
+      if (!ok && openCodeGo) {
+        setActionError(
+          reason
+            ? appendOpenCodeFailureGuide(reason, { message: reason, code: (result.model.probe as { code?: string } | undefined)?.code })
+            : guide ?? `${result.model.name} 探测未通过。`,
+        )
+      } else if (!ok && reason) setActionError(reason)
       await load(true)
       await actions.refreshTargets()
     } catch (caught) {
-      const message = errorText(caught)
+      const provider = providerMap.get(model.providerId)
+      const rawMessage = errorText(caught)
+      const message = isOpenCodeGoModelItem(model, provider)
+        ? appendOpenCodeFailureGuide(rawMessage, caught)
+        : rawMessage
       setActionError(message)
       actions.showToast('探测失败', message, 'error')
       void load(true)
@@ -3113,6 +3127,10 @@ export function ProvidersSettings() {
     actionError && selectedProvider && actionError.providerId === selectedProvider.id
       ? actionError.message
       : ''
+  const selectedProviderFailureGuide =
+    selectedProviderOpenCodeGo && selectedProviderError
+      ? openCodeFailureGuide(selectedProviderError)
+      : null
   const selectedProbeBlocked =
     !selectedProvider ||
     !selectedProvider.enabled ||
@@ -3591,9 +3609,9 @@ export function ProvidersSettings() {
                     操作未完成：{selectedProviderError}
                   </p>
                 ) : null}
-                {selectedProviderOpenCodeGo && selectedProviderError ? (
+                {selectedProviderFailureGuide ? (
                   <p className="cat-notice warn" role="status">
-                    {OPENCODE_GO_LOGIN_GUIDE}
+                    {selectedProviderFailureGuide}
                   </p>
                 ) : null}
                 <p className="cat-notice">

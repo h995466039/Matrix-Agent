@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -154,6 +155,52 @@ const STORAGE_READ_HTML = `<!doctype html>
 </body>
 </html>`
 
+const LIVE_MOTION_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Live Motion</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f8fafc; }
+    #box {
+      position: absolute; left: 0; top: 80px; width: 180px; height: 180px;
+      background: #e11d48; animation: live-slide 1.1s linear infinite alternate;
+    }
+    @keyframes live-slide {
+      from { transform: translateX(0); background: #e11d48; }
+      to { transform: translateX(760px); background: #2563eb; }
+    }
+    #counter {
+      position: absolute; left: 24px; top: 320px; padding: 12px 18px;
+      font: 700 42px monospace; color: #0f172a; background: #fde047;
+      border: 4px solid #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <div id="box"></div>
+  <div id="counter">0</div>
+  <script>
+    var ticks = 0;
+    setInterval(function () {
+      ticks += 1;
+      var el = document.getElementById('counter');
+      el.textContent = 'tick ' + ticks;
+      el.style.background = 'hsl(' + ((ticks * 29) % 360) + ' 85% 60%)';
+    }, 50);
+    window.addEventListener('mousedown', function (event) {
+      console.log('drag-down:' + Math.round(event.clientX) + ',' + Math.round(event.clientY));
+    });
+    window.addEventListener('mousemove', function (event) {
+      if (event.buttons) console.log('drag-move:' + Math.round(event.clientX) + ',' + Math.round(event.clientY));
+    });
+    window.addEventListener('mouseup', function (event) {
+      console.log('drag-up:' + Math.round(event.clientX) + ',' + Math.round(event.clientY));
+    });
+  </script>
+</body>
+</html>`
+
 async function startFixtureServer(): Promise<{
   baseUrl: string
   close: () => Promise<void>
@@ -193,6 +240,11 @@ async function startFixtureServer(): Promise<{
     if (url.pathname === '/storage-read') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
       response.end(STORAGE_READ_HTML)
+      return
+    }
+    if (url.pathname === '/live-motion') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      response.end(LIVE_MOTION_HTML)
       return
     }
     if (url.pathname === '/redirect-private') {
@@ -255,6 +307,36 @@ async function waitUntil(probe: () => boolean | Promise<boolean>, timeoutMs = 5_
 
 function header(keyName: string): Record<string, string> {
   return { 'idempotency-key': key(keyName) }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+function jpegDimensions(buffer: Buffer): { width: number; height: number } | null {
+  if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return null
+  let offset = 2
+  while (offset + 9 < buffer.length) {
+    if (buffer[offset] !== 0xff) {
+      offset += 1
+      continue
+    }
+    const marker = buffer[offset + 1]
+    if (marker === undefined) return null
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2
+      continue
+    }
+    const length = buffer.readUInt16BE(offset + 2)
+    if (length < 2) return null
+    const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+    if (isSof) {
+      return {
+        height: buffer.readUInt16BE(offset + 5),
+        width: buffer.readUInt16BE(offset + 7),
+      }
+    }
+    offset += 2 + length
+  }
+  return null
 }
 
 async function post(app: TestApp, url: string, payload: unknown, idempotencyKey = key('post')) {
@@ -1466,4 +1548,285 @@ test('browser executor (real local Edge/Chrome): persistent profiles, tabs, elem
   await runtime.close()
   assert.equal(runtime.activeCount, 0)
   assert.deepEqual(fs.readdirSync(profileRoot), [], 'controlled profile root should be clean after all sessions close')
+})
+
+test('browser live screencast (real local Edge/Chrome): animated frames, sequence/ETag, tabs, drag and cleanup', async (t: TestContext) => {
+  const discovery = discoverBrowserExecutable()
+  if (!discovery.available) {
+    t.skip(`No local Edge/Chrome/Chromium found (${discovery.reason}); real browser live acceptance is skipped, not faked.`)
+    return
+  }
+
+  const root = makeTempDir('relay-browser-live-')
+  const profileRoot = path.join(root, 'browser-profiles')
+  const server = await startFixtureServer()
+  const workspace = await createTestApp(root)
+  const { services } = workspace
+  const app = Fastify({ logger: false })
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof ApiError) return sendError(reply, error)
+    const message = error instanceof Error ? error.message : String(error)
+    return reply.code(500).type('application/json; charset=utf-8').send({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message, messageEn: message },
+      serverTime: new Date().toISOString(),
+    })
+  })
+  const runtime = new BrowserRuntime({
+    db: services.db,
+    env: { ...process.env, MATRIX_BROWSER_EXECUTABLE: discovery.executable.path },
+    profileRoot,
+    persistDelayMs: 15,
+    allowLocalOrigins: [server.baseUrl],
+  })
+  t.after(async () => {
+    await app.close().catch(() => undefined)
+    await runtime.close().catch(() => undefined)
+    await workspace.close().catch(() => undefined)
+    await server.close().catch(() => undefined)
+  })
+  registerStudioBrowserRoutes(app, services, '/api/v1', { runtime })
+
+  const createdConversation = await services.studio.createConversation({})
+  const conversationId = createdConversation.conversation.id as string
+  const base = `/api/v1/studio/conversations/${conversationId}/browsers`
+  const created = await post(app, base, { url: `${server.baseUrl}/live-motion` })
+  assert.equal(created.statusCode, 201, created.body)
+  let view = created.json().data
+  const browserId = view.browserId as string
+  const diag = runtime.diagnostics(browserId)
+  assert.ok(diag?.profileDir && fs.existsSync(diag.profileDir))
+  assert.equal(diag.frame.active, true, 'active tab must start CDP screencast')
+
+  const requestLive = (since?: number, etag?: string, id = browserId, apiBase = base) =>
+    app.inject({
+      method: 'GET',
+      url: `${apiBase}/${id}/live${since !== undefined ? `?since=${since}` : ''}`,
+      headers: etag ? { 'if-none-match': etag } : {},
+    })
+  const readRecords = async (after = 0) => {
+    const response = await get(app, `${base}/${browserId}/records?after=${after}`)
+    assert.equal(response.statusCode, 200, response.body)
+    return response.json().data as {
+      records: Array<Record<string, any>>
+      nextAfter: number
+      latestSeq: number
+      dropped: number
+    }
+  }
+  const recordFrameResponse = (
+    response: Awaited<ReturnType<typeof requestLive>>,
+    previousSeq: number,
+  ) => {
+    assert.equal(response.statusCode, 200, response.body)
+    const buffer = Buffer.from(response.rawPayload)
+    assert.match(String(response.headers['content-type']), /^image\/jpeg/)
+    assert.deepEqual(jpegDimensions(buffer), { width: 1280, height: 800 })
+    const sequence = Number(response.headers['x-browser-frame-sequence'])
+    assert.ok(Number.isInteger(sequence) && sequence > previousSeq, `sequence ${sequence} > ${previousSeq}`)
+    const revision = Number(response.headers['x-browser-revision'])
+    assert.ok(Number.isInteger(revision) && revision >= 1)
+    const frameRevision = Number(response.headers['x-browser-frame-revision'])
+    assert.ok(Number.isInteger(frameRevision) && frameRevision >= 1 && frameRevision <= revision)
+    assert.match(String(response.headers.etag), /^"bw-frame-/)
+    assert.ok(buffer.length > 2_500, `screencast frame should contain real content, got ${buffer.length} bytes`)
+    return {
+      buffer,
+      sequence,
+      revision,
+      etag: String(response.headers.etag),
+      tabId: String(response.headers['x-browser-frame-tab'] ?? ''),
+      hash: createHash('sha256').update(buffer).digest('hex'),
+      size: buffer.length,
+    }
+  }
+
+  // Collect several consecutive screencast frames from the animated local page.
+  const frames: Array<ReturnType<typeof recordFrameResponse>> = []
+  let lastSeq = 0
+  let lastEtag: string | null = null
+  const collectDeadline = Date.now() + 12_000
+  while (Date.now() < collectDeadline && frames.length < 6) {
+    const response = await requestLive(lastSeq || undefined, lastEtag ?? undefined)
+    if (response.statusCode === 200) {
+      const frame = recordFrameResponse(response, lastSeq)
+      frames.push(frame)
+      lastSeq = frame.sequence
+      lastEtag = frame.etag
+    } else {
+      assert.ok(
+        response.statusCode === 204 || response.statusCode === 304,
+        `unexpected live status ${response.statusCode}: ${response.body}`,
+      )
+    }
+    await sleep(60)
+  }
+  assert.ok(frames.length >= 4, `expected at least 4 live screencast frames, got ${frames.length}`)
+  assert.equal(new Set(frames.map((frame) => frame.hash)).size >= 3, true, 'animated frames must visibly change')
+  assert.equal(new Set(frames.map((frame) => frame.size)).size >= 2, true, 'animated frame sizes should vary')
+  const firstTabId = view.activeTabId as string
+  assert.ok(frames.every((frame) => frame.tabId === firstTabId))
+  assert.ok(frames.every((frame) => Number.isFinite(frame.revision)))
+
+  // Unauthorized/foreign conversation cannot read the live frames.
+  const otherConversation = await services.studio.createConversation({})
+  const otherId = otherConversation.conversation.id as string
+  const foreignLive = await requestLive(undefined, undefined, browserId, `/api/v1/studio/conversations/${otherId}/browsers`)
+  assert.equal(foreignLive.statusCode, 404, foreignLive.body)
+  const missingLive = await requestLive(undefined, undefined, 'BRW-NOT-FOUND')
+  assert.equal(missingLive.statusCode, 404, missingLive.body)
+
+  // Navigate to a static page and verify conditional 304 responses by sequence and ETag.
+  const navigated = await post(app, `${base}/${browserId}/actions`, {
+    action: 'navigate',
+    url: `${server.baseUrl}/second`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(navigated.statusCode, 200, navigated.body)
+  view = navigated.json().data
+  let settled = false
+  for (let attempt = 0; attempt < 20 && !settled; attempt += 1) {
+    const response = await requestLive(lastSeq || undefined, lastEtag ?? undefined)
+    if (response.statusCode === 200) {
+      const frame = recordFrameResponse(response, lastSeq)
+      lastSeq = frame.sequence
+      lastEtag = frame.etag
+      await sleep(150)
+      continue
+    }
+    assert.ok(
+      response.statusCode === 304 || response.statusCode === 204,
+      `unexpected static live status ${response.statusCode}: ${response.body}`,
+    )
+    if (response.statusCode === 304) {
+      assert.equal(Number(response.headers['x-browser-frame-sequence']), lastSeq)
+      assert.equal(response.headers['x-browser-frame-tab'], firstTabId)
+      settled = true
+      break
+    }
+    await sleep(120)
+  }
+  assert.equal(settled, true, 'static live frame should settle to 304')
+  const sinceAhead = await requestLive(lastSeq + 1_000_000)
+  assert.equal(sinceAhead.statusCode, 304, 'since ahead of latest frame must be 304')
+  assert.equal(sinceAhead.rawPayload.length, 0, '304 must not include a frame body')
+  const etagMatch = await requestLive(lastSeq, lastEtag ?? undefined)
+  assert.equal(etagMatch.statusCode, 304, 'matching If-None-Match must be 304')
+  const etagMismatch = await requestLive(undefined, '"bw-frame-0-deadbeef"')
+  assert.equal(etagMismatch.statusCode, 200, etagMismatch.body)
+
+  // Manual screenshot fallback stays available alongside live frames.
+  const fallbackShot = await get(app, `${base}/${browserId}/screenshot`)
+  assert.equal(fallbackShot.statusCode, 200, fallbackShot.body)
+  assert.match(String(fallbackShot.headers['content-type']), /^image\/png/)
+  assert.deepEqual([...fallbackShot.rawPayload.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.equal(fallbackShot.headers['x-browser-revision'], String(view.pageRevision))
+
+  // Multi-tab: switching stops the old tab's screencast and starts the new one.
+  const newTabRes = await post(app, `${base}/${browserId}/actions`, {
+    action: 'newTab',
+    url: `${server.baseUrl}/live-motion`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(newTabRes.statusCode, 200, newTabRes.body)
+  view = newTabRes.json().data
+  assert.equal(view.tabs.length, 2)
+  const secondTabId = view.activeTabId as string
+  assert.notEqual(secondTabId, firstTabId)
+  const waitForLiveTab = (tabId: string) =>
+    waitFor(async () => {
+      const response = await requestLive()
+      if (response.statusCode !== 200) return false
+      if (String(response.headers['x-browser-frame-tab'] ?? '') !== tabId) return false
+      return Number(response.headers['x-browser-frame-sequence'])
+    }, 8_000, `live frames from tab ${tabId}`)
+  await waitForLiveTab(secondTabId)
+  let liveDiag = runtime.diagnostics(browserId)
+  assert.equal(liveDiag?.frame.active, true)
+  assert.equal(liveDiag?.frame.activeTabs, 1, 'only the active tab may own a screencast')
+  assert.equal(liveDiag?.frame.tabId, secondTabId)
+
+  const switchBackRes = await post(app, `${base}/${browserId}/actions`, {
+    action: 'switchTab',
+    tabId: firstTabId,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(switchBackRes.statusCode, 200, switchBackRes.body)
+  view = switchBackRes.json().data
+  assert.equal(view.activeTabId, firstTabId)
+  await waitForLiveTab(firstTabId)
+  liveDiag = runtime.diagnostics(browserId)
+  assert.equal(liveDiag?.frame.activeTabs, 1)
+  assert.equal(liveDiag?.frame.tabId, firstTabId)
+
+  const switchSecondRes = await post(app, `${base}/${browserId}/actions`, {
+    action: 'switchTab',
+    tabId: secondTabId,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(switchSecondRes.statusCode, 200, switchSecondRes.body)
+  view = switchSecondRes.json().data
+  await waitForLiveTab(secondTabId)
+  const closeTabRes = await post(app, `${base}/${browserId}/actions`, {
+    action: 'closeTab',
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(closeTabRes.statusCode, 200, closeTabRes.body)
+  view = closeTabRes.json().data
+  assert.equal(view.tabs.length, 1)
+  assert.equal(view.activeTabId, firstTabId)
+  await waitForLiveTab(firstTabId)
+  liveDiag = runtime.diagnostics(browserId)
+  assert.equal(liveDiag?.frame.activeTabs, 1)
+  assert.equal(liveDiag?.frame.tabId, firstTabId)
+
+  // Drag interaction is driven through real CDP mouse events.
+  const navLive = await post(app, `${base}/${browserId}/actions`, {
+    action: 'navigate',
+    url: `${server.baseUrl}/live-motion`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(navLive.statusCode, 200, navLive.body)
+  view = navLive.json().data
+  const dragRes = await post(app, `${base}/${browserId}/actions`, {
+    action: 'drag',
+    x: 100,
+    y: 100,
+    toX: 500,
+    toY: 100,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(dragRes.statusCode, 200, dragRes.body)
+  view = dragRes.json().data
+  await waitFor(async () => {
+    const data = await readRecords()
+    const texts = data.records.filter((record) => record.kind === 'console').map((record) => String(record.text))
+    return (
+      texts.includes('drag-down:100,100') &&
+      texts.includes('drag-up:500,100') &&
+      texts.some((text) => text.startsWith('drag-move:'))
+    )
+  }, 5_000, 'drag mouse events in console records')
+
+  // Close releases the screencast frame cache, process and profile.
+  const closeResponse = await app.inject({
+    method: 'DELETE',
+    url: `${base}/${browserId}`,
+    headers: header('close-live'),
+  })
+  assert.equal(closeResponse.statusCode, 200, closeResponse.body)
+  assert.equal(closeResponse.json().data.state, 'closed')
+  const closedLive = await requestLive()
+  assert.equal(closedLive.statusCode, 409, closedLive.body)
+  assert.equal(closedLive.json().error.code, 'INVALID_STATE_TRANSITION')
+  const closedDiag = runtime.diagnostics(browserId)
+  assert.equal(closedDiag?.open, false)
+  assert.equal(closedDiag?.frame.active, false)
+  assert.equal(closedDiag?.frame.activeTabs, 0)
+  assert.equal(closedDiag?.frame.bytes, 0, 'closed session must release cached frame bytes')
+  await waitUntil(() => !fs.existsSync(diag.profileDir!), 6_000)
+  assert.equal(fs.existsSync(diag.profileDir!), false)
+  await runtime.close()
+  assert.equal(runtime.activeCount, 0)
+  assert.deepEqual(fs.readdirSync(profileRoot), [])
 })

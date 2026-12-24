@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import {
   ArrowLeft,
@@ -193,6 +194,8 @@ interface ErrorNotice {
   unavailable: boolean
 }
 
+type StreamState = 'idle' | 'connecting' | 'live' | 'snapshot' | 'paused' | 'error'
+
 export default function BrowserWorkbench({ conversationId }: { conversationId: string | null }) {
   if (!conversationId) {
     return (
@@ -227,6 +230,9 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const [tab, setTab] = useState<'console' | 'network' | 'element'>('console')
   const [shotUrl, setShotUrl] = useState<string | null>(null)
   const [shotLoading, setShotLoading] = useState(false)
+  const [streamState, setStreamState] = useState<StreamState>('idle')
+  const [liveError, setLiveError] = useState<string | null>(null)
+  const [frameSeq, setFrameSeq] = useState(0)
   const [pickMode, setPickMode] = useState(false)
   const [copiedExcerpt, setCopiedExcerpt] = useState(false)
   const [profileMode, setProfileMode] = useState<'ephemeral' | 'persistent'>('ephemeral')
@@ -244,9 +250,25 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const recordsLoadingRef = useRef(false)
   const pollBusyRef = useRef(false)
   const shotUrlRef = useRef<string | null>(null)
+  const liveUrlsRef = useRef<Set<string>>(new Set())
+  const urlPruneTimerRef = useRef<number | null>(null)
   const shotAbortRef = useRef<AbortController | null>(null)
   const shotTokenRef = useRef(0)
+  const streamStateRef = useRef<StreamState>('idle')
+  const liveSeqRef = useRef(0)
+  const liveEtagRef = useRef<string | null>(null)
+  const liveKickRef = useRef<(() => void) | null>(null)
+  const liveResetKeyRef = useRef<string | null>(null)
   const canvasRef = useRef<HTMLImageElement | null>(null)
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    fromX: number
+    fromY: number
+    moved: boolean
+  } | null>(null)
+  const suppressClickRef = useRef(false)
   const clickTimerRef = useRef<number | null>(null)
   const followUpTimerRef = useRef<number | null>(null)
   const wheelTimerRef = useRef<number | null>(null)
@@ -289,47 +311,104 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     if (mountedRef.current) setSession(view)
   }, [])
 
+  const updateStreamState = useCallback((next: StreamState) => {
+    streamStateRef.current = next
+    if (mountedRef.current) setStreamState(next)
+  }, [])
+
   const syncAddress = useCallback((view: BrowserView, force = false) => {
     if (!mountedRef.current) return
     if (force || !addressFocusedRef.current) setAddress(view.url)
   }, [])
 
-  const revokeShot = useCallback(() => {
-    const previous = shotUrlRef.current
+  const pruneShotUrls = useCallback((keep: string | null) => {
+    for (const url of liveUrlsRef.current) {
+      if (url === keep) continue
+      liveUrlsRef.current.delete(url)
+      URL.revokeObjectURL(url)
+    }
+  }, [])
+
+  const releaseAllShotUrls = useCallback(() => {
+    if (urlPruneTimerRef.current !== null) {
+      window.clearTimeout(urlPruneTimerRef.current)
+      urlPruneTimerRef.current = null
+    }
+    for (const url of liveUrlsRef.current) URL.revokeObjectURL(url)
+    liveUrlsRef.current.clear()
     shotUrlRef.current = null
-    if (previous) URL.revokeObjectURL(previous)
     if (mountedRef.current) setShotUrl(null)
   }, [])
 
-  const loadScreenshot = useCallback(async () => {
-    const current = sessionRef.current
-    if (!current || current.state !== 'open') return
-    shotAbortRef.current?.abort()
-    const controller = new AbortController()
-    shotAbortRef.current = controller
-    const token = ++shotTokenRef.current
-    if (mountedRef.current) setShotLoading(true)
-    try {
-      const shot = await browserApi.screenshot(conversationId, current.browserId, controller.signal)
-      if (!mountedRef.current || token !== shotTokenRef.current) return
-      const latest = sessionRef.current
-      if (!latest || latest.browserId !== current.browserId || latest.state !== 'open') return
-      const nextUrl = URL.createObjectURL(shot.blob)
+  const replaceShotUrl = useCallback(
+    (blob: Blob) => {
+      const nextUrl = URL.createObjectURL(blob)
+      liveUrlsRef.current.add(nextUrl)
       const previous = shotUrlRef.current
       shotUrlRef.current = nextUrl
-      setShotUrl(nextUrl)
-      if (previous) URL.revokeObjectURL(previous)
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return
-      if (!mountedRef.current || token !== shotTokenRef.current) return
-      if (error instanceof Error && 'code' in error && (error as { code?: string }).code === 'INVALID_STATE_TRANSITION') {
-        return
+      if (mountedRef.current) setShotUrl(nextUrl)
+      if (previous && previous !== nextUrl) {
+        if (urlPruneTimerRef.current !== null) window.clearTimeout(urlPruneTimerRef.current)
+        urlPruneTimerRef.current = window.setTimeout(() => {
+          urlPruneTimerRef.current = null
+          pruneShotUrls(shotUrlRef.current)
+        }, 1200)
       }
-      setError(`截图失败：${browserErrorText(error)}`)
-    } finally {
-      if (mountedRef.current && token === shotTokenRef.current) setShotLoading(false)
+      if (liveUrlsRef.current.size > 8) pruneShotUrls(nextUrl)
+    },
+    [pruneShotUrls],
+  )
+
+  const resetLiveStreamRefs = useCallback(() => {
+    liveSeqRef.current = 0
+    liveEtagRef.current = null
+    if (mountedRef.current) {
+      setFrameSeq(0)
+      setLiveError(null)
     }
-  }, [conversationId, setError])
+  }, [])
+
+  const revokeShot = useCallback(() => {
+    releaseAllShotUrls()
+  }, [releaseAllShotUrls])
+
+  const loadScreenshot = useCallback(
+    async (manual = false) => {
+      const current = sessionRef.current
+      if (!current || current.state !== 'open') return
+      shotAbortRef.current?.abort()
+      const controller = new AbortController()
+      shotAbortRef.current = controller
+      const token = ++shotTokenRef.current
+      const liveSeqAtStart = liveSeqRef.current
+      if (mountedRef.current) setShotLoading(true)
+      try {
+        const shot = await browserApi.screenshot(conversationId, current.browserId, controller.signal)
+        if (!mountedRef.current || token !== shotTokenRef.current) return
+        const latest = sessionRef.current
+        if (!latest || latest.browserId !== current.browserId || latest.state !== 'open') return
+        if (!manual && liveSeqRef.current > liveSeqAtStart) return
+        replaceShotUrl(shot.blob)
+        if (
+          streamStateRef.current === 'connecting' ||
+          streamStateRef.current === 'idle' ||
+          streamStateRef.current === 'snapshot'
+        ) {
+          updateStreamState('snapshot')
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (!mountedRef.current || token !== shotTokenRef.current) return
+        if (error instanceof Error && 'code' in error && (error as { code?: string }).code === 'INVALID_STATE_TRANSITION') {
+          return
+        }
+        setError(`截图失败：${browserErrorText(error)}`)
+      } finally {
+        if (mountedRef.current && token === shotTokenRef.current) setShotLoading(false)
+      }
+    },
+    [conversationId, replaceShotUrl, setError, updateStreamState],
+  )
 
   const loadRecords = useCallback(
     async (reset = false) => {
@@ -395,50 +474,63 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     }
   }, [applyView, conversationId])
 
-  const pollOnce = useCallback(
-    async (forceScreenshot = false) => {
-      const current = sessionRef.current
-      if (!current || current.state !== 'open' || pollBusyRef.current) return
-      pollBusyRef.current = true
-      try {
-        const view = await browserApi.get(conversationId, current.browserId)
-        if (!mountedRef.current || sessionRef.current?.browserId !== current.browserId) return
-        sessionRef.current = view
-        if (mountedRef.current) setSession(view)
-        if (view.state === 'open') {
-          void loadRecords()
-          const changed =
-            view.pageRevision !== current.pageRevision ||
-            view.url !== current.url ||
-            view.title !== current.title ||
-            view.loading !== current.loading ||
-            view.activeTabId !== current.activeTabId ||
-            view.tabs.length !== current.tabs.length
-          if (changed) syncAddress(view)
-          if (view.error && view.error !== current.error) setError(view.error)
-          if (forceScreenshot || changed) void loadScreenshot()
-        } else {
-          clearStoredId(conversationId)
-          setPickMode(false)
-          setConfirmedPreviewOrigin(null)
-          void loadRecords()
-          if (view.error) setError(view.error)
+  const pollOnce = useCallback(async () => {
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || pollBusyRef.current) return
+    pollBusyRef.current = true
+    try {
+      const view = await browserApi.get(conversationId, current.browserId)
+      if (!mountedRef.current || sessionRef.current?.browserId !== current.browserId) return
+      sessionRef.current = view
+      if (mountedRef.current) setSession(view)
+      if (view.state === 'open') {
+        void loadRecords()
+        const changed =
+          view.pageRevision !== current.pageRevision ||
+          view.url !== current.url ||
+          view.title !== current.title ||
+          view.loading !== current.loading ||
+          view.activeTabId !== current.activeTabId ||
+          view.tabs.length !== current.tabs.length
+        if (changed) {
+          syncAddress(view)
+          liveKickRef.current?.()
         }
-      } catch (error) {
-        if (error instanceof Error && 'status' in error && (error as { status?: number }).status === 404) {
-          if (mountedRef.current) {
-            sessionRef.current = null
-            setSession(null)
-            clearStoredId(conversationId)
-            setError('浏览器会话已不存在，已结束。')
-          }
-        }
-      } finally {
-        pollBusyRef.current = false
+        if (view.error && view.error !== current.error) setError(view.error)
+      } else {
+        clearStoredId(conversationId)
+        setPickMode(false)
+        setConfirmedPreviewOrigin(null)
+        releaseAllShotUrls()
+        resetLiveStreamRefs()
+        updateStreamState('idle')
+        void loadRecords()
+        if (view.error) setError(view.error)
       }
-    },
-    [conversationId, loadRecords, loadScreenshot, setError, syncAddress],
-  )
+    } catch (error) {
+      if (error instanceof Error && 'status' in error && (error as { status?: number }).status === 404) {
+        if (mountedRef.current) {
+          sessionRef.current = null
+          setSession(null)
+          clearStoredId(conversationId)
+          releaseAllShotUrls()
+          resetLiveStreamRefs()
+          updateStreamState('idle')
+          setError('浏览器会话已不存在，已结束。')
+        }
+      }
+    } finally {
+      pollBusyRef.current = false
+    }
+  }, [
+    conversationId,
+    loadRecords,
+    releaseAllShotUrls,
+    resetLiveStreamRefs,
+    setError,
+    syncAddress,
+    updateStreamState,
+  ])
 
   const scheduleFollowUp = useCallback(() => {
     if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current)
@@ -447,9 +539,10 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       if (!mountedRef.current) return
       const current = sessionRef.current
       if (!current || current.state !== 'open') return
-      void pollOnce(true)
+      void pollOnce()
+      liveKickRef.current?.()
       void loadRecords()
-    }, 500)
+    }, 400)
   }, [loadRecords, pollOnce])
 
   const runAction = useCallback(
@@ -479,12 +572,15 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         ) {
           syncAddress(view, true)
         }
-        // Let the browser paint the result before capturing the next real frame.
-        void loadScreenshot()
+        // The live screencast picks up the rendered result; kick it immediately
+        // instead of forcing a slow captureScreenshot on every action.
+        liveKickRef.current?.()
+        if (streamStateRef.current === 'error') void loadScreenshot()
         void loadRecords()
         if (
           payload.action === 'click' ||
           payload.action === 'dblclick' ||
+          payload.action === 'drag' ||
           payload.action === 'type' ||
           payload.action === 'key' ||
           payload.action === 'scroll'
@@ -498,7 +594,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         if (code === 'VERSION_CONFLICT') {
           setError('页面状态已更新，已刷新会话状态，请重试刚才的操作。')
           const view = await refreshSession()
-          if (view && view.state === 'open') void loadScreenshot()
+          if (view && view.state === 'open') liveKickRef.current?.()
         } else if (code === 'INVALID_STATE_TRANSITION') {
           setError(browserErrorText(error))
           await refreshSession()
@@ -559,6 +655,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         setPickMode(false)
         setCopiedExcerpt(false)
         revokeShot()
+        resetLiveStreamRefs()
+        updateStreamState('connecting')
         recordsSeqRef.current = 0
         setRecords([])
         setDropped(0)
@@ -584,9 +682,11 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       profileMode,
       profileProjectId,
       profileScope,
+      resetLiveStreamRefs,
       revokeShot,
       setError,
       syncAddress,
+      updateStreamState,
     ],
   )
 
@@ -614,6 +714,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       setConfirmedPreviewOrigin(null)
       if (view.profile.persistent) setKeepOnClose(view.profile.keepOnClose)
       revokeShot()
+      resetLiveStreamRefs()
+      updateStreamState('idle')
       setShotLoading(false)
       if (view.error) setError(view.error)
       void loadRecords()
@@ -623,7 +725,16 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       busyRef.current = false
       if (mountedRef.current) setBusyAction(null)
     }
-  }, [applyView, conversationId, keepOnClose, loadRecords, revokeShot, setError])
+  }, [
+    applyView,
+    conversationId,
+    keepOnClose,
+    loadRecords,
+    resetLiveStreamRefs,
+    revokeShot,
+    setError,
+    updateStreamState,
+  ])
 
   const clearProfileData = useCallback(async () => {
     const current = sessionRef.current
@@ -645,6 +756,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       setCopiedExcerpt(false)
       setConfirmedPreviewOrigin(null)
       revokeShot()
+      resetLiveStreamRefs()
+      updateStreamState('idle')
       setShotLoading(false)
       setInfo('已清除该会话的浏览器 Cookies、localStorage 等 profile 数据。')
       void loadRecords()
@@ -654,11 +767,21 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       busyRef.current = false
       if (mountedRef.current) setBusyAction(null)
     }
-  }, [applyView, conversationId, loadRecords, revokeShot, setError])
+  }, [
+    applyView,
+    conversationId,
+    loadRecords,
+    resetLiveStreamRefs,
+    revokeShot,
+    setError,
+    updateStreamState,
+  ])
 
   const restartBrowser = useCallback(() => {
     if (busyRef.current || startingRef.current) return
     revokeShot()
+    resetLiveStreamRefs()
+    updateStreamState('idle')
     shotTokenRef.current += 1
     shotAbortRef.current?.abort()
     sessionRef.current = null
@@ -673,7 +796,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     setPickMode(false)
     setCopiedExcerpt(false)
     setConfirmedPreviewOrigin(null)
-  }, [conversationId, revokeShot])
+  }, [conversationId, resetLiveStreamRefs, revokeShot, updateStreamState])
 
   // ----- restore a live session for this conversation after remount ---------
   useEffect(() => {
@@ -720,27 +843,216 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       mountedRef.current = false
       shotTokenRef.current += 1
       shotAbortRef.current?.abort()
+      if (urlPruneTimerRef.current !== null) window.clearTimeout(urlPruneTimerRef.current)
       if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current)
       if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current)
       if (wheelTimerRef.current !== null) window.clearTimeout(wheelTimerRef.current)
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-      const previous = shotUrlRef.current
+      for (const url of liveUrlsRef.current) URL.revokeObjectURL(url)
+      liveUrlsRef.current.clear()
       shotUrlRef.current = null
-      if (previous) URL.revokeObjectURL(previous)
     }
   }, [])
 
-  // ----- lightweight live polling while the session is open ----------------
   const open = session?.state === 'open'
   const closed = session?.state === 'closed'
   const browserId = session?.browserId ?? null
+  const activeTabId = session?.activeTabId ?? null
 
+  // Release every object URL as soon as the browser closes or is replaced.
+  useEffect(() => {
+    if (open) return
+    shotTokenRef.current += 1
+    shotAbortRef.current?.abort()
+    releaseAllShotUrls()
+    resetLiveStreamRefs()
+    liveResetKeyRef.current = null
+    updateStreamState('idle')
+    setShotLoading(false)
+  }, [open, releaseAllShotUrls, resetLiveStreamRefs, updateStreamState])
+
+  // Reset stream sequence/etag on browser or active-tab changes.
+  useEffect(() => {
+    const key = open && browserId ? `${browserId}:${activeTabId ?? ''}` : null
+    if (liveResetKeyRef.current === key) return
+    liveResetKeyRef.current = key
+    liveSeqRef.current = 0
+    liveEtagRef.current = null
+    if (mountedRef.current) setFrameSeq(0)
+    if (key) {
+      updateStreamState('connecting')
+      if (mountedRef.current) setLiveError(null)
+    } else {
+      updateStreamState('idle')
+    }
+  }, [open, browserId, activeTabId, updateStreamState])
+
+  // ----- adaptive live screencast polling (paused when hidden) --------------
+  useEffect(() => {
+    if (!open || !browserId || !activeTabId) {
+      liveKickRef.current = null
+      return
+    }
+    const loopBrowserId = browserId
+    const loopTabId = activeTabId
+    let cancelled = false
+    let timer: number | null = null
+    let controller: AbortController | null = null
+    let requestInFlight = false
+    let failures = 0
+    let emptyResponses = 0
+    let snapshotRequested = false
+    let epoch = 0
+
+    const stillCurrent = (): boolean => {
+      const latest = sessionRef.current
+      return (
+        !cancelled &&
+        mountedRef.current &&
+        latest?.browserId === loopBrowserId &&
+        latest.state === 'open' &&
+        latest.activeTabId === loopTabId
+      )
+    }
+
+    const schedule = (delay: number) => {
+      if (cancelled) return
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        void tick()
+      }, Math.max(0, delay))
+    }
+
+    const tick = async (): Promise<void> => {
+      if (cancelled || requestInFlight) return
+      if (!stillCurrent()) return
+      if (document.visibilityState !== 'visible') {
+        updateStreamState('paused')
+        return
+      }
+      requestInFlight = true
+      const tickEpoch = epoch
+      const localController = new AbortController()
+      controller = localController
+      const startedAt = performance.now()
+      let nextDelay = 90
+      try {
+        const result = await browserApi.live(conversationId, loopBrowserId, {
+          since: liveSeqRef.current,
+          etag: liveEtagRef.current,
+          signal: localController.signal,
+        })
+        if (cancelled || tickEpoch !== epoch || !stillCurrent()) return
+        failures = 0
+        if (result.kind === 'frame') {
+          emptyResponses = 0
+          if (result.sequence > liveSeqRef.current) {
+            liveSeqRef.current = result.sequence
+            liveEtagRef.current = result.etag
+            if (mountedRef.current) setFrameSeq(result.sequence)
+            replaceShotUrl(result.blob)
+          }
+          updateStreamState('live')
+          if (mountedRef.current) setLiveError(null)
+          nextDelay = 80
+        } else if (result.kind === 'unchanged') {
+          emptyResponses = 0
+          if (result.sequence !== null && result.sequence > 0) {
+            liveSeqRef.current = Math.max(liveSeqRef.current, result.sequence)
+            if (result.etag) liveEtagRef.current = result.etag
+          }
+          if (liveSeqRef.current > 0) {
+            updateStreamState('live')
+            if (mountedRef.current) setLiveError(null)
+          }
+          nextDelay = 90
+        } else {
+          emptyResponses += 1
+          if (emptyResponses >= 4 && !snapshotRequested && liveSeqRef.current === 0) {
+            snapshotRequested = true
+            void loadScreenshot()
+          }
+          nextDelay = 110
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        if (cancelled || tickEpoch !== epoch) return
+        failures += 1
+        updateStreamState('error')
+        if (mountedRef.current) setLiveError(browserErrorText(error))
+        nextDelay = Math.min(1200, 250 * 2 ** Math.min(Math.max(failures - 1, 0), 3))
+      } finally {
+        if (tickEpoch === epoch) {
+          if (controller === localController) controller = null
+          requestInFlight = false
+          if (!cancelled && stillCurrent() && document.visibilityState === 'visible') {
+            const elapsed = performance.now() - startedAt
+            schedule(Math.max(25, nextDelay - Math.min(elapsed, nextDelay)))
+          }
+        }
+      }
+    }
+
+    const onVisibility = () => {
+      if (cancelled) return
+      if (document.visibilityState === 'hidden') {
+        epoch += 1
+        if (timer !== null) {
+          window.clearTimeout(timer)
+          timer = null
+        }
+        controller?.abort()
+        controller = null
+        requestInFlight = false
+        updateStreamState('paused')
+        return
+      }
+      if (document.visibilityState === 'visible') {
+        if (streamStateRef.current === 'paused') {
+          updateStreamState(liveSeqRef.current > 0 ? 'live' : 'connecting')
+        }
+        failures = 0
+        schedule(0)
+      }
+    }
+
+    liveKickRef.current = () => {
+      if (cancelled || document.visibilityState !== 'visible') return
+      if (requestInFlight) return
+      schedule(0)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    if (document.visibilityState === 'visible') {
+      schedule(0)
+    } else {
+      updateStreamState('paused')
+    }
+    return () => {
+      cancelled = true
+      epoch += 1
+      if (timer !== null) window.clearTimeout(timer)
+      controller?.abort()
+      document.removeEventListener('visibilitychange', onVisibility)
+      liveKickRef.current = null
+    }
+  }, [open, browserId, activeTabId, conversationId, loadScreenshot, replaceShotUrl, updateStreamState])
+
+  // ----- lightweight metadata/records polling while the session is open ----
   useEffect(() => {
     if (!open || !browserId) return
-    const timer = window.setInterval(() => {
-      void pollOnce()
-    }, 1200)
-    return () => window.clearInterval(timer)
+    const tick = () => {
+      if (document.visibilityState === 'visible') void pollOnce()
+    }
+    const timer = window.setInterval(tick, 700)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void pollOnce()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [open, browserId, pollOnce])
 
   // ----- wheel scrolling on the real screenshot canvas ----------------------
@@ -855,6 +1167,31 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     })
   }
 
+  const confirmPreviewAndNavigate = () => {
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busyRef.current || !previewCandidateOrigin) return
+    setConfirmedPreviewOrigin(previewCandidateOrigin)
+    void runAction('navigate', {
+      action: 'navigate',
+      url: normalizeAddress(address),
+      allowLocalPreview: true,
+    })
+  }
+
+  const handleToolbarPreviewToggle = (checked: boolean) => {
+    toggleLocalPreview(checked)
+    if (!checked) return
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busyRef.current || !previewCandidateOrigin) return
+    const target = normalizeAddress(address)
+    if (target === current.url) return
+    void runAction('navigate', {
+      action: 'navigate',
+      url: target,
+      allowLocalPreview: true,
+    })
+  }
+
   const handleTypeSubmit = async (event: FormEvent) => {
     event.preventDefault()
     if (!textInput) return
@@ -870,22 +1207,96 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     if (ok && mountedRef.current) setShortcut('')
   }
 
-  // ----- screenshot canvas mouse handlers -----------------------------------
-  const pointFromEvent = (
-    event: ReactMouseEvent<HTMLImageElement>,
+  // ----- live canvas mouse / pointer / drag handlers ------------------------
+  const pointFromClient = (
+    clientX: number,
+    clientY: number,
+    element: HTMLElement,
   ): { x: number; y: number } | null => {
     const current = sessionRef.current
     if (!current) return null
-    const rect = event.currentTarget.getBoundingClientRect()
+    const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return null
-    const normalizedX = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-    const normalizedY = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
+    const normalizedX = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
+    const normalizedY = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height))
     const x = Math.min(current.viewport.width - 1, Math.round(normalizedX * current.viewport.width * 100) / 100)
     const y = Math.min(current.viewport.height - 1, Math.round(normalizedY * current.viewport.height * 100) / 100)
     return { x: Math.max(0, x), y: Math.max(0, y) }
   }
 
+  const pointFromEvent = (
+    event: ReactMouseEvent<HTMLImageElement>,
+  ): { x: number; y: number } | null => pointFromClient(event.clientX, event.clientY, event.currentTarget)
+
+  const handleCanvasPointerDown = (event: ReactPointerEvent<HTMLImageElement>) => {
+    if (event.button !== 0 || pickMode) return
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busyRef.current) return
+    const point = pointFromClient(event.clientX, event.clientY, event.currentTarget)
+    if (!point) return
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      fromX: point.x,
+      fromY: point.y,
+      moved: false,
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Pointer capture is best-effort; dragging still works inside the canvas.
+    }
+  }
+
+  const handleCanvasPointerMove = (event: ReactPointerEvent<HTMLImageElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4) {
+      drag.moved = true
+    }
+  }
+
+  const handleCanvasPointerUp = (event: ReactPointerEvent<HTMLImageElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    dragRef.current = null
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    } catch {
+      // ignore
+    }
+    if (!drag.moved) return
+    suppressClickRef.current = true
+    window.setTimeout(() => {
+      suppressClickRef.current = false
+    }, 80)
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current)
+      clickTimerRef.current = null
+    }
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busyRef.current) return
+    const point = pointFromClient(event.clientX, event.clientY, event.currentTarget)
+    if (!point) return
+    void runAction('drag', {
+      action: 'drag',
+      x: drag.fromX,
+      y: drag.fromY,
+      toX: point.x,
+      toY: point.y,
+    })
+  }
+
+  const handleCanvasPointerCancel = () => {
+    dragRef.current = null
+  }
+
   const handleCanvasClick = (event: ReactMouseEvent<HTMLImageElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false
+      return
+    }
     if (event.button !== 0) return
     const current = sessionRef.current
     if (!current || current.state !== 'open' || busyRef.current) return
@@ -1183,7 +1594,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               type="checkbox"
               aria-label="允许本地预览此来源"
               checked={localPreviewConfirmed}
-              onChange={(event) => toggleLocalPreview(event.target.checked)}
+              onChange={(event) => handleToolbarPreviewToggle(event.target.checked)}
               disabled={!open || busy || previewCandidateOrigin === null || localPreviewApprovedInSession}
             />
             允许本地预览
@@ -1265,7 +1676,50 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         <div className="bw-alert bw-alert-bar" role="alert">
           <CircleAlert size={15} aria-hidden="true" />
           <span className="bw-alert-text">{notice.text}</span>
+          {open && previewCandidateOrigin && !localPreviewApprovedInSession && (
+            <label className="bw-check bw-alert-preview">
+              <input
+                type="checkbox"
+                aria-label="在错误提示中允许本地预览此来源"
+                checked={localPreviewConfirmed}
+                onChange={(event) => toggleLocalPreview(event.target.checked)}
+                disabled={busy}
+              />
+              允许本地预览
+            </label>
+          )}
+          {open && previewCandidateOrigin && !localPreviewApprovedInSession && (
+            <button
+              type="button"
+              className="bw-btn bw-btn-primary bw-alert-btn"
+              onClick={confirmPreviewAndNavigate}
+              disabled={busy}
+            >
+              允许并前往
+            </button>
+          )}
           <button type="button" className="bw-alert-close" onClick={clearError} aria-label="关闭错误提示">
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {open && streamState === 'error' && liveError && (
+        <div className="bw-alert bw-alert-bar bw-live-alert" role="alert">
+          <CircleAlert size={15} aria-hidden="true" />
+          <span className="bw-alert-text">实时画面连接中断：{liveError}</span>
+          <button
+            type="button"
+            className="bw-btn bw-alert-btn"
+            onClick={() => liveKickRef.current?.()}
+          >
+            重试实时
+          </button>
+          <button
+            type="button"
+            className="bw-alert-close"
+            onClick={() => setLiveError(null)}
+            aria-label="关闭实时画面错误提示"
+          >
             <X size={14} aria-hidden="true" />
           </button>
         </div>
@@ -1303,9 +1757,17 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 src={shotUrl}
                 alt={`浏览器页面截图：${titleText}`}
                 draggable={false}
+                data-frame-sequence={frameSeq > 0 ? frameSeq : undefined}
+                data-live-state={streamState}
+                onLoad={() => pruneShotUrls(shotUrlRef.current)}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
+                onPointerCancel={handleCanvasPointerCancel}
                 onClick={handleCanvasClick}
                 onDoubleClick={handleCanvasDoubleClick}
                 onContextMenu={(event) => event.preventDefault()}
+                onDragStart={(event) => event.preventDefault()}
               />
             ) : open ? (
               <div className="bw-stage-empty" role="status">
@@ -1321,7 +1783,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                     <button
                       type="button"
                       className="bw-btn"
-                      onClick={() => void loadScreenshot()}
+                      onClick={() => void loadScreenshot(true)}
                       disabled={busy || shotLoading}
                     >
                       <Camera size={13} aria-hidden="true" />
@@ -1362,13 +1824,42 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               <button
                 type="button"
                 className="bw-stage-refresh"
-                onClick={() => void loadScreenshot()}
+                onClick={() => void loadScreenshot(true)}
                 disabled={busy || shotLoading}
                 title="重新捕获当前页面的真实截图"
               >
                 <Camera size={13} aria-hidden="true" />
                 {shotLoading ? '捕获中…' : '刷新截图'}
               </button>
+            )}
+            {open && streamState !== 'idle' && (
+              <div
+                className={`bw-stage-status is-${streamState}`}
+                data-live-state={streamState}
+                role="status"
+                title={
+                  streamState === 'error'
+                    ? liveError ?? '实时画面连接中断'
+                    : streamState === 'live'
+                      ? `实时画面（LIVE）${frameSeq > 0 ? ` · 帧 #${frameSeq}` : ''}`
+                      : streamState === 'snapshot'
+                        ? '快照模式（SNAPSHOT）：当前画面来自手动/回退截图'
+                        : streamState === 'paused'
+                          ? '页面不可见，实时画面已暂停'
+                          : '正在连接实时画面'
+                }
+              >
+                <span className="bw-live-dot" aria-hidden="true" />
+                {streamState === 'live'
+                  ? '实时 LIVE'
+                  : streamState === 'snapshot'
+                    ? '快照 SNAPSHOT'
+                    : streamState === 'paused'
+                      ? '实时已暂停'
+                      : streamState === 'error'
+                        ? '实时连接中断'
+                        : '连接实时画面…'}
+              </div>
             )}
           </div>
 
@@ -1381,7 +1872,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               <span className="bw-control-tip">
                 {pickMode
                   ? '选取元素模式：点击截图中的页面元素，通过 CDP 读取真实标签、文本、HTML 摘要与边界框'
-                  : `单击点击 · 双击双击 · 滚轮滚动 · 坐标按 ${session.viewport.width}×${session.viewport.height} 视口换算`}
+                  : `单击点击 · 双击双击 · 按住拖动 · 滚轮滚动 · 坐标按 ${session.viewport.width}×${session.viewport.height} 视口换算`}
               </span>
               <button
                 type="button"

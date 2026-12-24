@@ -2201,3 +2201,34 @@
   transition: none !important;
   animation: none !important;
 }
+
+/* Diff review note/tool entrance motion (presentation only). */
+
+@keyframes bench-note-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .diff-note-composer,
+  :root:not([data-reduce-motion]) .diff-notes-panel,
+  :root:not([data-reduce-motion]) .diff-note-card {
+    animation: bench-note-in 0.2s var(--ease) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diff-note-composer,
+  .diff-notes-panel,
+  .diff-note-card {
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] .diff-note-composer,
+:root[data-reduce-motion] .diff-notes-panel,
+:root[data-reduce-motion] .diff-note-card {
+  animation: none !important;
+}

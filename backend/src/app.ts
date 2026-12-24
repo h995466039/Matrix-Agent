@@ -251,6 +251,7 @@ export async function createRelayApp(
     config,
     conversations,
     logger: managerLogger,
+    dataDir: env.dataDir,
   })
   coordinator.setDependencySync((missionId) =>
     collaboration.syncMissionDependencies(missionId),

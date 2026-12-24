@@ -45,7 +45,7 @@ import {
   describeTargetSource,
   firstLine,
   formatTokens,
-  OPENCODE_GO_LOGIN_GUIDE,
+  openCodeFailureGuide,
   OPENCODE_GO_SOURCE_LABEL,
   parseTargetAuthorRef,
   targetKindClass,
@@ -468,6 +468,13 @@ function AssistantMessageRow({
     asString(errorRecord.code) ||
     (isActiveGeneration ? activeGenError ?? '' : '') ||
     (isLatestGeneration ? latestGenError ?? '' : '')
+  const openCodeFailureGuideText =
+    (state === 'failed' || state === 'interrupted') && replySource.isOpenCodeGo
+      ? openCodeFailureGuide({
+          code: asString(errorRecord.code),
+          message: errorMessage,
+        })
+      : null
 
   const copy = async () => {
     try {
@@ -520,8 +527,8 @@ function AssistantMessageRow({
       <div className="conv-reply-note" role="status">
         <AlertTriangle size={14} aria-hidden="true" />
         <span>{errorMessage ? `生成失败：${errorMessage}` : '生成失败，可重试。'}</span>
-        {replySource.isOpenCodeGo ? (
-          <span className="conv-guide">{OPENCODE_GO_LOGIN_GUIDE}</span>
+        {openCodeFailureGuideText ? (
+          <span className="conv-guide">{openCodeFailureGuideText}</span>
         ) : null}
       </div>
     )
@@ -530,8 +537,8 @@ function AssistantMessageRow({
       <div className="conv-reply-note" role="status">
         <AlertTriangle size={14} aria-hidden="true" />
         <span>{errorMessage ? `生成已中断：${errorMessage}` : '生成已中断，可重试。'}</span>
-        {replySource.isOpenCodeGo ? (
-          <span className="conv-guide">{OPENCODE_GO_LOGIN_GUIDE}</span>
+        {openCodeFailureGuideText ? (
+          <span className="conv-guide">{openCodeFailureGuideText}</span>
         ) : null}
       </div>
     )

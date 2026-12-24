@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { useStudio, useStudioActions } from '../store'
 import { isDraftKey } from '../types'
+import { prefersReducedMotion } from '../shell/motion'
 import EngineeringView from '../views/EngineeringViews'
 import Composer from './Composer'
 import DocHeader from './DocHeader'
@@ -100,10 +101,7 @@ export default function ConversationArea() {
     if (!el) return
     nearBottomRef.current = true
     setShowJump(false)
-    const reduceMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (reduceMotion || typeof el.scrollTo !== 'function') {
+    if (prefersReducedMotion() || typeof el.scrollTo !== 'function') {
       el.scrollTop = el.scrollHeight
     } else {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })

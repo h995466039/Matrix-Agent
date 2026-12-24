@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { StudioModelDescriptor } from '../types/studio.js'
+import type { StudioModelDescriptor, StudioReasoningEffort } from '../types/studio.js'
 
 export const OPENCODE_GO_PROVIDER = 'opencode-go'
 export const OPENCODE_GO_MODEL_ID = 'mdl-opencode-go-deepseek-v41-flash'
@@ -8,6 +8,7 @@ export const OPENCODE_GO_REMOTE_MODEL = 'deepseek-v4.1-flash'
 export const OPENCODE_GO_MODEL_NAME = 'DeepSeek V4.1 Flash'
 export const OPENCODE_GO_TARGET_BIO = 'OpenCode Go · 本机登录 · 云端生成'
 export const OPENCODE_GO_CONTEXT_WINDOW = 131_072
+export const OPENCODE_GO_REASONING_OPTIONS: StudioReasoningEffort[] = ['low', 'medium', 'high']
 export const OPENCODE_GO_CREDENTIAL_REASON =
   '本机 OpenCode Go 登录由 CLI 管理；目录不读取、不验证登录状态。'
 
@@ -34,7 +35,7 @@ export function opencodeGoModelDescriptor(version = 1): StudioModelDescriptor {
     mimeTypes: [],
     maxBytes: 0,
     contextWindow: OPENCODE_GO_CONTEXT_WINDOW,
-    reasoningOptions: [],
+    reasoningOptions: [...OPENCODE_GO_REASONING_OPTIONS],
   }
 }
 
@@ -51,7 +52,7 @@ export function opencodeGoModelLimits(): Record<string, unknown> {
     name: OPENCODE_GO_MODEL_NAME,
     contextWindow: OPENCODE_GO_CONTEXT_WINDOW,
     vision: false,
-    reasoning: false,
+    reasoning: true,
     reasoningEffort: null,
     mimeTypes: [],
     maxBytes: 0,

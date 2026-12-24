@@ -5,10 +5,11 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import crossSpawn from 'cross-spawn'
 import { sanitizeChildProcessEnv } from '../process.js'
 import { LfLineDecoder, terminateProcessTree } from '../process.js'
-import type { StudioUsage } from '../types/studio.js'
+import type { StudioReasoningEffort, StudioUsage } from '../types/studio.js'
 import {
   OPENCODE_GO_MODEL_ID,
   OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_REASONING_OPTIONS,
   OPENCODE_GO_REMOTE_MODEL,
 } from './opencode-go.js'
 import {
@@ -23,27 +24,45 @@ import {
 export {
   OPENCODE_GO_MODEL_ID,
   OPENCODE_GO_PROVIDER,
+  OPENCODE_GO_REASONING_OPTIONS,
   OPENCODE_GO_REMOTE_MODEL,
 } from './opencode-go.js'
 
 export const OPENCODE_GO_MODEL_REF = `${OPENCODE_GO_PROVIDER}/${OPENCODE_GO_REMOTE_MODEL}`
 export const OPENCODE_GO_AGENT_ID = 'studio-text-chat'
+export const OPENCODE_TEMP_UNAVAILABLE_CODE = 'OPENCODE_TEMP_UNAVAILABLE'
+export const OPENCODE_TEMP_UNAVAILABLE_MESSAGE =
+  '无法创建 OpenCode 临时工作目录，请检查应用数据目录/临时目录写入权限或磁盘空间'
 
 const OPENCODE_GO_BINARY = 'opencode'
 // Fixed invocation: never accepts user-configured binaries or arbitrary flags.
 // Prompt content is written to stdin and never passed as an argument, and
 // --auto / --session / --continue / --file are deliberately absent.
-const OPENCODE_GO_ARGS = [
-  'run',
-  '--standalone',
-  '--archived',
-  '--model',
-  OPENCODE_GO_MODEL_REF,
-  '--agent',
-  OPENCODE_GO_AGENT_ID,
-  '--format',
-  'json',
-] as const
+const OPENCODE_GO_MODEL_VARIANTS: Record<'low' | 'medium' | 'high', string> = {
+  low: 'low',
+  medium: 'high',
+  high: 'max',
+}
+
+function opencodeGoModelRefFor(effort: StudioReasoningEffort | null | undefined): string {
+  if (effort === undefined || effort === null || effort === 'auto') return OPENCODE_GO_MODEL_REF
+  const variant = OPENCODE_GO_MODEL_VARIANTS[effort]
+  return `${OPENCODE_GO_MODEL_REF}#${variant}`
+}
+
+function buildOpencodeGoArgs(modelRef: string): string[] {
+  return [
+    'run',
+    '--standalone',
+    '--archived',
+    '--model',
+    modelRef,
+    '--agent',
+    OPENCODE_GO_AGENT_ID,
+    '--format',
+    'json',
+  ]
+}
 
 const DEFAULT_TIMEOUT_MS = 60_000
 const MAX_LINE_BYTES = 1024 * 1024
@@ -83,14 +102,35 @@ function buildOpencodeConfig(roleInstructions: string | null): Record<string, un
 
 type SpawnImpl = (command: string, args: string[], options: SpawnOptions) => ChildProcess
 
+export interface OpenCodeGoLogger {
+  warn: (obj: unknown, message?: string) => void
+}
+
 export interface OpenCodeGoReplyAdapterOptions {
   requestTimeoutMs?: number
+  /** App-controlled data directory; its tmp subdirectory is the preferred temp root. */
+  dataDir?: string
+  /** Optional logger; temp-root failures are logged with sanitized reason codes only. */
+  logger?: OpenCodeGoLogger
   /** Internal test seam only; production always invokes the fixed opencode CLI. */
   spawnProcess?: SpawnImpl
 }
 
 interface PreparedPrompt {
   prompt: string
+  modelRef: string
+}
+
+interface TempWorkspace {
+  root: string
+  configDir: string
+  workDir: string
+  tmpDir: string
+}
+
+interface TempCandidate {
+  source: 'dataDir' | 'os.tmpdir'
+  dir: string
 }
 
 interface ExitInfo {
@@ -117,6 +157,8 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
   readonly name = 'opencode-go'
   private readonly timeoutMs: number
   private readonly spawnProcess: SpawnImpl
+  private readonly dataDir: string | undefined
+  private readonly logger: OpenCodeGoLogger | undefined
 
   constructor(options: OpenCodeGoReplyAdapterOptions = {}) {
     const timeout = options.requestTimeoutMs
@@ -127,6 +169,11 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
     this.spawnProcess =
       options.spawnProcess ??
       ((command, args, spawnOptions) => crossSpawn(command, args, spawnOptions))
+    this.dataDir =
+      typeof options.dataDir === 'string' && options.dataDir.trim()
+        ? path.resolve(options.dataDir.trim())
+        : undefined
+    this.logger = options.logger
   }
 
   async generate(
@@ -138,19 +185,13 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
     const roleInstructions = normalizeRoleInstructions(request)
     if (signal.aborted) throw abortError()
     const startedAt = Date.now()
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'matrix-opencode-go-'))
-    const configDir = path.join(root, 'config')
-    const workDir = path.join(root, 'work')
+    const configJson = `${JSON.stringify(buildOpencodeConfig(roleInstructions), null, 2)}\n`
+    const workspace = await this.createTempWorkspace(configJson)
     try {
-      await fs.promises.mkdir(configDir, { recursive: true, mode: 0o700 })
-      await fs.promises.mkdir(workDir, { recursive: true, mode: 0o700 })
-      await fs.promises.writeFile(
-        path.join(configDir, 'opencode.json'),
-        `${JSON.stringify(buildOpencodeConfig(roleInstructions), null, 2)}\n`,
-        { encoding: 'utf8', mode: 0o600 },
-      )
+      if (signal.aborted) throw abortError()
       return await this.runCli(
-        { configDir, workDir },
+        workspace,
+        prepared.modelRef,
         prepared.prompt,
         request,
         signal,
@@ -159,13 +200,83 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
       )
     } finally {
       await fs.promises
-        .rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        .rm(workspace.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
         .catch(() => {})
     }
   }
 
+  private tempCandidates(): TempCandidate[] {
+    const candidates: TempCandidate[] = []
+    const seen = new Set<string>()
+    const add = (source: TempCandidate['source'], dir: string) => {
+      const resolved = path.resolve(dir)
+      if (seen.has(resolved)) return
+      seen.add(resolved)
+      candidates.push({ source, dir: resolved })
+    }
+    if (this.dataDir) add('dataDir', path.join(this.dataDir, 'tmp'))
+    try {
+      const systemTemp = os.tmpdir()
+      if (typeof systemTemp === 'string' && systemTemp.trim()) {
+        add('os.tmpdir', systemTemp.trim())
+      }
+    } catch {
+      // os.tmpdir itself is best-effort; dataDir remains the preferred root.
+    }
+    return candidates
+  }
+
+  private async createTempWorkspace(configJson: string): Promise<TempWorkspace> {
+    for (const candidate of this.tempCandidates()) {
+      let root: string | undefined
+      try {
+        if (candidate.source === 'dataDir') {
+          await fs.promises.mkdir(candidate.dir, { recursive: true, mode: 0o700 })
+          await fs.promises.chmod(candidate.dir, 0o700).catch(() => {})
+        } else {
+          const stat = await fs.promises.stat(candidate.dir)
+          if (!stat.isDirectory()) {
+            throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' })
+          }
+        }
+        root = await fs.promises.mkdtemp(path.join(candidate.dir, 'matrix-opencode-go-'))
+        await fs.promises.chmod(root, 0o700).catch(() => {})
+        const configDir = path.join(root, 'config')
+        const workDir = path.join(root, 'work')
+        const tmpDir = path.join(root, 'tmp')
+        await fs.promises.mkdir(configDir, { recursive: true, mode: 0o700 })
+        await fs.promises.mkdir(workDir, { recursive: true, mode: 0o700 })
+        await fs.promises.mkdir(tmpDir, { recursive: true, mode: 0o700 })
+        await fs.promises.chmod(tmpDir, 0o700).catch(() => {})
+        await fs.promises.writeFile(
+          path.join(configDir, 'opencode.json'),
+          configJson,
+          { encoding: 'utf8', mode: 0o600 },
+        )
+        return { root, configDir, workDir, tmpDir }
+      } catch (error) {
+        if (root) {
+          await fs.promises
+            .rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+            .catch(() => {})
+        }
+        // Never log raw paths or OS messages; only a normalized reason code.
+        this.logger?.warn(
+          { candidate: candidate.source, code: safeFsErrorCode(error) },
+          'OpenCode Go temporary directory unavailable',
+        )
+      }
+    }
+    throw new ReplyAdapterError(
+      OPENCODE_TEMP_UNAVAILABLE_CODE,
+      OPENCODE_TEMP_UNAVAILABLE_MESSAGE,
+      true,
+    )
+  }
+
   private async runCli(
-    dirs: { configDir: string; workDir: string },
+    dirs: TempWorkspace,
+    modelRef: string,
     prompt: string,
     request: ReplyAdapterRequest,
     signal: AbortSignal,
@@ -174,9 +285,9 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
   ): Promise<ReplyAdapterResult> {
     let child: ChildProcess
     try {
-      child = this.spawnProcess(OPENCODE_GO_BINARY, [...OPENCODE_GO_ARGS], {
+      child = this.spawnProcess(OPENCODE_GO_BINARY, buildOpencodeGoArgs(modelRef), {
         cwd: dirs.workDir,
-        env: buildCliEnvironment(dirs.configDir),
+        env: buildCliEnvironment(dirs.configDir, dirs.tmpDir),
         shell: false,
         windowsHide: true,
         detached: process.platform !== 'win32',
@@ -408,11 +519,15 @@ function preparePrompt(request: ReplyAdapterRequest): PreparedPrompt {
     )
   }
   const effort = request.reasoningEffort
-  if (effort !== undefined && effort !== null && effort !== 'auto') {
-    if (effort !== 'low' && effort !== 'medium' && effort !== 'high') {
-      throw new ReplyAdapterError('INVALID_REQUEST', '不支持的推理强度。', false)
-    }
-    throw new ReplyAdapterError('CAPABILITY_UNSUPPORTED', '当前固定文本模型不支持推理强度设置。', false)
+  if (
+    effort !== undefined &&
+    effort !== null &&
+    effort !== 'auto' &&
+    effort !== 'low' &&
+    effort !== 'medium' &&
+    effort !== 'high'
+  ) {
+    throw new ReplyAdapterError('INVALID_REQUEST', '不支持的推理强度。', false)
   }
   if (typeof request.body !== 'string' || !request.body.trim()) {
     throw new ReplyAdapterError('INVALID_REQUEST', '消息内容不能为空。', false)
@@ -423,7 +538,8 @@ function preparePrompt(request: ReplyAdapterRequest): PreparedPrompt {
     if (entry.role !== 'user' && entry.role !== 'assistant') continue
     history.push({ role: entry.role, text: entry.text })
   }
-  if (history.length === 0) return { prompt: request.body }
+  const modelRef = opencodeGoModelRefFor(effort)
+  if (history.length === 0) return { prompt: request.body, modelRef }
   const lines = [
     '以下是一个会话中已完成的历史对话，仅作为上下文参考。',
     '请直接回答最后一条用户消息，只输出给用户的纯文本内容，不要调用任何工具。',
@@ -435,7 +551,7 @@ function preparePrompt(request: ReplyAdapterRequest): PreparedPrompt {
     lines.push(entry.text)
   }
   lines.push('--- 历史对话结束 ---', '', '当前用户消息：', request.body)
-  return { prompt: lines.join('\n') }
+  return { prompt: lines.join('\n'), modelRef }
 }
 
 const PRIVATE_ENV_NAMES = new Set([
@@ -455,14 +571,23 @@ function shouldRemovePrivateEnv(name: string): boolean {
   )
 }
 
-function buildCliEnvironment(configDir: string): NodeJS.ProcessEnv {
+const CLI_TEMP_ENV_NAMES = new Set(['TEMP', 'TMP', 'TMPDIR'])
+
+function buildCliEnvironment(configDir: string, tempDir: string): NodeJS.ProcessEnv {
   // Drop inherited control-plane tokens, Studio secrets and generic secrets,
   // while preserving HOME/APPDATA/etc. so the locally logged-in OpenCode CLI
   // can find its own existing login state.
   const env: NodeJS.ProcessEnv = sanitizeChildProcessEnv(process.env)
   for (const name of Object.keys(env)) {
-    if (shouldRemovePrivateEnv(name)) delete env[name]
+    const upper = name.toUpperCase()
+    if (shouldRemovePrivateEnv(name) || CLI_TEMP_ENV_NAMES.has(upper)) delete env[name]
   }
+  // Never inherit a broken parent TEMP/TMP/TMPDIR (for example, a path that
+  // points at a regular file). Always point the CLI at the controlled,
+  // writable workspace temp directory instead.
+  env.TEMP = tempDir
+  env.TMP = tempDir
+  env.TMPDIR = tempDir
   env.OPENCODE_CONFIG_DIR = configDir
   env.OPENCODE_DISABLE_PROJECT_CONFIG = '1'
   env.OPENCODE_DISABLE_AUTOUPDATE = '1'
@@ -507,6 +632,14 @@ function spawnFailure(error: unknown): ReplyAdapterError {
     )
   }
   return new ReplyAdapterError('OPENCODE_CLI_START_FAILED', '无法启动本机 OpenCode CLI。', false)
+}
+
+function safeFsErrorCode(error: unknown): string {
+  if (isRecord(error) && typeof error.code === 'string') {
+    const code = error.code.toUpperCase()
+    if (/^[A-Z0-9_]{2,40}$/.test(code)) return code
+  }
+  return 'UNKNOWN'
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

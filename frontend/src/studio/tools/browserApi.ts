@@ -191,6 +191,7 @@ export type BrowserActionPayload =
   | { action: 'reload' }
   | { action: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
   | { action: 'dblclick'; x: number; y: number; button?: 'left' | 'right' | 'middle' }
+  | { action: 'drag'; x: number; y: number; toX: number; toY: number; button?: 'left' | 'right' | 'middle' }
   | { action: 'type'; text: string }
   | { action: 'key'; key: string }
   | { action: 'scroll'; x?: number; y?: number; deltaX?: number; deltaY?: number }
@@ -306,6 +307,37 @@ export interface BrowserScreenshot {
   revision: number | null
 }
 
+export interface BrowserLiveFrame {
+  kind: 'frame'
+  blob: Blob
+  sequence: number
+  revision: number | null
+  etag: string | null
+  tabId: string | null
+  capturedAt: string | null
+}
+
+export interface BrowserLiveUnchanged {
+  kind: 'unchanged'
+  sequence: number | null
+  revision: number | null
+  etag: string | null
+}
+
+export interface BrowserLiveEmpty {
+  kind: 'empty'
+  sequence: number | null
+  revision: number | null
+}
+
+export type BrowserLiveResult = BrowserLiveFrame | BrowserLiveUnchanged | BrowserLiveEmpty
+
+function parseOptionalNumber(value: string | null): number | null {
+  if (value === null || value.trim() === '') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 export const browserApi = {
   create(conversationId: string, url: string, options: BrowserCreateOptions = {}): Promise<BrowserView> {
     const payload: Record<string, unknown> = { url }
@@ -394,6 +426,79 @@ export const browserApi = {
     return {
       blob: await response.blob(),
       revision: Number.isFinite(parsed) ? parsed : null,
+    }
+  },
+
+  async live(
+    conversationId: string,
+    browserId: string,
+    options: { since?: number; etag?: string | null; signal?: AbortSignal } = {},
+  ): Promise<BrowserLiveResult> {
+    const since = options.since !== undefined && options.since > 0 ? options.since : undefined
+    let response: Response
+    try {
+      response = await fetch(
+        `${API_BASE}${conversationBase(conversationId)}/${enc(browserId)}/live${qs({ since })}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          signal: options.signal,
+          headers: {
+            Accept: 'image/jpeg, image/png, */*',
+            ...(options.etag ? { 'If-None-Match': options.etag } : {}),
+            ...authHeaders(),
+          },
+        },
+      )
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new BrowserApiError(0, {
+        code: 'NETWORK_ERROR',
+        message: `无法获取实时画面：${error instanceof Error ? error.message : String(error)}`,
+        messageEn: 'Unable to fetch the live page frame.',
+      })
+    }
+    if (response.status === 304) {
+      return {
+        kind: 'unchanged',
+        sequence: parseOptionalNumber(response.headers.get('x-browser-frame-sequence')),
+        revision: parseOptionalNumber(response.headers.get('x-browser-revision')),
+        etag: response.headers.get('etag'),
+      }
+    }
+    if (response.status === 204) {
+      return {
+        kind: 'empty',
+        sequence: parseOptionalNumber(response.headers.get('x-browser-frame-sequence')),
+        revision: parseOptionalNumber(response.headers.get('x-browser-revision')),
+      }
+    }
+    if (!response.ok) throw await failureFromResponse(response)
+    const header = response.headers.get('x-browser-frame-sequence')
+    const sequence = parseOptionalNumber(header)
+    if (sequence === null) {
+      throw new BrowserApiError(response.status, {
+        code: 'INVALID_RESPONSE',
+        message: '实时画面响应缺少帧序号。',
+        messageEn: 'The live frame response is missing a frame sequence.',
+      })
+    }
+    const blob = await response.blob()
+    if (blob.size === 0) {
+      return {
+        kind: 'empty',
+        sequence,
+        revision: parseOptionalNumber(response.headers.get('x-browser-revision')),
+      }
+    }
+    return {
+      kind: 'frame',
+      blob,
+      sequence,
+      revision: parseOptionalNumber(response.headers.get('x-browser-revision')),
+      etag: response.headers.get('etag'),
+      tabId: response.headers.get('x-browser-frame-tab'),
+      capturedAt: response.headers.get('x-browser-frame-timestamp'),
     }
   },
 }
