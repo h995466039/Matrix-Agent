@@ -12,12 +12,19 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { RelayDatabase } from '../db.js'
-import { makeId, nowIso } from '../util.js'
+import { isInside, makeId, nowIso, sha256 } from '../util.js'
 
 export const BROWSER_MAX_URL_LENGTH = 2048
 export const BROWSER_MAX_TEXT_LENGTH = 4_000
 export const BROWSER_MAX_RECORDS = 500
 export const BROWSER_DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const
+export const BROWSER_MAX_TABS = 12
+export const BROWSER_MAX_PROFILE_BYTES = 128 * 1024 * 1024
+export const BROWSER_MAX_PROFILE_KEY_LENGTH = 128
+export const BROWSER_MAX_ELEMENT_TEXT = 500
+export const BROWSER_MAX_ELEMENT_HTML = 1_200
+export const BROWSER_MAX_ELEMENT_ATTRIBUTES = 20
+export const BROWSER_CONTROL_PLANE_PORT = 4080
 
 export type BrowserRuntimeErrorCode =
   | 'VALIDATION_ERROR'
@@ -55,12 +62,259 @@ export class BrowserRuntimeError extends Error {
 // URL policy
 // ---------------------------------------------------------------------------
 
-/**
- * Only http, https and about:blank are accepted. Local/privileged schemes such
- * as file:, javascript:, data:, filesystem:, chrome:, view-source: and ftp:
- * are rejected before they can reach the browser.
- */
-export function normalizeBrowserUrl(raw: string): string {
+export interface BrowserUrlPolicy {
+  /**
+   * Exact http/https origins explicitly permitted for local integration tests
+   * or operator-approved local pages. Metadata endpoints, private networks
+   * and the control plane remain blocked even when an origin is listed.
+   */
+  allowLocalOrigins?: readonly string[]
+  /** Actual control-plane port to keep blocked in addition to 4080. */
+  controlPlanePort?: number
+}
+
+const LOCAL_PREVIEW_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+const METADATA_HOSTNAMES = new Set([
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+  'metadata',
+  'metadata.aws.internal',
+])
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
+}
+
+function parseIpv4(hostname: string): [number, number, number, number] | null {
+  const parts = hostname.split('.')
+  if (parts.length !== 4) return null
+  const numbers: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null
+    const value = Number(part)
+    if (!Number.isInteger(value) || value < 0 || value > 255) return null
+    numbers.push(value)
+  }
+  return numbers as [number, number, number, number]
+}
+
+function ipv4FromHexGroups(highHex: string, lowHex: string): [number, number, number, number] | null {
+  const high = Number.parseInt(highHex, 16)
+  const low = Number.parseInt(lowHex, 16)
+  if (!Number.isFinite(high) || !Number.isFinite(low) || high < 0 || high > 0xffff || low < 0 || low > 0xffff) {
+    return null
+  }
+  return [(high >> 8) & 0xff, high & 0xff, (low >> 8) & 0xff, low & 0xff]
+}
+
+function isPrivateIpv4(parts: [number, number, number, number]): boolean {
+  const [a, b] = parts
+  if (a === 0) return true // "this" network / unspecified
+  if (a === 10) return true // RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT (incl. Alibaba metadata 100.100.100.200)
+  if (a === 127) return true // loopback
+  if (a === 169 && b === 254) return true // link-local + cloud metadata 169.254.169.254
+  if (a === 172 && b >= 16 && b <= 31) return true // RFC1918
+  if (a === 192 && b === 0 && parts[2] === 0) return true // IETF protocol assignments
+  if (a === 192 && b === 168) return true // RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true // benchmarking
+  if (a >= 224) return true // multicast/reserved/broadcast
+  return false
+}
+
+function isMetadataIpv4(parts: [number, number, number, number]): boolean {
+  const [a, b, c, d] = parts
+  if (a === 169 && b === 254 && c === 169 && d === 254) return true
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true
+  return false
+}
+
+function isLoopbackIpv4(parts: [number, number, number, number]): boolean {
+  return parts[0] === 127
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = stripIpv6Brackets(hostname.toLowerCase()).replace(/\.$/, '')
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  const v4 = parseIpv4(host)
+  if (v4) return isLoopbackIpv4(v4)
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice(7)
+    if (tail.includes('.')) {
+      const mapped = parseIpv4(tail)
+      if (mapped) return isLoopbackIpv4(mapped)
+    } else {
+      const [high, low] = tail.split(':')
+      if (high && low) {
+        const mapped = ipv4FromHexGroups(high, low)
+        if (mapped) return isLoopbackIpv4(mapped)
+      }
+    }
+  }
+  return false
+}
+
+function isPrivateOrMetadataHostname(hostname: string): { blocked: boolean; reason: 'metadata' | 'private' | null } {
+  const rawHost = hostname.toLowerCase()
+  const host = stripIpv6Brackets(rawHost).replace(/\.$/, '')
+  if (!host) return { blocked: true, reason: 'private' }
+  if (METADATA_HOSTNAMES.has(host) || host.endsWith('.metadata.google.internal')) {
+    return { blocked: true, reason: 'metadata' }
+  }
+  const v4 = parseIpv4(host)
+  if (v4) {
+    if (isMetadataIpv4(v4)) return { blocked: true, reason: 'metadata' }
+    if (isPrivateIpv4(v4)) return { blocked: true, reason: 'private' }
+    return { blocked: false, reason: null }
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1' || host === '0:0:0:0:0:0:0:1') return { blocked: true, reason: 'private' }
+    if (host === 'fd00:ec2::254') return { blocked: true, reason: 'metadata' }
+    if (/^f[cd][0-9a-f]{2}:/.test(host)) return { blocked: true, reason: 'private' } // fc00::/7 unique local
+    if (/^fe[89ab][0-9a-f]:/.test(host)) return { blocked: true, reason: 'private' } // fe80::/10 link-local
+    if (/^ff[0-9a-f]{2}:/.test(host)) return { blocked: true, reason: 'private' } // multicast
+    if (host.startsWith('::ffff:')) {
+      const tail = host.slice(7)
+      if (tail.includes('.')) {
+        const mapped = parseIpv4(tail)
+        if (mapped && (isMetadataIpv4(mapped) || isPrivateIpv4(mapped))) {
+          return { blocked: true, reason: isMetadataIpv4(mapped) ? 'metadata' : 'private' }
+        }
+      } else {
+        const [high, low] = tail.split(':')
+        if (high && low) {
+          const mapped = ipv4FromHexGroups(high, low)
+          if (mapped && (isMetadataIpv4(mapped) || isPrivateIpv4(mapped))) {
+            return { blocked: true, reason: isMetadataIpv4(mapped) ? 'metadata' : 'private' }
+          }
+        }
+      }
+    }
+    return { blocked: false, reason: null }
+  }
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return { blocked: true, reason: 'private' }
+  }
+  return { blocked: false, reason: null }
+}
+
+function isControlPlaneEndpoint(parsed: URL, policy: BrowserUrlPolicy = {}): boolean {
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return false
+  const port = parsed.port ? Number(parsed.port) : protocol === 'https:' ? 443 : 80
+  const configuredPort =
+    typeof policy.controlPlanePort === 'number' &&
+    Number.isInteger(policy.controlPlanePort) &&
+    policy.controlPlanePort > 0
+      ? policy.controlPlanePort
+      : BROWSER_CONTROL_PLANE_PORT
+  if (port !== BROWSER_CONTROL_PLANE_PORT && port !== configuredPort) return false
+  return isLoopbackHostname(parsed.hostname)
+}
+
+function parseLocalPreviewOrigin(parsed: URL, policy: BrowserUrlPolicy): string | null {
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  const host = parsed.hostname.toLowerCase()
+  if (!LOCAL_PREVIEW_HOSTS.has(host)) return null
+  if (isControlPlaneEndpoint(parsed, policy)) return null
+  const port = parsed.port ? Number(parsed.port) : protocol === 'https:' ? 443 : 80
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null
+  return parsed.origin
+}
+
+/** Returns the exact loopback preview origin for a raw URL, or null if ineligible. */
+export function resolveLocalPreviewOrigin(raw: string, policy: BrowserUrlPolicy = {}): string | null {
+  try {
+    const parsed = new URL(typeof raw === 'string' ? raw.trim() : '')
+    return parseLocalPreviewOrigin(parsed, policy)
+  } catch {
+    return null
+  }
+}
+
+export function resolveBrowserNavigationUrl(
+  raw: string,
+  policy: BrowserUrlPolicy = {},
+  allowLocalPreview = false,
+  approvedLocalPreviewOrigin: string | null = null,
+): { url: string; previewOrigin: string | null } {
+  if (allowLocalPreview) {
+    let parsed: URL | null = null
+    try {
+      parsed = new URL(typeof raw === 'string' ? raw.trim() : '')
+    } catch {
+      parsed = null
+    }
+    if (parsed) {
+      const protocol = parsed.protocol.toLowerCase()
+      if (protocol === 'http:' || protocol === 'https:') {
+        if (isControlPlaneEndpoint(parsed, policy)) {
+          // Let the standard policy error report the blocked control plane.
+          normalizeBrowserUrl(raw, policy)
+        }
+        const previewOrigin = parseLocalPreviewOrigin(parsed, policy)
+        if (previewOrigin) {
+          const scopedPolicy: BrowserUrlPolicy = {
+            ...policy,
+            allowLocalOrigins: [...(policy.allowLocalOrigins ?? []), previewOrigin],
+          }
+          return { url: normalizeBrowserUrl(raw, scopedPolicy), previewOrigin }
+        }
+      }
+    }
+    // For metadata/private/sensitive schemes, surface the precise policy error first.
+    normalizeBrowserUrl(raw, policy)
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      '仅允许为 localhost、127.0.0.1 或 [::1] 的本地 http(s) 来源启用本地预览。',
+      'Local preview can only be enabled for an exact localhost, 127.0.0.1 or [::1] http(s) origin.',
+      { field: 'allowLocalPreview', url: capText(typeof raw === 'string' ? raw : '', 300) },
+    )
+  }
+  const effectivePolicy: BrowserUrlPolicy = approvedLocalPreviewOrigin
+    ? {
+        ...policy,
+        allowLocalOrigins: [...(policy.allowLocalOrigins ?? []), approvedLocalPreviewOrigin],
+      }
+    : policy
+  return { url: normalizeBrowserUrl(raw, effectivePolicy), previewOrigin: null }
+}
+
+function normalizedAllowedOrigins(policy: BrowserUrlPolicy): Set<string> {
+  const origins = new Set<string>()
+  for (const entry of policy.allowLocalOrigins ?? []) {
+    const trimmed = typeof entry === 'string' ? entry.trim() : ''
+    if (!trimmed) continue
+    try {
+      const parsed = new URL(trimmed)
+      const protocol = parsed.protocol.toLowerCase()
+      if (protocol !== 'http:' && protocol !== 'https:') continue
+      if (parsed.username || parsed.password) continue
+      if (isControlPlaneEndpoint(parsed, policy)) continue
+      const metadata = isPrivateOrMetadataHostname(parsed.hostname)
+      if (metadata.reason === 'metadata') continue
+      origins.add(parsed.origin)
+    } catch {
+      // Ignore malformed allow-list entries; default policy stays restrictive.
+    }
+  }
+  return origins
+}
+
+export function normalizeBrowserUrl(raw: string, policy: BrowserUrlPolicy = {}): string {
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (!value) {
     throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'URL 不能为空。', 'URL must not be empty.', {
@@ -125,6 +379,47 @@ export function normalizeBrowserUrl(raw: string): string {
       field: 'url',
     })
   }
+  if (isControlPlaneEndpoint(parsed, policy)) {
+    const port = parsed.port ? Number(parsed.port) : protocol === 'https:' ? 443 : 80
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      `禁止访问控制面地址 ${parsed.hostname}:${port}。`,
+      `Access to the control plane endpoint ${parsed.hostname}:${port} is blocked.`,
+      { field: 'url', reason: 'control-plane' },
+    )
+  }
+  const hostCheck = isPrivateOrMetadataHostname(parsed.hostname)
+  if (hostCheck.blocked) {
+    const allowed = normalizedAllowedOrigins(policy).has(parsed.origin)
+    if (!allowed) {
+      const metadata = hostCheck.reason === 'metadata'
+      const localPreviewEligible =
+        !metadata &&
+        (protocol === 'http:' || protocol === 'https:') &&
+        LOCAL_PREVIEW_HOSTS.has(parsed.hostname.toLowerCase()) &&
+        !parsed.username &&
+        !parsed.password
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        metadata
+          ? '禁止访问云元数据或链路本地地址。'
+          : localPreviewEligible
+            ? '该本地预览来源未获允许；请显式勾选/确认“允许本地预览此来源”（仅精确放行该 localhost/127.0.0.1/[::1] 来源）。'
+            : '禁止访问本地回环、私网或内部主机地址。',
+        metadata
+          ? 'Cloud metadata and link-local addresses are blocked.'
+          : localPreviewEligible
+            ? 'This local preview origin is not allowed; explicitly confirm local preview for this exact localhost/127.0.0.1/[::1] origin.'
+            : 'Loopback, private-network and internal host addresses are blocked.',
+        {
+          field: 'url',
+          reason: metadata ? 'metadata' : localPreviewEligible ? 'local-preview-required' : 'private-network',
+        },
+      )
+    }
+  }
   const normalized = parsed.href
   if (normalized.length > BROWSER_MAX_URL_LENGTH) {
     throw new BrowserRuntimeError(
@@ -138,13 +433,42 @@ export function normalizeBrowserUrl(raw: string): string {
   return normalized
 }
 
-function isAllowedRuntimeUrl(value: string): boolean {
+function parsePolicyUrl(value: string): URL | null {
   try {
-    const protocol = new URL(value).protocol.toLowerCase()
-    return protocol === 'http:' || protocol === 'https:' || value.toLowerCase() === 'about:blank'
+    return new URL(value)
   } catch {
-    return false
+    return null
   }
+}
+
+function isUrlAllowedByPolicy(parsed: URL, policy: BrowserUrlPolicy): boolean {
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return false
+  if (!parsed.hostname || parsed.username || parsed.password) return false
+  if (isControlPlaneEndpoint(parsed, policy)) return false
+  const hostCheck = isPrivateOrMetadataHostname(parsed.hostname)
+  if (hostCheck.blocked) {
+    if (hostCheck.reason === 'metadata') return false
+    if (!normalizedAllowedOrigins(policy).has(parsed.origin)) return false
+  }
+  return true
+}
+
+function isAllowedRuntimeUrl(value: string, policy: BrowserUrlPolicy = {}): boolean {
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'about:blank') return true
+  const parsed = parsePolicyUrl(value)
+  if (!parsed) return false
+  return isUrlAllowedByPolicy(parsed, policy)
+}
+
+function isAllowedSubresourceUrl(value: string, policy: BrowserUrlPolicy): boolean {
+  const parsed = parsePolicyUrl(value)
+  if (!parsed) return false
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol === 'http:' || protocol === 'https:') return isUrlAllowedByPolicy(parsed, policy)
+  if (protocol === 'data:' || protocol === 'blob:' || protocol === 'about:') return true
+  return false
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +668,47 @@ export interface BrowserViewport {
 }
 
 export type BrowserSessionState = 'open' | 'closed'
+export type BrowserProfileMode = 'ephemeral' | 'persistent'
+export type BrowserProfileScope = 'conversation' | 'project'
+
+export interface BrowserProfileView {
+  mode: BrowserProfileMode
+  scope: BrowserProfileScope
+  key: string | null
+  persistent: boolean
+  keepOnClose: boolean
+  retained: boolean
+}
+
+export interface BrowserTabView {
+  tabId: string
+  title: string
+  url: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  active: boolean
+  createdAt: string
+}
+
+export interface BrowserElementBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface BrowserElementSnapshot {
+  tabId: string
+  url: string
+  title: string
+  tag: string
+  text: string
+  outerHTML: string
+  attributes: Record<string, string>
+  boundingBox: BrowserElementBox
+  capturedAt: string
+}
 
 export interface BrowserView {
   browserId: string
@@ -359,6 +724,12 @@ export interface BrowserView {
   createdAt: string
   updatedAt: string
   closedAt: string | null
+  tabs: BrowserTabView[]
+  activeTabId: string | null
+  profile: BrowserProfileView
+  selectedElement: BrowserElementSnapshot | null
+  /** Exact loopback origin approved for this live session only (never persisted). */
+  localPreviewOrigin: string | null
 }
 
 export type BrowserConsoleLevel = 'debug' | 'log' | 'info' | 'warning' | 'error'
@@ -367,6 +738,7 @@ export interface BrowserConsoleRecord {
   seq: number
   kind: 'console'
   pageRevision: number
+  tabId?: string
   level: BrowserConsoleLevel
   text: string
   url: string | null
@@ -379,6 +751,7 @@ export interface BrowserNetworkRecord {
   seq: number
   kind: 'network'
   pageRevision: number
+  tabId?: string
   url: string
   method: string
   resourceType: string | null
@@ -407,10 +780,23 @@ export interface BrowserRecordsResult {
   dropped: number
 }
 
-export type BrowserSessionAction = Exclude<BrowserActionInput, { action: 'close' }>
+export interface BrowserCreateOptions {
+  profileMode?: BrowserProfileMode
+  profileScope?: BrowserProfileScope
+  /** Project id when profileScope is 'project'; conversation id is taken from the path. */
+  profileKey?: string
+  keepProfileOnClose?: boolean
+  /** Operator explicitly confirms local preview for the initial exact loopback origin. */
+  allowLocalPreview?: boolean
+}
+
+export type BrowserSessionAction = Exclude<
+  BrowserActionInput,
+  { action: 'close' } | { action: 'clearData' }
+>
 
 export type BrowserActionInput =
-  | { action: 'navigate'; url: string; pageRevision?: number }
+  | { action: 'navigate'; url: string; allowLocalPreview?: boolean; pageRevision?: number }
   | { action: 'back'; pageRevision?: number }
   | { action: 'forward'; pageRevision?: number }
   | { action: 'reload'; pageRevision?: number }
@@ -420,7 +806,12 @@ export type BrowserActionInput =
   | { action: 'key'; key: string; pageRevision?: number }
   | { action: 'shortcut'; key: string; pageRevision?: number }
   | { action: 'scroll'; x?: number; y?: number; deltaX?: number; deltaY?: number; pageRevision?: number }
-  | { action: 'close'; pageRevision?: number }
+  | { action: 'inspect'; x: number; y: number; pageRevision?: number }
+  | { action: 'newTab'; url?: string; allowLocalPreview?: boolean; pageRevision?: number }
+  | { action: 'switchTab'; tabId: string; pageRevision?: number }
+  | { action: 'closeTab'; tabId?: string; pageRevision?: number }
+  | { action: 'close'; keepProfile?: boolean; pageRevision?: number }
+  | { action: 'clearData'; pageRevision?: number }
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -560,6 +951,326 @@ async function removeProfileDirectory(dir: string | null): Promise<void> {
     if (!fs.existsSync(dir)) return
     await delay(180)
   }
+}
+
+// ---------------------------------------------------------------------------
+// Controlled profile paths (data-dir friendly, never the system profile)
+// ---------------------------------------------------------------------------
+
+function systemBrowserProfileRoots(): string[] {
+  const home = os.homedir()
+  const local = process.env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local')
+  const roots =
+    process.platform === 'win32'
+      ? [
+          path.join(local, 'Microsoft', 'Edge', 'User Data'),
+          path.join(local, 'Google', 'Chrome', 'User Data'),
+          path.join(local, 'Chromium', 'User Data'),
+        ]
+      : process.platform === 'darwin'
+        ? [
+            path.join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
+            path.join(home, 'Library', 'Application Support', 'Microsoft Edge'),
+            path.join(home, 'Library', 'Application Support', 'Chromium'),
+          ]
+        : [
+            path.join(home, '.config', 'google-chrome'),
+            path.join(home, '.config', 'chromium'),
+            path.join(home, '.config', 'microsoft-edge'),
+          ]
+  return roots.map((entry) => path.resolve(entry))
+}
+
+function assertSafeBrowserProfileRoot(profileRoot: string): string {
+  const resolved = path.resolve(profileRoot)
+  const root = path.parse(resolved).root
+  if (!profileRoot || !profileRoot.trim() || resolved === root) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      '浏览器 profile 根目录不合法。',
+      'The browser profile root is not valid.',
+      { field: 'profileRoot' },
+    )
+  }
+  if (resolved === path.resolve(os.homedir())) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      '浏览器 profile 不能直接使用用户主目录。',
+      'The browser profile root must not be the user home directory.',
+      { field: 'profileRoot' },
+    )
+  }
+  const candidates = new Set<string>([resolved])
+  try {
+    if (fs.existsSync(resolved)) candidates.add(path.resolve(fs.realpathSync.native(resolved)))
+  } catch {
+    // ignore realpath failures; the path may not exist yet
+  }
+  for (const candidate of candidates) {
+    for (const forbidden of systemBrowserProfileRoots()) {
+      if (isInside(forbidden, candidate)) {
+        throw new BrowserRuntimeError(
+          400,
+          'VALIDATION_ERROR',
+          '禁止使用系统浏览器 profile 目录；请使用数据目录下的受控 profile 路径。',
+          'The system browser profile directory is forbidden; use a controlled profile path under the data directory.',
+          { field: 'profileRoot', reason: 'system-profile' },
+        )
+      }
+    }
+  }
+  return resolved
+}
+
+export function resolveBrowserProfileDir(
+  profileRoot: string,
+  scope: BrowserProfileScope,
+  key: string,
+): string {
+  const root = assertSafeBrowserProfileRoot(profileRoot)
+  if (scope !== 'conversation' && scope !== 'project') {
+    throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '不支持的 profile 作用域。', 'Unsupported profile scope.', {
+      field: 'profileScope',
+    })
+  }
+  const trimmed = typeof key === 'string' ? key.trim() : ''
+  if (!trimmed || trimmed.length > BROWSER_MAX_PROFILE_KEY_LENGTH || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      'profile 标识不合法或过长。',
+      'The profile key is invalid or too long.',
+      { field: 'profileKey', maxLength: BROWSER_MAX_PROFILE_KEY_LENGTH },
+    )
+  }
+  const digest = sha256(`${scope}:${trimmed}`).slice(0, 32)
+  const target = path.resolve(root, 'persistent', scope, digest)
+  if (target === root || !isInside(root, target)) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      'profile 路径不在受控根目录内。',
+      'The profile path escapes the controlled root.',
+      { field: 'profileRoot' },
+    )
+  }
+  return target
+}
+
+async function ensureControlledProfileDirectory(root: string, target: string): Promise<void> {
+  const resolvedRoot = assertSafeBrowserProfileRoot(root)
+  const resolvedTarget = path.resolve(target)
+  if (resolvedTarget === resolvedRoot || !isInside(resolvedRoot, resolvedTarget)) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      'profile 路径不在受控根目录内。',
+      'The profile path escapes the controlled root.',
+      { field: 'profileRoot' },
+    )
+  }
+  await fs.promises.mkdir(resolvedRoot, { recursive: true })
+  const rootStat = await fs.promises.lstat(resolvedRoot).catch(() => null)
+  if (rootStat?.isSymbolicLink()) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      'profile 根目录不能是符号链接。',
+      'The profile root must not be a symbolic link.',
+      { field: 'profileRoot' },
+    )
+  }
+  const realRoot = await fs.promises.realpath(resolvedRoot)
+  const relative = path.relative(resolvedRoot, resolvedTarget)
+  let cursor = resolvedRoot
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part)
+    const stat = await fs.promises.lstat(cursor).catch(() => null)
+    if (!stat) {
+      await fs.promises.mkdir(cursor)
+      continue
+    }
+    if (stat.isSymbolicLink()) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        'profile 路径不能包含符号链接。',
+        'The profile path must not contain symbolic links.',
+        { field: 'profileRoot' },
+      )
+    }
+    if (!stat.isDirectory()) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        'profile 路径被普通文件占用。',
+        'The profile path is occupied by a regular file.',
+        { field: 'profileRoot' },
+      )
+    }
+  }
+  const realTarget = await fs.promises.realpath(resolvedTarget)
+  if (realTarget === realRoot || !isInside(realRoot, realTarget)) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      'profile 路径越过了受控根目录。',
+      'The profile path escapes the controlled root after resolving links.',
+      { field: 'profileRoot' },
+    )
+  }
+}
+
+async function removeControlledProfileDirectory(root: string, directory: string | null): Promise<void> {
+  if (!directory) return
+  const resolvedRoot = path.resolve(root)
+  const resolvedDir = path.resolve(directory)
+  if (resolvedDir === resolvedRoot || !isInside(resolvedRoot, resolvedDir)) return
+  try {
+    const stat = await fs.promises.lstat(resolvedDir)
+    if (stat.isSymbolicLink()) {
+      await fs.promises.unlink(resolvedDir).catch(() => undefined)
+      return
+    }
+    const realRoot = await fs.promises.realpath(resolvedRoot).catch(() => resolvedRoot)
+    const realDir = await fs.promises.realpath(resolvedDir).catch(() => null)
+    if (realDir && (realDir === realRoot || !isInside(realRoot, realDir))) return
+  } catch {
+    // Missing directory: nothing to clean.
+    return
+  }
+  await removeProfileDirectory(resolvedDir)
+  // Prune empty persistent/<scope> parents, but never the configured root.
+  let parent = path.dirname(resolvedDir)
+  while (parent !== resolvedRoot && isInside(resolvedRoot, parent)) {
+    try {
+      const remaining = await fs.promises.readdir(parent)
+      if (remaining.length > 0) break
+      await fs.promises.rmdir(parent)
+    } catch {
+      break
+    }
+    parent = path.dirname(parent)
+  }
+}
+
+async function directorySizeUpTo(
+  directory: string,
+  limitBytes: number,
+  budget: { remaining: number },
+): Promise<number> {
+  if (budget.remaining <= 0) return limitBytes + 1
+  let entries: fs.Dirent[]
+  try {
+    entries = await fs.promises.readdir(directory, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let total = 0
+  for (const entry of entries) {
+    if (budget.remaining <= 0) return total
+    const full = path.join(directory, entry.name)
+    if (entry.isSymbolicLink()) continue
+    if (entry.isDirectory()) {
+      total += await directorySizeUpTo(full, limitBytes, budget)
+    } else if (entry.isFile()) {
+      try {
+        const stat = await fs.promises.lstat(full)
+        total += stat.size
+      } catch {
+        // File may disappear while Chromium updates its profile.
+      }
+    }
+    budget.remaining = limitBytes - total
+    if (total > limitBytes) return total
+  }
+  return total
+}
+
+async function assertProfileSizeWithinLimit(directory: string, maxBytes: number): Promise<void> {
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) return
+  const budget = { remaining: maxBytes }
+  const size = await directorySizeUpTo(directory, maxBytes, budget)
+  if (size > maxBytes) {
+    throw new BrowserRuntimeError(
+      413,
+      'REQUEST_TOO_LARGE',
+      `浏览器 profile 数据超过上限（${maxBytes} 字节），请清除会话数据后重试。`,
+      `The browser profile exceeds the size limit (${maxBytes} bytes); clear the session data and try again.`,
+      { field: 'profileData', maxBytes, observedBytes: size },
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Element snapshot sanitization
+// ---------------------------------------------------------------------------
+
+const SENSITIVE_ATTRIBUTE_NAME =
+  /(?:^|[_-])(?:pass(?:word|wd)?|pwd|secret|token|auth(?:orization)?|cookie|session|otp|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?(?:$|[_-])/i
+
+function redactSensitiveText(input: string): string {
+  let text = input
+  text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1••••')
+  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '••••')
+  text = text.replace(
+    /\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|authorization|cookie|session(?:id)?)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+    (_match, name: string, separator: string) => `${name}${separator}••••`,
+  )
+  text = text.replace(
+    /\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g,
+    '$1***@$2',
+  )
+  return text
+}
+
+function maskValue(): string {
+  return '••••••'
+}
+
+function sanitizeAttribute(
+  name: string,
+  value: string,
+  tag: string,
+  attributes: Record<string, string>,
+): string {
+  const lower = name.toLowerCase()
+  if (SENSITIVE_ATTRIBUTE_NAME.test(lower)) return maskValue()
+  if (lower === 'value') {
+    const type = (attributes.type ?? '').toLowerCase()
+    const classAndName = `${attributes.name ?? ''} ${attributes.id ?? ''} ${attributes.autocomplete ?? ''}`
+    if (tag === 'input' && (type === 'password' || /pass|secret|token/i.test(classAndName))) return maskValue()
+  }
+  if (lower === 'style') return capText(redactSensitiveText(value), 200)
+  return capText(redactSensitiveText(value), 200)
+}
+
+function sanitizeOuterHtml(
+  rawHtml: string,
+  tag: string,
+  attributes: Record<string, string>,
+): string {
+  const passwordContext =
+    tag === 'input' &&
+    ((attributes.type ?? '').toLowerCase() === 'password' ||
+      /pass|secret|token/i.test(`${attributes.name ?? ''} ${attributes.id ?? ''}`))
+  let html = rawHtml
+  html = html.replace(
+    /(\s)([a-zA-Z_:][-a-zA-Z0-9_:.]*)(\s*=\s*)(["'])([\s\S]*?)\4/g,
+    (match, space: string, name: string, equals: string, quote: string, value: string) => {
+      const lowerName = name.toLowerCase()
+      if (SENSITIVE_ATTRIBUTE_NAME.test(lowerName) || (lowerName === 'value' && passwordContext)) {
+        return `${space}${name}${equals}${quote}${maskValue()}${quote}`
+      }
+      return `${space}${name}${equals}${quote}${capText(redactSensitiveText(value), 200)}${quote}`
+    },
+  )
+  html = redactSensitiveText(html)
+  // Drop script/style bodies from the summary so page code cannot bloat the excerpt.
+  html = html.replace(/<(script|style)\b([^>]*)>[\s\S]*?<\/\1>/gi, '<$1$2>[…]</$1>')
+  return capText(html.replace(/\s+/g, ' ').trim(), BROWSER_MAX_ELEMENT_HTML)
 }
 
 // ---------------------------------------------------------------------------
@@ -942,6 +1653,14 @@ export interface BrowserSessionOptions {
   launchTimeoutMs?: number
   actionTimeoutMs?: number
   loadWaitTimeoutMs?: number
+  profileMode?: BrowserProfileMode
+  profileScope?: BrowserProfileScope
+  profileKey?: string | null
+  persistentProfileDir?: string | null
+  keepProfileOnClose?: boolean
+  urlPolicy?: BrowserUrlPolicy
+  maxProfileBytes?: number
+  initialLocalPreviewOrigin?: string | null
   onUpdate?: (session: BrowserSession) => void
   onUnexpectedClose?: (session: BrowserSession) => void
 }
@@ -949,6 +1668,24 @@ export interface BrowserSessionOptions {
 interface PendingNetwork {
   record: BrowserNetworkRecord
   startedAt: number
+}
+
+interface BrowserTab {
+  tabId: string
+  targetId: string
+  cdp: CdpClient
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  mainFrameId: string | null
+  loadStartedCounter: number
+  createdAt: string
+  updatedAt: string
+  closing: boolean
+  error: string | null
+  pendingNetwork: Map<string, PendingNetwork>
 }
 
 export interface BrowserSessionSnapshot {
@@ -972,33 +1709,43 @@ export class BrowserSession {
   private readonly launchTimeoutMs: number
   private readonly actionTimeoutMs: number
   private readonly loadWaitTimeoutMs: number
+  private readonly urlPolicy: BrowserUrlPolicy
+  private readonly maxProfileBytes: number
+  private readonly profileMode: BrowserProfileMode
+  private readonly profileScope: BrowserProfileScope
+  private readonly profileKey: string | null
+  private readonly persistentProfileDir: string | null
   private readonly onUpdate?: (session: BrowserSession) => void
   private readonly onUnexpectedClose?: (session: BrowserSession) => void
 
   private profileDirectory: string | null = null
+  private persistentProfileExisted = false
+  private keepProfileFlag: boolean
+  private profileRetained = false
   private child: ChildProcess | null = null
-  private cdp: CdpClient | null = null
+  private browserCdp: CdpClient | null = null
   private browserWsUrl: string | null = null
   private state: BrowserSessionState = 'closed'
-  private url = 'about:blank'
-  private title = ''
-  private loading = false
   private pageRevision = 1
-  private canGoBack = false
-  private canGoForward = false
   private error: string | null = null
   private updatedAt: string
   private closedAt: string | null = null
-  private mainFrameId: string | null = null
-  private loadStartedCounter = 0
   private closing = false
   private closePromise: Promise<void> | null = null
   private actionQueue: Promise<void> = Promise.resolve()
 
+  private tabs = new Map<string, BrowserTab>()
+  private tabOrder: string[] = []
+  private activeTabId: string | null = null
+  private selectedElement: BrowserElementSnapshot | null = null
+  private approvedLocalPreviewOrigin: string | null = null
+  private creatingTabs = 0
+  private readonly adoptingTargets = new Set<string>()
+  private readonly popupTimers = new Set<NodeJS.Timeout>()
+
   private logRecords: BrowserRecord[] = []
   private nextSeq = 1
   private droppedRecords = 0
-  private pendingNetwork = new Map<string, PendingNetwork>()
 
   constructor(options: BrowserSessionOptions) {
     this.id = options.id
@@ -1009,6 +1756,15 @@ export class BrowserSession {
     this.launchTimeoutMs = options.launchTimeoutMs ?? 15_000
     this.actionTimeoutMs = options.actionTimeoutMs ?? 10_000
     this.loadWaitTimeoutMs = options.loadWaitTimeoutMs ?? 12_000
+    this.urlPolicy = options.urlPolicy ?? {}
+    this.maxProfileBytes = options.maxProfileBytes ?? BROWSER_MAX_PROFILE_BYTES
+    this.profileMode = options.profileMode === 'persistent' ? 'persistent' : 'ephemeral'
+    this.profileScope = options.profileScope === 'project' ? 'project' : 'conversation'
+    this.profileKey = options.profileKey ?? null
+    this.persistentProfileDir = options.persistentProfileDir ?? null
+    this.keepProfileFlag =
+      this.profileMode === 'persistent' ? Boolean(options.keepProfileOnClose) : false
+    this.approvedLocalPreviewOrigin = options.initialLocalPreviewOrigin ?? null
     this.onUpdate = options.onUpdate
     this.onUnexpectedClose = options.onUnexpectedClose
     this.createdAt = nowIso()
@@ -1048,8 +1804,24 @@ export class BrowserSession {
     if (this.state === 'open') return
     let directory: string | null = null
     try {
+      assertSafeBrowserProfileRoot(this.profileRoot)
       await fs.promises.mkdir(this.profileRoot, { recursive: true })
-      directory = await fs.promises.mkdtemp(path.join(this.profileRoot, 'matrix-browser-'))
+      if (this.profileMode === 'persistent') {
+        if (!this.persistentProfileDir) {
+          throw new BrowserRuntimeError(
+            400,
+            'VALIDATION_ERROR',
+            '缺少持久 profile 目录。',
+            'The persistent profile directory is missing.',
+          )
+        }
+        this.persistentProfileExisted = fs.existsSync(this.persistentProfileDir)
+        await ensureControlledProfileDirectory(this.profileRoot, this.persistentProfileDir)
+        await assertProfileSizeWithinLimit(this.persistentProfileDir, this.maxProfileBytes)
+        directory = this.persistentProfileDir
+      } else {
+        directory = await fs.promises.mkdtemp(path.join(this.profileRoot, 'matrix-browser-'))
+      }
       this.profileDirectory = directory
       await this.launch()
       this.state = 'open'
@@ -1108,9 +1880,6 @@ export class BrowserSession {
   private async launch(): Promise<void> {
     if (!this.profileDirectory) throw new Error('缺少隔离 profile 目录。')
     const args = this.buildArgs(this.profileDirectory)
-    // The initial about:blank tab is prepared by buildArgs; the requested URL
-    // is validated and applied through CDP after domain enablement so early
-    // console/network events are captured.
     const child = spawn(this.executable.path, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -1175,16 +1944,302 @@ export class BrowserSession {
       throw new Error('浏览器 DevTools 地址缺少端口。')
     }
     const httpBase = `http://127.0.0.1:${debugPort}`
+    const browserCdp = await CdpClient.connect(browserWsUrl, 10_000)
+    browserCdp.attach()
+    this.browserCdp = browserCdp
+    this.registerBrowserEvents(browserCdp)
+    try {
+      await browserCdp.send('Target.setDiscoverTargets', { discover: true }, this.actionTimeoutMs)
+    } catch {
+      // Target discovery is a defense-in-depth layer; tab creation still works.
+    }
+    try {
+      await browserCdp.send(
+        'Browser.setDownloadBehavior',
+        { behavior: 'deny', eventsEnabled: false },
+        this.actionTimeoutMs,
+      )
+    } catch {
+      // Page-level deny below is the fallback for older Chromium builds.
+    }
     const target = await this.findPageTarget(httpBase, debugPort)
-    const cdp = await CdpClient.connect(target, 10_000)
-    cdp.attach()
-    this.cdp = cdp
-    this.registerEventHandlers(cdp)
+    await this.adoptPageTarget(target.id, target.webSocketDebuggerUrl)
+    this.loadResetMetadata()
+    this.notifyUpdate()
+  }
 
+  private loadResetMetadata(): void {
+    for (const tab of this.tabs.values()) {
+      tab.loading = false
+      tab.updatedAt = nowIso()
+    }
+  }
+
+  private async findPageTarget(
+    httpBase: string,
+    port: number,
+  ): Promise<{ id: string; webSocketDebuggerUrl: string }> {
+    const deadline = Date.now() + 8_000
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1_500) })
+        if (response.ok) {
+          const list = (await response.json()) as Array<{
+            id?: string
+            type?: string
+            url?: string
+            webSocketDebuggerUrl?: string
+          }>
+          const page = list.find(
+            (entry) =>
+              entry.type === 'page' &&
+              typeof entry.id === 'string' &&
+              entry.id.length > 0 &&
+              typeof entry.webSocketDebuggerUrl === 'string',
+          )
+          if (page?.id && page.webSocketDebuggerUrl) {
+            return { id: page.id, webSocketDebuggerUrl: page.webSocketDebuggerUrl }
+          }
+        }
+      } catch {
+        // Browser HTTP endpoint may not be ready for a few milliseconds.
+      }
+      await delay(60)
+    }
+    throw new Error(`浏览器 DevTools 页面目标未就绪（端口 ${port}）。`)
+  }
+
+  private async findTargetWs(httpBase: string, targetId: string): Promise<string> {
+    const deadline = Date.now() + 6_000
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1_500) })
+        if (response.ok) {
+          const list = (await response.json()) as Array<{ id?: string; webSocketDebuggerUrl?: string }>
+          const entry = list.find((item) => item.id === targetId && typeof item.webSocketDebuggerUrl === 'string')
+          if (entry?.webSocketDebuggerUrl) return entry.webSocketDebuggerUrl
+        }
+      } catch {
+        // retry until timeout
+      }
+      await delay(50)
+    }
+    throw new Error(`无法找到新建标签页的 DevTools 目标（${targetId}）。`)
+  }
+
+  // ----- browser-level events ----------------------------------------------
+
+  private registerBrowserEvents(browserCdp: CdpClient): void {
+    browserCdp.onClose(() => {
+      if (this.closing || this.closePromise) return
+      void this.close('浏览器连接意外断开。').then(() => {
+        this.onUnexpectedClose?.(this)
+      })
+    })
+    browserCdp.on('Target.targetCreated', (params: any) => {
+      const info = params?.targetInfo
+      if (!info || info.type !== 'page') return
+      const targetId = typeof info.targetId === 'string' ? info.targetId : ''
+      if (!targetId) return
+      this.schedulePopupCheck(targetId, typeof info.url === 'string' ? info.url : '')
+    })
+    browserCdp.on('Target.targetDestroyed', (params: any) => {
+      const targetId = typeof params?.targetId === 'string' ? params.targetId : ''
+      if (targetId) this.handleTargetDestroyed(targetId)
+    })
+  }
+
+  private schedulePopupCheck(targetId: string, url: string, attempt = 0): void {
+    if (this.closing || this.tabs.has(targetId) || this.adoptingTargets.has(targetId)) return
+    if (attempt > 5) return
+    const timer = setTimeout(() => {
+      this.popupTimers.delete(timer)
+      if (this.closing || this.tabs.has(targetId) || this.adoptingTargets.has(targetId)) return
+      if (this.creatingTabs > 0 && attempt < 5) {
+        this.schedulePopupCheck(targetId, url, attempt + 1)
+        return
+      }
+      void this.blockPopupTarget(targetId, url)
+    }, 250)
+    timer.unref?.()
+    this.popupTimers.add(timer)
+  }
+
+  private async blockPopupTarget(targetId: string, url: string): Promise<void> {
+    if (this.closing) return
+    const safeUrl = redactSensitiveText(capText(url || 'about:blank', 300))
+    this.error = `已拦截弹窗：${safeUrl}`
+    const record: BrowserConsoleRecord = {
+      seq: this.nextSeq++,
+      kind: 'console',
+      pageRevision: this.pageRevision,
+      tabId: this.activeTabId ?? undefined,
+      level: 'warning',
+      text: `已拦截弹窗：${safeUrl}`,
+      url: null,
+      lineNumber: null,
+      source: 'log',
+      timestamp: nowIso(),
+    }
+    this.pushRecord(record)
+    try {
+      await this.browserCdp?.send('Target.closeTarget', { targetId }, 5_000)
+    } catch {
+      // The popup may already be gone.
+    }
+    const active = this.activeTab()
+    if (active) await this.activateTabTarget(active)
+    this.touch()
+  }
+
+  private handleTargetDestroyed(targetId: string): void {
+    const tab = this.tabs.get(targetId)
+    if (!tab || tab.closing) return
+    this.removeTabReference(tab)
+    if (this.tabs.size === 0) {
+      if (!this.closing && !this.closePromise) {
+        void this.close('所有标签页已关闭。').then(() => {
+          this.onUnexpectedClose?.(this)
+        })
+      }
+      return
+    }
+    if (this.selectedElement?.tabId === targetId) this.selectedElement = null
+    if (!this.activeTabId || !this.tabs.has(this.activeTabId)) {
+      const next = this.tabs.get(this.tabOrder[0] ?? '') ?? [...this.tabs.values()][0]
+      if (next) {
+        this.activeTabId = next.tabId
+        void this.activateTabTarget(next).then(() => this.refreshMetadata(next))
+      }
+    }
+    this.pageRevision += 1
+    this.touch()
+  }
+
+  private removeTabReference(tab: BrowserTab): void {
+    tab.closing = true
+    tab.loading = false
+    this.tabs.delete(tab.tabId)
+    this.tabOrder = this.tabOrder.filter((id) => id !== tab.tabId)
+    tab.pendingNetwork.clear()
+    try {
+      tab.cdp.close()
+    } catch {
+      // ignore
+    }
+    if (this.activeTabId === tab.tabId) this.activeTabId = null
+  }
+
+  // ----- tab lifecycle ------------------------------------------------------
+
+  private activeTab(): BrowserTab | null {
+    if (!this.activeTabId) return null
+    return this.tabs.get(this.activeTabId) ?? null
+  }
+
+  private requireActiveTab(): BrowserTab {
+    const tab = this.activeTab()
+    if (!tab) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '当前没有可操作的标签页。',
+        'There is no active tab to operate on.',
+        { browserId: this.id },
+      )
+    }
+    return tab
+  }
+
+  private requireTab(tabId: string): BrowserTab {
+    const tab = this.tabs.get(tabId)
+    if (!tab) {
+      throw new BrowserRuntimeError(404, 'RESOURCE_NOT_FOUND', `标签页 ${tabId} 不存在。`, `Tab ${tabId} was not found.`, {
+        browserId: this.id,
+        tabId,
+      })
+    }
+    return tab
+  }
+
+  private async activateTabTarget(tab: BrowserTab): Promise<void> {
+    try {
+      await this.browserCdp?.send('Target.activateTarget', { targetId: tab.targetId }, 3_000)
+    } catch {
+      // Activation is best-effort in headless mode.
+    }
+    try {
+      await tab.cdp.send('Page.bringToFront', {}, 2_000)
+    } catch {
+      // ignore
+    }
+  }
+
+  private async adoptPageTarget(targetId: string, wsUrl: string): Promise<BrowserTab> {
+    const cdp = await CdpClient.connect(wsUrl, 10_000)
+    cdp.attach()
+    const now = nowIso()
+    const tab: BrowserTab = {
+      tabId: targetId,
+      targetId,
+      cdp,
+      url: 'about:blank',
+      title: '',
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      mainFrameId: null,
+      loadStartedCounter: 0,
+      createdAt: now,
+      updatedAt: now,
+      closing: false,
+      error: null,
+      pendingNetwork: new Map(),
+    }
+    this.adoptingTargets.add(targetId)
+    this.tabs.set(targetId, tab)
+    this.tabOrder.push(targetId)
+    try {
+      this.registerPageEvents(tab)
+      await this.initializePage(tab)
+      if (!this.activeTabId) this.activeTabId = targetId
+      this.adoptingTargets.delete(targetId)
+      return tab
+    } catch (error) {
+      this.adoptingTargets.delete(targetId)
+      const index = this.tabOrder.indexOf(tab.tabId)
+      this.removeTabReference(tab)
+      if (this.activeTabId === tab.tabId) this.activeTabId = null
+      if (this.tabOrder[index]) this.activeTabId = this.tabOrder[index]!
+      throw error
+    }
+  }
+
+  private async initializePage(tab: BrowserTab): Promise<void> {
+    const cdp = tab.cdp
     await cdp.send('Page.enable', {}, this.actionTimeoutMs)
     await cdp.send('Runtime.enable', {}, this.actionTimeoutMs)
     await cdp.send('Log.enable', {}, this.actionTimeoutMs)
     await cdp.send('Network.enable', {}, this.actionTimeoutMs)
+    try {
+      await cdp.send('DOM.enable', {}, this.actionTimeoutMs)
+    } catch {
+      // DOM domain is available on Chromium; ignore unexpected builds.
+    }
+    try {
+      await cdp.send(
+        'Fetch.enable',
+        { patterns: [{ urlPattern: '*', requestStage: 'Request' }] },
+        this.actionTimeoutMs,
+      )
+    } catch {
+      // Network policy is still enforced on API/URL metadata level.
+    }
+    try {
+      await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' }, 2_000)
+    } catch {
+      // Browser-level deny is already configured.
+    }
     await cdp.send(
       'Emulation.setDeviceMetricsOverride',
       {
@@ -1205,82 +2260,121 @@ export class BrowserSession {
       {},
       this.actionTimeoutMs,
     )
-    this.mainFrameId = frameTree.frameTree?.frame?.id ?? null
-    this.url = 'about:blank'
-    this.title = ''
-    this.loading = false
-    this.loadStartedCounter = 0
-    this.notifyUpdate()
+    tab.mainFrameId = frameTree.frameTree?.frame?.id ?? null
+    tab.url = 'about:blank'
+    tab.title = ''
+    tab.loading = false
+    tab.loadStartedCounter = 0
   }
 
-  private async findPageTarget(httpBase: string, port: number): Promise<string> {
-    const deadline = Date.now() + 6_000
-    while (Date.now() < deadline) {
+  private async createNewTab(): Promise<BrowserTab> {
+    if (!this.browserCdp) throw new Error('浏览器控制连接尚未就绪。')
+    const port = this.debugPort
+    if (!port) throw new Error('浏览器 DevTools 端口不可用。')
+    this.creatingTabs += 1
+    try {
+      const created = await this.browserCdp.send<{ targetId?: string }>(
+        'Target.createTarget',
+        { url: 'about:blank', newWindow: false, background: true },
+        this.actionTimeoutMs,
+      )
+      const targetId = created.targetId
+      if (!targetId) throw new Error('浏览器没有返回新标签页目标。')
+      this.adoptingTargets.add(targetId)
       try {
-        const response = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1_500) })
-        if (response.ok) {
-          const list = (await response.json()) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>
-          const page = list.find((entry) => entry.type === 'page' && typeof entry.webSocketDebuggerUrl === 'string')
-          if (page?.webSocketDebuggerUrl) return page.webSocketDebuggerUrl
+        const wsUrl = await this.findTargetWs(`http://127.0.0.1:${port}`, targetId)
+        const tab = await this.adoptPageTarget(targetId, wsUrl)
+        this.adoptingTargets.delete(targetId)
+        return tab
+      } catch (error) {
+        this.adoptingTargets.delete(targetId)
+        try {
+          await this.browserCdp.send('Target.closeTarget', { targetId }, 3_000)
+        } catch {
+          // ignore
         }
-      } catch {
-        // Browser HTTP endpoint may not be ready for a few milliseconds.
+        throw error
       }
-      await delay(80)
+    } finally {
+      this.creatingTabs = Math.max(0, this.creatingTabs - 1)
     }
-    throw new Error(`浏览器 DevTools 页面目标未就绪（端口 ${port}）。`)
   }
 
-  // ----- CDP event handlers ------------------------------------------------
+  // ----- page-level events --------------------------------------------------
 
-  private registerEventHandlers(cdp: CdpClient): void {
+  private registerPageEvents(tab: BrowserTab): void {
+    const cdp = tab.cdp
     cdp.onClose(() => {
-      if (this.closing || this.closePromise) return
-      void this.close('浏览器连接意外断开。').then(() => {
-        this.onUnexpectedClose?.(this)
-      })
+      if (tab.closing || this.closing || this.closePromise) return
+      this.handleTargetDestroyed(tab.tabId)
     })
-    cdp.on('Runtime.consoleAPICalled', (params: any) => this.handleConsoleApi(params))
-    cdp.on('Runtime.exceptionThrown', (params: any) => this.handleException(params))
-    cdp.on('Log.entryAdded', (params: any) => this.handleLogEntry(params))
-    cdp.on('Network.requestWillBeSent', (params: any) => this.handleRequestWillBeSent(params))
-    cdp.on('Network.responseReceived', (params: any) => this.handleResponseReceived(params))
-    cdp.on('Network.loadingFinished', (params: any) => this.handleLoadingFinished(params))
-    cdp.on('Network.loadingFailed', (params: any) => this.handleLoadingFailed(params))
+    cdp.on('Runtime.consoleAPICalled', (params: any) => this.handleConsoleApi(tab, params))
+    cdp.on('Runtime.exceptionThrown', (params: any) => this.handleException(tab, params))
+    cdp.on('Log.entryAdded', (params: any) => this.handleLogEntry(tab, params))
+    cdp.on('Network.requestWillBeSent', (params: any) => this.handleRequestWillBeSent(tab, params))
+    cdp.on('Network.responseReceived', (params: any) => this.handleResponseReceived(tab, params))
+    cdp.on('Network.loadingFinished', (params: any) => this.handleLoadingFinished(tab, params))
+    cdp.on('Network.loadingFailed', (params: any) => this.handleLoadingFailed(tab, params))
+    cdp.on('Fetch.requestPaused', (params: any) => {
+      void this.handleFetchPaused(tab, params)
+    })
     cdp.on('Page.frameStartedLoading', (params: any) => {
-      if (params?.frameId && this.mainFrameId && params.frameId === this.mainFrameId) {
-        this.loadStartedCounter += 1
-        this.loading = true
-        this.touch()
+      if (params?.frameId && tab.mainFrameId && params.frameId === tab.mainFrameId) {
+        tab.loadStartedCounter += 1
+        tab.loading = true
+        this.touch(tab)
       }
     })
     cdp.on('Page.frameStoppedLoading', (params: any) => {
-      if (params?.frameId && this.mainFrameId && params.frameId === this.mainFrameId) {
-        if (this.loading) {
-          this.loading = false
-          this.touch()
+      if (params?.frameId && tab.mainFrameId && params.frameId === tab.mainFrameId) {
+        if (tab.loading) {
+          tab.loading = false
+          this.touch(tab)
         }
       }
     })
     cdp.on('Page.loadEventFired', () => {
-      if (this.loading) {
-        this.loading = false
-        this.touch()
+      if (tab.loading) {
+        tab.loading = false
+        this.touch(tab)
       }
     })
     cdp.on('Page.frameNavigated', (params: any) => {
       const frame = params?.frame
       if (!frame || frame.parentId) return
-      if (typeof frame.url === 'string' && isAllowedRuntimeUrl(frame.url)) {
-        this.url = frame.url
-        this.touch()
+      if (typeof frame.url === 'string' && isAllowedRuntimeUrl(frame.url, this.effectiveUrlPolicy())) {
+        tab.url = frame.url
+        this.syncLocalPreviewApproval(tab.url)
+        this.touch(tab)
       }
     })
     cdp.on('Page.navigatedWithinDocument', (params: any) => {
-      if (params?.frameId !== this.mainFrameId) return
-      if (typeof params.url === 'string' && isAllowedRuntimeUrl(params.url)) this.url = params.url
-      if (this.loading) this.loading = false
-      this.touch()
+      if (params?.frameId !== tab.mainFrameId) return
+      if (typeof params.url === 'string' && isAllowedRuntimeUrl(params.url, this.effectiveUrlPolicy())) {
+        tab.url = params.url
+        this.syncLocalPreviewApproval(tab.url)
+      }
+      if (tab.loading) tab.loading = false
+      this.touch(tab)
+    })
+    cdp.on('Page.downloadWillBegin', (params: any) => {
+      const suggested = typeof params?.suggestedFilename === 'string' ? params.suggestedFilename : ''
+      const safe = redactSensitiveText(capText(suggested, 160))
+      const record: BrowserConsoleRecord = {
+        seq: this.nextSeq++,
+        kind: 'console',
+        pageRevision: this.pageRevision,
+        tabId: tab.tabId,
+        level: 'warning',
+        text: `已拦截下载${safe ? `：${safe}` : ''}`,
+        url: null,
+        lineNumber: null,
+        source: 'log',
+        timestamp: nowIso(),
+      }
+      this.pushRecord(record)
+      if (tab.tabId === this.activeTabId) this.error = record.text
+      this.touch(tab)
     })
     cdp.on('Inspector.targetCrashed', () => {
       if (this.closing || this.closePromise) return
@@ -1290,7 +2384,74 @@ export class BrowserSession {
     })
   }
 
-  private touch(): void {
+  private async handleFetchPaused(tab: BrowserTab, params: any): Promise<void> {
+    const requestId = typeof params?.requestId === 'string' ? params.requestId : ''
+    const url = typeof params?.request?.url === 'string' ? params.request.url : ''
+    if (!requestId) return
+    const allowed = isAllowedSubresourceUrl(url, this.effectiveUrlPolicy())
+    if (allowed) {
+      try {
+        await tab.cdp.send('Fetch.continueRequest', { requestId }, 5_000)
+      } catch {
+        // Request may have been cancelled by the page while pausing.
+      }
+      return
+    }
+    try {
+      await tab.cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, 5_000)
+    } catch {
+      // ignore
+    }
+    if (tab.closing || this.closing) return
+    const safeUrl = redactSensitiveText(capText(url, 300))
+    const record: BrowserConsoleRecord = {
+      seq: this.nextSeq++,
+      kind: 'console',
+      pageRevision: this.pageRevision,
+      tabId: tab.tabId,
+      level: 'warning',
+      text: `已阻止请求：${safeUrl}`,
+      url: null,
+      lineNumber: null,
+      source: 'log',
+      timestamp: nowIso(),
+    }
+    this.pushRecord(record)
+    const resourceType = typeof params?.resourceType === 'string' ? params.resourceType : ''
+    const frameId = typeof params?.frameId === 'string' ? params.frameId : null
+    const isMainDocument =
+      resourceType === 'Document' && (!frameId || !tab.mainFrameId || frameId === tab.mainFrameId)
+    if (isMainDocument) {
+      const blockedMessage = `已阻止访问受限制地址：${safeUrl}`
+      tab.error = blockedMessage
+      this.error = blockedMessage
+      tab.loading = false
+      if (this.selectedElement?.tabId === tab.tabId) this.selectedElement = null
+      const timer = setTimeout(() => {
+        this.popupTimers.delete(timer)
+        if (tab.closing || this.closing) return
+        // A newer navigation/action may have cleared the block state already.
+        if (tab.error !== blockedMessage) return
+        void tab.cdp
+          .send('Page.navigate', { url: 'about:blank' }, this.actionTimeoutMs)
+          .then(() => {
+            if (tab.closing || tab.error !== blockedMessage) return
+            tab.url = 'about:blank'
+            tab.title = ''
+            tab.loading = false
+            tab.updatedAt = nowIso()
+            this.touch(tab)
+          })
+          .catch(() => undefined)
+      }, 80)
+      timer.unref?.()
+      this.popupTimers.add(timer)
+      this.touch(tab)
+    }
+  }
+
+  private touch(tab?: BrowserTab): void {
+    if (tab) tab.updatedAt = nowIso()
     this.updatedAt = nowIso()
     this.notifyUpdate()
   }
@@ -1313,7 +2474,7 @@ export class BrowserSession {
     return record
   }
 
-  private handleConsoleApi(params: any): void {
+  private handleConsoleApi(tab: BrowserTab, params: any): void {
     const type = typeof params?.type === 'string' ? params.type : 'log'
     const levelMap: Record<string, BrowserConsoleLevel> = {
       log: 'log',
@@ -1341,6 +2502,7 @@ export class BrowserSession {
       seq: this.nextSeq++,
       kind: 'console',
       pageRevision: this.pageRevision,
+      tabId: tab.tabId,
       level: levelMap[type] ?? 'log',
       text,
       url: typeof frame?.url === 'string' ? capText(frame.url, BROWSER_MAX_URL_LENGTH) : null,
@@ -1351,7 +2513,7 @@ export class BrowserSession {
     this.pushRecord(record)
   }
 
-  private handleException(params: any): void {
+  private handleException(tab: BrowserTab, params: any): void {
     const details = params?.exceptionDetails ?? {}
     const exception = details.exception ?? {}
     const text = capText(
@@ -1361,6 +2523,7 @@ export class BrowserSession {
       seq: this.nextSeq++,
       kind: 'console',
       pageRevision: this.pageRevision,
+      tabId: tab.tabId,
       level: 'error',
       text,
       url: typeof details.url === 'string' ? capText(details.url, BROWSER_MAX_URL_LENGTH) : null,
@@ -1371,7 +2534,7 @@ export class BrowserSession {
     this.pushRecord(record)
   }
 
-  private handleLogEntry(params: any): void {
+  private handleLogEntry(tab: BrowserTab, params: any): void {
     const entry = params?.entry ?? {}
     const levelMap: Record<string, BrowserConsoleLevel> = {
       verbose: 'debug',
@@ -1384,6 +2547,7 @@ export class BrowserSession {
       seq: this.nextSeq++,
       kind: 'console',
       pageRevision: this.pageRevision,
+      tabId: tab.tabId,
       level,
       text: capText(String(entry.text ?? '')),
       url: typeof entry.url === 'string' ? capText(entry.url, BROWSER_MAX_URL_LENGTH) : null,
@@ -1394,12 +2558,12 @@ export class BrowserSession {
     this.pushRecord(record)
   }
 
-  private handleRequestWillBeSent(params: any): void {
+  private handleRequestWillBeSent(tab: BrowserTab, params: any): void {
     const request = params?.request
     const requestId = typeof params?.requestId === 'string' ? params.requestId : ''
     if (!request || !requestId || typeof request.url !== 'string') return
     const startedAt = typeof params.timestamp === 'number' ? params.timestamp : Date.now() / 1000
-    const existing = this.pendingNetwork.get(requestId)
+    const existing = tab.pendingNetwork.get(requestId)
     if (existing) {
       const redirect = params.redirectResponse
       if (redirect && typeof redirect === 'object') {
@@ -1416,6 +2580,7 @@ export class BrowserSession {
       seq: this.nextSeq++,
       kind: 'network',
       pageRevision: this.pageRevision,
+      tabId: tab.tabId,
       url: capText(String(request.url), BROWSER_MAX_URL_LENGTH),
       method: typeof request.method === 'string' ? request.method : 'GET',
       resourceType: typeof params.type === 'string' ? params.type : null,
@@ -1428,60 +2593,150 @@ export class BrowserSession {
       redirected: false,
       timestamp: isoFromTimestamp(typeof params.wallTime === 'number' ? params.wallTime : startedAt),
     }
-    this.pendingNetwork.set(requestId, { record, startedAt })
+    tab.pendingNetwork.set(requestId, { record, startedAt })
     this.pushRecord(record)
   }
 
-  private handleResponseReceived(params: any): void {
-    const pending = this.pendingNetwork.get(String(params?.requestId ?? ''))
+  private handleResponseReceived(tab: BrowserTab, params: any): void {
+    const pending = tab.pendingNetwork.get(String(params?.requestId ?? ''))
     const response = params?.response
     if (!pending || !response) return
     if (typeof response.status === 'number') pending.record.status = response.status
     if (typeof response.statusText === 'string') pending.record.statusText = response.statusText
     if (typeof response.mimeType === 'string') pending.record.mimeType = response.mimeType
     if (typeof params?.type === 'string') pending.record.resourceType = params.type
-    this.touch()
+    this.touch(tab)
   }
 
-  private handleLoadingFinished(params: any): void {
+  private handleLoadingFinished(tab: BrowserTab, params: any): void {
     const requestId = String(params?.requestId ?? '')
-    const pending = this.pendingNetwork.get(requestId)
+    const pending = tab.pendingNetwork.get(requestId)
     if (!pending) return
     const finishedAt = typeof params?.timestamp === 'number' ? params.timestamp : Date.now() / 1000
     pending.record.durationMs = Math.max(0, Math.round((finishedAt - pending.startedAt) * 1000))
-    this.pendingNetwork.delete(requestId)
-    this.touch()
+    tab.pendingNetwork.delete(requestId)
+    this.touch(tab)
   }
 
-  private handleLoadingFailed(params: any): void {
+  private handleLoadingFailed(tab: BrowserTab, params: any): void {
     const requestId = String(params?.requestId ?? '')
-    const pending = this.pendingNetwork.get(requestId)
+    const pending = tab.pendingNetwork.get(requestId)
     if (!pending) return
     const finishedAt = typeof params?.timestamp === 'number' ? params.timestamp : Date.now() / 1000
     pending.record.failed = true
     pending.record.errorText = capText(String(params?.errorText ?? '网络请求失败'), 500)
     pending.record.durationMs = Math.max(0, Math.round((finishedAt - pending.startedAt) * 1000))
-    this.pendingNetwork.delete(requestId)
-    this.touch()
+    tab.pendingNetwork.delete(requestId)
+    this.touch(tab)
   }
 
   // ----- views & metadata --------------------------------------------------
 
+  private profileView(): BrowserProfileView {
+    const persistent = this.profileMode === 'persistent'
+    return {
+      mode: this.profileMode,
+      scope: this.profileScope,
+      key: this.profileKey,
+      persistent,
+      keepOnClose: persistent ? this.keepProfileFlag : false,
+      retained: persistent ? this.profileRetained : false,
+    }
+  }
+
+  private tabViews(): BrowserTabView[] {
+    const views: BrowserTabView[] = []
+    for (const id of this.tabOrder) {
+      const tab = this.tabs.get(id)
+      if (!tab) continue
+      views.push({
+        tabId: tab.tabId,
+        title: tab.title,
+        url: tab.url,
+        loading: tab.loading,
+        canGoBack: tab.canGoBack,
+        canGoForward: tab.canGoForward,
+        active: tab.tabId === this.activeTabId,
+        createdAt: tab.createdAt,
+      })
+    }
+    return views
+  }
+
   publicView(): BrowserView {
+    const active = this.activeTab()
     return {
       browserId: this.id,
       pageRevision: this.pageRevision,
-      title: this.title,
-      url: this.url,
-      loading: this.loading,
+      title: active?.title ?? '',
+      url: active?.url ?? 'about:blank',
+      loading: active?.loading ?? false,
       state: this.state,
-      canGoBack: this.canGoBack,
-      canGoForward: this.canGoForward,
+      canGoBack: active?.canGoBack ?? false,
+      canGoForward: active?.canGoForward ?? false,
       viewport: { ...this.viewport },
-      error: this.error,
+      error: this.error ?? active?.error ?? null,
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
       closedAt: this.closedAt,
+      tabs: this.tabViews(),
+      activeTabId: this.activeTabId,
+      profile: this.profileView(),
+      selectedElement: this.selectedElement
+        ? {
+            ...this.selectedElement,
+            attributes: { ...this.selectedElement.attributes },
+            boundingBox: { ...this.selectedElement.boundingBox },
+          }
+        : null,
+      localPreviewOrigin: this.approvedLocalPreviewOrigin,
+    }
+  }
+
+  private effectiveUrlPolicy(): BrowserUrlPolicy {
+    const approved = this.approvedLocalPreviewOrigin
+    if (!approved) return this.urlPolicy
+    return {
+      ...this.urlPolicy,
+      allowLocalOrigins: [...(this.urlPolicy.allowLocalOrigins ?? []), approved],
+    }
+  }
+
+  private syncLocalPreviewApproval(url: string): void {
+    if (!this.approvedLocalPreviewOrigin) return
+    let origin: string | null = null
+    try {
+      const parsed = new URL(url)
+      const protocol = parsed.protocol.toLowerCase()
+      if ((protocol === 'http:' || protocol === 'https:') && !parsed.username && !parsed.password) {
+        origin = parsed.origin
+      }
+    } catch {
+      origin = null
+    }
+    if (origin !== this.approvedLocalPreviewOrigin) {
+      this.approvedLocalPreviewOrigin = null
+    }
+  }
+
+  private applyNavigationLocalPreviewApproval(previewOrigin: string | null, destinationUrl: string): void {
+    if (previewOrigin) {
+      this.approvedLocalPreviewOrigin = previewOrigin
+      return
+    }
+    if (!this.approvedLocalPreviewOrigin) return
+    let destinationOrigin: string | null = null
+    try {
+      const parsed = new URL(destinationUrl)
+      const protocol = parsed.protocol.toLowerCase()
+      if ((protocol === 'http:' || protocol === 'https:') && !parsed.username && !parsed.password) {
+        destinationOrigin = parsed.origin
+      }
+    } catch {
+      destinationOrigin = null
+    }
+    if (destinationOrigin !== this.approvedLocalPreviewOrigin) {
+      this.approvedLocalPreviewOrigin = null
     }
   }
 
@@ -1494,9 +2749,10 @@ export class BrowserSession {
     }
   }
 
-  private async refreshMetadata(): Promise<void> {
-    const cdp = this.cdp
-    if (!cdp || this.closing || this.state !== 'open') return
+  private async refreshMetadata(tab: BrowserTab | null = this.activeTab()): Promise<void> {
+    if (!tab || tab.closing) return
+    if (!this.browserCdp || this.closing || this.state !== 'open') return
+    const cdp = tab.cdp
     try {
       const evaluation = await cdp.send<{
         result?: { value?: { url?: unknown; title?: unknown } | string }
@@ -1519,25 +2775,25 @@ export class BrowserSession {
       if (value && typeof value === 'object') {
         const rawUrl = typeof value.url === 'string' ? value.url : null
         const rawTitle = typeof value.title === 'string' ? value.title : null
-        if (rawUrl !== null && isAllowedRuntimeUrl(rawUrl)) {
-          this.url = rawUrl
-          if (rawTitle !== null) this.title = capText(rawTitle, 500)
+        if (rawUrl !== null && isAllowedRuntimeUrl(rawUrl, this.effectiveUrlPolicy())) {
+          tab.url = rawUrl
+          if (rawTitle !== null) tab.title = capText(rawTitle, 500)
         } else if (rawUrl !== null) {
-          // Defense in depth: if a page managed to reach a disallowed scheme
-          // (file:, chrome:, view-source:, ...) reset to about:blank and keep
-          // the session inside the http/https/about:blank policy.
-          this.url = 'about:blank'
-          this.title = ''
-          this.loading = false
-          this.error = '已阻止不受支持的页面协议，仅允许 http、https 与 about:blank。'
+          tab.url = 'about:blank'
+          tab.title = ''
+          tab.loading = false
+          tab.error = '已阻止不受支持的页面协议，仅允许 http、https 与 about:blank。'
+          if (tab.tabId === this.activeTabId) this.error = tab.error
+          if (this.selectedElement?.tabId === tab.tabId) this.selectedElement = null
           try {
             await cdp.send('Page.navigate', { url: 'about:blank' }, 2_000)
           } catch {
             // ignore reset failure
           }
         } else if (rawTitle !== null) {
-          this.title = capText(rawTitle, 500)
+          tab.title = capText(rawTitle, 500)
         }
+        this.syncLocalPreviewApproval(tab.url)
       }
     } catch {
       // A context can disappear during navigation; the next refresh will catch up.
@@ -1550,15 +2806,15 @@ export class BrowserSession {
       )
       const index = typeof history.currentIndex === 'number' ? history.currentIndex : 0
       const count = Array.isArray(history.entries) ? history.entries.length : 0
-      this.canGoBack = index > 0
-      this.canGoForward = index >= 0 && index < count - 1
+      tab.canGoBack = index > 0
+      tab.canGoForward = index >= 0 && index < count - 1
     } catch {
       // Keep previous history affordances if the history call fails transiently.
     }
   }
 
   async view(refresh = true): Promise<BrowserView> {
-    if (refresh && this.isOpen) await this.refreshMetadata()
+    if (refresh && this.isOpen) await this.refreshMetadata(this.activeTab())
     return this.publicView()
   }
 
@@ -1605,7 +2861,7 @@ export class BrowserSession {
         { browserId: this.id },
       )
     }
-    if (!this.cdp) {
+    if (!this.browserCdp) {
       throw new BrowserRuntimeError(
         503,
         'ACTION_NOT_AVAILABLE',
@@ -1646,49 +2902,90 @@ export class BrowserSession {
     )
   }
 
+  private async resetTabToBlank(tab: BrowserTab): Promise<void> {
+    tab.url = 'about:blank'
+    tab.title = ''
+    tab.loading = false
+    if (this.selectedElement?.tabId === tab.tabId) this.selectedElement = null
+    try {
+      await tab.cdp.send('Page.navigate', { url: 'about:blank' }, this.actionTimeoutMs)
+    } catch {
+      // ignore reset failure
+    }
+    await this.refreshMetadata(tab)
+  }
+
+  private async throwIfBlocked(tab: BrowserTab): Promise<void> {
+    if (tab.error?.startsWith('已阻止')) {
+      const message = tab.error
+      await this.resetTabToBlank(tab)
+      this.touch(tab)
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        message,
+        'Blocked navigation to a restricted address.',
+        { browserId: this.id, tabId: tab.tabId, reason: 'blocked-navigation' },
+      )
+    }
+  }
+
+  private async navigateTab(tab: BrowserTab, url: string): Promise<void> {
+    const startCounter = tab.loadStartedCounter
+    const result = await tab.cdp.send<{ errorText?: string }>(
+      'Page.navigate',
+      { url },
+      this.actionTimeoutMs,
+    )
+    if (typeof result.errorText === 'string' && result.errorText.length > 0) {
+      tab.loading = false
+      const blocked = tab.error?.startsWith('已阻止') || /ERR_BLOCKED_BY_CLIENT/i.test(result.errorText)
+      await this.resetTabToBlank(tab)
+      this.touch(tab)
+      if (blocked) {
+        throw new BrowserRuntimeError(
+          400,
+          'VALIDATION_ERROR',
+          tab.error ?? '已阻止访问受限制地址。',
+          'Blocked navigation to a restricted address.',
+          { browserId: this.id, tabId: tab.tabId, reason: 'blocked-navigation' },
+        )
+      }
+      throw new BrowserRuntimeError(
+        502,
+        'INTERNAL_ERROR',
+        `页面导航失败：${result.errorText}`,
+        `Page navigation failed: ${result.errorText}`,
+        { browserId: this.id, stage: 'navigate', navError: result.errorText },
+      )
+    }
+    await this.waitForLoadCycle(tab, startCounter)
+    await this.refreshMetadata(tab)
+    await this.throwIfBlocked(tab)
+    this.touch(tab)
+  }
+
   private async runAction(input: BrowserSessionAction): Promise<BrowserView> {
     this.ensureOpen()
     this.checkRevision(input.pageRevision)
-    const cdp = this.cdp
-    if (!cdp) this.ensureOpen()
-    const client = this.cdp as CdpClient
+    const tab = this.requireActiveTab()
+    const client = tab.cdp
     try {
       switch (input.action) {
         case 'navigate': {
-          const url = normalizeBrowserUrl(input.url)
-          const startCounter = this.loadStartedCounter
+          const resolved = resolveBrowserNavigationUrl(
+            input.url,
+            this.urlPolicy,
+            input.allowLocalPreview === true,
+            this.approvedLocalPreviewOrigin,
+          )
+          this.applyNavigationLocalPreviewApproval(resolved.previewOrigin, resolved.url)
           this.pageRevision += 1
           this.error = null
-          this.touch()
-          const result = await client.send<{ errorText?: string }>(
-            'Page.navigate',
-            { url },
-            this.actionTimeoutMs,
-          )
-          if (typeof result.errorText === 'string' && result.errorText.length > 0) {
-            // Chromium commits an internal error page on failed navigations.
-            // Reset to about:blank so the session never reports an internal URL.
-            this.loading = false
-            try {
-              await client.send('Page.navigate', { url: 'about:blank' }, this.actionTimeoutMs)
-            } catch {
-              // ignore reset failure
-            }
-            this.url = 'about:blank'
-            this.title = ''
-            await this.refreshMetadata()
-            this.touch()
-            throw new BrowserRuntimeError(
-              502,
-              'INTERNAL_ERROR',
-              `页面导航失败：${result.errorText}`,
-              `Page navigation failed: ${result.errorText}`,
-              { browserId: this.id, stage: 'navigate', navError: result.errorText },
-            )
-          }
-          await this.waitForLoadCycle(startCounter)
-          await this.refreshMetadata()
-          this.touch()
+          tab.error = null
+          this.selectedElement = null
+          this.touch(tab)
+          await this.navigateTab(tab, resolved.url)
           break
         }
         case 'back':
@@ -1717,10 +3014,12 @@ export class BrowserSession {
               { browserId: this.id },
             )
           }
-          const startCounter = this.loadStartedCounter
+          const startCounter = tab.loadStartedCounter
           this.pageRevision += 1
           this.error = null
-          this.touch()
+          tab.error = null
+          this.selectedElement = null
+          this.touch(tab)
           await client.send(
             'Runtime.evaluate',
             {
@@ -1729,20 +3028,24 @@ export class BrowserSession {
             },
             this.actionTimeoutMs,
           )
-          await this.waitForLoadCycle(startCounter)
-          await this.refreshMetadata()
-          this.touch()
+          await this.waitForLoadCycle(tab, startCounter)
+          await this.refreshMetadata(tab)
+          await this.throwIfBlocked(tab)
+          this.touch(tab)
           break
         }
         case 'reload': {
-          const startCounter = this.loadStartedCounter
+          const startCounter = tab.loadStartedCounter
           this.pageRevision += 1
           this.error = null
-          this.touch()
+          tab.error = null
+          this.selectedElement = null
+          this.touch(tab)
           await client.send('Page.reload', {}, this.actionTimeoutMs)
-          await this.waitForLoadCycle(startCounter)
-          await this.refreshMetadata()
-          this.touch()
+          await this.waitForLoadCycle(tab, startCounter)
+          await this.refreshMetadata(tab)
+          await this.throwIfBlocked(tab)
+          this.touch(tab)
           break
         }
         case 'click':
@@ -1779,8 +3082,8 @@ export class BrowserSession {
             })
           }
           await delay(60)
-          await this.refreshMetadata()
-          this.touch()
+          await this.refreshMetadata(tab)
+          this.touch(tab)
           break
         }
         case 'type': {
@@ -1803,8 +3106,8 @@ export class BrowserSession {
           this.error = null
           await client.send('Input.insertText', { text }, this.actionTimeoutMs)
           await delay(60)
-          await this.refreshMetadata()
-          this.touch()
+          await this.refreshMetadata(tab)
+          this.touch(tab)
           break
         }
         case 'key':
@@ -1831,8 +3134,8 @@ export class BrowserSession {
           }
           await client.send('Input.dispatchKeyEvent', { type: 'keyUp', ...common })
           await delay(60)
-          await this.refreshMetadata()
-          this.touch()
+          await this.refreshMetadata(tab)
+          this.touch(tab)
           break
         }
         case 'scroll': {
@@ -1863,8 +3166,124 @@ export class BrowserSession {
             pointerType: 'mouse',
           })
           await delay(80)
-          await this.refreshMetadata()
-          this.touch()
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'inspect': {
+          this.validatePoint(input.x, input.y)
+          this.pageRevision += 1
+          this.error = null
+          tab.error = null
+          this.touch(tab)
+          const snapshot = await this.captureElementSnapshot(tab, input.x, input.y)
+          this.selectedElement = snapshot
+          this.touch(tab)
+          break
+        }
+        case 'newTab': {
+          const resolved =
+            input.url === undefined
+              ? { url: 'about:blank', previewOrigin: null }
+              : resolveBrowserNavigationUrl(
+                  input.url,
+                  this.urlPolicy,
+                  input.allowLocalPreview === true,
+                  this.approvedLocalPreviewOrigin,
+                )
+          const url = resolved.url
+          if (this.tabs.size >= BROWSER_MAX_TABS) {
+            throw new BrowserRuntimeError(
+              409,
+              'RESOURCE_IN_USE',
+              `标签页数量已达上限（${BROWSER_MAX_TABS} 个）。`,
+              `The maximum number of tabs (${BROWSER_MAX_TABS}) has been reached.`,
+              { maxTabs: BROWSER_MAX_TABS },
+            )
+          }
+          this.applyNavigationLocalPreviewApproval(resolved.previewOrigin, url)
+          this.pageRevision += 1
+          this.error = null
+          this.selectedElement = null
+          this.touch(tab)
+          const created = await this.createNewTab()
+          this.activeTabId = created.tabId
+          await this.activateTabTarget(created)
+          if (url !== 'about:blank') {
+            created.error = null
+            try {
+              await this.navigateTab(created, url)
+            } catch (error) {
+              this.touch(created)
+              throw error
+            }
+          } else {
+            await this.refreshMetadata(created)
+          }
+          this.touch(created)
+          break
+        }
+        case 'switchTab': {
+          const target = this.requireTab(input.tabId)
+          if (this.activeTabId !== target.tabId) {
+            this.activeTabId = target.tabId
+            this.pageRevision += 1
+            this.error = null
+            this.selectedElement = null
+            await this.activateTabTarget(target)
+            await this.refreshMetadata(target)
+            this.touch(target)
+          } else {
+            await this.refreshMetadata(target)
+          }
+          break
+        }
+        case 'closeTab': {
+          const targetId = input.tabId ?? this.activeTabId ?? ''
+          const target = this.requireTab(targetId)
+          if (this.tabs.size <= 1) {
+            throw new BrowserRuntimeError(
+              409,
+              'INVALID_STATE_TRANSITION',
+              '至少需要保留一个标签页。',
+              'At least one tab must remain open.',
+              { browserId: this.id },
+            )
+          }
+          const wasActive = this.activeTabId === target.tabId
+          const index = this.tabOrder.indexOf(target.tabId)
+          const neighborId = this.tabOrder[index + 1] ?? this.tabOrder[index - 1] ?? null
+          target.closing = true
+          target.loading = false
+          this.tabs.delete(target.tabId)
+          this.tabOrder = this.tabOrder.filter((id) => id !== target.tabId)
+          target.pendingNetwork.clear()
+          try {
+            target.cdp.close()
+          } catch {
+            // ignore
+          }
+          try {
+            await this.browserCdp?.send('Target.closeTarget', { targetId: target.targetId }, this.actionTimeoutMs)
+          } catch {
+            // Tab target may already be closed.
+          }
+          if (this.selectedElement?.tabId === target.tabId) this.selectedElement = null
+          if (wasActive || !this.activeTabId || !this.tabs.has(this.activeTabId)) {
+            const next =
+              (neighborId ? this.tabs.get(neighborId) : undefined) ??
+              (this.tabOrder[0] ? this.tabs.get(this.tabOrder[0]) : undefined) ??
+              [...this.tabs.values()][0] ??
+              null
+            this.activeTabId = next?.tabId ?? null
+            if (next) {
+              await this.activateTabTarget(next)
+              await this.refreshMetadata(next)
+            }
+          }
+          this.pageRevision += 1
+          this.error = null
+          this.touch(tab)
           break
         }
         default: {
@@ -1901,22 +3320,170 @@ export class BrowserSession {
     }
   }
 
-  private async waitForLoadCycle(startCounter: number): Promise<void> {
+  private async waitForLoadCycle(tab: BrowserTab, startCounter: number): Promise<void> {
     // Wait briefly for a main-frame load to start (same-document navigations do
     // not start one), then wait for it to finish or until the timeout elapses.
     const startDeadline = Date.now() + 350
     while (
-      this.loadStartedCounter === startCounter &&
-      !this.loading &&
+      tab.loadStartedCounter === startCounter &&
+      !tab.loading &&
       Date.now() < startDeadline &&
-      this.isOpen
+      this.isOpen &&
+      !tab.closing
     ) {
       await delay(20)
     }
-    if (this.loadStartedCounter === startCounter && !this.loading) return
+    if (tab.loadStartedCounter === startCounter && !tab.loading) return
     const deadline = Date.now() + this.loadWaitTimeoutMs
-    while (this.loading && this.isOpen && Date.now() < deadline) {
+    while (tab.loading && this.isOpen && !tab.closing && Date.now() < deadline) {
       await delay(30)
+    }
+  }
+
+  // ----- element inspection ------------------------------------------------
+
+  private async captureElementSnapshot(
+    tab: BrowserTab,
+    x: number,
+    y: number,
+  ): Promise<BrowserElementSnapshot> {
+    const cdp = tab.cdp
+    // The CDP DOM.getNodeForLocation parameters are integer viewport pixels;
+    // the UI sends fractional screenshot-mapped coordinates, so round/clamp.
+    const pointX = Math.max(0, Math.min(this.viewport.width - 1, Math.round(x)))
+    const pointY = Math.max(0, Math.min(this.viewport.height - 1, Math.round(y)))
+    try {
+      await cdp.send('DOM.getDocument', { depth: 0, pierce: false }, this.actionTimeoutMs)
+      const location = await cdp.send<{ backendNodeId?: number; nodeId?: number }>(
+        'DOM.getNodeForLocation',
+        { x: pointX, y: pointY, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false },
+        this.actionTimeoutMs,
+      )
+      const backendNodeId = location.backendNodeId
+      if (!backendNodeId || backendNodeId <= 0) {
+        throw new BrowserRuntimeError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '该位置没有可选取的页面元素。',
+          'No selectable page element exists at that position.',
+          { browserId: this.id, x, y },
+        )
+      }
+      const described = await cdp.send<{ node?: { nodeName?: string; attributes?: string[] } }>(
+        'DOM.describeNode',
+        { backendNodeId, depth: 0 },
+        this.actionTimeoutMs,
+      )
+      const rawAttributes: Record<string, string> = {}
+      const attributeList = described.node?.attributes
+      if (Array.isArray(attributeList)) {
+        for (let index = 0; index + 1 < attributeList.length; index += 2) {
+          if (Object.keys(rawAttributes).length >= BROWSER_MAX_ELEMENT_ATTRIBUTES) break
+          const name = String(attributeList[index] ?? '').slice(0, 64)
+          if (!name) continue
+          rawAttributes[name] = String(attributeList[index + 1] ?? '')
+        }
+      }
+      const resolved = await cdp.send<{ object?: { objectId?: string } }>(
+        'DOM.resolveNode',
+        { backendNodeId },
+        this.actionTimeoutMs,
+      )
+      const objectId = resolved.object?.objectId
+      if (!objectId) {
+        throw new BrowserRuntimeError(
+          502,
+          'INTERNAL_ERROR',
+          '无法解析所选页面元素。',
+          'The selected page element could not be resolved.',
+          { browserId: this.id, stage: 'inspect' },
+        )
+      }
+      let evaluated: { result?: { value?: unknown } }
+      try {
+        evaluated = await cdp.send<{ result?: { value?: unknown } }>(
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            returnByValue: true,
+            silent: true,
+            functionDeclaration: `function() {
+              var el = this && this.nodeType === 1 ? this : (this && this.parentElement ? this.parentElement : null);
+              if (!el) return null;
+              var rect = el.getBoundingClientRect();
+              var text = typeof el.innerText === 'string' && el.innerText.trim().length > 0 ? el.innerText : (el.textContent || '');
+              var html = '';
+              try { html = el.outerHTML ? String(el.outerHTML) : ''; } catch (e) { html = ''; }
+              return {
+                tag: el.tagName ? String(el.tagName).toLowerCase() : '',
+                text: String(text || '').slice(0, 8000),
+                outerHTML: html.slice(0, 12000),
+                rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+              };
+            }`,
+          },
+          this.actionTimeoutMs,
+        )
+      } finally {
+        try {
+          await cdp.send('Runtime.releaseObject', { objectId }, 2_000)
+        } catch {
+          // ignore
+        }
+      }
+      const rawValue = evaluated.result?.value
+      if (!rawValue || typeof rawValue !== 'object') {
+        throw new BrowserRuntimeError(
+          502,
+          'INTERNAL_ERROR',
+          '浏览器没有返回元素快照。',
+          'The browser returned no element snapshot.',
+          { browserId: this.id, stage: 'inspect' },
+        )
+      }
+      const data = rawValue as {
+        tag?: unknown
+        text?: unknown
+        outerHTML?: unknown
+        rect?: { x?: unknown; y?: unknown; width?: unknown; height?: unknown }
+      }
+      const rawTag = typeof data.tag === 'string' ? data.tag.toLowerCase() : ''
+      const fallbackTag =
+        typeof described.node?.nodeName === 'string'
+          ? described.node.nodeName.toLowerCase().slice(0, 64)
+          : 'element'
+      const tag = /^[a-z][a-z0-9-]{0,63}$/.test(rawTag) ? rawTag : fallbackTag
+      const attributes: Record<string, string> = {}
+      for (const [name, value] of Object.entries(rawAttributes).slice(0, BROWSER_MAX_ELEMENT_ATTRIBUTES)) {
+        attributes[name] = sanitizeAttribute(name, value, tag, rawAttributes)
+      }
+      const rawText = typeof data.text === 'string' ? data.text : ''
+      const redactedText = redactSensitiveText(rawText.replace(/\s+/g, ' ').trim())
+      const rawHtml = typeof data.outerHTML === 'string' ? data.outerHTML : ''
+      const rect = data.rect ?? {}
+      const numberValue = (value: unknown): number => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+        return Math.round(value * 100) / 100
+      }
+      return {
+        tabId: tab.tabId,
+        url: tab.url,
+        title: tab.title,
+        tag,
+        text: capText(redactedText, BROWSER_MAX_ELEMENT_TEXT),
+        outerHTML: sanitizeOuterHtml(rawHtml, tag, attributes),
+        attributes,
+        boundingBox: {
+          x: numberValue(rect.x),
+          y: numberValue(rect.y),
+          width: Math.max(0, numberValue(rect.width)),
+          height: Math.max(0, numberValue(rect.height)),
+        },
+        capturedAt: nowIso(),
+      }
+    } catch (error) {
+      if (error instanceof BrowserRuntimeError) throw error
+      throw this.wrapCdpError(error, '元素选取')
     }
   }
 
@@ -1936,7 +3503,17 @@ export class BrowserSession {
 
   private async capture(): Promise<{ data: Buffer; revision: number }> {
     this.ensureOpen()
-    const client = this.cdp as CdpClient
+    const active = this.activeTab()
+    if (!active) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '当前没有可截图的标签页。',
+        'There is no active tab to capture.',
+        { browserId: this.id },
+      )
+    }
+    const client = active.cdp
     try {
       const result = await client.send<{ data?: string }>(
         'Page.captureScreenshot',
@@ -1960,51 +3537,120 @@ export class BrowserSession {
 
   // ----- teardown ----------------------------------------------------------
 
+  /** Clears the retained-profile flags after the profile directory was removed. */
+  forgetProfileData(): void {
+    this.keepProfileFlag = false
+    this.profileRetained = false
+    this.approvedLocalPreviewOrigin = null
+    this.updatedAt = nowIso()
+    this.notifyUpdate()
+  }
+
   /**
-   * Closes the browser process tree, removes the isolated profile and keeps
-   * already-captured records available for inspection. Idempotent.
+   * Closes the browser process tree. For persistent profiles the cookies and
+   * localStorage directory is kept only when keepProfile resolves to true.
+   * Already-captured records and tab metadata stay available for inspection.
    */
-  close(errorMessage: string | null = null): Promise<void> {
+  close(errorMessage: string | null = null, options: { keepProfile?: boolean } = {}): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
     if (errorMessage) this.error = errorMessage
-    this.loading = false
+    this.approvedLocalPreviewOrigin = null
+    for (const timer of this.popupTimers) clearTimeout(timer)
+    this.popupTimers.clear()
+    for (const tab of this.tabs.values()) tab.loading = false
+    const keep =
+      this.profileMode === 'persistent' && (options.keepProfile ?? this.keepProfileFlag)
+    if (this.profileMode === 'persistent') {
+      this.keepProfileFlag = keep
+      this.profileRetained = keep && Boolean(this.profileDirectory)
+    } else {
+      this.profileRetained = false
+    }
     this.state = 'closed'
     this.closedAt = this.closedAt ?? nowIso()
     this.updatedAt = nowIso()
+    const directory = this.profileDirectory
     this.closePromise = (async () => {
       try {
-        this.cdp?.close()
-      } catch {
-        // ignore
-      }
-      this.cdp = null
-      this.pendingNetwork.clear()
-      try {
-        await killBrowserProcessTree(this.child)
+        for (const tab of this.tabs.values()) {
+          tab.closing = true
+          tab.pendingNetwork.clear()
+        }
+        const browserCdp = this.browserCdp
+        // Ask Chromium to shut down cleanly first so cookies/localStorage are
+        // flushed to the persistent profile before the process-tree fallback.
+        if (browserCdp) {
+          try {
+            await browserCdp.send('Browser.close', {}, 1_500)
+          } catch {
+            // ignore; kill the process tree below
+          }
+          if (this.child && processAlive(this.child)) {
+            await waitForExit(this.child, 2_000)
+          }
+        }
+        try {
+          browserCdp?.close()
+        } catch {
+          // ignore
+        }
+        this.browserCdp = null
+        for (const tab of this.tabs.values()) {
+          try {
+            tab.cdp.close()
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          await killBrowserProcessTree(this.child)
+        } finally {
+          this.child = null
+          if (!keep) {
+            await removeControlledProfileDirectory(this.profileRoot, directory)
+            this.profileRetained = false
+          }
+          this.profileDirectory = null
+          this.updatedAt = nowIso()
+          this.notifyUpdate()
+        }
       } finally {
-        this.child = null
-        await removeProfileDirectory(this.profileDirectory)
-        this.profileDirectory = null
-        this.updatedAt = nowIso()
-        this.notifyUpdate()
+        this.closing = false
       }
     })()
     return this.closePromise
   }
 
   private async disposeResources(): Promise<void> {
+    for (const timer of this.popupTimers) clearTimeout(timer)
+    this.popupTimers.clear()
     try {
-      this.cdp?.close()
+      this.browserCdp?.close()
     } catch {
       // ignore
     }
-    this.cdp = null
+    this.browserCdp = null
+    for (const tab of this.tabs.values()) {
+      tab.closing = true
+      tab.pendingNetwork.clear()
+      try {
+        tab.cdp.close()
+      } catch {
+        // ignore
+      }
+    }
     try {
       await killBrowserProcessTree(this.child)
     } finally {
       this.child = null
-      await removeProfileDirectory(this.profileDirectory)
+      const keep =
+        this.profileMode === 'persistent' && this.persistentProfileExisted && Boolean(this.profileDirectory)
+      if (!keep) {
+        await removeControlledProfileDirectory(this.profileRoot, this.profileDirectory)
+      } else {
+        this.profileRetained = true
+      }
       this.profileDirectory = null
     }
   }
@@ -2033,6 +3679,13 @@ interface BrowserSessionRow {
   created_at: string
   updated_at: string
   closed_at: string | null
+  tabs_json?: string | null
+  active_tab_id?: string | null
+  selected_element_json?: string | null
+  profile_mode?: string | null
+  profile_scope?: string | null
+  profile_key?: string | null
+  keep_profile?: number | null
 }
 
 export function ensureStudioBrowserSchema(db: RelayDatabase): void {
@@ -2055,21 +3708,112 @@ CREATE TABLE IF NOT EXISTS studio_browser_sessions (
   dropped_records INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  closed_at TEXT
+  closed_at TEXT,
+  tabs_json TEXT NOT NULL DEFAULT '[]',
+  active_tab_id TEXT,
+  selected_element_json TEXT,
+  profile_mode TEXT NOT NULL DEFAULT 'ephemeral',
+  profile_scope TEXT NOT NULL DEFAULT 'conversation',
+  profile_key TEXT,
+  keep_profile INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_studio_browser_sessions_cid
   ON studio_browser_sessions(cid, created_at, id);
 `)
+  const columns = db
+    .prepare('PRAGMA table_info(studio_browser_sessions)')
+    .all() as Array<{ name?: string }>
+  const existing = new Set(columns.map((column) => String(column.name ?? '')))
+  const additions: Array<[string, string]> = [
+    ['tabs_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['active_tab_id', 'TEXT'],
+    ['selected_element_json', 'TEXT'],
+    ['profile_mode', "TEXT NOT NULL DEFAULT 'ephemeral'"],
+    ['profile_scope', "TEXT NOT NULL DEFAULT 'conversation'"],
+    ['profile_key', 'TEXT'],
+    ['keep_profile', 'INTEGER NOT NULL DEFAULT 0'],
+  ]
+  for (const [name, ddl] of additions) {
+    if (!existing.has(name)) {
+      db.exec(`ALTER TABLE studio_browser_sessions ADD COLUMN ${name} ${ddl}`)
+    }
+  }
+}
+
+function parseStoredTabs(raw: string | null | undefined): BrowserTabView[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item) => ({
+        tabId: String(item.tabId ?? ''),
+        title: typeof item.title === 'string' ? item.title : '',
+        url: typeof item.url === 'string' ? item.url : 'about:blank',
+        loading: Boolean(item.loading),
+        canGoBack: Boolean(item.canGoBack),
+        canGoForward: Boolean(item.canGoForward),
+        active: Boolean(item.active),
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : nowIso(),
+      }))
+      .filter((tab) => tab.tabId.length > 0)
+  } catch {
+    return []
+  }
+}
+
+function parseStoredSelection(raw: string | null | undefined): BrowserElementSnapshot | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return null
+    const item = parsed as Record<string, unknown>
+    const box = item.boundingBox as Record<string, unknown> | undefined
+    if (!box || typeof box !== 'object') return null
+    const numberValue = (value: unknown): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : 0
+    const attributes: Record<string, string> = {}
+    if (item.attributes && typeof item.attributes === 'object') {
+      for (const [name, value] of Object.entries(item.attributes as Record<string, unknown>)) {
+        attributes[name] = String(value ?? '')
+      }
+    }
+    return {
+      tabId: String(item.tabId ?? ''),
+      url: String(item.url ?? 'about:blank'),
+      title: String(item.title ?? ''),
+      tag: String(item.tag ?? ''),
+      text: String(item.text ?? ''),
+      outerHTML: String(item.outerHTML ?? ''),
+      attributes,
+      boundingBox: {
+        x: numberValue(box.x),
+        y: numberValue(box.y),
+        width: numberValue(box.width),
+        height: numberValue(box.height),
+      },
+      capturedAt: typeof item.capturedAt === 'string' ? item.capturedAt : nowIso(),
+    }
+  } catch {
+    return null
+  }
 }
 
 function rowToView(row: BrowserSessionRow): BrowserView {
+  const profileMode: BrowserProfileMode = row.profile_mode === 'persistent' ? 'persistent' : 'ephemeral'
+  const profileScope: BrowserProfileScope = row.profile_scope === 'project' ? 'project' : 'conversation'
+  const state: BrowserSessionState = row.state === 'open' ? 'open' : 'closed'
+  const tabs = parseStoredTabs(row.tabs_json)
+  const activeTabId = row.active_tab_id ?? null
+  const keepOnClose = Boolean(row.keep_profile) && profileMode === 'persistent'
   return {
     browserId: row.id,
     pageRevision: Number(row.page_revision),
     title: row.title ?? '',
     url: row.url,
     loading: Boolean(row.loading),
-    state: row.state === 'open' ? 'open' : 'closed',
+    state,
     canGoBack: Boolean(row.can_go_back),
     canGoForward: Boolean(row.can_go_forward),
     viewport: { width: Number(row.width) || BROWSER_DEFAULT_VIEWPORT.width, height: Number(row.height) || BROWSER_DEFAULT_VIEWPORT.height },
@@ -2077,6 +3821,18 @@ function rowToView(row: BrowserSessionRow): BrowserView {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     closedAt: row.closed_at ?? null,
+    tabs,
+    activeTabId,
+    profile: {
+      mode: profileMode,
+      scope: profileScope,
+      key: row.profile_key ?? null,
+      persistent: profileMode === 'persistent',
+      keepOnClose,
+      retained: state === 'closed' && keepOnClose,
+    },
+    selectedElement: parseStoredSelection(row.selected_element_json),
+    localPreviewOrigin: null,
   }
 }
 
@@ -2104,6 +3860,9 @@ export interface BrowserRuntimeOptions {
   actionTimeoutMs?: number
   loadWaitTimeoutMs?: number
   persistDelayMs?: number
+  allowLocalOrigins?: readonly string[]
+  maxProfileBytes?: number
+  controlPlanePort?: number
 }
 
 export class BrowserRuntime {
@@ -2116,8 +3875,12 @@ export class BrowserRuntime {
   private readonly actionTimeoutMs: number
   private readonly loadWaitTimeoutMs: number
   private readonly persistDelayMs: number
+  private readonly urlPolicy: BrowserUrlPolicy
+  private readonly maxProfileBytes: number
   private readonly sessions = new Map<string, BrowserSession>()
   private readonly persistTimers = new Map<string, NodeJS.Timeout>()
+  private readonly reservedProfiles = new Set<string>()
+  private readonly sessionProfileReservations = new Map<string, string>()
   private closingRuntime = false
   private closePromise: Promise<void> | null = null
 
@@ -2147,6 +3910,22 @@ export class BrowserRuntime {
     this.actionTimeoutMs = options.actionTimeoutMs ?? 10_000
     this.loadWaitTimeoutMs = options.loadWaitTimeoutMs ?? 12_000
     this.persistDelayMs = options.persistDelayMs ?? 300
+    this.maxProfileBytes = options.maxProfileBytes ?? BROWSER_MAX_PROFILE_BYTES
+    const sourceEnv = options.env ?? process.env
+    const envOrigins = (sourceEnv.MATRIX_BROWSER_ALLOW_LOCAL_ORIGINS ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+    const controlPlanePort =
+      typeof options.controlPlanePort === 'number' &&
+      Number.isInteger(options.controlPlanePort) &&
+      options.controlPlanePort > 0
+        ? options.controlPlanePort
+        : BROWSER_CONTROL_PLANE_PORT
+    this.urlPolicy = {
+      allowLocalOrigins: [...(options.allowLocalOrigins ?? []), ...envOrigins],
+      controlPlanePort,
+    }
     if (this.db) {
       ensureStudioBrowserSchema(this.db)
       // Any session recorded as open belongs to a previous process; browsers do
@@ -2208,7 +3987,28 @@ export class BrowserRuntime {
     )
   }
 
-  async create(conversationId: string, rawUrl: string): Promise<BrowserView> {
+  private releaseReservation(session: BrowserSession): void {
+    const dir = this.sessionProfileReservations.get(session.id)
+    if (!dir) return
+    this.sessionProfileReservations.delete(session.id)
+    this.reservedProfiles.delete(dir)
+  }
+
+  private ensureControlledProfileDataDir(session: BrowserSession): string | null {
+    const profile = session.publicView().profile
+    if (!profile.persistent || !profile.key) return null
+    try {
+      return resolveBrowserProfileDir(this.profileRoot, profile.scope, profile.key)
+    } catch {
+      return null
+    }
+  }
+
+  async create(
+    conversationId: string,
+    rawUrl: string,
+    options: BrowserCreateOptions = {},
+  ): Promise<BrowserView> {
     if (this.closingRuntime) {
       throw new BrowserRuntimeError(
         503,
@@ -2217,7 +4017,28 @@ export class BrowserRuntime {
         'The browser runtime is shutting down.',
       )
     }
-    const initialUrl = normalizeBrowserUrl(rawUrl)
+    const initialResolution = resolveBrowserNavigationUrl(
+      rawUrl,
+      this.urlPolicy,
+      options.allowLocalPreview === true,
+      null,
+    )
+    const initialUrl = initialResolution.url
+    const profileMode: BrowserProfileMode = options.profileMode === 'persistent' ? 'persistent' : 'ephemeral'
+    const profileScope: BrowserProfileScope = options.profileScope === 'project' ? 'project' : 'conversation'
+    const profileKey =
+      profileScope === 'project' ? (options.profileKey ?? '').trim() : conversationId
+    if (!profileKey || profileKey.length > BROWSER_MAX_PROFILE_KEY_LENGTH) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        profileScope === 'project' ? '项目 profile 需要有效的 projectId。' : 'profile 标识不合法。',
+        profileScope === 'project'
+          ? 'A valid projectId is required for project-scoped profiles.'
+          : 'The profile key is invalid.',
+        { field: 'profileKey', maxLength: BROWSER_MAX_PROFILE_KEY_LENGTH },
+      )
+    }
     const executable = this.requireExecutable()
     if (this.activeCount >= this.maxSessions) {
       throw new BrowserRuntimeError(
@@ -2229,6 +4050,21 @@ export class BrowserRuntime {
       )
     }
     const id = makeId('BRW')
+    let persistentProfileDir: string | null = null
+    if (profileMode === 'persistent') {
+      persistentProfileDir = resolveBrowserProfileDir(this.profileRoot, profileScope, profileKey)
+      if (this.reservedProfiles.has(persistentProfileDir)) {
+        throw new BrowserRuntimeError(
+          409,
+          'RESOURCE_IN_USE',
+          '该持久 profile 正在被另一个浏览器会话使用，请先关闭占用它的会话。',
+          'This persistent profile is already in use by another browser session; close that session first.',
+          { scope: profileScope },
+        )
+      }
+      this.reservedProfiles.add(persistentProfileDir)
+      this.sessionProfileReservations.set(id, persistentProfileDir)
+    }
     const session = new BrowserSession({
       id,
       conversationId,
@@ -2238,17 +4074,28 @@ export class BrowserRuntime {
       launchTimeoutMs: this.launchTimeoutMs,
       actionTimeoutMs: this.actionTimeoutMs,
       loadWaitTimeoutMs: this.loadWaitTimeoutMs,
+      profileMode,
+      profileScope,
+      profileKey,
+      persistentProfileDir,
+      keepProfileOnClose: options.keepProfileOnClose === true,
+      urlPolicy: this.urlPolicy,
+      maxProfileBytes: this.maxProfileBytes,
+      initialLocalPreviewOrigin: initialResolution.previewOrigin,
       onUpdate: (changed) => {
         // Only persisted sessions enter the map; ignore callbacks fired while a
         // brand-new session is still starting or rolling back.
         if (this.sessions.get(changed.id) === changed) this.schedulePersist(changed)
       },
-      onUnexpectedClose: (closed) => this.handleUnexpectedClose(closed),
+      onUnexpectedClose: (closed) => {
+        this.releaseReservation(closed)
+        this.handleUnexpectedClose(closed)
+      },
     })
     try {
       await session.start()
       if (this.closingRuntime) {
-        await session.close(null)
+        await session.close(null, { keepProfile: false })
         throw new BrowserRuntimeError(
           503,
           'ACTION_NOT_AVAILABLE',
@@ -2260,15 +4107,15 @@ export class BrowserRuntime {
         try {
           await session.act({ action: 'navigate', url: initialUrl })
         } catch (error) {
-          // Keep the session open on a real navigation failure? No: the create
-          // request failed, so tear the new browser down to avoid an orphan.
+          // The create request failed, so tear the new browser down to avoid an
+          // orphan. A persistent profile explicitly marked keep-on-close is
+          // preserved rather than wiping existing cookies/localStorage.
           await session.close(error instanceof Error ? error.message : '初始页面加载失败。')
-          await removeProfileless(session)
           throw error
         }
       }
       if (this.closingRuntime) {
-        await session.close(null)
+        await session.close(null, { keepProfile: false })
         throw new BrowserRuntimeError(
           503,
           'ACTION_NOT_AVAILABLE',
@@ -2277,8 +4124,8 @@ export class BrowserRuntime {
         )
       }
     } catch (error) {
-      if (!session.isClosed) await session.close()
-      await removeProfileless(session)
+      if (!session.isClosed) await session.close(null, { keepProfile: false })
+      this.releaseReservation(session)
       if (error instanceof BrowserRuntimeError) throw error
       throw new BrowserRuntimeError(
         500,
@@ -2355,7 +4202,10 @@ export class BrowserRuntime {
 
   async act(conversationId: string, browserId: string, input: BrowserActionInput): Promise<BrowserView> {
     if (input.action === 'close') {
-      return this.closeSession(conversationId, browserId)
+      return this.closeSession(conversationId, browserId, { keepProfile: input.keepProfile })
+    }
+    if (input.action === 'clearData') {
+      return this.clearProfileData(conversationId, browserId)
     }
     const session = this.findSession(conversationId, browserId)
     if (!session) {
@@ -2421,15 +4271,62 @@ export class BrowserRuntime {
     }
   }
 
-  async closeSession(conversationId: string, browserId: string): Promise<BrowserView> {
+  async closeSession(
+    conversationId: string,
+    browserId: string,
+    options: { keepProfile?: boolean } = {},
+  ): Promise<BrowserView> {
     const session = this.findSession(conversationId, browserId)
     if (!session) {
       const row = this.requireRowForConversation(conversationId, browserId)
       return rowToView(row)
     }
-    await session.close(null)
+    await session.close(null, options)
+    this.releaseReservation(session)
     this.flushPersist(session)
     return session.publicView()
+  }
+
+  async clearProfileData(conversationId: string, browserId: string): Promise<BrowserView> {
+    const session = this.findSession(conversationId, browserId)
+    if (session) {
+      const profileBefore = session.publicView().profile
+      if (session.isOpen) {
+        await session.close(null, { keepProfile: false })
+      }
+      const dir = this.ensureControlledProfileDataDir(session)
+      if (dir) await removeControlledProfileDirectory(this.profileRoot, dir)
+      if (profileBefore.persistent && profileBefore.key) {
+        try {
+          const computed = resolveBrowserProfileDir(this.profileRoot, profileBefore.scope, profileBefore.key)
+          await removeControlledProfileDirectory(this.profileRoot, computed)
+        } catch {
+          // Invalid / forbidden path: never delete anything outside the controlled root.
+        }
+      }
+      session.forgetProfileData()
+      this.releaseReservation(session)
+      this.flushPersist(session)
+      return session.publicView()
+    }
+    const row = this.requireRowForConversation(conversationId, browserId)
+    if (row.profile_mode === 'persistent' && typeof row.profile_key === 'string' && row.profile_key.length > 0) {
+      const scope: BrowserProfileScope = row.profile_scope === 'project' ? 'project' : 'conversation'
+      try {
+        const dir = resolveBrowserProfileDir(this.profileRoot, scope, row.profile_key)
+        await removeControlledProfileDirectory(this.profileRoot, dir)
+      } catch {
+        // ignore invalid persisted keys
+      }
+    }
+    if (this.db) {
+      this.db
+        .prepare('UPDATE studio_browser_sessions SET keep_profile = 0, updated_at = ? WHERE id = ?')
+        .run(nowIso(), browserId)
+      const updated = this.selectRow(browserId)
+      if (updated) return rowToView(updated)
+    }
+    return rowToView(row)
   }
 
   // ----- persistence -------------------------------------------------------
@@ -2464,15 +4361,20 @@ export class BrowserRuntime {
         .prepare(
           `INSERT INTO studio_browser_sessions(
              id, cid, state, url, title, loading, page_revision, can_go_back, can_go_forward,
-             width, height, error, records_json, next_seq, dropped_records, created_at, updated_at, closed_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             width, height, error, records_json, next_seq, dropped_records, created_at, updated_at, closed_at,
+             tabs_json, active_tab_id, selected_element_json, profile_mode, profile_scope, profile_key, keep_profile
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              state = excluded.state, url = excluded.url, title = excluded.title,
              loading = excluded.loading, page_revision = excluded.page_revision,
              can_go_back = excluded.can_go_back, can_go_forward = excluded.can_go_forward,
              error = excluded.error, records_json = excluded.records_json,
              next_seq = excluded.next_seq, dropped_records = excluded.dropped_records,
-             updated_at = excluded.updated_at, closed_at = excluded.closed_at`,
+             updated_at = excluded.updated_at, closed_at = excluded.closed_at,
+             tabs_json = excluded.tabs_json, active_tab_id = excluded.active_tab_id,
+             selected_element_json = excluded.selected_element_json,
+             profile_mode = excluded.profile_mode, profile_scope = excluded.profile_scope,
+             profile_key = excluded.profile_key, keep_profile = excluded.keep_profile`,
         )
         .run(
           view.browserId,
@@ -2493,6 +4395,13 @@ export class BrowserRuntime {
           view.createdAt,
           view.updatedAt,
           view.closedAt,
+          JSON.stringify(view.tabs),
+          view.activeTabId,
+          view.selectedElement ? JSON.stringify(view.selectedElement) : null,
+          view.profile.mode,
+          view.profile.scope,
+          view.profile.key,
+          view.profile.keepOnClose ? 1 : 0,
         )
     } catch {
       // Never fail a live browser action because metadata persistence failed.
@@ -2511,7 +4420,10 @@ export class BrowserRuntime {
     const closed = [...this.sessions.values()].filter((session) => session.isClosed)
     while (closed.length > limit) {
       const oldest = closed.shift()
-      if (oldest) this.sessions.delete(oldest.id)
+      if (oldest) {
+        this.releaseReservation(oldest)
+        this.sessions.delete(oldest.id)
+      }
     }
   }
 
@@ -2525,19 +4437,15 @@ export class BrowserRuntime {
       await Promise.allSettled(
         open.map(async (session) => {
           await session.close(null)
+          this.releaseReservation(session)
           this.flushPersist(session)
         }),
       )
       for (const session of this.sessions.values()) {
+        this.releaseReservation(session)
         this.flushPersist(session)
       }
     })()
     return this.closePromise
   }
-}
-
-/** Removes any profile directory left on a session that never entered the map. */
-async function removeProfileless(session: BrowserSession): Promise<void> {
-  const dir = session.activeProfileDirectory
-  if (dir) await removeProfileDirectory(dir)
 }

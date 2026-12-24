@@ -205,23 +205,12 @@ test('persistent PI help failure stops after two bounded attempts and still bloc
       },
     },
   })
-  assert.equal(created.statusCode, 201, created.body)
-  const conversationId = created.json().data.conversation.id as string
-  let view: any = null
-  const deadline = Date.now() + 10_000
-  while (Date.now() < deadline) {
-    const projection = await app.inject({
-      method: 'GET',
-      url: `/api/v1/conversations/${conversationId}`,
-    })
-    assert.equal(projection.statusCode, 200, projection.body)
-    view = projection.json().data
-    if (view.inputs?.[0]?.state === 'rejected') break
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
-  }
-  assert.equal(view.inputs?.[0]?.state, 'rejected', JSON.stringify(view.inputs))
-  assert.match(view.inputs[0].reason, /只读技术隔离尚未验证/)
-  assert.equal(view.attempts.length, 0)
+  assert.equal(created.statusCode, 422, created.body)
+  assert.equal(created.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(created.json().error.details.reason, 'read_only_unverified')
+  const conversations = await app.inject({ method: 'GET', url: '/api/v1/conversations?limit=20' })
+  assert.equal(conversations.statusCode, 200, conversations.body)
+  assert.equal(conversations.json().data.items.length, 0, 'rejection must not leave an accepted conversation/input behind')
   // A cached failed handshake must not keep spawning help probes.
   assert.equal(readHelpCount(statePath), 2)
 })
@@ -261,4 +250,193 @@ test('persistent PI help timeout remains unverified after exactly two attempts',
   const evidence = JSON.parse(fs.readFileSync(descriptor.probe.evidenceRef, 'utf8'))
   assert.equal(evidence.helpAttempts, 2)
   assert.equal(evidence.helpTimedOut, true)
+})
+
+function makeBehaviorOpencode(
+  root: string,
+  options: { helpOk: boolean },
+): string {
+  const scriptPath = path.join(root, 'behavior-opencode.mjs')
+  const source = `#!/usr/bin/env node
+const args = process.argv.slice(2)
+if (args.includes('--version') || args.includes('-v')) {
+  process.stdout.write('2.4.3-probe\\n')
+  process.exit(0)
+}
+if (args.includes('run') && args.includes('--help')) {
+  process.stdout.write(${JSON.stringify(
+    options.helpOk
+      ? 'opencode run [flags] [message...]\n--format choice\n--model string\n--auto\n'
+      : 'opencode run [flags] [message...]\n--model string\n--auto\n',
+  )})
+  process.exit(0)
+}
+process.exit(1)
+`
+  fs.writeFileSync(scriptPath, source, 'utf8')
+  if (process.platform === 'win32') {
+    const wrapperPath = path.join(root, 'behavior-opencode.cmd')
+    fs.writeFileSync(
+      wrapperPath,
+      `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`,
+      'utf8',
+    )
+    return wrapperPath
+  }
+  fs.chmodSync(scriptPath, 0o755)
+  return scriptPath
+}
+
+test('OpenCode probe reports CLI help success/failure honestly and never grants engineering read-only isolation', async (context) => {
+  const root = makeTempDir('relay-probe-opencode-')
+  const okInstance = await createTestApp(root, {
+    commandOverrides: {
+      PI: fixtureCommand('fake-pi'),
+      DSH: fixtureCommand('fake-dsh'),
+      OPENCODE: makeBehaviorOpencode(root, { helpOk: true }),
+    },
+  })
+  context.after(okInstance.close)
+  const okResponse = await okInstance.app.inject({ method: 'GET', url: '/api/v1/harnesses?force=1' })
+  assert.equal(okResponse.statusCode, 200, okResponse.body)
+  const okDescriptor = okResponse.json().data.items.find((item: { harness: string }) => item.harness === 'OPENCODE')
+  assert.equal(okDescriptor.probe.state, 'ok')
+  assert.equal(okDescriptor.capabilities.enforcedReadOnly, 'unverified')
+  const okEvidence = JSON.parse(fs.readFileSync(okDescriptor.probe.evidenceRef, 'utf8'))
+  assert.ok(
+    okEvidence.checks.some(
+      (check: { name: string; ok: boolean }) =>
+        check.name === 'read-only-isolation' && check.ok === false,
+    ),
+  )
+
+  const targets = await okInstance.app.inject({ method: 'GET', url: '/api/v1/studio/targets?kind=engine' })
+  assert.equal(targets.statusCode, 200, targets.body)
+  const engineIds = targets.json().data.items.map((item: { id: string }) => item.id)
+  assert.ok(!engineIds.includes('eng-opencode'), 'OpenCode must not be listed as an available Studio engineering engine')
+
+  // A legacy persisted OPENCODE agent target is exposed as unavailable and
+  // rejected before acceptance instead of promising engineering capability.
+  const now = new Date().toISOString()
+  okInstance.services.db
+    .prepare(
+      `INSERT INTO studio_targets(
+        id, kind, version, name, bio, custom_agent_id, model_ids_json, default_model_id,
+        template_ref, config_json, enabled, updated_at
+      ) VALUES ('ag-legacy-oc', 'agent', 1, 'Legacy OC', 'legacy', NULL, '["mdl-chat"]', 'mdl-chat',
+        NULL, ?, 1, ?)`,
+    )
+    .run(
+      JSON.stringify({
+        routes: ['reply', 'task'],
+        harness: 'OPENCODE',
+        models: [
+          {
+            id: 'mdl-chat',
+            version: 1,
+            name: 'fixture',
+            routes: ['reply'],
+            stream: 'token',
+            canAbort: true,
+            mimeTypes: [],
+            maxBytes: 0,
+            contextWindow: 131072,
+            reasoningOptions: ['auto', 'low', 'medium', 'high'],
+          },
+        ],
+        permission: 'ask',
+      }),
+      now,
+    )
+  const legacyTargets = await okInstance.app.inject({ method: 'GET', url: '/api/v1/studio/targets?kind=agent' })
+  const legacyTarget = legacyTargets.json().data.items.find((item: { id: string }) => item.id === 'ag-legacy-oc')
+  assert.equal(legacyTarget.availability.state, 'unavailable')
+  assert.match(legacyTarget.availability.reason, /OpenCode/)
+
+  const repo = createTempGitRepo(root, 'legacy-opencode-repo')
+  const project = await okInstance.app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'OCOPEN', name: 'OC', path: repo, allowedHarnesses: ['OPENCODE'] },
+  })
+  assert.equal(project.statusCode, 201, project.body)
+  const projectId = project.json().data.project.id as string
+  const rejected = await okInstance.app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('oc-rejected') },
+    payload: {
+      projectIds: [projectId],
+      input: {
+        clientId: 'oc-legacy-task',
+        body: 'OpenCode engineering task must be rejected before acceptance',
+        target: { kind: 'agent', id: 'ag-legacy-oc', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        projectIds: [projectId],
+      },
+    },
+  })
+  assert.equal(rejected.statusCode, 422, rejected.body)
+  assert.equal(rejected.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(rejected.json().error.details.reason, 'harness_unsupported')
+
+  const failRoot = makeTempDir('relay-probe-opencode-fail-')
+  const failInstance = await createTestApp(failRoot, {
+    commandOverrides: {
+      PI: fixtureCommand('fake-pi'),
+      DSH: fixtureCommand('fake-dsh'),
+      OPENCODE: makeBehaviorOpencode(failRoot, { helpOk: false }),
+    },
+  })
+  context.after(failInstance.close)
+  const failResponse = await failInstance.app.inject({ method: 'GET', url: '/api/v1/harnesses?force=1' })
+  assert.equal(failResponse.statusCode, 200, failResponse.body)
+  const failDescriptor = failResponse.json().data.items.find((item: { harness: string }) => item.harness === 'OPENCODE')
+  assert.equal(failDescriptor.probe.state, 'failed')
+  assert.match(failDescriptor.probe.reason ?? '', /--format/)
+  assert.equal(failDescriptor.capabilities.enforcedReadOnly, 'unverified')
+})
+
+test('missing local CLI rejects Studio engineering task before acceptance', async (context) => {
+  const root = makeTempDir('relay-probe-cli-missing-')
+  const instance = await createTestApp(root, {
+    commandOverrides: {
+      PI: path.join(root, 'missing-pi-cli'),
+      DSH: fixtureCommand('fake-dsh'),
+      OPENCODE: fixtureCommand('fake-opencode'),
+    },
+  })
+  context.after(instance.close)
+  const { app } = instance
+  const repo = createTempGitRepo(root, 'missing-cli-repo')
+  const registered = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'NOCLI', name: 'No CLI', path: repo, allowedHarnesses: ['PI'] },
+  })
+  assert.equal(registered.statusCode, 201, registered.body)
+  const projectId = registered.json().data.project.id as string
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('missing-cli-task') },
+    payload: {
+      projectIds: [projectId],
+      input: {
+        clientId: 'missing-cli-input',
+        body: 'Inspect should be rejected before acceptance',
+        target: { kind: 'engine', id: 'eng-pi', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        projectIds: [projectId],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 422, created.body)
+  assert.equal(created.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(created.json().error.details.reason, 'harness_unavailable')
+  const conversations = await app.inject({ method: 'GET', url: '/api/v1/conversations?limit=20' })
+  assert.equal(conversations.statusCode, 200, conversations.body)
+  assert.equal(conversations.json().data.items.length, 0)
 })

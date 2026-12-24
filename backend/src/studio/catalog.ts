@@ -582,6 +582,17 @@ function availabilityForHarness(
   states: Map<EngineHarness, StudioEngineAvailability>,
 ): StudioEngineAvailability | undefined {
   if (!harness) return undefined
+  if (harness === 'OPENCODE') {
+    // OpenCode's read-only isolation is not verifiable from its CLI help and
+    // the Studio engineering chain cannot enforce it. Never advertise it as a
+    // usable engineering engine even when the local executable probes online.
+    return {
+      state: 'unavailable',
+      reason: 'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。',
+      checkedAt: states.get('OPENCODE')?.checkedAt ?? null,
+      source: 'unknown',
+    }
+  }
   return (
     states.get(harness) ?? {
       state: 'unknown',
@@ -604,6 +615,13 @@ function mapTargetRow(
     harness?: StudioTarget['harness']
     models?: StudioModelDescriptor[]
     reasoningOptions?: StudioReasoningEffort[]
+    permission?: StudioTarget['permission']
+    command?: string | null
+    args?: string[]
+    cwd?: string | null
+    instructions?: string | null
+    tools?: string[]
+    projectIds?: string[]
   }>(row.config_json, {})
   const bindings = conversationId
     ? (
@@ -622,6 +640,33 @@ function mapTargetRow(
   )
   const hasBinding =
     (row.kind === 'agent' || row.kind === 'engine') && row.id !== 'eng-pi' && row.id !== 'eng-dsh'
+  const agentPermission =
+    row.kind === 'agent' && isAgentPermission(config.permission) ? config.permission : null
+  const agentArgs = Array.isArray(config.args)
+    ? config.args.filter((item): item is string => typeof item === 'string')
+    : []
+  const agentFields =
+    row.kind === 'agent'
+      ? {
+          permission: agentPermission ?? 'ask',
+          command: typeof config.command === 'string' ? config.command : null,
+          args: agentArgs,
+          cwd: typeof config.cwd === 'string' ? config.cwd : null,
+          launchConfigApplied: false as const,
+          displayOnlyFields: ['command', 'args', 'cwd'],
+        }
+      : {}
+  const botFields =
+    row.kind === 'bot'
+      ? {
+          tools: Array.isArray(config.tools)
+            ? config.tools.filter((item): item is string => typeof item === 'string')
+            : [],
+          projectIds: Array.isArray(config.projectIds)
+            ? config.projectIds.filter((item): item is string => typeof item === 'string')
+            : [],
+        }
+      : {}
   return {
     kind: row.kind,
     id: row.id,
@@ -641,7 +686,13 @@ function mapTargetRow(
       ? bindings.map((binding) => ({ ...binding, memberId: null }))
       : bindings,
     ...(availability ? { availability } : {}),
+    ...agentFields,
+    ...botFields,
   }
+}
+
+function isAgentPermission(value: unknown): value is StudioTarget['permission'] {
+  return value === 'read' || value === 'ask' || value === 'workspace'
 }
 
 export function listStudioTargets(

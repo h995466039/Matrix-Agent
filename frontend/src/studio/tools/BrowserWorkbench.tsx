@@ -11,7 +11,9 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
+  Check,
   CircleAlert,
+  Copy,
   Globe,
   Keyboard,
   LoaderCircle,
@@ -19,10 +21,13 @@ import {
   MousePointer2,
   Network,
   Play,
+  Plus,
   Power,
   RefreshCw,
   RotateCw,
+  ScanSearch,
   Terminal,
+  Trash,
   WifiOff,
   X,
 } from 'lucide-react'
@@ -88,6 +93,32 @@ function normalizeAddress(raw: string): string {
   return `https://${value}`
 }
 
+const LOCAL_PREVIEW_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * Mirrors the backend local-preview rule for UI gating only: the exact
+ * loopback origin (host + port) is shown and confirmed; the backend remains
+ * the authority and rejects private networks, metadata and the control plane.
+ */
+function localPreviewOriginOf(raw: string): string | null {
+  const value = raw.trim()
+  if (!value || /^about:blank$/i.test(value)) return null
+  let parsed: URL
+  try {
+    parsed = new URL(normalizeAddress(value))
+  } catch {
+    return null
+  }
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return null
+  if (parsed.username || parsed.password) return null
+  if (!LOCAL_PREVIEW_HOSTS.has(parsed.hostname.toLowerCase())) return null
+  const port = parsed.port ? Number(parsed.port) : protocol === 'https:' ? 443 : 80
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null
+  if (port === 4080) return null
+  return parsed.origin
+}
+
 function shortTime(timestamp: string): string {
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return ''
@@ -113,6 +144,48 @@ function networkStatusClass(record: BrowserNetworkRecord): string {
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
+}
+
+function tabLabel(title: string, url: string): string {
+  if (title.trim()) return title.trim()
+  if (!url || url === 'about:blank') return '新标签页'
+  return url
+}
+
+function elementExcerptText(element: NonNullable<BrowserView['selectedElement']>): string {
+  const box = element.boundingBox
+  return [
+    `[浏览器元素摘录] <${element.tag}>`,
+    `页面：${element.title || '（无标题）'} · ${element.url}`,
+    `位置：x=${box.x}, y=${box.y}, ${box.width}×${box.height}`,
+    `文本：${element.text || '（无文本）'}`,
+    `HTML：${element.outerHTML}`,
+  ].join('\n')
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall back to a temporary readonly textarea below
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', 'readonly')
+    area.style.position = 'fixed'
+    area.style.left = '-9999px'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(area)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 interface ErrorNotice {
@@ -146,13 +219,21 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [address, setAddress] = useState('about:blank')
   const [notice, setNotice] = useState<ErrorNotice | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
   const [textInput, setTextInput] = useState('')
   const [shortcut, setShortcut] = useState('')
   const [records, setRecords] = useState<BrowserRecord[]>([])
   const [dropped, setDropped] = useState(0)
-  const [tab, setTab] = useState<'console' | 'network'>('console')
+  const [tab, setTab] = useState<'console' | 'network' | 'element'>('console')
   const [shotUrl, setShotUrl] = useState<string | null>(null)
   const [shotLoading, setShotLoading] = useState(false)
+  const [pickMode, setPickMode] = useState(false)
+  const [copiedExcerpt, setCopiedExcerpt] = useState(false)
+  const [profileMode, setProfileMode] = useState<'ephemeral' | 'persistent'>('ephemeral')
+  const [profileScope, setProfileScope] = useState<'conversation' | 'project'>('conversation')
+  const [profileProjectId, setProfileProjectId] = useState('')
+  const [keepOnClose, setKeepOnClose] = useState(true)
+  const [confirmedPreviewOrigin, setConfirmedPreviewOrigin] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
   const sessionRef = useRef<BrowserView | null>(null)
@@ -170,6 +251,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const followUpTimerRef = useRef<number | null>(null)
   const wheelTimerRef = useRef<number | null>(null)
   const wheelAccumRef = useRef({ dx: 0, dy: 0, x: 0, y: 0, has: false })
+  const copyTimerRef = useRef<number | null>(null)
 
   const setError = useCallback((text: string, unavailable = false) => {
     if (mountedRef.current) setNotice({ text, unavailable })
@@ -178,6 +260,29 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const clearError = useCallback(() => {
     if (mountedRef.current) setNotice(null)
   }, [])
+
+  const previewCandidateOrigin = useMemo(() => localPreviewOriginOf(address), [address])
+  const sessionPreviewOrigin = session?.localPreviewOrigin ?? null
+  const localPreviewApprovedInSession =
+    session?.state === 'open' &&
+    previewCandidateOrigin !== null &&
+    sessionPreviewOrigin === previewCandidateOrigin
+  const localPreviewConfirmed =
+    previewCandidateOrigin !== null &&
+    (confirmedPreviewOrigin === previewCandidateOrigin || sessionPreviewOrigin === previewCandidateOrigin)
+
+  useEffect(() => {
+    setConfirmedPreviewOrigin((current) =>
+      current && current === previewCandidateOrigin ? current : null,
+    )
+  }, [previewCandidateOrigin])
+
+  const toggleLocalPreview = useCallback(
+    (checked: boolean) => {
+      setConfirmedPreviewOrigin(checked && previewCandidateOrigin ? previewCandidateOrigin : null)
+    },
+    [previewCandidateOrigin],
+  )
 
   const applyView = useCallback((view: BrowserView) => {
     sessionRef.current = view
@@ -280,7 +385,10 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       const view = await browserApi.get(conversationId, current.browserId)
       if (!mountedRef.current || sessionRef.current?.browserId !== current.browserId) return null
       applyView(view)
-      if (view.state === 'closed') clearStoredId(conversationId)
+      if (view.state === 'closed') {
+        clearStoredId(conversationId)
+        setPickMode(false)
+      }
       return view
     } catch {
       return null
@@ -303,10 +411,16 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             view.pageRevision !== current.pageRevision ||
             view.url !== current.url ||
             view.title !== current.title ||
-            view.loading !== current.loading
+            view.loading !== current.loading ||
+            view.activeTabId !== current.activeTabId ||
+            view.tabs.length !== current.tabs.length
+          if (changed) syncAddress(view)
+          if (view.error && view.error !== current.error) setError(view.error)
           if (forceScreenshot || changed) void loadScreenshot()
         } else {
           clearStoredId(conversationId)
+          setPickMode(false)
+          setConfirmedPreviewOrigin(null)
           void loadRecords()
           if (view.error) setError(view.error)
         }
@@ -323,7 +437,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         pollBusyRef.current = false
       }
     },
-    [conversationId, loadRecords, loadScreenshot, setError],
+    [conversationId, loadRecords, loadScreenshot, setError, syncAddress],
   )
 
   const scheduleFollowUp = useCallback(() => {
@@ -346,17 +460,22 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       if (mountedRef.current) {
         setBusyAction(label)
         setNotice(null)
+        setInfo(null)
       }
       try {
         const request = { ...payload, pageRevision: current.pageRevision } as BrowserActionRequest
         const view = await browserApi.action(conversationId, current.browserId, request)
         if (!mountedRef.current || sessionRef.current?.browserId !== current.browserId) return true
         applyView(view)
+        setCopiedExcerpt(false)
         if (
           payload.action === 'navigate' ||
           payload.action === 'back' ||
           payload.action === 'forward' ||
-          payload.action === 'reload'
+          payload.action === 'reload' ||
+          payload.action === 'newTab' ||
+          payload.action === 'switchTab' ||
+          payload.action === 'closeTab'
         ) {
           syncAddress(view, true)
         }
@@ -398,16 +517,34 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const startBrowser = useCallback(
     async (rawAddress: string) => {
       if (startingRef.current || busyRef.current) return
+      const projectId = profileProjectId.trim()
+      if (profileMode === 'persistent' && profileScope === 'project' && !projectId) {
+        setError('按项目持久化 Profile 时需要填写项目 ID。')
+        return
+      }
       startingRef.current = true
       if (mountedRef.current) {
         setStarting(true)
         setNotice(null)
+        setInfo(null)
         setShotLoading(false)
       }
       shotTokenRef.current += 1
       shotAbortRef.current?.abort()
       try {
-        const view = await browserApi.create(conversationId, normalizeAddress(rawAddress))
+        const allowLocalPreview =
+          previewCandidateOrigin !== null && confirmedPreviewOrigin === previewCandidateOrigin
+        const view = await browserApi.create(conversationId, normalizeAddress(rawAddress), {
+          profileMode,
+          ...(profileMode === 'persistent'
+            ? {
+                profileScope,
+                keepProfileOnClose: keepOnClose,
+                ...(profileScope === 'project' ? { projectId } : {}),
+              }
+            : {}),
+          ...(allowLocalPreview ? { allowLocalPreview: true } : {}),
+        })
         if (!mountedRef.current) {
           // The panel went away while launching: close the new browser so no
           // orphan process or profile is left behind.
@@ -417,6 +554,10 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         storeId(conversationId, view.browserId)
         applyView(view)
         syncAddress(view, true)
+        setConfirmedPreviewOrigin(null)
+        setKeepOnClose(view.profile.persistent ? view.profile.keepOnClose : true)
+        setPickMode(false)
+        setCopiedExcerpt(false)
         revokeShot()
         recordsSeqRef.current = 0
         setRecords([])
@@ -432,7 +573,21 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         if (mountedRef.current) setStarting(false)
       }
     },
-    [applyView, conversationId, loadRecords, loadScreenshot, revokeShot, setError, syncAddress],
+    [
+      applyView,
+      confirmedPreviewOrigin,
+      conversationId,
+      keepOnClose,
+      loadRecords,
+      loadScreenshot,
+      previewCandidateOrigin,
+      profileMode,
+      profileProjectId,
+      profileScope,
+      revokeShot,
+      setError,
+      syncAddress,
+    ],
   )
 
   const closeBrowser = useCallback(async () => {
@@ -442,17 +597,56 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     if (mountedRef.current) {
       setBusyAction('关闭')
       setNotice(null)
+      setInfo(null)
     }
     shotTokenRef.current += 1
     shotAbortRef.current?.abort()
     try {
-      const view = await browserApi.close(conversationId, current.browserId)
+      const view = await browserApi.close(
+        conversationId,
+        current.browserId,
+        current.profile.persistent ? { keepProfile: keepOnClose } : {},
+      )
       clearStoredId(conversationId)
       if (!mountedRef.current) return
       applyView(view)
+      setPickMode(false)
+      setConfirmedPreviewOrigin(null)
+      if (view.profile.persistent) setKeepOnClose(view.profile.keepOnClose)
       revokeShot()
       setShotLoading(false)
       if (view.error) setError(view.error)
+      void loadRecords()
+    } catch (error) {
+      if (mountedRef.current) setError(browserErrorText(error))
+    } finally {
+      busyRef.current = false
+      if (mountedRef.current) setBusyAction(null)
+    }
+  }, [applyView, conversationId, keepOnClose, loadRecords, revokeShot, setError])
+
+  const clearProfileData = useCallback(async () => {
+    const current = sessionRef.current
+    if (!current || busyRef.current) return
+    busyRef.current = true
+    if (mountedRef.current) {
+      setBusyAction('清除数据')
+      setNotice(null)
+      setInfo(null)
+    }
+    shotTokenRef.current += 1
+    shotAbortRef.current?.abort()
+    try {
+      const view = await browserApi.clearProfileData(conversationId, current.browserId)
+      clearStoredId(conversationId)
+      if (!mountedRef.current) return
+      applyView(view)
+      setPickMode(false)
+      setCopiedExcerpt(false)
+      setConfirmedPreviewOrigin(null)
+      revokeShot()
+      setShotLoading(false)
+      setInfo('已清除该会话的浏览器 Cookies、localStorage 等 profile 数据。')
       void loadRecords()
     } catch (error) {
       if (mountedRef.current) setError(browserErrorText(error))
@@ -471,10 +665,14 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     setSession(null)
     clearStoredId(conversationId)
     setNotice(null)
+    setInfo(null)
     setRecords([])
     setDropped(0)
     recordsSeqRef.current = 0
     setShotLoading(false)
+    setPickMode(false)
+    setCopiedExcerpt(false)
+    setConfirmedPreviewOrigin(null)
   }, [conversationId, revokeShot])
 
   // ----- restore a live session for this conversation after remount ---------
@@ -497,6 +695,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         if (view.state === 'open') {
           applyView(view)
           syncAddress(view, true)
+          setKeepOnClose(view.profile.persistent ? view.profile.keepOnClose : true)
           void loadScreenshot()
           void loadRecords(true)
         } else {
@@ -524,6 +723,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
       if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current)
       if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current)
       if (wheelTimerRef.current !== null) window.clearTimeout(wheelTimerRef.current)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
       const previous = shotUrlRef.current
       shotUrlRef.current = null
       if (previous) URL.revokeObjectURL(previous)
@@ -594,8 +794,46 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     () => records.filter((record): record is BrowserNetworkRecord => record.kind === 'network'),
     [records],
   )
+  const selectedElement = session?.selectedElement ?? null
+  const excerptText = useMemo(
+    () => (selectedElement ? elementExcerptText(selectedElement) : ''),
+    [selectedElement],
+  )
 
   const busy = starting || busyAction !== null
+
+  const switchBrowserTab = (tabId: string) => {
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busy || current.activeTabId === tabId) return
+    void runAction('切换标签', { action: 'switchTab', tabId })
+  }
+
+  const newBrowserTab = () => {
+    if (busy) return
+    void runAction('新建标签', { action: 'newTab' })
+  }
+
+  const closeBrowserTab = (tabId: string) => {
+    const current = sessionRef.current
+    if (!current || current.state !== 'open' || busy || current.tabs.length <= 1) return
+    void runAction('关闭标签', { action: 'closeTab', tabId })
+  }
+
+  const handleCopyExcerpt = async () => {
+    if (!excerptText) return
+    const ok = await copyTextToClipboard(excerptText)
+    if (!ok) {
+      setError('无法写入剪贴板，请手动选择并复制只读摘录。')
+      return
+    }
+    if (!mountedRef.current) return
+    setCopiedExcerpt(true)
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null
+      if (mountedRef.current) setCopiedExcerpt(false)
+    }, 1800)
+  }
 
   // ----- form handlers ------------------------------------------------------
   const handleStartSubmit = (event: FormEvent) => {
@@ -608,7 +846,13 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     event.preventDefault()
     const current = sessionRef.current
     if (!current || current.state !== 'open' || busy) return
-    void runAction('navigate', { action: 'navigate', url: normalizeAddress(address) })
+    const allowLocalPreview =
+      previewCandidateOrigin !== null && confirmedPreviewOrigin === previewCandidateOrigin
+    void runAction('navigate', {
+      action: 'navigate',
+      url: normalizeAddress(address),
+      ...(allowLocalPreview ? { allowLocalPreview: true } : {}),
+    })
   }
 
   const handleTypeSubmit = async (event: FormEvent) => {
@@ -647,6 +891,19 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     if (!current || current.state !== 'open' || busyRef.current) return
     const point = pointFromEvent(event)
     if (!point) return
+    if (pickMode) {
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current)
+        clickTimerRef.current = null
+      }
+      void runAction('选取元素', { action: 'inspect', x: point.x, y: point.y }).then((ok) => {
+        if (ok && mountedRef.current) {
+          setPickMode(false)
+          setTab('element')
+        }
+      })
+      return
+    }
     if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current)
     clickTimerRef.current = window.setTimeout(() => {
       clickTimerRef.current = null
@@ -664,6 +921,15 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     if (!current || current.state !== 'open' || busyRef.current) return
     const point = pointFromEvent(event)
     if (!point) return
+    if (pickMode) {
+      void runAction('选取元素', { action: 'inspect', x: point.x, y: point.y }).then((ok) => {
+        if (ok && mountedRef.current) {
+          setPickMode(false)
+          setTab('element')
+        }
+      })
+      return
+    }
     void runAction('dblclick', { action: 'dblclick', x: point.x, y: point.y })
   }
 
@@ -693,7 +959,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               </span>
               <div>
                 <strong>内嵌真实浏览器</strong>
-                <span>本机无头 Edge / Chrome · 每个会话独立临时 profile 与随机 DevTools 端口</span>
+                <span>本机无头 Edge / Chrome · 会话/项目隔离 profile 与随机 DevTools 端口</span>
               </div>
             </div>
             <label className="bw-field-label" htmlFor="bw-start-url">
@@ -726,8 +992,86 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 {starting ? '正在启动…' : '启动浏览器'}
               </button>
             </div>
+            <div className="bw-control-row">
+              <label
+                className="bw-check"
+                title={
+                  previewCandidateOrigin
+                    ? `仅放行精确来源 ${previewCandidateOrigin}`
+                    : '仅支持 localhost / 127.0.0.1 / [::1] 加端口的 http(s) 来源'
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={
+                    previewCandidateOrigin !== null &&
+                    confirmedPreviewOrigin === previewCandidateOrigin
+                  }
+                  onChange={(event) => toggleLocalPreview(event.target.checked)}
+                  disabled={starting || previewCandidateOrigin === null}
+                  aria-label="允许本地预览此来源"
+                />
+                允许本地预览此来源
+              </label>
+              <span className="bw-control-tip">
+                {previewCandidateOrigin
+                  ? `仅放行精确来源 ${previewCandidateOrigin}；更改 origin 后需重新确认，关闭/切换来源即失效。`
+                  : '仅支持 localhost / 127.0.0.1 / [::1] 加端口的 http(s) 来源；其他私网、元数据与控制面端口始终拒绝。'}
+              </span>
+            </div>
+            <span className="bw-field-label">Profile 数据</span>
+            <div className="bw-start-profile">
+              <select
+                className="bw-select"
+                aria-label="浏览器 Profile 模式"
+                value={profileMode}
+                onChange={(event) => setProfileMode(event.target.value === 'persistent' ? 'persistent' : 'ephemeral')}
+                disabled={starting}
+              >
+                <option value="ephemeral">临时隔离（关闭即清理）</option>
+                <option value="persistent">持久 Profile（保留数据）</option>
+              </select>
+              {profileMode === 'persistent' && (
+                <>
+                  <select
+                    className="bw-select"
+                    aria-label="Profile 作用域"
+                    value={profileScope}
+                    onChange={(event) =>
+                      setProfileScope(event.target.value === 'project' ? 'project' : 'conversation')
+                    }
+                    disabled={starting}
+                  >
+                    <option value="conversation">按当前会话</option>
+                    <option value="project">按项目</option>
+                  </select>
+                  {profileScope === 'project' && (
+                    <input
+                      className="bw-input bw-input-profile-key"
+                      value={profileProjectId}
+                      onChange={(event) => setProfileProjectId(event.target.value)}
+                      placeholder="项目 ID"
+                      aria-label="Profile 项目 ID"
+                      maxLength={128}
+                      spellCheck={false}
+                      autoComplete="off"
+                      disabled={starting}
+                    />
+                  )}
+                  <label className="bw-check">
+                    <input
+                      type="checkbox"
+                      checked={keepOnClose}
+                      onChange={(event) => setKeepOnClose(event.target.checked)}
+                      disabled={starting}
+                    />
+                    关闭浏览器时保留 Cookies / localStorage
+                  </label>
+                </>
+              )}
+            </div>
             <p className="bw-hint">
-              仅允许 http、https 与 about:blank；file://、javascript: 等本地协议会被拒绝。关闭会话或停止服务时，会结束后台浏览器进程树并清理临时 profile。
+              仅允许 http、https 与 about:blank；file://、javascript: 等协议、本地/私网/云元数据地址与控制面 127.0.0.1:4080 都会被拒绝。若要预览本机项目，请在上方明确勾选“允许本地预览此来源”，仅精确放行该 localhost / 127.0.0.1 / [::1] 来源，不写入全局白名单。下载与弹窗默认拦截。临时 profile 在关闭后清理；持久 profile 保存在数据目录受控路径中，默认在关闭浏览器时清理，勾选保留后可跨会话恢复 Cookies/localStorage。
             </p>
             {notice?.unavailable && (
               <div className="bw-unavailable" role="alert">
@@ -749,9 +1093,10 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               </div>
             )}
             <ul className="bw-start-points">
-              <li>地址栏导航、后退/前进/刷新都通过真实 CDP 驱动本机浏览器。</li>
-              <li>在截图画布上点击或双击、滚轮滚动，并发送键盘输入与快捷键。</li>
+              <li>地址栏导航、标签页切换、前进/后退/刷新都通过真实 CDP 驱动同一浏览器进程。</li>
+              <li>在截图画布上点击或双击、滚轮滚动，或开启“选取元素”读取真实 DOM 元素快照。</li>
               <li>Console 与 Network 仅展示浏览器真实上报的事件，抓不到时保持为空。</li>
+              <li>不同会话使用各自隔离的 profile 目录，禁止使用系统浏览器 profile。</li>
             </ul>
           </form>
         </div>
@@ -795,6 +1140,16 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
           >
             <RotateCw size={15} aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            className="bw-icon-btn"
+            onClick={newBrowserTab}
+            disabled={!open || busy}
+            aria-label="新建标签页"
+            title="新建标签页"
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
         </div>
         <form className="bw-address" onSubmit={handleAddressSubmit}>
           <Globe size={14} className="bw-address-icon" aria-hidden="true" />
@@ -814,6 +1169,25 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             autoComplete="off"
             disabled={!open}
           />
+          <label
+            className="bw-check"
+            title={
+              previewCandidateOrigin
+                ? localPreviewApprovedInSession
+                  ? `当前会话已允许精确来源 ${previewCandidateOrigin}`
+                  : `允许本地预览精确来源 ${previewCandidateOrigin}`
+                : '仅支持 localhost / 127.0.0.1 / [::1] 加端口的 http(s) 来源'
+            }
+          >
+            <input
+              type="checkbox"
+              aria-label="允许本地预览此来源"
+              checked={localPreviewConfirmed}
+              onChange={(event) => toggleLocalPreview(event.target.checked)}
+              disabled={!open || busy || previewCandidateOrigin === null || localPreviewApprovedInSession}
+            />
+            允许本地预览
+          </label>
           <button type="submit" className="bw-btn bw-btn-primary" disabled={!open || busy}>
             前往
           </button>
@@ -839,18 +1213,68 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
           className="bw-btn bw-btn-danger"
           onClick={() => void closeBrowser()}
           disabled={!open || busy}
-          title="关闭浏览器并清理进程与临时 profile"
+          title={
+            session.profile.persistent
+              ? keepOnClose
+                ? '关闭浏览器并保留该持久 profile 的 Cookies/localStorage'
+                : '关闭浏览器并删除该持久 profile 数据'
+              : '关闭浏览器并清理进程与临时 profile'
+          }
         >
           <Power size={13} aria-hidden="true" />
           关闭
         </button>
       </div>
 
+      {session.tabs.length > 0 && (
+        <div className="bw-pagetabs" role="tablist" aria-label="浏览器标签页">
+          {session.tabs.map((browserTab) => {
+            const active = browserTab.tabId === session.activeTabId
+            const label = tabLabel(browserTab.title, browserTab.url)
+            return (
+              <div className={`bw-pagetab${active ? ' is-active' : ''}`} key={browserTab.tabId}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="bw-pagetab-main"
+                  onClick={() => switchBrowserTab(browserTab.tabId)}
+                  disabled={!open || busy}
+                  title={`${label}\n${browserTab.url}`}
+                >
+                  {browserTab.loading && <LoaderCircle size={11} className="bw-spin" aria-hidden="true" />}
+                  <span className="bw-pagetab-title">{label}</span>
+                </button>
+                <button
+                  type="button"
+                  className="bw-pagetab-close"
+                  onClick={() => closeBrowserTab(browserTab.tabId)}
+                  disabled={!open || busy || session.tabs.length <= 1}
+                  aria-label={`关闭标签页 ${label}`}
+                  title="关闭标签页"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       {notice && (
         <div className="bw-alert bw-alert-bar" role="alert">
           <CircleAlert size={15} aria-hidden="true" />
           <span className="bw-alert-text">{notice.text}</span>
           <button type="button" className="bw-alert-close" onClick={clearError} aria-label="关闭错误提示">
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {info && (
+        <div className="bw-info bw-alert-bar" role="status">
+          <Check size={15} aria-hidden="true" />
+          <span className="bw-alert-text">{info}</span>
+          <button type="button" className="bw-alert-close" onClick={() => setInfo(null)} aria-label="关闭提示">
             <X size={14} aria-hidden="true" />
           </button>
         </div>
@@ -868,11 +1292,14 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             </span>
           </div>
 
-          <div className={`bw-stage${open ? '' : ' is-closed'}`} aria-label="页面截图区域">
+          <div
+            className={`bw-stage${open ? '' : ' is-closed'}${open && pickMode ? ' is-picking' : ''}`}
+            aria-label="页面截图区域"
+          >
             {open && shotUrl ? (
               <img
                 ref={canvasRef}
-                className="bw-canvas"
+                className={`bw-canvas${pickMode ? ' is-picking' : ''}`}
                 src={shotUrl}
                 alt={`浏览器页面截图：${titleText}`}
                 draggable={false}
@@ -908,7 +1335,9 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 <Power size={24} aria-hidden="true" />
                 <strong>浏览器已关闭</strong>
                 <span>
-                  页面进程与隔离 profile 已清理
+                  {session.profile.retained
+                    ? '页面进程已结束，持久 profile 已保留 Cookies/localStorage'
+                    : '页面进程与隔离 profile 已清理'}
                   {session.closedAt ? `（${shortTime(session.closedAt)}）` : ''}；下方保留已真实抓取到的 Console/Network 记录。
                 </span>
                 <button type="button" className="bw-btn bw-btn-primary" onClick={restartBrowser} disabled={busy}>
@@ -950,8 +1379,51 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 画布交互
               </span>
               <span className="bw-control-tip">
-                单击点击 · 双击双击 · 滚轮滚动 · 坐标按 {session.viewport.width}×{session.viewport.height} 视口换算
+                {pickMode
+                  ? '选取元素模式：点击截图中的页面元素，通过 CDP 读取真实标签、文本、HTML 摘要与边界框'
+                  : `单击点击 · 双击双击 · 滚轮滚动 · 坐标按 ${session.viewport.width}×${session.viewport.height} 视口换算`}
               </span>
+              <button
+                type="button"
+                className={`bw-btn${pickMode ? ' bw-btn-primary' : ''}`}
+                onClick={() => setPickMode((value) => !value)}
+                disabled={!open || busy || shotLoading}
+                aria-pressed={pickMode}
+                title="选取真实页面元素并在侧栏显示快照"
+              >
+                <ScanSearch size={13} aria-hidden="true" />
+                {pickMode ? '取消选取' : '选取元素'}
+              </button>
+            </div>
+            <div className="bw-control-row bw-profile-row">
+              <span className="bw-control-label">
+                <Globe size={13} aria-hidden="true" />
+                Profile
+              </span>
+              <span className="bw-profile-badge">
+                {session.profile.persistent
+                  ? `持久 · ${session.profile.scope === 'project' ? '项目' : '会话'}`
+                  : '临时隔离'}
+              </span>
+              <label className="bw-check">
+                <input
+                  type="checkbox"
+                  checked={session.profile.persistent ? keepOnClose : false}
+                  onChange={(event) => setKeepOnClose(event.target.checked)}
+                  disabled={!open || busy || !session.profile.persistent}
+                />
+                关闭时保留 Cookies / localStorage
+              </label>
+              <button
+                type="button"
+                className="bw-btn bw-btn-danger"
+                onClick={() => void clearProfileData()}
+                disabled={busy}
+                title="清除该会话的 Cookies、localStorage 等浏览器 profile 数据"
+              >
+                <Trash size={13} aria-hidden="true" />
+                清除会话数据
+              </button>
             </div>
             <form className="bw-control-row bw-inline-form" onSubmit={handleTypeSubmit}>
               <span className="bw-control-label">
@@ -1009,8 +1481,8 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
           </div>
         </div>
 
-        <aside className="bw-side" aria-label="Console 与 Network 记录">
-          <div className="bw-tabs" role="tablist" aria-label="记录类型">
+        <aside className="bw-side" aria-label="Console、Network 与元素信息">
+          <div className="bw-tabs" role="tablist" aria-label="侧栏类型">
             <button
               type="button"
               role="tab"
@@ -1035,6 +1507,17 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'element'}
+              className={`bw-tab${tab === 'element' ? ' is-active' : ''}`}
+              onClick={() => setTab('element')}
+            >
+              <MousePointer2 size={13} aria-hidden="true" />
+              元素
+              {selectedElement && <span className="bw-count">1</span>}
+            </button>
+            <button
+              type="button"
               className="bw-tab-action"
               onClick={() => void loadRecords()}
               disabled={!session}
@@ -1050,7 +1533,9 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
           <div
             className="bw-records"
             role="tabpanel"
-            aria-label={tab === 'console' ? 'Console 记录' : 'Network 记录'}
+            aria-label={
+              tab === 'console' ? 'Console 记录' : tab === 'network' ? 'Network 记录' : '页面元素快照'
+            }
           >
             {tab === 'console' ? (
               consoleRecords.length === 0 ? (
@@ -1080,35 +1565,109 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                   </div>
                 ))
               )
-            ) : networkRecords.length === 0 ? (
+            ) : tab === 'network' ? (
+              networkRecords.length === 0 ? (
+                <div className="bw-records-empty">
+                  <Network size={18} aria-hidden="true" />
+                  <span>暂无 Network 记录</span>
+                  <small>页面发起真实网络请求后，才会出现请求方法、状态码与耗时。</small>
+                </div>
+              ) : (
+                networkRecords.map((record) => (
+                  <div
+                    className={`bw-net-row ${networkStatusClass(record)}`}
+                    key={record.seq}
+                    title={record.errorText ? `${record.url}\n${record.errorText}` : record.url}
+                  >
+                    <span className="bw-seq">#{record.seq}</span>
+                    <span className="bw-method">{record.method}</span>
+                    <span className={`bw-net-status ${networkStatusClass(record)}`}>{networkStatusLabel(record)}</span>
+                    <span className="bw-net-body">
+                      <span className="bw-net-url">{record.url}</span>
+                      <span className="bw-net-meta">
+                        {record.resourceType ?? '请求'}
+                        {record.mimeType ? ` · ${record.mimeType}` : ''}
+                        {record.durationMs !== null ? ` · ${formatDuration(record.durationMs)}` : ''}
+                        {record.redirected ? ' · 重定向' : ''}
+                        {record.failed && record.errorText ? ` · ${record.errorText}` : ''}
+                      </span>
+                    </span>
+                    <span className="bw-time">{shortTime(record.timestamp)}</span>
+                  </div>
+                ))
+              )
+            ) : !selectedElement ? (
               <div className="bw-records-empty">
-                <Network size={18} aria-hidden="true" />
-                <span>暂无 Network 记录</span>
-                <small>页面发起真实网络请求后，才会出现请求方法、状态码与耗时。</small>
+                <ScanSearch size={18} aria-hidden="true" />
+                <span>尚未选取页面元素</span>
+                <small>点击“选取元素”后在页面截图上点击真实元素，即可读取标签、文本、HTML 摘要与边界框。</small>
               </div>
             ) : (
-              networkRecords.map((record) => (
-                <div
-                  className={`bw-net-row ${networkStatusClass(record)}`}
-                  key={record.seq}
-                  title={record.errorText ? `${record.url}\n${record.errorText}` : record.url}
-                >
-                  <span className="bw-seq">#{record.seq}</span>
-                  <span className="bw-method">{record.method}</span>
-                  <span className={`bw-net-status ${networkStatusClass(record)}`}>{networkStatusLabel(record)}</span>
-                  <span className="bw-net-body">
-                    <span className="bw-net-url">{record.url}</span>
-                    <span className="bw-net-meta">
-                      {record.resourceType ?? '请求'}
-                      {record.mimeType ? ` · ${record.mimeType}` : ''}
-                      {record.durationMs !== null ? ` · ${formatDuration(record.durationMs)}` : ''}
-                      {record.redirected ? ' · 重定向' : ''}
-                      {record.failed && record.errorText ? ` · ${record.errorText}` : ''}
-                    </span>
-                  </span>
-                  <span className="bw-time">{shortTime(record.timestamp)}</span>
+              <div className="bw-element-panel">
+                <div className="bw-element-head">
+                  <span className="bw-element-tag">&lt;{selectedElement.tag}&gt;</span>
+                  <span className="bw-element-time">{shortTime(selectedElement.capturedAt)}</span>
                 </div>
-              ))
+                <div className="bw-element-meta">
+                  <span className="bw-element-url" title={`${selectedElement.title}\n${selectedElement.url}`}>
+                    {selectedElement.title || '（无标题）'} · {selectedElement.url}
+                  </span>
+                </div>
+                <div className="bw-element-box">
+                  <span>边界框</span>
+                  <code>
+                    x={selectedElement.boundingBox.x} · y={selectedElement.boundingBox.y} ·{' '}
+                    {selectedElement.boundingBox.width}×{selectedElement.boundingBox.height}
+                  </code>
+                </div>
+                <div className="bw-element-section">
+                  <span className="bw-element-label">文本</span>
+                  <div className="bw-element-text">{selectedElement.text || '（无文本）'}</div>
+                </div>
+                <div className="bw-element-section">
+                  <span className="bw-element-label">HTML 摘要（已脱敏、限长）</span>
+                  <pre className="bw-element-html">{selectedElement.outerHTML || '（空）'}</pre>
+                </div>
+                {Object.keys(selectedElement.attributes).length > 0 && (
+                  <div className="bw-element-section">
+                    <span className="bw-element-label">属性</span>
+                    <div className="bw-element-attrs">
+                      {Object.entries(selectedElement.attributes).map(([name, value]) => (
+                        <span className="bw-element-attr" key={name}>
+                          <code>{name}</code>
+                          <span>{value || '（空）'}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="bw-element-section">
+                  <span className="bw-element-label">只读元素摘录</span>
+                  <textarea
+                    className="bw-excerpt"
+                    readOnly
+                    value={excerptText}
+                    rows={4}
+                    aria-label="只读浏览器元素摘录"
+                    onFocus={(event) => event.currentTarget.select()}
+                  />
+                </div>
+                <div className="bw-element-actions">
+                  <button
+                    type="button"
+                    className="bw-btn bw-btn-primary"
+                    onClick={() => void handleCopyExcerpt()}
+                  >
+                    {copiedExcerpt ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} aria-hidden="true" />
+                    )}
+                    {copiedExcerpt ? '已复制到摘录' : '引用到浏览器摘录'}
+                  </button>
+                  <span className="bw-control-tip">只读复制到剪贴板，不改写页面内容。</span>
+                </div>
+              </div>
             )}
           </div>
         </aside>

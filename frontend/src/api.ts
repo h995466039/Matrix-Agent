@@ -1713,7 +1713,9 @@ export type StudioProviderProtocol = 'openai-compatible' | 'anthropic' | 'gemini
 export type StudioCredentialState = 'ready' | 'missing' | 'unneeded'
 export type StudioProbeState = 'ok' | 'failed' | 'stale'
 export type StudioProfileKind = 'agent' | 'bot'
+/** OPENCODE is kept only for reading legacy profiles; it is not offered for new engineering Agents. */
 export type StudioProfileHarness = 'PI' | 'DSH' | 'OPENCODE'
+export type StudioEngineeringHarness = 'PI' | 'DSH'
 export type StudioBotTemplate = 'blank' | 'review' | 'release' | 'daily'
 export type StudioBotTool = 'files' | 'images' | 'checks' | 'preview' | 'write'
 export type StudioAgentPermission = 'read' | 'ask' | 'workspace'
@@ -1855,6 +1857,9 @@ export interface StudioProfileItem {
   args?: string[]
   cwd?: string | null
   permission?: StudioAgentPermission | null
+  /** False: command/args/cwd are display-only and never executed by V5. */
+  launchConfigApplied?: boolean
+  displayOnlyFields?: string[]
   createdAt?: string
   updatedAt?: string
 }

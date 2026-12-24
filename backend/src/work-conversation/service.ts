@@ -272,6 +272,8 @@ interface ExplicitHarnessSelection {
   raw: unknown
 }
 
+type ExplicitTargetPermission = 'read' | 'ask' | 'workspace'
+
 interface HarnessValidationFailure {
   code: 'TARGET_SCOPE_MISMATCH' | 'CAPABILITY_UNSUPPORTED'
   message: string
@@ -4629,6 +4631,11 @@ export class WorkConversationService {
     return this.deps.handshake.list({ force })
   }
 
+  /** Pre-submit capability probe for explicit task harnesses. */
+  async probeHarness(harness: Harness, force = false): Promise<HarnessDescriptor> {
+    return this.deps.handshake.probe(harness, force)
+  }
+
   // --------------------------------------------------------------------- inputs
 
   private async assertSteerSupported(
@@ -8622,6 +8629,15 @@ export class WorkConversationService {
     if (!missionId) return null
     const members = this.listMemberRows(conversationId)
     if (!members.length) return null
+    const planSourceInput = sourceInputId
+      ? (this.db
+          .prepare(
+            'SELECT expected_revision_json FROM user_input_queue WHERE id = ? AND work_conversation_id = ?',
+          )
+          .get(sourceInputId, conversationId) as { expected_revision_json: string } | undefined)
+      : undefined
+    const permissionReadOnly =
+      this.parseTargetPermission(planSourceInput?.expected_revision_json) === 'read'
     let parsed: {
       summary?: string
       steps?: Array<Record<string, unknown>>
@@ -8711,10 +8727,10 @@ export class WorkConversationService {
           key: 'step-1',
           projectId: member.project_id,
           projectCode: codeLabel,
-          title: truncateText(`在 ${codeLabel} 落实修改`, 160),
+          title: truncateText(`在 ${codeLabel} ${permissionReadOnly ? '只读核对' : '落实修改'}`, 160),
           description: truncateText(summary, 1200),
           acceptance: ['相关测试或检查通过', 'Diff 与原始验收条件一致'],
-          access: 'write',
+          access: permissionReadOnly ? 'read' : 'write',
           dependsOnKeys: [],
           orderIndex: 0,
         })
@@ -8808,6 +8824,11 @@ export class WorkConversationService {
           } else {
             access = record.access
           }
+        }
+        if (permissionReadOnly && access === 'write') {
+          // A read-only Agent profile never yields writable plan steps; the
+          // step is downgraded to read-only before authorization and execution.
+          access = 'read'
         }
         if (!member) continue
         const codeLabel = (member.project_code ?? '').toUpperCase()
@@ -9723,7 +9744,6 @@ export class WorkConversationService {
     const { conversation, planRow, auth, pendingStep, sourceInputId } = input
     const conversationId = conversation.id
     const planId = planRow.id
-    const readOnly = pendingStep.access === 'read'
     const members = this.listMemberRows(conversationId)
     const member = members.find((item) => item.project_id === pendingStep.projectId)
     if (!member) {
@@ -9737,9 +9757,14 @@ export class WorkConversationService {
           .prepare('SELECT * FROM user_input_queue WHERE id = ? AND work_conversation_id = ?')
           .get(sourceInputId, conversationId) as unknown as InputRow | undefined)
       : undefined
-    const explicitHarness = this.parseExplicitHarness(
-      sourceInput ? parseJson<Record<string, unknown>>(sourceInput.expected_revision_json, {}) : {},
-    )
+    const sourceExpectedRevision = sourceInput
+      ? parseJson<Record<string, unknown>>(sourceInput.expected_revision_json, {})
+      : {}
+    const targetPermission = this.parseTargetPermission(sourceExpectedRevision)
+    // Read-only Agent profiles can never execute an authorized write step,
+    // even if a legacy or externally edited plan still marks it writable.
+    const readOnly = pendingStep.access === 'read' || targetPermission === 'read'
+    const explicitHarness = this.parseExplicitHarness(sourceExpectedRevision)
     if (explicitHarness.requested) {
       const harnessFailure = this.explicitHarnessFailure(project, explicitHarness)
       if (harnessFailure) {
@@ -9943,7 +9968,7 @@ export class WorkConversationService {
           title: pendingStep.title,
           description: pendingStep.description,
           acceptance: [...(pendingStep.acceptance ?? [])],
-          access: pendingStep.access ?? 'write',
+          access: readOnly ? 'read' : (pendingStep.access ?? 'write'),
           dependsOn: [...(pendingStep.dependsOn ?? [])],
           orderIndex: pendingStep.orderIndex,
         },
@@ -9996,7 +10021,7 @@ export class WorkConversationService {
       planVersion: Number(planRow.version),
       stepId: pendingStep.id,
       authorizationId: auth.id,
-      access: pendingStep.access ?? 'write',
+      access: readOnly ? 'read' : (pendingStep.access ?? 'write'),
       sourceInputId,
       ...(reworkRequirement
         ? {
@@ -10520,6 +10545,23 @@ export class WorkConversationService {
     return { requested: true, harness: null, raw }
   }
 
+  private parseTargetPermission(
+    expectedRevision: Record<string, unknown> | string | null | undefined,
+  ): ExplicitTargetPermission | null {
+    const source =
+      typeof expectedRevision === 'string'
+        ? parseJson<Record<string, unknown>>(expectedRevision, {})
+        : expectedRevision && typeof expectedRevision === 'object'
+          ? expectedRevision
+          : {}
+    const raw = source.targetPermission
+    if (typeof raw !== 'string') return null
+    const normalized = raw.trim().toLowerCase()
+    return normalized === 'read' || normalized === 'ask' || normalized === 'workspace'
+      ? (normalized as ExplicitTargetPermission)
+      : null
+  }
+
   private explicitHarnessFailure(
     project: ProjectRow,
     selection: ExplicitHarnessSelection,
@@ -10553,6 +10595,15 @@ export class WorkConversationService {
         message: `引擎 ${selection.harness} 已在平台配置中禁用。`,
         messageEn: `Engine ${selection.harness} is disabled in the platform configuration.`,
         details: { projectId: project.id, harness: selection.harness, reason: 'harness_disabled' },
+      }
+    }
+    if (selection.harness === 'OPENCODE') {
+      return {
+        code: 'CAPABILITY_UNSUPPORTED',
+        message: 'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。',
+        messageEn:
+          'The OpenCode engineering engine is not enabled: read-only isolation is unverified, so it cannot run engineering tasks.',
+        details: { projectId: project.id, harness: selection.harness, reason: 'harness_unsupported' },
       }
     }
     return null

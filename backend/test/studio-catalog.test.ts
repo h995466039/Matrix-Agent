@@ -796,12 +796,22 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   assert.equal(bot.harness, null)
   assert.ok(botData.catalogRevision > revisionBefore)
 
+  const opencodeAgent = await write(app, 'POST', '/api/v1/studio/profiles', {
+    kind: 'agent',
+    name: 'OpenCode 代理',
+    bio: '不应开放为工程引擎',
+    harness: 'OPENCODE',
+  })
+  assert.equal(opencodeAgent.statusCode, 422, opencodeAgent.body)
+  assert.equal(errorCode(opencodeAgent), 'CAPABILITY_UNSUPPORTED')
+  assert.equal(opencodeAgent.json().error.details.reason, 'harness_unsupported')
+
   const agentResponse = await write(app, 'POST', '/api/v1/studio/profiles', {
     kind: 'agent',
     name: '自定义代理',
     bio: '检查项目并运行检查',
     glyph: '代',
-    harness: 'OPENCODE',
+    harness: 'DSH',
     modelId: 'mdl-chat',
     reasoningEffort: 'high',
     command: 'opencode',
@@ -813,11 +823,13 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   const agent = dataOf(agentResponse).item
   assert.match(agent.id, /^PRF-/)
   assert.equal(agent.kind, 'agent')
-  assert.equal(agent.harness, 'OPENCODE')
+  assert.equal(agent.harness, 'DSH')
   assert.equal(agent.command, 'opencode')
   assert.deepEqual(agent.args, ['--run', 'check'])
   assert.equal(agent.cwd, process.cwd())
   assert.equal(agent.permission, 'workspace')
+  assert.equal(agent.launchConfigApplied, false)
+  assert.deepEqual(agent.displayOnlyFields, ['command', 'args', 'cwd'])
   assert.equal(agent.template, null)
 
   let targets = dataOf(await read(app, '/api/v1/studio/targets')).items
@@ -830,8 +842,54 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   assert.equal(botTarget.models[0].id, 'mdl-chat')
   assert.deepEqual(botTarget.routes, ['reply'])
   assert.deepEqual(agentTarget.routes, ['reply', 'task'])
-  assert.equal(agentTarget.harness, 'OPENCODE')
+  assert.equal(agentTarget.harness, 'DSH')
+  assert.equal(agentTarget.permission, 'workspace')
+  assert.equal(agentTarget.launchConfigApplied, false)
+  assert.deepEqual(agentTarget.displayOnlyFields, ['command', 'args', 'cwd'])
   assert.equal(agentTarget.defaultModelId, 'mdl-chat')
+
+  // Omitting modelId resolves to an enabled default model at creation time.
+  const defaultModelBotResponse = await write(app, 'POST', '/api/v1/studio/profiles', {
+    kind: 'bot',
+    name: '默认模型助手',
+    bio: '未指定模型时解析默认模型',
+  })
+  assert.equal(defaultModelBotResponse.statusCode, 201, defaultModelBotResponse.body)
+  const defaultModelBot = dataOf(defaultModelBotResponse).item
+  assert.equal(defaultModelBot.modelId, 'mdl-chat')
+  targets = dataOf(await read(app, '/api/v1/studio/targets')).items
+  const defaultModelTarget = targets.find(
+    (item: any) => item.kind === 'bot' && item.id === defaultModelBot.id,
+  )
+  assert.equal(defaultModelTarget.defaultModelId, 'mdl-chat')
+  assert.equal(defaultModelTarget.models[0].id, 'mdl-chat')
+
+  // When no enabled model exists, profile creation is rejected up front.
+  const modelIds = ['mdl-chat', 'mdl-vision'] as const
+  for (const modelId of modelIds) {
+    const current = dataOf(await read(app, `/api/v1/studio/models/${modelId}`)).item
+    const disabled = await write(app, 'PATCH', `/api/v1/studio/models/${modelId}`, {
+      expectedVersion: current.version,
+      enabled: false,
+    })
+    assert.equal(disabled.statusCode, 200, disabled.body)
+  }
+  const noModelResponse = await write(app, 'POST', '/api/v1/studio/profiles', {
+    kind: 'agent',
+    name: '无模型代理',
+    bio: '无可用模型时拒绝创建',
+    harness: 'PI',
+  })
+  assert.equal(noModelResponse.statusCode, 422, noModelResponse.body)
+  assert.equal(errorCode(noModelResponse), 'MODEL_UNAVAILABLE')
+  for (const modelId of modelIds) {
+    const current = dataOf(await read(app, `/api/v1/studio/models/${modelId}`)).item
+    const enabled = await write(app, 'PATCH', `/api/v1/studio/models/${modelId}`, {
+      expectedVersion: current.version,
+      enabled: true,
+    })
+    assert.equal(enabled.statusCode, 200, enabled.body)
+  }
 
   // Update conflicts and success.
   const updateConflict = await write(app, 'PATCH', `/api/v1/studio/profiles/${bot.id}`, {
@@ -1023,4 +1081,33 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
     .prepare('SELECT 1 AS ok FROM studio_profiles WHERE id = ?')
     .get(agent.id)
   assert.equal(persistedProfile, undefined)
+})
+
+test('reply submission rejects a disabled target model before creating a turn or generation', async (context) => {
+  const root = makeTempDir('relay-studio-disabled-model-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  services.db
+    .prepare("UPDATE studio_models SET enabled = 0 WHERE id = 'mdl-chat' AND version = 1")
+    .run()
+  const response = await write(app, 'POST', '/api/v1/studio/conversations', {
+    input: {
+      clientId: 'disabled-model-reply',
+      body: 'hello disabled model',
+      target: { kind: 'model', id: 'mdl-chat', version: 1 },
+      route: 'reply',
+      projectIds: [],
+    },
+  })
+  assert.equal(response.statusCode, 422, response.body)
+  assert.equal(errorCode(response), 'MODEL_UNAVAILABLE')
+  assert.equal(
+    Number((services.db.prepare('SELECT COUNT(*) AS count FROM studio_generations').get() as { count: number }).count),
+    0,
+  )
+  assert.equal(
+    Number((services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }).count),
+    0,
+  )
 })

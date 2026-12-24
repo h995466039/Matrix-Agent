@@ -39,6 +39,12 @@ import {
 const PROVIDER_PROTOCOLS = ['openai-compatible', 'anthropic', 'gemini', 'ollama'] as const
 type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number]
 
+const OPENCODE_ENGINE_UNAVAILABLE_MESSAGE =
+  'OpenCode 工程引擎尚未开放：只读隔离未验证，不能用于 Agent 工程任务。'
+const OPENCODE_ENGINE_UNAVAILABLE_MESSAGE_EN =
+  'The OpenCode engineering engine is not enabled: read-only isolation is unverified, so it cannot run Agent engineering tasks.'
+const AGENT_DISPLAY_ONLY_FIELDS = ['command', 'args', 'cwd']
+
 const HARNESSES = ['PI', 'DSH', 'OPENCODE'] as const
 type ProfileHarness = (typeof HARNESSES)[number]
 
@@ -120,6 +126,9 @@ export interface ProfileItem {
   args?: string[]
   cwd?: string | null
   permission?: AgentPermission
+  /** Launch settings are stored for display only; V5 always uses managed engine config. */
+  launchConfigApplied?: boolean
+  displayOnlyFields?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -1026,6 +1035,59 @@ export class StudioCatalogAdminService {
       .get(modelId) as ModelRow | undefined
   }
 
+  /**
+   * Resolve an omitted profile model to an enabled catalog default. Prefer a
+   * real configured provider model over the local fixture, then the seeded
+   * default, then any enabled real/default model. Never return null: an Agent
+   * or Bot without a usable model would be accepted and only fail at reply time.
+   */
+  private resolveDefaultProfileModelId(): string {
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM studio_models m
+         WHERE m.version = (SELECT MAX(m2.version) FROM studio_models m2 WHERE m2.id = m.id)
+           AND m.enabled = 1
+         ORDER BY m.id ASC`,
+      )
+      .all() as unknown as ModelRow[]
+    // The fixed OpenCode Go model is an explicit cloud-cost choice and never a
+    // silent default for new profiles.
+    const available = rows.filter((row) => row.id !== OPENCODE_GO_MODEL_ID)
+    if (!available.length) {
+      throw new ApiError(
+        422,
+        'MODEL_UNAVAILABLE',
+        '当前没有可用模型，无法为角色解析默认模型；请先在模型设置中启用或导入模型。',
+        'No enabled model is available to resolve the profile default model; enable or import a model first.',
+        { reason: 'no_enabled_model' },
+      )
+    }
+    const real = available.find(
+      (row) => row.provider !== 'fixture' && row.provider !== OPENCODE_GO_PROVIDER,
+    )
+    const seededDefault = available.find((row) => row.id === 'mdl-chat')
+    return (real ?? seededDefault ?? available[0]!).id
+  }
+
+  private validateProfileModelRow(modelId: string): ModelRow {
+    const model = this.findLatestModelRow(modelId)
+    if (!model) {
+      invalid('modelId 引用的模型不存在。', 'modelId references an unknown model.', {
+        field: 'modelId',
+      })
+    }
+    if (!model.enabled) {
+      throw new ApiError(
+        422,
+        'MODEL_UNAVAILABLE',
+        `模型 ${modelId} 已停用，不能用于角色默认模型。`,
+        `Model ${modelId} is disabled and cannot be used as a profile default model.`,
+        { field: 'modelId', modelId, reason: 'model_disabled' },
+      )
+    }
+    return model
+  }
+
   private requireLatestModelRow(modelId: string): ModelRow {
     const row = this.findLatestModelRow(modelId)
     if (!row) throw notFound('Model', modelId)
@@ -1679,12 +1741,9 @@ export class StudioCatalogAdminService {
     let modelId: string | null = null
     if (raw.modelId !== undefined && raw.modelId !== null && raw.modelId !== '') {
       modelId = requireString(raw.modelId, 'modelId', 1, 128)
-      const model = this.findLatestModelRow(modelId)
-      if (!model) {
-        invalid('modelId 引用的模型不存在。', 'modelId references an unknown model.', {
-          field: 'modelId',
-        })
-      }
+      this.validateProfileModelRow(modelId)
+    } else {
+      modelId = this.resolveDefaultProfileModelId()
     }
     let reasoningEffort: StudioReasoningEffort | null = null
     if (
@@ -1699,6 +1758,15 @@ export class StudioCatalogAdminService {
 
     if (kind === 'agent') {
       const harness = requireEnum(raw.harness, HARNESSES, 'harness')
+      if (harness === 'OPENCODE') {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          OPENCODE_ENGINE_UNAVAILABLE_MESSAGE,
+          OPENCODE_ENGINE_UNAVAILABLE_MESSAGE_EN,
+          { field: 'harness', harness, reason: 'harness_unsupported' },
+        )
+      }
       if (raw.template !== undefined && raw.template !== null && raw.template !== '') {
         invalid('Agent 不支持 template。', 'Agents do not accept a template.', {
           field: 'template',
@@ -1869,9 +1937,15 @@ export class StudioCatalogAdminService {
         args: parseStringArray(row.args_json),
         cwd: row.cwd,
         permission: (row.permission as AgentPermission | null) ?? 'ask',
+        launchConfigApplied: false,
+        displayOnlyFields: [...AGENT_DISPLAY_ONLY_FIELDS],
       }
     }
-    return base
+    return {
+      ...base,
+      launchConfigApplied: false,
+      displayOnlyFields: [],
+    }
   }
 
   private syncProfileTarget(

@@ -34,6 +34,12 @@
   container-name: bw;
 }
 
+/* The root also carries .mt (tools.css), which declares container-name: mt.
+ * Keep the browser's own named container so its responsive queries apply. */
+.bw.mt {
+  container-name: bw;
+}
+
 .bw,
 .bw *,
 .bw *::before,
@@ -189,6 +195,63 @@
   min-width: 120px;
 }
 
+.bw .bw-select {
+  min-width: 0;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--bw-hairline);
+  border-radius: 7px;
+  background: var(--bw-base);
+  color: var(--bw-fg);
+  font-size: 12.5px;
+}
+
+.bw .bw-select:focus-visible {
+  outline: 2px solid var(--bw-accent);
+  outline-offset: 1px;
+}
+
+.bw .bw-select:disabled {
+  opacity: 0.55;
+}
+
+.bw .bw-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--bw-text);
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.bw .bw-check input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--bw-accent);
+}
+
+.bw .bw-check input:disabled {
+  opacity: 0.5;
+}
+
+.bw .bw-start-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.bw .bw-input-profile-key {
+  flex: 1 1 140px;
+  width: auto;
+}
+
 /* ----- start / unavailable / closed-empty panels -------------------------- */
 
 .bw .bw-start-wrap {
@@ -209,7 +272,7 @@
   width: min(640px, 100%);
   padding: 18px 18px 16px;
   border: 1px solid var(--bw-line);
-  border-radius: 14px;
+  border-radius: 10px;
   background: var(--bw-panel);
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
 }
@@ -226,10 +289,11 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--bw-accent) 15%, transparent);
+  width: 42px;
+  height: 42px;
+  border: 1px solid color-mix(in srgb, var(--bw-accent) 22%, var(--bw-line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bw-accent) 10%, var(--bw-panel));
   color: var(--bw-accent);
 }
 
@@ -299,6 +363,18 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--bw-danger) 7%, var(--bw-panel));
   color: var(--bw-danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.bw .bw-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-color: color-mix(in srgb, var(--bw-ok) 28%, var(--bw-line));
+  background: color-mix(in srgb, var(--bw-ok) 7%, var(--bw-panel));
+  color: var(--bw-ok);
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -494,12 +570,100 @@
   background: color-mix(in srgb, var(--bw-danger) 14%, transparent);
 }
 
+.bw .bw-info .bw-alert-close:hover {
+  background: color-mix(in srgb, var(--bw-ok) 14%, transparent);
+}
+
+/* ----- browser tabs strip ------------------------------------------------ */
+
+.bw .bw-pagetabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 4px;
+  min-width: 0;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--bw-line);
+  background: color-mix(in srgb, var(--bw-panel) 82%, var(--bw-base));
+}
+
+.bw .bw-pagetab {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(230px, 100%);
+  border: 1px solid var(--bw-hairline);
+  border-radius: 7px;
+  background: var(--bw-base);
+  color: var(--bw-muted);
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.bw .bw-pagetab.is-active {
+  border-color: color-mix(in srgb, var(--bw-accent) 42%, var(--bw-hairline));
+  background: color-mix(in srgb, var(--bw-accent) 8%, var(--bw-base));
+  color: var(--bw-fg);
+  box-shadow: inset 0 -2px 0 var(--bw-accent);
+}
+
+.bw .bw-pagetab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 27px;
+  padding: 3px 4px 3px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.bw .bw-pagetab-main:disabled {
+  opacity: 0.6;
+}
+
+.bw .bw-pagetab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bw .bw-pagetab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--bw-muted);
+}
+
+.bw .bw-pagetab-close:hover:not(:disabled) {
+  background: var(--bw-hover);
+  color: var(--bw-fg);
+}
+
+.bw .bw-pagetab-close:disabled {
+  opacity: 0.35;
+}
+
 /* ----- body layout -------------------------------------------------------- */
 
 .bw .bw-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
   align-items: start;
+  align-content: start;
   gap: 10px;
   flex: 1 1 auto;
   min-width: 0;
@@ -561,6 +725,11 @@
   background: color-mix(in srgb, var(--bw-fg) 3%, transparent);
 }
 
+.bw .bw-stage.is-picking {
+  border-color: var(--bw-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bw-accent) 18%, transparent);
+}
+
 .bw .bw-canvas {
   display: block;
   width: 100%;
@@ -570,6 +739,10 @@
   user-select: none;
   -webkit-user-drag: none;
   touch-action: manipulation;
+}
+
+.bw .bw-canvas.is-picking {
+  cursor: cell;
 }
 
 .bw .bw-stage-empty {
@@ -714,6 +887,28 @@
 
 .bw .bw-chip:disabled {
   opacity: 0.45;
+}
+
+.bw .bw-profile-row {
+  padding-top: 6px;
+  border-top: 1px solid var(--bw-line);
+}
+
+.bw .bw-profile-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 21px;
+  padding: 1px 7px;
+  border: 1px solid var(--bw-hairline);
+  border-radius: 999px;
+  background: var(--bw-base);
+  color: var(--bw-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.bw .bw-profile-row .bw-btn {
+  margin-left: auto;
 }
 
 /* ----- Console / Network side panel -------------------------------------- */
@@ -1020,6 +1215,181 @@
   white-space: nowrap;
 }
 
+/* ----- element snapshot panel -------------------------------------------- */
+
+.bw .bw-element-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 6px 6px;
+}
+
+.bw .bw-element-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bw .bw-element-tag {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--bw-accent);
+  font-family: var(--bw-mono);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bw .bw-element-time {
+  flex: none;
+  color: var(--bw-muted);
+  font-family: var(--bw-mono);
+  font-size: 10px;
+}
+
+.bw .bw-element-meta {
+  min-width: 0;
+  color: var(--bw-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.bw .bw-element-url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bw .bw-element-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--bw-line);
+  border-radius: 7px;
+  background: var(--bw-base);
+  color: var(--bw-muted);
+  font-size: 11px;
+}
+
+.bw .bw-element-box code {
+  min-width: 0;
+  color: var(--bw-fg);
+  font-family: var(--bw-mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.bw .bw-element-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bw .bw-element-label {
+  color: var(--bw-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.bw .bw-element-text {
+  max-height: 96px;
+  padding: 6px 7px;
+  border: 1px solid var(--bw-line);
+  border-radius: 7px;
+  background: var(--bw-base);
+  color: var(--bw-fg);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bw .bw-element-html {
+  max-height: 130px;
+  margin: 0;
+  padding: 6px 7px;
+  border: 1px solid var(--bw-line);
+  border-radius: 7px;
+  background: var(--bw-base);
+  color: var(--bw-fg);
+  font-family: var(--bw-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bw .bw-element-attrs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.bw .bw-element-attr {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--bw-line);
+  border-radius: 6px;
+  background: var(--bw-base);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.bw .bw-element-attr code {
+  flex: none;
+  color: var(--bw-blue);
+  font-family: var(--bw-mono);
+}
+
+.bw .bw-element-attr span {
+  min-width: 0;
+  color: var(--bw-text);
+  overflow-wrap: anywhere;
+}
+
+.bw .bw-excerpt {
+  width: 100%;
+  min-height: 78px;
+  padding: 6px 7px;
+  border: 1px solid var(--bw-hairline);
+  border-radius: 7px;
+  background: var(--bw-base);
+  color: var(--bw-fg);
+  font-family: var(--bw-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.bw .bw-excerpt:focus {
+  border-color: var(--bw-accent);
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bw-accent) 20%, transparent);
+}
+
+.bw .bw-element-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
 /* ----- responsive container layout --------------------------------------- */
 
 @container bw (min-width: 760px) {
@@ -1050,11 +1420,55 @@
     padding: 8px 8px 12px;
   }
 
+  .bw .bw-records {
+    max-height: 240px;
+  }
+
+  .bw .bw-pagetabs {
+    padding: 5px 8px;
+  }
+
+  .bw .bw-pagetab {
+    max-width: 100%;
+  }
+}
+
+@container bw (max-width: 420px) {
   .bw .bw-input-key {
     flex: 1 1 100%;
   }
 
-  .bw .bw-records {
-    max-height: 240px;
+  .bw .bw-start-profile .bw-select,
+  .bw .bw-start-profile .bw-check {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .bw .bw-start-row {
+    flex-wrap: wrap;
+  }
+
+  .bw .bw-start-row .bw-btn {
+    width: 100%;
+  }
+
+  .bw .bw-profile-row .bw-btn {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bw,
+  .bw *,
+  .bw *::before,
+  .bw *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .bw .bw-spin {
+    animation: none;
   }
 }

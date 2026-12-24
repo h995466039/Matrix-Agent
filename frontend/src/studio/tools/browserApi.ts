@@ -74,10 +74,51 @@ export function isBrowserUnavailableError(error: unknown): boolean {
 }
 
 export type BrowserSessionState = 'open' | 'closed'
+export type BrowserProfileMode = 'ephemeral' | 'persistent'
+export type BrowserProfileScope = 'conversation' | 'project'
 
 export interface BrowserViewport {
   width: number
   height: number
+}
+
+export interface BrowserTabView {
+  tabId: string
+  title: string
+  url: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  active: boolean
+  createdAt: string
+}
+
+export interface BrowserProfileView {
+  mode: BrowserProfileMode
+  scope: BrowserProfileScope
+  key: string | null
+  persistent: boolean
+  keepOnClose: boolean
+  retained: boolean
+}
+
+export interface BrowserElementBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface BrowserElementSnapshot {
+  tabId: string
+  url: string
+  title: string
+  tag: string
+  text: string
+  outerHTML: string
+  attributes: Record<string, string>
+  boundingBox: BrowserElementBox
+  capturedAt: string
 }
 
 export interface BrowserView {
@@ -94,6 +135,11 @@ export interface BrowserView {
   createdAt: string
   updatedAt: string
   closedAt: string | null
+  tabs: BrowserTabView[]
+  activeTabId: string | null
+  profile: BrowserProfileView
+  selectedElement: BrowserElementSnapshot | null
+  localPreviewOrigin: string | null
 }
 
 export type BrowserConsoleLevel = 'debug' | 'log' | 'info' | 'warning' | 'error'
@@ -102,6 +148,7 @@ export interface BrowserConsoleRecord {
   seq: number
   kind: 'console'
   pageRevision: number
+  tabId?: string
   level: BrowserConsoleLevel
   text: string
   url: string | null
@@ -114,6 +161,7 @@ export interface BrowserNetworkRecord {
   seq: number
   kind: 'network'
   pageRevision: number
+  tabId?: string
   url: string
   method: string
   resourceType: string | null
@@ -137,7 +185,7 @@ export interface BrowserRecordsResult {
 }
 
 export type BrowserActionPayload =
-  | { action: 'navigate'; url: string }
+  | { action: 'navigate'; url: string; allowLocalPreview?: boolean }
   | { action: 'back' }
   | { action: 'forward' }
   | { action: 'reload' }
@@ -146,8 +194,20 @@ export type BrowserActionPayload =
   | { action: 'type'; text: string }
   | { action: 'key'; key: string }
   | { action: 'scroll'; x?: number; y?: number; deltaX?: number; deltaY?: number }
+  | { action: 'inspect'; x: number; y: number }
+  | { action: 'newTab'; url?: string; allowLocalPreview?: boolean }
+  | { action: 'switchTab'; tabId: string }
+  | { action: 'closeTab'; tabId?: string }
 
 export type BrowserActionRequest = BrowserActionPayload & { pageRevision: number }
+
+export interface BrowserCreateOptions {
+  profileMode?: BrowserProfileMode
+  profileScope?: BrowserProfileScope
+  projectId?: string
+  keepProfileOnClose?: boolean
+  allowLocalPreview?: boolean
+}
 
 interface Envelope<T> {
   ok?: boolean
@@ -247,8 +307,19 @@ export interface BrowserScreenshot {
 }
 
 export const browserApi = {
-  create(conversationId: string, url: string): Promise<BrowserView> {
-    return write<BrowserView>('POST', conversationBase(conversationId), { url })
+  create(conversationId: string, url: string, options: BrowserCreateOptions = {}): Promise<BrowserView> {
+    const payload: Record<string, unknown> = { url }
+    if (options.profileMode) payload.profileMode = options.profileMode
+    if (options.profileScope) payload.profileScope = options.profileScope
+    if (options.keepProfileOnClose !== undefined) payload.keepProfileOnClose = options.keepProfileOnClose
+    if (options.allowLocalPreview !== undefined) payload.allowLocalPreview = options.allowLocalPreview
+    if (options.profileScope === 'project' || options.projectId) {
+      payload.scope = {
+        conversationId,
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+      }
+    }
+    return write<BrowserView>('POST', conversationBase(conversationId), payload)
   },
 
   get(conversationId: string, browserId: string): Promise<BrowserView> {
@@ -263,8 +334,20 @@ export const browserApi = {
     )
   },
 
-  close(conversationId: string, browserId: string): Promise<BrowserView> {
-    return write<BrowserView>('DELETE', `${conversationBase(conversationId)}/${enc(browserId)}`)
+  close(
+    conversationId: string,
+    browserId: string,
+    options: { keepProfile?: boolean } = {},
+  ): Promise<BrowserView> {
+    const query = options.keepProfile === undefined ? '' : qs({ keepProfile: options.keepProfile ? '1' : '0' })
+    return write<BrowserView>('DELETE', `${conversationBase(conversationId)}/${enc(browserId)}${query}`)
+  },
+
+  clearProfileData(conversationId: string, browserId: string): Promise<BrowserView> {
+    return write<BrowserView>(
+      'DELETE',
+      `${conversationBase(conversationId)}/${enc(browserId)}/profile`,
+    )
   },
 
   records(

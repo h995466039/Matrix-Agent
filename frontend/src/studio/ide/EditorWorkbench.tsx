@@ -9,19 +9,27 @@ import {
 } from 'react'
 import {
   AlertTriangle,
+  AlignLeft,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
   FileCode,
+  FilePlus,
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   GitBranch,
+  Keyboard,
   LoaderCircle,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Save,
+  SaveAll,
   Search,
+  Trash2,
   X,
 } from 'lucide-react'
 import type { EditorProps } from '@monaco-editor/react'
@@ -37,8 +45,11 @@ import {
   useToolToast,
 } from '../tools/shared'
 import {
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
   listWorkspaceTree,
   readWorkspaceFile,
+  renameWorkspaceEntry,
   saveWorkspaceFile,
   searchWorkspaceFiles,
   workspaceErrorInfo,
@@ -157,6 +168,70 @@ function defineMatrixThemes(monaco: Monaco): void {
   })
 }
 
+let languagesConfigured = false
+
+/**
+ * Enable Monaco's built-in language services (diagnostics, completion, hover,
+ * definitions, formatting) for the languages supported by the local workers.
+ * No language server or network request is involved.
+ */
+function configureMonacoLanguages(monaco: Monaco): void {
+  if (languagesConfigured) return
+  languagesConfigured = true
+  const ts = monaco.typescript
+  if (ts) {
+    ts.typescriptDefaults.setCompilerOptions({
+      allowNonTsExtensions: true,
+      target: ts.ScriptTarget.ES2020,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeJs,
+      jsx: ts.JsxEmit.React,
+      noEmit: true,
+      strict: true,
+      skipLibCheck: true,
+    })
+    ts.typescriptDefaults.setDiagnosticsOptions({
+      noSemanticValidation: false,
+      noSyntaxValidation: false,
+      onlyVisible: false,
+    })
+    ts.typescriptDefaults.setEagerModelSync(true)
+    ts.javascriptDefaults.setCompilerOptions({
+      allowNonTsExtensions: true,
+      allowJs: true,
+      checkJs: true,
+      target: ts.ScriptTarget.ES2020,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeJs,
+      jsx: ts.JsxEmit.React,
+      noEmit: true,
+      strict: false,
+      skipLibCheck: true,
+    })
+    ts.javascriptDefaults.setDiagnosticsOptions({
+      noSemanticValidation: false,
+      noSyntaxValidation: false,
+      onlyVisible: false,
+    })
+    ts.javascriptDefaults.setEagerModelSync(true)
+  }
+  const json = monaco.json
+  if (json) {
+    json.jsonDefaults.setDiagnosticsOptions({
+      validate: true,
+      allowComments: false,
+      enableSchemaRequest: false,
+      schemas: [],
+    })
+  }
+  const css = monaco.css
+  if (css) {
+    css.cssDefaults.setOptions({ validate: true })
+    css.scssDefaults.setOptions({ validate: true })
+    css.lessDefaults.setOptions({ validate: true })
+  }
+}
+
 /** Loads Monaco, its workers and language grammars only after a file is opened. */
 function loadMonacoRuntime(): Promise<MonacoRuntime> {
   if (runtimePromise) return runtimePromise
@@ -189,6 +264,7 @@ function loadMonacoRuntime(): Promise<MonacoRuntime> {
     const reactModule = reactMonaco as unknown as ReactMonacoModule
     reactModule.loader?.config({ monaco })
     defineMatrixThemes(monaco)
+    configureMonacoLanguages(monaco)
     return { Editor: reactModule.Editor, monaco }
   })().catch((error) => {
     runtimePromise = null
@@ -374,6 +450,75 @@ interface OpenFailure {
   info: WorkspaceErrorInfo
 }
 
+type EntryFormMode = 'create-file' | 'create-folder' | 'rename'
+
+interface EntryFormState {
+  mode: EntryFormMode
+  value: string
+  targetPath?: string
+  targetKind?: 'file' | 'directory'
+}
+
+interface DeleteTarget {
+  path: string
+  kind: 'file' | 'directory'
+  recursive: boolean
+}
+
+interface MarkerSummary {
+  errors: number
+  warnings: number
+  infos: number
+}
+
+const EMPTY_MARKERS: MarkerSummary = { errors: 0, warnings: 0, infos: 0 }
+
+const FORMATTABLE_LANGUAGES = new Set([
+  'typescript',
+  'javascript',
+  'json',
+  'css',
+  'scss',
+  'less',
+  'html',
+])
+
+const EDITOR_SHORTCUTS: Array<{ keys: string; label: string }> = [
+  { keys: 'Ctrl/⌘ + S', label: '保存当前文件' },
+  { keys: 'Ctrl/⌘ + Shift + S', label: '保存全部未保存文件' },
+  { keys: 'Ctrl/⌘ + P', label: '搜索并打开文件' },
+  { keys: 'Ctrl/⌘ + F', label: '查找' },
+  { keys: 'Ctrl/⌘ + H', label: '查找并替换' },
+  { keys: 'Shift + Alt + F', label: '格式化文档（内置语言服务）' },
+  { keys: 'Ctrl + Space', label: '触发补全建议' },
+  { keys: 'F12', label: '转到定义' },
+  { keys: 'F2', label: '重命名符号（内置语言服务）' },
+  { keys: 'Esc', label: '关闭查找框、浮层或对话框' },
+]
+
+function directoryChainForEntry(entryPath: string, includeSelf: boolean): string[] {
+  const parts = entryPath.split('/')
+  const directories = ['']
+  const count = includeSelf ? parts.length : parts.length - 1
+  for (let index = 1; index <= count; index += 1) {
+    directories.push(parts.slice(0, index).join('/'))
+  }
+  return directories
+}
+
+function parentDirectoryOf(entryPath: string): string {
+  const index = entryPath.lastIndexOf('/')
+  return index >= 0 ? entryPath.slice(0, index) : ''
+}
+
+function isUnderPath(candidate: string, basePath: string): boolean {
+  return candidate === basePath || candidate.startsWith(`${basePath}/`)
+}
+
+function sameMarkerSummary(left: MarkerSummary, right: MarkerSummary): boolean {
+  return left.errors === right.errors && left.warnings === right.warnings && left.infos === right.infos
+}
+
 function emptyProjectState(): ProjectWorkspaceState {
   return { workspace: null, dirs: {}, expanded: {}, tabs: [], activePath: null }
 }
@@ -463,9 +608,12 @@ interface TreeProps {
   activePath: string | null
   openPaths: Set<string>
   dirtyPaths: Set<string>
+  readOnly: boolean
   onToggleDir: (dirPath: string) => void
   onOpenFile: (entry: WorkspaceEntry) => void
   onRetryDir: (dirPath: string) => void
+  onRename: (entry: { path: string; kind: 'file' | 'directory' }) => void
+  onDelete: (entry: { path: string; kind: 'file' | 'directory' }) => void
 }
 
 function IdeTree({
@@ -476,9 +624,12 @@ function IdeTree({
   activePath,
   openPaths,
   dirtyPaths,
+  readOnly,
   onToggleDir,
   onOpenFile,
   onRetryDir,
+  onRename,
+  onDelete,
 }: TreeProps) {
   return (
     <ul className="ide-tree" role={depth === 0 ? 'tree' : 'group'} aria-label={depth === 0 ? '工作树文件' : undefined}>
@@ -488,28 +639,52 @@ function IdeTree({
           const open = expanded[entry.path] === true
           const dirState = dirs[entry.path]
           return (
-            <li key={entry.path} role="none">
-              <button
-                type="button"
-                role="treeitem"
-                className="ide-tree-row is-dir"
-                style={padding}
-                aria-expanded={open}
-                title={entry.path}
-                onClick={() => onToggleDir(entry.path)}
-              >
-                {open ? (
-                  <ChevronDown size={13} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={13} aria-hidden="true" />
-                )}
-                {open ? (
-                  <FolderOpen size={14} aria-hidden="true" />
-                ) : (
-                  <Folder size={14} aria-hidden="true" />
-                )}
-                <span className="ellipsis">{entry.name}</span>
-              </button>
+            <li key={entry.path} role="none" className="ide-tree-item">
+              <div className="ide-tree-row-wrap">
+                <button
+                  type="button"
+                  role="treeitem"
+                  className="ide-tree-row is-dir"
+                  style={padding}
+                  aria-expanded={open}
+                  title={entry.path}
+                  onClick={() => onToggleDir(entry.path)}
+                >
+                  {open ? (
+                    <ChevronDown size={13} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={13} aria-hidden="true" />
+                  )}
+                  {open ? (
+                    <FolderOpen size={14} aria-hidden="true" />
+                  ) : (
+                    <Folder size={14} aria-hidden="true" />
+                  )}
+                  <span className="ellipsis">{entry.name}</span>
+                </button>
+                {!readOnly ? (
+                  <span className="ide-tree-actions">
+                    <button
+                      type="button"
+                      className="ide-tree-action"
+                      aria-label={`重命名 ${entry.path}`}
+                      title="重命名"
+                      onClick={() => onRename({ path: entry.path, kind: 'directory' })}
+                    >
+                      <Pencil size={12} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ide-tree-action is-danger"
+                      aria-label={`删除 ${entry.path}`}
+                      title="删除"
+                      onClick={() => onDelete({ path: entry.path, kind: 'directory' })}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                ) : null}
+              </div>
               {open ? (
                 <div role="group">
                   {!dirState || (!dirState.loaded && dirState.loading) ? (
@@ -547,9 +722,12 @@ function IdeTree({
                           activePath={activePath}
                           openPaths={openPaths}
                           dirtyPaths={dirtyPaths}
+                          readOnly={readOnly}
                           onToggleDir={onToggleDir}
                           onOpenFile={onOpenFile}
                           onRetryDir={onRetryDir}
+                          onRename={onRename}
+                          onDelete={onDelete}
                         />
                       )}
                       {dirState.truncated ? (
@@ -568,22 +746,46 @@ function IdeTree({
         const unsupported = entry.supported === false
         const FileIcon = isCodeLike(entry.path) ? FileCode : FileText
         return (
-          <li key={entry.path} role="none">
-            <button
-              type="button"
-              role="treeitem"
-              className={`ide-tree-row is-file${active ? ' is-active' : ''}${unsupported ? ' is-unsupported' : ''}${openPaths.has(entry.path) ? ' is-open' : ''}`}
-              style={padding}
-              aria-current={active ? 'true' : undefined}
-              title={unsupported ? `${entry.path} · 不支持在编辑器中打开` : entry.path}
-              onClick={() => onOpenFile(entry)}
-            >
-              <FileIcon size={14} aria-hidden="true" />
-              <span className="ellipsis">{entry.name}</span>
-              {dirtyPaths.has(entry.path) ? (
-                <span className="ide-dirty-dot" aria-label="未保存" title="未保存" />
+          <li key={entry.path} role="none" className="ide-tree-item">
+            <div className="ide-tree-row-wrap">
+              <button
+                type="button"
+                role="treeitem"
+                className={`ide-tree-row is-file${active ? ' is-active' : ''}${unsupported ? ' is-unsupported' : ''}${openPaths.has(entry.path) ? ' is-open' : ''}`}
+                style={padding}
+                aria-current={active ? 'true' : undefined}
+                title={unsupported ? `${entry.path} · 不支持在编辑器中打开` : entry.path}
+                onClick={() => onOpenFile(entry)}
+              >
+                <FileIcon size={14} aria-hidden="true" />
+                <span className="ellipsis">{entry.name}</span>
+                {dirtyPaths.has(entry.path) ? (
+                  <span className="ide-dirty-dot" aria-label="未保存" title="未保存" />
+                ) : null}
+              </button>
+              {!readOnly ? (
+                <span className="ide-tree-actions">
+                  <button
+                    type="button"
+                    className="ide-tree-action"
+                    aria-label={`重命名 ${entry.path}`}
+                    title="重命名"
+                    onClick={() => onRename({ path: entry.path, kind: 'file' })}
+                  >
+                    <Pencil size={12} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="ide-tree-action is-danger"
+                    aria-label={`删除 ${entry.path}`}
+                    title="删除"
+                    onClick={() => onDelete({ path: entry.path, kind: 'file' })}
+                  >
+                    <Trash2 size={12} aria-hidden="true" />
+                  </button>
+                </span>
               ) : null}
-            </button>
+            </div>
           </li>
         )
       })}
@@ -607,6 +809,16 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const [runtime, setRuntime] = useState<MonacoRuntime | null>(null)
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
   const [runtimeAttempt, setRuntimeAttempt] = useState(0)
+  const [markers, setMarkers] = useState<MarkerSummary>(EMPTY_MARKERS)
+  const [refreshing, setRefreshing] = useState(false)
+  const [selectedDirPrefix, setSelectedDirPrefix] = useState('')
+  const [entryForm, setEntryForm] = useState<EntryFormState | null>(null)
+  const [entryFormError, setEntryFormError] = useState<string | null>(null)
+  const [entryFormBusy, setEntryFormBusy] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
 
   const projectStatesRef = useRef(projectStates)
   projectStatesRef.current = projectStates
@@ -618,6 +830,31 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const searchSeqRef = useRef(0)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const saveRef = useRef<() => void>(() => {})
+  const saveAllRef = useRef<() => void>(() => {})
+  const formatRef = useRef<() => void>(() => {})
+  const editorRef = useRef<MonacoApi.editor.IStandaloneCodeEditor | null>(null)
+  const monacoRef = useRef<Monaco | null>(null)
+
+  const refreshMarkers = useCallback(() => {
+    const editor = editorRef.current
+    const monaco = monacoRef.current
+    const model = editor?.getModel()
+    if (!editor || !monaco || !model) {
+      setMarkers((previous) => (sameMarkerSummary(previous, EMPTY_MARKERS) ? previous : EMPTY_MARKERS))
+      return
+    }
+    const current = monaco.editor.getModelMarkers({ resource: model.uri })
+    let errors = 0
+    let warnings = 0
+    let infos = 0
+    for (const marker of current) {
+      if (marker.severity === monaco.MarkerSeverity.Error) errors += 1
+      else if (marker.severity === monaco.MarkerSeverity.Warning) warnings += 1
+      else if (marker.severity === monaco.MarkerSeverity.Info) infos += 1
+    }
+    const next = { errors, warnings, infos }
+    setMarkers((previous) => (sameMarkerSummary(previous, next) ? previous : next))
+  }, [])
 
   const updateProject = useCallback(
     (pid: string, updater: (state: ProjectWorkspaceState) => ProjectWorkspaceState) => {
@@ -706,10 +943,63 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     setFileError(null)
     setSearchQuery('')
     setSearch({ loading: false, error: null, items: [], truncated: false })
+    setSelectedDirPrefix('')
+    setEntryForm(null)
+    setEntryFormError(null)
+    setDeleteTarget(null)
+    setDeleteError(null)
+    setMarkers(EMPTY_MARKERS)
     searchSeqRef.current += 1
     if (!projectId) return
     void loadDirectory(projectId, '')
   }, [projectId, loadDirectory])
+
+  const activePathForMarkers = projectId ? projectStates[projectId]?.activePath ?? null : null
+
+  // Recompute the active model's Monaco markers when the visible file changes.
+  useEffect(() => {
+    if (!runtime) return
+    const timer = window.setTimeout(refreshMarkers, 40)
+    return () => window.clearTimeout(timer)
+  }, [activePathForMarkers, runtime, refreshMarkers])
+
+  // Recompute markers whenever Monaco publishes new diagnostics.
+  useEffect(() => {
+    if (!runtime) return
+    const disposable = runtime.monaco.editor.onDidChangeMarkers(() => refreshMarkers())
+    refreshMarkers()
+    return () => disposable.dispose()
+  }, [runtime, refreshMarkers])
+
+  // Warn before leaving the page while any draft has unsaved changes.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const hasDirty = Object.values(projectStatesRef.current).some((state) =>
+        state.tabs.some((tab) => !tab.loading && tab.content !== tab.savedContent),
+      )
+      if (!hasDirty) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [])
+
+  // Escape closes the top-most IDE dialog.
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (deleteTarget && !deleteBusy) {
+        event.preventDefault()
+        setDeleteTarget(null)
+      } else if (helpOpen) {
+        event.preventDefault()
+        setHelpOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+  }, [deleteTarget, deleteBusy, helpOpen])
 
   // Debounced file search / quick open.
   useEffect(() => {
@@ -829,6 +1119,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
 
   const toggleDirectory = useCallback(
     (pid: string, dirPath: string) => {
+      setSelectedDirPrefix(dirPath ? `${dirPath}/` : '')
       const currentlyOpen = projectStatesRef.current[pid]?.expanded[dirPath] === true
       updateProject(pid, (state) => ({
         ...state,
@@ -844,6 +1135,40 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       void loadDirectory(pid, dirPath, true)
     },
     [loadDirectory],
+  )
+
+  const collectLoadedDirectories = useCallback((pid: string, includeExpanded = true): string[] => {
+    const state = projectStatesRef.current[pid]
+    const targets = new Set<string>([''])
+    if (!state) return Array.from(targets)
+    for (const [dirPath, dirState] of Object.entries(state.dirs)) {
+      if (dirState.loaded || dirPath === '') targets.add(dirPath)
+    }
+    if (includeExpanded) {
+      for (const [dirPath, open] of Object.entries(state.expanded)) {
+        if (open) targets.add(dirPath)
+      }
+    }
+    return Array.from(targets)
+  }, [])
+
+  const refreshDirectories = useCallback(
+    async (pid: string, paths?: string[]) => {
+      const targets =
+        paths && paths.length > 0
+          ? Array.from(new Set<string>(['', ...paths]))
+          : collectLoadedDirectories(pid)
+      await Promise.all(targets.map((dirPath) => loadDirectory(pid, dirPath, true)))
+    },
+    [collectLoadedDirectories, loadDirectory],
+  )
+
+  const refreshTree = useCallback(
+    (pid: string) => {
+      setRefreshing(true)
+      void refreshDirectories(pid).finally(() => setRefreshing(false))
+    },
+    [refreshDirectories],
   )
 
   const closeTab = useCallback(
@@ -894,7 +1219,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       if (!tab || tab.loading || tab.saving) return
       const reloadKey = `${pid}\u0000${filePath}`
       if (reloadingRef.current.has(reloadKey)) return
-      if (!tab.error && tab.content !== tab.savedContent) {
+      if (!tab.loading && tab.content !== tab.savedContent) {
         const confirmed =
           typeof window === 'undefined'
             ? true
@@ -988,13 +1313,270 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     [conversationId, patchTab, replayReadOnly, toast, updateProject],
   )
 
+  const saveAllTabs = useCallback(
+    async (pid: string) => {
+      if (replayReadOnly) return
+      const state = projectStatesRef.current[pid]
+      const targets = (state?.tabs ?? []).filter(
+        (tab) => !tab.loading && !tab.saving && tab.content !== tab.savedContent,
+      )
+      if (targets.length === 0) return
+      let skippedConflict = false
+      for (const tab of targets) {
+        if (tab.error?.conflict) {
+          skippedConflict = true
+          continue
+        }
+        await saveTab(pid, tab.path)
+      }
+      if (skippedConflict) {
+        toast.info('部分文件未保存', '存在保存冲突的文件需要先重新加载后再保存。')
+      }
+    },
+    [replayReadOnly, saveTab, toast],
+  )
+
+  const refreshAfterCreate = useCallback(
+    async (pid: string, entryPath: string, kind: 'file' | 'directory') => {
+      const chain = directoryChainForEntry(entryPath, kind === 'directory')
+      updateProject(pid, (state) => {
+        const expanded = { ...state.expanded }
+        for (const dirPath of chain) {
+          if (dirPath) expanded[dirPath] = true
+        }
+        return { ...state, expanded }
+      })
+      await Promise.all(chain.map((dirPath) => loadDirectory(pid, dirPath, true)))
+    },
+    [loadDirectory, updateProject],
+  )
+
+  const applyRenamedEntry = useCallback(
+    async (pid: string, oldPath: string, newPath: string, kind: 'file' | 'directory') => {
+      const mapPath = (value: string) =>
+        value === oldPath
+          ? newPath
+          : isUnderPath(value, oldPath)
+            ? `${newPath}${value.slice(oldPath.length)}`
+            : value
+      const ancestorDirs = directoryChainForEntry(newPath, kind === 'directory')
+      const targets = new Set<string>(collectLoadedDirectories(pid).map(mapPath))
+      for (const dirPath of ancestorDirs) targets.add(dirPath)
+      targets.add('')
+      updateProject(pid, (state) => {
+        const tabs = state.tabs.map((tab) => {
+          const nextPath = mapPath(tab.path)
+          return nextPath === tab.path ? tab : { ...tab, path: nextPath }
+        })
+        const expanded: Record<string, boolean> = {}
+        for (const [key, value] of Object.entries(state.expanded)) expanded[mapPath(key)] = value
+        for (const dirPath of ancestorDirs) {
+          if (dirPath) expanded[dirPath] = true
+        }
+        const dirs: Record<string, DirState> = {}
+        for (const [key, value] of Object.entries(state.dirs)) dirs[mapPath(key)] = value
+        return {
+          ...state,
+          tabs,
+          activePath: state.activePath ? mapPath(state.activePath) : null,
+          expanded,
+          dirs,
+        }
+      })
+      const oldPrefixKey = `${pid}\u0000${oldPath}`
+      for (const key of Array.from(loadedDirRef.current)) {
+        if (key === oldPrefixKey || key.startsWith(`${oldPrefixKey}/`)) loadedDirRef.current.delete(key)
+      }
+      await Promise.all(Array.from(targets).map((dirPath) => loadDirectory(pid, dirPath, true)))
+    },
+    [collectLoadedDirectories, loadDirectory, updateProject],
+  )
+
+  const applyDeletedEntry = useCallback(
+    async (pid: string, deletedPath: string, kind: 'file' | 'directory') => {
+      const inDeletedSubtree = (candidate: string) =>
+        kind === 'directory' && isUnderPath(candidate, deletedPath)
+      const matchesDeleted = (candidate: string) =>
+        kind === 'directory' ? isUnderPath(candidate, deletedPath) : candidate === deletedPath
+      const targets = new Set<string>(
+        collectLoadedDirectories(pid).filter((dirPath) => !inDeletedSubtree(dirPath)),
+      )
+      targets.add('')
+      targets.add(parentDirectoryOf(deletedPath))
+      const exactLoadedKey = `${pid}\u0000${deletedPath}`
+      for (const key of Array.from(loadedDirRef.current)) {
+        if (key === exactLoadedKey || (kind === 'directory' && key.startsWith(`${exactLoadedKey}/`))) {
+          loadedDirRef.current.delete(key)
+        }
+      }
+      updateProject(pid, (state) => {
+        const oldIndex = state.activePath
+          ? state.tabs.findIndex((tab) => tab.path === state.activePath)
+          : -1
+        const tabs = state.tabs.filter((tab) => !matchesDeleted(tab.path))
+        let activePath = state.activePath
+        if (activePath && matchesDeleted(activePath)) {
+          const fallback = tabs[Math.min(Math.max(oldIndex, 0), tabs.length - 1)]
+          activePath = fallback?.path ?? null
+        } else if (activePath && !tabs.some((tab) => tab.path === activePath)) {
+          activePath = tabs[tabs.length - 1]?.path ?? null
+        }
+        const expanded: Record<string, boolean> = {}
+        for (const [key, value] of Object.entries(state.expanded)) {
+          if (!inDeletedSubtree(key)) expanded[key] = value
+        }
+        const dirs: Record<string, DirState> = {}
+        for (const [key, value] of Object.entries(state.dirs)) {
+          if (!inDeletedSubtree(key)) dirs[key] = value
+        }
+        return { ...state, tabs, activePath, expanded, dirs }
+      })
+      await Promise.all(Array.from(targets).map((dirPath) => loadDirectory(pid, dirPath, true)))
+    },
+    [collectLoadedDirectories, loadDirectory, updateProject],
+  )
+
+  const openCreateForm = useCallback(
+    (kind: 'file' | 'directory') => {
+      if (!projectId || replayReadOnly) return
+      let prefix = selectedDirPrefix
+      if (!prefix) {
+        const current = projectStatesRef.current[projectId]
+        const activePath = current?.activePath
+        if (activePath) {
+          const parent = parentDirectoryOf(activePath)
+          prefix = parent ? `${parent}/` : ''
+        }
+      }
+      setEntryForm({ mode: kind === 'file' ? 'create-file' : 'create-folder', value: prefix })
+      setEntryFormError(null)
+    },
+    [projectId, replayReadOnly, selectedDirPrefix],
+  )
+
+  const openRenameForm = useCallback(
+    (entry: { path: string; kind: 'file' | 'directory' }) => {
+      if (!projectId || replayReadOnly) return
+      setEntryForm({
+        mode: 'rename',
+        value: entry.path,
+        targetPath: entry.path,
+        targetKind: entry.kind,
+      })
+      setEntryFormError(null)
+    },
+    [projectId, replayReadOnly],
+  )
+
+  const openDeleteDialog = useCallback(
+    (entry: { path: string; kind: 'file' | 'directory' }) => {
+      if (!projectId || replayReadOnly) return
+      setDeleteTarget({ path: entry.path, kind: entry.kind, recursive: false })
+      setDeleteError(null)
+    },
+    [projectId, replayReadOnly],
+  )
+
+  const submitEntryForm = useCallback(async () => {
+    if (!projectId || !entryForm || entryFormBusy || replayReadOnly) return
+    const value = entryForm.value.trim()
+    if (!value) {
+      setEntryFormError(entryForm.mode === 'rename' ? '请输入新的相对路径。' : '请输入相对路径。')
+      return
+    }
+    setEntryFormBusy(true)
+    setEntryFormError(null)
+    try {
+      if (entryForm.mode === 'rename') {
+        const targetPath = entryForm.targetPath
+        if (!targetPath) {
+          setEntryFormError('缺少要重命名的目标路径。')
+          return
+        }
+        const tab = projectStatesRef.current[projectId]?.tabs.find((entry) => entry.path === targetPath)
+        const expectedSha =
+          entryForm.targetKind === 'file' && tab?.sha256 ? tab.sha256 : undefined
+        const result = await renameWorkspaceEntry(
+          conversationId,
+          projectId,
+          targetPath,
+          value,
+          expectedSha,
+        )
+        await applyRenamedEntry(projectId, result.previousPath, result.path, result.kind)
+        toast.success('已重命名', `${result.previousPath} → ${result.path}`)
+        setEntryForm(null)
+      } else {
+        const kind: 'file' | 'directory' = entryForm.mode === 'create-file' ? 'file' : 'directory'
+        const result = await createWorkspaceEntry(conversationId, projectId, value, kind, '')
+        await refreshAfterCreate(projectId, result.path, result.kind)
+        toast.success(kind === 'file' ? '文件已创建' : '文件夹已创建', result.path)
+        setEntryForm(null)
+        if (kind === 'file') await openFile(projectId, result.path)
+      }
+    } catch (error) {
+      const info = workspaceErrorInfo(error)
+      setEntryFormError(
+        info.diagnostic ? `${info.title}：${info.message}（${info.diagnostic}）` : `${info.title}：${info.message}`,
+      )
+    } finally {
+      setEntryFormBusy(false)
+    }
+  }, [
+    applyRenamedEntry,
+    conversationId,
+    entryForm,
+    entryFormBusy,
+    openFile,
+    projectId,
+    refreshAfterCreate,
+    replayReadOnly,
+    toast,
+  ])
+
+  const submitDelete = useCallback(async () => {
+    if (!projectId || !deleteTarget || deleteBusy || replayReadOnly) return
+    setDeleteBusy(true)
+    setDeleteError(null)
+    try {
+      const tab =
+        deleteTarget.kind === 'file'
+          ? projectStatesRef.current[projectId]?.tabs.find((entry) => entry.path === deleteTarget.path)
+          : undefined
+      const result = await deleteWorkspaceEntry(conversationId, projectId, deleteTarget.path, {
+        expectedSha256: deleteTarget.kind === 'file' && tab?.sha256 ? tab.sha256 : undefined,
+        recursive: deleteTarget.kind === 'directory' ? deleteTarget.recursive : undefined,
+      })
+      await applyDeletedEntry(projectId, result.path, result.kind)
+      toast.success(
+        '已删除',
+        result.kind === 'directory'
+          ? `${result.path} · ${result.deletedFiles} 个文件`
+          : result.path,
+      )
+      setDeleteTarget(null)
+    } catch (error) {
+      const info = workspaceErrorInfo(error)
+      setDeleteError(
+        info.diagnostic ? `${info.title}：${info.message}（${info.diagnostic}）` : `${info.title}：${info.message}`,
+      )
+    } finally {
+      setDeleteBusy(false)
+    }
+  }, [
+    applyDeletedEntry,
+    conversationId,
+    deleteBusy,
+    deleteTarget,
+    projectId,
+    replayReadOnly,
+    toast,
+  ])
+
   const forceReloadTree = useCallback(() => {
     if (!projectId) return
-    for (const key of Array.from(loadedDirRef.current)) {
-      if (key.startsWith(`${projectId}\u0000`)) loadedDirRef.current.delete(key)
-    }
-    void loadDirectory(projectId, '', true)
-  }, [loadDirectory, projectId])
+    refreshTree(projectId)
+  }, [projectId, refreshTree])
 
   const projectState = projectId ? projectStates[projectId] : undefined
   const activeTab = useMemo(() => {
@@ -1015,11 +1597,15 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     [projectState],
   )
 
-  // Keep the latest save action available to keyboard shortcuts and Monaco
+  // Keep the latest save actions available to keyboard shortcuts and Monaco
   // commands without re-registering them on every keystroke.
   saveRef.current = () => {
     if (!projectId || !activeTab) return
     void saveTab(projectId, activeTab.path)
+  }
+  saveAllRef.current = () => {
+    if (!projectId) return
+    void saveAllTabs(projectId)
   }
 
   const needsMonaco = Boolean(activeTab && !activeTab.loading)
@@ -1045,6 +1631,12 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       const key = event.key.toLowerCase()
       if (key === 's') {
+        if (event.shiftKey) {
+          event.preventDefault()
+          event.stopPropagation()
+          saveAllRef.current()
+          return
+        }
         if (!activeTab || activeTab.loading) return
         event.preventDefault()
         event.stopPropagation()
@@ -1059,10 +1651,62 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [activeTab])
 
-  const onEditorMount = useCallback((editor: Parameters<NonNullable<EditorProps['onMount']>>[0], monaco: Monaco) => {
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      saveRef.current()
-    })
+  const onEditorMount = useCallback(
+    (editor: Parameters<NonNullable<EditorProps['onMount']>>[0], monaco: Monaco) => {
+      editorRef.current = editor
+      monacoRef.current = monaco
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+        saveRef.current()
+      })
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyS, () => {
+        saveAllRef.current()
+      })
+      editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => {
+        formatRef.current()
+      })
+      const modelListener = editor.onDidChangeModel(() => refreshMarkers())
+      editor.onDidDispose(() => {
+        modelListener.dispose()
+        if (editorRef.current === editor) {
+          editorRef.current = null
+          monacoRef.current = null
+        }
+      })
+      refreshMarkers()
+    },
+    [refreshMarkers],
+  )
+
+  const formatActiveDocument = useCallback(() => {
+    if (replayReadOnly) return
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    if (!editor || !model) return
+    // Monaco 0.58 only registers range formatters for the TypeScript worker;
+    // running formatDocument still falls back to them via the synthetic
+    // document formatter, so do not gate on action.isSupported().
+    if (!FORMATTABLE_LANGUAGES.has(model.getLanguageId())) {
+      toast.info(
+        '当前文件不支持内置格式化',
+        '内置文档格式化适用于 TypeScript/JavaScript、JSON、CSS/SCSS/LESS 与 HTML。',
+      )
+      return
+    }
+    const action = editor.getAction('editor.action.formatDocument')
+    if (!action) {
+      toast.info('当前编辑器尚未提供格式化操作，请稍后重试。')
+      return
+    }
+    void Promise.resolve(action.run()).catch(() => undefined)
+  }, [replayReadOnly, toast])
+  formatRef.current = formatActiveDocument
+
+  const openFindReplace = useCallback(() => {
+    const editor = editorRef.current
+    if (!editor?.getModel()) return
+    const action =
+      editor.getAction('editor.action.startFindReplaceAction') ?? editor.getAction('actions.find')
+    if (action) void Promise.resolve(action.run()).catch(() => undefined)
   }, [])
 
   const editorOptions = useMemo<EditorProps['options']>(
@@ -1092,6 +1736,14 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       renderWhitespace: 'selection',
       folding: true,
       guides: { indentation: true, bracketPairs: false },
+      quickSuggestions: { other: 'on', comments: 'off', strings: 'off' },
+      suggestOnTriggerCharacters: true,
+      acceptSuggestionOnEnter: 'on',
+      tabCompletion: 'on',
+      wordBasedSuggestions: 'matchingDocuments',
+      parameterHints: { enabled: true },
+      hover: { enabled: 'on', delay: 180, sticky: true },
+      gotoLocation: { multiple: 'goto', multipleDefinitions: 'goto' },
     }),
     [reducedMotion, replayReadOnly],
   )
@@ -1110,7 +1762,11 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       !replayReadOnly &&
       activeTab.error?.conflict !== true,
   )
+  const canSaveAll = Boolean(
+    projectId && !replayReadOnly && dirtyPaths.size > 0 && !(projectState?.tabs ?? []).some((tab) => tab.saving),
+  )
   const monacoTheme = theme === 'light' ? 'matrix-light' : 'matrix-dark'
+  const pathSegments = activeTab ? activeTab.path.split('/') : []
 
   if (projects.length === 0) {
     return (
@@ -1231,9 +1887,12 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           activePath={activeTab?.path ?? null}
           openPaths={openPaths}
           dirtyPaths={dirtyPaths}
+          readOnly={replayReadOnly}
           onToggleDir={(dirPath) => toggleDirectory(projectId, dirPath)}
           onOpenFile={(entry) => openTreeEntry(projectId, entry)}
           onRetryDir={(dirPath) => retryDirectory(projectId, dirPath)}
+          onRename={openRenameForm}
+          onDelete={openDeleteDialog}
         />
         {rootDir.truncated ? (
           <div className="ide-tree-truncated">条目过多，仅显示前 400 项</div>
@@ -1265,21 +1924,64 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           </span>
         ) : null}
         <span className="ide-bar__spacer" />
+        <div className="ide-bar__tools" role="group" aria-label="编辑器工具">
+          <button
+            type="button"
+            className="icon ide-icon-btn"
+            onClick={() => {
+              if (projectId && activeTab) void reloadTab(projectId, activeTab.path)
+            }}
+            disabled={!activeTab || activeTab.loading || activeTab.saving || replayReadOnly}
+            title="重新加载当前文件"
+            aria-label="重新加载当前文件"
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon ide-icon-btn"
+            onClick={() => {
+              if (projectId) void saveAllTabs(projectId)
+            }}
+            disabled={!canSaveAll}
+            title={replayReadOnly ? '历史回放为只读，不能保存' : '保存全部未保存文件（Ctrl+Shift+S）'}
+            aria-label="保存全部"
+          >
+            <SaveAll size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon ide-icon-btn"
+            onClick={formatActiveDocument}
+            disabled={!activeTab || activeTab.loading || replayReadOnly}
+            title="格式化文档（Shift+Alt+F）"
+            aria-label="格式化文档"
+          >
+            <AlignLeft size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon ide-icon-btn"
+            onClick={openFindReplace}
+            disabled={!activeTab || activeTab.loading}
+            title="查找与替换（Ctrl+F / Ctrl+H）"
+            aria-label="查找与替换"
+          >
+            <Search size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon ide-icon-btn"
+            onClick={() => setHelpOpen(true)}
+            title="快捷键帮助"
+            aria-label="快捷键帮助"
+          >
+            <Keyboard size={14} aria-hidden="true" />
+          </button>
+        </div>
         <button
           type="button"
-          className="icon ide-icon-btn"
-          onClick={() => {
-            if (projectId && activeTab) void reloadTab(projectId, activeTab.path)
-          }}
-          disabled={!activeTab || activeTab.loading || activeTab.saving || replayReadOnly}
-          title="重新加载当前文件"
-          aria-label="重新加载当前文件"
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mt-btn primary ide-save-btn"
+          className="mt-btn mt-primary ide-save-btn"
           onClick={() => {
             if (projectId && activeTab) void saveTab(projectId, activeTab.path)
           }}
@@ -1316,6 +2018,20 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 if (event.key === 'Escape') {
                   event.preventDefault()
                   setSearchQuery('')
+                  return
+                }
+                if (
+                  event.key === 'Enter' &&
+                  !search.loading &&
+                  search.items.length > 0 &&
+                  projectId
+                ) {
+                  event.preventDefault()
+                  const first = search.items[0]
+                  if (first) {
+                    setSearchQuery('')
+                    void openFile(projectId, first.path)
+                  }
                 }
               }}
               placeholder="搜索并打开文件…"
@@ -1342,18 +2058,115 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           </div>
           <div className="ide-sidebar-head">
             <span className="ide-sidebar-title">{searchActive ? '搜索结果' : '文件树'}</span>
-            <button
-              type="button"
-              className="icon ide-icon-btn"
-              onClick={forceReloadTree}
-              disabled={!projectId || Boolean(rootDir?.loading)}
-              title="刷新文件树"
-              aria-label="刷新文件树"
-            >
-              <RefreshCw size={13} className={rootDir?.loading ? 'mt-spin' : undefined} aria-hidden="true" />
-            </button>
+            <div className="ide-sidebar-head-actions" role="group" aria-label="文件树操作">
+              <button
+                type="button"
+                className="icon ide-icon-btn"
+                onClick={() => openCreateForm('file')}
+                disabled={!projectId || replayReadOnly || entryFormBusy}
+                title="新建文件"
+                aria-label="新建文件"
+              >
+                <FilePlus size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon ide-icon-btn"
+                onClick={() => openCreateForm('directory')}
+                disabled={!projectId || replayReadOnly || entryFormBusy}
+                title="新建文件夹"
+                aria-label="新建文件夹"
+              >
+                <FolderPlus size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="icon ide-icon-btn"
+                onClick={forceReloadTree}
+                disabled={!projectId || refreshing || Boolean(rootDir?.loading)}
+                title="刷新文件树（保留展开与草稿状态）"
+                aria-label="刷新文件树"
+              >
+                <RefreshCw
+                  size={13}
+                  className={refreshing || rootDir?.loading ? 'mt-spin' : undefined}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
           </div>
-          <div className="ide-sidebar-scroll">{renderSidebarContent()}</div>
+          <div className="ide-sidebar-scroll">
+            {entryForm ? (
+              <form
+                className="ide-entry-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void submitEntryForm()
+                }}
+              >
+                <label className="ide-entry-form__label" htmlFor="ide-entry-path">
+                  {entryForm.mode === 'rename'
+                    ? `重命名 ${entryForm.targetPath ?? ''}`
+                    : entryForm.mode === 'create-file'
+                      ? '新建文件'
+                      : '新建文件夹'}
+                </label>
+                <input
+                  id="ide-entry-path"
+                  className="ide-entry-form__input"
+                  value={entryForm.value}
+                  onChange={(event) => {
+                    setEntryForm((current) =>
+                      current ? { ...current, value: event.target.value } : current,
+                    )
+                    if (entryFormError) setEntryFormError(null)
+                  }}
+                  onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
+                    if (event.key === 'Escape' && !entryFormBusy) {
+                      event.preventDefault()
+                      setEntryForm(null)
+                      setEntryFormError(null)
+                    }
+                  }}
+                  placeholder={
+                    entryForm.mode === 'create-folder' ? '例如 src/components' : '例如 src/new-file.ts'
+                  }
+                  aria-label="相对路径"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                  disabled={entryFormBusy}
+                />
+                {entryFormError ? (
+                  <div className="ide-entry-form__error" role="alert">
+                    {entryFormError}
+                  </div>
+                ) : null}
+                <div className="ide-entry-form__actions">
+                  <button type="submit" className="mt-btn mt-primary" disabled={entryFormBusy}>
+                    {entryFormBusy ? (
+                      <LoaderCircle size={12} className="mt-spin" aria-hidden="true" />
+                    ) : (
+                      <Check size={12} aria-hidden="true" />
+                    )}
+                    <span>{entryForm.mode === 'rename' ? '重命名' : '创建'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mt-btn"
+                    disabled={entryFormBusy}
+                    onClick={() => {
+                      setEntryForm(null)
+                      setEntryFormError(null)
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              </form>
+            ) : null}
+            {renderSidebarContent()}
+          </div>
         </aside>
 
         <section className="ide-main" aria-label="编辑器">
@@ -1428,6 +2241,29 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
             })}
             {projectState?.tabs.length ? <span className="ide-tabs__fill" /> : null}
           </div>
+
+          {activeTab ? (
+            <nav className="ide-crumbs" aria-label="当前文件路径">
+              {workspace?.rootLabel ? (
+                <span className="ide-crumb ide-crumb--root" title={workspace.projectName}>
+                  {workspace.rootLabel}
+                </span>
+              ) : null}
+              {pathSegments.map((segment, index) => (
+                <span className="ide-crumb" key={`${index}-${segment}`}>
+                  {workspace?.rootLabel || index > 0 ? (
+                    <ChevronRight size={11} aria-hidden="true" />
+                  ) : null}
+                  <span
+                    className={`ide-crumb__label${index === pathSegments.length - 1 ? ' is-current' : ''}`}
+                    title={pathSegments.slice(0, index + 1).join('/')}
+                  >
+                    {segment}
+                  </span>
+                </span>
+              ))}
+            </nav>
+          ) : null}
 
           {activeTab && !activeTab.loading && activeTab.error ? (
             <div className="ide-banner-wrap">
@@ -1523,12 +2359,183 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 <span className="ide-status__optional">{fileLanguage}</span>
               </>
             ) : null}
+            {activeTab && !activeTab.loading ? (
+              <span
+                className="ide-markers"
+                title={`诊断：${markers.errors} 个错误，${markers.warnings} 个警告，${markers.infos} 条提示`}
+                aria-label={`诊断：${markers.errors} 个错误，${markers.warnings} 个警告`}
+              >
+                <span className={`ide-markers__item${markers.errors > 0 ? ' is-error' : ''}`}>
+                  <CircleAlert size={11} aria-hidden="true" />
+                  <span>{markers.errors}</span>
+                </span>
+                <span className={`ide-markers__item${markers.warnings > 0 ? ' is-warning' : ''}`}>
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  <span>{markers.warnings}</span>
+                </span>
+              </span>
+            ) : null}
             <span className={`ide-status__state${dirty ? ' is-dirty' : ''}${activeTab?.error?.conflict ? ' is-conflict' : ''}`}>
               {statusText}
             </span>
           </div>
         </section>
       </div>
+
+      {deleteTarget ? (
+        <div
+          className="ide-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !deleteBusy) setDeleteTarget(null)
+          }}
+        >
+          <div
+            className="ide-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="ide-delete-title"
+            aria-describedby="ide-delete-desc"
+          >
+            <div className="ide-modal__head">
+              <span className="ide-modal__icon is-danger" aria-hidden="true">
+                <Trash2 size={16} />
+              </span>
+              <div className="ide-modal__heading">
+                <h3 id="ide-delete-title">
+                  {deleteTarget.kind === 'directory' ? '删除文件夹' : '删除文件'}
+                </h3>
+                <code className="ide-modal__path">{deleteTarget.path}</code>
+              </div>
+              <button
+                type="button"
+                className="icon ide-icon-btn ide-modal__close"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleteBusy}
+                aria-label="关闭删除确认"
+                title="关闭"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+            <p id="ide-delete-desc" className="ide-modal__text">
+              {deleteTarget.kind === 'directory'
+                ? '确认删除这个文件夹？非空文件夹必须显式勾选递归删除；受保护目录、敏感文件与符号链接会被服务端拒绝。'
+                : '确认删除这个文件？删除后无法撤销。'}
+            </p>
+            {deleteTarget.kind === 'file' &&
+            (projectState?.tabs ?? []).some(
+              (tab) =>
+                tab.path === deleteTarget.path &&
+                !tab.loading &&
+                tab.content !== tab.savedContent,
+            ) ? (
+              <div className="ide-modal__warn" role="note">
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span>该文件还有未保存的草稿，删除后草稿会一并丢弃。</span>
+              </div>
+            ) : null}
+            {deleteTarget.kind === 'directory' ? (
+              <label className="ide-modal__check">
+                <input
+                  type="checkbox"
+                  checked={deleteTarget.recursive}
+                  disabled={deleteBusy}
+                  onChange={(event) =>
+                    setDeleteTarget((current) =>
+                      current ? { ...current, recursive: event.target.checked } : current,
+                    )
+                  }
+                />
+                <span>递归删除文件夹内的全部文件与子目录</span>
+              </label>
+            ) : null}
+            {deleteError ? (
+              <div className="ide-modal__error" role="alert">
+                <CircleAlert size={13} aria-hidden="true" />
+                <span>{deleteError}</span>
+              </div>
+            ) : null}
+            <div className="ide-modal__actions">
+              <button
+                type="button"
+                className="mt-btn"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="mt-btn ide-danger-btn"
+                disabled={deleteBusy}
+                onClick={() => void submitDelete()}
+              >
+                {deleteBusy ? (
+                  <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 size={13} aria-hidden="true" />
+                )}
+                <span>{deleteBusy ? '删除中…' : '确认删除'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {helpOpen ? (
+        <div
+          className="ide-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setHelpOpen(false)
+          }}
+        >
+          <div
+            className="ide-modal ide-modal--help"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ide-help-title"
+          >
+            <div className="ide-modal__head">
+              <span className="ide-modal__icon" aria-hidden="true">
+                <Keyboard size={16} />
+              </span>
+              <div className="ide-modal__heading">
+                <h3 id="ide-help-title">快捷键与内置语言能力</h3>
+              </div>
+              <button
+                type="button"
+                className="icon ide-icon-btn ide-modal__close"
+                onClick={() => setHelpOpen(false)}
+                aria-label="关闭快捷键帮助"
+                title="关闭"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+            <dl className="ide-shortcuts">
+              {EDITOR_SHORTCUTS.map((shortcut) => (
+                <div className="ide-shortcuts__row" key={shortcut.keys}>
+                  <dt>
+                    <kbd>{shortcut.keys}</kbd>
+                  </dt>
+                  <dd>{shortcut.label}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="ide-modal__text">
+              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。
+            </p>
+            <div className="ide-modal__actions">
+              <button type="button" className="mt-btn mt-primary" onClick={() => setHelpOpen(false)}>
+                <Check size={13} aria-hidden="true" />
+                <span>知道了</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

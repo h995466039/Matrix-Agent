@@ -70,7 +70,7 @@ async function registerRepo(app: TestApp, root: string, code: string) {
   const response = await app.inject({
     method: 'POST',
     url: '/api/v1/projects',
-    payload: { code, name: `${code} Repo`, path: repo, allowedHarnesses: ['PI'] },
+    payload: { code, name: `${code} Repo`, path: repo, allowedHarnesses: ['PI', 'DSH'] },
   })
   assert.equal(response.statusCode, 201, response.body)
   return response.json().data.project as { id: string; code: string }
@@ -955,4 +955,338 @@ test('Studio retry keeps the explicit PI engine over a DSH-first project harness
   const trace = readFakePiTrace(traceFile)
   assert.ok(trace.filter((entry) => entry.prompt.includes('V5_FAIL_ONCE')).length >= 2)
   assert.ok(trace.some((entry) => entry.prompt.includes('V5_FAIL_ONCE') && entry.args.includes('--mode') && entry.args.includes('rpc')))
+})
+
+test('Studio Agent explicit harness propagates through plan, authorized write and read-only retry', async context => {
+  const root = makeTempDir('relay-studio-agent-harness-')
+  const traceFile = enableFakePiTrace(root, context)
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const repo = createTempGitRepo(root, 'web-repo')
+  const registered = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'WEB', name: 'Agent Repo', path: repo, allowedHarnesses: ['DSH', 'PI'] },
+  })
+  assert.equal(registered.statusCode, 201, registered.body)
+  const project = registered.json().data.project as { id: string }
+  const profileResponse = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/profiles',
+    headers: { 'idempotency-key': key('agent-profile') },
+    payload: {
+      kind: 'agent',
+      name: 'PI 显式代理',
+      bio: '显式使用 PI 的工程代理',
+      harness: 'PI',
+      modelId: 'mdl-chat',
+      permission: 'ask',
+      command: 'should-never-run',
+      args: ['--bypass'],
+      cwd: root,
+    },
+  })
+  assert.equal(profileResponse.statusCode, 201, profileResponse.body)
+  const profile = profileResponse.json().data.item as { id: string; version: number }
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('agent-plan') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: 'agent-plan-task',
+        body: 'V5_PLAN_MARKER Agent 显式 PI 修复幂等',
+        target: { kind: 'agent', id: profile.id, version: profile.version },
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+  const proposed = await waitForView(
+    app,
+    conversationId,
+    (view) => view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0,
+    'Agent explicit PI proposed plan',
+  )
+  const planningAttempt = proposed.attempts.find((attempt: any) => attempt.configSnapshot.turnMode === 'plan')
+  assert.equal(planningAttempt.harness, 'PI', 'Agent explicit PI must win over DSH-first project order')
+  assert.equal(planningAttempt.configSnapshot.readOnly, true)
+  const authorized = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${conversationId}/actions`,
+    headers: { 'idempotency-key': key('agent-auth') },
+    payload: {
+      action: 'authorize',
+      planId: proposed.plan.id,
+      planVersion: proposed.plan.version,
+      digest: proposed.plan.digest,
+      expectedConversationRevision: proposed.conversation.revision,
+    },
+  })
+  assert.equal(authorized.statusCode, 200, authorized.body)
+  const implemented = await waitForView(
+    app,
+    conversationId,
+    (view) => view.plan?.state === 'implemented' && view.activeAttemptIds.length === 0,
+    'Agent explicit PI authorized write',
+  )
+  const writeAttempt = implemented.attempts.find(
+    (attempt: any) => attempt.configSnapshot.turnMode === 'execute' && attempt.configSnapshot.readOnly === false,
+  )
+  assert.ok(writeAttempt)
+  assert.equal(writeAttempt.harness, 'PI')
+  assert.equal(writeAttempt.outcome, 'completed')
+
+  const retryCreated = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('agent-retry-plan') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: 'agent-retry-task',
+        body: 'V5_PLAN_READ_RETRY Agent 只读重试',
+        target: { kind: 'agent', id: profile.id, version: profile.version },
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(retryCreated.statusCode, 201, retryCreated.body)
+  const retryConversationId = retryCreated.json().data.conversation.id as string
+  const retryProposed = await waitForView(
+    app,
+    retryConversationId,
+    (view) => view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0,
+    'Agent retry plan proposed',
+  )
+  const retryAuth = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${retryConversationId}/actions`,
+    headers: { 'idempotency-key': key('agent-retry-auth') },
+    payload: {
+      action: 'authorize',
+      planId: retryProposed.plan.id,
+      planVersion: retryProposed.plan.version,
+      digest: retryProposed.plan.digest,
+      expectedConversationRevision: retryProposed.conversation.revision,
+    },
+  })
+  assert.equal(retryAuth.statusCode, 200, retryAuth.body)
+  const failed = await waitForView(
+    app,
+    retryConversationId,
+    (view) =>
+      view.attempts.some(
+        (attempt: any) => attempt.configSnapshot.turnMode === 'execute' && attempt.outcome === 'failed',
+      ) && view.activeAttemptIds.length === 0,
+    'Agent explicit PI first read-only failure',
+  )
+  const failedAttempt = failed.attempts.find(
+    (attempt: any) => attempt.configSnapshot.turnMode === 'execute' && attempt.outcome === 'failed',
+  )
+  assert.equal(failedAttempt.harness, 'PI')
+  const retry = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${retryConversationId}/attempts/${failedAttempt.id}/retry`,
+    headers: { 'idempotency-key': key('agent-retry-attempt') },
+    payload: {
+      expectedConversationRevision: failed.conversation.revision,
+      stepId: failed.plan.steps[0].id,
+      planId: failed.plan.id,
+      planVersion: failed.plan.version,
+      digest: failed.plan.digest,
+      reason: 'retry agent read-only check',
+    },
+  })
+  assert.equal(retry.statusCode, 202, retry.body)
+  const retried = await waitForView(
+    app,
+    retryConversationId,
+    (view) => view.attempts.filter((attempt: any) => attempt.outcome === 'completed').length >= 2 && view.activeAttemptIds.length === 0,
+    'Agent explicit PI retried read-only step',
+  )
+  const retryAttempt = retried.attempts.find(
+    (attempt: any) => attempt.id !== failedAttempt.id && attempt.configSnapshot.turnMode === 'execute',
+  )
+  assert.equal(retryAttempt.harness, 'PI')
+  assert.equal(retryAttempt.configSnapshot.readOnly, true)
+  assert.equal(retryAttempt.outcome, 'completed')
+
+  const trace = readFakePiTrace(traceFile)
+  assert.ok(trace.some((entry) => entry.prompt.includes('V5_PLAN_MARKER')))
+  assert.ok(trace.some((entry) => entry.prompt.includes('V5_FAIL_ONCE')))
+  assert.ok(trace.every((entry) => !entry.args.includes('--bypass')), 'display-only Agent command/args must never execute')
+})
+
+test('Studio Agent harness validation rejects disallowed, disabled and unavailable CLI before acceptance', async context => {
+  const root = makeTempDir('relay-studio-agent-preflight-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const repo = createTempGitRepo(root, 'agent-preflight')
+  const registered = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'PRE', name: 'Preflight', path: repo, allowedHarnesses: ['PI'] },
+  })
+  assert.equal(registered.statusCode, 201, registered.body)
+  const project = registered.json().data.project as { id: string }
+
+  const makeAgent = async (harness: 'PI' | 'DSH'): Promise<{ id: string; version: number }> => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/v1/studio/profiles',
+      headers: { 'idempotency-key': key(`profile-${harness}`) },
+      payload: {
+        kind: 'agent',
+        name: `预检 ${harness}`,
+        bio: '预检拒绝',
+        harness,
+        modelId: 'mdl-chat',
+      },
+    })
+    assert.equal(response.statusCode, 201, response.body)
+    return response.json().data.item
+  }
+  const dshAgent = await makeAgent('DSH')
+  const disallowed = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('agent-disallowed') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: key('agent-disallowed-input'),
+        body: 'Inspect with disallowed DSH agent',
+        target: { kind: 'agent', id: dshAgent.id, version: dshAgent.version },
+        route: 'task',
+        intent: 'inspect',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(disallowed.statusCode, 422, disallowed.body)
+  assert.equal(disallowed.json().error.code, 'TARGET_SCOPE_MISMATCH')
+  assert.equal(disallowed.json().error.details.reason ?? 'harness_not_allowed', 'harness_not_allowed')
+
+  const piAgent = await makeAgent('PI')
+  services.config.updateHarness('PI', { enabled: false })
+  const disabled = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('agent-disabled') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: key('agent-disabled-input'),
+        body: 'Inspect with disabled PI agent',
+        target: { kind: 'agent', id: piAgent.id, version: piAgent.version },
+        route: 'task',
+        intent: 'inspect',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(disabled.statusCode, 422, disabled.body)
+  assert.equal(disabled.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(disabled.json().error.details.reason, 'harness_disabled')
+  const conversations = await app.inject({ method: 'GET', url: '/api/v1/conversations?limit=20' })
+  assert.equal(conversations.statusCode, 200, conversations.body)
+  assert.equal(conversations.json().data.items.length, 0, 'pre-submit rejections must not enqueue or create conversations')
+})
+
+test('Studio read-only Agent plans are downgraded to read-only and cannot execute writes after authorization', async context => {
+  const root = makeTempDir('relay-studio-agent-readonly-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const repo = createTempGitRepo(root, 'readonly-agent-repo')
+  const registered = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'WEB', name: 'Read Only', path: repo, allowedHarnesses: ['PI'] },
+  })
+  assert.equal(registered.statusCode, 201, registered.body)
+  const project = registered.json().data.project as { id: string }
+  const profileResponse = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/profiles',
+    headers: { 'idempotency-key': key('readonly-profile') },
+    payload: {
+      kind: 'agent',
+      name: '只读代理',
+      bio: '只读核对',
+      harness: 'PI',
+      modelId: 'mdl-chat',
+      permission: 'read',
+    },
+  })
+  assert.equal(profileResponse.statusCode, 201, profileResponse.body)
+  const profile = profileResponse.json().data.item as { id: string; version: number }
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('readonly-plan') },
+    payload: {
+      projectIds: [project.id],
+      input: {
+        clientId: 'readonly-agent-task',
+        body: 'V5_PLAN_MARKER 只读代理尝试写步骤',
+        target: { kind: 'agent', id: profile.id, version: profile.version },
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [project.id],
+      },
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const conversationId = created.json().data.conversation.id as string
+  const proposed = await waitForView(
+    app,
+    conversationId,
+    (view) => view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0,
+    'read-only agent proposed plan',
+  )
+  assert.ok(proposed.plan.steps.length > 0)
+  assert.ok(proposed.plan.steps.every((step: any) => step.access === 'read'))
+  const authorized = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${conversationId}/actions`,
+    headers: { 'idempotency-key': key('readonly-auth') },
+    payload: {
+      action: 'authorize',
+      planId: proposed.plan.id,
+      planVersion: proposed.plan.version,
+      digest: proposed.plan.digest,
+      expectedConversationRevision: proposed.conversation.revision,
+    },
+  })
+  assert.equal(authorized.statusCode, 200, authorized.body)
+  const done = await waitForView(
+    app,
+    conversationId,
+    (view) => view.plan?.state === 'implemented' && view.activeAttemptIds.length === 0,
+    'read-only agent authorized step',
+  )
+  const executeAttempts = done.attempts.filter((attempt: any) => attempt.configSnapshot.turnMode === 'execute')
+  assert.ok(executeAttempts.length > 0)
+  for (const attempt of executeAttempts) {
+    assert.equal(attempt.configSnapshot.readOnly, true)
+    assert.equal(attempt.configSnapshot.access, 'read')
+    assert.equal(attempt.outcome, 'completed')
+    assert.ok(!fs.existsSync(path.join(attempt.worktree, 'v5-change.txt')))
+    assert.ok(!fs.existsSync(path.join(repo, 'v5-change.txt')))
+  }
+  assert.ok(done.studio.permissions.every((permission: any) => permission.access === 'read'))
 })

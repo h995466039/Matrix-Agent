@@ -7,7 +7,7 @@
 **3 步启动**
 
 1. 将 Windows x64 便携 ZIP 解压到可写目录，双击 `Matrix Agent.exe`（需 WebView2 Runtime 与本机 Git，Node 已内置；未签名提示请按系统流程处理，不要绕过验证）。
-2. 外部 CLI 不内置：普通对话配置本机 OpenCode Go 登录或自有 OpenAI 兼容 HTTP 供应商，工程任务安装并登录 PI/DSH；设置页会提示缺失引擎并提供 OpenCode Go 安装/登录/PATH 指引。
+2. 外部 CLI 不内置：普通对话配置本机 OpenCode Go 登录或自有 OpenAI 兼容 HTTP 供应商，工程任务安装并登录 PI/DSH；设置页会提示缺失引擎并提供 OpenCode Go 安装/登录/PATH 指引。OpenCode 目前只用于 OpenCode Go 普通对话，**不作为 Studio 工程引擎或 Agent 工程 harness 开放**（只读隔离未验证，界面与 API 均拒绝将其标为可用工程能力）。
 3. 新建会话显式选择真实模型或工程引擎后发送；或先登记本地 Git 项目再发起只读调研/小工程任务。
 
 > 一个已实测的真实案例：PI 在本地 Git 小仓只读规划，经授权后在隔离 worktree 修复 `slugify` 并补齐测试，交付完整文件证据；返工新增常量与断言后再次签收，源仓 HEAD 和原始缺陷保持不变。

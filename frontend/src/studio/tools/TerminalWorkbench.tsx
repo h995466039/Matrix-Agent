@@ -4,10 +4,24 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
-  type KeyboardEvent,
 } from 'react'
-import { LoaderCircle, Play, Terminal, X } from 'lucide-react'
+import { Terminal as XTerminal, type IDisposable, type ITheme } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
+import {
+  CircleStop,
+  ClipboardPaste,
+  Copy,
+  Eraser,
+  LoaderCircle,
+  Minus,
+  Play,
+  Plus,
+  RotateCcw,
+  Square,
+  Terminal,
+  X,
+} from 'lucide-react'
 import { P2ApiError } from '../../features/studio/p2/p2Api'
 import {
   closeStudioTerminal,
@@ -34,13 +48,78 @@ import {
 } from './shared'
 import './terminal-workbench.css'
 
-const OUTPUT_LIMIT_CHARS = 300_000
-const MAX_INPUT_CHARS = 8192
+const MAX_INPUT_BYTES = 8192
+const MAX_PASTE_CHARS = 65_536
+const MIN_FONT_SIZE = 10
+const MAX_FONT_SIZE = 18
+const DEFAULT_FONT_SIZE = 12
+const TERMINAL_FONT_FAMILY =
+  "'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace"
+
+const TERMINAL_THEMES: Record<'dark' | 'light', ITheme> = {
+  dark: {
+    background: '#0e1012',
+    foreground: '#ced3d9',
+    cursor: '#c0f868',
+    cursorAccent: '#0e1012',
+    selectionBackground: '#273124',
+    selectionForeground: '#eef0f2',
+    black: '#15181b',
+    red: '#ff8d8d',
+    green: '#69d9a1',
+    yellow: '#f2bd72',
+    blue: '#73baff',
+    magenta: '#bb9aff',
+    cyan: '#7fc4c9',
+    white: '#ced3d9',
+    brightBlack: '#a5aeb9',
+    brightRed: '#ffb3b3',
+    brightGreen: '#93e6bf',
+    brightYellow: '#f7d39b',
+    brightBlue: '#a3d2ff',
+    brightMagenta: '#d3bdff',
+    brightCyan: '#a7dcd8',
+    brightWhite: '#eef0f2',
+  },
+  light: {
+    background: '#f7f8fa',
+    foreground: '#19212b',
+    cursor: '#38710e',
+    cursorAccent: '#f7f8fa',
+    selectionBackground: '#e5f2da',
+    selectionForeground: '#19212b',
+    black: '#19212b',
+    red: '#b52d3f',
+    green: '#11754b',
+    yellow: '#9c5006',
+    blue: '#166cc0',
+    magenta: '#7145ca',
+    cyan: '#0f6f73',
+    white: '#5d6673',
+    brightBlack: '#5d6673',
+    brightRed: '#c94356',
+    brightGreen: '#188f5c',
+    brightYellow: '#b76208',
+    brightBlue: '#227fd8',
+    brightMagenta: '#8558de',
+    brightCyan: '#15858a',
+    brightWhite: '#384454',
+  },
+}
 
 interface ActionExtras {
   data?: string
   cols?: number
   rows?: number
+}
+
+function readColorTheme(): 'dark' | 'light' {
+  if (typeof document === 'undefined') return 'dark'
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+}
+
+function currentTerminalTheme(): ITheme {
+  return TERMINAL_THEMES[readColorTheme()]
 }
 
 function isWindowsPlatform(): boolean {
@@ -51,13 +130,6 @@ function isWindowsPlatform(): boolean {
 
 function shellChoices(isWindows: boolean): string[] {
   return isWindows ? ['powershell', 'cmd', 'pwsh'] : ['bash', 'sh', 'zsh']
-}
-
-function appendBounded(current: string, addition: string): string {
-  if (!addition) return current
-  const next = current + addition
-  if (next.length <= OUTPUT_LIMIT_CHARS) return next
-  return next.slice(next.length - OUTPUT_LIMIT_CHARS)
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -111,6 +183,28 @@ function exitSummary(meta: TerminalSnapshot): string | null {
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
+/** Split keyboard/paste text into backend-safe UTF-8 chunks without breaking code points. */
+function splitUtf8Chunks(text: string, maxBytes = MAX_INPUT_BYTES): string[] {
+  if (!text) return []
+  const encoder = new TextEncoder()
+  const chunks: string[] = []
+  let current = ''
+  let bytes = 0
+  for (const char of text) {
+    const size = encoder.encode(char).length
+    if (bytes + size > maxBytes && current) {
+      chunks.push(current)
+      current = ''
+      bytes = 0
+    }
+    if (size > maxBytes) continue
+    current += char
+    bytes += size
+  }
+  if (current) chunks.push(current)
+  return chunks
+}
+
 export interface TerminalWorkbenchProps {
   conversationId: string | null
   /** Optional member-project override for standalone embedding/tests. */
@@ -148,8 +242,6 @@ function TerminalWorkbenchView({
   const [shell, setShell] = useState(() => (isWindows ? 'powershell' : 'bash'))
 
   const [meta, setMeta] = useState<TerminalSnapshot | null>(null)
-  const [output, setOutput] = useState('')
-  const [input, setInput] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [truncated, setTruncated] = useState(false)
@@ -158,6 +250,9 @@ function TerminalWorkbenchView({
   const [seq, setSeq] = useState(0)
   const [cursor, setCursor] = useState(0)
   const [lost, setLost] = useState(false)
+  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE)
+  const [hasSelection, setHasSelection] = useState(false)
+  const [terminalReady, setTerminalReady] = useState(false)
 
   const tidRef = useRef<string | null>(null)
   const seqRef = useRef(0)
@@ -165,8 +260,17 @@ function TerminalWorkbenchView({
   const queueRef = useRef<Promise<void>>(Promise.resolve())
   const creatingRef = useRef(false)
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const termHostRef = useRef<HTMLDivElement | null>(null)
+  const termRef = useRef<XTerminal | null>(null)
+  const fitRef = useRef<FitAddon | null>(null)
+  const metaRef = useRef<TerminalSnapshot | null>(null)
+  const lostRef = useRef(false)
   const lastResizeRef = useRef('')
-  const inputRef = useRef<HTMLInputElement | null>(null)
+  const pendingInputRef = useRef('')
+  const flushScheduledRef = useRef(false)
+  const fontSizeRef = useRef(fontSize)
+  const pendingOutputRef = useRef('')
+  const pendingResetRef = useRef(false)
 
   const activeSession =
     meta !== null && (meta.state === 'running' || meta.state === 'exiting' || meta.state === 'starting')
@@ -175,55 +279,83 @@ function TerminalWorkbenchView({
   const viewportActive = meta !== null && meta.state === 'running' && !lost
   const canStart = !busyStart && !activeSession && !!selectedProject && projects.length > 0
 
-  const applySnapshot = useCallback((snapshot: TerminalSnapshot, appendOutput: boolean) => {
-    seqRef.current = Math.max(seqRef.current, snapshot.seq)
-    setSeq(seqRef.current)
-    if (snapshot.reset) {
-      cursorRef.current = 0
-      setCursor(0)
-      setNotice('服务端终端输出游标已重置；已重新同步当前会话状态。')
-    } else {
-      cursorRef.current = Math.max(cursorRef.current, snapshot.nextCursor)
-      setCursor(cursorRef.current)
-    }
-    setMeta(snapshot)
-    if (snapshot.stale) {
-      setLost(true)
-      setError('该终端句柄已失效（服务端无对应活动会话），不会伪造输出；请重新启动终端。')
-    }
-    if (snapshot.truncated) setTruncated(true)
-    if (appendOutput) {
-      if (snapshot.output) setOutput((previous) => appendBounded(previous, snapshot.output))
-    } else {
-      setOutput(snapshot.output ?? '')
-    }
+  const commitMeta = useCallback((next: TerminalSnapshot | null) => {
+    metaRef.current = next
+    setMeta(next)
   }, [])
 
-  const mergeActionResult = useCallback((result: TerminalActionResult) => {
-    seqRef.current = Math.max(seqRef.current, result.seq)
-    setSeq(seqRef.current)
-    cursorRef.current = Math.max(cursorRef.current, result.nextCursor)
-    setCursor(cursorRef.current)
-    setMeta((previous) =>
-      previous && previous.terminalId === result.terminalId
-        ? {
-            ...previous,
-            state: result.state,
-            seq: Math.max(previous.seq, result.seq),
-            cursor: result.cursor,
-            nextCursor: result.nextCursor,
-            cols: result.cols,
-            rows: result.rows,
-            pty: result.pty,
-            capabilities: result.capabilities,
-            exitCode: result.exitCode,
-            signal: result.signal,
-            exitReason: result.exitReason,
-            closedAt: result.closedAt,
-          }
-        : previous,
-    )
+  const commitLost = useCallback((next: boolean) => {
+    lostRef.current = next
+    setLost(next)
   }, [])
+
+  const applySnapshot = useCallback(
+    (snapshot: TerminalSnapshot, appendOutput: boolean) => {
+      seqRef.current = Math.max(seqRef.current, snapshot.seq)
+      setSeq(seqRef.current)
+      if (snapshot.reset) {
+        cursorRef.current = 0
+        setCursor(0)
+        setNotice('服务端终端输出游标已重置；已重新同步当前会话状态。')
+      } else {
+        cursorRef.current = Math.max(cursorRef.current, snapshot.nextCursor)
+        setCursor(cursorRef.current)
+      }
+      const term = termRef.current
+      if (term) {
+        if (snapshot.reset) {
+          term.reset()
+          term.write(snapshot.output || '')
+        } else if (appendOutput) {
+          if (snapshot.output) term.write(snapshot.output)
+        } else {
+          term.reset()
+          if (snapshot.output) term.write(snapshot.output)
+        }
+      } else if (!appendOutput || snapshot.reset) {
+        pendingResetRef.current = true
+        pendingOutputRef.current = snapshot.output || ''
+      } else if (snapshot.output) {
+        pendingOutputRef.current += snapshot.output
+      }
+      commitMeta(snapshot)
+      if (snapshot.stale) {
+        commitLost(true)
+        setError('该终端句柄已失效（服务端无对应活动会话），不会伪造输出；请重新启动终端。')
+      }
+      if (snapshot.truncated) setTruncated(true)
+    },
+    [commitLost, commitMeta],
+  )
+
+  const mergeActionResult = useCallback(
+    (result: TerminalActionResult) => {
+      seqRef.current = Math.max(seqRef.current, result.seq)
+      setSeq(seqRef.current)
+      cursorRef.current = Math.max(cursorRef.current, result.nextCursor)
+      setCursor(cursorRef.current)
+      const previous = metaRef.current
+      if (previous && previous.terminalId === result.terminalId) {
+        commitMeta({
+          ...previous,
+          state: result.state,
+          seq: Math.max(previous.seq, result.seq),
+          cursor: result.cursor,
+          nextCursor: result.nextCursor,
+          cols: result.cols,
+          rows: result.rows,
+          pty: result.pty,
+          backend: result.capabilities.backend,
+          capabilities: result.capabilities,
+          exitCode: result.exitCode,
+          signal: result.signal,
+          exitReason: result.exitReason,
+          closedAt: result.closedAt,
+        })
+      }
+    },
+    [commitMeta],
+  )
 
   const drainSnapshot = useCallback(
     async (tid: string) => {
@@ -295,7 +427,95 @@ function TerminalWorkbenchView({
     [conversationId, enqueueAction, mergeActionResult, drainSnapshot, applySnapshot],
   )
 
+  const interrupt = useCallback(() => {
+    const current = metaRef.current
+    if (!current || current.state !== 'running' || lostRef.current) return
+    setError(null)
+    void performAction('interrupt')
+    window.setTimeout(() => termRef.current?.focus(), 0)
+  }, [performAction])
+
+  const flushPendingInput = useCallback(() => {
+    const data = pendingInputRef.current
+    pendingInputRef.current = ''
+    if (!data) return
+    const current = metaRef.current
+    if (!current || current.state !== 'running' || lostRef.current) return
+    for (const chunk of splitUtf8Chunks(data)) {
+      void performAction('input', { data: chunk })
+    }
+  }, [performAction])
+
+  const queueTerminalInput = useCallback(
+    (data: string) => {
+      if (!data) return
+      const current = metaRef.current
+      if (!current || current.state !== 'running' || lostRef.current) return
+      pendingInputRef.current += data
+      if (flushScheduledRef.current) return
+      flushScheduledRef.current = true
+      queueMicrotask(() => {
+        flushScheduledRef.current = false
+        flushPendingInput()
+      })
+    },
+    [flushPendingInput],
+  )
+
+  const copySelection = useCallback(async () => {
+    const term = termRef.current
+    const selection = term?.getSelection() ?? ''
+    if (!selection) return
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(selection)
+    } catch {
+      setError('无法写入剪贴板；请检查浏览器剪贴板权限。')
+    }
+  }, [])
+
+  const pasteClipboard = useCallback(async () => {
+    const current = metaRef.current
+    if (!current || current.state !== 'running' || lostRef.current) return
+    if (!navigator.clipboard?.readText) {
+      setError('当前浏览器不支持读取剪贴板；请使用终端内 Ctrl+V。')
+      return
+    }
+    try {
+      let text = await navigator.clipboard.readText()
+      if (!text) return
+      if (text.length > MAX_PASTE_CHARS) {
+        text = text.slice(0, MAX_PASTE_CHARS)
+        setNotice(`粘贴内容过长，已截断为 ${MAX_PASTE_CHARS} 字符。`)
+      }
+      setError(null)
+      queueTerminalInput(text)
+      window.setTimeout(() => termRef.current?.focus(), 0)
+    } catch {
+      setError('无法读取剪贴板；请允许浏览器剪贴板权限，或在终端内使用 Ctrl+V。')
+    }
+  }, [queueTerminalInput])
+
+  const clearScreen = useCallback(() => {
+    const term = termRef.current
+    if (!term) return
+    term.clear()
+    term.focus()
+  }, [])
+
   const measureDims = useCallback((): { cols: number; rows: number } => {
+    const term = termRef.current
+    const fit = fitRef.current
+    if (term && fit) {
+      try {
+        fit.fit()
+        if (term.cols > 0 && term.rows > 0) {
+          return { cols: clamp(term.cols, 20, 500), rows: clamp(term.rows, 5, 200) }
+        }
+      } catch {
+        // fall through to pixel estimate
+      }
+    }
     const element = viewportRef.current
     const width = element?.clientWidth ?? 0
     const height = element?.clientHeight ?? 0
@@ -311,11 +531,7 @@ function TerminalWorkbenchView({
     setError(null)
     setNotice(null)
     setTruncated(false)
-    setOutput('')
-    setInput('')
-    setMeta(null)
-    setLost(false)
-    setPending(0)
+    pendingInputRef.current = ''
 
     const previous = tidRef.current
     tidRef.current = null
@@ -324,6 +540,11 @@ function TerminalWorkbenchView({
     lastResizeRef.current = ''
     setSeq(0)
     setCursor(0)
+    commitLost(false)
+    commitMeta(null)
+    pendingOutputRef.current = ''
+    pendingResetRef.current = false
+    termRef.current?.reset()
     if (previous) {
       await closeStudioTerminal(conversationId, previous).catch(() => undefined)
     }
@@ -341,18 +562,290 @@ function TerminalWorkbenchView({
       applySnapshot(snapshot, false)
       setNotice(
         snapshot.pty
-          ? '已创建真实 PTY 终端会话；输出通过游标轮询流式拉取。'
-          : '已创建真实管道模式终端会话（无 PTY）；输出通过游标轮询流式拉取，resize 不可用，Ctrl+C 会中断并结束当前会话。',
+          ? '已连接真实 PTY 会话（ConPTY / POSIX PTY）；直接在终端画布中输入，输出会流式同步。'
+          : `已创建真实管道 fallback 终端（无 PTY${snapshot.capabilities.fallbackReason ? `：${snapshot.capabilities.fallbackReason}` : ''}）；resize 不可用，Ctrl+C 会中断并结束当前会话。`,
       )
-      window.setTimeout(() => inputRef.current?.focus(), 0)
+      window.setTimeout(() => termRef.current?.focus(), 0)
     } catch (caught) {
       setError(toolError(caught))
-      setMeta(null)
+      commitMeta(null)
     } finally {
       creatingRef.current = false
       setBusyStart(false)
     }
-  }, [conversationId, selectedProject, shell, measureDims, applySnapshot])
+  }, [conversationId, selectedProject, shell, measureDims, applySnapshot, commitLost, commitMeta])
+
+  const stopTerminal = useCallback(() => {
+    const current = metaRef.current
+    if (!current || current.state === 'closed' || lostRef.current) return
+    setError(null)
+    void performAction('close')
+  }, [performAction])
+
+  const closeTerminalView = useCallback(async () => {
+    const tid = tidRef.current
+    if (!tid) return
+    const current = metaRef.current
+    setError(null)
+    if (current && current.state !== 'closed' && !lostRef.current) {
+      await performAction('close')
+    }
+    if (tidRef.current !== tid) return
+    // Always best-effort DELETE so a failed/stale close action never leaks a shell.
+    await closeStudioTerminal(conversationId, tid).catch(() => undefined)
+    if (tidRef.current !== tid) return
+    tidRef.current = null
+    seqRef.current = 0
+    cursorRef.current = 0
+    lastResizeRef.current = ''
+    pendingInputRef.current = ''
+    setSeq(0)
+    setCursor(0)
+    commitMeta(null)
+    commitLost(false)
+    setTruncated(false)
+    setNotice(null)
+    setError(null)
+    pendingOutputRef.current = ''
+    pendingResetRef.current = false
+    termRef.current?.reset()
+  }, [conversationId, performAction, commitLost, commitMeta])
+
+  const changeFontSize = useCallback((delta: number) => {
+    setFontSize((value) => clamp(value + delta, MIN_FONT_SIZE, MAX_FONT_SIZE))
+  }, [])
+
+  // Keep latest callbacks reachable from the long-lived xterm instance.
+  const interruptRef = useRef(interrupt)
+  const queueInputRef = useRef(queueTerminalInput)
+  const copyRef = useRef(copySelection)
+  const pasteRef = useRef(pasteClipboard)
+  interruptRef.current = interrupt
+  queueInputRef.current = queueTerminalInput
+  copyRef.current = copySelection
+  pasteRef.current = pasteClipboard
+  fontSizeRef.current = fontSize
+
+  // Mount xterm once; it stays mounted behind the placeholder and is reset for
+  // each new session. Opening is deferred until the host has real layout size
+  // and the first animation frame, so React StrictMode's mount/cleanup probe
+  // never opens and disposes xterm in the same tick (which leaves a queued
+  // Viewport scroll sync reading `_renderService.dimensions` after dispose).
+  useEffect(() => {
+    const host = termHostRef.current
+    if (!host) return
+    let disposed = false
+    let term: XTerminal | null = null
+    let fit: FitAddon | null = null
+    let dataSub: IDisposable | null = null
+    let selectionSub: IDisposable | null = null
+    let themeObserver: MutationObserver | null = null
+    let sizeObserver: ResizeObserver | null = null
+    let openRaf = 0
+    let fitRaf = 0
+
+    const hasLayoutSize = () => host.isConnected && host.clientWidth > 0 && host.clientHeight > 0
+
+    const openTerminal = () => {
+      openRaf = 0
+      if (disposed || term || !hasLayoutSize()) return
+      const nextTerm = new XTerminal({
+        fontFamily: TERMINAL_FONT_FAMILY,
+        fontSize: fontSizeRef.current,
+        lineHeight: 1.45,
+        letterSpacing: 0,
+        cursorBlink: false,
+        cursorStyle: 'block',
+        scrollback: 4000,
+        convertEol: false,
+        allowTransparency: false,
+        theme: currentTerminalTheme(),
+      })
+      const nextFit = new FitAddon()
+      nextTerm.loadAddon(nextFit)
+      try {
+        nextTerm.open(host)
+      } catch {
+        nextTerm.dispose()
+        return
+      }
+      nextTerm.options.disableStdin = !(
+        metaRef.current?.state === 'running' && !lostRef.current
+      )
+      term = nextTerm
+      fit = nextFit
+      termRef.current = nextTerm
+      fitRef.current = nextFit
+
+      // If a session snapshot arrived before the terminal host was measurable,
+      // replay the buffered output once xterm is actually open.
+      if (pendingResetRef.current) {
+        nextTerm.reset()
+        pendingResetRef.current = false
+      }
+      if (pendingOutputRef.current) {
+        nextTerm.write(pendingOutputRef.current)
+        pendingOutputRef.current = ''
+      }
+
+      dataSub = nextTerm.onData((data) => {
+        if (disposed || termRef.current !== nextTerm) return
+        const current = metaRef.current
+        if (!current || current.state !== 'running' || lostRef.current) return
+        if (data === '\x03') {
+          interruptRef.current()
+          return
+        }
+        queueInputRef.current(data)
+      })
+      selectionSub = nextTerm.onSelectionChange(() => {
+        if (disposed || termRef.current !== nextTerm) return
+        setHasSelection(nextTerm.hasSelection())
+      })
+      nextTerm.attachCustomKeyEventHandler((event) => {
+        if (event.type !== 'keydown') return true
+        const key = event.key.toLowerCase()
+        if (event.ctrlKey && !event.altKey && !event.shiftKey && key === 'c') {
+          event.preventDefault()
+          if (nextTerm.hasSelection()) void copyRef.current()
+          else interruptRef.current()
+          return false
+        }
+        if (event.ctrlKey && event.shiftKey && !event.altKey && key === 'c') {
+          event.preventDefault()
+          if (nextTerm.hasSelection()) void copyRef.current()
+          return false
+        }
+        if (event.ctrlKey && event.shiftKey && !event.altKey && key === 'v') {
+          event.preventDefault()
+          void pasteRef.current()
+          return false
+        }
+        return true
+      })
+
+      themeObserver = new MutationObserver(() => {
+        if (disposed || termRef.current !== nextTerm) return
+        nextTerm.options.theme = currentTerminalTheme()
+      })
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      })
+
+      // The host now has real layout size; stop waiting for visibility.
+      sizeObserver?.disconnect()
+      sizeObserver = null
+      window.removeEventListener('resize', scheduleOpen)
+      setTerminalReady(true)
+
+      fitRaf = window.requestAnimationFrame(() => {
+        fitRaf = 0
+        if (disposed || termRef.current !== nextTerm || !fit) return
+        try {
+          nextFit.fit()
+        } catch {
+          // ResizeObserver effect will retry after layout settles.
+        }
+      })
+    }
+
+    const scheduleOpen = () => {
+      if (disposed || term) return
+      if (openRaf) window.cancelAnimationFrame(openRaf)
+      openRaf = window.requestAnimationFrame(openTerminal)
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      sizeObserver = new ResizeObserver(() => {
+        if (!disposed && !term && hasLayoutSize()) scheduleOpen()
+      })
+      sizeObserver.observe(host)
+    }
+    window.addEventListener('resize', scheduleOpen)
+    // Always defer the first open by one frame: StrictMode's synchronous
+    // setup→cleanup→setup cancels this callback before any xterm DOM is built.
+    scheduleOpen()
+
+    return () => {
+      disposed = true
+      if (openRaf) window.cancelAnimationFrame(openRaf)
+      if (fitRaf) window.cancelAnimationFrame(fitRaf)
+      sizeObserver?.disconnect()
+      window.removeEventListener('resize', scheduleOpen)
+      themeObserver?.disconnect()
+      dataSub?.dispose()
+      selectionSub?.dispose()
+      const currentTerm = term
+      term = null
+      if (termRef.current === currentTerm) {
+        termRef.current = null
+        fitRef.current = null
+      }
+      if (currentTerm) {
+        // Let xterm's own queued Viewport scroll-sync frame run before disposal;
+        // disposing synchronously here caused the StrictMode dimensions crash.
+        window.requestAnimationFrame(() => {
+          try {
+            currentTerm.dispose()
+          } catch {
+            // already disposed
+          }
+        })
+      }
+    }
+  }, [])
+
+  // Only accept keyboard input while the bound PTY session is live.
+  useEffect(() => {
+    const term = termRef.current
+    if (!terminalReady || !term) return
+    term.options.disableStdin = !viewportActive
+    if (viewportActive) {
+      const timer = window.setTimeout(() => term.focus(), 0)
+      return () => window.clearTimeout(timer)
+    }
+    return undefined
+  }, [terminalReady, viewportActive, meta?.terminalId])
+
+  // Fit xterm to the viewport, apply font-size changes and push real cols/rows
+  // to the PTY only when the grid size actually changes.
+  useEffect(() => {
+    const term = termRef.current
+    const viewport = viewportRef.current
+    if (!terminalReady || !term || !viewport) return
+    term.options.fontSize = fontSize
+    let timer: number | undefined
+    const fitAndSync = () => {
+      const currentTerm = termRef.current
+      const fit = fitRef.current
+      if (!currentTerm || !fit || currentTerm !== term) return
+      try {
+        fit.fit()
+      } catch {
+        return
+      }
+      if (!viewportActive) return
+      const cols = clamp(currentTerm.cols, 1, 500)
+      const rows = clamp(currentTerm.rows, 1, 200)
+      const key = `${cols}x${rows}`
+      if (lastResizeRef.current === key) return
+      lastResizeRef.current = key
+      void performAction('resize', { cols, rows })
+    }
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = window.setTimeout(fitAndSync, 120)
+    }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(viewport)
+    const raf = window.requestAnimationFrame(fitAndSync)
+    return () => {
+      observer.disconnect()
+      if (timer !== undefined) window.clearTimeout(timer)
+      window.cancelAnimationFrame(raf)
+    }
+  }, [terminalReady, viewportActive, performAction, fontSize])
 
   // Poll output with a cursor while the session is live.
   useEffect(() => {
@@ -375,7 +868,7 @@ function TerminalWorkbenchView({
       } catch (caught) {
         if (cancelled) return
         if (caught instanceof P2ApiError && caught.status === 404) {
-          setLost(true)
+          commitLost(true)
           setError('终端会话已失效或不存在；不会伪造输出，请重新启动终端。')
           return
         }
@@ -388,32 +881,7 @@ function TerminalWorkbenchView({
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [conversationId, meta?.terminalId, pollActive, applySnapshot])
-
-  // Keep PTY dimensions in sync where the backend supports PTY resize; in pipe
-  // mode the server records cols/rows and explicitly reports resize unsupported.
-  useEffect(() => {
-    if (!viewportActive) return
-    const element = viewportRef.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-    let timer: number | undefined
-    const schedule = () => {
-      if (timer !== undefined) window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        const dims = measureDims()
-        const key = `${dims.cols}x${dims.rows}`
-        if (lastResizeRef.current === key) return
-        lastResizeRef.current = key
-        void performAction('resize', { cols: dims.cols, rows: dims.rows })
-      }, 350)
-    }
-    const observer = new ResizeObserver(schedule)
-    observer.observe(element)
-    return () => {
-      observer.disconnect()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [viewportActive, measureDims, performAction])
+  }, [conversationId, meta?.terminalId, pollActive, applySnapshot, commitLost])
 
   // Reset view state when switching conversations.
   useEffect(() => {
@@ -422,9 +890,12 @@ function TerminalWorkbenchView({
     cursorRef.current = 0
     queueRef.current = Promise.resolve()
     lastResizeRef.current = ''
+    pendingInputRef.current = ''
+    pendingOutputRef.current = ''
+    pendingResetRef.current = false
+    metaRef.current = null
+    lostRef.current = false
     setMeta(null)
-    setOutput('')
-    setInput('')
     setError(null)
     setNotice(null)
     setTruncated(false)
@@ -433,6 +904,8 @@ function TerminalWorkbenchView({
     setCursor(0)
     setPending(0)
     setBusyStart(false)
+    setHasSelection(false)
+    termRef.current?.reset()
   }, [conversationId])
 
   // Best-effort DELETE on unmount so closing the panel does not leave a shell.
@@ -446,50 +919,12 @@ function TerminalWorkbenchView({
     }
   }, [conversationId])
 
-  const sendLine = useCallback(
-    (event?: FormEvent) => {
-      event?.preventDefault()
-      if (!meta || meta.state !== 'running' || lost) return
-      const newline = meta.pty ? '\r' : '\n'
-      const data = input + newline
-      if (data.length > MAX_INPUT_CHARS) {
-        setError('单次输入过长，请控制在 8192 字节以内。')
-        return
-      }
-      setError(null)
-      setInput('')
-      void performAction('input', { data })
-    },
-    [meta, input, lost, performAction],
-  )
-
-  const interrupt = useCallback(() => {
-    if (!meta || meta.state !== 'running' || lost) return
-    setError(null)
-    void performAction('interrupt')
-  }, [meta, lost, performAction])
-
-  const closeTerminal = useCallback(() => {
-    if (!meta || meta.state === 'closed' || lost) return
-    setError(null)
-    void performAction('close')
-  }, [meta, lost, performAction])
-
-  const handleInputKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'c') {
-        event.preventDefault()
-        interrupt()
-      }
-    },
-    [interrupt],
-  )
-
   const exitInfo = meta ? exitSummary(meta) : null
   const capabilityNote =
     meta && meta.capabilities
       ? `${meta.capabilities.resize.note} ${meta.capabilities.interrupt.note}`
       : null
+  const running = meta?.state === 'running' && !lost
 
   return (
     <div className="mt tw" aria-label="终端工作台">
@@ -518,10 +953,37 @@ function TerminalWorkbenchView({
             ))}
           </select>
         </label>
-        {!activeSession ? (
+        {activeSession ? (
+          <>
+            <button
+              type="button"
+              className="mt-btn tw-lifecycle"
+              onClick={() => void startTerminal()}
+              disabled={busyStart || !selectedProject}
+              title="关闭当前会话并重新启动终端"
+            >
+              {busyStart ? (
+                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+              ) : (
+                <RotateCcw size={14} aria-hidden="true" />
+              )}
+              {busyStart ? '正在启动…' : '重启'}
+            </button>
+            <button
+              type="button"
+              className="mt-btn tw-lifecycle"
+              onClick={stopTerminal}
+              disabled={!running}
+              title="停止终端进程（保留当前输出）"
+            >
+              <Square size={13} aria-hidden="true" />
+              停止
+            </button>
+          </>
+        ) : (
           <button
             type="button"
-            className="mt-btn mt-primary"
+            className="mt-btn mt-primary tw-lifecycle"
             onClick={() => void startTerminal()}
             disabled={!canStart}
           >
@@ -532,15 +994,15 @@ function TerminalWorkbenchView({
             )}
             {busyStart ? '正在启动…' : meta ? '重新启动' : '启动终端'}
           </button>
-        ) : null}
+        )}
         {meta ? (
-          <Pill tone={stateTone(meta.state)}>
+          <Pill tone={lost ? 'warn' : stateTone(meta.state)}>
             {lost ? '句柄失效' : stateLabel(meta.state)}
           </Pill>
         ) : null}
         {meta ? (
           <span className="tw-meta" title={`终端 ${meta.terminalId}`}>
-            {meta.terminalId} · {meta.pty ? 'PTY' : '管道'} · {meta.cols}×{meta.rows}
+            {meta.terminalId} · {meta.pty ? 'PTY' : '管道 fallback'} · {meta.cols}×{meta.rows}
           </span>
         ) : null}
       </div>
@@ -558,18 +1020,108 @@ function TerminalWorkbenchView({
             终端输出较多，较早内容已按服务端有界缓冲截断；当前仅保留最近一段真实输出。
           </Notice>
         ) : null}
-        {capabilityNote ? (
-          <div className="tw-capabilities" role="note">
-            {capabilityNote}
+
+        <div
+          className="tw-toolbar"
+          role="toolbar"
+          aria-label="终端工具栏"
+          onMouseDown={(event) => {
+            if ((event.target as HTMLElement).closest('button')) event.preventDefault()
+          }}
+        >
+          <div className="tw-toolbar__group">
+            <button
+              type="button"
+              className="mt-btn tw-tool"
+              onClick={interrupt}
+              disabled={!running}
+              title="发送 Ctrl+C 中断当前命令"
+              aria-label="中断当前命令 (Ctrl+C)"
+            >
+              <CircleStop size={13} aria-hidden="true" />
+              <span className="tw-tool-label">中断</span>
+            </button>
+            <button
+              type="button"
+              className="mt-btn tw-tool"
+              onClick={() => void copySelection()}
+              disabled={!hasSelection}
+              title="复制选中的终端文本"
+              aria-label="复制选中文本"
+            >
+              <Copy size={13} aria-hidden="true" />
+              <span className="tw-tool-label">复制</span>
+            </button>
+            <button
+              type="button"
+              className="mt-btn tw-tool"
+              onClick={() => void pasteClipboard()}
+              disabled={!running}
+              title="粘贴剪贴板内容（包含换行时可能直接执行命令）"
+              aria-label="粘贴剪贴板内容"
+            >
+              <ClipboardPaste size={13} aria-hidden="true" />
+              <span className="tw-tool-label">粘贴</span>
+            </button>
+            <button
+              type="button"
+              className="mt-btn tw-tool"
+              onClick={clearScreen}
+              disabled={!meta}
+              title="清屏（仅清除本地显示，不结束 shell）"
+              aria-label="清屏"
+            >
+              <Eraser size={13} aria-hidden="true" />
+              <span className="tw-tool-label">清屏</span>
+            </button>
           </div>
-        ) : null}
+          <div className="tw-toolbar__group tw-toolbar__group--end">
+            <button
+              type="button"
+              className="mt-btn tw-tool tw-tool--icon"
+              onClick={() => changeFontSize(-1)}
+              disabled={fontSize <= MIN_FONT_SIZE}
+              title="缩小终端字号"
+              aria-label="缩小终端字号"
+            >
+              <Minus size={13} aria-hidden="true" />
+            </button>
+            <span className="tw-fontsize" aria-live="polite" aria-label={`终端字号 ${fontSize} 像素`}>
+              {fontSize}px
+            </span>
+            <button
+              type="button"
+              className="mt-btn tw-tool tw-tool--icon"
+              onClick={() => changeFontSize(1)}
+              disabled={fontSize >= MAX_FONT_SIZE}
+              title="放大终端字号"
+              aria-label="放大终端字号"
+            >
+              <Plus size={13} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="mt-btn mt-btn-danger tw-tool"
+              onClick={() => void closeTerminalView()}
+              disabled={!meta}
+              title="关闭终端并清空终端画布"
+              aria-label="关闭终端"
+            >
+              <X size={13} aria-hidden="true" />
+              <span className="tw-tool-label">关闭</span>
+            </button>
+          </div>
+        </div>
 
         <div className="tw-viewport" ref={viewportRef}>
-          {meta ? (
-            <pre className="tw-output" role="log" aria-label="终端输出" tabIndex={0}>
-              {output}
-            </pre>
-          ) : (
+          <div className="tw-xterm-host" ref={termHostRef} />
+          {pending > 0 ? (
+            <span className="tw-pending" role="status">
+              <LoaderCircle size={12} className="mt-spin" aria-hidden="true" />
+              动作处理中…
+            </span>
+          ) : null}
+          {!meta ? (
             <div className="tw-placeholder" role="status">
               <span className="tw-placeholder__icon">
                 <Terminal size={22} aria-hidden="true" />
@@ -577,61 +1129,11 @@ function TerminalWorkbenchView({
               <strong>本机终端</strong>
               <span>
                 选择当前会话的成员项目和 Shell 后启动。终端只绑定到所选项目或受控工作树的目录，
-                不接受任意路径；输出采用有界缓冲与游标轮询。
+                不接受任意路径；支持真实 PTY 交互、ANSI 颜色与实时字号/窗口重排。
               </span>
             </div>
-          )}
+          ) : null}
         </div>
-
-        {meta ? (
-          <form className="tw-inputbar" onSubmit={sendLine}>
-            <span className="tw-prompt" aria-hidden="true">
-              {meta.pty ? '$' : '>'}
-            </span>
-            <input
-              ref={inputRef}
-              className="mt-input tw-input"
-              aria-label="终端输入"
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                meta.state === 'running' && !lost
-                  ? '输入内容后按 Enter 发送到 shell 标准输入（Ctrl+C 中断）'
-                  : '终端已结束，请重新启动'
-              }
-              disabled={meta.state !== 'running' || lost}
-              autoComplete="off"
-              autoCapitalize="off"
-              spellCheck={false}
-            />
-            <button
-              type="submit"
-              className="mt-btn"
-              disabled={meta.state !== 'running' || lost}
-            >
-              发送
-            </button>
-            <button
-              type="button"
-              className="mt-btn"
-              onClick={interrupt}
-              disabled={meta.state !== 'running' || lost}
-              title="向运行中的终端发送中断（PTY 为 Ctrl+C，管道模式为进程树信号）"
-            >
-              中断 (Ctrl+C)
-            </button>
-            <button
-              type="button"
-              className="mt-btn mt-btn-danger"
-              onClick={closeTerminal}
-              disabled={meta.state === 'closed' || lost}
-            >
-              <X size={14} aria-hidden="true" />
-              关闭终端
-            </button>
-          </form>
-        ) : null}
 
         {meta ? (
           <div className="tw-statusline" aria-live="polite">
@@ -651,12 +1153,11 @@ function TerminalWorkbenchView({
             <span>
               <strong>缓冲</strong> {meta.bufferBytes} B
             </span>
-            {pending > 0 ? (
-              <span className="tw-pending">
-                <LoaderCircle size={12} className="mt-spin" aria-hidden="true" />
-                动作处理中…
-              </span>
-            ) : null}
+          </div>
+        ) : null}
+        {capabilityNote ? (
+          <div className="tw-capabilities" role="note">
+            {capabilityNote}
           </div>
         ) : null}
         {exitInfo && meta && meta.state !== 'running' ? (

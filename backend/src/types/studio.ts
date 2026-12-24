@@ -7,6 +7,7 @@
 
 export type StudioTargetKind = 'model' | 'engine' | 'agent' | 'bot' | 'team'
 export type StudioRoute = 'reply' | 'task'
+export type StudioAgentPermission = 'read' | 'ask' | 'workspace'
 export type StudioIntent = 'auto' | 'ask' | 'inspect' | 'plan'
 export type StudioReplyIntent = 'ask' | 'plan'
 export type StudioReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
@@ -64,6 +65,21 @@ export interface StudioTarget extends StudioTargetKey {
   bindings: StudioTargetBinding[]
   /** Present for targets bound to a local CLI harness (engine/agent). */
   availability?: StudioEngineAvailability
+  /** Agent profile permission; read-only agents cannot be authorized for write steps. */
+  permission?: StudioAgentPermission | null
+  /**
+   * Agent launch settings are stored for display only. The V5 execution chain
+   * always uses the managed engine command and isolated worktree; arbitrary
+   * command/args/cwd values are never executed and cannot bypass approval.
+   */
+  command?: string | null
+  args?: string[]
+  cwd?: string | null
+  launchConfigApplied?: boolean
+  displayOnlyFields?: string[]
+  /** Bot profile semantics; bio and tools remain display metadata, while versioned instructions stay private. */
+  tools?: string[]
+  projectIds?: string[]
 }
 
 export interface StudioFeatures {

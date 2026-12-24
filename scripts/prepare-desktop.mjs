@@ -54,8 +54,10 @@ cpSync(path.join(frontendDir, 'dist'), path.join(frontendOut, 'dist'), { recursi
 
 // Production dependencies only. `npm ls --omit=dev` lists the hoisted paths,
 // which keeps TypeScript/tsx/esbuild (40+ MB of dev tooling) out of the app.
+// Always rebuild this tree from the current lockfile state: reusing an older
+// staged node_modules silently drops newly added native/runtime dependencies.
 const modulesOut = path.join(backendOut, 'node_modules')
-if (force || !existsSync(modulesOut)) {
+{
   rmSync(modulesOut, { recursive: true, force: true })
   mkdirSync(modulesOut, { recursive: true })
   const listed = new Set()

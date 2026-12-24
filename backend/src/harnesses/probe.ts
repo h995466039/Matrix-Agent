@@ -411,16 +411,28 @@ async function runProbe(
     evidence.helpExcerpt = helpText.slice(0, 4000)
     evidence.protocol = 'opencode-run-json'
     const has = (flag: string) => helpText.includes(flag)
-    const helpOk = help.exitCode === 0 && has('--format')
+    const helpOk =
+      !help.errorCode &&
+      !help.timedOut &&
+      help.exitCode === 0 &&
+      has('--format')
     evidence.protocolVerified = helpOk
     evidence.checks.push({
       name: 'run-help',
       ok: helpOk,
-      detail: helpOk ? 'OpenCode run exposes JSON format.' : 'opencode run --help missing --format.',
+      detail: helpOk
+        ? 'OpenCode run exposes JSON format.'
+        : 'opencode run --help did not verify --format.',
     })
     descriptor.protocol = 'opencode-run-json'
     descriptor.probe.state = helpOk ? 'ok' : 'failed'
-    if (!helpOk) descriptor.probe.reason = 'OpenCode run JSON protocol could not be verified.'
+    if (!helpOk) {
+      descriptor.probe.reason =
+        help.errorMessage ||
+        (help.timedOut
+          ? 'OpenCode run --help timed out.'
+          : 'OpenCode run JSON protocol could not be verified (missing run --help --format).')
+    }
     descriptor.capabilities.streaming = helpOk ? 'step' : 'unknown'
     descriptor.capabilities.publicOutput = helpOk ? 'supported' : 'unverified'
     descriptor.capabilities.activity = helpOk ? 'supported' : 'unverified'
@@ -430,8 +442,19 @@ async function runProbe(
     descriptor.capabilities.nativeFollowUp = 'unsupported'
     descriptor.capabilities.cooperativeInterrupt = 'unsupported'
     descriptor.capabilities.continueNativeSession = 'unverified'
+    // OPENCODE_PERMISSION cannot be verified from `--help`, and any failure to
+    // enforce it would silently become a write-capable session. Keep strict
+    // read-only unverified so Studio rejects OpenCode engineering tasks before
+    // acceptance instead of trusting prompt-only read-only instructions.
     descriptor.capabilities.enforcedReadOnly = 'unverified'
     descriptor.capabilities.toolApprovals = 'unsupported'
+    evidence.checks.push({
+      name: 'read-only-isolation',
+      ok: false,
+      detail: helpOk
+        ? 'OpenCode permission environment cannot be verified from CLI help; Studio engineering read-only isolation remains unverified.'
+        : 'OpenCode CLI help unavailable; read-only isolation cannot be verified.',
+    })
   }
 
   return { descriptor, evidence }

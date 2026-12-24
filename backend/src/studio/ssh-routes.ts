@@ -78,6 +78,49 @@ const sshSessionInputSchema = z
   })
   .strict()
 
+const workspaceRootField = z.string().trim().max(500).nullable().optional()
+
+const sshFsQuerySchema = z
+  .object({
+    root: z.string().trim().max(500).optional(),
+    path: z.string().max(500).optional(),
+  })
+  .strict()
+
+const sshFsReadQuerySchema = z
+  .object({
+    root: z.string().trim().max(500).optional(),
+    path: z.string().min(1).max(500),
+  })
+  .strict()
+
+const sshFsWriteSchema = z
+  .object({
+    root: workspaceRootField,
+    path: z.string().min(1).max(500),
+    content: z.string().max(1_000_000),
+    expectedSha256: z.string().max(128).nullable().optional(),
+  })
+  .strict()
+
+const sshGitWorktreeAddSchema = z
+  .object({
+    root: workspaceRootField,
+    path: z.string().min(1).max(500),
+    mode: z.enum(['existing', 'new', 'detached']).optional(),
+    branch: z.string().max(200).nullable().optional(),
+    startPoint: z.string().max(200).nullable().optional(),
+  })
+  .strict()
+
+const sshGitWorktreeRemoveSchema = z
+  .object({
+    root: workspaceRootField,
+    path: z.string().min(1).max(500),
+    confirm: z.boolean(),
+  })
+  .strict()
+
 export interface StudioSshRouteOptions extends Partial<Omit<StudioSshRuntimeOptions, 'db'>> {
   runtime?: StudioSshRuntime
 }
@@ -209,6 +252,84 @@ export function registerStudioSshRoutes(
     return withStudioIdempotency(request, reply, db, 200, () => {
       parseWith(sshSessionEmptyBodySchema, request.body ?? {})
       return runtime.closeSession(sid)
+    })
+  })
+
+  // ----- Remote workspace filesystem (POSIX, confined to controlled root) --
+
+  app.get(`${hostsBase}/:hid/fs/list`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    reply.header('Cache-Control', 'no-store')
+    const query = parseWith(sshFsQuerySchema, request.query ?? {})
+    return ok(await runtime.listFiles(hid, { root: query.root, path: query.path }))
+  })
+
+  app.get(`${hostsBase}/:hid/fs/read`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    reply.header('Cache-Control', 'no-store')
+    const query = parseWith(sshFsReadQuerySchema, request.query ?? {})
+    return ok(await runtime.readFile(hid, { root: query.root, path: query.path }))
+  })
+
+  app.post(`${hostsBase}/:hid/fs/write`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(sshFsWriteSchema, request.body)
+      return runtime.writeFile(hid, {
+        root: body.root,
+        path: body.path,
+        content: body.content,
+        expectedSha256: body.expectedSha256,
+      })
+    })
+  })
+
+  // ----- Remote git status, branches and worktrees ------------------------
+
+  app.get(`${hostsBase}/:hid/git/status`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    reply.header('Cache-Control', 'no-store')
+    const query = parseWith(sshFsQuerySchema, request.query ?? {})
+    return ok(await runtime.gitStatus(hid, { root: query.root, path: query.path }))
+  })
+
+  app.get(`${hostsBase}/:hid/git/branches`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    reply.header('Cache-Control', 'no-store')
+    const query = parseWith(sshFsQuerySchema, request.query ?? {})
+    return ok(await runtime.gitBranches(hid, { root: query.root, path: query.path }))
+  })
+
+  app.get(`${hostsBase}/:hid/git/worktrees`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    reply.header('Cache-Control', 'no-store')
+    const query = parseWith(sshFsQuerySchema, request.query ?? {})
+    return ok(await runtime.listWorktrees(hid, { root: query.root, path: query.path }))
+  })
+
+  app.post(`${hostsBase}/:hid/git/worktrees`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(sshGitWorktreeAddSchema, request.body)
+      return runtime.addWorktree(hid, {
+        root: body.root,
+        path: body.path,
+        mode: body.mode,
+        branch: body.branch,
+        startPoint: body.startPoint,
+      })
+    })
+  })
+
+  app.delete(`${hostsBase}/:hid/git/worktrees`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(sshGitWorktreeRemoveSchema, request.body)
+      return runtime.removeWorktree(hid, {
+        root: body.root,
+        path: body.path,
+        confirm: body.confirm,
+      })
     })
   })
 

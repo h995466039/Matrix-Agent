@@ -52,6 +52,17 @@ function noiseCommand(): string {
   return 'i=0; while [ $i -lt 90 ]; do echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; i=$((i+1)); done'
 }
 
+/** Enter key for the active backend: real PTYs expect CR, pipes use LF. */
+function enterKey(snapshot: TerminalSnapshot): string {
+  return snapshot.pty ? '\r' : '\n'
+}
+
+/** Print a marker without letting the shell echo of the command contain it verbatim. */
+function printMarkerCommand(marker: string): string {
+  const split = Math.max(1, Math.floor(marker.length / 2))
+  return `node -e "console.log('${marker.slice(0, split)}'+'${marker.slice(split)}')"`
+}
+
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
@@ -267,7 +278,7 @@ test('real terminal: create, streaming stdin, cursor, resize, stale seq and clos
   const inputOne = await postJson(app, `${base}/${initial.terminalId}/actions`, {
     seq: initial.seq,
     action: 'input',
-    data: 'echo RELAY_TERMINAL_READY\n',
+    data: printMarkerCommand('RELAY_TERMINAL_READY') + enterKey(initial),
   })
   assert.equal(inputOne.statusCode, 200, inputOne.body)
   const afterInput = inputOne.json().data
@@ -393,7 +404,7 @@ test('stdin exit returns real exit status and keeps history; missing fields vali
   const streamed = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
     seq: snapshot.seq,
     action: 'input',
-    data: 'echo LINE_ONE_FROM_REAL_SHELL\n',
+    data: printMarkerCommand('LINE_ONE_FROM_REAL_SHELL') + enterKey(snapshot),
   })
   assert.equal(streamed.statusCode, 200, streamed.body)
   const first = await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
@@ -403,7 +414,7 @@ test('stdin exit returns real exit status and keeps history; missing fields vali
   const exitAction = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
     seq: first.snapshot.seq,
     action: 'input',
-    data: 'exit\n',
+    data: `exit${enterKey(snapshot)}`,
   })
   assert.equal(exitAction.statusCode, 200, exitAction.body)
   let exited: TerminalSnapshot | null = null
@@ -446,10 +457,10 @@ test('interrupt explicitly signals or kills the process tree', async t => {
   const started = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
     seq: snapshot.seq,
     action: 'input',
-    data: `${longRunningCommand()}\n`,
+    data: `${longRunningCommand()}${enterKey(snapshot)}`,
   })
   assert.equal(started.statusCode, 200, started.body)
-  await delay(200)
+  await delay(350)
 
   const interrupted = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
     seq: started.json().data.seq,
@@ -462,6 +473,21 @@ test('interrupt explicitly signals or kills the process tree', async t => {
   assert.ok(result.interrupt.signals.length > 0)
   if (snapshot.pty) {
     assert.equal(result.interrupt.mode, 'ctrl-c')
+    assert.equal(result.state, 'running')
+    // Ctrl+C must cancel the long-running command while keeping the shell alive.
+    const recovered = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+      seq: result.seq,
+      action: 'input',
+      data: printMarkerCommand('AFTER_PTY_CTRL_C') + enterKey(snapshot),
+    })
+    assert.equal(recovered.statusCode, 200, recovered.body)
+    await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
+      output.includes('AFTER_PTY_CTRL_C') && output.includes('^C'),
+    )
+    await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+      seq: recovered.json().data.seq,
+      action: 'close',
+    })
   } else {
     assert.equal(result.state, 'exited')
     assert.equal(result.exitReason, 'interrupted')
@@ -471,7 +497,7 @@ test('interrupt explicitly signals or kills the process tree', async t => {
     await waitUntil(() => !isAlive(snapshot.pid!), 5000, 'interrupt cleanup')
   }
   const final = await readTerminal(app, conversationId, snapshot.terminalId, 0)
-  if (!snapshot.pty) assert.equal(final.state, 'exited')
+  assert.equal(final.state, snapshot.pty ? 'closed' : 'exited')
 })
 
 test('output ring buffer stays bounded and reports cursor truncation', async t => {
@@ -488,7 +514,7 @@ test('output ring buffer stays bounded and reports cursor truncation', async t =
   const started = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
     seq: snapshot.seq,
     action: 'input',
-    data: `${noiseCommand()}\n`,
+    data: `${noiseCommand()}${enterKey(snapshot)}`,
   })
   assert.equal(started.statusCode, 200, started.body)
 
@@ -672,7 +698,7 @@ test('scope, cwd, worktree and host binding reject escapes and foreign projects'
   const foreignAction = await postJson(app, `${otherBase}/${tid}/actions`, {
     seq: 0,
     action: 'input',
-    data: 'echo NOPE\n',
+    data: `echo NOPE${enterKey(created.json().data as TerminalSnapshot)}`,
   })
   assert.equal(foreignAction.statusCode, 404, foreignAction.body)
   const foreignDelete = await app.inject({ method: 'DELETE', url: `${otherBase}/${tid}` })
@@ -749,7 +775,7 @@ test('close and server shutdown terminate child process trees', async t => {
   const started = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
     seq: snapshot.seq,
     action: 'input',
-    data: `${spawnChildCommand}\n`,
+    data: `${spawnChildCommand}${enterKey(snapshot)}`,
   })
   assert.equal(started.statusCode, 200, started.body)
   const seen = await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
@@ -785,6 +811,157 @@ test('close and server shutdown terminate child process trees', async t => {
   assert.equal(isAlive(secondSnapshot.pid!), true)
   await harness.close()
   await waitUntil(() => !isAlive(secondSnapshot.pid!), 6000, 'server shutdown cleanup')
+})
+
+test('real PTY: TTY state, ANSI colors, live resize and Ctrl+C without killing the shell', async t => {
+  const harness = await createHarness(t)
+  const { app, conversationId, projectId } = harness
+  const base = `${BASE}/studio/conversations/${conversationId}/terminals`
+  const created = await postJson(app, base, {
+    scope: { conversationId, projectId },
+    shell: shellForPlatform(),
+    cols: 100,
+    rows: 30,
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const snapshot = created.json().data as TerminalSnapshot
+  if (!snapshot.pty) {
+    assert.ok(snapshot.capabilities.fallbackReason, 'pipe fallback must explain why node-pty is unavailable')
+    t.skip(`node-pty unavailable on this host: ${snapshot.capabilities.fallbackReason}`)
+    return
+  }
+  assert.equal(snapshot.backend, 'pty')
+  assert.equal(snapshot.capabilities.fallbackReason, null)
+  assert.equal(snapshot.capabilities.resize.mode, 'pty-resize')
+
+  const ttyInput = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: snapshot.seq,
+    action: 'input',
+    data:
+      `node -e "console.log('TTY='+process.stdout.isTTY+' DIM='+process.stdout.columns+'x'+process.stdout.rows)"` +
+      '\r',
+  })
+  assert.equal(ttyInput.statusCode, 200, ttyInput.body)
+  const ttySeen = await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
+    output.includes('TTY=true DIM=100x30'),
+  )
+  assert.equal(ttySeen.snapshot.pty, true)
+
+  const colorInput = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: ttyInput.json().data.seq,
+    action: 'input',
+    data: `node -e "console.log('\\x1b[32mPTY_'+'COLOR_OK\\x1b[0m')"\r`,
+  })
+  assert.equal(colorInput.statusCode, 200, colorInput.body)
+  const colored = await collectUntil(app, conversationId, snapshot.terminalId, (output) => {
+    const markerAt = output.indexOf('PTY_COLOR_OK')
+    return markerAt >= 0 && /\x1b\[32m/.test(output) && /\x1b\[(?:0)?m/.test(output.slice(markerAt))
+  })
+  assert.ok(colored.output.includes('\x1b[32m'), 'ANSI foreground color must pass through the PTY')
+  const afterMarker = colored.output.slice(colored.output.indexOf('PTY_COLOR_OK'))
+  assert.match(afterMarker, /\x1b\[(?:0)?m/, 'ANSI reset must pass through the PTY')
+
+  const resized = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: colorInput.json().data.seq,
+    action: 'resize',
+    cols: 132,
+    rows: 41,
+  })
+  assert.equal(resized.statusCode, 200, resized.body)
+  assert.equal(resized.json().data.resize.applied, true)
+  assert.equal(resized.json().data.capabilities.resize.mode, 'pty-resize')
+  assert.equal(resized.json().data.cols, 132)
+  assert.equal(resized.json().data.rows, 41)
+
+  const dimsInput = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: resized.json().data.seq,
+    action: 'input',
+    data: `node -e "console.log('DIM2='+process.stdout.columns+'x'+process.stdout.rows)"\r`,
+  })
+  assert.equal(dimsInput.statusCode, 200, dimsInput.body)
+  await collectUntil(app, conversationId, snapshot.terminalId, (output) => output.includes('DIM2=132x41'))
+
+  const longRun = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: dimsInput.json().data.seq,
+    action: 'input',
+    data: `${longRunningCommand()}\r`,
+  })
+  assert.equal(longRun.statusCode, 200, longRun.body)
+  await delay(350)
+  const interrupted = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: longRun.json().data.seq,
+    action: 'interrupt',
+  })
+  assert.equal(interrupted.statusCode, 200, interrupted.body)
+  assert.equal(interrupted.json().data.interrupt.mode, 'ctrl-c')
+  assert.equal(interrupted.json().data.state, 'running')
+
+  const afterInterrupt = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: interrupted.json().data.seq,
+    action: 'input',
+    data: `${printMarkerCommand('SHELL_STILL_INTERACTIVE')}\r`,
+  })
+  assert.equal(afterInterrupt.statusCode, 200, afterInterrupt.body)
+  await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
+    output.includes('SHELL_STILL_INTERACTIVE'),
+  )
+  // The PTY command line wraps the echoed input, but the marker must appear as
+  // real program output while the shell remains running.
+  const live = await readTerminal(app, conversationId, snapshot.terminalId, 0)
+  assert.equal(live.state, 'running')
+
+  const closed = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: afterInterrupt.json().data.seq,
+    action: 'close',
+  })
+  assert.equal(closed.statusCode, 200, closed.body)
+  assert.equal(closed.json().data.state, 'closed')
+  if (snapshot.pid) await waitUntil(() => !isAlive(snapshot.pid!), 5000, 'PTY close cleanup')
+})
+
+test('disablePty falls back to pipes and reports an explicit reason without faking PTY', async t => {
+  const harness = await createHarness(t, { disablePty: true })
+  const { app, conversationId, projectId } = harness
+  const base = `${BASE}/studio/conversations/${conversationId}/terminals`
+  const created = await postJson(app, base, {
+    scope: { conversationId, projectId },
+    shell: shellForPlatform(),
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const snapshot = created.json().data as TerminalSnapshot
+  assert.equal(snapshot.pty, false)
+  assert.equal(snapshot.backend, 'pipe')
+  assert.equal(snapshot.capabilities.pty, false)
+  assert.equal(snapshot.capabilities.resize.supported, false)
+  assert.match(snapshot.capabilities.fallbackReason ?? '', /disablePty/)
+
+  const input = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: snapshot.seq,
+    action: 'input',
+    data: printMarkerCommand('PIPE_FALLBACK_OK') + '\n',
+  })
+  assert.equal(input.statusCode, 200, input.body)
+  await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
+    output.includes('PIPE_FALLBACK_OK'),
+  )
+
+  const resized = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: input.json().data.seq,
+    action: 'resize',
+    cols: 90,
+    rows: 24,
+  })
+  assert.equal(resized.statusCode, 200, resized.body)
+  assert.equal(resized.json().data.resize.applied, false)
+  assert.equal(resized.json().data.resize.supported, false)
+  assert.equal(resized.json().data.capabilities.fallbackReason, snapshot.capabilities.fallbackReason)
+
+  const closed = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: resized.json().data.seq,
+    action: 'close',
+  })
+  assert.equal(closed.statusCode, 200, closed.body)
+  assert.equal(closed.json().data.state, 'closed')
 })
 
 test('legacy persisted terminal rows are not presented as running and keep no fake output', async t => {

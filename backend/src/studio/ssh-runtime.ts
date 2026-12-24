@@ -20,6 +20,9 @@ const DEFAULT_FORWARD_STARTUP_MS = 350
 const DEFAULT_SHELL_BUFFER_CHARS = 256 * 1024
 const DEFAULT_EXEC_OUTPUT_BYTES = 256 * 1024
 const MAX_COMMAND_CHARS = 16_000
+const DEFAULT_MAX_FILE_BYTES = 256 * 1024
+const DEFAULT_MAX_LIST_ENTRIES = 500
+const FILE_WRITE_CHUNK_BYTES = 12 * 1024
 const SESSION_OUTPUT_LIMITATION =
   '基于系统 OpenSSH 客户端的无 PTY 管道模式：仅支持行输入与文本流输出，不支持全屏交互程序、窗口尺寸调整或本地回显。'
 
@@ -112,6 +115,158 @@ export interface SshExecResult {
   truncated: boolean
 }
 
+export interface SshFsListInput {
+  root?: string | null
+  path?: string | null
+}
+
+export interface SshFsEntry {
+  name: string
+  path: string
+  type: 'file' | 'dir' | 'symlink' | 'other'
+  size: number | null
+}
+
+export interface SshFsListResult {
+  hostId: string
+  root: string
+  path: string
+  entries: SshFsEntry[]
+  truncated: boolean
+  durationMs: number
+}
+
+export interface SshFsReadInput {
+  root?: string | null
+  path: string
+}
+
+export interface SshFsReadResult {
+  hostId: string
+  root: string
+  path: string
+  content: string
+  sha256: string
+  size: number
+  encoding: 'utf8'
+  durationMs: number
+}
+
+export interface SshFsWriteInput {
+  root?: string | null
+  path: string
+  content: string
+  expectedSha256?: string | null
+}
+
+export interface SshFsWriteResult {
+  hostId: string
+  root: string
+  path: string
+  sha256: string
+  size: number
+  encoding: 'utf8'
+  durationMs: number
+}
+
+export type SshGitState = 'completed' | 'failed' | 'timed_out'
+
+export interface SshGitStatusChange {
+  status: string
+  path: string
+}
+
+export interface SshGitStatusResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  branch: string | null
+  detached: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  clean: boolean
+  changes: SshGitStatusChange[]
+}
+
+export interface SshGitBranchesResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  current: string | null
+  branches: string[]
+}
+
+export interface SshGitWorktree {
+  path: string
+  head: string | null
+  branch: string | null
+  bare: boolean
+  detached: boolean
+  locked: boolean
+  prunable: boolean
+}
+
+export interface SshGitWorktreeListResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  items: SshGitWorktree[]
+}
+
+export interface SshGitWorktreeAddInput {
+  root?: string | null
+  path: string
+  mode?: 'existing' | 'new' | 'detached'
+  branch?: string | null
+  startPoint?: string | null
+}
+
+export interface SshGitWorktreeRemoveInput {
+  root?: string | null
+  path: string
+  confirm: boolean
+}
+
+export interface SshGitWorktreeActionResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  removed?: boolean
+}
+
 export type SshForwardMode = 'local' | 'remote'
 
 export interface SshForwardInput {
@@ -173,6 +328,8 @@ export interface StudioSshRuntimeOptions {
   forwardStartupMs?: number
   maxOutputBytes?: number
   maxBufferChars?: number
+  maxFileBytes?: number
+  maxListEntries?: number
 }
 
 export interface SshInvocationContext {
@@ -291,6 +448,162 @@ export function validateRemoteDir(raw: string): string {
   return value
 }
 
+export function validateSshRemoteRoot(raw: string): string {
+  const value = raw.trim()
+  if (!value) throw validationError('远程根目录不能为空。', 'The remote root must not be empty.', { field: 'root' })
+  if (value.length > 500) throw validationError('远程根目录不能超过 500 个字符。', 'The remote root must be at most 500 characters.', { field: 'root' })
+  if (hasControlChars(value)) throw validationError('远程根目录不能包含控制字符。', 'The remote root must not contain control characters.', { field: 'root' })
+  if (!/^(?:\/|~(?:\/|$)|[A-Za-z]:[\\/])/.test(value)) {
+    throw validationError('远程根目录必须是绝对路径（/ 或 ~/ 开头）。', 'The remote root must be an absolute POSIX path or start with ~/.', { field: 'root' })
+  }
+  if (value.includes('\\') && !/^[A-Za-z]:[\\/]/.test(value)) {
+    throw validationError('远程根目录不能包含反斜杠。', 'The remote root must not contain backslashes.', { field: 'root' })
+  }
+  const segments = value.split('/')
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw validationError('远程根目录不能包含 . 或 .. 路径段。', 'The remote root must not contain . or .. segments.', { field: 'root' })
+  }
+  if (/^[A-Za-z]:[\\/]/.test(value)) {
+    throw validationError('远程文件与工作树命令需要 POSIX 路径（/ 或 ~/ 开头）。', 'Remote file and worktree operations require a POSIX path.', { field: 'root' })
+  }
+  return value
+}
+
+export function validateSshRelativePath(raw: string, options: { allowEmpty?: boolean; field?: string } = {}): string {
+  const field = options.field ?? 'path'
+  const value = raw.trim()
+  if (!value) {
+    if (options.allowEmpty) return ''
+    throw validationError('文件路径不能为空。', 'path must not be empty.', { field })
+  }
+  if (value.length > 500) throw validationError('文件路径不能超过 500 个字符。', 'path must be at most 500 characters.', { field })
+  if (hasControlChars(value)) throw validationError('文件路径不能包含控制字符。', 'path must not contain control characters.', { field })
+  if (value.startsWith('/') || /^[A-Za-z]:/.test(value)) {
+    throw validationError('文件路径必须是相对于远程根目录的路径。', 'path must be relative to the remote root.', { field })
+  }
+  if (value.includes('\\')) {
+    throw validationError('文件路径不能包含反斜杠。', 'path must not contain backslashes.', { field })
+  }
+  const segments = value.split('/')
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..') {
+      throw validationError('文件路径不能包含空路径段、. 或 ..。', 'path must not contain empty, . or .. segments.', { field })
+    }
+  }
+  return segments.join('/')
+}
+
+const REMOTE_SH_PRELUDE: string[] = [
+  'set -u',
+  'fail() { printf "%s\\n" "$1" >&2; exit "${2:-1}"; }',
+  'is_in() { [ "$2" = "$1" ] && return 0; case "$1" in /) case "$2" in /*) return 0 ;; esac ;; *) case "$2" in "$1"/*) return 0 ;; esac ;; esac; return 1; }',
+  'b64d() { _bo=$(printf "%s" "$1" | base64 -d 2>/dev/null) || _bo=$(printf "%s" "$1" | base64 -D 2>/dev/null) || fail "base64 decode failed" 41; printf "%s" "$_bo"; }',
+  'rd() { IFS= read -r IN || fail "missing input field" 41; }',
+  'joinp() { if [ "$1" = "/" ]; then JP="/$2"; else JP="$1/$2"; fi; }',
+  'check_rel() { if [ -z "$1" ]; then return 0; fi; case "$1" in /*) fail "relative path must not be absolute" 41 ;; *\\\\*) fail "backslash not allowed" 41 ;; esac; case "/$1/" in *"/../"*|*"/./"*|*"//"*) fail "path must not contain . .. or empty segment" 41 ;; esac; }',
+  'load_root() { case "$R" in "~/"*) R="$HOME/${R#~/}" ;; "~") R="$HOME" ;; esac; case "$R" in /*) ;; *) fail "root must be absolute" 41 ;; esac; case "/$R/" in *"/../"*|*"/./"*) fail "root must not contain . or .." 41 ;; esac; [ -d "$R" ] || fail "root directory not found" 44; ROOT=$(CDPATH= cd -P "$R" 2>/dev/null && pwd -P) || fail "root not accessible" 44; }',
+  'parent_of() { case "$2" in */*) _pp="${2%/*}"; _pb="${2##*/}" ;; *) _pp=""; _pb="$2" ;; esac; [ -n "$_pb" ] && [ "$_pb" != "." ] && [ "$_pb" != ".." ] || fail "invalid file name" 41; if [ -n "$_pp" ]; then joinp "$1" "$_pp"; _pq="$JP"; else _pq="$1"; fi; [ -d "$_pq" ] || fail "parent directory not found" 44; PDIR=$(CDPATH= cd -P "$_pq" 2>/dev/null && pwd -P) || fail "parent not accessible" 44; is_in "$1" "$PDIR" || fail "path escapes controlled root" 43; joinp "$PDIR" "$_pb"; TARGET="$JP"; }',
+  'sha_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d " " -f 1; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d " " -f 1; elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 "$1" | sed "s/^.*= //"; else return 1; fi; }',
+  'resolve_potential() { _rp="$1"; _rs=""; while [ ! -e "$_rp" ] && [ ! -L "$_rp" ]; do _rb=$(basename "$_rp"); _rd=$(dirname "$_rp"); [ "$_rd" = "$_rp" ] && fail "cannot resolve path" 44; _rs="/$_rb$_rs"; _rp="$_rd"; done; [ -d "$_rp" ] || fail "parent not accessible" 44; _rc=$(CDPATH= cd -P "$_rp" 2>/dev/null && pwd -P) || fail "parent not accessible" 44; if [ "$_rc" = "/" ]; then POT="$_rs"; else POT="$_rc$_rs"; fi; }',
+]
+
+const REMOTE_DIR_PREFIX: string[] = [
+  'rd',
+  'R=$(b64d "$IN")',
+  'load_root',
+  'rd',
+  'REL=$(b64d "$IN")',
+  'check_rel "$REL"',
+  'if [ -z "$REL" ]; then DIR="$ROOT"; else joinp "$ROOT" "$REL"; [ -d "$JP" ] || fail "directory not found" 44; DIR=$(CDPATH= cd -P "$JP" 2>/dev/null && pwd -P) || fail "directory not accessible" 44; is_in "$ROOT" "$DIR" || fail "path escapes controlled root" 43; fi',
+]
+
+const REMOTE_OP_SCRIPTS: Record<string, string[]> = {
+  'fs-list': [
+    ...REMOTE_SH_PRELUDE,
+    'rd', 'R=$(b64d "$IN")', 'load_root',
+    'rd', 'REL=$(b64d "$IN")', 'check_rel "$REL"',
+    'rd', 'LIMIT="$IN"', 'case "$LIMIT" in ""|*[!0-9]*) fail "invalid limit" 41 ;; esac',
+    'if [ -z "$REL" ]; then DIR="$ROOT"; else joinp "$ROOT" "$REL"; [ -d "$JP" ] || fail "directory not found" 44; DIR=$(CDPATH= cd -P "$JP" 2>/dev/null && pwd -P) || fail "directory not accessible" 44; is_in "$ROOT" "$DIR" || fail "path escapes controlled root" 43; fi',
+    'N=0', 'MORE=0',
+    'for E in "$DIR"/* "$DIR"/.[!.]* "$DIR"/..?*; do [ -e "$E" ] || [ -L "$E" ] || continue; if [ "$N" -ge "$LIMIT" ]; then MORE=1; break; fi; B="${E##*/}"; if [ -L "$E" ]; then T=L; S=0; elif [ -d "$E" ]; then T=D; S=0; elif [ -f "$E" ]; then T=F; S=$(wc -c < "$E" | tr -d " "); else T=O; S=0; fi; NB=$(printf "%s" "$B" | base64 | tr -d "\\n"); printf "%s\\t%s\\t%s\\n" "$T" "$S" "$NB"; N=$((N+1)); done',
+    'printf "OK\\t%s\\t%s\\n" "$N" "$MORE"',
+  ],
+  'fs-read': [
+    ...REMOTE_SH_PRELUDE,
+    'rd', 'R=$(b64d "$IN")', 'load_root',
+    'rd', 'REL=$(b64d "$IN")', 'check_rel "$REL"', '[ -n "$REL" ] || fail "file path required" 41',
+    'rd', 'LIMIT="$IN"', 'case "$LIMIT" in ""|*[!0-9]*) fail "invalid limit" 41 ;; esac',
+    'parent_of "$ROOT" "$REL"',
+    '[ -L "$TARGET" ] && fail "symbolic links are not allowed" 43',
+    '[ -f "$TARGET" ] || fail "file not found" 44',
+    'SIZE=$(wc -c < "$TARGET" | tr -d " ")',
+    '[ "$SIZE" -le "$LIMIT" ] || fail "file exceeds size limit" 47',
+    'SHA=$(sha_file "$TARGET") || fail "sha256 unavailable" 45',
+    'printf "OK\\t%s\\t%s\\n" "$SHA" "$SIZE"',
+    'base64 < "$TARGET"',
+  ],
+  'fs-write': [
+    ...REMOTE_SH_PRELUDE,
+    'rd', 'R=$(b64d "$IN")', 'load_root',
+    'rd', 'REL=$(b64d "$IN")', 'check_rel "$REL"', '[ -n "$REL" ] || fail "file path required" 41',
+    'rd', 'EXP="$IN"',
+    'rd', 'LIMIT="$IN"', 'case "$LIMIT" in ""|*[!0-9]*) fail "invalid limit" 41 ;; esac',
+    'parent_of "$ROOT" "$REL"',
+    '[ -L "$TARGET" ] && fail "symbolic links are not allowed" 43',
+    'case "$EXP" in any|absent) ;; *[!0-9a-f]*) fail "invalid expected sha" 41 ;; esac',
+    'if [ "$EXP" != any ] && [ "$EXP" != absent ]; then [ ${#EXP} -eq 64 ] || fail "invalid expected sha" 41; fi',
+    'if [ "$EXP" = absent ]; then if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then fail "WRITE_CONFLICT target already exists" 42; fi; elif [ "$EXP" != any ]; then if [ ! -f "$TARGET" ] || [ -L "$TARGET" ]; then fail "WRITE_CONFLICT file missing" 42; fi; CUR=$(sha_file "$TARGET") || fail "sha256 unavailable" 45; [ "$CUR" = "$EXP" ] || fail "WRITE_CONFLICT sha mismatch" 42; fi',
+    'TMP=$(mktemp "$PDIR/.studio-tmp.XXXXXX") || fail "cannot create temp file" 45',
+    'trap \'rm -f "$TMP"\' 0 HUP INT TERM',
+    'while IFS= read -r LINE || [ -n "$LINE" ]; do [ -n "$LINE" ] || continue; printf "%s" "$LINE" | base64 -d >> "$TMP" 2>/dev/null || fail "decode failed" 45; done',
+    'SIZE=$(wc -c < "$TMP" | tr -d " ")',
+    '[ "$SIZE" -le "$LIMIT" ] || fail "content exceeds size limit" 47',
+    'NEWSHA=$(sha_file "$TMP") || fail "sha256 unavailable" 45',
+    'mv -f "$TMP" "$TARGET" || fail "atomic replace failed" 45',
+    'trap - 0 HUP INT TERM',
+    'printf "OK\\t%s\\t%s\\n" "$NEWSHA" "$SIZE"',
+  ],
+  'git-status': [...REMOTE_SH_PRELUDE, ...REMOTE_DIR_PREFIX, 'exec git -C "$DIR" status --porcelain=v1 --branch --untracked-files=normal'],
+  'git-branches': [...REMOTE_SH_PRELUDE, ...REMOTE_DIR_PREFIX, 'exec git -C "$DIR" branch --no-color --list'],
+  'git-worktree-list': [...REMOTE_SH_PRELUDE, ...REMOTE_DIR_PREFIX, 'exec git -C "$DIR" worktree list --porcelain'],
+  'git-worktree-add': [
+    ...REMOTE_SH_PRELUDE,
+    'rd', 'R=$(b64d "$IN")', 'load_root',
+    'rd', 'REL=$(b64d "$IN")', 'check_rel "$REL"', '[ -n "$REL" ] || fail "worktree path required" 41',
+    'rd', 'MODE="$IN"',
+    'rd', 'BR=$(b64d "$IN")',
+    'rd', 'ST=$(b64d "$IN")',
+    'joinp "$ROOT" "$REL"', 'WANT="$JP"',
+    'resolve_potential "$WANT"',
+    'is_in "$ROOT" "$POT" || fail "worktree path escapes controlled root" 43',
+    '[ "$POT" = "$WANT" ] || fail "worktree path must not traverse symlinks" 43',
+    '[ "$POT" != "$ROOT" ] || fail "worktree path must differ from root" 41',
+    'if [ -e "$POT" ] || [ -L "$POT" ]; then fail "worktree path already exists" 46; fi',
+    'case "$MODE" in existing) [ -n "$BR" ] || fail "branch required" 41; case "$BR" in -*) fail "invalid branch" 41 ;; esac; git -C "$ROOT" worktree add "$POT" "$BR" ;; new) [ -n "$BR" ] || fail "branch required" 41; case "$BR" in -*) fail "invalid branch" 41 ;; esac; if [ -n "$ST" ]; then git -C "$ROOT" worktree add -b "$BR" "$POT" "$ST"; else git -C "$ROOT" worktree add -b "$BR" "$POT"; fi ;; detached) if [ -n "$ST" ]; then git -C "$ROOT" worktree add --detach "$POT" "$ST"; else git -C "$ROOT" worktree add --detach "$POT"; fi ;; *) fail "invalid worktree mode" 41 ;; esac',
+  ],
+  'git-worktree-remove': [
+    ...REMOTE_SH_PRELUDE,
+    'rd', 'R=$(b64d "$IN")', 'load_root',
+    'rd', 'REL=$(b64d "$IN")', 'check_rel "$REL"', '[ -n "$REL" ] || fail "worktree path required" 41',
+    'joinp "$ROOT" "$REL"', 'WANT="$JP"',
+    '[ -d "$WANT" ] || fail "worktree directory not found" 44',
+    '[ -L "$WANT" ] && fail "worktree path must not be a symlink" 43',
+    'resolve_potential "$WANT"',
+    'is_in "$ROOT" "$POT" || fail "worktree path escapes controlled root" 43',
+    '[ "$POT" = "$WANT" ] || fail "worktree path must not traverse symlinks" 43',
+    '[ "$POT" != "$ROOT" ] || fail "cannot remove root worktree" 41',
+    'git -C "$ROOT" worktree remove "$WANT"',
+  ],
+}
+
+export function buildRemoteWorkspaceScript(op: keyof typeof REMOTE_OP_SCRIPTS): string {
+  const body = REMOTE_OP_SCRIPTS[op]
+  if (!body) throw new Error(`Unknown SSH remote workspace operation: ${op}`)
+  const parts = [`STUDIO_SSH_OP=${op}`, ...body]
+  // Windows cmd wrappers cap argv at 8191 chars; keep the fixed script on one line.
+  return parts.join('; ')
+}
+
 function validateAuth(raw: string): SshAuthMode {
   if (raw === 'password') {
     throw validationError(
@@ -307,6 +620,10 @@ function validateAuth(raw: string): SshAuthMode {
 
 export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function b64Field(value: string): string {
+  return Buffer.from(value, 'utf8').toString('base64')
 }
 
 function quoteSshOptionValue(value: string): string {
@@ -1017,6 +1334,8 @@ export class StudioSshRuntime {
   private readonly forwardStartupMs: number
   private readonly maxOutputBytes: number
   private readonly maxBufferChars: number
+  private readonly maxFileBytes: number
+  private readonly maxListEntries: number
   private readonly sessions = new Map<string, SshShellSession>()
   private readonly forwards = new Map<string, SshForwardProcess>()
 
@@ -1044,6 +1363,8 @@ export class StudioSshRuntime {
     this.forwardStartupMs = Math.max(20, Math.floor(options.forwardStartupMs ?? DEFAULT_FORWARD_STARTUP_MS))
     this.maxOutputBytes = Math.max(1024, Math.floor(options.maxOutputBytes ?? DEFAULT_EXEC_OUTPUT_BYTES))
     this.maxBufferChars = Math.max(4096, Math.floor(options.maxBufferChars ?? DEFAULT_SHELL_BUFFER_CHARS))
+    this.maxFileBytes = Math.max(1024, Math.floor(options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES))
+    this.maxListEntries = Math.max(1, Math.min(2000, Math.floor(options.maxListEntries ?? DEFAULT_MAX_LIST_ENTRIES)))
     ensureStudioSshSchema(this.db)
   }
 
@@ -1347,10 +1668,11 @@ export class StudioSshRuntime {
 
   private runCapture(
     args: string[],
-    options: { timeoutMs: number; keyPath?: string | null },
+    options: { timeoutMs: number; keyPath?: string | null; stdin?: string | Buffer; maxOutputBytes?: number },
   ): Promise<CaptureResult> {
     return new Promise((resolve) => {
       const startedAt = Date.now()
+      const outputLimit = Math.max(1024, Math.floor(options.maxOutputBytes ?? this.maxOutputBytes))
       const stdoutChunks: Buffer[] = []
       const stderrChunks: Buffer[] = []
       let stdoutBytes = 0
@@ -1363,7 +1685,7 @@ export class StudioSshRuntime {
       try {
         child = crossSpawn(this.sshBinary, args, {
           env: buildSshEnv(this.extraEnv),
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
           shell: false,
         })
@@ -1379,6 +1701,13 @@ export class StudioSshRuntime {
           durationMs: Date.now() - startedAt,
         })
         return
+      }
+      child.stdin?.on('error', () => undefined)
+      try {
+        if (options.stdin !== undefined) child.stdin?.end(options.stdin)
+        else child.stdin?.end()
+      } catch {
+        // stdin may already be closed when ssh exits early
       }
       const killTimer = setTimeout(() => {
         timedOut = true
@@ -1422,7 +1751,7 @@ export class StudioSshRuntime {
       }
       const append = (chunks: Buffer[], currentBytes: number, chunk: Buffer | string) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        const remaining = this.maxOutputBytes - currentBytes
+        const remaining = outputLimit - currentBytes
         if (remaining > 0) chunks.push(remaining >= buffer.length ? buffer : buffer.subarray(0, remaining))
         if (buffer.length > remaining) truncated = true
         return currentBytes + buffer.length
@@ -1449,7 +1778,6 @@ export class StudioSshRuntime {
       child.stdin?.on('error', () => undefined)
       child.stdout?.on('error', () => undefined)
       child.stderr?.on('error', () => undefined)
-      void options
     })
   }
 
@@ -1602,6 +1930,569 @@ export class StudioSshRuntime {
       timedOut: result.timedOut,
       truncated: result.truncated,
     }
+  }
+
+  // ----- Remote workspace filesystem & git worktrees ----------------------
+
+  private resolveWorkspaceRoot(row: SshHostRow, requested: string | null | undefined): string {
+    const explicit = typeof requested === 'string' ? requested.trim() : ''
+    const configured = row.dir?.trim() ?? ''
+    const raw = explicit || configured
+    if (!raw) {
+      throw validationError(
+        '必须提供远程根目录，或先为该主机配置默认目录。',
+        'A remote root is required: configure the host default dir or provide an explicit project root.',
+        { field: 'root' },
+      )
+    }
+    return validateSshRemoteRoot(raw)
+  }
+
+  private validateGitRef(raw: string, field: string, options: { branch: boolean }): string {
+    const value = raw.trim()
+    if (!value) throw validationError(`${field} 不能为空。`, `${field} must not be empty.`, { field })
+    if (value.length > 200) throw validationError(`${field} 不能超过 200 个字符。`, `${field} must be at most 200 characters.`, { field })
+    if (hasControlChars(value) || /\s/.test(value)) {
+      throw validationError(`${field} 不能包含空白或控制字符。`, `${field} must not contain whitespace or control characters.`, { field })
+    }
+    if (value.startsWith('-')) throw validationError(`${field} 不能以 - 开头。`, `${field} must not start with a dash.`, { field })
+    if (options.branch) {
+      if (
+        value.startsWith('/') ||
+        value.endsWith('/') ||
+        value.endsWith('.') ||
+        value.endsWith('.lock') ||
+        value.includes('..') ||
+        value.includes('//') ||
+        value.includes('@{') ||
+        /[~^:?*[\\]/.test(value)
+      ) {
+        throw validationError(`${field} 不是有效的 Git 分支名。`, `${field} is not a valid Git branch name.`, { field })
+      }
+    }
+    return value
+  }
+
+  private assertWorkspacePreflight(result: CaptureResult, keyPath: string | null, label: string): void {
+    if (result.spawnError) throw this.spawnFailure(result.spawnError, keyPath)
+    if (result.timedOut) return
+    const code = result.exitCode
+    if (code !== 0 && code !== null && [41, 42, 43, 44, 46, 47].includes(code)) {
+      throw this.remoteFailure(result, keyPath, label)
+    }
+  }
+
+  private remoteFailure(result: CaptureResult, keyPath: string | null, label: string): ApiError {
+    const detail = sanitizeSshText([result.stderr, result.stdout].filter((part) => part.trim().length > 0).join('\n'), [keyPath])
+    if (result.timedOut) {
+      return new ApiError(504, 'ACTION_NOT_READY', `远程${label}超时，已终止 ssh 进程。`, `Remote ${label} timed out.`, {
+        operation: label,
+      })
+    }
+    switch (result.exitCode) {
+      case 42:
+        return new ApiError(
+          409,
+          'TARGET_CHANGED',
+          `写入冲突：${detail || '远端文件与期望的 SHA-256 不一致。'}`,
+          'Write conflict: the remote file does not match the expected SHA-256.',
+          { exitCode: result.exitCode },
+        )
+      case 43:
+        return new ApiError(
+          403,
+          'PATH_NOT_ALLOWED',
+          `路径校验未通过：${detail || '路径超出受控远程根目录或经过符号链接。'}`,
+          'The remote path failed confinement validation.',
+          { exitCode: result.exitCode },
+        )
+      case 44:
+        return new ApiError(
+          404,
+          'RESOURCE_NOT_FOUND',
+          detail || '远端路径不存在。',
+          'The remote path was not found.',
+          { exitCode: result.exitCode },
+        )
+      case 46:
+        return new ApiError(
+          409,
+          'RESOURCE_IN_USE',
+          detail || '远端目标路径已存在。',
+          'The remote target path already exists.',
+          { exitCode: result.exitCode },
+        )
+      case 47:
+        return new ApiError(
+          413,
+          'REQUEST_TOO_LARGE',
+          detail || '远端文件超过大小限制。',
+          'The remote file exceeds the size limit.',
+          { exitCode: result.exitCode },
+        )
+      case 41:
+        return new ApiError(
+          400,
+          'VALIDATION_ERROR',
+          detail || '远程输入字段无效。',
+          'Invalid remote input field.',
+          { exitCode: result.exitCode },
+        )
+      default:
+        return new ApiError(
+          502,
+          'ACTION_NOT_READY',
+          `远程${label}失败：${detail || `ssh 退出码 ${String(result.exitCode ?? 'unknown')}`}`,
+          `Remote ${label} failed.`,
+          { exitCode: result.exitCode },
+        )
+    }
+  }
+
+  private async runRemoteWorkspaceOp(
+    row: SshHostRow,
+    keyPath: string | null,
+    op: string,
+    lines: string[],
+    options: { maxOutputBytes?: number; timeoutMs?: number } = {},
+  ): Promise<CaptureResult> {
+    const script = buildRemoteWorkspaceScript(op)
+    const args = buildSshExecArgs(
+      { address: row.address, user: row.user, port: Number(row.port) },
+      this.invocation(row, keyPath),
+      script,
+    )
+    const stdin = `${lines.join('\n')}\n`
+    return this.runCapture(args, {
+      timeoutMs: options.timeoutMs ?? this.execTimeoutMs,
+      keyPath,
+      stdin,
+      maxOutputBytes: options.maxOutputBytes,
+    })
+  }
+
+  private gitResultBase(
+    result: CaptureResult,
+    hostId: string,
+    root: string,
+    relPath: string,
+  ) {
+    const ok = !result.timedOut && result.exitCode === 0
+    const state: SshGitState = result.timedOut ? 'timed_out' : ok ? 'completed' : 'failed'
+    return {
+      hostId,
+      root,
+      path: relPath,
+      ok,
+      state,
+      exitCode: result.exitCode,
+      signal: result.signal,
+      stdout: result.stdout,
+      stderr: sanitizeSshText(result.stderr),
+      durationMs: result.durationMs,
+      truncated: result.truncated,
+    }
+  }
+
+  async listFiles(hostId: string, input: SshFsListInput): Promise<SshFsListResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
+    const result = await this.runRemoteWorkspaceOp(
+      row,
+      keyPath,
+      'fs-list',
+      [b64Field(root), b64Field(relPath), String(this.maxListEntries)],
+      { maxOutputBytes: Math.max(this.maxOutputBytes, 512 * 1024) },
+    )
+    if (result.timedOut || result.exitCode !== 0) throw this.remoteFailure(result, keyPath, '目录列出')
+    let more = false
+    const entries: SshFsEntry[] = []
+    for (const line of result.stdout.split(/\r?\n/)) {
+      if (!line) continue
+      const parts = line.split('\t')
+      if (parts[0] === 'OK') {
+        more = parts[2] === '1'
+        continue
+      }
+      if (parts.length < 3) continue
+      let name: string
+      try {
+        name = Buffer.from(parts[2] ?? '', 'base64').toString('utf8')
+      } catch {
+        continue
+      }
+      if (!name || name === '.' || name === '..' || name.includes('/') || hasControlChars(name)) continue
+      const typeCode = parts[0]
+      const type: SshFsEntry['type'] =
+        typeCode === 'D' ? 'dir' : typeCode === 'F' ? 'file' : typeCode === 'L' ? 'symlink' : 'other'
+      const rawSize = Number(parts[1] ?? 0)
+      const size = type === 'file' && Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : null
+      entries.push({
+        name,
+        path: relPath ? `${relPath}/${name}` : name,
+        type,
+        size,
+      })
+    }
+    entries.sort((left, right) => {
+      const dirRank = (entry: SshFsEntry) => (entry.type === 'dir' ? 0 : 1)
+      const rankDiff = dirRank(left) - dirRank(right)
+      if (rankDiff !== 0) return rankDiff
+      return left.name.localeCompare(right.name)
+    })
+    return {
+      hostId,
+      root,
+      path: relPath,
+      entries,
+      truncated: more || result.truncated,
+      durationMs: result.durationMs,
+    }
+  }
+
+  async readFile(hostId: string, input: SshFsReadInput): Promise<SshFsReadResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path, { field: 'path' })
+    const result = await this.runRemoteWorkspaceOp(
+      row,
+      keyPath,
+      'fs-read',
+      [b64Field(root), b64Field(relPath), String(this.maxFileBytes)],
+      { maxOutputBytes: Math.ceil(this.maxFileBytes * 1.45) + 8192 },
+    )
+    if (result.timedOut || result.exitCode !== 0) throw this.remoteFailure(result, keyPath, '文件读取')
+    if (result.truncated) {
+      throw new ApiError(413, 'REQUEST_TOO_LARGE', '远程文件输出超过限制。', 'Remote file output exceeded the size limit.')
+    }
+    const newline = result.stdout.indexOf('\n')
+    const header = (newline >= 0 ? result.stdout.slice(0, newline) : result.stdout).trim().split('\t')
+    if (header.length !== 3 || header[0] !== 'OK') {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程读取响应格式无效。', 'Malformed remote read response.')
+    }
+    const expectedSha = header[1] ?? ''
+    const expectedSize = Number(header[2])
+    const body = newline >= 0 ? result.stdout.slice(newline + 1) : ''
+    let buffer: Buffer
+    try {
+      buffer = Buffer.from(body.replace(/\s+/g, ''), 'base64')
+    } catch {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程文件内容解码失败。', 'Failed to decode remote file content.')
+    }
+    if (!/^[0-9a-f]{64}$/i.test(expectedSha) || !Number.isInteger(expectedSize) || buffer.length !== expectedSize) {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程文件内容不完整或格式无效。', 'Remote file content is incomplete or malformed.')
+    }
+    const actualSha = createHash('sha256').update(buffer).digest('hex')
+    if (actualSha !== expectedSha.toLowerCase()) {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程文件内容校验失败（SHA-256 不一致）。', 'Remote file content checksum mismatch.')
+    }
+    let content: string
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    } catch {
+      throw new ApiError(
+        422,
+        'ACTION_NOT_AVAILABLE',
+        '该远程文件不是有效的 UTF-8 文本，无法在文本预览中打开。',
+        'The remote file is not valid UTF-8 text and cannot be previewed.',
+        { path: relPath },
+      )
+    }
+    if (content.includes('\u0000')) {
+      throw new ApiError(
+        422,
+        'ACTION_NOT_AVAILABLE',
+        '该远程文件包含 NUL/二进制内容，无法在文本预览中打开。',
+        'The remote file contains binary content and cannot be previewed as text.',
+        { path: relPath },
+      )
+    }
+    return {
+      hostId,
+      root,
+      path: relPath,
+      content,
+      sha256: actualSha,
+      size: buffer.length,
+      encoding: 'utf8',
+      durationMs: result.durationMs,
+    }
+  }
+
+  async writeFile(hostId: string, input: SshFsWriteInput): Promise<SshFsWriteResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path, { field: 'path' })
+    if (typeof input.content !== 'string') {
+      throw validationError('文件内容必须是 UTF-8 字符串。', 'content must be a UTF-8 string.', { field: 'content' })
+    }
+    const buffer = Buffer.from(input.content, 'utf8')
+    if (buffer.toString('utf8') !== input.content) {
+      throw validationError('文件内容包含无效的 UTF-8 代理字符。', 'content must be valid UTF-8 without lone surrogates.', { field: 'content' })
+    }
+    if (buffer.includes(0)) {
+      throw validationError('文件内容不能包含 NUL 字节（仅支持 UTF-8 文本）。', 'content must not contain NUL bytes.', { field: 'content' })
+    }
+    if (buffer.length > this.maxFileBytes) {
+      throw validationError(
+        `文件内容超过大小限制（最大 ${this.maxFileBytes} 字节）。`,
+        `content exceeds the maximum size of ${this.maxFileBytes} bytes.`,
+        { field: 'content', maxFileBytes: this.maxFileBytes },
+      )
+    }
+    let expected: string
+    if (input.expectedSha256 === undefined) expected = 'any'
+    else if (input.expectedSha256 === null) expected = 'absent'
+    else if (typeof input.expectedSha256 === 'string') {
+      const candidate = input.expectedSha256.trim().toLowerCase()
+      if (!/^[0-9a-f]{64}$/.test(candidate)) {
+        throw validationError('expectedSha256 必须是 64 位十六进制 SHA-256。', 'expectedSha256 must be a 64-character hex SHA-256.', {
+          field: 'expectedSha256',
+        })
+      }
+      expected = candidate
+    } else {
+      throw validationError('expectedSha256 必须是字符串或 null。', 'expectedSha256 must be a string or null.', {
+        field: 'expectedSha256',
+      })
+    }
+    const chunks: string[] = []
+    for (let offset = 0; offset < buffer.length; offset += FILE_WRITE_CHUNK_BYTES) {
+      chunks.push(buffer.subarray(offset, offset + FILE_WRITE_CHUNK_BYTES).toString('base64'))
+    }
+    const result = await this.runRemoteWorkspaceOp(row, keyPath, 'fs-write', [
+      b64Field(root),
+      b64Field(relPath),
+      expected,
+      String(this.maxFileBytes),
+      ...chunks,
+    ])
+    if (result.timedOut || result.exitCode !== 0) throw this.remoteFailure(result, keyPath, '文件写入')
+    const newline = result.stdout.indexOf('\n')
+    const header = (newline >= 0 ? result.stdout.slice(0, newline) : result.stdout).trim().split('\t')
+    const localSha = createHash('sha256').update(buffer).digest('hex')
+    if (header.length !== 3 || header[0] !== 'OK' || header[1]?.toLowerCase() !== localSha || Number(header[2]) !== buffer.length) {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程写入确认不匹配。', 'Remote write acknowledgement did not match the local content.')
+    }
+    return {
+      hostId,
+      root,
+      path: relPath,
+      sha256: localSha,
+      size: buffer.length,
+      encoding: 'utf8',
+      durationMs: result.durationMs,
+    }
+  }
+
+  async gitStatus(hostId: string, input: SshFsListInput): Promise<SshGitStatusResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
+    const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-status', [b64Field(root), b64Field(relPath)])
+    this.assertWorkspacePreflight(result, keyPath, 'git status')
+    const base = this.gitResultBase(result, hostId, root, relPath)
+    let branch: string | null = null
+    let detached = false
+    let upstream: string | null = null
+    let ahead = 0
+    let behind = 0
+    const changes: SshGitStatusChange[] = []
+    if (base.ok) {
+      for (const rawLine of result.stdout.split(/\r?\n/)) {
+        if (!rawLine) continue
+        if (rawLine.startsWith('## ')) {
+          let header = rawLine.slice(3).trim()
+          if (header.startsWith('HEAD (no branch)')) {
+            detached = true
+            continue
+          }
+          if (header.startsWith('No commits yet on ')) {
+            branch = header.slice('No commits yet on '.length).trim() || null
+            continue
+          }
+          if (header.startsWith('Initial commit on ')) {
+            branch = header.slice('Initial commit on '.length).trim() || null
+            continue
+          }
+          const bracket = header.indexOf(' [')
+          if (bracket >= 0) {
+            const meta = header.slice(bracket + 2).replace(/\]$/, '')
+            header = header.slice(0, bracket)
+            const aheadMatch = /ahead (\d+)/.exec(meta)
+            if (aheadMatch) ahead = Number(aheadMatch[1])
+            const behindMatch = /behind (\d+)/.exec(meta)
+            if (behindMatch) behind = Number(behindMatch[1])
+          }
+          const dots = header.indexOf('...')
+          if (dots >= 0) {
+            branch = header.slice(0, dots).trim() || null
+            upstream = header.slice(dots + 3).trim() || null
+          } else {
+            branch = header.trim() || null
+          }
+          continue
+        }
+        if (rawLine.length >= 3) {
+          changes.push({ status: rawLine.slice(0, 2), path: rawLine.slice(3) })
+        }
+      }
+    }
+    return {
+      ...base,
+      branch,
+      detached,
+      upstream,
+      ahead,
+      behind,
+      clean: base.ok && changes.length === 0,
+      changes,
+    }
+  }
+
+  async gitBranches(hostId: string, input: SshFsListInput): Promise<SshGitBranchesResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
+    const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-branches', [b64Field(root), b64Field(relPath)])
+    this.assertWorkspacePreflight(result, keyPath, 'git branch')
+    const base = this.gitResultBase(result, hostId, root, relPath)
+    const branches: string[] = []
+    let current: string | null = null
+    if (base.ok) {
+      for (const rawLine of result.stdout.split(/\r?\n/)) {
+        if (!rawLine.trim()) continue
+        const name = rawLine.slice(2).trim()
+        if (!name || name.startsWith('(')) continue
+        if (rawLine.startsWith('* ')) {
+          current = name
+          branches.push(name)
+        } else if (rawLine.startsWith('  ') || rawLine.startsWith('+ ')) {
+          branches.push(name)
+        }
+      }
+    }
+    return { ...base, current, branches }
+  }
+
+  async listWorktrees(hostId: string, input: SshFsListInput): Promise<SshGitWorktreeListResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
+    const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-worktree-list', [b64Field(root), b64Field(relPath)])
+    this.assertWorkspacePreflight(result, keyPath, 'git worktree list')
+    const base = this.gitResultBase(result, hostId, root, relPath)
+    const items: SshGitWorktree[] = []
+    if (base.ok) {
+      let current: Partial<SshGitWorktree> | null = null
+      const flush = () => {
+        if (current && current.path) {
+          items.push({
+            path: current.path,
+            head: current.head ?? null,
+            branch: current.branch ?? null,
+            bare: Boolean(current.bare),
+            detached: Boolean(current.detached),
+            locked: Boolean(current.locked),
+            prunable: Boolean(current.prunable),
+          })
+        }
+        current = null
+      }
+      for (const rawLine of result.stdout.split(/\r?\n/)) {
+        if (!rawLine.trim()) {
+          flush()
+          continue
+        }
+        if (!current) current = {}
+        const space = rawLine.indexOf(' ')
+        const key = space >= 0 ? rawLine.slice(0, space) : rawLine
+        const value = space >= 0 ? rawLine.slice(space + 1) : ''
+        switch (key) {
+          case 'worktree':
+            current.path = value
+            break
+          case 'HEAD':
+            current.head = value
+            break
+          case 'branch':
+            current.branch = value.startsWith('refs/heads/') ? value.slice('refs/heads/'.length) : value
+            break
+          case 'bare':
+            current.bare = true
+            break
+          case 'detached':
+            current.detached = true
+            break
+          case 'locked':
+            current.locked = true
+            break
+          case 'prunable':
+            current.prunable = true
+            break
+          default:
+            break
+        }
+      }
+      flush()
+    }
+    return { ...base, items }
+  }
+
+  async addWorktree(hostId: string, input: SshGitWorktreeAddInput): Promise<SshGitWorktreeActionResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path, { field: 'path' })
+    const rawBranch = typeof input.branch === 'string' ? input.branch.trim() : ''
+    const mode = input.mode ?? (rawBranch ? 'existing' : 'detached')
+    if (mode !== 'existing' && mode !== 'new' && mode !== 'detached') {
+      throw validationError('工作树模式只能是 existing、new 或 detached。', 'mode must be existing, new or detached.', { field: 'mode' })
+    }
+    let branch = ''
+    if (mode === 'existing' || mode === 'new') {
+      if (!rawBranch) throw validationError('该模式必须提供 branch。', 'branch is required for this mode.', { field: 'branch' })
+      branch = this.validateGitRef(rawBranch, 'branch', { branch: true })
+    } else if (rawBranch) {
+      throw validationError('detached 模式不能同时提供 branch。', 'detached mode must not include a branch.', { field: 'branch' })
+    }
+    const rawStart = typeof input.startPoint === 'string' ? input.startPoint.trim() : ''
+    const startPoint = rawStart ? this.validateGitRef(rawStart, 'startPoint', { branch: false }) : ''
+    const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-worktree-add', [
+      b64Field(root),
+      b64Field(relPath),
+      mode,
+      b64Field(branch),
+      b64Field(startPoint),
+    ])
+    this.assertWorkspacePreflight(result, keyPath, 'git worktree add')
+    const base = this.gitResultBase(result, hostId, root, relPath)
+    return base
+  }
+
+  async removeWorktree(hostId: string, input: SshGitWorktreeRemoveInput): Promise<SshGitWorktreeActionResult> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    if (input.confirm !== true) {
+      throw validationError(
+        '移除远程工作树需要显式确认（confirm: true）；不会自动删除或强制清理。',
+        'Removing a remote worktree requires explicit confirmation (confirm: true); no automatic or forced removal is performed.',
+        { field: 'confirm' },
+      )
+    }
+    const root = this.resolveWorkspaceRoot(row, input.root)
+    const relPath = validateSshRelativePath(input.path, { field: 'path' })
+    const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-worktree-remove', [b64Field(root), b64Field(relPath)])
+    this.assertWorkspacePreflight(result, keyPath, 'git worktree remove')
+    const base = this.gitResultBase(result, hostId, root, relPath)
+    return { ...base, removed: base.ok }
   }
 
   async createShell(hostId: string): Promise<SshSessionView> {

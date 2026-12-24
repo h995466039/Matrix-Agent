@@ -7,6 +7,12 @@
  *   GET  /studio/conversations/:id/workspace/search?projectId=&q=&limit=
  *   PUT  /studio/conversations/:id/workspace/file
  *        body { projectId, path, content, expectedSha256 } + Idempotency-Key
+ *   POST /studio/conversations/:id/workspace/entries
+ *        body { projectId, path, kind: 'file'|'directory', content? } + Idempotency-Key
+ *   PATCH /studio/conversations/:id/workspace/entries
+ *        body { projectId, path, newPath, expectedSha256? } + Idempotency-Key
+ *   DELETE /studio/conversations/:id/workspace/entries
+ *        body { projectId, path, expectedSha256?, recursive? } + Idempotency-Key
  *
  * This endpoint is operator/UI initiated only. It is never registered as a
  * model/MCP tool, so agents cannot use it to write workspace files.
@@ -337,7 +343,42 @@ const saveFileSchema = z
   })
   .strict()
 
+const sha256Schema = z
+  .string()
+  .trim()
+  .regex(/^[0-9a-fA-F]{64}$/, 'expectedSha256 must be a 64-character hex SHA-256 digest.')
+
+const createEntrySchema = z
+  .object({
+    projectId: projectIdSchema,
+    path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
+    kind: z.enum(['file', 'directory']),
+    content: z.string().optional(),
+  })
+  .strict()
+
+const renameEntrySchema = z
+  .object({
+    projectId: projectIdSchema,
+    path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
+    newPath: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
+    expectedSha256: sha256Schema.optional(),
+  })
+  .strict()
+
+const deleteEntrySchema = z
+  .object({
+    projectId: projectIdSchema,
+    path: z.string().min(1).max(WORKSPACE_LIMITS.maxPathLength),
+    expectedSha256: sha256Schema.optional(),
+    recursive: z.boolean().optional(),
+  })
+  .strict()
+
 export type SaveWorkspaceFileInput = z.infer<typeof saveFileSchema>
+export type CreateWorkspaceEntryInput = z.infer<typeof createEntrySchema>
+export type RenameWorkspaceEntryInput = z.infer<typeof renameEntrySchema>
+export type DeleteWorkspaceEntryInput = z.infer<typeof deleteEntrySchema>
 
 export class StudioWorkspaceService {
   private readonly locks: StudioLockService
@@ -434,7 +475,7 @@ export class StudioWorkspaceService {
   private resolveNode(
     rootReal: string,
     relativePath: string,
-    kind: 'file' | 'directory',
+    kind: 'file' | 'directory' | 'entry',
   ): ResolvedNode {
     const parsed = parseWorkspacePath(relativePath, { allowEmpty: kind === 'directory' })
     let current = rootReal
@@ -504,6 +545,13 @@ export class StudioWorkspaceService {
       throw validationError(
         `不是目录：${parsed.path}`,
         `Not a directory: ${parsed.path}`,
+        { path: parsed.path },
+      )
+    }
+    if (kind === 'entry' && !stat.isFile() && !stat.isDirectory()) {
+      throw validationError(
+        `不是普通文件或目录：${parsed.path}`,
+        `Not a regular file or directory: ${parsed.path}`,
         { path: parsed.path },
       )
     }
@@ -866,6 +914,501 @@ export class StudioWorkspaceService {
     }
   }
 
+  private async withWritableWorkspace<T>(
+    conversationId: string,
+    projectId: string,
+    task: (project: ProjectRow, rootReal: string) => T | Promise<T>,
+  ): Promise<T> {
+    const conversation = requireStudioConversationRow(this.db, conversationId)
+    if (conversation.state !== 'active' && conversation.state !== 'paused') {
+      throw new ApiError(
+        409,
+        'CONVERSATION_READ_ONLY',
+        `会话 ${conversationId} 当前状态为 ${conversation.state}，只读时不能修改工作树文件。`,
+        `Conversation ${conversationId} is ${conversation.state} and cannot modify workspace entries.`,
+        { conversationId, state: conversation.state },
+      )
+    }
+    const project = this.requireProject(conversationId, projectId)
+    const rootReal = this.resolveRoot(project)
+    return this.serializePerProject(project.id, async () => {
+      const holderId = `editor-${randomUUID()}`
+      let locked = false
+      try {
+        this.locks.acquire({
+          projectId: project.id,
+          conversationId,
+          holderKind: 'editor',
+          holderId,
+          leaseMs: 15_000,
+        })
+        locked = true
+        return await task(project, rootReal)
+      } finally {
+        if (locked) {
+          try {
+            this.locks.release(project.id, holderId)
+          } catch {
+            // lease expiry will clean the row up; never mask the operation result
+          }
+        }
+      }
+    })
+  }
+
+  private entryConflict(
+    relativePath: string,
+    reason: 'target_exists' | 'directory_not_empty' | 'target_changed',
+    message: string,
+    messageEn: string,
+    extra: Record<string, unknown> = {},
+  ): ApiError {
+    return new ApiError(409, 'VERSION_CONFLICT', message, messageEn, {
+      reason,
+      path: relativePath,
+      ...extra,
+    })
+  }
+
+  private assertNonSensitiveEntryPath(relativePath: string, segments: string[]): void {
+    for (const segment of segments) {
+      const lower = segment.toLowerCase()
+      if (PROTECTED_DIRS.has(lower) || isSensitiveBasename(lower)) {
+        throw forbiddenPath(
+          'protected_path',
+          relativePath,
+          `不允许操作受保护或敏感的文件/目录：${relativePath}`,
+          `Protected or sensitive entries cannot be modified: ${relativePath}`,
+        )
+      }
+    }
+  }
+
+  private encodeWorkspaceText(relativePath: string, content: string): Buffer {
+    if (content.includes('\0')) {
+      throw unsupportedFile(
+        'binary_file',
+        relativePath,
+        '文件内容包含 NUL 字节，编辑器只接受文本文件。',
+        'The content contains a NUL byte; only text files are accepted.',
+      )
+    }
+    const data = Buffer.from(content, 'utf8')
+    if (data.length > WORKSPACE_LIMITS.maxFileBytes) {
+      throw fileTooLarge(relativePath, data.length)
+    }
+    return data
+  }
+
+  private assertDestinationAbsent(rootReal: string, parsed: { path: string; segments: string[] }): string {
+    const fullPath = path.join(rootReal, ...parsed.segments)
+    let existing: fs.Stats | null = null
+    try {
+      existing = fs.lstatSync(fullPath)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw forbiddenPath(
+          'unreadable_path',
+          parsed.path,
+          `无法访问目标路径：${parsed.path}`,
+          `Unable to access the target path: ${parsed.path}`,
+        )
+      }
+    }
+    if (existing) {
+      if (existing.isSymbolicLink()) {
+        throw forbiddenPath(
+          'symlink',
+          parsed.path,
+          `目标路径是符号链接或目录联接：${parsed.path}`,
+          `The target path is a symlink or junction: ${parsed.path}`,
+        )
+      }
+      throw this.entryConflict(
+        parsed.path,
+        'target_exists',
+        `目标 ${parsed.path} 已存在，未执行写入。`,
+        `The target ${parsed.path} already exists; nothing was written.`,
+      )
+    }
+    return fullPath
+  }
+
+  private assertCurrentFileHash(
+    node: ResolvedNode,
+    expectedSha256: string | undefined,
+    requireExpected: boolean,
+  ): string | null {
+    if (requireExpected && !expectedSha256) {
+      throw validationError(
+        `修改文件 ${node.path} 需要提供当前文件的 expectedSha256。`,
+        `The current expectedSha256 is required to modify file ${node.path}.`,
+        { field: 'expectedSha256', path: node.path },
+      )
+    }
+    if (!expectedSha256) return null
+    const currentData = this.readBounded(node)
+    const actualSha = sha256(currentData)
+    if (actualSha !== expectedSha256.toLowerCase()) {
+      throw this.conflictError(node.path, expectedSha256.toLowerCase(), actualSha, 'sha256_mismatch')
+    }
+    return actualSha
+  }
+
+  private verifyFileStillSame(node: ResolvedNode): void {
+    let latest: fs.Stats
+    try {
+      latest = fs.lstatSync(node.fullPath)
+    } catch {
+      throw this.entryConflict(
+        node.path,
+        'target_changed',
+        `文件 ${node.path} 在操作过程中发生变化，请刷新后重试。`,
+        `File ${node.path} changed during the operation; refresh and retry.`,
+      )
+    }
+    if (
+      latest.isSymbolicLink() ||
+      !latest.isFile() ||
+      latest.dev !== node.stat.dev ||
+      latest.ino !== node.stat.ino
+    ) {
+      throw this.entryConflict(
+        node.path,
+        'target_changed',
+        `文件 ${node.path} 在操作过程中发生变化，请刷新后重试。`,
+        `File ${node.path} changed during the operation; refresh and retry.`,
+      )
+    }
+  }
+
+  private tempSiblingPath(fullPath: string, tag: string): string {
+    const directory = path.dirname(fullPath)
+    const base = path.basename(fullPath)
+    return path.join(directory, `.${base}.relay-${tag}-${process.pid}-${randomBytes(6).toString('hex')}.tmp`)
+  }
+
+  private inspectDirectoryForRemoval(rootReal: string, node: ResolvedNode): { files: number; directories: number } {
+    let files = 0
+    let directories = 0
+    const stack = [node.fullPath]
+    while (stack.length > 0) {
+      const dir = stack.pop()!
+      let dirents: fs.Dirent[]
+      try {
+        dirents = fs.readdirSync(dir, { withFileTypes: true })
+      } catch {
+        throw forbiddenPath(
+          'unreadable_directory',
+          node.path,
+          `无法读取目录：${node.path}`,
+          `Unable to read directory: ${node.path}`,
+        )
+      }
+      for (const dirent of dirents) {
+        const childFull = path.join(dir, dirent.name)
+        let childStat: fs.Stats
+        try {
+          childStat = fs.lstatSync(childFull)
+        } catch {
+          throw forbiddenPath(
+            'unreadable_path',
+            node.path,
+            `无法访问目录内容：${node.path}`,
+            `Unable to inspect directory contents: ${node.path}`,
+          )
+        }
+        const lower = dirent.name.toLowerCase()
+        if (childStat.isSymbolicLink() || dirent.isSymbolicLink()) {
+          throw forbiddenPath(
+            'symlink',
+            node.path,
+            `目录 ${node.path} 内含符号链接或目录联接，拒绝递归删除。`,
+            `Directory ${node.path} contains a symlink or junction; recursive deletion was refused.`,
+          )
+        }
+        if (PROTECTED_DIRS.has(lower) || isSensitiveBasename(lower)) {
+          throw forbiddenPath(
+            'protected_path',
+            node.path,
+            `目录 ${node.path} 内含受保护或敏感条目 ${dirent.name}，拒绝递归删除。`,
+            `Directory ${node.path} contains protected or sensitive entry ${dirent.name}; recursive deletion was refused.`,
+          )
+        }
+        const relativeChild = path.relative(rootReal, childFull)
+        if (relativeChild.startsWith('..') || path.isAbsolute(relativeChild)) {
+          throw forbiddenPath(
+            'outside_workspace',
+            node.path,
+            '目录内容越出项目工作树范围。',
+            'The directory contents escape the project working tree.',
+          )
+        }
+        if (childStat.isDirectory()) {
+          directories += 1
+          stack.push(childFull)
+        } else if (childStat.isFile()) {
+          files += 1
+        } else {
+          throw validationError(
+            `目录 ${node.path} 内含不支持删除的特殊条目。`,
+            `Directory ${node.path} contains a special entry that cannot be deleted.`,
+            { path: node.path },
+          )
+        }
+      }
+    }
+    return { files, directories }
+  }
+
+  async createEntry(conversationId: string, input: CreateWorkspaceEntryInput) {
+    const parsed = parseWorkspacePath(input.path)
+    this.assertNonSensitiveEntryPath(parsed.path, parsed.segments)
+    if (input.kind === 'file') this.assertEditablePath(parsed.path)
+    if (input.kind === 'directory' && input.content !== undefined && input.content !== '') {
+      throw validationError(
+        '创建文件夹时不能附带文件内容。',
+        'A directory cannot be created with file content.',
+        { field: 'content' },
+      )
+    }
+    const fileData =
+      input.kind === 'file' ? this.encodeWorkspaceText(parsed.path, input.content ?? '') : null
+
+    return this.withWritableWorkspace(conversationId, input.projectId, (project, rootReal) => {
+      const parentSegments = parsed.segments.slice(0, -1)
+      const parentPath = parentSegments.join('/')
+      const parentNode = this.resolveNode(rootReal, parentPath, 'directory')
+      const targetFullPath = this.assertDestinationAbsent(rootReal, parsed)
+      if (parentNode.fullPath !== path.dirname(targetFullPath)) {
+        throw forbiddenPath(
+          'outside_workspace',
+          parsed.path,
+          '目标路径越出项目工作树范围。',
+          'The target path escapes the project working tree.',
+        )
+      }
+      const createdAt = nowIso()
+      if (input.kind === 'directory') {
+        try {
+          fs.mkdirSync(targetFullPath)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw this.entryConflict(
+              parsed.path,
+              'target_exists',
+              `目标 ${parsed.path} 已存在，未创建文件夹。`,
+              `The target ${parsed.path} already exists; the directory was not created.`,
+            )
+          }
+          throw error
+        }
+        return {
+          workspace: this.workspaceInfo(project, rootReal),
+          path: parsed.path,
+          kind: 'directory' as const,
+          size: 0,
+          sha256: null as string | null,
+          createdAt,
+        }
+      }
+      const data = fileData ?? Buffer.alloc(0)
+      let fd: number | undefined
+      let created = false
+      try {
+        fd = fs.openSync(targetFullPath, 'wx', 0o666)
+        created = true
+        if (data.length > 0) fs.writeFileSync(fd, data)
+        fs.fsyncSync(fd)
+        fs.closeSync(fd)
+        fd = undefined
+      } catch (error) {
+        if (fd !== undefined) {
+          try {
+            fs.closeSync(fd)
+          } catch {
+            // ignore close failure while unwinding
+          }
+        }
+        if (created) {
+          try {
+            fs.unlinkSync(targetFullPath)
+          } catch {
+            // best-effort rollback of the partially created file
+          }
+        }
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw this.entryConflict(
+            parsed.path,
+            'target_exists',
+            `目标 ${parsed.path} 已存在，未创建文件。`,
+            `The target ${parsed.path} already exists; the file was not created.`,
+          )
+        }
+        throw error
+      }
+      return {
+        workspace: this.workspaceInfo(project, rootReal),
+        path: parsed.path,
+        kind: 'file' as const,
+        size: data.length,
+        sha256: sha256(data),
+        createdAt,
+      }
+    })
+  }
+
+  async renameEntry(conversationId: string, input: RenameWorkspaceEntryInput) {
+    const parsedSource = parseWorkspacePath(input.path)
+    const parsedTarget = parseWorkspacePath(input.newPath)
+    if (parsedSource.path === parsedTarget.path) {
+      throw validationError(
+        '新路径不能与原路径相同。',
+        'The new path must differ from the current path.',
+        { field: 'newPath' },
+      )
+    }
+    this.assertNonSensitiveEntryPath(parsedSource.path, parsedSource.segments)
+    this.assertNonSensitiveEntryPath(parsedTarget.path, parsedTarget.segments)
+    const expectedSha256 = input.expectedSha256?.toLowerCase()
+
+    return this.withWritableWorkspace(conversationId, input.projectId, (project, rootReal) => {
+      const source = this.resolveNode(rootReal, parsedSource.path, 'entry')
+      const sourceIsDirectory = source.stat.isDirectory()
+      if (sourceIsDirectory) {
+        if (parsedTarget.path === source.path || parsedTarget.path.startsWith(`${source.path}/`)) {
+          throw validationError(
+            '不能把文件夹移动到自身或其子目录中。',
+            'A directory cannot be moved into itself or one of its descendants.',
+            { field: 'newPath' },
+          )
+        }
+      } else {
+        this.assertEditablePath(parsedTarget.path)
+      }
+      const sourceSha = sourceIsDirectory
+        ? null
+        : this.assertCurrentFileHash(source, expectedSha256, false)
+      if (!sourceIsDirectory) this.verifyFileStillSame(source)
+
+      const targetParentSegments = parsedTarget.segments.slice(0, -1)
+      const targetParentPath = targetParentSegments.join('/')
+      this.resolveNode(rootReal, targetParentPath, 'directory')
+      const targetFullPath = this.assertDestinationAbsent(rootReal, parsedTarget)
+      if (path.dirname(targetFullPath) !== path.join(rootReal, ...targetParentSegments)) {
+        throw forbiddenPath(
+          'outside_workspace',
+          parsedTarget.path,
+          '目标路径越出项目工作树范围。',
+          'The target path escapes the project working tree.',
+        )
+      }
+      try {
+        fs.renameSync(source.fullPath, targetFullPath)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM') {
+          const stillAtSource = fs.existsSync(source.fullPath)
+          const targetNowExists = fs.existsSync(targetFullPath)
+          if (stillAtSource && targetNowExists) {
+            throw this.entryConflict(
+              parsedTarget.path,
+              'target_exists',
+              `目标 ${parsedTarget.path} 已存在，未执行重命名。`,
+              `The target ${parsedTarget.path} already exists; the rename was cancelled.`,
+            )
+          }
+        }
+        throw error
+      }
+      return {
+        workspace: this.workspaceInfo(project, rootReal),
+        path: parsedTarget.path,
+        previousPath: source.path,
+        kind: sourceIsDirectory ? ('directory' as const) : ('file' as const),
+        size: source.stat.size,
+        sha256: sourceSha,
+        renamedAt: nowIso(),
+      }
+    })
+  }
+
+  async deleteEntry(conversationId: string, input: DeleteWorkspaceEntryInput) {
+    const parsed = parseWorkspacePath(input.path)
+    this.assertNonSensitiveEntryPath(parsed.path, parsed.segments)
+    const expectedSha256 = input.expectedSha256?.toLowerCase()
+
+    return this.withWritableWorkspace(conversationId, input.projectId, (project, rootReal) => {
+      const node = this.resolveNode(rootReal, parsed.path, 'entry')
+      const isDirectory = node.stat.isDirectory()
+      const deletedAt = nowIso()
+      if (!isDirectory) {
+        const fileSha = this.assertCurrentFileHash(node, expectedSha256, false)
+        this.verifyFileStillSame(node)
+        const tombstone = this.tempSiblingPath(node.fullPath, 'delete')
+        fs.renameSync(node.fullPath, tombstone)
+        try {
+          fs.unlinkSync(tombstone)
+        } catch (error) {
+          try {
+            if (fs.existsSync(tombstone) && !fs.existsSync(node.fullPath)) {
+              fs.renameSync(tombstone, node.fullPath)
+            }
+          } catch {
+            // best-effort rollback; surface the original unlink failure
+          }
+          throw error
+        }
+        return {
+          workspace: this.workspaceInfo(project, rootReal),
+          path: node.path,
+          kind: 'file' as const,
+          deleted: true as const,
+          deletedFiles: 1,
+          deletedDirectories: 0,
+          sha256: fileSha,
+          deletedAt,
+        }
+      }
+      const counts = this.inspectDirectoryForRemoval(rootReal, node)
+      const entryCount = counts.files + counts.directories
+      if (entryCount > 0 && input.recursive !== true) {
+        throw this.entryConflict(
+          node.path,
+          'directory_not_empty',
+          `目录 ${node.path} 非空（${counts.files} 个文件、${counts.directories} 个子目录），需显式选择递归删除。`,
+          `Directory ${node.path} is not empty (${counts.files} files, ${counts.directories} subdirectories); recursive deletion must be requested explicitly.`,
+          { fileCount: counts.files, directoryCount: counts.directories },
+        )
+      }
+      const tombstone = this.tempSiblingPath(node.fullPath, 'delete')
+      fs.renameSync(node.fullPath, tombstone)
+      try {
+        fs.rmSync(tombstone, { recursive: true, force: false })
+      } catch (error) {
+        try {
+          if (fs.existsSync(tombstone) && !fs.existsSync(node.fullPath)) {
+            fs.renameSync(tombstone, node.fullPath)
+          }
+        } catch {
+          // best-effort rollback; surface the original removal failure
+        }
+        throw error
+      }
+      return {
+        workspace: this.workspaceInfo(project, rootReal),
+        path: node.path,
+        kind: 'directory' as const,
+        deleted: true as const,
+        deletedFiles: counts.files,
+        deletedDirectories: counts.directories + 1,
+        sha256: null as string | null,
+        deletedAt,
+      }
+    })
+  }
+
   async saveFile(conversationId: string, input: SaveWorkspaceFileInput) {
     const conversation = requireStudioConversationRow(this.db, conversationId)
     if (conversation.state !== 'active' && conversation.state !== 'paused') {
@@ -976,6 +1519,33 @@ export function registerStudioWorkspaceRoutes(
     return withStudioIdempotency(request, reply, db, 200, () => {
       const body = parseWith(saveFileSchema, request.body)
       return workspace.saveFile(id, body)
+    })
+  })
+
+  app.post(`${prefix}/studio/conversations/:id/workspace/entries`, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    reply.header('Cache-Control', 'no-store')
+    return withStudioIdempotency(request, reply, db, 201, () => {
+      const body = parseWith(createEntrySchema, request.body)
+      return workspace.createEntry(id, body)
+    })
+  })
+
+  app.patch(`${prefix}/studio/conversations/:id/workspace/entries`, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    reply.header('Cache-Control', 'no-store')
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(renameEntrySchema, request.body)
+      return workspace.renameEntry(id, body)
+    })
+  })
+
+  app.delete(`${prefix}/studio/conversations/:id/workspace/entries`, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    reply.header('Cache-Control', 'no-store')
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(deleteEntrySchema, request.body)
+      return workspace.deleteEntry(id, body)
     })
   })
 }

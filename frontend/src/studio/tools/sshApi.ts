@@ -231,8 +231,140 @@ export interface SshForward {
   reason?: string | null
 }
 
+export type SshGitState = 'completed' | 'failed' | 'timed_out'
+
+export interface SshFsEntry {
+  name: string
+  path: string
+  type: 'file' | 'dir' | 'symlink' | 'other'
+  size: number | null
+}
+
+export interface SshFsListResult {
+  hostId: string
+  root: string
+  path: string
+  entries: SshFsEntry[]
+  truncated: boolean
+  durationMs?: number
+}
+
+export interface SshFsFileResult {
+  hostId: string
+  root: string
+  path: string
+  content: string
+  sha256: string
+  size: number
+  encoding: 'utf8'
+  durationMs?: number
+}
+
+export interface SshFsWriteResult {
+  hostId: string
+  root: string
+  path: string
+  sha256: string
+  size: number
+  encoding: 'utf8'
+  durationMs?: number
+}
+
+export interface SshGitStatusResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  branch: string | null
+  detached: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  clean: boolean
+  changes: Array<{ status: string; path: string }>
+}
+
+export interface SshGitBranchesResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  current: string | null
+  branches: string[]
+}
+
+export interface SshGitWorktree {
+  path: string
+  head: string | null
+  branch: string | null
+  bare: boolean
+  detached: boolean
+  locked: boolean
+  prunable: boolean
+}
+
+export interface SshGitWorktreeListResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  items: SshGitWorktree[]
+}
+
+export interface SshGitWorktreeActionResult {
+  hostId: string
+  root: string
+  path: string
+  ok: boolean
+  state: SshGitState
+  exitCode: number | null
+  signal?: string | null
+  stdout: string
+  stderr: string
+  durationMs: number
+  truncated: boolean
+  removed?: boolean
+}
+
+export interface SshGitWorktreeAddInput {
+  root?: string
+  path: string
+  mode?: 'existing' | 'new' | 'detached'
+  branch?: string | null
+  startPoint?: string | null
+}
+
 export function sshHostId(host: Pick<SshHost, 'id' | 'hostId'>): string {
   return host.hostId ?? host.id
+}
+
+function workspaceQuery(params: { root?: string | null; path?: string | null }): string {
+  const search = new URLSearchParams()
+  if (params.root) search.set('root', params.root)
+  if (params.path) search.set('path', params.path)
+  const query = search.toString()
+  return query ? `?${query}` : ''
 }
 
 export const sshApi = {
@@ -301,5 +433,43 @@ export const sshApi = {
 
   deleteForward(forwardId: string): Promise<SshForward & { removed: boolean }> {
     return write<SshForward & { removed: boolean }>('DELETE', `/studio/ssh-forwards/${enc(forwardId)}`)
+  },
+
+  listRemoteFiles(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshFsListResult> {
+    return request<SshFsListResult>(`/studio/ssh-hosts/${enc(hostId)}/fs/list${workspaceQuery(params)}`)
+  },
+
+  readRemoteFile(hostId: string, params: { root?: string; path: string }): Promise<SshFsFileResult> {
+    return request<SshFsFileResult>(`/studio/ssh-hosts/${enc(hostId)}/fs/read${workspaceQuery(params)}`)
+  },
+
+  writeRemoteFile(
+    hostId: string,
+    body: { root?: string; path: string; content: string; expectedSha256?: string | null },
+  ): Promise<SshFsWriteResult> {
+    return write<SshFsWriteResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/fs/write`, body)
+  },
+
+  getGitStatus(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshGitStatusResult> {
+    return request<SshGitStatusResult>(`/studio/ssh-hosts/${enc(hostId)}/git/status${workspaceQuery(params)}`)
+  },
+
+  getGitBranches(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshGitBranchesResult> {
+    return request<SshGitBranchesResult>(`/studio/ssh-hosts/${enc(hostId)}/git/branches${workspaceQuery(params)}`)
+  },
+
+  listGitWorktrees(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshGitWorktreeListResult> {
+    return request<SshGitWorktreeListResult>(`/studio/ssh-hosts/${enc(hostId)}/git/worktrees${workspaceQuery(params)}`)
+  },
+
+  addGitWorktree(hostId: string, body: SshGitWorktreeAddInput): Promise<SshGitWorktreeActionResult> {
+    return write<SshGitWorktreeActionResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/git/worktrees`, body)
+  },
+
+  removeGitWorktree(
+    hostId: string,
+    body: { root?: string; path: string; confirm: boolean },
+  ): Promise<SshGitWorktreeActionResult> {
+    return write<SshGitWorktreeActionResult>('DELETE', `/studio/ssh-hosts/${enc(hostId)}/git/worktrees`, body)
   },
 }

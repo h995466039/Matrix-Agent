@@ -387,12 +387,12 @@ data: {"conversationId":"CNV-A1","activeHoldId":null}
 | `spaceBinding / fork / workflows / automations` | 空间、派生、编排和定时另核对实际项目与路线 |
 | `skills / mcpClient / terminal / ssh / git / browser` | 工具独立开启，远程终端同时需 terminal 与 ssh。结果引用另查 evidence |
 
-**对象**　`TargetKey={kind,id,version}`，选择值可另带 `modelId`。`Target` 扩展 `name,bio,harness,routes,reason,defaultModelId,reasoningOptions?,models,bindings`。绑定项 `{projectId,memberId}`，成员可空。模型项含 `id,version,name,routes,stream,canAbort,mimeTypes,maxBytes,contextWindow,reasoningOptions?`。`stream=token / step / final-only`。`routes=[]` 显示禁用原因。过期选择报 `409 TARGET_CHANGED`。
+**对象**　`TargetKey={kind,id,version}`，选择值可另带 `modelId`。`Target` 扩展 `name,bio,harness,routes,reason,defaultModelId,reasoningOptions?,models,bindings,availability?`；Agent 另暴露 `permission,command,args,cwd,launchConfigApplied=false,displayOnlyFields`（启动字段仅展示，不用于 V5 执行），Bot 暴露 `tools,projectIds`（`instructions` 仅保存在档案/后端目标快照，不对外公开）。绑定项 `{projectId,memberId}`，成员可空。模型项含 `id,version,name,routes,stream,canAbort,mimeTypes,maxBytes,contextWindow,reasoningOptions?`。`stream=token / step / final-only`。`routes=[]` 显示禁用原因。过期选择报 `409 TARGET_CHANGED`。`availability.state=unavailable` 的 Agent/引擎（含旧 OPENCODE 档案）不能执行 task。
 
 | kind | 模型选择 | 可用路线与目标解析 |
 | --- | --- | --- |
 | `model` | 使用模型自身，省略 modelId | 仅 reply |
-| `engine`、`agent` | 可选 modelId，省略用对应版本默认值 | reply 要有无工具适配器。task 限一个项目且能解析唯一活动成员 |
+| `engine`、`agent` | 可选 modelId，省略用对应版本默认值 | reply 要有无工具适配器。Agent 显式 harness 必须被项目允许、平台启用、探针通过且只读隔离已验证（OpenCode 不开放）；提交前拒绝不满足项。task 限一个项目且能解析唯一活动成员。只读 Agent 的写步骤降级为只读或拒绝 |
 | `bot` | 可选兼容模型 | 仅 reply。项目工具和编排步骤按独立授权检查 |
 | `team` | 固定目标 Matrix，models 为空，省略 modelId | reply 提供分工建议。task 至少两仓，由协调员在本条子集内选仓 |
 
@@ -502,7 +502,7 @@ HTTP 202 的 `data` 示例。工程路线将 `generationId` 换为 `inputId,reci
 
 | 资源与方法 | 请求 | 返回或约束 |
 | --- | --- | --- |
-| `/studio/profiles` 集合 | `{kind,name,bio,glyph,harness,modelId,reasoningEffort?,template?,enabled}`，kind 为 agent 或 bot。名称 1–40，职责 1–600 | Agent 可含 `command,args,cwd,permission`，权限 read、ask、workspace。Bot 可含 `tools,projectIds`，模板 blank、review、release、daily。自建项可 DELETE，仍被引用报 `409 RESOURCE_IN_USE` |
+| `/studio/profiles` 集合 | `{kind,name,bio,glyph,harness,modelId,reasoningEffort?,template?,enabled}`，kind 为 agent 或 bot。名称 1–40，职责 1–600 | Agent 可含 `command,args,cwd,permission`，权限 read、ask、workspace；`command/args/cwd` 仅展示不用于执行，`permission=read` 强制只读不产生写步骤；Agent `harness` 只开放 PI/DSH（OPENCODE 返回 `422 CAPABILITY_UNSUPPORTED`）。Bot 可含 `tools,projectIds`，模板 blank、review、release、daily；`bio` 仅展示，Bot `instructions` 作为版本化角色指令。未指定 `modelId` 保存时解析可用真实/默认模型，无可用模型返回 `422 MODEL_UNAVAILABLE`。自建项可 DELETE，仍被引用报 `409 RESOURCE_IN_USE` |
 | `GET /studio/profiles/:pid/requests` | 指定目标，列表筛选待定 | `{items:[{id,version,projectId,path,question,options,state,conversationId}],nextCursor}` |
 | `POST /studio/profiles/:pid/requests/:rid/answer` | `{expectedVersion,optionId}`，复核仓库与文件权限 | `{conversationId,turnId,state}`，一次受理将 pending 转 answered |
 | `/studio/providers` 集合 | `{name,protocol,endpoint,credentialRef?,enabled}`。支持 OpenAI 兼容、Anthropic Messages、Google Gemini、Ollama 预设 | 受管地址与凭据引用，返回脱敏地址及凭据状态。连接测试返回 `{state,checkedAt,reason}`，具体测试端点待定 |

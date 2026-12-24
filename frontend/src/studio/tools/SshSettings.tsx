@@ -354,6 +354,17 @@ export default function SshSettings() {
             </span>
           </div>
         </Notice>
+        <Notice tone="info">
+          <div className="ssh-note-stack">
+            <strong>远程工作区边界与写保护</strong>
+            <span>
+              远程文件浏览、编辑与 Git 工作树操作只允许在主机的<strong>默认目录</strong>或显式提供的<strong>项目根目录</strong>内进行；
+              相对路径会拒绝 <code>.</code>、<code>..</code>、绝对路径与符号链接逃逸。文件写入使用临时文件原子替换（UTF-8 文本、大小受限、
+              内容经 stdin/base64 分块传输），编辑保存会携带已读取的 <code>SHA-256</code> 进行冲突校验。工作树移除必须显式二次确认，
+              不会自动使用 <code>--force</code> 或清理脏工作树；删除仍有活动会话/转发的主机也会被阻止。
+            </span>
+          </div>
+        </Notice>
       </div>
 
       {formMode !== 'closed' ? (
@@ -468,6 +479,9 @@ export default function SshSettings() {
                 autoComplete="off"
                 spellCheck={false}
               />
+              <small className="ssh-field-hint">
+                远程文件与工作树操作的受控根目录；必须是绝对路径（/、~/ 或盘符开头）。留空时调用远程文件 API 必须显式传入项目根目录。
+              </small>
             </label>
             {form.auth === 'key' ? (
               <label className="mt-field mt-field--wide">
@@ -488,7 +502,7 @@ export default function SshSettings() {
                   spellCheck={false}
                 />
                 <small className="ssh-field-hint">
-                  仅允许 ~/.ssh 或 STUDIO_SSH_KEY_DIRS 配置目录内的文件；后端只校验文件，不回显路径或私钥内容。
+                  仅允许 ~/.ssh 或 STUDIO_SSH_KEY_DIRS 配置目录内的文件（同目录受控校验，拒绝软链接逃逸）；后端只校验文件，不回显路径或私钥内容。
                 </small>
               </label>
             ) : null}
@@ -610,7 +624,11 @@ export default function SshSettings() {
                       if (confirmDeleteId === hostId) setConfirmDeleteId(null)
                     }}
                     aria-label={confirming ? `确认删除 SSH 主机 ${host.name}` : `删除 SSH 主机 ${host.name}`}
-                    title={confirming ? '再次点击确认删除' : '删除主机'}
+                    title={
+                      confirming
+                        ? '再次点击确认删除（活动会话/端口转发会阻止删除）'
+                        : '删除主机（有活动会话/端口转发时会被阻止）'
+                    }
                   >
                     {deleting ? (
                       <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
@@ -647,10 +665,15 @@ export default function SshSettings() {
                     <span className="mt-fact">
                       <Folder size={13} aria-hidden="true" />
                       <span>
-                        默认目录 <code>{host.dir}</code>
+                        默认目录（受控根） <code>{host.dir}</code>
                       </span>
                     </span>
-                  ) : null}
+                  ) : (
+                    <span className="mt-fact mt-muted">
+                      <Folder size={13} aria-hidden="true" />
+                      <span>未设置默认目录（远程文件/工作树需显式项目根目录）</span>
+                    </span>
+                  )}
                   <span className="mt-fact mt-muted">ID {hostId}</span>
                 </div>
                 {test?.error ? (

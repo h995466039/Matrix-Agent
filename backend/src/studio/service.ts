@@ -49,7 +49,7 @@ import {
 import { mapGenerationRow, type GenerationRow, type TurnRow } from './rows.js'
 import { validateSkillBindings } from './skills.js'
 import { StudioGenerationWorker } from './worker.js'
-import { OPENCODE_GO_MODEL_ID } from './opencode-go.js'
+import { isOpencodeCliInstalled, OPENCODE_GO_MODEL_ID } from './opencode-go.js'
 import {
   isExecutableFilename,
   isTextAttachmentMime,
@@ -682,6 +682,66 @@ export class StudioService {
         currentRevision: Number(row.revision),
       })
     }
+    if (
+      (prepared.target.kind === 'agent' || prepared.target.kind === 'engine') &&
+      prepared.target.harness
+    ) {
+      const harness = prepared.target.harness
+      const descriptor = await this.deps.conversations.probeHarness(harness)
+      if (descriptor.probe.state !== 'ok') {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `引擎 ${harness} 当前不可用：${descriptor.probe.reason ?? '本机 CLI 探测失败'}。`,
+          `Engine ${harness} is unavailable: ${descriptor.probe.reason ?? 'local CLI probe failed'}.`,
+          {
+            target: targetKeyOf(prepared.target),
+            harness,
+            reason: 'harness_unavailable',
+            probeState: descriptor.probe.state,
+            probeReason: descriptor.probe.reason ?? null,
+          },
+        )
+      }
+      if (descriptor.capabilities.enforcedReadOnly !== 'supported') {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `引擎 ${harness} 的只读技术隔离尚未验证，不能提交工程任务。`,
+          `Engine ${harness} has not verified enforced read-only isolation and cannot accept engineering tasks.`,
+          {
+            target: targetKeyOf(prepared.target),
+            harness,
+            reason: 'read_only_unverified',
+            probeState: descriptor.probe.state,
+          },
+        )
+      }
+      const project = this.requireProjectBrief(prepared.projectIds[0]!)
+      if (!project.allowedHarnesses.includes(harness)) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `项目 ${project.code} 不允许使用引擎 ${harness}。`,
+          `Project ${project.code} does not allow engine ${harness}.`,
+          {
+            projectId: project.id,
+            harness,
+            allowedHarnesses: project.allowedHarnesses,
+            reason: 'harness_not_allowed',
+          },
+        )
+      }
+      if (this.deps.config && !this.deps.config.harness(harness).enabled) {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `引擎 ${harness} 已在平台配置中禁用。`,
+          `Engine ${harness} is disabled in the platform configuration.`,
+          { projectId: project.id, harness, reason: 'harness_disabled' },
+        )
+      }
+    }
     const submitted = await this.deps.conversations.submitInput(conversationId, {
       clientId: prepared.input.clientId,
       body: prepared.input.body,
@@ -694,7 +754,12 @@ export class StudioService {
       expectedRevision: {
         conversationRevision: body.expectedConversationRevision,
         target: targetKeyOf(prepared.target),
-        targetHarness: prepared.target.kind === 'engine' ? prepared.target.harness : null,
+        targetHarness:
+          prepared.target.kind === 'agent' || prepared.target.kind === 'engine'
+            ? prepared.target.harness
+            : null,
+        targetPermission:
+          prepared.target.kind === 'agent' ? (prepared.target.permission ?? null) : null,
         projectIds: prepared.projectIds,
       },
       author: 'user',
@@ -1666,14 +1731,26 @@ export class StudioService {
       }
     }
     const model = modelId ? target.models.find((item) => item.id === modelId) : undefined
-    if (target.kind !== 'team' && target.models.length > 0 && !model) {
-      throw new ApiError(
-        422,
-        'TARGET_SCOPE_MISMATCH',
-        `目标 ${target.name} 不支持所选模型。`,
-        `Target ${target.name} does not support the selected model.`,
-        { modelId },
-      )
+    if (target.kind !== 'team') {
+      if (!modelId) {
+        throw new ApiError(
+          422,
+          'MODEL_UNAVAILABLE',
+          `目标 ${target.name} 没有可用模型，请先配置默认模型。`,
+          `Target ${target.name} has no usable model; configure a default model first.`,
+          { target: targetKeyOf(target), reason: 'model_missing' },
+        )
+      }
+      if (!model) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `目标 ${target.name} 不支持所选模型。`,
+          `Target ${target.name} does not support the selected model.`,
+          { modelId },
+        )
+      }
+      this.assertModelUsable(modelId, target.name)
     }
     if (input.reasoningEffort && input.reasoningEffort !== 'auto') {
       const allowed = model?.reasoningOptions ?? target.reasoningOptions ?? []
@@ -1728,6 +1805,9 @@ export class StudioService {
       modelVersion: target.kind === 'team' ? null : (model?.version ?? null),
       reasoningEffort: input.reasoningEffort ?? null,
       models: target.models,
+      permission: target.permission ?? null,
+      launchConfigApplied: target.launchConfigApplied ?? false,
+      displayOnlyFields: target.displayOnlyFields ?? [],
       projectIds,
       body: cleanInput.body,
       attachmentIds: attachments.map((attachment) => attachment.id),
@@ -2020,6 +2100,32 @@ export class StudioService {
     return mapped
   }
 
+  private assertModelUsable(modelId: string, targetName: string): void {
+    const row = this.db
+      .prepare(
+        'SELECT enabled FROM studio_models WHERE id = ? ORDER BY version DESC LIMIT 1',
+      )
+      .get(modelId) as { enabled: number } | undefined
+    if (!row || !Number(row.enabled)) {
+      throw new ApiError(
+        422,
+        'MODEL_UNAVAILABLE',
+        `目标 ${targetName} 的模型 ${modelId} 不存在或已停用，不能提交。`,
+        `Model ${modelId} for target ${targetName} is missing or disabled and cannot accept input.`,
+        { modelId, reason: row ? 'model_disabled' : 'model_missing' },
+      )
+    }
+    if (modelId === OPENCODE_GO_MODEL_ID && !isOpencodeCliInstalled()) {
+      throw new ApiError(
+        422,
+        'MODEL_UNAVAILABLE',
+        `未检测到本机 OpenCode CLI，模型 ${modelId} 暂不可用。`,
+        `The local OpenCode CLI was not detected; model ${modelId} is unavailable.`,
+        { modelId, reason: 'opencode_cli_missing' },
+      )
+    }
+  }
+
   private normalizeTaskInput(input: StudioInput, conversationId: string): NormalizedTaskInput {
     const body = input.body.trim()
     if (!body || body.length > 40_000) {
@@ -2110,35 +2216,47 @@ export class StudioService {
           { projectId, target: targetKeyOf(target), memberId: member.id },
         )
       }
-      if (target.kind === 'engine') {
-        const project = this.requireProjectBrief(projectId)
-        if (!target.harness) {
-          throw new ApiError(
-            422,
-            'TARGET_SCOPE_MISMATCH',
-            `引擎目标 ${target.name} 未声明 harness，不能执行工程任务。`,
-            `Engine target ${target.name} has no harness and cannot run engineering tasks.`,
-            { projectId, target: targetKeyOf(target) },
-          )
-        }
-        if (!project.allowedHarnesses.includes(target.harness)) {
-          throw new ApiError(
-            422,
-            'TARGET_SCOPE_MISMATCH',
-            `项目 ${project.code} 不允许使用引擎 ${target.harness}。`,
-            `Project ${project.code} does not allow engine ${target.harness}.`,
-            { projectId, harness: target.harness, allowedHarnesses: project.allowedHarnesses },
-          )
-        }
-        if (this.deps.config && !this.deps.config.harness(target.harness).enabled) {
-          throw new ApiError(
-            422,
-            'CAPABILITY_UNSUPPORTED',
-            `引擎 ${target.harness} 已在平台配置中禁用。`,
-            `Engine ${target.harness} is disabled in the platform configuration.`,
-            { projectId, harness: target.harness, reason: 'harness_disabled' },
-          )
-        }
+      const project = this.requireProjectBrief(projectId)
+      if (!target.harness) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `目标 ${target.name} 未声明 harness，不能执行工程任务。`,
+          `Target ${target.name} has no harness and cannot run engineering tasks.`,
+          { projectId, target: targetKeyOf(target) },
+        )
+      }
+      if (!project.allowedHarnesses.includes(target.harness)) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `项目 ${project.code} 不允许使用引擎 ${target.harness}。`,
+          `Project ${project.code} does not allow engine ${target.harness}.`,
+          { projectId, harness: target.harness, allowedHarnesses: project.allowedHarnesses },
+        )
+      }
+      if (target.harness === 'OPENCODE') {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。',
+          'The OpenCode engineering engine is not enabled: read-only isolation is unverified, so it cannot run engineering tasks.',
+          {
+            projectId,
+            harness: target.harness,
+            reason: 'harness_unsupported',
+            target: targetKeyOf(target),
+          },
+        )
+      }
+      if (this.deps.config && !this.deps.config.harness(target.harness).enabled) {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `引擎 ${target.harness} 已在平台配置中禁用。`,
+          `Engine ${target.harness} is disabled in the platform configuration.`,
+          { projectId, harness: target.harness, reason: 'harness_disabled' },
+        )
       }
       recipient = { mode: 'member', memberId: member.id }
     } else {
@@ -2167,10 +2285,25 @@ export class StudioService {
     const contextRefs = this.mapStudioRefs(input.refs ?? [], conversationId, projectIds)
     const modelId = target.kind === 'team' ? null : (input.target.modelId ?? target.defaultModelId)
     const model = modelId ? target.models.find((item) => item.id === modelId) : undefined
-    if (target.kind !== 'team' && target.models.length > 0 && !model) {
-      throw new ApiError(422, 'TARGET_SCOPE_MISMATCH', `目标 ${target.name} 不支持模型 ${modelId ?? ''}。`, `Target ${target.name} does not support the selected model.`, {
-        modelId,
-      })
+    if (target.kind !== 'team') {
+      if (!modelId && target.kind !== 'engine') {
+        throw new ApiError(
+          422,
+          'MODEL_UNAVAILABLE',
+          `目标 ${target.name} 没有可用模型，请先配置默认模型。`,
+          `Target ${target.name} has no usable model; configure a default model first.`,
+          { target: targetKeyOf(target), reason: 'model_missing' },
+        )
+      }
+      if (!model && (target.kind !== 'engine' || target.models.length > 0)) {
+        throw new ApiError(422, 'TARGET_SCOPE_MISMATCH', `目标 ${target.name} 不支持模型 ${modelId}。`, `Target ${target.name} does not support the selected model.`, {
+          modelId,
+        })
+      }
+      const kindName: string = target.kind
+      if (modelId && (kindName === 'agent' || kindName === 'bot' || kindName === 'model')) {
+        this.assertModelUsable(modelId, target.name)
+      }
     }
     const targetSnapshot = {
       kind: target.kind,
@@ -2183,6 +2316,9 @@ export class StudioService {
       modelVersion: model?.version ?? null,
       reasoningEffort: input.reasoningEffort ?? null,
       models: target.models,
+      permission: target.permission ?? null,
+      launchConfigApplied: target.launchConfigApplied ?? false,
+      displayOnlyFields: target.displayOnlyFields ?? [],
       recipient,
       projectIds,
       memberIds,

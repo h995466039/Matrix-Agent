@@ -2,9 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   CircleAlert,
   CircleCheck,
+  FileText,
+  Folder,
+  GitBranch,
+  Link2,
   LoaderCircle,
+  Network,
+  Pencil,
   Plug,
   RefreshCw,
+  Save,
   Send,
   Server,
   Square,
@@ -15,6 +22,12 @@ import {
   sshApi,
   sshErrorText,
   sshHostId,
+  type SshForward,
+  type SshForwardMode,
+  type SshFsEntry,
+  type SshGitBranchesResult,
+  type SshGitStatusResult,
+  type SshGitWorktreeListResult,
   type SshHost,
   type SshSession,
   type SshSessionState,
@@ -29,6 +42,16 @@ export interface SshWorkbenchProps {
 }
 
 const TERMINAL_STATE: SshSessionState[] = ['exited', 'canceled', 'closed', 'failed']
+type WorkbenchTab = 'terminal' | 'files' | 'git' | 'forwards'
+
+interface OpenRemoteFile {
+  root: string
+  path: string
+  content: string
+  original: string
+  sha256: string
+  size: number
+}
 
 function isTerminalState(state: SshSessionState | undefined): boolean {
   return state !== undefined && TERMINAL_STATE.includes(state)
@@ -70,6 +93,63 @@ function sentence(text: string): string {
   return /[。.!！?？]$/.test(text) ? text : `${text}。`
 }
 
+function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function forwardStateLabel(state: string): string {
+  switch (state) {
+    case 'starting':
+      return '启动中'
+    case 'active':
+      return '转发中'
+    case 'stopped':
+      return '已停止'
+    case 'failed':
+      return '失败'
+    default:
+      return state || '未知'
+  }
+}
+
+function forwardStateTone(state: string): 'idle' | 'busy' | 'ok' | 'warn' | 'error' {
+  if (state === 'active') return 'ok'
+  if (state === 'starting') return 'busy'
+  if (state === 'failed') return 'error'
+  if (state === 'stopped') return 'warn'
+  return 'idle'
+}
+
+function entryIcon(type: SshFsEntry['type']) {
+  if (type === 'dir') return <Folder size={14} aria-hidden="true" />
+  if (type === 'symlink') return <Link2 size={14} aria-hidden="true" />
+  return <FileText size={14} aria-hidden="true" />
+}
+
+function parentRelativePath(relPath: string): string {
+  if (!relPath) return ''
+  const index = relPath.lastIndexOf('/')
+  return index <= 0 ? '' : relPath.slice(0, index)
+}
+
+function relativeWorktreePath(root: string, target: string): string | null {
+  const base = root.replace(/\/+$/, '')
+  if (!base) {
+    if (!target.startsWith('/')) return null
+    const rel = target.replace(/^\/+/, '').replace(/\/+$/, '')
+    return rel || null
+  }
+  if (target === base || target === `${base}/`) return null
+  const prefix = `${base}/`
+  if (!target.startsWith(prefix)) return null
+  const rel = target.slice(prefix.length).replace(/\/+$/, '')
+  if (!rel || rel.split('/').some((segment) => segment === '.' || segment === '..')) return null
+  return rel
+}
+
 export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = {}) {
   const [hosts, setHosts] = useState<SshHost[]>([])
   const [hostsLoading, setHostsLoading] = useState(false)
@@ -77,6 +157,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   const [selectedHostId, setSelectedHostId] = useState('')
   const [testState, setTestState] = useState<{ busy?: boolean; result?: SshTestResult; error?: string }>({})
 
+  const [tab, setTab] = useState<WorkbenchTab>('terminal')
   const [session, setSession] = useState<SshSession | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [output, setOutput] = useState('')
@@ -85,12 +166,52 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   const [acting, setActing] = useState<'cancel' | 'close' | 'input' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [workspaceRoot, setWorkspaceRoot] = useState('')
+  const [filePath, setFilePath] = useState('')
+  const [fileEntries, setFileEntries] = useState<SshFsEntry[]>([])
+  const [fileListRoot, setFileListRoot] = useState('')
+  const [fileListLoading, setFileListLoading] = useState(false)
+  const [fileListError, setFileListError] = useState<string | null>(null)
+  const [fileListTruncated, setFileListTruncated] = useState(false)
+  const [openFile, setOpenFile] = useState<OpenRemoteFile | null>(null)
+  const [fileOpenLoading, setFileOpenLoading] = useState(false)
+  const [fileEditing, setFileEditing] = useState(false)
+  const [fileSaving, setFileSaving] = useState(false)
+  const [fileError, setFileError] = useState<string | null>(null)
+  const [fileNotice, setFileNotice] = useState<string | null>(null)
+
+  const [gitStatus, setGitStatus] = useState<SshGitStatusResult | null>(null)
+  const [gitBranches, setGitBranches] = useState<SshGitBranchesResult | null>(null)
+  const [gitWorktrees, setGitWorktrees] = useState<SshGitWorktreeListResult | null>(null)
+  const [gitLoading, setGitLoading] = useState(false)
+  const [gitError, setGitError] = useState<string | null>(null)
+  const [gitActionError, setGitActionError] = useState<string | null>(null)
+  const [gitActionOk, setGitActionOk] = useState<string | null>(null)
+  const [wtPath, setWtPath] = useState('worktrees/')
+  const [wtMode, setWtMode] = useState<'new' | 'existing' | 'detached'>('new')
+  const [wtBranch, setWtBranch] = useState('')
+  const [wtStart, setWtStart] = useState('')
+  const [wtBusy, setWtBusy] = useState<'add' | 'remove' | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
+
+  const [forwards, setForwards] = useState<SshForward[]>([])
+  const [forwardLoading, setForwardLoading] = useState(false)
+  const [forwardError, setForwardError] = useState<string | null>(null)
+  const [fwdMode, setFwdMode] = useState<SshForwardMode>('local')
+  const [fwdLocalPort, setFwdLocalPort] = useState('18080')
+  const [fwdRemotePort, setFwdRemotePort] = useState('80')
+  const [fwdBusy, setFwdBusy] = useState<string | null>(null)
+
   const cursorRef = useRef(0)
   const sessionIdRef = useRef<string | null>(null)
   const activeRef = useRef(false)
   const pollBusyRef = useRef(false)
   const outputRef = useRef<HTMLPreElement | null>(null)
   const requestSeq = useRef(0)
+  const fileListSeq = useRef(0)
+  const fileOpenSeq = useRef(0)
+  const gitSeq = useRef(0)
+  const forwardSeq = useRef(0)
 
   const loadHosts = useCallback(async () => {
     const seq = ++requestSeq.current
@@ -129,13 +250,15 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     const id = hostId || selectedHostId
     return hosts.find((host) => sshHostId(host) === id) ?? null
   }, [hostId, hosts, selectedHostId])
+  const selectedHostKey = selectedHost ? sshHostId(selectedHost) : ''
+  const selectedHostDir = selectedHost?.dir ?? ''
 
   useEffect(() => {
     setTestState({})
     setError(null)
-  }, [selectedHost ? sshHostId(selectedHost) : ''])
+  }, [selectedHostKey])
 
-  // Poll incremental output while a session is open.
+  // Poll incremental terminal output while a session is open.
   useEffect(() => {
     if (!sessionId) return
     let cancelled = false
@@ -283,6 +406,331 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     }
   }
 
+  // ----- Remote files ------------------------------------------------------
+
+  const loadDirectory = async (dirPath: string, rootOverride?: string) => {
+    if (!selectedHost) return
+    const seq = ++fileListSeq.current
+    const hostIdValue = sshHostId(selectedHost)
+    const root = (rootOverride ?? workspaceRoot).trim()
+    setFilePath(dirPath)
+    setFileListLoading(true)
+    setFileListError(null)
+    try {
+      const result = await sshApi.listRemoteFiles(hostIdValue, {
+        ...(root ? { root } : {}),
+        ...(dirPath ? { path: dirPath } : {}),
+      })
+      if (seq !== fileListSeq.current) return
+      setFileEntries(result.entries)
+      setFileListRoot(result.root)
+      setFileListTruncated(result.truncated)
+    } catch (caught) {
+      if (seq !== fileListSeq.current) return
+      setFileListError(sshErrorText(caught))
+      setFileEntries([])
+      setFileListTruncated(false)
+    } finally {
+      if (seq === fileListSeq.current) setFileListLoading(false)
+    }
+  }
+
+  const readRemotePath = async (pathValue: string, rootOverride?: string) => {
+    if (!selectedHost) return
+    const seq = ++fileOpenSeq.current
+    const hostIdValue = sshHostId(selectedHost)
+    const root = (rootOverride ?? workspaceRoot).trim()
+    setFileOpenLoading(true)
+    setFileError(null)
+    setFileNotice(null)
+    try {
+      const result = await sshApi.readRemoteFile(hostIdValue, {
+        ...(root ? { root } : {}),
+        path: pathValue,
+      })
+      if (seq !== fileOpenSeq.current) return
+      setOpenFile({
+        root: result.root,
+        path: result.path,
+        content: result.content,
+        original: result.content,
+        sha256: result.sha256,
+        size: result.size,
+      })
+      setFileEditing(false)
+    } catch (caught) {
+      if (seq !== fileOpenSeq.current) return
+      setFileError(sshErrorText(caught))
+    } finally {
+      if (seq === fileOpenSeq.current) setFileOpenLoading(false)
+    }
+  }
+
+  const openRemoteEntry = async (entry: SshFsEntry) => {
+    if (entry.type === 'dir') {
+      await loadDirectory(entry.path)
+      return
+    }
+    if (entry.type !== 'file') {
+      setFileError('仅支持打开普通文件；符号链接与特殊文件不会被文本预览跟随。')
+      return
+    }
+    await readRemotePath(entry.path)
+  }
+
+  const startEditing = () => {
+    setFileError(null)
+    setFileNotice(null)
+    setFileEditing(true)
+  }
+
+  const cancelEditing = () => {
+    if (!openFile) return
+    setOpenFile({ ...openFile, content: openFile.original })
+    setFileEditing(false)
+    setFileError(null)
+  }
+
+  const saveRemoteFile = async () => {
+    if (!openFile || !selectedHost || fileSaving) return
+    const seq = ++fileOpenSeq.current
+    setFileSaving(true)
+    setFileError(null)
+    setFileNotice(null)
+    try {
+      const result = await sshApi.writeRemoteFile(sshHostId(selectedHost), {
+        ...(openFile.root ? { root: openFile.root } : {}),
+        path: openFile.path,
+        content: openFile.content,
+        expectedSha256: openFile.sha256,
+      })
+      if (seq !== fileOpenSeq.current) return
+      setOpenFile({
+        ...openFile,
+        content: openFile.content,
+        original: openFile.content,
+        sha256: result.sha256,
+        size: result.size,
+      })
+      setFileEditing(false)
+      setFileNotice(`已原子保存 ${result.path}（${result.size} 字节，SHA-256 ${result.sha256.slice(0, 12)}…）`)
+    } catch (caught) {
+      if (seq !== fileOpenSeq.current) return
+      setFileError(
+        `保存失败（未覆盖远端文件）：${sshErrorText(caught)}。如文件已被其他写入修改，请重新读取后再编辑。`,
+      )
+    } finally {
+      if (seq === fileOpenSeq.current) setFileSaving(false)
+    }
+  }
+
+  // ----- Git worktrees -----------------------------------------------------
+
+  const loadGit = async (rootOverride?: string) => {
+    if (!selectedHost) return
+    const seq = ++gitSeq.current
+    const hostIdValue = sshHostId(selectedHost)
+    const root = (rootOverride ?? workspaceRoot).trim()
+    const params = root ? { root } : {}
+    setGitLoading(true)
+    setGitError(null)
+    try {
+      const [statusResult, branchResult, worktreeResult] = await Promise.all([
+        sshApi.getGitStatus(hostIdValue, params),
+        sshApi.getGitBranches(hostIdValue, params),
+        sshApi.listGitWorktrees(hostIdValue, params),
+      ])
+      if (seq !== gitSeq.current) return
+      setGitStatus(statusResult)
+      setGitBranches(branchResult)
+      setGitWorktrees(worktreeResult)
+    } catch (caught) {
+      if (seq !== gitSeq.current) return
+      setGitError(sshErrorText(caught))
+      setGitStatus(null)
+      setGitBranches(null)
+      setGitWorktrees(null)
+    } finally {
+      if (seq === gitSeq.current) setGitLoading(false)
+    }
+  }
+
+  const addWorktree = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedHost || wtBusy) return
+    const pathValue = wtPath.trim()
+    const branchValue = wtBranch.trim()
+    const startValue = wtStart.trim()
+    if (!pathValue) {
+      setGitActionError('请填写工作树相对路径（位于受控根目录内，例如 worktrees/feature）。')
+      return
+    }
+    if (wtMode !== 'detached' && !branchValue) {
+      setGitActionError('请填写分支名。')
+      return
+    }
+    setWtBusy('add')
+    setGitActionError(null)
+    setGitActionOk(null)
+    try {
+      const root = workspaceRoot.trim()
+      const result = await sshApi.addGitWorktree(sshHostId(selectedHost), {
+        ...(root ? { root } : {}),
+        path: pathValue,
+        mode: wtMode,
+        ...(wtMode === 'detached' ? {} : { branch: branchValue }),
+        ...(startValue ? { startPoint: startValue } : {}),
+      })
+      if (!result.ok) {
+        setGitActionError(
+          `git worktree add 失败（exit ${String(result.exitCode ?? result.state)}）：${result.stderr || result.stdout || result.state}`,
+        )
+      } else {
+        setGitActionOk(
+          `已创建工作树 ${result.path}${result.stdout.trim() ? `：${result.stdout.trim()}` : ''}`,
+        )
+        setWtPath('worktrees/')
+        setWtBranch('')
+        setWtStart('')
+      }
+      await loadGit()
+    } catch (caught) {
+      setGitActionError(sshErrorText(caught))
+    } finally {
+      setWtBusy(null)
+    }
+  }
+
+  const removeWorktree = async (relPath: string) => {
+    if (!selectedHost || wtBusy) return
+    setWtBusy('remove')
+    setGitActionError(null)
+    setGitActionOk(null)
+    try {
+      const root = (gitStatus?.root || workspaceRoot).trim()
+      const result = await sshApi.removeGitWorktree(sshHostId(selectedHost), {
+        ...(root ? { root } : {}),
+        path: relPath,
+        confirm: true,
+      })
+      if (!result.ok) {
+        setGitActionError(
+          `git worktree remove 失败（exit ${String(result.exitCode ?? result.state)}，未强制删除）：${result.stderr || result.stdout || result.state}`,
+        )
+      } else {
+        setGitActionOk(`已移除工作树 ${result.path}`)
+      }
+      setConfirmRemove(null)
+      await loadGit()
+    } catch (caught) {
+      setGitActionError(sshErrorText(caught))
+      setConfirmRemove(null)
+    } finally {
+      setWtBusy(null)
+    }
+  }
+
+  // ----- Port forwards -----------------------------------------------------
+
+  const loadForwards = async () => {
+    if (!selectedHost) return
+    const seq = ++forwardSeq.current
+    setForwardLoading(true)
+    setForwardError(null)
+    try {
+      const result = await sshApi.listForwards(sshHostId(selectedHost))
+      if (seq !== forwardSeq.current) return
+      setForwards(Array.isArray(result.items) ? result.items : [])
+    } catch (caught) {
+      if (seq !== forwardSeq.current) return
+      setForwardError(sshErrorText(caught))
+      setForwards([])
+    } finally {
+      if (seq === forwardSeq.current) setForwardLoading(false)
+    }
+  }
+
+  const createForward = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedHost || fwdBusy) return
+    const localPort = Number(fwdLocalPort)
+    const remotePort = Number(fwdRemotePort)
+    if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+      setForwardError('本地端口必须是 1–65535 之间的整数。')
+      return
+    }
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+      setForwardError('远程端口必须是 1–65535 之间的整数。')
+      return
+    }
+    setFwdBusy('create')
+    setForwardError(null)
+    try {
+      await sshApi.createForward(sshHostId(selectedHost), { mode: fwdMode, localPort, remotePort })
+      await loadForwards()
+    } catch (caught) {
+      setForwardError(sshErrorText(caught))
+    } finally {
+      setFwdBusy(null)
+    }
+  }
+
+  const stopForward = async (forwardId: string) => {
+    if (fwdBusy) return
+    setFwdBusy(forwardId)
+    setForwardError(null)
+    try {
+      await sshApi.deleteForward(forwardId)
+      await loadForwards()
+    } catch (caught) {
+      setForwardError(sshErrorText(caught))
+    } finally {
+      setFwdBusy(null)
+    }
+  }
+
+  const selectTab = (next: WorkbenchTab) => {
+    setTab(next)
+    if (!selectedHost) return
+    if (next === 'files') void loadDirectory(filePath, workspaceRoot)
+    else if (next === 'git') void loadGit(workspaceRoot)
+    else if (next === 'forwards') void loadForwards()
+  }
+
+  // Reset the workspace slice when the chosen host/root changes; load the active tab.
+  useEffect(() => {
+    setWorkspaceRoot(selectedHostDir)
+    setFilePath('')
+    setFileEntries([])
+    setFileListRoot('')
+    setFileListError(null)
+    setFileListTruncated(false)
+    setFileListLoading(false)
+    setOpenFile(null)
+    setFileEditing(false)
+    setFileSaving(false)
+    setFileOpenLoading(false)
+    setFileError(null)
+    setFileNotice(null)
+    setGitStatus(null)
+    setGitBranches(null)
+    setGitWorktrees(null)
+    setGitError(null)
+    setGitActionError(null)
+    setGitActionOk(null)
+    setGitLoading(false)
+    setConfirmRemove(null)
+    setForwards([])
+    setForwardError(null)
+    setForwardLoading(false)
+    if (!selectedHost) return
+    if (tab === 'files') void loadDirectory('', selectedHostDir)
+    else if (tab === 'git') void loadGit(selectedHostDir)
+    else if (tab === 'forwards') void loadForwards()
+    // Intentionally keyed by host identity/dir; manual root edits load on action.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedHostKey, selectedHostDir])
+
   const state = session?.state ?? (connecting ? 'starting' : error ? 'failed' : 'idle')
   const active = isActiveState(session?.state)
   const limitation =
@@ -320,6 +768,12 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     return '尚未连接。选择主机后点击「连接 / 新会话」；输出仅来自真实 ssh 子进程，不会伪造。'
   })()
 
+  const workspaceRootPlaceholder = selectedHost?.dir
+    ? `留空使用主机默认目录 ${selectedHost.dir}`
+    : '例如 /srv/app（主机未配置默认目录时必须填写）'
+  const gitRootBase = (gitStatus?.root || workspaceRoot || selectedHostDir).trim()
+  const canUseWorkspace = Boolean(selectedHost)
+
   return (
     <section className={`ssh-workbench mt${className ? ` ${className}` : ''}`} aria-label="SSH 远程终端工作台">
       <div className="mt-bar ssh-workbench__bar">
@@ -328,7 +782,9 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
         {hostId ? (
           <span className="ssh-workbench__fixed-host">
             <Server size={13} aria-hidden="true" />
-            {selectedHost ? `${selectedHost.name} · ${selectedHost.user}@${selectedHost.address}:${selectedHost.port}` : hostId}
+            {selectedHost
+              ? `${selectedHost.name} · ${selectedHost.user}@${selectedHost.address}:${selectedHost.port}`
+              : hostId}
           </span>
         ) : (
           <label className="mt-pick ssh-workbench__pick">
@@ -384,7 +840,9 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
 
       <div className="ssh-workbench__status">
         <span className={`ssh-state-pill is-${stateTone(state)}`} role="status">
-          {state === 'starting' || state === 'running' ? <LoaderCircle size={12} className={state === 'starting' ? 'mt-spin' : undefined} aria-hidden="true" /> : null}
+          {state === 'starting' || state === 'running' ? (
+            <LoaderCircle size={12} className={state === 'starting' ? 'mt-spin' : undefined} aria-hidden="true" />
+          ) : null}
           {stateLabel(state)}
         </span>
         {selectedHost ? (
@@ -393,9 +851,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
               {selectedHost.user}@{selectedHost.address}:{selectedHost.port}
             </code>
             <span>{selectedHost.auth === 'key' ? '受控私钥' : 'SSH Agent'}</span>
-            <span>
-              {selectedHost.fingerprint ? `指纹 ${selectedHost.fingerprint}` : '尚未固定指纹'}
-            </span>
+            <span>{selectedHost.fingerprint ? `指纹 ${selectedHost.fingerprint}` : '尚未固定指纹'}</span>
           </span>
         ) : (
           <span className="ssh-workbench__hostmeta">请选择或先在「设置 → SSH 主机」添加主机。</span>
@@ -452,67 +908,726 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
         </div>
       ) : null}
 
-      <pre className="ssh-terminal" ref={outputRef} aria-live="polite" aria-label="远程终端输出">
-        {output.length > 0 ? output : emptyOutputText}
-      </pre>
-
-      <div className="ssh-workbench__limitation" role="note">
-        {limitation}
-        {' '}连接测试固定 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code>，需先由受控{' '}
-        <code>known_hosts</code> 确认主机密钥；不支持明文密码。
+      <div className="ssh-tabs" role="tablist" aria-label="SSH 工作区视图">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'terminal'}
+          className={`ssh-tab${tab === 'terminal' ? ' is-active' : ''}`}
+          onClick={() => selectTab('terminal')}
+        >
+          <Terminal size={13} aria-hidden="true" /> 远程终端
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'files'}
+          className={`ssh-tab${tab === 'files' ? ' is-active' : ''}`}
+          onClick={() => selectTab('files')}
+        >
+          <Folder size={13} aria-hidden="true" /> 远程文件
+          {openFile && fileEditing ? <span className="ssh-tab__dot" aria-label="有未保存编辑" /> : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'git'}
+          className={`ssh-tab${tab === 'git' ? ' is-active' : ''}`}
+          onClick={() => selectTab('git')}
+        >
+          <GitBranch size={13} aria-hidden="true" /> Git 工作树
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'forwards'}
+          className={`ssh-tab${tab === 'forwards' ? ' is-active' : ''}`}
+          onClick={() => selectTab('forwards')}
+        >
+          <Network size={13} aria-hidden="true" /> 端口转发
+          {forwards.filter((forward) => forward.state === 'active').length > 0 ? (
+            <span className="ssh-tab__count">
+              {forwards.filter((forward) => forward.state === 'active').length}
+            </span>
+          ) : null}
+        </button>
       </div>
 
-      <form className="ssh-terminal-input" onSubmit={(event) => void submitInput(event)}>
-        <span className="ssh-terminal-input__prompt" aria-hidden="true">
-          &gt;
-        </span>
-        <input
-          className="mt-input ssh-terminal-input__field"
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          placeholder={active ? '输入远程命令后回车发送（按行写入 ssh stdin）' : '会话未运行'}
-          aria-label="远程终端输入"
-          disabled={!active || acting !== null}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <button type="submit" className="mt-btn" disabled={!active || acting !== null || input.length === 0}>
-          {acting === 'input' ? (
-            <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+      {tab === 'terminal' ? (
+        <div className="ssh-workbench__panel ssh-workbench__panel--terminal" role="tabpanel" aria-label="远程终端">
+          <pre className="ssh-terminal" ref={outputRef} aria-live="polite" aria-label="远程终端输出">
+            {output.length > 0 ? output : emptyOutputText}
+          </pre>
+
+          <div className="ssh-workbench__limitation" role="note">
+            {limitation} 连接测试固定 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code>，需先由受控{' '}
+            <code>known_hosts</code> 确认主机密钥；不支持明文密码。
+          </div>
+
+          <form className="ssh-terminal-input" onSubmit={(event) => void submitInput(event)}>
+            <span className="ssh-terminal-input__prompt" aria-hidden="true">
+              &gt;
+            </span>
+            <input
+              className="mt-input ssh-terminal-input__field"
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder={active ? '输入远程命令后回车发送（按行写入 ssh stdin）' : '会话未运行'}
+              aria-label="远程终端输入"
+              disabled={!active || acting !== null}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button type="submit" className="mt-btn" disabled={!active || acting !== null || input.length === 0}>
+              {acting === 'input' ? (
+                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+              ) : (
+                <Send size={14} aria-hidden="true" />
+              )}
+              发送
+            </button>
+            <button
+              type="button"
+              className="mt-btn mt-btn-danger"
+              onClick={() => void cancelSession()}
+              disabled={!sessionId || !active || acting !== null}
+              title="终止本地 ssh 进程并取消会话"
+            >
+              {acting === 'cancel' ? (
+                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+              ) : (
+                <Square size={13} aria-hidden="true" />
+              )}
+              取消
+            </button>
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => void closeSession()}
+              disabled={!sessionId || !active || acting !== null}
+              title="关闭 ssh stdin 并断开当前会话"
+            >
+              {acting === 'close' ? (
+                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+              ) : (
+                <X size={14} aria-hidden="true" />
+              )}
+              断开
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      {tab === 'files' ? (
+        <div className="ssh-workbench__panel ssh-workspace" role="tabpanel" aria-label="远程文件">
+          <div className="ssh-workspace-toolbar">
+            <label className="ssh-root-field">
+              <span>项目根目录</span>
+              <input
+                className="mt-input"
+                value={workspaceRoot}
+                onChange={(event) => setWorkspaceRoot(event.target.value)}
+                placeholder={workspaceRootPlaceholder}
+                aria-label="远程项目根目录"
+                disabled={!canUseWorkspace || fileSaving}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => void loadDirectory(filePath, workspaceRoot)}
+              disabled={!canUseWorkspace || fileListLoading}
+            >
+              <RefreshCw size={14} className={fileListLoading ? 'mt-spin' : undefined} aria-hidden="true" /> 刷新目录
+            </button>
+          </div>
+          {!canUseWorkspace ? (
+            <div className="ssh-workspace-empty">请先选择一台 SSH 主机；远程文件操作仅通过受控 root 目录进行。</div>
           ) : (
-            <Send size={14} aria-hidden="true" />
+            <>
+              {fileListError ? (
+                <div className="ssh-workbench__notice is-error" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>读取远端目录失败：{fileListError}</span>
+                </div>
+              ) : null}
+              <div className="ssh-files">
+                <div className="ssh-files__browser">
+                  <div className="ssh-files__crumb">
+                    <button
+                      type="button"
+                      className="mt-btn"
+                      onClick={() => void loadDirectory(parentRelativePath(filePath), workspaceRoot)}
+                      disabled={!filePath || fileListLoading}
+                      title="返回上一级目录"
+                    >
+                      上级目录
+                    </button>
+                    <code className="ssh-files__path">/{filePath}</code>
+                    {fileListRoot ? (
+                      <span className="ssh-files__root" title="后端实际使用的受控根目录">
+                        根 {fileListRoot}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="ssh-files__list" role="list" aria-label="远程目录条目">
+                    {fileListLoading ? (
+                      <div className="ssh-workspace-empty">
+                        <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> 正在读取远程目录…
+                      </div>
+                    ) : fileEntries.length === 0 ? (
+                      <div className="ssh-workspace-empty">目录为空。</div>
+                    ) : (
+                      fileEntries.map((entry) => (
+                        <button
+                          key={entry.path}
+                          type="button"
+                          role="listitem"
+                          className={`ssh-file-entry is-${entry.type}${
+                            openFile?.path === entry.path ? ' is-selected' : ''
+                          }`}
+                          onClick={() => void openRemoteEntry(entry)}
+                          title={entry.type === 'symlink' ? '符号链接仅显示，不跟随读取' : `打开 ${entry.path}`}
+                        >
+                          {entryIcon(entry.type)}
+                          <span className="ssh-file-entry__name">{entry.name}</span>
+                          <span className="ssh-file-entry__meta">
+                            {entry.type === 'dir'
+                              ? '目录'
+                              : entry.type === 'symlink'
+                                ? '链接'
+                                : entry.type === 'file'
+                                  ? formatBytes(entry.size)
+                                  : '其他'}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  {fileListTruncated ? (
+                    <div className="ssh-files__truncated">目录条目超过显示上限，仅列出前一部分。</div>
+                  ) : null}
+                </div>
+
+                <div className="ssh-files__preview">
+                  {fileOpenLoading ? (
+                    <div className="ssh-workspace-empty">
+                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> 正在读取远程文件…
+                    </div>
+                  ) : !openFile ? (
+                    <div className="ssh-workspace-empty">
+                      从左侧选择普通文件进行只读预览或编辑；文件内容不会进入 ssh 命令行参数。
+                    </div>
+                  ) : (
+                    <>
+                      <div className="ssh-file-editor__head">
+                        <FileText size={14} aria-hidden="true" />
+                        <strong className="ssh-file-editor__name">{openFile.path}</strong>
+                        <span className="ssh-file-editor__meta">
+                          {formatBytes(openFile.size)} · SHA-256 {openFile.sha256.slice(0, 12)}…
+                        </span>
+                        <span className="mt-grow" />
+                        {fileEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              className="mt-btn mt-primary"
+                              onClick={() => void saveRemoteFile()}
+                              disabled={fileSaving}
+                            >
+                              {fileSaving ? (
+                                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                              ) : (
+                                <Save size={14} aria-hidden="true" />
+                              )}
+                              {fileSaving ? '保存中…' : '保存'}
+                            </button>
+                            <button
+                              type="button"
+                              className="mt-btn"
+                              onClick={cancelEditing}
+                              disabled={fileSaving}
+                            >
+                              取消编辑
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="mt-btn"
+                              onClick={startEditing}
+                              disabled={fileOpenLoading}
+                            >
+                              <Pencil size={14} aria-hidden="true" /> 编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="mt-btn"
+                              onClick={() => void readRemotePath(openFile.path, openFile.root)}
+                              disabled={fileOpenLoading}
+                            >
+                              <RefreshCw size={14} aria-hidden="true" /> 重新读取
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      {fileNotice ? (
+                        <div className="ssh-workbench__notice is-ok" role="status">
+                          <CircleCheck size={14} aria-hidden="true" />
+                          <span>{fileNotice}</span>
+                        </div>
+                      ) : null}
+                      {fileError ? (
+                        <div className="ssh-workbench__notice is-error" role="alert">
+                          <CircleAlert size={14} aria-hidden="true" />
+                          <span>{fileError}</span>
+                        </div>
+                      ) : null}
+                      <textarea
+                        className={`ssh-file-editor${fileEditing ? ' is-editing' : ''}`}
+                        value={openFile.content}
+                        onChange={(event) =>
+                          setOpenFile((prev) => (prev ? { ...prev, content: event.target.value } : prev))
+                        }
+                        readOnly={!fileEditing || fileSaving}
+                        spellCheck={false}
+                        aria-label="远程文件内容预览或编辑"
+                      />
+                      <div className="ssh-file-editor__hint">
+                        {fileEditing
+                          ? '保存时携带读取时的 SHA-256 进行冲突校验；远端若已变化会返回冲突且不会覆盖文件。'
+                          : '只读预览（UTF-8 文本）。点击「编辑」后可修改；保存会原子替换远端文件。'}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            </>
           )}
-          发送
-        </button>
-        <button
-          type="button"
-          className="mt-btn mt-btn-danger"
-          onClick={() => void cancelSession()}
-          disabled={!sessionId || !active || acting !== null}
-          title="终止本地 ssh 进程并取消会话"
-        >
-          {acting === 'cancel' ? (
-            <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+        </div>
+      ) : null}
+
+      {tab === 'git' ? (
+        <div className="ssh-workbench__panel ssh-workspace" role="tabpanel" aria-label="Git 工作树">
+          <div className="ssh-workspace-toolbar">
+            <label className="ssh-root-field">
+              <span>项目根目录</span>
+              <input
+                className="mt-input"
+                value={workspaceRoot}
+                onChange={(event) => setWorkspaceRoot(event.target.value)}
+                placeholder={workspaceRootPlaceholder}
+                aria-label="Git 远程项目根目录"
+                disabled={!canUseWorkspace || wtBusy !== null}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => void loadGit(workspaceRoot)}
+              disabled={!canUseWorkspace || gitLoading}
+            >
+              <RefreshCw size={14} className={gitLoading ? 'mt-spin' : undefined} aria-hidden="true" /> 刷新 Git 状态
+            </button>
+          </div>
+          {!canUseWorkspace ? (
+            <div className="ssh-workspace-empty">请先选择一台 SSH 主机。</div>
           ) : (
-            <Square size={13} aria-hidden="true" />
+            <div className="ssh-git">
+              {gitError ? (
+                <div className="ssh-workbench__notice is-error" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>Git 请求失败：{gitError}</span>
+                </div>
+              ) : null}
+              {gitActionError ? (
+                <div className="ssh-workbench__notice is-error" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>{gitActionError}</span>
+                </div>
+              ) : null}
+              {gitActionOk ? (
+                <div className="ssh-workbench__notice is-ok" role="status">
+                  <CircleCheck size={14} aria-hidden="true" />
+                  <span>{gitActionOk}</span>
+                </div>
+              ) : null}
+              {gitLoading ? (
+                <div className="ssh-workspace-empty">
+                  <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> 正在读取 Git 状态…
+                </div>
+              ) : null}
+
+              {gitStatus ? (
+                <section className={`ssh-git-card${gitStatus.ok ? '' : ' is-error'}`} aria-label="Git 状态">
+                  <div className="ssh-git-card__head">
+                    <GitBranch size={14} aria-hidden="true" />
+                    <strong>
+                      {gitStatus.ok
+                        ? gitStatus.detached
+                          ? 'DETACHED HEAD'
+                          : gitStatus.branch ?? '(未知分支)'
+                        : 'git status 失败'}
+                    </strong>
+                    <span className={`ssh-state-pill is-${gitStatus.ok ? (gitStatus.clean ? 'ok' : 'warn') : 'error'}`}>
+                      {gitStatus.ok ? (gitStatus.clean ? '工作区干净' : `${gitStatus.changes.length} 项变更`) : '失败'}
+                    </span>
+                    <span className="mt-grow" />
+                    <code className="ssh-git-card__exit">exit {gitStatus.exitCode ?? gitStatus.state}</code>
+                  </div>
+                  {gitStatus.ok ? (
+                    <>
+                      <div className="ssh-git-card__meta">
+                        {gitStatus.upstream ? <span>上游 {gitStatus.upstream}</span> : <span>无上游跟踪</span>}
+                        {gitStatus.ahead > 0 ? <span>ahead {gitStatus.ahead}</span> : null}
+                        {gitStatus.behind > 0 ? <span>behind {gitStatus.behind}</span> : null}
+                        <span>根 {gitStatus.root}</span>
+                      </div>
+                      {gitStatus.changes.length > 0 ? (
+                        <ul className="ssh-git-changes">
+                          {gitStatus.changes.map((change, index) => (
+                            <li key={`${change.status}-${change.path}-${index}`}>
+                              <code>{change.status}</code>
+                              <span>{change.path}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </>
+                  ) : (
+                    <pre className="ssh-git-output">{gitStatus.stderr || gitStatus.stdout || 'git status 没有输出'}</pre>
+                  )}
+                  {gitStatus.stdout.trim() ? (
+                    <details className="ssh-git-raw">
+                      <summary>原始 git status 输出</summary>
+                      <pre>{gitStatus.stdout}</pre>
+                    </details>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {gitBranches ? (
+                <section className="ssh-git-card" aria-label="Git 分支">
+                  <div className="ssh-git-card__head">
+                    <GitBranch size={14} aria-hidden="true" />
+                    <strong>分支</strong>
+                    <span className="mt-grow" />
+                    <code className="ssh-git-card__exit">exit {gitBranches.exitCode ?? gitBranches.state}</code>
+                  </div>
+                  {gitBranches.ok ? (
+                    gitBranches.branches.length > 0 ? (
+                      <div className="ssh-branch-list">
+                        {gitBranches.branches.map((branch) => (
+                          <span
+                            key={branch}
+                            className={`ssh-branch-chip${branch === gitBranches.current ? ' is-current' : ''}`}
+                          >
+                            {branch === gitBranches.current ? '● ' : ''}
+                            {branch}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="ssh-workspace-empty">仓库暂无分支（可能是空仓库）。</div>
+                    )
+                  ) : (
+                    <pre className="ssh-git-output">{gitBranches.stderr || gitBranches.stdout || 'git branch 失败'}</pre>
+                  )}
+                </section>
+              ) : null}
+
+              <section className="ssh-git-card" aria-label="Git 工作树">
+                <div className="ssh-git-card__head">
+                  <GitBranch size={14} aria-hidden="true" />
+                  <strong>工作树</strong>
+                  <span className="mt-grow" />
+                  {gitWorktrees ? (
+                    <code className="ssh-git-card__exit">exit {gitWorktrees.exitCode ?? gitWorktrees.state}</code>
+                  ) : null}
+                </div>
+                {gitWorktrees && !gitWorktrees.ok ? (
+                  <pre className="ssh-git-output">
+                    {gitWorktrees.stderr || gitWorktrees.stdout || 'git worktree list 失败'}
+                  </pre>
+                ) : null}
+                {gitWorktrees && gitWorktrees.ok ? (
+                  <div className="ssh-worktree-list">
+                    {gitWorktrees.items.map((worktree) => {
+                      const rel = relativeWorktreePath(gitRootBase, worktree.path)
+                      const confirming = rel !== null && confirmRemove === rel
+                      return (
+                        <div key={worktree.path} className="ssh-worktree-item">
+                          <div className="ssh-worktree-item__body">
+                            <code className="ssh-worktree-item__path">{worktree.path}</code>
+                            <div className="ssh-worktree-item__meta">
+                              {worktree.branch ? <span>分支 {worktree.branch}</span> : null}
+                              {worktree.detached ? <span>detached</span> : null}
+                              {worktree.bare ? <span>bare</span> : null}
+                              {worktree.locked ? <span>locked</span> : null}
+                              {worktree.prunable ? <span>prunable</span> : null}
+                              {worktree.head ? <code>{worktree.head.slice(0, 10)}</code> : null}
+                              {!rel ? <span className="ssh-muted">主工作树或不在受控根内的路径不可在此移除</span> : null}
+                            </div>
+                          </div>
+                          {rel ? (
+                            <button
+                              type="button"
+                              className={`mt-btn${confirming ? ' mt-btn-danger' : ''}`}
+                              disabled={wtBusy !== null}
+                              onClick={() => {
+                                if (!confirming) {
+                                  setConfirmRemove(rel)
+                                  return
+                                }
+                                void removeWorktree(rel)
+                              }}
+                              onBlur={() => {
+                                if (confirmRemove === rel) setConfirmRemove(null)
+                              }}
+                              title={
+                                confirming
+                                  ? '再次点击确认移除（不强制，脏工作树会被 git 拒绝）'
+                                  : '移除工作树（需要二次确认，不使用 --force）'
+                              }
+                            >
+                              {wtBusy === 'remove' && confirming ? (
+                                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                              ) : (
+                                <X size={14} aria-hidden="true" />
+                              )}
+                              {confirming ? '确认移除' : '移除'}
+                            </button>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : null}
+                {gitWorktrees && gitWorktrees.truncated ? (
+                  <div className="ssh-files__truncated">git worktree 输出超过限制，已截断显示。</div>
+                ) : null}
+
+                <form className="ssh-worktree-form" onSubmit={(event) => void addWorktree(event)}>
+                  <label className="ssh-root-field">
+                    <span>工作树相对路径 *</span>
+                    <input
+                      className="mt-input"
+                      value={wtPath}
+                      onChange={(event) => setWtPath(event.target.value)}
+                      placeholder="worktrees/feature"
+                      aria-label="工作树相对路径"
+                      disabled={wtBusy !== null}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <label className="ssh-root-field">
+                    <span>模式</span>
+                    <select
+                      className="mt-select"
+                      value={wtMode}
+                      onChange={(event) => setWtMode(event.target.value as 'new' | 'existing' | 'detached')}
+                      aria-label="工作树模式"
+                      disabled={wtBusy !== null}
+                    >
+                      <option value="new">新建分支并检出</option>
+                      <option value="existing">检出已有分支/引用</option>
+                      <option value="detached">detached HEAD</option>
+                    </select>
+                  </label>
+                  {wtMode !== 'detached' ? (
+                    <label className="ssh-root-field">
+                      <span>分支名 *</span>
+                      <input
+                        className="mt-input"
+                        value={wtBranch}
+                        onChange={(event) => setWtBranch(event.target.value)}
+                        placeholder="feature/demo"
+                        aria-label="工作树分支名"
+                        disabled={wtBusy !== null}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </label>
+                  ) : null}
+                  {wtMode !== 'existing' ? (
+                    <label className="ssh-root-field">
+                      <span>起始引用（可选）</span>
+                      <input
+                        className="mt-input"
+                        value={wtStart}
+                        onChange={(event) => setWtStart(event.target.value)}
+                        placeholder={wtMode === 'new' ? '默认 HEAD' : '默认 HEAD'}
+                        aria-label="工作树起始引用"
+                        disabled={wtBusy !== null}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                    </label>
+                  ) : null}
+                  <button type="submit" className="mt-btn mt-primary" disabled={wtBusy !== null || !canUseWorkspace}>
+                    {wtBusy === 'add' ? (
+                      <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                    ) : (
+                      <GitBranch size={14} aria-hidden="true" />
+                    )}
+                    {wtBusy === 'add' ? '创建中…' : '添加工作树'}
+                  </button>
+                </form>
+                <div className="ssh-git-card__hint">
+                  工作树只允许创建/移除在受控根目录内；移除操作不使用 <code>--force</code>，脏工作树或未注册目录会返回真实 git 失败信息。
+                </div>
+              </section>
+            </div>
           )}
-          取消
-        </button>
-        <button
-          type="button"
-          className="mt-btn"
-          onClick={() => void closeSession()}
-          disabled={!sessionId || !active || acting !== null}
-          title="关闭 ssh stdin 并结束会话"
-        >
-          {acting === 'close' ? (
-            <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+        </div>
+      ) : null}
+
+      {tab === 'forwards' ? (
+        <div className="ssh-workbench__panel ssh-workspace" role="tabpanel" aria-label="端口转发">
+          <div className="ssh-workspace-toolbar">
+            <span className="ssh-workspace-toolbar__title">
+              <Network size={14} aria-hidden="true" /> 端口转发（仅绑定 127.0.0.1）
+            </span>
+            <span className="mt-grow" />
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => void loadForwards()}
+              disabled={!canUseWorkspace || forwardLoading}
+            >
+              <RefreshCw size={14} className={forwardLoading ? 'mt-spin' : undefined} aria-hidden="true" /> 刷新转发
+            </button>
+          </div>
+          {!canUseWorkspace ? (
+            <div className="ssh-workspace-empty">请先选择一台 SSH 主机。</div>
           ) : (
-            <X size={14} aria-hidden="true" />
+            <div className="ssh-forwards">
+              {forwardError ? (
+                <div className="ssh-workbench__notice is-error" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>{forwardError}</span>
+                </div>
+              ) : null}
+              <form className="ssh-forward-form" onSubmit={(event) => void createForward(event)}>
+                <label className="ssh-root-field">
+                  <span>模式</span>
+                  <select
+                    className="mt-select"
+                    value={fwdMode}
+                    onChange={(event) => setFwdMode(event.target.value as SshForwardMode)}
+                    aria-label="端口转发模式"
+                    disabled={fwdBusy !== null}
+                  >
+                    <option value="local">本地转发（-L）</option>
+                    <option value="remote">远程转发（-R）</option>
+                  </select>
+                </label>
+                <label className="ssh-root-field ssh-root-field--port">
+                  <span>本地端口 *</span>
+                  <input
+                    className="mt-input"
+                    value={fwdLocalPort}
+                    onChange={(event) => setFwdLocalPort(event.target.value)}
+                    inputMode="numeric"
+                    aria-label="转发本地端口"
+                    disabled={fwdBusy !== null}
+                  />
+                </label>
+                <label className="ssh-root-field ssh-root-field--port">
+                  <span>远程端口 *</span>
+                  <input
+                    className="mt-input"
+                    value={fwdRemotePort}
+                    onChange={(event) => setFwdRemotePort(event.target.value)}
+                    inputMode="numeric"
+                    aria-label="转发远程端口"
+                    disabled={fwdBusy !== null}
+                  />
+                </label>
+                <button type="submit" className="mt-btn mt-primary" disabled={fwdBusy !== null || !canUseWorkspace}>
+                  {fwdBusy === 'create' ? (
+                    <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                  ) : (
+                    <Network size={14} aria-hidden="true" />
+                  )}
+                  {fwdBusy === 'create' ? '启动中…' : '启动转发'}
+                </button>
+              </form>
+              {forwardLoading ? (
+                <div className="ssh-workspace-empty">
+                  <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> 正在读取端口转发…
+                </div>
+              ) : forwards.length === 0 ? (
+                <div className="ssh-workspace-empty">该主机当前没有端口转发记录。</div>
+              ) : (
+                <div className="ssh-forward-list">
+                  {forwards.map((forward) => {
+                    const activeForward = forward.state === 'active' || forward.state === 'starting'
+                    return (
+                      <div key={forward.forwardId} className="ssh-forward-item">
+                        <div className="ssh-forward-item__body">
+                          <div className="ssh-forward-item__head">
+                            <span className={`ssh-state-pill is-${forwardStateTone(forward.state)}`}>
+                              {forward.state === 'starting' || forward.state === 'active' ? (
+                                <LoaderCircle
+                                  size={12}
+                                  className={forward.state === 'starting' ? 'mt-spin' : undefined}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              {forwardStateLabel(forward.state)}
+                            </span>
+                            <code>{forward.mode === 'remote' ? '-R' : '-L'}</code>
+                            <code>
+                              127.0.0.1:{forward.mode === 'remote' ? forward.remotePort : forward.localPort}
+                            </code>
+                            <span>→</span>
+                            <code>
+                              {forward.remoteHost}:{forward.mode === 'remote' ? forward.localPort : forward.remotePort}
+                            </code>
+                          </div>
+                          <div className="ssh-forward-item__meta">
+                            <code>{forward.forwardId}</code>
+                            {forward.pid ? <span>pid {forward.pid}</span> : null}
+                            {forward.exitCode !== null && forward.exitCode !== undefined ? (
+                              <span>exit {forward.exitCode}</span>
+                            ) : null}
+                            {forward.reason ? <span>{forward.reason}</span> : null}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="mt-btn mt-btn-danger"
+                          onClick={() => void stopForward(forward.forwardId)}
+                          disabled={!activeForward || fwdBusy !== null}
+                          title={activeForward ? '停止该端口转发子进程' : '转发已停止'}
+                        >
+                          {fwdBusy === forward.forwardId ? (
+                            <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                          ) : (
+                            <Square size={13} aria-hidden="true" />
+                          )}
+                          停止
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              <div className="ssh-git-card__hint">
+                端口转发使用真实 <code>ssh -N -L/-R</code> 子进程（固定 <code>ExitOnForwardFailure=yes</code>），仅绑定
+                127.0.0.1；停止转发会终止对应 ssh 子进程。转发状态来自后端真实子进程状态。
+              </div>
+            </div>
           )}
-          关闭
-        </button>
-      </form>
+        </div>
+      ) : null}
     </section>
   )
 }

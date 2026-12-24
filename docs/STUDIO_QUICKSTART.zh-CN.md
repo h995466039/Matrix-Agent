@@ -16,7 +16,7 @@
 使用边界：
 
 - 该目标只支持**纯文本普通回复**（`reply` 路由）：可选附带**小文本/代码附件**（如 `.txt`/`.ts`/`.py`），发送时先上传到本机 Relay，附件正文会作为带标注的用户数据随**当前轮**请求发送给云端模型，后续轮次历史不包含上一轮附件正文。发送前请按云端数据边界处理代码内容；不支持图片、二进制/可执行文件、PDF/音频、超大附件、推理强度调节，也不提供工具、MCP 或技能执行能力；它不是 PI/DSH 本地工程引擎。
-- 与 **PI/DSH 工程任务**不同：PI/DSH 走本地编码引擎的只读规划、授权与独立工作树执行，而 OpenCode Go 目标只用于普通文本对话；它也不支持工程任务路由。
+- 与 **PI/DSH 工程任务**不同：PI/DSH 走本地编码引擎的只读规划、授权与独立工作树执行，而 OpenCode Go 目标只用于普通文本对话；它也不支持工程任务路由。OpenCode CLI 不作为 Studio 工程引擎或 Agent harness 开放：只读隔离未验证，目录不提供 `eng-opencode`，设置页不提供 OPENCODE 选项，旧档案目标标记为不可用并在提交前拒绝。
 - 与 **HTTP 供应商**不同：HTTP 供应商需要你填写 OpenAI 兼容 base URL 并按第 2 节使用 `env:MATRIX_STUDIO_KEY_<NAME>` / `MATRIX_STUDIO_URL_<NAME>`，并由 Studio 直接请求 `/models` 与 `/chat/completions`；OpenCode Go 目标复用本机已登录的 OpenCode CLI，不经过这些 HTTP 配置与探测流程，也不需要 `MATRIX_STUDIO_KEY_*` 环境变量。
 - 验收边界：该固定路径已在本机既有 OpenCode Go 登录下完成真实浏览器与桌面便携版 `--app` 验证（两轮可核验回复 `1159`、`258761`，provider tokens 输入/输出为 `259/3`、`362/4`，刷新恢复真实会话且无 fixture 模板；`studio-go-03` 便携 ZIP SHA256 `c2040f901e42a17ec39e4ec9d3703e8c46885c45eb1615f63a84772f8f3f2768`）。这只证明 `DeepSeek V4.1 Flash` 固定模型在本机登录环境下的路径，**不代表其他 OpenCode Go 模型、其他厂商、其他账号/额度或全部平台通过**；实际可用性仍取决于你的 OpenCode v2 安装、登录与额度。相关回归：前端 54 项、Studio 后端 96 项通过。
 

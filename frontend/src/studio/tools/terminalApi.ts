@@ -11,6 +11,7 @@ export type TerminalBackend = 'pty' | 'pipe'
 export interface TerminalCapabilities {
   pty: boolean
   backend: TerminalBackend
+  fallbackReason: string | null
   streaming: boolean
   stdin: boolean
   resize: {

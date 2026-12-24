@@ -4,7 +4,10 @@ import type { FastifyInstance } from 'fastify'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 import { computeNextRunAt, StudioWorkflowService } from '../src/studio/workflows.js'
 
-const AGENT = { kind: 'agent', id: 'ag-qh', version: 1 } as const
+// Explicit engine target: workflow tests below exercise the PI fixture's
+// read-only/plan markers instead of relying on the old silent fallback from
+// the DSH Agent profile to the project's first allowed engine.
+const AGENT = { kind: 'engine', id: 'eng-pi', version: 1 } as const
 const BOT = { kind: 'bot', id: 'bot-release', version: 1 } as const
 
 let sequence = 0
@@ -55,7 +58,7 @@ async function registerRepo(app: FastifyInstance, root: string, code: string) {
   const response = await app.inject({
     method: 'POST',
     url: '/api/v1/projects',
-    payload: { code, name: `${code} Repo`, path: repo, allowedHarnesses: ['PI'] },
+    payload: { code, name: `${code} Repo`, path: repo, allowedHarnesses: ['PI', 'DSH'] },
   })
   assert.equal(response.statusCode, 201, response.body)
   return response.json().data.project as { id: string; code: string }

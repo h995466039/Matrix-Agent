@@ -964,7 +964,7 @@ test('mixed conversation history excludes fixture, task, failed/stopped turns an
   const projectResponse = await app.inject({
     method: 'POST',
     url: '/api/v1/projects',
-    payload: { code: 'MIX', name: 'Mixed Repo', path: repo, allowedHarnesses: ['PI'] },
+    payload: { code: 'MIX', name: 'Mixed Repo', path: repo, allowedHarnesses: ['PI', 'DSH'] },
   })
   const project = dataOf(projectResponse).project
   const attachResponse = await app.inject({

@@ -49,6 +49,36 @@ export interface WorkspaceSaveResult {
   savedAt: string
 }
 
+export interface WorkspaceEntryCreateResult {
+  workspace: WorkspaceInfo
+  path: string
+  kind: 'file' | 'directory'
+  size: number
+  sha256: string | null
+  createdAt: string
+}
+
+export interface WorkspaceEntryRenameResult {
+  workspace: WorkspaceInfo
+  path: string
+  previousPath: string
+  kind: 'file' | 'directory'
+  size: number
+  sha256: string | null
+  renamedAt: string
+}
+
+export interface WorkspaceEntryDeleteResult {
+  workspace: WorkspaceInfo
+  path: string
+  kind: 'file' | 'directory'
+  deleted: true
+  deletedFiles: number
+  deletedDirectories: number
+  sha256: string | null
+  deletedAt: string
+}
+
 export interface WorkspaceSearchItem {
   path: string
   name: string
@@ -113,6 +143,57 @@ export function saveWorkspaceFile(
   })
 }
 
+export function createWorkspaceEntry(
+  conversationId: string,
+  projectId: string,
+  path: string,
+  kind: 'file' | 'directory',
+  content = '',
+): Promise<WorkspaceEntryCreateResult> {
+  return request<WorkspaceEntryCreateResult>(`${conversationBase(conversationId)}/entries`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': newIdempotencyKey('editor-create') },
+    body: JSON.stringify({ projectId, path, kind, ...(kind === 'file' ? { content } : {}) }),
+  })
+}
+
+export function renameWorkspaceEntry(
+  conversationId: string,
+  projectId: string,
+  path: string,
+  newPath: string,
+  expectedSha256?: string,
+): Promise<WorkspaceEntryRenameResult> {
+  return request<WorkspaceEntryRenameResult>(`${conversationBase(conversationId)}/entries`, {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': newIdempotencyKey('editor-rename') },
+    body: JSON.stringify({
+      projectId,
+      path,
+      newPath,
+      ...(expectedSha256 ? { expectedSha256 } : {}),
+    }),
+  })
+}
+
+export function deleteWorkspaceEntry(
+  conversationId: string,
+  projectId: string,
+  path: string,
+  options: { expectedSha256?: string; recursive?: boolean } = {},
+): Promise<WorkspaceEntryDeleteResult> {
+  return request<WorkspaceEntryDeleteResult>(`${conversationBase(conversationId)}/entries`, {
+    method: 'DELETE',
+    headers: { 'Idempotency-Key': newIdempotencyKey('editor-delete') },
+    body: JSON.stringify({
+      projectId,
+      path,
+      ...(options.expectedSha256 ? { expectedSha256: options.expectedSha256 } : {}),
+      ...(options.recursive ? { recursive: true } : {}),
+    }),
+  })
+}
+
 export function searchWorkspaceFiles(
   conversationId: string,
   projectId: string,
@@ -131,6 +212,8 @@ const REASON_TITLES: Record<string, string> = {
   file_too_large: '文件过大',
   sha256_mismatch: '保存冲突',
   target_changed: '保存冲突',
+  target_exists: '目标已存在',
+  directory_not_empty: '目录非空',
   path_traversal: '路径越界',
   path_escape: '路径越界',
   protected_path: '受保护路径',

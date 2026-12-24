@@ -78,7 +78,8 @@ import {
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
-const HARNESS_OPTIONS: StudioProfileHarness[] = ['PI', 'DSH', 'OPENCODE']
+const HARNESS_OPTIONS: StudioProfileHarness[] = ['PI', 'DSH']
+const OPENCODE_ENGINE_REASON = 'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。'
 const BUILTIN_PROFILE_IDS = new Set(['ag-qh', 'ag-zy', 'bot-release', 'bot-review', 'matrix'])
 
 const PERMISSION_OPTIONS: Array<{ value: StudioAgentPermission; label: string }> = [
@@ -426,10 +427,21 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   })
 
   const noun = kind === 'bot' ? 'Bot' : 'Agent'
-  const engineStatusOf = (harness?: StudioProfileHarness | null): EngineProbeStatus =>
-    engineStatuses[(harness ?? 'PI') as EngineHarness]
-  const engineSummary = (harness?: StudioProfileHarness | null): string => {
-    const selectedHarness = harness ?? 'PI'
+  const engineStatusOf = (selected?: StudioProfileHarness | null): EngineProbeStatus => {
+    if (selected === 'OPENCODE') {
+      return {
+        state: 'unavailable',
+        reason: OPENCODE_ENGINE_REASON,
+        version: '',
+        checkedAt: '',
+        loading: false,
+      }
+    }
+    return engineStatuses[(selected ?? 'PI') as EngineHarness]
+  }
+  const engineSummary = (selected?: StudioProfileHarness | null): string => {
+    const selectedHarness = selected ?? 'PI'
+    if (selectedHarness === 'OPENCODE') return 'OPENCODE · 工程引擎未开放'
     return `${selectedHarness} · ${engineStatusLabel(engineStatusOf(selectedHarness), engineStatusLoading)}`
   }
   const unavailableEngines = (kind === 'agent' ? HARNESS_OPTIONS : []).filter(
@@ -764,6 +776,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               onChange={(event) => setHarness(event.target.value as StudioProfileHarness)}
               disabled={busy === 'save' || editingProfile?.id === 'ag-qh'}
             >
+              {harness === 'OPENCODE' ? (
+                <option value="OPENCODE" disabled>
+                  OPENCODE · 未开放（不可用于工程任务）
+                </option>
+              ) : null}
               {HARNESS_OPTIONS.map((option) => {
                 const status = engineStatuses[option as EngineHarness]
                 return (
@@ -774,13 +791,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               })}
             </select>
             <small>
-              {engineStatusLoading || engineStatusOf(harness).loading
-                ? `正在通过后端探测本机 ${harness} CLI…`
-                : engineStatusOf(harness).state === 'available'
-                  ? `后端探测：本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
-                  : engineStatusOf(harness).state === 'unavailable'
-                    ? `后端探测：未检测到可用的本机 ${harness} CLI${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。保存配置不受限，但安装 CLI 并重启 Matrix Studio 前该引擎不能执行工程任务，不应视为可用工程能力。`
-                    : '后端尚未给出明确的探测结果；未知状态不会自动判定为不可用，可点击「重新探测引擎并刷新目标」后复核（无需重启）。'}
+              {harness === 'OPENCODE'
+                ? `${OPENCODE_ENGINE_REASON} 请改选 PI 或 DSH。`
+                : engineStatusLoading || engineStatusOf(harness).loading
+                  ? `正在通过后端探测本机 ${harness} CLI…`
+                  : engineStatusOf(harness).state === 'available'
+                    ? `后端探测：本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
+                    : engineStatusOf(harness).state === 'unavailable'
+                      ? `后端探测：未检测到可用的本机 ${harness} CLI${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。保存配置不受限，但安装 CLI 并重启 Matrix Studio 前该引擎不能执行工程任务，不应视为可用工程能力。`
+                      : '后端尚未给出明确的探测结果；未知状态不会自动判定为不可用，可点击「重新探测引擎并刷新目标」后复核（无需重启）。'}
             </small>
           </label>
         ) : (
@@ -801,7 +820,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         )}
       </div>
       <label className="cat-field">
-        <span>{kind === 'bot' ? '简介' : '职责 / 提示词'}</span>
+        <span>{kind === 'bot' ? '简介' : '职责 / 简介（仅展示）'}</span>
         <textarea
           rows={4}
           maxLength={600}
@@ -811,13 +830,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           placeholder={
             kind === 'bot'
               ? '用于列表和详情展示的 Bot 简介（仅展示，不会发送给模型）'
-              : '说明该角色的目标、职责和期望的回答或操作方式'
+              : '用于列表和详情展示的 Agent 职责说明（仅展示，不会作为角色指令或系统提示发送）'
           }
           disabled={busy === 'save'}
         />
         {kind === 'bot' ? (
           <small>简介仅用于展示，不会作为角色指令发送给模型；角色指令请在下方单独填写。</small>
-        ) : null}
+        ) : (
+          <small>职责简介仅用于展示，不会写入规划或执行提示词；工程任务由所选引擎按审批与授权范围执行。</small>
+        )}
       </label>
       {kind === 'bot' ? (
         <label className="cat-field">
@@ -843,13 +864,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             onChange={(event) => setModelId(event.target.value)}
             disabled={busy === 'save'}
           >
-            <option value="">跟随默认</option>
+            <option value="">
+              {editing === 'new' ? '跟随默认（保存时解析为可用默认模型）' : '跟随默认'}
+            </option>
             {models.map((model) => (
               <option key={model.id} value={model.id}>
                 {model.name} · {model.code}
               </option>
             ))}
           </select>
+          {editing === 'new' ? (
+            <small>留空时后端会解析为当前可用默认模型；没有可用模型时保存会被拒绝。</small>
+          ) : null}
         </label>
         {kind === 'agent' ? (
           <label className="cat-field">
@@ -865,6 +891,9 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 </option>
               ))}
             </select>
+            {permission === 'read' ? (
+              <small>只读 Agent 提交的工程任务不会获得可写计划步骤；即使引擎建议写入，也会降级为只读核对或拒绝。</small>
+            ) : null}
           </label>
         ) : (
           <div className="cat-field">
@@ -886,6 +915,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 </label>
               ))}
             </div>
+            <small>工具范围随档案保存并展示；Bot 回复本身不调用工具，写入或检查仍需具体工程任务的项目范围与计划授权。</small>
           </div>
         )}
       </div>
@@ -1137,7 +1167,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     </div>
                     {profile.command ? (
                       <div className="pp-line">
-                        <span className="pp-key">启动命令</span>
+                        <span className="pp-key">启动命令（仅展示）</span>
                         <div className="flex">
                           <code>
                             {profile.command} {(profile.args ?? []).join(' ')}
@@ -1147,11 +1177,16 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     ) : null}
                     {profile.cwd ? (
                       <div className="pp-line">
-                        <span className="pp-key">工作目录</span>
+                        <span className="pp-key">工作目录（仅展示）</span>
                         <div className="flex">
                           <code>{profile.cwd}</code>
                         </div>
                       </div>
+                    ) : null}
+                    {profile.command || profile.cwd ? (
+                      <small className="pp-note muted">
+                        启动命令、参数与工作目录仅作档案展示，不用于 V5 工程执行；实际执行始终使用所选引擎的受管命令与隔离工作树，避免任意命令绕过审批。
+                      </small>
                     ) : null}
                   </>
                 ) : (
@@ -1360,23 +1395,26 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                       <div className="flex">{permissionLabel(profile.permission)}</div>
                     </div>
                     <div className="pp-line">
-                      <span className="pp-key">启动命令</span>
+                      <span className="pp-key">启动命令（仅展示）</span>
                       <div className="flex">
-                        <code>{profile.command || '使用引擎默认命令'}</code>
+                        <code>{profile.command || '未填写（使用引擎受管命令）'}</code>
                       </div>
                     </div>
                     <div className="pp-line">
-                      <span className="pp-key">启动参数</span>
+                      <span className="pp-key">启动参数（仅展示）</span>
                       <div className="flex">
                         <code>{(profile.args ?? []).join(' ') || '—'}</code>
                       </div>
                     </div>
                     <div className="pp-line">
-                      <span className="pp-key">工作目录</span>
+                      <span className="pp-key">工作目录（仅展示）</span>
                       <div className="flex">
-                        <code>{profile.cwd || '跟随项目目录'}</code>
+                        <code>{profile.cwd || '跟随项目隔离工作树'}</code>
                       </div>
                     </div>
+                    <small className="pp-note muted">
+                      以上启动字段仅保存与展示，不用于 V5 工程执行；实际命令由所选引擎受管配置决定，且不能绕过计划授权。
+                    </small>
                     <div className="pp-line">
                       <span className="pp-key">默认模型</span>
                       <div className="flex">

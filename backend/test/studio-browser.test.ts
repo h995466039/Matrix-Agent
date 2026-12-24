@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -12,6 +13,7 @@ import {
   discoverBrowserExecutable,
   normalizeBrowserUrl,
   parseKeyboardShortcut,
+  resolveBrowserProfileDir,
 } from '../src/studio/browser-runtime.js'
 import { registerStudioBrowserRoutes } from '../src/studio/browser-routes.js'
 import { createTestApp, makeTempDir } from './helper.js'
@@ -75,6 +77,83 @@ const SECOND_HTML = `<!doctype html>
 </body>
 </html>`
 
+const INSPECT_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Inspect Page</title>
+  <style>
+    html, body { margin: 0; padding: 0; }
+    #inspect-target {
+      position: absolute; left: 40px; top: 220px; width: 240px; height: 60px;
+      font-size: 14px; background: #eef3f8; overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <div id="inspect-target" data-token="secret-token-123" title="sample" style="color: #123456">
+    Contact alice@example.com token=topsecretvalue for details
+  </div>
+  <input id="secret-input" type="password" value="plain-password-value" style="position:absolute;left:40px;top:320px;width:200px;height:32px" />
+  <script>console.log('inspect-ready');</script>
+</body>
+</html>`
+
+const POPUP_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Popup Page</title>
+  <style>
+    html, body { margin: 0; padding: 0; }
+    #popup-btn { position: absolute; left: 40px; top: 40px; width: 160px; height: 44px; }
+  </style>
+</head>
+<body>
+  <button id="popup-btn" onclick="window.open('/second', '_blank')">Open popup</button>
+  <script>console.log('popup-ready');</script>
+</body>
+</html>`
+
+const DOWNLOAD_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Download Page</title>
+  <style>
+    html, body { margin: 0; padding: 0; }
+    #download-link { position: absolute; left: 40px; top: 40px; width: 160px; height: 44px; display: block; background: #ddd; }
+  </style>
+</head>
+<body>
+  <a id="download-link" href="/download" download="test-download.txt">Download</a>
+  <script>console.log('download-page-ready');</script>
+</body>
+</html>`
+
+const STORAGE_HTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Storage Page</title></head>
+<body>
+  <script>
+    localStorage.setItem('relay-browser-persist', 'yes');
+    document.cookie = 'relay_persist=yes; path=/; max-age=3600';
+    console.log('storage-set');
+  </script>
+</body>
+</html>`
+
+const STORAGE_READ_HTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Storage Read</title></head>
+<body>
+  <script>
+    var value = localStorage.getItem('relay-browser-persist');
+    console.log('storage-read:' + value + '|' + document.cookie);
+  </script>
+</body>
+</html>`
+
 async function startFixtureServer(): Promise<{
   baseUrl: string
   close: () => Promise<void>
@@ -89,6 +168,45 @@ async function startFixtureServer(): Promise<{
     if (url.pathname === '/second') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
       response.end(SECOND_HTML)
+      return
+    }
+    if (url.pathname === '/inspect') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      response.end(INSPECT_HTML)
+      return
+    }
+    if (url.pathname === '/popup') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      response.end(POPUP_HTML)
+      return
+    }
+    if (url.pathname === '/download-page') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      response.end(DOWNLOAD_HTML)
+      return
+    }
+    if (url.pathname === '/storage') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      response.end(STORAGE_HTML)
+      return
+    }
+    if (url.pathname === '/storage-read') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      response.end(STORAGE_READ_HTML)
+      return
+    }
+    if (url.pathname === '/redirect-private') {
+      response.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' })
+      response.end()
+      return
+    }
+    if (url.pathname === '/download') {
+      response.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="test-download.txt"',
+        'Cache-Control': 'no-store',
+      })
+      response.end('download-body')
       return
     }
     if (url.pathname === '/api/data') {
@@ -156,7 +274,27 @@ test('browser policy: only http/https/about:blank, bounded input, and strict key
   assert.equal(normalizeBrowserUrl('  https://example.com/path?q=1#frag  '), 'https://example.com/path?q=1#frag')
   assert.equal(normalizeBrowserUrl('http://example.com'), 'http://example.com/')
   assert.equal(normalizeBrowserUrl('about:blank'), 'about:blank')
-  assert.equal(normalizeBrowserUrl('http://127.0.0.1:8080/a'), 'http://127.0.0.1:8080/a')
+  // Private/loopback is blocked by default, but an operator/test allow-list can
+  // explicitly permit one exact local origin (control plane and metadata stay blocked).
+  assert.throws(
+    () => normalizeBrowserUrl('http://127.0.0.1:8080/a'),
+    (error: unknown) => error instanceof BrowserRuntimeError && error.code === 'VALIDATION_ERROR',
+  )
+  assert.equal(
+    normalizeBrowserUrl('http://127.0.0.1:8080/a', { allowLocalOrigins: ['http://127.0.0.1:8080'] }),
+    'http://127.0.0.1:8080/a',
+  )
+  assert.throws(
+    () => normalizeBrowserUrl('http://127.0.0.1:4080/', { allowLocalOrigins: ['http://127.0.0.1:4080'] }),
+    (error: unknown) => error instanceof BrowserRuntimeError && error.code === 'VALIDATION_ERROR',
+  )
+  assert.throws(
+    () =>
+      normalizeBrowserUrl('http://169.254.169.254/latest/meta-data/', {
+        allowLocalOrigins: ['http://169.254.169.254'],
+      }),
+    (error: unknown) => error instanceof BrowserRuntimeError && error.code === 'VALIDATION_ERROR',
+  )
 
   const rejected = [
     'file:///C:/Windows/win.ini',
@@ -174,6 +312,21 @@ test('browser policy: only http/https/about:blank, bounded input, and strict key
     'http://user:password@example.com/',
     `https://example.com/${'a'.repeat(2_100)}`,
     'http://example.com/\nheader',
+    'http://localhost:3000/',
+    'http://127.0.0.1:8080/',
+    'http://127.0.0.1:4080/api/v1/health',
+    'http://localhost:4080/',
+    'http://10.0.0.8/',
+    'http://172.16.1.1/',
+    'http://192.168.1.10/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://100.100.100.200/latest/meta-data/',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'http://[::1]/',
+    'http://[fd00::1]/',
+    'http://[fe80::1]/',
+    'http://0.0.0.0/',
+    'ws://example.com/socket',
   ]
   for (const url of rejected) {
     assert.throws(
@@ -234,6 +387,41 @@ test('browser discovery: MATRIX_BROWSER_EXECUTABLE override wins and a bad overr
   assert.deepEqual(broken, { available: false, reason: 'override-not-found', configuredPath: missing })
 })
 
+test('browser profile path policy: controlled data-dir paths, traversal-safe keys, and system profile rejection', () => {
+  const root = path.join(makeTempDir('relay-browser-profile-policy-'), 'browser-profiles')
+  const conversationDir = resolveBrowserProfileDir(root, 'conversation', 'CNV-AAA')
+  assert.ok(conversationDir.startsWith(path.resolve(root)))
+  assert.equal(resolveBrowserProfileDir(root, 'conversation', 'CNV-AAA'), conversationDir)
+  assert.notEqual(resolveBrowserProfileDir(root, 'conversation', 'CNV-BBB'), conversationDir)
+  assert.notEqual(resolveBrowserProfileDir(root, 'project', 'CNV-AAA'), conversationDir)
+  const traversal = resolveBrowserProfileDir(root, 'conversation', '../../outside')
+  assert.ok(traversal.startsWith(path.resolve(root)), 'profile key must be hashed inside the controlled root')
+  assert.equal(traversal.includes('..'), false)
+
+  const invalidKeys = ['', '   ', 'bad\u0000key', 'k'.repeat(129)]
+  for (const key of invalidKeys) {
+    assert.throws(
+      () => resolveBrowserProfileDir(root, 'conversation', key),
+      (error: unknown) => error instanceof BrowserRuntimeError && error.statusCode === 400,
+    )
+  }
+
+  const home = os.homedir()
+  const systemProfile =
+    process.platform === 'win32'
+      ? path.join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'test-profile')
+      : process.platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support', 'Google', 'Chrome', 'test-profile')
+        : path.join(home, '.config', 'google-chrome', 'test-profile')
+  for (const badRoot of [path.parse(root).root, home, systemProfile]) {
+    assert.throws(
+      () => resolveBrowserProfileDir(badRoot, 'conversation', 'CNV-AAA'),
+      (error: unknown) => error instanceof BrowserRuntimeError && error.statusCode === 400,
+      `expected rejection for profile root ${badRoot}`,
+    )
+  }
+})
+
 test('browser runtime unavailable: validation still runs, and no fake browser or profile is created', async () => {
   const root = makeTempDir('relay-browser-unavailable-')
   const profileRoot = path.join(root, 'profiles')
@@ -276,6 +464,11 @@ test('browser executor (real local Edge/Chrome): launch, CDP navigation, input, 
   const root = makeTempDir('relay-browser-runtime-')
   const profileRoot = path.join(root, 'browser-profiles')
   const server = await startFixtureServer()
+  const unusedServer = http.createServer()
+  await new Promise<void>((resolve) => unusedServer.listen(0, '127.0.0.1', resolve))
+  const unusedPort = (unusedServer.address() as AddressInfo).port
+  await new Promise<void>((resolve) => unusedServer.close(() => resolve()))
+  const unusedOrigin = `http://127.0.0.1:${unusedPort}`
   // createTestApp supplies the real database, migrations and Studio service.
   // A separate Fastify instance mounts only the browser routes under test so
   // this test does not depend on the host app's route integration.
@@ -296,6 +489,7 @@ test('browser executor (real local Edge/Chrome): launch, CDP navigation, input, 
     env: { ...process.env, MATRIX_BROWSER_EXECUTABLE: discovery.executable.path },
     profileRoot,
     persistDelayMs: 15,
+    allowLocalOrigins: [server.baseUrl, unusedOrigin],
   })
   t.after(async () => {
     await app.close().catch(() => undefined)
@@ -663,13 +857,9 @@ test('browser executor (real local Edge/Chrome): launch, CDP navigation, input, 
   assert.equal(navigatingTooFar.json().error.code, 'INVALID_STATE_TRANSITION')
 
   // Real failed navigation: the API must report the Chromium error, not fake success.
-  const unusedServer = http.createServer()
-  await new Promise<void>((resolve) => unusedServer.listen(0, '127.0.0.1', resolve))
-  const unusedPort = (unusedServer.address() as AddressInfo).port
-  await new Promise<void>((resolve) => unusedServer.close(() => resolve()))
   const failedNav = await post(app, `${base}/${browserId}/actions`, {
     action: 'navigate',
-    url: `http://127.0.0.1:${unusedPort}/unreachable`,
+    url: `${unusedOrigin}/unreachable`,
     pageRevision: view.pageRevision,
   })
   assert.equal(failedNav.statusCode, 502, failedNav.body)
@@ -762,4 +952,518 @@ test('browser executor (real local Edge/Chrome): launch, CDP navigation, input, 
   assert.equal(runtime.activeCount, 0)
   assert.equal(fs.existsSync(thirdDiag!.profileDir!), false)
   assert.deepEqual(fs.readdirSync(profileRoot), [])
+})
+
+
+function findFileNamed(directory: string, name: string): boolean {
+  if (!fs.existsSync(directory)) return false
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name)
+    if (entry.isFile() && entry.name === name) return true
+    if (entry.isDirectory() && findFileNamed(full, name)) return true
+  }
+  return false
+}
+
+test('browser executor (real local Edge/Chrome): persistent profiles, tabs, element inspection and security guards', async (t: TestContext) => {
+  const discovery = discoverBrowserExecutable()
+  if (!discovery.available) {
+    t.skip(`No local Edge/Chrome/Chromium found (${discovery.reason}); real browser acceptance is skipped, not faked.`)
+    return
+  }
+
+  const root = makeTempDir('relay-browser-advanced-')
+  const profileRoot = path.join(root, 'browser-profiles')
+  const server = await startFixtureServer()
+  const workspace = await createTestApp(root)
+  const { services } = workspace
+  const app = Fastify({ logger: false })
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof ApiError) return sendError(reply, error)
+    const message = error instanceof Error ? error.message : String(error)
+    return reply.code(500).type('application/json; charset=utf-8').send({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', message, messageEn: message },
+      serverTime: new Date().toISOString(),
+    })
+  })
+  const env = { ...process.env, MATRIX_BROWSER_EXECUTABLE: discovery.executable.path }
+  const runtime = new BrowserRuntime({
+    db: services.db,
+    env,
+    profileRoot,
+    persistDelayMs: 15,
+    allowLocalOrigins: [server.baseUrl],
+  })
+  t.after(async () => {
+    await app.close().catch(() => undefined)
+    await runtime.close().catch(() => undefined)
+    await workspace.close().catch(() => undefined)
+    await server.close().catch(() => undefined)
+  })
+  registerStudioBrowserRoutes(app, services, '/api/v1', { runtime })
+
+  const createdConversation = await services.studio.createConversation({})
+  const conversationId = createdConversation.conversation.id as string
+  const base = `/api/v1/studio/conversations/${conversationId}/browsers`
+
+  const readRecords = async (browserId: string, after = 0, apiBase = base) => {
+    const response = await get(app, `${apiBase}/${browserId}/records?after=${after}`)
+    assert.equal(response.statusCode, 200, response.body)
+    return response.json().data as {
+      records: Array<Record<string, any>>
+      nextAfter: number
+      latestSeq: number
+      dropped: number
+    }
+  }
+
+  // ----- persistent conversation profile: keep cookies/localStorage across close -----
+  const firstCreate = await post(app, base, {
+    scope: { conversationId },
+    url: `${server.baseUrl}/storage`,
+    profileMode: 'persistent',
+    profileScope: 'conversation',
+    keepProfileOnClose: true,
+  })
+  assert.equal(firstCreate.statusCode, 201, firstCreate.body)
+  let view = firstCreate.json().data
+  const firstId = view.browserId as string
+  assert.deepEqual(view.profile, {
+    mode: 'persistent',
+    scope: 'conversation',
+    key: conversationId,
+    persistent: true,
+    keepOnClose: true,
+    retained: false,
+  })
+  assert.equal(Array.isArray(view.tabs), true)
+  assert.equal(view.tabs.length, 1)
+  assert.equal(view.activeTabId, view.tabs[0].tabId)
+  const firstDiag = runtime.diagnostics(firstId)
+  assert.ok(firstDiag?.profileDir && fs.existsSync(firstDiag.profileDir))
+  assert.ok(firstDiag.profileDir.startsWith(path.join(path.resolve(profileRoot), 'persistent', 'conversation')))
+  const savedDir = firstDiag.profileDir
+  await waitFor(async () => {
+    const data = await readRecords(firstId)
+    return data.records.some((r) => r.kind === 'console' && r.text === 'storage-set')
+  }, 5_000, 'storage-set console record')
+
+  // A second persistent session cannot share the same live profile directory.
+  const conflict = await post(app, base, {
+    url: 'about:blank',
+    profileMode: 'persistent',
+    profileScope: 'conversation',
+    keepProfileOnClose: true,
+  })
+  assert.equal(conflict.statusCode, 409, conflict.body)
+  assert.equal(conflict.json().error.code, 'RESOURCE_IN_USE')
+
+  // Another conversation gets an isolated persistent profile and sees no cookies/storage.
+  const otherConversation = await services.studio.createConversation({})
+  const otherConversationId = otherConversation.conversation.id as string
+  const otherBase = `/api/v1/studio/conversations/${otherConversationId}/browsers`
+  const otherCreate = await post(app, otherBase, {
+    scope: { conversationId: otherConversationId },
+    url: `${server.baseUrl}/storage-read`,
+    profileMode: 'persistent',
+    profileScope: 'conversation',
+  })
+  assert.equal(otherCreate.statusCode, 201, otherCreate.body)
+  const otherView = otherCreate.json().data
+  const otherId = otherView.browserId as string
+  const otherDiag = runtime.diagnostics(otherId)
+  assert.ok(otherDiag?.profileDir && otherDiag.profileDir !== savedDir)
+  await waitFor(async () => {
+    const data = await readRecords(otherId, 0, otherBase)
+    return data.records.some(
+      (r) => r.kind === 'console' && typeof r.text === 'string' && r.text.startsWith('storage-read:null|'),
+    )
+  }, 5_000, 'isolated empty storage record')
+  const otherClosed = await post(app, `${otherBase}/${otherId}/actions`, { action: 'close' })
+  assert.equal(otherClosed.statusCode, 200, otherClosed.body)
+  assert.equal(otherClosed.json().data.profile.retained, false)
+  await waitUntil(() => !fs.existsSync(otherDiag!.profileDir!), 6_000)
+
+  // Closing with keepProfile=true keeps cookies/localStorage on disk for reuse.
+  const closeKeep = await app.inject({
+    method: 'DELETE',
+    url: `${base}/${firstId}?keepProfile=1`,
+    headers: header('close-keep-profile'),
+  })
+  assert.equal(closeKeep.statusCode, 200, closeKeep.body)
+  const closedKeepView = closeKeep.json().data
+  assert.equal(closedKeepView.state, 'closed')
+  assert.equal(closedKeepView.profile.retained, true)
+  assert.equal(closedKeepView.profile.keepOnClose, true)
+  assert.equal(fs.existsSync(savedDir), true, 'kept persistent profile must remain on disk')
+  await waitFor(async () => {
+    try {
+      const response = await fetch(`http://127.0.0.1:${firstDiag!.debugPort!}/json/version`, {
+        signal: AbortSignal.timeout(500),
+      })
+      return !response.ok
+    } catch {
+      return true
+    }
+  }, 5_000, 'browser process stopped after keep-profile close')
+
+  const reopened = await post(app, base, {
+    scope: { conversationId },
+    url: `${server.baseUrl}/storage-read`,
+    profileMode: 'persistent',
+    profileScope: 'conversation',
+    keepProfileOnClose: true,
+  })
+  assert.equal(reopened.statusCode, 201, reopened.body)
+  const reopenedView = reopened.json().data
+  const reopenedId = reopenedView.browserId as string
+  assert.notEqual(reopenedId, firstId)
+  const reopenedDiag = runtime.diagnostics(reopenedId)
+  assert.equal(reopenedDiag?.profileDir, savedDir, 'same conversation profile path must be reused')
+  await waitFor(async () => {
+    const data = await readRecords(reopenedId)
+    return data.records.some(
+      (r) =>
+        r.kind === 'console' &&
+        typeof r.text === 'string' &&
+        r.text.startsWith('storage-read:yes|') &&
+        r.text.includes('relay_persist=yes'),
+    )
+  }, 5_000, 'persistent localStorage + cookie restored')
+
+  // Closing without keepProfile removes the persistent profile directory.
+  const closeDrop = await post(app, `${base}/${reopenedId}/actions`, {
+    action: 'close',
+    keepProfile: false,
+  })
+  assert.equal(closeDrop.statusCode, 200, closeDrop.body)
+  assert.equal(closeDrop.json().data.profile.retained, false)
+  await waitUntil(() => !fs.existsSync(savedDir), 6_000)
+
+  // ----- project-scoped persistent profile + clear session data endpoint -----
+  const projectCreate = await post(app, base, {
+    scope: { conversationId, projectId: 'PRJ-DEMO' },
+    url: `${server.baseUrl}/storage`,
+    profileMode: 'persistent',
+    profileScope: 'project',
+    keepProfileOnClose: true,
+  })
+  assert.equal(projectCreate.statusCode, 201, projectCreate.body)
+  const projectView = projectCreate.json().data
+  const projectId = projectView.browserId as string
+  assert.equal(projectView.profile.scope, 'project')
+  assert.equal(projectView.profile.key, 'PRJ-DEMO')
+  const projectDiag = runtime.diagnostics(projectId)
+  assert.ok(projectDiag?.profileDir)
+  assert.ok(projectDiag.profileDir.startsWith(path.join(path.resolve(profileRoot), 'persistent', 'project')))
+  assert.notEqual(projectDiag.profileDir, savedDir)
+  const projectDir = projectDiag.profileDir
+  const cleared = await app.inject({
+    method: 'DELETE',
+    url: `${base}/${projectId}/profile`,
+    headers: header('clear-profile'),
+  })
+  assert.equal(cleared.statusCode, 200, cleared.body)
+  const clearedView = cleared.json().data
+  assert.equal(clearedView.state, 'closed')
+  assert.equal(clearedView.profile.retained, false)
+  assert.equal(clearedView.profile.keepOnClose, false)
+  await waitUntil(() => !fs.existsSync(projectDir), 6_000)
+
+  // Project-scoped creation without a projectId is rejected before launch.
+  const missingProject = await post(app, base, {
+    url: 'about:blank',
+    profileMode: 'persistent',
+    profileScope: 'project',
+  })
+  assert.equal(missingProject.statusCode, 400, missingProject.body)
+
+  // ----- profile size bound before launch -----
+  const sizeRoot = path.join(root, 'size-profiles')
+  const sizeDir = resolveBrowserProfileDir(sizeRoot, 'conversation', 'CNV-SIZE')
+  fs.mkdirSync(sizeDir, { recursive: true })
+  fs.writeFileSync(path.join(sizeDir, 'oversized.bin'), Buffer.alloc(2048, 1))
+  const sizeRuntime = new BrowserRuntime({
+    env,
+    profileRoot: sizeRoot,
+    maxProfileBytes: 512,
+    allowLocalOrigins: [server.baseUrl],
+  })
+  t.after(async () => {
+    await sizeRuntime.close().catch(() => undefined)
+  })
+  await assert.rejects(
+    () =>
+      sizeRuntime.create('CNV-SIZE', 'about:blank', {
+        profileMode: 'persistent',
+        profileScope: 'conversation',
+        keepProfileOnClose: true,
+      }),
+    (error: unknown) =>
+      error instanceof BrowserRuntimeError &&
+      error.statusCode === 413 &&
+      error.code === 'REQUEST_TOO_LARGE',
+  )
+  assert.equal(sizeRuntime.activeCount, 0)
+
+  // ----- multi-tab lifecycle inside one controlled browser process ----------
+  const mainCreate = await post(app, base, { url: `${server.baseUrl}/` })
+  assert.equal(mainCreate.statusCode, 201, mainCreate.body)
+  view = mainCreate.json().data
+  const mainId = view.browserId as string
+  const mainDiag = runtime.diagnostics(mainId)
+  assert.ok(mainDiag?.pid && mainDiag.debugPort && mainDiag.profileDir)
+  const firstTabId = view.activeTabId as string
+  assert.equal(view.tabs.length, 1)
+  assert.equal(view.profile.mode, 'ephemeral')
+  assert.equal(view.profile.persistent, false)
+
+  const newTabRes = await post(app, `${base}/${mainId}/actions`, {
+    action: 'newTab',
+    url: `${server.baseUrl}/second`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(newTabRes.statusCode, 200, newTabRes.body)
+  view = newTabRes.json().data
+  assert.equal(view.tabs.length, 2)
+  assert.equal(view.url, `${server.baseUrl}/second`)
+  assert.equal(view.title, 'Second Page')
+  const secondTabId = view.activeTabId as string
+  assert.notEqual(secondTabId, firstTabId)
+  const sameProcess = runtime.diagnostics(mainId)
+  assert.equal(sameProcess?.pid, mainDiag.pid)
+  assert.equal(sameProcess?.debugPort, mainDiag.debugPort)
+  assert.equal(sameProcess?.profileDir, mainDiag.profileDir)
+  await waitFor(async () => {
+    const data = await readRecords(mainId)
+    return data.records.some((r) => r.kind === 'console' && r.text === 'second-page')
+  }, 5_000, 'second tab console record')
+
+  const switched = await post(app, `${base}/${mainId}/actions`, {
+    action: 'switchTab',
+    tabId: firstTabId,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(switched.statusCode, 200, switched.body)
+  view = switched.json().data
+  assert.equal(view.activeTabId, firstTabId)
+  assert.equal(view.url, `${server.baseUrl}/`)
+  assert.equal(view.title, 'Browser Runtime Home')
+  assert.equal(view.tabs.length, 2)
+  assert.equal(view.tabs.find((tab: any) => tab.tabId === firstTabId).active, true)
+  assert.equal(view.tabs.find((tab: any) => tab.tabId === secondTabId).active, false)
+  assert.equal(view.tabs.find((tab: any) => tab.tabId === secondTabId).title, 'Second Page')
+
+  // Tabs recover from the persisted session view while the session is open.
+  const recovered = await get(app, `${base}/${mainId}`)
+  assert.equal(recovered.statusCode, 200, recovered.body)
+  const recoveredView = recovered.json().data
+  assert.equal(recoveredView.tabs.length, 2)
+  assert.equal(recoveredView.activeTabId, firstTabId)
+
+  const closeSecondTab = await post(app, `${base}/${mainId}/actions`, {
+    action: 'closeTab',
+    tabId: secondTabId,
+    pageRevision: recoveredView.pageRevision,
+  })
+  assert.equal(closeSecondTab.statusCode, 200, closeSecondTab.body)
+  view = closeSecondTab.json().data
+  assert.equal(view.tabs.length, 1)
+  assert.equal(view.activeTabId, firstTabId)
+
+  const newBlank = await post(app, `${base}/${mainId}/actions`, {
+    action: 'newTab',
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(newBlank.statusCode, 200, newBlank.body)
+  view = newBlank.json().data
+  assert.equal(view.tabs.length, 2)
+  assert.equal(view.url, 'about:blank')
+  const blankTabId = view.activeTabId as string
+  const closeActiveTab = await post(app, `${base}/${mainId}/actions`, {
+    action: 'closeTab',
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(closeActiveTab.statusCode, 200, closeActiveTab.body)
+  view = closeActiveTab.json().data
+  assert.equal(view.tabs.length, 1)
+  assert.equal(view.activeTabId, firstTabId)
+  assert.notEqual(view.activeTabId, blankTabId)
+  const cannotCloseLast = await post(app, `${base}/${mainId}/actions`, {
+    action: 'closeTab',
+    tabId: firstTabId,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(cannotCloseLast.statusCode, 409, cannotCloseLast.body)
+  assert.equal(cannotCloseLast.json().error.code, 'INVALID_STATE_TRANSITION')
+
+  // ----- real DOM element snapshot via CDP with redaction and bounds ---------
+  const navInspect = await post(app, `${base}/${mainId}/actions`, {
+    action: 'navigate',
+    url: `${server.baseUrl}/inspect`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(navInspect.statusCode, 200, navInspect.body)
+  view = navInspect.json().data
+  assert.equal(view.title, 'Inspect Page')
+  const inspectRes = await post(app, `${base}/${mainId}/actions`, {
+    action: 'inspect',
+    x: 100,
+    y: 245,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(inspectRes.statusCode, 200, inspectRes.body)
+  view = inspectRes.json().data
+  const element = view.selectedElement
+  assert.ok(element)
+  assert.equal(element.tag, 'div')
+  assert.equal(element.url, `${server.baseUrl}/inspect`)
+  assert.equal(element.title, 'Inspect Page')
+  assert.ok(element.text.includes('token=••••'), `redacted text: ${element.text}`)
+  assert.ok(!element.text.includes('topsecretvalue'))
+  assert.ok(!element.text.includes('alice@example.com'))
+  assert.ok(element.text.includes('a***@example.com'))
+  assert.ok(element.text.length <= 501)
+  assert.equal(element.outerHTML.length <= 1_201, true)
+  assert.ok(!element.outerHTML.includes('secret-token-123'))
+  assert.ok(!element.outerHTML.includes('topsecretvalue'))
+  assert.ok(!element.outerHTML.includes('alice@example.com'))
+  assert.equal(element.attributes['data-token'], '••••••')
+  assert.ok(Math.abs(element.boundingBox.x - 40) <= 2, JSON.stringify(element.boundingBox))
+  assert.ok(Math.abs(element.boundingBox.y - 220) <= 2, JSON.stringify(element.boundingBox))
+  assert.ok(Math.abs(element.boundingBox.width - 240) <= 2, JSON.stringify(element.boundingBox))
+  assert.ok(Math.abs(element.boundingBox.height - 60) <= 2, JSON.stringify(element.boundingBox))
+  assert.ok(element.capturedAt)
+
+  const inspectPassword = await post(app, `${base}/${mainId}/actions`, {
+    action: 'inspect',
+    x: 100,
+    y: 330,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(inspectPassword.statusCode, 200, inspectPassword.body)
+  view = inspectPassword.json().data
+  assert.equal(view.selectedElement?.tag, 'input')
+  assert.ok(!view.selectedElement!.outerHTML.includes('plain-password-value'))
+  assert.equal(view.selectedElement!.attributes.value, '••••••')
+
+  const badInspect = await post(app, `${base}/${mainId}/actions`, {
+    action: 'inspect',
+    x: 50_000,
+    y: 10,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(badInspect.statusCode, 400, badInspect.body)
+
+  // ----- policy and popup / redirect / download defenses ---------------------
+  for (const blockedUrl of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://127.0.0.1:4080/api/v1/health',
+    'http://10.0.0.1/',
+    'file:///C:/Windows/win.ini',
+  ]) {
+    const blockedCreate = await post(app, base, { url: blockedUrl })
+    assert.equal(blockedCreate.statusCode, 400, `${blockedUrl}: ${blockedCreate.body}`)
+    assert.equal(blockedCreate.json().error.code, 'VALIDATION_ERROR')
+  }
+  const blockedNewTab = await post(app, `${base}/${mainId}/actions`, {
+    action: 'newTab',
+    url: 'http://127.0.0.1:4080/',
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(blockedNewTab.statusCode, 400, blockedNewTab.body)
+  const afterBlockedNewTab = await get(app, `${base}/${mainId}`)
+  assert.equal(afterBlockedNewTab.json().data.tabs.length, 1)
+
+  const navPopup = await post(app, `${base}/${mainId}/actions`, {
+    action: 'navigate',
+    url: `${server.baseUrl}/popup`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(navPopup.statusCode, 200, navPopup.body)
+  view = navPopup.json().data
+  assert.equal(view.title, 'Popup Page')
+  const popupClick = await post(app, `${base}/${mainId}/actions`, {
+    action: 'click',
+    x: 100,
+    y: 60,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(popupClick.statusCode, 200, popupClick.body)
+  view = popupClick.json().data
+  await waitFor(async () => {
+    const data = await readRecords(mainId)
+    return data.records.some(
+      (r) => r.kind === 'console' && typeof r.text === 'string' && r.text.includes('已拦截弹窗'),
+    )
+  }, 5_000, 'blocked popup console record')
+  await waitFor(async () => {
+    const current = await get(app, `${base}/${mainId}`)
+    const currentView = current.json().data
+    if (currentView.tabs.length !== 1) return false
+    try {
+      const listRes = await fetch(`http://127.0.0.1:${mainDiag!.debugPort!}/json/list`, {
+        signal: AbortSignal.timeout(800),
+      })
+      const list = (await listRes.json()) as Array<{ type?: string }>
+      return list.filter((entry) => entry.type === 'page').length === 1
+    } catch {
+      return false
+    }
+  }, 5_000, 'popup target closed and only one page remains')
+
+  const afterPopup = await get(app, `${base}/${mainId}`)
+  view = afterPopup.json().data
+  const redirectRes = await post(app, `${base}/${mainId}/actions`, {
+    action: 'navigate',
+    url: `${server.baseUrl}/redirect-private`,
+    pageRevision: view.pageRevision,
+  })
+  if (redirectRes.statusCode === 200) {
+    assert.equal(redirectRes.json().data.url, 'about:blank', redirectRes.body)
+  } else {
+    assert.equal(redirectRes.statusCode, 400, redirectRes.body)
+    assert.equal(redirectRes.json().error.code, 'VALIDATION_ERROR')
+    assert.match(String(redirectRes.json().error.message), /已阻止/)
+  }
+  const afterRedirect = await get(app, `${base}/${mainId}`)
+  view = afterRedirect.json().data
+  assert.equal(view.url, 'about:blank')
+  assert.match(String(view.error), /已阻止/)
+  assert.equal(view.tabs.length, 1)
+
+  const navDownload = await post(app, `${base}/${mainId}/actions`, {
+    action: 'navigate',
+    url: `${server.baseUrl}/download-page`,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(navDownload.statusCode, 200, navDownload.body)
+  view = navDownload.json().data
+  assert.equal(view.title, 'Download Page')
+  const downloadClick = await post(app, `${base}/${mainId}/actions`, {
+    action: 'click',
+    x: 100,
+    y: 60,
+    pageRevision: view.pageRevision,
+  })
+  assert.equal(downloadClick.statusCode, 200, downloadClick.body)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(findFileNamed(root, 'test-download.txt'), false, 'downloads must be denied by default')
+  const stillOpen = await get(app, `${base}/${mainId}`)
+  assert.equal(stillOpen.statusCode, 200, stillOpen.body)
+  assert.equal(stillOpen.json().data.state, 'open')
+
+  // ----- close and cleanup ---------------------------------------------------
+  const dropMain = await app.inject({
+    method: 'DELETE',
+    url: `${base}/${mainId}`,
+    headers: header('close-main'),
+  })
+  assert.equal(dropMain.statusCode, 200, dropMain.body)
+  assert.equal(dropMain.json().data.state, 'closed')
+  await waitUntil(() => !fs.existsSync(mainDiag!.profileDir!), 6_000)
+  await runtime.close()
+  assert.equal(runtime.activeCount, 0)
+  assert.deepEqual(fs.readdirSync(profileRoot), [], 'controlled profile root should be clean after all sessions close')
 })

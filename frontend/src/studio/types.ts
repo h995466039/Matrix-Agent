@@ -220,6 +220,28 @@ export function isTargetTaskBlocked(target: StudioTarget | null | undefined): bo
   return isTargetTaskCapable(target) && target?.availability?.state === 'unavailable'
 }
 
+/** Agent profiles with read-only permission can never execute authorized write steps. */
+export function isTargetReadOnlyAgent(target: StudioTarget | null | undefined): boolean {
+  return target?.kind === 'agent' && target.permission === 'read'
+}
+
+/** Studio target capabilities exposed to the UI for truthful permission display. */
+export interface StudioTargetCapabilities {
+  canTask: boolean
+  taskBlocked: boolean
+  readOnlyAgent: boolean
+  launchConfigDisplayOnly: boolean
+}
+
+export function studioTargetCapabilities(target: StudioTarget | null | undefined): StudioTargetCapabilities {
+  return {
+    canTask: isTargetTaskCapable(target),
+    taskBlocked: isTargetTaskBlocked(target),
+    readOnlyAgent: isTargetReadOnlyAgent(target),
+    launchConfigDisplayOnly: target?.kind === 'agent' && target.launchConfigApplied === false,
+  }
+}
+
 export function targetInitials(name: string): string {
   const trimmed = name.trim()
   if (!trimmed) return '·'

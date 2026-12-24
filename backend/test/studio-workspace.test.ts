@@ -88,6 +88,48 @@ async function saveFileRequest(
   })
 }
 
+async function createEntryRequest(
+  app: TestApp,
+  conversationId: string,
+  payload: Record<string, unknown>,
+  idempotencyKey: string = key('create-entry'),
+) {
+  return app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversationId}/workspace/entries`,
+    headers: { 'idempotency-key': idempotencyKey },
+    payload,
+  })
+}
+
+async function renameEntryRequest(
+  app: TestApp,
+  conversationId: string,
+  payload: Record<string, unknown>,
+  idempotencyKey: string = key('rename-entry'),
+) {
+  return app.inject({
+    method: 'PATCH',
+    url: `/api/v1/studio/conversations/${conversationId}/workspace/entries`,
+    headers: { 'idempotency-key': idempotencyKey },
+    payload,
+  })
+}
+
+async function deleteEntryRequest(
+  app: TestApp,
+  conversationId: string,
+  payload: Record<string, unknown>,
+  idempotencyKey: string = key('delete-entry'),
+) {
+  return app.inject({
+    method: 'DELETE',
+    url: `/api/v1/studio/conversations/${conversationId}/workspace/entries`,
+    headers: { 'idempotency-key': idempotencyKey },
+    payload,
+  })
+}
+
 async function setup(context: TestContext) {
   const root = makeTempDir('relay-studio-workspace-')
   const instance = await createTestApp(root)
@@ -677,4 +719,540 @@ test('workspace save is refused when the conversation is read-only or archived, 
   const read = await readFileRequest(app, conversationId, project.id, 'src/app.ts')
   assert.equal(read.statusCode, 200, read.body)
   assert.equal(read.json().data.sha256, currentSha)
+})
+
+test('workspace entries create, rename and delete files and directories with explicit methods, idempotency and conflict protection', async context => {
+  const env = await setup(context)
+  const { app, project, conversationId, repo, base } = env
+
+  const missingKey = await app.inject({
+    method: 'POST',
+    url: `${base}/entries`,
+    payload: { projectId: project.id, path: 'src/no-key.ts', kind: 'file', content: '' },
+  })
+  assert.equal(missingKey.statusCode, 400, missingKey.body)
+  assert.equal(missingKey.json().error.code, 'VALIDATION_ERROR')
+
+  const missingRenameKey = await app.inject({
+    method: 'PATCH',
+    url: `${base}/entries`,
+    payload: { projectId: project.id, path: 'src/app.ts', newPath: 'src/app2.ts' },
+  })
+  assert.equal(missingRenameKey.statusCode, 400, missingRenameKey.body)
+  assert.equal(missingRenameKey.json().error.code, 'VALIDATION_ERROR')
+
+  const missingDeleteKey = await app.inject({
+    method: 'DELETE',
+    url: `${base}/entries`,
+    payload: { projectId: project.id, path: 'notes.txt' },
+  })
+  assert.equal(missingDeleteKey.statusCode, 400, missingDeleteKey.body)
+  assert.equal(missingDeleteKey.json().error.code, 'VALIDATION_ERROR')
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'app.ts')))
+  assert.ok(fs.existsSync(path.join(repo, 'notes.txt')))
+
+  const createKey = key('create')
+  const createPayload = {
+    projectId: project.id,
+    path: 'src/new-file.ts',
+    kind: 'file',
+    content: 'export const value = 1\n',
+  }
+  const created = await createEntryRequest(app, conversationId, createPayload, createKey)
+  assert.equal(created.statusCode, 201, created.body)
+  const createdData = created.json().data
+  const createdBytes = Buffer.from(createPayload.content, 'utf8')
+  assert.equal(createdData.path, 'src/new-file.ts')
+  assert.equal(createdData.kind, 'file')
+  assert.equal(createdData.sha256, sha256(createdBytes))
+  assert.equal(createdData.size, createdBytes.length)
+  assert.equal(createdData.workspace.projectCode, 'ORDERS')
+  assert.equal(fs.readFileSync(path.join(repo, 'src', 'new-file.ts'), 'utf8'), createPayload.content)
+
+  // Same key and payload replays the stored 201 response without writing twice.
+  const replayedCreate = await createEntryRequest(app, conversationId, createPayload, createKey)
+  assert.equal(replayedCreate.statusCode, 201, replayedCreate.body)
+  assert.deepEqual(replayedCreate.json().data, createdData)
+
+  const reusedCreateKey = await createEntryRequest(
+    app,
+    conversationId,
+    { ...createPayload, content: 'export const value = 2\n' },
+    createKey,
+  )
+  assert.equal(reusedCreateKey.statusCode, 409, reusedCreateKey.body)
+  assert.equal(reusedCreateKey.json().error.code, 'IDEMPOTENCY_KEY_REUSED')
+
+  const duplicateCreate = await createEntryRequest(app, conversationId, createPayload)
+  assert.equal(duplicateCreate.statusCode, 409, duplicateCreate.body)
+  assert.equal(duplicateCreate.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(duplicateCreate.json().error.details.reason, 'target_exists')
+  assert.equal(fs.readFileSync(path.join(repo, 'src', 'new-file.ts'), 'utf8'), createPayload.content)
+
+  const missingParent = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'missing-dir/new.ts',
+    kind: 'file',
+    content: '',
+  })
+  assert.equal(missingParent.statusCode, 404, missingParent.body)
+
+  const createDir = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/newdir',
+    kind: 'directory',
+  })
+  assert.equal(createDir.statusCode, 201, createDir.body)
+  assert.equal(createDir.json().data.kind, 'directory')
+  assert.equal(createDir.json().data.sha256, null)
+  assert.ok(fs.statSync(path.join(repo, 'src', 'newdir')).isDirectory())
+
+  const dirWithContent = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/newdir2',
+    kind: 'directory',
+    content: 'nope',
+  })
+  assert.equal(dirWithContent.statusCode, 400, dirWithContent.body)
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'newdir2')))
+
+  const nestedFile = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/newdir/inner.ts',
+    kind: 'file',
+    content: 'export const inner = 1\n',
+  })
+  assert.equal(nestedFile.statusCode, 201, nestedFile.body)
+
+  const createTraversal = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: '../escape.ts',
+    kind: 'file',
+    content: 'nope',
+  })
+  assert.equal(createTraversal.statusCode, 403, createTraversal.body)
+  assert.equal(createTraversal.json().error.details.reason, 'path_traversal')
+
+  for (const protectedPath of ['.git/hooks/pre-commit.ts', '.relay/control.ts', '.env', '.npmrc', 'id_rsa', '.ssh/config.ts']) {
+    const createdProtected = await createEntryRequest(app, conversationId, {
+      projectId: project.id,
+      path: protectedPath,
+      kind: 'file',
+      content: 'nope\n',
+    })
+    assert.ok(
+      createdProtected.statusCode === 403 || createdProtected.statusCode === 415,
+      `${protectedPath}: ${createdProtected.body}`,
+    )
+    if (protectedPath === '.env') {
+      assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'ORDERS_TOKEN=do-not-expose\n')
+    } else {
+      assert.ok(!fs.existsSync(path.join(repo, protectedPath)), protectedPath)
+    }
+  }
+
+  for (const protectedDir of ['.git', '.relay', '.ssh', '.env', '.gnupg']) {
+    const createdProtectedDir = await createEntryRequest(app, conversationId, {
+      projectId: project.id,
+      path: protectedDir,
+      kind: 'directory',
+    })
+    assert.equal(createdProtectedDir.statusCode, 403, `${protectedDir}: ${createdProtectedDir.body}`)
+    assert.equal(createdProtectedDir.json().error.details.reason, 'protected_path')
+  }
+
+  const nulFile = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/nul.ts',
+    kind: 'file',
+    content: 'a\u0000b',
+  })
+  assert.equal(nulFile.statusCode, 415, nulFile.body)
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'nul.ts')))
+
+  const oversized = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/oversized.ts',
+    kind: 'file',
+    content: 'a'.repeat(WORKSPACE_LIMITS.maxFileBytes + 1),
+  })
+  assert.equal(oversized.statusCode, 413, oversized.body)
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'oversized.ts')))
+
+  // Rename a file: requires the helper digest to match when supplied and never clobbers targets.
+  const wrongRenameSha = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/new-file.ts',
+    newPath: 'src/renamed.ts',
+    expectedSha256: '0'.repeat(64),
+  })
+  assert.equal(wrongRenameSha.statusCode, 409, wrongRenameSha.body)
+  assert.equal(wrongRenameSha.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(wrongRenameSha.json().error.details.reason, 'sha256_mismatch')
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'new-file.ts')))
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'renamed.ts')))
+
+  const renameKey = key('rename')
+  const renamePayload = {
+    projectId: project.id,
+    path: 'src/new-file.ts',
+    newPath: 'src/renamed.ts',
+    expectedSha256: createdData.sha256,
+  }
+  const renamed = await renameEntryRequest(app, conversationId, renamePayload, renameKey)
+  assert.equal(renamed.statusCode, 200, renamed.body)
+  const renamedData = renamed.json().data
+  assert.equal(renamedData.path, 'src/renamed.ts')
+  assert.equal(renamedData.previousPath, 'src/new-file.ts')
+  assert.equal(renamedData.kind, 'file')
+  assert.equal(renamedData.sha256, createdData.sha256)
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'new-file.ts')))
+  assert.equal(fs.readFileSync(path.join(repo, 'src', 'renamed.ts'), 'utf8'), createPayload.content)
+
+  const replayedRename = await renameEntryRequest(app, conversationId, renamePayload, renameKey)
+  assert.equal(replayedRename.statusCode, 200, replayedRename.body)
+  assert.deepEqual(replayedRename.json().data, renamedData)
+
+  const renameOntoExisting = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/renamed.ts',
+    newPath: 'src/app.ts',
+    expectedSha256: createdData.sha256,
+  })
+  assert.equal(renameOntoExisting.statusCode, 409, renameOntoExisting.body)
+  assert.equal(renameOntoExisting.json().error.details.reason, 'target_exists')
+  assert.equal(fs.readFileSync(path.join(repo, 'src', 'app.ts'), 'utf8'), "export const app = 'orders'\n")
+
+  const renameSensitiveTarget = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/renamed.ts',
+    newPath: 'src/.env',
+  })
+  assert.equal(renameSensitiveTarget.statusCode, 403, renameSensitiveTarget.body)
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'renamed.ts')))
+
+  const renameSamePath = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/renamed.ts',
+    newPath: 'src/renamed.ts',
+  })
+  assert.equal(renameSamePath.statusCode, 400, renameSamePath.body)
+
+  // Rename a directory (including its children), and refuse moving it into itself.
+  const renameDirKey = key('rename-dir')
+  const renameDirPayload = {
+    projectId: project.id,
+    path: 'src/newdir',
+    newPath: 'src/renamed-dir',
+  }
+  const renamedDir = await renameEntryRequest(app, conversationId, renameDirPayload, renameDirKey)
+  assert.equal(renamedDir.statusCode, 200, renamedDir.body)
+  assert.equal(renamedDir.json().data.kind, 'directory')
+  assert.ok(fs.statSync(path.join(repo, 'src', 'renamed-dir')).isDirectory())
+  assert.equal(
+    fs.readFileSync(path.join(repo, 'src', 'renamed-dir', 'inner.ts'), 'utf8'),
+    'export const inner = 1\n',
+  )
+  const replayedDir = await renameEntryRequest(app, conversationId, renameDirPayload, renameDirKey)
+  assert.equal(replayedDir.statusCode, 200, replayedDir.body)
+  assert.deepEqual(replayedDir.json().data, renamedDir.json().data)
+
+  const renameIntoChild = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/renamed-dir',
+    newPath: 'src/renamed-dir/child',
+  })
+  assert.equal(renameIntoChild.statusCode, 400, renameIntoChild.body)
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'renamed-dir', 'inner.ts')))
+
+  // Delete a file: mismatch is rejected, matching digest succeeds and replays by key.
+  const deleteMismatch = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/renamed.ts',
+    expectedSha256: '0'.repeat(64),
+  })
+  assert.equal(deleteMismatch.statusCode, 409, deleteMismatch.body)
+  assert.equal(deleteMismatch.json().error.code, 'VERSION_CONFLICT')
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'renamed.ts')))
+
+  const deleteKey = key('delete')
+  const deletePayload = {
+    projectId: project.id,
+    path: 'src/renamed.ts',
+    expectedSha256: createdData.sha256,
+  }
+  const deleted = await deleteEntryRequest(app, conversationId, deletePayload, deleteKey)
+  assert.equal(deleted.statusCode, 200, deleted.body)
+  const deletedData = deleted.json().data
+  assert.equal(deletedData.deleted, true)
+  assert.equal(deletedData.kind, 'file')
+  assert.equal(deletedData.path, 'src/renamed.ts')
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'renamed.ts')))
+  assert.ok(!fs.readdirSync(path.join(repo, 'src')).some((name) => name.includes('.relay-delete-')))
+
+  const replayedDelete = await deleteEntryRequest(app, conversationId, deletePayload, deleteKey)
+  assert.equal(replayedDelete.statusCode, 200, replayedDelete.body)
+  assert.deepEqual(replayedDelete.json().data, deletedData)
+
+  const deleteAgain = await deleteEntryRequest(app, conversationId, deletePayload)
+  assert.equal(deleteAgain.statusCode, 404, deleteAgain.body)
+
+  // Unsupported but non-sensitive files (e.g. images) can be removed from the tree.
+  const deletePng = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'photo.png',
+  })
+  assert.equal(deletePng.statusCode, 200, deletePng.body)
+  assert.ok(!fs.existsSync(path.join(repo, 'photo.png')))
+
+  // A non-empty directory is never removed unless recursive deletion is explicit.
+  const deleteNonEmpty = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/renamed-dir',
+  })
+  assert.equal(deleteNonEmpty.statusCode, 409, deleteNonEmpty.body)
+  assert.equal(deleteNonEmpty.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(deleteNonEmpty.json().error.details.reason, 'directory_not_empty')
+  assert.equal(deleteNonEmpty.json().error.details.fileCount, 1)
+  assert.equal(
+    fs.readFileSync(path.join(repo, 'src', 'renamed-dir', 'inner.ts'), 'utf8'),
+    'export const inner = 1\n',
+  )
+
+  const deleteRecursiveKey = key('delete-recursive')
+  const deleteRecursivePayload = {
+    projectId: project.id,
+    path: 'src/renamed-dir',
+    recursive: true,
+  }
+  const deletedDir = await deleteEntryRequest(app, conversationId, deleteRecursivePayload, deleteRecursiveKey)
+  assert.equal(deletedDir.statusCode, 200, deletedDir.body)
+  const deletedDirData = deletedDir.json().data
+  assert.equal(deletedDirData.kind, 'directory')
+  assert.equal(deletedDirData.deletedFiles, 1)
+  assert.equal(deletedDirData.deletedDirectories, 1)
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'renamed-dir')))
+  assert.ok(!fs.readdirSync(path.join(repo, 'src')).some((name) => name.includes('.relay-delete-')))
+  const replayedDeleteDir = await deleteEntryRequest(
+    app,
+    conversationId,
+    deleteRecursivePayload,
+    deleteRecursiveKey,
+  )
+  assert.equal(replayedDeleteDir.statusCode, 200, replayedDeleteDir.body)
+  assert.deepEqual(replayedDeleteDir.json().data, deletedDirData)
+
+  const deleteEmptyDirCreate = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/empty-dir',
+    kind: 'directory',
+  })
+  assert.equal(deleteEmptyDirCreate.statusCode, 201, deleteEmptyDirCreate.body)
+  const deleteEmptyDir = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/empty-dir',
+  })
+  assert.equal(deleteEmptyDir.statusCode, 200, deleteEmptyDir.body)
+  assert.equal(deleteEmptyDir.json().data.deletedFiles, 0)
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'empty-dir')))
+
+  // A directory containing a protected/sensitive entry is refused as a whole.
+  const guardedDir = path.join(repo, 'guarded-dir')
+  fs.mkdirSync(guardedDir)
+  fs.writeFileSync(path.join(guardedDir, 'keep.txt'), 'keep\n', 'utf8')
+  fs.writeFileSync(path.join(guardedDir, '.env'), 'SECRET=keep\n', 'utf8')
+  const deleteGuarded = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'guarded-dir',
+    recursive: true,
+  })
+  assert.equal(deleteGuarded.statusCode, 403, deleteGuarded.body)
+  assert.equal(deleteGuarded.json().error.details.reason, 'protected_path')
+  assert.ok(fs.existsSync(path.join(guardedDir, 'keep.txt')))
+  assert.ok(fs.existsSync(path.join(guardedDir, '.env')))
+
+  const refreshAfter = await app.inject({
+    method: 'GET',
+    url: `${base}/tree${query({ projectId: project.id, path: 'src' })}`,
+  })
+  assert.equal(refreshAfter.statusCode, 200, refreshAfter.body)
+  const refreshedPaths = refreshAfter.json().data.entries.map((entry: { path: string }) => entry.path)
+  assert.ok(refreshedPaths.includes('src/nested'))
+  assert.ok(!refreshedPaths.includes('src/new-file.ts'))
+  assert.ok(!refreshedPaths.includes('src/renamed.ts'))
+  assert.ok(!refreshedPaths.includes('src/renamed-dir'))
+  assert.ok(!refreshedPaths.includes('src/empty-dir'))
+})
+
+test('workspace entry mutations enforce scope, read-only conversations, write locks, protected paths and symlink safety', async context => {
+  const env = await setup(context)
+  const { app, project, foreignProject, conversationId, repo, base, services, hasJunction } = env
+
+  const foreignCreate = await createEntryRequest(app, conversationId, {
+    projectId: foreignProject.id,
+    path: 'foreign.ts',
+    kind: 'file',
+    content: '',
+  })
+  assert.equal(foreignCreate.statusCode, 422, foreignCreate.body)
+  assert.equal(foreignCreate.json().error.code, 'TARGET_SCOPE_MISMATCH')
+
+  const foreignRename = await renameEntryRequest(app, conversationId, {
+    projectId: foreignProject.id,
+    path: 'README.md',
+    newPath: 'RENAMED.md',
+  })
+  assert.equal(foreignRename.statusCode, 422, foreignRename.body)
+  assert.equal(foreignRename.json().error.code, 'TARGET_SCOPE_MISMATCH')
+
+  const foreignDelete = await deleteEntryRequest(app, conversationId, {
+    projectId: foreignProject.id,
+    path: 'README.md',
+  })
+  assert.equal(foreignDelete.statusCode, 422, foreignDelete.body)
+  assert.equal(foreignDelete.json().error.code, 'TARGET_SCOPE_MISMATCH')
+
+  // Protected/sensitive existing targets cannot be renamed or deleted.
+  for (const protectedPath of ['.git/config', '.relay/control-plane.json', '.env']) {
+    const renameProtected = await renameEntryRequest(app, conversationId, {
+      projectId: project.id,
+      path: protectedPath,
+      newPath: 'moved.txt',
+    })
+    assert.ok(
+      renameProtected.statusCode === 403 || renameProtected.statusCode === 415,
+      `${protectedPath} rename: ${renameProtected.body}`,
+    )
+    const deleteProtected = await deleteEntryRequest(app, conversationId, {
+      projectId: project.id,
+      path: protectedPath,
+    })
+    assert.equal(deleteProtected.statusCode, 403, `${protectedPath} delete: ${deleteProtected.body}`)
+    assert.ok(fs.existsSync(path.join(repo, protectedPath)), protectedPath)
+  }
+
+  fs.writeFileSync(path.join(repo, 'secrets.json'), '{"keep":true}\n', 'utf8')
+  const deleteSensitive = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'secrets.json',
+  })
+  assert.equal(deleteSensitive.statusCode, 403, deleteSensitive.body)
+  assert.equal(deleteSensitive.json().error.details.reason, 'protected_path')
+  assert.ok(fs.existsSync(path.join(repo, 'secrets.json')))
+
+  // Shared project write lock blocks all entry mutations without side effects.
+  const locks = new StudioLockService(services.db)
+  locks.acquire({
+    projectId: project.id,
+    conversationId,
+    holderKind: 'agent',
+    holderId: 'entry-lock-1',
+    leaseMs: 60_000,
+  })
+  const lockedCreate = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/locked.ts',
+    kind: 'file',
+    content: '',
+  })
+  assert.equal(lockedCreate.statusCode, 409, lockedCreate.body)
+  assert.equal(lockedCreate.json().error.code, 'WRITER_LOCK_CONFLICT')
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'locked.ts')))
+
+  const lockedRename = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/app.ts',
+    newPath: 'src/locked-rename.ts',
+  })
+  assert.equal(lockedRename.statusCode, 409, lockedRename.body)
+  assert.equal(lockedRename.json().error.code, 'WRITER_LOCK_CONFLICT')
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'app.ts')))
+
+  const lockedDelete = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'notes.txt',
+  })
+  assert.equal(lockedDelete.statusCode, 409, lockedDelete.body)
+  assert.equal(lockedDelete.json().error.code, 'WRITER_LOCK_CONFLICT')
+  assert.ok(fs.existsSync(path.join(repo, 'notes.txt')))
+  locks.release(project.id, 'entry-lock-1')
+
+  if (hasJunction) {
+    const junctionEscape = await app.inject({
+      method: 'GET',
+      url: `${base}/tree${query({ projectId: project.id })}`,
+    })
+    assert.equal(junctionEscape.statusCode, 200, junctionEscape.body)
+    const outsideSecret = path.join(env.outsideDir, 'secret.ts')
+    const outsideBefore = fs.readFileSync(outsideSecret, 'utf8')
+    for (const [method, payload] of [
+      ['POST', { projectId: project.id, path: 'escape-dir/new.ts', kind: 'file', content: '' }],
+      ['PATCH', { projectId: project.id, path: 'escape-dir/secret.ts', newPath: 'src/stolen.ts' }],
+      ['DELETE', { projectId: project.id, path: 'escape-dir/secret.ts' }],
+      ['DELETE', { projectId: project.id, path: 'escape-dir', recursive: true }],
+    ] as const) {
+      const response = await app.inject({
+        method,
+        url: `${base}/entries`,
+        headers: { 'idempotency-key': key('escape') },
+        payload,
+      })
+      assert.equal(response.statusCode, 403, `${method} ${JSON.stringify(payload)}: ${response.body}`)
+      assert.equal(response.json().error.code, 'PATH_NOT_ALLOWED')
+    }
+    assert.equal(fs.readFileSync(outsideSecret, 'utf8'), outsideBefore)
+    assert.ok(fs.existsSync(path.join(env.outsideDir, 'secret.ts')))
+
+    // A nested junction inside a directory blocks recursive deletion of that directory.
+    const holder = path.join(repo, 'link-holder')
+    fs.mkdirSync(holder)
+    fs.symlinkSync(
+      env.outsideDir,
+      path.join(holder, 'nested-escape'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const deleteWithLink = await deleteEntryRequest(app, conversationId, {
+      projectId: project.id,
+      path: 'link-holder',
+      recursive: true,
+    })
+    assert.equal(deleteWithLink.statusCode, 403, deleteWithLink.body)
+    assert.equal(deleteWithLink.json().error.details.reason, 'symlink')
+    assert.ok(fs.existsSync(path.join(holder, 'nested-escape')))
+    assert.equal(fs.readFileSync(outsideSecret, 'utf8'), outsideBefore)
+  }
+
+  // Archived conversations become read-only for entry mutations while reads still work.
+  services.db
+    .prepare("UPDATE work_conversations SET state = 'archived' WHERE id = ?")
+    .run(conversationId)
+  const readOnlyCreate = await createEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/archived.ts',
+    kind: 'file',
+    content: '',
+  })
+  assert.equal(readOnlyCreate.statusCode, 409, readOnlyCreate.body)
+  assert.equal(readOnlyCreate.json().error.code, 'CONVERSATION_READ_ONLY')
+  assert.ok(!fs.existsSync(path.join(repo, 'src', 'archived.ts')))
+
+  const readOnlyRename = await renameEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'src/app.ts',
+    newPath: 'src/archived-rename.ts',
+  })
+  assert.equal(readOnlyRename.statusCode, 409, readOnlyRename.body)
+  assert.equal(readOnlyRename.json().error.code, 'CONVERSATION_READ_ONLY')
+  assert.ok(fs.existsSync(path.join(repo, 'src', 'app.ts')))
+
+  const readOnlyDelete = await deleteEntryRequest(app, conversationId, {
+    projectId: project.id,
+    path: 'notes.txt',
+  })
+  assert.equal(readOnlyDelete.statusCode, 409, readOnlyDelete.body)
+  assert.equal(readOnlyDelete.json().error.code, 'CONVERSATION_READ_ONLY')
+  assert.ok(fs.existsSync(path.join(repo, 'notes.txt')))
+
+  const readStillWorks = await readFileRequest(app, conversationId, project.id, 'src/app.ts')
+  assert.equal(readStillWorks.statusCode, 200, readStillWorks.body)
 })

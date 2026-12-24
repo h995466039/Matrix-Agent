@@ -74,6 +74,8 @@ export interface TerminalRuntimeOptions {
 export interface TerminalCapabilities {
   pty: boolean
   backend: TerminalBackend
+  /** Why the runtime fell back to pipes instead of a PTY, or null for a real PTY. */
+  fallbackReason: string | null
   streaming: true
   stdin: true
   resize: {
@@ -248,18 +250,26 @@ const MAX_INPUT_BYTES = 8192
 const KNOWN_SHELLS: TerminalShell[] = ['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh']
 
 let cachedNodePty: NodePtyModule | null | undefined
+let cachedNodePtyReason: string | null = null
 
-function loadNodePty(disable: boolean): NodePtyModule | null {
-  if (disable || process.env.RELAY_STUDIO_TERMINAL_DISABLE_PTY === '1') return null
-  if (cachedNodePty !== undefined) return cachedNodePty
+function loadNodePty(disable: boolean): { module: NodePtyModule | null; reason: string | null } {
+  if (disable) return { module: null, reason: 'PTY 已由终端运行时配置禁用（disablePty）。' }
+  if (process.env.RELAY_STUDIO_TERMINAL_DISABLE_PTY === '1') {
+    return { module: null, reason: 'PTY 已由环境变量 RELAY_STUDIO_TERMINAL_DISABLE_PTY=1 禁用。' }
+  }
+  if (cachedNodePty !== undefined) return { module: cachedNodePty, reason: cachedNodePtyReason }
   try {
     const require = createRequire(import.meta.url)
     const loaded = require('node-pty') as Partial<NodePtyModule> | null
     cachedNodePty = loaded && typeof loaded.spawn === 'function' ? (loaded as NodePtyModule) : null
-  } catch {
+    cachedNodePtyReason = cachedNodePty
+      ? null
+      : '已安装的 node-pty 模块没有可用的 spawn() 导出。'
+  } catch (error) {
     cachedNodePty = null
+    cachedNodePtyReason = `node-pty 不可用：${(error as Error).message}`
   }
-  return cachedNodePty
+  return { module: cachedNodePty, reason: cachedNodePtyReason }
 }
 
 function envPositiveInt(name: string, fallback: number, min: number, max: number): number {
@@ -357,11 +367,17 @@ function samePath(left: string, right: string, platform: NodeJS.Platform): boole
   return left === right
 }
 
-function buildCapabilities(backend: TerminalBackend, platform: NodeJS.Platform): TerminalCapabilities {
+function buildCapabilities(
+  backend: TerminalBackend,
+  platform: NodeJS.Platform,
+  fallbackReason: string | null = null,
+): TerminalCapabilities {
   const pty = backend === 'pty'
+  const fallbackSuffix = !pty && fallbackReason ? ` 原因：${fallbackReason}` : ''
   return {
     pty,
     backend,
+    fallbackReason: pty ? null : fallbackReason,
     streaming: true,
     stdin: true,
     resize: {
@@ -370,8 +386,8 @@ function buildCapabilities(backend: TerminalBackend, platform: NodeJS.Platform):
       signals: pty ? ['SIGWINCH'] : [],
       signal: 'SIGWINCH',
       note: pty
-        ? 'PTY 会话：resize 透传给伪终端并触发 SIGWINCH。'
-        : '无 PTY（管道模式）：resize 不会送达 SIGWINCH，仅在服务端记录 cols/rows，全屏程序无法重排。',
+        ? `真实 PTY 会话（${platform === 'win32' ? 'ConPTY' : 'POSIX PTY'}）：resize 透传给伪终端并触发 SIGWINCH。`
+        : `无 PTY（管道 fallback）：resize 不会送达 SIGWINCH，仅在服务端记录 cols/rows，全屏程序无法重排。${fallbackSuffix}`,
     },
     interrupt: {
       supported: true,
@@ -382,10 +398,10 @@ function buildCapabilities(backend: TerminalBackend, platform: NodeJS.Platform):
           ? ['CTRL_C_EVENT', 'SIGTERM', 'taskkill /T /F']
           : ['SIGINT', 'SIGTERM', 'SIGKILL'],
       note: pty
-        ? 'PTY 会话：interrupt 向伪终端写入 Ctrl+C。'
+        ? 'PTY 会话：interrupt 向伪终端写入 Ctrl+C，shell 保持交互。'
         : platform === 'win32'
-          ? '无 PTY（Windows 管道）：interrupt 使用 taskkill /T /F 终止进程树，当前会话随之结束。'
-          : '无 PTY（管道）：interrupt 向进程组发送 SIGINT，超时后升级 SIGTERM/SIGKILL，当前会话可能结束。',
+          ? `无 PTY（Windows 管道 fallback）：interrupt 使用 taskkill /T /F 终止进程树，当前会话随之结束。${fallbackSuffix}`
+          : `无 PTY（管道 fallback）：interrupt 向进程组发送 SIGINT，超时后升级 SIGTERM/SIGKILL，当前会话可能结束。${fallbackSuffix}`,
     },
   }
 }
@@ -417,6 +433,25 @@ function waitForSpawn(child: ChildProcessWithoutNullStreams): Promise<void> {
     }
     child.once('spawn', onSpawn)
     child.once('error', onError)
+  })
+}
+
+/**
+ * node-pty on Windows finishes wiring ConPTY asynchronously and only exposes
+ * the real shell pid once the data pipe is ready. Wait briefly so snapshots,
+ * resize and cleanup always carry the real pid.
+ */
+function waitForPtyPid(pty: PtyProcess, timeoutMs = 1500): Promise<void> {
+  if (pty.pid > 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs
+    const timer = setInterval(() => {
+      if (pty.pid > 0 || Date.now() >= deadline) {
+        clearInterval(timer)
+        resolve()
+      }
+    }, 10)
+    timer.unref?.()
   })
 }
 
@@ -497,7 +532,6 @@ class TerminalSession {
   readonly cwdRelative: string
   readonly startedAt: string
   readonly createdAt: string
-  readonly pid: number | null
   readonly ready: Promise<void>
 
   state: TerminalState = 'running'
@@ -527,6 +561,7 @@ class TerminalSession {
   private lastSeqSent = 0
   private finalized = false
   private closing = false
+  private ptyReleased = false
   private pendingExitReason: string | null = null
   private idleTimer: NodeJS.Timeout | undefined
   private lifetimeTimer: NodeJS.Timeout | undefined
@@ -537,6 +572,7 @@ class TerminalSession {
   private readonly maxOutputBytes: number
   private readonly maxChunks: number
   private readonly platform: NodeJS.Platform
+  readonly fallbackReason: string | null
 
   onFinalized: ((session: TerminalSession) => void) | null = null
 
@@ -554,6 +590,7 @@ class TerminalSession {
     cols: number
     rows: number
     backend: TerminalBackend
+    fallbackReason?: string | null
     child: ChildProcessWithoutNullStreams | null
     ptyProcess: PtyProcess | null
     idleTimeoutMs: number
@@ -584,20 +621,22 @@ class TerminalSession {
     this.maxOutputBytes = options.maxOutputBytes
     this.maxChunks = options.maxChunks
     this.platform = options.platform ?? process.platform
+    this.fallbackReason = options.fallbackReason ?? null
     this.child = options.child
     this.ptyProcess = options.ptyProcess
-    this.pid = options.ptyProcess?.pid ?? options.child?.pid ?? null
     this.finalizedPromise = new Promise((resolve) => {
       this.resolveFinalized = resolve
     })
 
     if (this.backend === 'pty' && this.ptyProcess) {
       const pty = this.ptyProcess
-      this.ready = Promise.resolve()
+      this.ready = waitForPtyPid(pty)
       this.dataSub = pty.onData((data) => this.appendOutput(data))
       this.exitSub = pty.onExit((event) => {
         const signal = event.signal === undefined || event.signal === null ? null : String(event.signal)
         this.finish(event.exitCode ?? null, signal, this.pendingExitReason ?? 'process_exit')
+        // Release node-pty's ConPTY worker/threads after a natural shell exit.
+        this.releasePty()
       })
     } else {
       const child = this.child
@@ -631,6 +670,13 @@ class TerminalSession {
     }
 
     this.startTimers()
+  }
+
+  get pid(): number | null {
+    const ptyPid = this.ptyProcess?.pid
+    if (typeof ptyPid === 'number' && ptyPid > 0) return ptyPid
+    const childPid = this.child?.pid
+    return typeof childPid === 'number' && childPid > 0 ? childPid : null
   }
 
   private startTimers(): void {
@@ -743,6 +789,16 @@ class TerminalSession {
     }
   }
 
+  private releasePty(): void {
+    if (this.ptyReleased || !this.ptyProcess) return
+    this.ptyReleased = true
+    try {
+      this.ptyProcess.kill()
+    } catch {
+      // PTY already gone.
+    }
+  }
+
   private waitForFinalized(timeoutMs: number): Promise<boolean> {
     if (this.finalized) return Promise.resolve(true)
     return new Promise((resolve) => {
@@ -772,14 +828,11 @@ class TerminalSession {
       // Kill the tree while the shell is still alive: ending stdin first can make
       // PowerShell exit on EOF and orphan its descendants before taskkill runs.
       await terminateProcessTree(pid, { platform: 'win32' })
-      if (this.ptyProcess) {
-        try {
-          this.ptyProcess.kill()
-        } catch {
-          // continue with tree cleanup
-        }
-      }
-      await this.waitForFinalized(800)
+      // Close the ConPTY handles as well; node-pty does not release conhost
+      // or its worker thread until kill() is called, which would keep the
+      // server process alive.
+      this.releasePty()
+      await this.waitForFinalized(1600)
       return
     }
     if (this.ptyProcess) {
@@ -992,7 +1045,7 @@ class TerminalSession {
 
   snapshot(after: number): TerminalSnapshot {
     const out = this.readOutput(after)
-    const capabilities = buildCapabilities(this.backend, this.platform)
+    const capabilities = buildCapabilities(this.backend, this.platform, this.fallbackReason)
     return {
       terminalId: this.id,
       conversationId: this.conversationId,
@@ -1104,7 +1157,9 @@ export class StudioTerminalRuntime {
       ...(binding.worktreeId ? { worktreeId: binding.worktreeId } : {}),
     }
     const env = buildChildEnv('pipe')
-    const ptyModule = loadNodePty(this.options.disablePty)
+    const ptyLookup = loadNodePty(this.options.disablePty)
+    const ptyModule = ptyLookup.module
+    let fallbackReason: string | null = ptyModule ? null : ptyLookup.reason
     let backend: TerminalBackend = 'pipe'
     let ptyProcess: PtyProcess | null = null
     let child: ChildProcessWithoutNullStreams | null = null
@@ -1114,14 +1169,15 @@ export class StudioTerminalRuntime {
       try {
         const ptyEnv = buildChildEnv('pty')
         ptyProcess = ptyModule.spawn(shell.executable, shell.args, {
-          name: 'xterm-color',
+          name: 'xterm-256color',
           cols,
           rows,
           cwd: cwdInfo.cwd,
           env: ptyEnv,
         })
         backend = 'pty'
-      } catch {
+      } catch (error) {
+        fallbackReason = `node-pty 启动失败：${(error as Error).message}`
         ptyProcess = null
       }
     }
@@ -1163,6 +1219,7 @@ export class StudioTerminalRuntime {
       cols,
       rows,
       backend,
+      fallbackReason,
       child,
       ptyProcess,
       idleTimeoutMs: this.options.idleTimeoutMs,
@@ -1256,7 +1313,7 @@ export class StudioTerminalRuntime {
     if (!row) throw notFound('终端', terminalId)
     // A row without an in-memory process is either from a previous server
     // lifetime or otherwise unreachable. Never claim it is running.
-    const capabilities = buildCapabilities('pipe', process.platform)
+    const capabilities = buildCapabilities('pipe', process.platform, '该句柄来自已结束或无活动进程的历史记录。')
     return {
       terminalId: row.id,
       conversationId: row.cid,
@@ -1351,7 +1408,7 @@ export class StudioTerminalRuntime {
       session.bumpSeq()
       this.persist(session)
       this.emitToolUpdated(session)
-      const capabilities = buildCapabilities(session.backend, process.platform)
+      const capabilities = buildCapabilities(session.backend, process.platform, session.fallbackReason)
       const result = this.actionResult(session, input, true)
       result.resize = {
         applied,
@@ -1376,7 +1433,7 @@ export class StudioTerminalRuntime {
         this.persist(session)
         this.emitToolUpdated(session)
       }
-      const capabilities = buildCapabilities(session.backend, process.platform)
+      const capabilities = buildCapabilities(session.backend, process.platform, session.fallbackReason)
       const result = this.actionResult(session, input, handled.applied)
       result.interrupt = {
         applied: handled.applied,
@@ -1438,7 +1495,7 @@ export class StudioTerminalRuntime {
         cols: Number(row.cols),
         rows: Number(row.rows),
         pty: false,
-        capabilities: buildCapabilities('pipe', process.platform),
+        capabilities: buildCapabilities('pipe', process.platform, '该句柄来自已结束或无活动进程的历史记录。'),
         exitCode: null,
         signal: null,
         exitReason: 'session_unavailable',
@@ -1502,7 +1559,7 @@ export class StudioTerminalRuntime {
     input: TerminalActionInput,
     applied: boolean,
   ): TerminalActionResult {
-    const capabilities = buildCapabilities(session.backend, process.platform)
+    const capabilities = buildCapabilities(session.backend, process.platform, session.fallbackReason)
     const cursor = session.lastCursor()
     return {
       terminalId: session.id,
