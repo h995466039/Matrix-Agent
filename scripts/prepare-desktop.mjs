@@ -14,6 +14,7 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stageCliResources } from './portable-cli-layout.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tauriDir = path.join(root, 'src-tauri')
@@ -51,6 +52,15 @@ cpSync(
 rmSync(frontendOut, { recursive: true, force: true })
 mkdirSync(frontendOut, { recursive: true })
 cpSync(path.join(frontendDir, 'dist'), path.join(frontendOut, 'dist'), { recursive: true })
+
+// Stage the standalone matrix CLI (zero runtime dependencies) with its
+// generated manifest and documentation. The staged tree runs with the bundled
+// Node runtime and does not rely on repository node_modules or package.json.
+try {
+  stageCliResources({ root, resourcesDir })
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error))
+}
 
 // Production dependencies only. `npm ls --omit=dev` lists the hoisted paths,
 // which keeps TypeScript/tsx/esbuild (40+ MB of dev tooling) out of the app.

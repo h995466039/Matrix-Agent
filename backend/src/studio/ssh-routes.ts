@@ -1,7 +1,8 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RelayServices } from '../routes/types.js'
 import { ok, parseWith } from '../routes/helpers.js'
+import { ApiError } from '../errors.js'
 import { ensureStudioToolSchema } from './tools.js'
 import { withStudioIdempotency } from './http.js'
 import {
@@ -72,6 +73,37 @@ const sshSessionQuerySchema = z
 
 const sshSessionEmptyBodySchema = z.object({}).strict()
 
+const sshShellCreateSchema = z
+  .object({
+    projectId: z.string().trim().min(1).max(100).optional(),
+  })
+  .strict()
+
+const sshRemoteProjectCreateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    code: z.string().trim().min(1).max(64),
+    remotePath: z.string().trim().min(1).max(500),
+    enabled: z.boolean().optional(),
+  })
+  .strict()
+
+const sshRemoteProjectPatchSchema = z
+  .object({
+    expectedVersion: z.coerce.number().int().positive().optional(),
+    name: z.string().trim().min(1).max(100).optional(),
+    code: z.string().trim().min(1).max(64).optional(),
+    remotePath: z.string().trim().min(1).max(500).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .strict()
+
+const sshRemoteProjectVersionBodySchema = z
+  .object({
+    expectedVersion: z.coerce.number().int().positive().optional(),
+  })
+  .strict()
+
 const sshSessionInputSchema = z
   .object({
     data: z.string().min(1).max(8192),
@@ -84,6 +116,7 @@ const sshFsQuerySchema = z
   .object({
     root: z.string().trim().max(500).optional(),
     path: z.string().max(500).optional(),
+    projectId: z.string().trim().min(1).max(100).optional(),
   })
   .strict()
 
@@ -91,6 +124,7 @@ const sshFsReadQuerySchema = z
   .object({
     root: z.string().trim().max(500).optional(),
     path: z.string().min(1).max(500),
+    projectId: z.string().trim().min(1).max(100).optional(),
   })
   .strict()
 
@@ -100,6 +134,7 @@ const sshFsWriteSchema = z
     path: z.string().min(1).max(500),
     content: z.string().max(1_000_000),
     expectedSha256: z.string().max(128).nullable().optional(),
+    projectId: z.string().trim().min(1).max(100).optional(),
   })
   .strict()
 
@@ -110,6 +145,7 @@ const sshGitWorktreeAddSchema = z
     mode: z.enum(['existing', 'new', 'detached']).optional(),
     branch: z.string().max(200).nullable().optional(),
     startPoint: z.string().max(200).nullable().optional(),
+    projectId: z.string().trim().min(1).max(100).optional(),
   })
   .strict()
 
@@ -118,8 +154,19 @@ const sshGitWorktreeRemoveSchema = z
     root: workspaceRootField,
     path: z.string().min(1).max(500),
     confirm: z.boolean(),
+    projectId: z.string().trim().min(1).max(100).optional(),
   })
   .strict()
+
+function requireSshOperator(request: FastifyRequest): void {
+  if (request.relayAuth?.role === 'operator') return
+  throw new ApiError(
+    403,
+    'PATH_NOT_ALLOWED',
+    '仅本地操作员可以创建、修改或删除远程项目。',
+    'Only the local operator can create, update or delete remote projects.',
+  )
+}
 
 export interface StudioSshRouteOptions extends Partial<Omit<StudioSshRuntimeOptions, 'db'>> {
   runtime?: StudioSshRuntime
@@ -144,6 +191,7 @@ export function registerStudioSshRoutes(
   })
   const db = services.db
   const hostsBase = `${prefix}/studio/ssh-hosts`
+  const projectsBase = `${prefix}/studio/ssh-projects`
   const sessionsBase = `${prefix}/studio/ssh-sessions`
   const forwardsBase = `${prefix}/studio/ssh-forwards`
 
@@ -185,6 +233,48 @@ export function registerStudioSshRoutes(
     })
   })
 
+  // ----- Remote projects (project-scoped filesystem/git/shell roots) ------
+
+  app.get(`${hostsBase}/:hid/projects`, async (request, reply) => {
+    const { hid } = request.params as { hid: string }
+    reply.header('Cache-Control', 'no-store')
+    return ok(runtime.listRemoteProjects(hid))
+  })
+
+  app.post(`${hostsBase}/:hid/projects`, async (request, reply) => {
+    requireSshOperator(request)
+    const { hid } = request.params as { hid: string }
+    return withStudioIdempotency(request, reply, db, 201, () => {
+      const body = parseWith(sshRemoteProjectCreateSchema, request.body)
+      return runtime.createRemoteProject(hid, body)
+    })
+  })
+
+  app.get(`${projectsBase}/:pid`, async (request, reply) => {
+    const { pid } = request.params as { pid: string }
+    reply.header('Cache-Control', 'no-store')
+    return ok(runtime.getRemoteProject(pid))
+  })
+
+  app.patch(`${projectsBase}/:pid`, async (request, reply) => {
+    requireSshOperator(request)
+    const { pid } = request.params as { pid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(sshRemoteProjectPatchSchema, request.body)
+      return runtime.updateRemoteProject(pid, body)
+    })
+  })
+
+  app.delete(`${projectsBase}/:pid`, async (request, reply) => {
+    requireSshOperator(request)
+    const { pid } = request.params as { pid: string }
+    return withStudioIdempotency(request, reply, db, 200, () => {
+      const body = parseWith(sshRemoteProjectVersionBodySchema, request.body ?? {})
+      const query = parseWith(sshRemoteProjectVersionBodySchema, request.query ?? {})
+      return runtime.deleteRemoteProject(pid, body.expectedVersion ?? query.expectedVersion)
+    })
+  })
+
   // ----- Connection test, one-shot exec, interactive shell -----------------
 
   app.post(`${hostsBase}/:hid/test`, async (request, reply) => {
@@ -206,8 +296,8 @@ export function registerStudioSshRoutes(
   app.post(`${hostsBase}/:hid/shell`, async (request, reply) => {
     const { hid } = request.params as { hid: string }
     return withStudioIdempotency(request, reply, db, 201, () => {
-      parseWith(sshSessionEmptyBodySchema, request.body ?? {})
-      return runtime.createShell(hid)
+      const body = parseWith(sshShellCreateSchema, request.body ?? {})
+      return runtime.createShell(hid, body.projectId)
     })
   })
 
@@ -261,14 +351,14 @@ export function registerStudioSshRoutes(
     const { hid } = request.params as { hid: string }
     reply.header('Cache-Control', 'no-store')
     const query = parseWith(sshFsQuerySchema, request.query ?? {})
-    return ok(await runtime.listFiles(hid, { root: query.root, path: query.path }))
+    return ok(await runtime.listFiles(hid, { root: query.root, path: query.path, projectId: query.projectId }))
   })
 
   app.get(`${hostsBase}/:hid/fs/read`, async (request, reply) => {
     const { hid } = request.params as { hid: string }
     reply.header('Cache-Control', 'no-store')
     const query = parseWith(sshFsReadQuerySchema, request.query ?? {})
-    return ok(await runtime.readFile(hid, { root: query.root, path: query.path }))
+    return ok(await runtime.readFile(hid, { root: query.root, path: query.path, projectId: query.projectId }))
   })
 
   app.post(`${hostsBase}/:hid/fs/write`, async (request, reply) => {
@@ -280,6 +370,7 @@ export function registerStudioSshRoutes(
         path: body.path,
         content: body.content,
         expectedSha256: body.expectedSha256,
+        projectId: body.projectId,
       })
     })
   })
@@ -290,21 +381,27 @@ export function registerStudioSshRoutes(
     const { hid } = request.params as { hid: string }
     reply.header('Cache-Control', 'no-store')
     const query = parseWith(sshFsQuerySchema, request.query ?? {})
-    return ok(await runtime.gitStatus(hid, { root: query.root, path: query.path }))
+    return ok(
+      await runtime.gitStatus(hid, { root: query.root, path: query.path, projectId: query.projectId }),
+    )
   })
 
   app.get(`${hostsBase}/:hid/git/branches`, async (request, reply) => {
     const { hid } = request.params as { hid: string }
     reply.header('Cache-Control', 'no-store')
     const query = parseWith(sshFsQuerySchema, request.query ?? {})
-    return ok(await runtime.gitBranches(hid, { root: query.root, path: query.path }))
+    return ok(
+      await runtime.gitBranches(hid, { root: query.root, path: query.path, projectId: query.projectId }),
+    )
   })
 
   app.get(`${hostsBase}/:hid/git/worktrees`, async (request, reply) => {
     const { hid } = request.params as { hid: string }
     reply.header('Cache-Control', 'no-store')
     const query = parseWith(sshFsQuerySchema, request.query ?? {})
-    return ok(await runtime.listWorktrees(hid, { root: query.root, path: query.path }))
+    return ok(
+      await runtime.listWorktrees(hid, { root: query.root, path: query.path, projectId: query.projectId }),
+    )
   })
 
   app.post(`${hostsBase}/:hid/git/worktrees`, async (request, reply) => {
@@ -317,6 +414,7 @@ export function registerStudioSshRoutes(
         mode: body.mode,
         branch: body.branch,
         startPoint: body.startPoint,
+        projectId: body.projectId,
       })
     })
   })
@@ -329,6 +427,7 @@ export function registerStudioSshRoutes(
         root: body.root,
         path: body.path,
         confirm: body.confirm,
+        projectId: body.projectId,
       })
     })
   })

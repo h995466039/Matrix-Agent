@@ -136,6 +136,19 @@ function runGit(args) {
   if (result.stderr) process.stderr.write(result.stderr)
   process.exit(typeof result.status === 'number' ? result.status : 1)
 }
+function runFakeShell(cwdLocal) {
+  if (cwdLocal) {
+    try { process.chdir(cwdLocal) } catch { fail('directory not found', 44) }
+  }
+  process.stdout.write('fake-ssh ready\\n')
+  process.stdin.setEncoding('utf8')
+  process.stdin.on('data', (chunk) => {
+    process.stdout.write('echo:' + chunk)
+    if (chunk.includes('exit')) process.exit(0)
+  })
+  process.stdin.on('end', () => process.exit(0))
+  process.stdin.resume()
+}
 function handleWorkspace(op, lines) {
   if (mode === 'fail-workspace-key') {
     process.stderr.write('Host key verification failed.\\n-----BEGIN OPENSSH PRIVATE KEY-----\\nWSECRETKEYBASE64\\n-----END OPENSSH PRIVATE KEY-----\\n')
@@ -214,6 +227,51 @@ function handleWorkspace(op, lines) {
       fail('atomic replace failed', 45)
     }
     process.stdout.write('OK\\t' + shaBuf(content) + '\\t' + content.length + '\\n')
+    return
+  }
+  if (op === 'project-validate') {
+    const rawPath = b64d(lines[0])
+    const hostDirRaw = b64d(lines[1] || '')
+    if (!rawPath.startsWith('/') || rawPath.includes('\\\\')) fail('project path must be absolute', 41)
+    if (rawPath === '/') fail('project path must not be root', 41)
+    const rawSegments = rawPath.replace(/\\/+$/, '').split('/').slice(1)
+    if (rawSegments.some((segment) => !segment || segment === '.' || segment === '..')) fail('project path must not contain invalid segments', 41)
+    const remoteBase = canonicalDir(mapRemote('/'))
+    const projectLocal = canonicalDir(mapRemote(rawPath))
+    if (!isInside(remoteBase, projectLocal) || projectLocal === remoteBase) fail('project path escapes controlled area', 43)
+    if (hostDirRaw) {
+      if (!hostDirRaw.startsWith('/') && !hostDirRaw.startsWith('~/')) fail('host dir must be absolute', 41)
+      const baseLocal = canonicalDir(mapRemote(hostDirRaw))
+      if (!isInside(baseLocal, projectLocal)) fail('project path escapes host directory', 43)
+    }
+    const topRes = spawnSync('git', ['-C', projectLocal, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' })
+    if (topRes.error) {
+      process.stderr.write('unable to run git: ' + topRes.error.message + '\\n')
+      process.exit(127)
+    }
+    if (topRes.status !== 0) fail('project path is not a git repository', 48)
+    let topReal
+    try { topReal = fs.realpathSync.native(topRes.stdout.trim()) } catch { fail('project path is not a git repository', 48) }
+    if (topReal !== projectLocal) fail('project path is not a git repository root', 48)
+    const branchRes = spawnSync('git', ['-C', projectLocal, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' })
+    let branch = branchRes.status === 0 ? branchRes.stdout.trim() : 'HEAD'
+    if (!branch) branch = 'HEAD'
+    const statusRes = spawnSync('git', ['-C', projectLocal, 'status', '--porcelain=v1', '--branch', '--untracked-files=normal'], { encoding: 'utf8' })
+    if (statusRes.error) {
+      process.stderr.write('unable to run git: ' + statusRes.error.message + '\\n')
+      process.exit(127)
+    }
+    if (statusRes.status !== 0) fail('git status failed', 48)
+    const rel = path.relative(remoteBase, projectLocal)
+    const remoteProjPath = '/' + rel.split(path.sep).filter(Boolean).join('/')
+    process.stdout.write(
+      'OK\\t' + Buffer.from(remoteProjPath, 'utf8').toString('base64') +
+      '\\t' + Buffer.from(branch, 'utf8').toString('base64') + '\\n',
+    )
+    for (const line of statusRes.stdout.split(/\\r?\\n/)) {
+      if (!line) continue
+      process.stdout.write('S\\t' + Buffer.from(line, 'utf8').toString('base64') + '\\n')
+    }
     return
   }
   if (op === 'git-status') {
@@ -312,19 +370,20 @@ if (opMatch) {
     } else if (remoteCommand.startsWith('echo ')) {
       process.stdout.write(remoteCommand.slice(5) + '\\n')
       process.exit(0)
+    } else if (/^cd -- '[^']*' && exec /.test(remoteCommand)) {
+      const cdPath = /^cd -- '([^']*)' && exec /.exec(remoteCommand)[1]
+      try {
+        runFakeShell(canonicalDir(mapRemote(cdPath)))
+      } catch (error) {
+        process.stderr.write(String((error && error.message) || error) + '\\n')
+        process.exit((error && error.exitCode) || 1)
+      }
     } else {
       process.stdout.write('remote-output:' + remoteCommand + '\\n')
       process.exit(0)
     }
   } else {
-    process.stdout.write('fake-ssh ready\\n')
-    process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (chunk) => {
-      process.stdout.write('echo:' + chunk)
-      if (chunk.includes('exit')) process.exit(0)
-    })
-    process.stdin.on('end', () => process.exit(0))
-    process.stdin.resume()
+    runFakeShell()
   }
 }
 `
@@ -382,6 +441,11 @@ async function setup(
   const knownHosts = path.join(root, 'known_hosts')
   const fakeSsh = fakeSshWrapper(root)
   const app: TestApp = Fastify({ logger: false })
+  app.addHook('onRequest', async (request) => {
+    const header = request.headers['x-test-role']
+    const role = Array.isArray(header) ? header[0] : header
+    request.relayAuth = { role: role === 'agent' ? 'agent' : 'operator', token: '' }
+  })
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ApiError) return sendError(reply, error)
     const fastifyError = error as { statusCode?: number; message?: string }
@@ -489,6 +553,19 @@ async function waitForOutput(
     await new Promise((resolve) => setTimeout(resolve, 30))
   }
   throw new Error(`Timed out waiting for output ${needle}; got ${output}`)
+}
+
+async function waitForLogCount(
+  records: () => FakeRecord[],
+  minimum: number,
+  timeoutMs = 3000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (records().length >= minimum) return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`Timed out waiting for ${minimum} ssh log records; got ${records().length}`)
 }
 
 function hasOpt(argv: string[], keyValue: string): boolean {
@@ -1583,4 +1660,603 @@ test('SSH remote git status/branches and worktree add/remove are confined, expli
   assert.ok(!sanitizedGit.body.includes('BEGIN OPENSSH PRIVATE KEY'))
   assert.match(sanitizedGit.json().data.stderr, /redacted-private-key/)
   setMode('ok')
+})
+
+test('SSH remote projects CRUD validates paths, host containment and real git repos with operator/idempotency guards', async (context) => {
+  const env = await setup(context)
+  const { app, db, records, remoteRoot, setMode } = env
+  const hostsBase = '/api/v1/studio/ssh-hosts'
+  const projectsBase = '/api/v1/studio/ssh-projects'
+  const srvDir = remoteLocal(remoteRoot, '/srv')
+  fs.mkdirSync(srvDir, { recursive: true })
+  const repoDir = createTempGitRepo(srvDir, 'app')
+  const outsideDir = remoteLocal(remoteRoot, '/outside')
+  fs.mkdirSync(outsideDir, { recursive: true })
+  const outsideRepo = createTempGitRepo(outsideDir, 'secret')
+  fs.mkdirSync(path.join(srvDir, 'not-repo'), { recursive: true })
+
+  const host1 = (
+    await write(app, 'POST', hostsBase, {
+      name: 'project-host',
+      address: '10.0.0.50',
+      user: 'deploy',
+      auth: 'agent',
+      dir: '/srv',
+    })
+  ).json().data
+  const host2 = (
+    await write(app, 'POST', hostsBase, {
+      name: 'project-host-2',
+      address: '10.0.0.51',
+      user: 'deploy',
+      auth: 'agent',
+      dir: '/srv',
+    })
+  ).json().data
+  const hostNoDir = (
+    await write(app, 'POST', hostsBase, {
+      name: 'project-host-nodir',
+      address: '10.0.0.52',
+      user: 'deploy',
+      auth: 'agent',
+    })
+  ).json().data
+  const projectsUrl = `${hostsBase}/${host1.hostId}/projects`
+
+  const emptyList = await read(app, projectsUrl)
+  assert.equal(emptyList.statusCode, 200, emptyList.body)
+  assert.deepEqual(emptyList.json().data.items, [])
+
+  // Operator token is required for creation; restricted agent token is rejected before spawning.
+  const beforeAgent = records().length
+  const agentCreate = await app.inject({
+    method: 'POST',
+    url: projectsUrl,
+    headers: { 'x-test-role': 'agent', 'idempotency-key': key('agent') },
+    payload: { name: 'App', code: 'app', remotePath: '/srv/app' },
+  })
+  assert.equal(agentCreate.statusCode, 403, agentCreate.body)
+  assert.equal(agentCreate.json().error.code, 'PATH_NOT_ALLOWED')
+  assert.equal(records().length, beforeAgent, 'non-operator create must not spawn ssh')
+
+  const missingKey = await app.inject({
+    method: 'POST',
+    url: projectsUrl,
+    payload: { name: 'App', code: 'app', remotePath: '/srv/app' },
+  })
+  assert.equal(missingKey.statusCode, 400, missingKey.body)
+  assert.equal(missingKey.json().error.code, 'VALIDATION_ERROR')
+  assert.equal(records().length, beforeAgent)
+
+  const missingHost = await write(app, 'POST', `${hostsBase}/HOST-MISSING/projects`, {
+    name: 'App',
+    code: 'app',
+    remotePath: '/srv/app',
+  })
+  assert.equal(missingHost.statusCode, 404, missingHost.body)
+
+  const invalidPaths = [
+    '',
+    'relative/path',
+    '/',
+    '//',
+    '/srv/../etc',
+    '/srv/./app',
+    '/srv//app',
+    '/srv\\app',
+    'C:/srv/app',
+    '/srv/app\nrm -rf /',
+    `/${'x'.repeat(501)}`,
+  ]
+  const beforeInvalid = records().length
+  for (const remotePath of invalidPaths) {
+    const response = await write(app, 'POST', projectsUrl, {
+      name: 'Bad Path',
+      code: 'bad-path',
+      remotePath,
+    })
+    assert.equal(response.statusCode, 400, `${JSON.stringify(remotePath)} => ${response.body}`)
+    assert.equal(response.json().error.code, 'VALIDATION_ERROR')
+  }
+  for (const badCode of ['bad code', '-leading', 'x/y']) {
+    const response = await write(app, 'POST', projectsUrl, {
+      name: 'Bad Code',
+      code: badCode,
+      remotePath: '/srv/app',
+    })
+    assert.equal(response.statusCode, 400, `${badCode} => ${response.body}`)
+  }
+  assert.equal(records().length, beforeInvalid, 'local invalid project input must not spawn ssh')
+
+  // Existing non-git directory is rejected with real remote git validation.
+  const notRepo = await write(app, 'POST', projectsUrl, {
+    name: 'Not Repo',
+    code: 'not-repo',
+    remotePath: '/srv/not-repo',
+  })
+  assert.equal(notRepo.statusCode, 422, notRepo.body)
+  assert.equal(notRepo.json().error.code, 'NOT_A_GIT_REPO')
+  const notRepoRecord = records().at(-1)!
+  assert.equal(notRepoRecord.argv.at(-1), buildRemoteWorkspaceScript('project-validate'))
+  assert.ok(hasOpt(notRepoRecord.argv, 'StrictHostKeyChecking=yes'))
+  assert.ok(!notRepoRecord.argv.join(' ').includes('/srv/not-repo'))
+  const notRepoLines = (notRepoRecord.stdin ?? '').split('\n')
+  assert.equal(Buffer.from(notRepoLines[0]!, 'base64').toString('utf8'), '/srv/not-repo')
+  assert.equal(Buffer.from(notRepoLines[1]!, 'base64').toString('utf8'), '/srv')
+
+  // Path outside configured host.dir is rejected by remote realpath containment.
+  const outsideHost = await write(app, 'POST', projectsUrl, {
+    name: 'Outside',
+    code: 'outside',
+    remotePath: '/outside/secret',
+  })
+  assert.equal(outsideHost.statusCode, 403, outsideHost.body)
+  assert.equal(outsideHost.json().error.code, 'PATH_NOT_ALLOWED')
+  const outsideRecord = records().at(-1)!
+  assert.equal(Buffer.from((outsideRecord.stdin ?? '').split('\n')[1]!, 'base64').toString('utf8'), '/srv')
+
+  // Symlink/junction escape out of host.dir is rejected by remote realpath containment.
+  let symlinkReady = false
+  try {
+    fs.symlinkSync(outsideRepo, path.join(srvDir, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    symlinkReady = true
+  } catch {
+    symlinkReady = false
+  }
+  if (symlinkReady) {
+    const escaped = await write(app, 'POST', projectsUrl, {
+      name: 'Escaped',
+      code: 'escaped',
+      remotePath: '/srv/escape',
+    })
+    assert.equal(escaped.statusCode, 403, escaped.body)
+    assert.equal(escaped.json().error.code, 'PATH_NOT_ALLOWED')
+  }
+
+  // Host without dir can use any controlled absolute repo path.
+  const noDirCreated = await write(app, 'POST', `${hostsBase}/${hostNoDir.hostId}/projects`, {
+    name: 'Outside',
+    code: 'outside',
+    remotePath: '/outside/secret',
+  })
+  assert.equal(noDirCreated.statusCode, 201, noDirCreated.body)
+  assert.equal(noDirCreated.json().data.remotePath, '/outside/secret')
+  assert.equal(noDirCreated.json().data.hostId, hostNoDir.hostId)
+
+  // Validation failures sanitize private key material.
+  setMode('fail-workspace-key')
+  const failedSanitized = await write(app, 'POST', projectsUrl, {
+    name: 'Secret Fail',
+    code: 'secret-fail',
+    remotePath: '/srv/app',
+  })
+  assert.equal(failedSanitized.statusCode, 502, failedSanitized.body)
+  assert.ok(!failedSanitized.body.includes('WSECRETKEYBASE64'))
+  assert.ok(!failedSanitized.body.includes('BEGIN OPENSSH PRIVATE KEY'))
+  assert.match(failedSanitized.body, /redacted-private-key/)
+  setMode('ok')
+
+  // Create valid project with fixed validation script + stdin base64; response carries real branch/status summary.
+  const idem = key('rproj')
+  const beforeCreate = records().length
+  const created = await write(
+    app,
+    'POST',
+    projectsUrl,
+    { name: 'App', code: 'app', remotePath: '/srv/app/' },
+    idem,
+  )
+  assert.equal(created.statusCode, 201, created.body)
+  const project = created.json().data
+  assert.match(project.projectId, /^RPROJ-/)
+  assert.equal(project.id, project.projectId)
+  assert.equal(project.hostId, host1.hostId)
+  assert.equal(project.name, 'App')
+  assert.equal(project.code, 'app')
+  assert.equal(project.remotePath, '/srv/app')
+  assert.equal(project.defaultBranch, 'main')
+  assert.equal(project.enabled, true)
+  assert.equal(project.version, 1)
+  assert.equal(project.status.ok, true)
+  assert.equal(project.status.branch, 'main')
+  assert.equal(project.status.clean, true)
+  assert.deepEqual(project.status.changes, [])
+  assert.equal(records().length, beforeCreate + 1)
+  const createRecord = records().at(-1)!
+  assert.equal(createRecord.argv.at(-1), buildRemoteWorkspaceScript('project-validate'))
+  assert.ok(!createRecord.argv.join(' ').includes('/srv/app'))
+  const createLines = (createRecord.stdin ?? '').split('\n')
+  assert.equal(Buffer.from(createLines[0]!, 'base64').toString('utf8'), '/srv/app')
+  assert.equal(Buffer.from(createLines[1]!, 'base64').toString('utf8'), '/srv')
+
+  // Idempotent replay does not respawn ssh and returns the cached response.
+  const replayed = await write(
+    app,
+    'POST',
+    projectsUrl,
+    { name: 'App', code: 'app', remotePath: '/srv/app/' },
+    idem,
+  )
+  assert.equal(replayed.statusCode, 201, replayed.body)
+  assert.deepEqual(replayed.json().data, project)
+  assert.equal(records().length, beforeCreate + 1)
+
+  // Duplicate name/code per host is rejected before spawning ssh.
+  const countBeforeDup = records().length
+  const duplicateName = await write(app, 'POST', projectsUrl, {
+    name: 'app',
+    code: 'different',
+    remotePath: '/srv/app',
+  })
+  assert.equal(duplicateName.statusCode, 409, duplicateName.body)
+  assert.equal(duplicateName.json().error.code, 'RESOURCE_IN_USE')
+  const duplicateCode = await write(app, 'POST', projectsUrl, {
+    name: 'Different',
+    code: 'APP',
+    remotePath: '/srv/app',
+  })
+  assert.equal(duplicateCode.statusCode, 409, duplicateCode.body)
+  assert.equal(records().length, countBeforeDup)
+
+  // Dirty repository status summary is returned truthfully on create.
+  fs.writeFileSync(path.join(repoDir, 'dirty.txt'), 'dirty\n', 'utf8')
+  const dirtyCreated = await write(app, 'POST', projectsUrl, {
+    name: 'Dirty App',
+    code: 'dirty-app',
+    remotePath: '/srv/app',
+  })
+  assert.equal(dirtyCreated.statusCode, 201, dirtyCreated.body)
+  const dirtyProject = dirtyCreated.json().data
+  assert.equal(dirtyProject.defaultBranch, 'main')
+  assert.equal(dirtyProject.status.clean, false)
+  assert.ok(dirtyProject.status.changes.some((change: any) => change.status === '??' && change.path === 'dirty.txt'))
+  fs.unlinkSync(path.join(repoDir, 'dirty.txt'))
+
+  const listed = await read(app, projectsUrl)
+  assert.equal(listed.statusCode, 200, listed.body)
+  assert.equal(listed.json().data.items.length, 2)
+  const single = await read(app, `${projectsBase}/${project.projectId}`)
+  assert.equal(single.statusCode, 200, single.body)
+  assert.equal(single.json().data.code, 'app')
+  assert.equal((await read(app, `${projectsBase}/RPROJ-MISSING`)).statusCode, 404)
+
+  // PATCH rename and stale version checks.
+  const agentPatch = await app.inject({
+    method: 'PATCH',
+    url: `${projectsBase}/${project.projectId}`,
+    headers: { 'x-test-role': 'agent', 'idempotency-key': key('agent-patch') },
+    payload: { expectedVersion: 1, name: 'Renamed' },
+  })
+  assert.equal(agentPatch.statusCode, 403, agentPatch.body)
+  const countBeforePatch = records().length
+  const patched = await write(app, 'PATCH', `${projectsBase}/${project.projectId}`, {
+    expectedVersion: 1,
+    name: 'App Renamed',
+  })
+  assert.equal(patched.statusCode, 200, patched.body)
+  assert.equal(patched.json().data.name, 'App Renamed')
+  assert.equal(patched.json().data.version, 2)
+  assert.equal(patched.json().data.remotePath, '/srv/app')
+  assert.equal(patched.json().data.defaultBranch, 'main')
+  assert.equal(records().length, countBeforePatch, 'name-only patch must not respawn ssh')
+  const stalePatch = await write(app, 'PATCH', `${projectsBase}/${project.projectId}`, {
+    expectedVersion: 1,
+    name: 'Stale',
+  })
+  assert.equal(stalePatch.statusCode, 409, stalePatch.body)
+  assert.equal(stalePatch.json().error.code, 'VERSION_CONFLICT')
+  const badPathPatch = await write(app, 'PATCH', `${projectsBase}/${project.projectId}`, {
+    expectedVersion: 2,
+    remotePath: '/srv/not-repo',
+  })
+  assert.equal(badPathPatch.statusCode, 422, badPathPatch.body)
+  assert.equal(badPathPatch.json().error.code, 'NOT_A_GIT_REPO')
+
+  // Delete requires operator + idempotency and cleans up rows.
+  const agentDelete = await app.inject({
+    method: 'DELETE',
+    url: `${projectsBase}/${project.projectId}`,
+    headers: { 'x-test-role': 'agent', 'idempotency-key': key('agent-del') },
+    payload: { expectedVersion: 2 },
+  })
+  assert.equal(agentDelete.statusCode, 403, agentDelete.body)
+  const missingDeleteKey = await app.inject({
+    method: 'DELETE',
+    url: `${projectsBase}/${project.projectId}`,
+    payload: { expectedVersion: 2 },
+  })
+  assert.equal(missingDeleteKey.statusCode, 400, missingDeleteKey.body)
+  const deleted = await write(app, 'DELETE', `${projectsBase}/${project.projectId}`, { expectedVersion: 2 })
+  assert.equal(deleted.statusCode, 200, deleted.body)
+  assert.equal(deleted.json().data.removed, true)
+  assert.equal((await read(app, `${projectsBase}/${project.projectId}`)).statusCode, 404)
+  const listAfterDelete = await read(app, projectsUrl)
+  assert.equal(listAfterDelete.json().data.items.length, 1)
+
+  // Deleting a host removes its remote project rows.
+  const hostDelete = await write(app, 'DELETE', `${hostsBase}/${hostNoDir.hostId}`, { expectedVersion: 1 })
+  assert.equal(hostDelete.statusCode, 200, hostDelete.body)
+  const leftover = db
+    .prepare('SELECT COUNT(*) AS count FROM studio_remote_projects WHERE host_id = ?')
+    .get(hostNoDir.hostId) as { count: number }
+  assert.equal(Number(leftover.count), 0)
+  assert.ok(fs.existsSync(outsideRepo))
+})
+
+test('SSH remote project scoping drives fs/git/shell roots, rejects cross-host projectId and cleans up sessions', async (context) => {
+  const env = await setup(context)
+  const { app, db, records, remoteRoot } = env
+  const hostsBase = '/api/v1/studio/ssh-hosts'
+  const projectsBase = '/api/v1/studio/ssh-projects'
+  const srvDir = remoteLocal(remoteRoot, '/srv')
+  fs.mkdirSync(srvDir, { recursive: true })
+  const repoA = createTempGitRepo(srvDir, 'app')
+  fs.mkdirSync(path.join(repoA, 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(repoA, 'readme.txt'), 'repo A readme\n', 'utf8')
+  fs.writeFileSync(path.join(repoA, 'sub', 'nested.txt'), 'nested A\n', 'utf8')
+  const repoB = createTempGitRepo(srvDir, 'other')
+  fs.writeFileSync(path.join(repoB, 'readme.txt'), 'repo B readme\n', 'utf8')
+
+  const host1 = (
+    await write(app, 'POST', hostsBase, {
+      name: 'scope-host',
+      address: '10.0.0.60',
+      user: 'deploy',
+      auth: 'agent',
+      dir: '/srv',
+    })
+  ).json().data
+  const host2 = (
+    await write(app, 'POST', hostsBase, {
+      name: 'scope-host-2',
+      address: '10.0.0.61',
+      user: 'deploy',
+      auth: 'agent',
+      dir: '/srv',
+    })
+  ).json().data
+  const pA = (
+    await write(app, 'POST', `${hostsBase}/${host1.hostId}/projects`, {
+      name: 'Repo A',
+      code: 'repo-a',
+      remotePath: '/srv/app',
+    })
+  ).json().data
+  const pB = (
+    await write(app, 'POST', `${hostsBase}/${host1.hostId}/projects`, {
+      name: 'Repo B',
+      code: 'repo-b',
+      remotePath: '/srv/other',
+    })
+  ).json().data
+  const pC = (
+    await write(app, 'POST', `${hostsBase}/${host2.hostId}/projects`, {
+      name: 'Repo A2',
+      code: 'repo-a2',
+      remotePath: '/srv/app',
+    })
+  ).json().data
+  assert.equal(pA.remotePath, '/srv/app')
+  assert.equal(pB.remotePath, '/srv/other')
+  assert.equal(pC.hostId, host2.hostId)
+
+  const host1Fs = `${hostsBase}/${host1.hostId}/fs`
+  const host2Fs = `${hostsBase}/${host2.hostId}/fs`
+  const host1Git = `${hostsBase}/${host1.hostId}/git`
+  const host2Git = `${hostsBase}/${host2.hostId}/git`
+
+  // Without projectId old host.dir behavior is unchanged (root /srv).
+  const legacyList = await read(app, `${host1Fs}/list`)
+  assert.equal(legacyList.statusCode, 200, legacyList.body)
+  assert.equal(legacyList.json().data.root, '/srv')
+  assert.ok(legacyList.json().data.entries.some((entry: any) => entry.name === 'app' && entry.type === 'dir'))
+
+  // With projectId, fs/git runs with project.remote_path as root, not host.dir.
+  const projectList = await read(app, `${host1Fs}/list?projectId=${encodeURIComponent(pA.projectId)}`)
+  assert.equal(projectList.statusCode, 200, projectList.body)
+  assert.equal(projectList.json().data.root, '/srv/app')
+  assert.ok(projectList.json().data.entries.some((entry: any) => entry.name === 'readme.txt'))
+  const projectListRecord = records().at(-1)!
+  const projectListLines = (projectListRecord.stdin ?? '').split('\n')
+  assert.equal(Buffer.from(projectListLines[0]!, 'base64').toString('utf8'), '/srv/app')
+  assert.equal(Buffer.from(projectListLines[1]!, 'base64').toString('utf8'), '')
+
+  const nestedList = await read(
+    app,
+    `${host1Fs}/list?projectId=${encodeURIComponent(pA.projectId)}&path=sub`,
+  )
+  assert.equal(nestedList.statusCode, 200, nestedList.body)
+  assert.deepEqual(
+    nestedList.json().data.entries.map((entry: any) => entry.path),
+    ['sub/nested.txt'],
+  )
+
+  const readA = await read(
+    app,
+    `${host1Fs}/read?projectId=${encodeURIComponent(pA.projectId)}&path=readme.txt`,
+  )
+  assert.equal(readA.statusCode, 200, readA.body)
+  assert.equal(readA.json().data.content, 'repo A readme\n')
+  assert.equal(readA.json().data.root, '/srv/app')
+  const readRecord = records().at(-1)!
+  assert.equal(Buffer.from((readRecord.stdin ?? '').split('\n')[0]!, 'base64').toString('utf8'), '/srv/app')
+
+  const writeA = await write(app, 'POST', `${host1Fs}/write`, {
+    projectId: pA.projectId,
+    path: 'note.txt',
+    content: 'note in A\n',
+  })
+  assert.equal(writeA.statusCode, 200, writeA.body)
+  assert.equal(writeA.json().data.root, '/srv/app')
+  assert.equal(fs.readFileSync(path.join(repoA, 'note.txt'), 'utf8'), 'note in A\n')
+  const writeRecord = records().at(-1)!
+  assert.equal(Buffer.from((writeRecord.stdin ?? '').split('\n')[0]!, 'base64').toString('utf8'), '/srv/app')
+
+  const writeB = await write(app, 'POST', `${host1Fs}/write`, {
+    projectId: pB.projectId,
+    path: 'other.txt',
+    content: 'note in B\n',
+  })
+  assert.equal(writeB.statusCode, 200, writeB.body)
+  assert.equal(writeB.json().data.root, '/srv/other')
+  assert.equal(fs.readFileSync(path.join(repoB, 'other.txt'), 'utf8'), 'note in B\n')
+  assert.equal(fs.existsSync(path.join(repoA, 'other.txt')), false)
+
+  const statusA = await read(
+    app,
+    `${host1Git}/status?projectId=${encodeURIComponent(pA.projectId)}`,
+  )
+  assert.equal(statusA.statusCode, 200, statusA.body)
+  assert.equal(statusA.json().data.ok, true)
+  assert.equal(statusA.json().data.root, '/srv/app')
+  assert.equal(statusA.json().data.branch, 'main')
+  assert.equal(statusA.json().data.clean, false)
+  assert.ok(statusA.json().data.changes.some((change: any) => change.path === 'note.txt'))
+  const statusRecord = records().at(-1)!
+  assert.equal(Buffer.from((statusRecord.stdin ?? '').split('\n')[0]!, 'base64').toString('utf8'), '/srv/app')
+
+  const branchesA = await read(
+    app,
+    `${host1Git}/branches?projectId=${encodeURIComponent(pA.projectId)}`,
+  )
+  assert.equal(branchesA.statusCode, 200, branchesA.body)
+  assert.equal(branchesA.json().data.root, '/srv/app')
+  assert.equal(branchesA.json().data.current, 'main')
+
+  const worktreesBefore = await read(
+    app,
+    `${host1Git}/worktrees?projectId=${encodeURIComponent(pA.projectId)}`,
+  )
+  assert.equal(worktreesBefore.statusCode, 200, worktreesBefore.body)
+  assert.equal(worktreesBefore.json().data.root, '/srv/app')
+  assert.equal(worktreesBefore.json().data.items.length, 1)
+
+  const addWorktree = await write(app, 'POST', `${host1Git}/worktrees`, {
+    projectId: pA.projectId,
+    path: 'worktrees/feat',
+    mode: 'new',
+    branch: 'feature-scope',
+  })
+  assert.equal(addWorktree.statusCode, 200, addWorktree.body)
+  assert.equal(addWorktree.json().data.ok, true, addWorktree.body)
+  assert.equal(addWorktree.json().data.root, '/srv/app')
+  assert.equal(addWorktree.json().data.path, 'worktrees/feat')
+  assert.ok(fs.existsSync(path.join(repoA, 'worktrees', 'feat')))
+  const addRecord = records().at(-1)!
+  const addLines = (addRecord.stdin ?? '').split('\n')
+  assert.equal(Buffer.from(addLines[0]!, 'base64').toString('utf8'), '/srv/app')
+  assert.equal(Buffer.from(addLines[1]!, 'base64').toString('utf8'), 'worktrees/feat')
+
+  const worktreesAfter = await read(
+    app,
+    `${host1Git}/worktrees?projectId=${encodeURIComponent(pA.projectId)}`,
+  )
+  assert.equal(worktreesAfter.json().data.items.length, 2)
+  assert.ok(worktreesAfter.json().data.items.some((item: any) => item.branch === 'feature-scope'))
+
+  const removeWorktree = await write(app, 'DELETE', `${host1Git}/worktrees`, {
+    projectId: pA.projectId,
+    path: 'worktrees/feat',
+    confirm: true,
+  })
+  assert.equal(removeWorktree.statusCode, 200, removeWorktree.body)
+  assert.equal(removeWorktree.json().data.ok, true, removeWorktree.body)
+  assert.equal(removeWorktree.json().data.root, '/srv/app')
+  assert.equal(fs.existsSync(path.join(repoA, 'worktrees', 'feat')), false)
+
+  // Cross-host projectId rejection happens before spawning ssh for every scoped endpoint.
+  const countBeforeCross = records().length
+  const crossRequests: Array<Promise<any>> = [
+    read(app, `${host2Fs}/list?projectId=${encodeURIComponent(pA.projectId)}`),
+    read(app, `${host2Fs}/read?projectId=${encodeURIComponent(pA.projectId)}&path=readme.txt`),
+    write(app, 'POST', `${host2Fs}/write`, { projectId: pA.projectId, path: 'x.txt', content: 'x' }),
+    read(app, `${host2Git}/status?projectId=${encodeURIComponent(pA.projectId)}`),
+    read(app, `${host2Git}/branches?projectId=${encodeURIComponent(pA.projectId)}`),
+    read(app, `${host2Git}/worktrees?projectId=${encodeURIComponent(pA.projectId)}`),
+    write(app, 'POST', `${host2Git}/worktrees`, {
+      projectId: pA.projectId,
+      path: 'worktrees/cross',
+      mode: 'new',
+      branch: 'cross-branch',
+    }),
+    write(app, 'DELETE', `${host2Git}/worktrees`, {
+      projectId: pA.projectId,
+      path: 'worktrees/cross',
+      confirm: true,
+    }),
+    write(app, 'POST', `${hostsBase}/${host2.hostId}/shell`, { projectId: pA.projectId }),
+  ]
+  for (const response of await Promise.all(crossRequests)) {
+    assert.equal(response.statusCode, 403, response.body)
+    assert.equal(response.json().error.code, 'PATH_NOT_ALLOWED')
+  }
+  assert.equal(records().length, countBeforeCross, 'cross-host projectId must not spawn ssh')
+  const missingProject = await read(app, `${host1Fs}/list?projectId=RPROJ-MISSING`)
+  assert.equal(missingProject.statusCode, 404, missingProject.body)
+  const missingShellProject = await write(app, 'POST', `${hostsBase}/${host1.hostId}/shell`, {
+    projectId: 'RPROJ-MISSING',
+  })
+  assert.equal(missingShellProject.statusCode, 404, missingShellProject.body)
+
+  // Project shell starts with cd to the project path, streams input and reports projectId.
+  const beforeShell = records().length
+  const shellResponse = await write(app, 'POST', `${hostsBase}/${host1.hostId}/shell`, {
+    projectId: pA.projectId,
+  })
+  assert.equal(shellResponse.statusCode, 201, shellResponse.body)
+  const shell = shellResponse.json().data
+  assert.equal(shell.projectId, pA.projectId)
+  await waitForLogCount(records, beforeShell + 1)
+  const shellRecord = records().at(-1)!
+  assert.equal(shellRecord.argv.at(-1), `cd -- '/srv/app' && exec "\${SHELL:-/bin/sh}"`)
+  assert.ok(hasOpt(shellRecord.argv, 'StrictHostKeyChecking=yes'))
+  await waitForOutput(app, shell.sessionId, 0, 'fake-ssh ready')
+  const inputResponse = await write(app, 'POST', `/api/v1/studio/ssh-sessions/${shell.sessionId}/input`, {
+    data: 'pwd\n',
+  })
+  assert.equal(inputResponse.statusCode, 200, inputResponse.body)
+  await waitForOutput(app, shell.sessionId, 0, 'echo:pwd')
+
+  // Shell without projectId preserves old behavior (no cd command).
+  const beforePlainShell = records().length
+  const plainShellResponse = await write(app, 'POST', `${hostsBase}/${host1.hostId}/shell`, {})
+  assert.equal(plainShellResponse.statusCode, 201, plainShellResponse.body)
+  const plainShell = plainShellResponse.json().data
+  assert.equal(plainShell.projectId, null)
+  await waitForLogCount(records, beforePlainShell + 1)
+  const plainRecord = records().at(-1)!
+  assert.equal(plainRecord.argv.at(-1), 'deploy@10.0.0.60')
+  await waitForOutput(app, plainShell.sessionId, 0, 'fake-ssh ready')
+  const closePlain = await write(app, 'POST', `/api/v1/studio/ssh-sessions/${plainShell.sessionId}/close`, {})
+  assert.equal(closePlain.statusCode, 200, closePlain.body)
+
+  // Safe quoting for project shell paths containing single quotes.
+  const quotedArgs = buildSshShellArgs(
+    hostForArgs(),
+    { knownHostsFile: env.knownHosts, connectTimeoutMs: 1000, keyPath: null, platform: process.platform },
+    "/srv/a'b",
+  )
+  assert.equal(quotedArgs.at(-1), `cd -- '/srv/a'\\''b' && exec "\${SHELL:-/bin/sh}"`)
+
+  // Deleting the project closes active project sessions and cleans rows.
+  const deleted = await write(app, 'DELETE', `${projectsBase}/${pA.projectId}`, { expectedVersion: 1 })
+  assert.equal(deleted.statusCode, 200, deleted.body)
+  const sessionAfterDelete = await read(app, `/api/v1/studio/ssh-sessions/${shell.sessionId}`)
+  assert.equal(sessionAfterDelete.statusCode, 200, sessionAfterDelete.body)
+  assert.equal(sessionAfterDelete.json().data.state, 'closed')
+  assert.equal((await read(app, `${projectsBase}/${pA.projectId}`)).statusCode, 404)
+  const afterDeleteFs = await read(app, `${host1Fs}/list?projectId=${encodeURIComponent(pA.projectId)}`)
+  assert.equal(afterDeleteFs.statusCode, 404, afterDeleteFs.body)
+
+  // Host deletion removes remaining project rows for that host.
+  const host2Delete = await write(app, 'DELETE', `${hostsBase}/${host2.hostId}`, { expectedVersion: 1 })
+  assert.equal(host2Delete.statusCode, 200, host2Delete.body)
+  const remainingC = db
+    .prepare('SELECT COUNT(*) AS count FROM studio_remote_projects WHERE id = ?')
+    .get(pC.projectId) as { count: number }
+  assert.equal(Number(remainingC.count), 0)
+  const remainingB = db
+    .prepare('SELECT COUNT(*) AS count FROM studio_remote_projects WHERE id = ?')
+    .get(pB.projectId) as { count: number }
+  assert.equal(Number(remainingB.count), 1)
 })

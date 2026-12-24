@@ -622,6 +622,214 @@ function parseGitLog(stdout: string): Array<{ hash: string; author: string; time
     .filter((commit) => commit.hash.length > 0)
 }
 
+// ---------------------------------------------------------------------------
+// Read-only Git remote metadata (never fetches, pushes, or touches the network)
+// ---------------------------------------------------------------------------
+
+export type GitRemoteProvider = 'github' | 'gitlab' | 'gitea' | 'other'
+export type GitRemoteScheme = 'https' | 'http' | 'ssh' | 'scp' | 'git' | 'local' | 'other'
+
+export interface SafeGitRemoteUrl {
+  url: string | null
+  host: string | null
+  path: string | null
+  port: number | null
+  provider: GitRemoteProvider
+  scheme: GitRemoteScheme
+}
+
+function emptySafeRemote(scheme: GitRemoteScheme): SafeGitRemoteUrl {
+  return { url: null, host: null, path: null, port: null, provider: 'other', scheme }
+}
+
+function isSafeRemoteHost(host: string): boolean {
+  if (!host) return false
+  if (/^\[[0-9A-Fa-f:]+\]$/.test(host)) return true
+  if (host.length > 253) return false
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host)
+}
+
+function normalizeRemoteRepoPath(raw: string, stripGitSuffix: boolean): string | null {
+  let value = raw.split(/[?#]/)[0] ?? ''
+  value = value.replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!value || value.length > 512) return null
+  if (/[\0-\x1f\x7f\\]/.test(value)) return null
+  if (value.startsWith('~')) return null
+  let decoded = value
+  try {
+    decoded = decodeURIComponent(value)
+  } catch {
+    return null
+  }
+  if (/[\0-\x1f\x7f\\]/.test(decoded)) return null
+  const segments = decoded.split('/')
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null
+  if (stripGitSuffix) {
+    const last = segments[segments.length - 1] ?? ''
+    if (!last || /^\.git$/i.test(last)) return null
+    segments[segments.length - 1] = last.replace(/\.git$/i, '')
+    if (!segments[segments.length - 1]) return null
+  }
+  return segments.join('/')
+}
+
+function safeRemoteUserName(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {
+    return null
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(decoded)) return null
+  if (/^(?:gh[pousr]_|github_pat_|glpat-|glcbt-|gldt-|x-access-token$|oauth2$)/i.test(decoded)) {
+    return null
+  }
+  if (/(?:password|passwd|secret|token)/i.test(decoded)) return null
+  return decoded
+}
+
+export function guessGitRemoteProvider(host: string | null | undefined): GitRemoteProvider {
+  const value = (host ?? '').trim().toLowerCase()
+  if (!value) return 'other'
+  const labels = value.split('.')
+  if (value === 'github.com' || labels.includes('github')) return 'github'
+  if (value === 'gitlab.com' || labels.includes('gitlab')) return 'gitlab'
+  if (
+    value === 'codeberg.org' ||
+    value === 'gitea.io' ||
+    labels.includes('gitea') ||
+    labels.includes('forgejo')
+  ) {
+    return 'gitea'
+  }
+  return 'other'
+}
+
+/** Normalize a remote URL to a safe host/path-only form without credentials or query data. */
+export function sanitizeGitRemoteUrl(raw: string): SafeGitRemoteUrl {
+  const input = raw.trim()
+  if (!input || input.length > 2048 || /[\0-\x1f\x7f]/.test(input)) {
+    return emptySafeRemote('other')
+  }
+  const lower = input.toLowerCase()
+  // Local paths, file URLs and git remote helpers are never exposed as web metadata.
+  if (
+    /^[a-z]:[\\/]/.test(input) ||
+    /^[a-z]:$/.test(input) ||
+    input.startsWith('/') ||
+    input.startsWith('\\') ||
+    input.startsWith('./') ||
+    input.startsWith('../') ||
+    lower.startsWith('file:') ||
+    /^[a-z][a-z0-9+.-]*::/.test(input)
+  ) {
+    return emptySafeRemote('local')
+  }
+
+  if (!input.includes('://')) {
+    // SCP-like syntax: [user@]host:path. Single-letter hosts are treated as drives.
+    const match = /^(?:([^@\s/:]+)@)?([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):(.+)$/.exec(input)
+    if (match) {
+      const rawUser = match[1] ?? null
+      const rawHost = (match[2] ?? '').toLowerCase()
+      const rawPath = match[3] ?? ''
+      if (rawHost.length === 1) return emptySafeRemote('local')
+      if (!isSafeRemoteHost(rawHost)) return emptySafeRemote('other')
+      const displayPath = normalizeRemoteRepoPath(rawPath, false)
+      const repoPath = normalizeRemoteRepoPath(rawPath, true)
+      if (!displayPath || !repoPath) return emptySafeRemote('other')
+      const user = safeRemoteUserName(rawUser)
+      return {
+        url: `${user ? `${user}@` : ''}${rawHost}:${displayPath}`,
+        host: rawHost,
+        path: repoPath,
+        port: null,
+        provider: guessGitRemoteProvider(rawHost),
+        scheme: 'scp',
+      }
+    }
+    return emptySafeRemote('local')
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(input)
+  } catch {
+    return emptySafeRemote('other')
+  }
+  const protocol = parsed.protocol.toLowerCase()
+  if (protocol === 'file:') return emptySafeRemote('local')
+  if (protocol !== 'https:' && protocol !== 'http:' && protocol !== 'ssh:' && protocol !== 'git:') {
+    return emptySafeRemote('other')
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (!host || !isSafeRemoteHost(host)) return emptySafeRemote('other')
+  const displayPath = normalizeRemoteRepoPath(parsed.pathname, false)
+  const repoPath = normalizeRemoteRepoPath(parsed.pathname, true)
+  if (!displayPath || !repoPath) return emptySafeRemote('other')
+  const portNumber = parsed.port ? Number(parsed.port) : null
+  const port =
+    portNumber !== null && Number.isInteger(portNumber) && portNumber > 0 && portNumber <= 65535
+      ? portNumber
+      : null
+  const authority = `${host}${port !== null ? `:${port}` : ''}`
+  let url: string
+  let scheme: GitRemoteScheme
+  if (protocol === 'https:' || protocol === 'http:') {
+    scheme = protocol === 'https:' ? 'https' : 'http'
+    // Embedded username/password/token in HTTP(S) URLs is always discarded.
+    url = `${scheme}://${authority}/${displayPath}`
+  } else if (protocol === 'ssh:') {
+    scheme = 'ssh'
+    const user = safeRemoteUserName(parsed.username || null)
+    // Password is always discarded; a safe non-secret username may remain.
+    url = `ssh://${user ? `${user}@` : ''}${authority}/${displayPath}`
+  } else {
+    scheme = 'git'
+    url = `git://${authority}/${displayPath}`
+  }
+  return {
+    url,
+    host,
+    path: repoPath,
+    port,
+    provider: guessGitRemoteProvider(host),
+    scheme,
+  }
+}
+
+interface ParsedGitRemote {
+  name: string
+  rawUrl: string
+}
+
+function parseGitRemoteVerbose(stdout: string): ParsedGitRemote[] {
+  const entries = new Map<string, { fetch?: string; push?: string; order: number }>()
+  let order = 0
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const match = /^(\S+)\t(.+) \((fetch|push)\)$/.exec(line.trimEnd())
+    if (!match) continue
+    const name = match[1] ?? ''
+    const url = match[2] ?? ''
+    if (!name || !url) continue
+    const kind = match[3]
+    let entry = entries.get(name)
+    if (!entry) {
+      entry = { order }
+      order += 1
+      entries.set(name, entry)
+    }
+    if (kind === 'fetch' && entry.fetch === undefined) entry.fetch = url
+    if (kind === 'push' && entry.push === undefined) entry.push = url
+  }
+  return [...entries.entries()]
+    .sort((left, right) => left[1].order - right[1].order)
+    .map(([name, entry]) => ({ name, rawUrl: entry.fetch ?? entry.push ?? '' }))
+    .filter((entry) => entry.rawUrl.length > 0)
+}
+
 function parsePorcelainStatus(raw: string): Array<{ path: string; status: 'modified' | 'added' | 'deleted' | 'untracked' }> {
   const entries = raw.split('\0')
   const files: Array<{ path: string; status: 'modified' | 'added' | 'deleted' | 'untracked' }> = []
@@ -1744,6 +1952,64 @@ export class StudioToolsService {
     }
   }
 
+  private gitRemoteInfo(project: ProjectRow) {
+    const info = this.gitStatusInfo(project)
+    const branchRes = runGitSafe(project.path, ['symbolic-ref', '--short', '-q', 'HEAD'])
+    const localBranch = branchRes.ok ? branchRes.stdout.trim() : ''
+    const remotesRes = runGitSafe(project.path, ['remote', '-v'])
+    const remotes = (remotesRes.ok ? parseGitRemoteVerbose(remotesRes.stdout) : []).map((entry) => {
+      const safe = sanitizeGitRemoteUrl(entry.rawUrl)
+      return { name: entry.name, ...safe }
+    })
+    const primary = remotes.find((entry) => entry.name === 'origin') ?? remotes[0] ?? null
+
+    // No configured upstream is a normal state: report null instead of failing.
+    const upstreamRes = runGitSafe(project.path, [
+      'rev-parse',
+      '--abbrev-ref',
+      '--symbolic-full-name',
+      '@{upstream}',
+    ])
+    const upstreamValue = upstreamRes.ok ? upstreamRes.stdout.trim() : ''
+    const upstream = upstreamValue && !upstreamValue.startsWith('fatal:') ? upstreamValue : null
+    let ahead: number | null = null
+    let behind: number | null = null
+    if (upstream) {
+      const countRes = runGitSafe(project.path, [
+        'rev-list',
+        '--left-right',
+        '--count',
+        '@{upstream}...HEAD',
+      ])
+      if (countRes.ok) {
+        const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(countRes.stdout)
+        if (match) {
+          behind = Number(match[1])
+          ahead = Number(match[2])
+        }
+      }
+    }
+    return {
+      branch: localBranch || info.branch,
+      localBranch: localBranch || null,
+      detached: Boolean(info.head) && !localBranch,
+      head: info.head,
+      remote: primary,
+      remotes,
+      hasRemote: remotes.length > 0,
+      upstream,
+      hasUpstream: upstream !== null,
+      ahead,
+      behind,
+    }
+  }
+
+  gitRemote(conversationId: string, scope: StudioScope) {
+    this.requireConversation(conversationId, false)
+    const project = this.requireGitProject(conversationId, scope)
+    return this.gitRemoteInfo(project)
+  }
+
   private assertGitActionOk(result: GitRunResult, message: string, details: Record<string, unknown> = {}): void {
     if (result.ok) return
     throw new ApiError(
@@ -2148,6 +2414,13 @@ export function registerStudioToolsRoutes(
     }
     reply.header('Cache-Control', 'no-store')
     return ok(tools.gitHistory(id, scope, limit))
+  })
+
+  app.get(`${prefix}/studio/conversations/:id/git/remote`, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const scope = parseGitScopeQuery(id, request.query)
+    reply.header('Cache-Control', 'no-store')
+    return ok(tools.gitRemote(id, scope))
   })
 
   app.post(`${prefix}/studio/conversations/:id/git/actions`, async (request, reply) => {

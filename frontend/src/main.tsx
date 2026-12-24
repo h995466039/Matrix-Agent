@@ -4,6 +4,11 @@ import '@fontsource-variable/instrument-sans'
 import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
+import { initTheme } from './studio/theme'
+
+// Resolve the persisted choice (including live system preference) before the
+// lazy React chunk renders, so the first frame already has the right theme.
+initTheme()
 
 const StudioRoot = lazy(() => import('./studio/StudioRoot'))
 const LegacyRoot = lazy(() => import('./legacyRoot'))
@@ -28,13 +33,6 @@ function isLegacyRoute(): boolean {
   if (!hash || hash === '#' || hash === '#/') return false
   const path = hash.replace(/^#\/?/, '').split('?')[0].split('/')[0]
   return LEGACY_ROUTES.has(path)
-}
-
-try {
-  const storedTheme = window.localStorage.getItem('relay.theme')
-  document.documentElement.dataset.theme = storedTheme === 'light' ? 'light' : 'dark'
-} catch {
-  document.documentElement.dataset.theme = 'dark'
 }
 
 function RootRouter() {

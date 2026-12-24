@@ -179,6 +179,7 @@ export interface SshSession {
   sessionId: string
   hostId: string
   hostName?: string
+  projectId?: string | null
   state: SshSessionState
   pty: false
   limitation?: string
@@ -347,9 +348,51 @@ export interface SshGitWorktreeActionResult {
   removed?: boolean
 }
 
+export interface SshRemoteProjectStatus {
+  ok: boolean
+  branch: string | null
+  detached: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  clean: boolean
+  changes: Array<{ status: string; path: string }>
+}
+
+export interface SshRemoteProject {
+  projectId: string
+  id: string
+  hostId: string
+  name: string
+  code: string
+  remotePath: string
+  defaultBranch: string | null
+  enabled: boolean
+  status: SshRemoteProjectStatus | null
+  version: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface SshRemoteProjectCreateInput {
+  name: string
+  code: string
+  remotePath: string
+  enabled?: boolean
+}
+
+export interface SshRemoteProjectPatchInput {
+  expectedVersion?: number
+  name?: string
+  code?: string
+  remotePath?: string
+  enabled?: boolean
+}
+
 export interface SshGitWorktreeAddInput {
   root?: string
   path: string
+  projectId?: string
   mode?: 'existing' | 'new' | 'detached'
   branch?: string | null
   startPoint?: string | null
@@ -359,10 +402,21 @@ export function sshHostId(host: Pick<SshHost, 'id' | 'hostId'>): string {
   return host.hostId ?? host.id
 }
 
-function workspaceQuery(params: { root?: string | null; path?: string | null }): string {
+export function sshProjectId(project: Pick<SshRemoteProject, 'id' | 'projectId'>): string {
+  return project.projectId ?? project.id
+}
+
+interface WorkspaceQueryParams {
+  root?: string | null
+  path?: string | null
+  projectId?: string | null
+}
+
+function workspaceQuery(params: WorkspaceQueryParams): string {
   const search = new URLSearchParams()
   if (params.root) search.set('root', params.root)
   if (params.path) search.set('path', params.path)
+  if (params.projectId) search.set('projectId', params.projectId)
   const query = search.toString()
   return query ? `?${query}` : ''
 }
@@ -392,6 +446,32 @@ export const sshApi = {
     return write<SshTestResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/test`, { expectedVersion })
   },
 
+  listRemoteProjects(hostId: string): Promise<{ items: SshRemoteProject[] }> {
+    return request<{ items: SshRemoteProject[] }>(`/studio/ssh-hosts/${enc(hostId)}/projects`)
+  },
+
+  createRemoteProject(hostId: string, body: SshRemoteProjectCreateInput): Promise<SshRemoteProject> {
+    return write<SshRemoteProject>('POST', `/studio/ssh-hosts/${enc(hostId)}/projects`, body)
+  },
+
+  updateRemoteProject(
+    projectId: string,
+    body: SshRemoteProjectPatchInput,
+  ): Promise<SshRemoteProject> {
+    return write<SshRemoteProject>('PATCH', `/studio/ssh-projects/${enc(projectId)}`, body)
+  },
+
+  deleteRemoteProject(
+    projectId: string,
+    expectedVersion?: number,
+  ): Promise<{ removed: boolean; projectId?: string }> {
+    return write<{ removed: boolean; projectId?: string }>(
+      'DELETE',
+      `/studio/ssh-projects/${enc(projectId)}`,
+      expectedVersion === undefined ? {} : { expectedVersion },
+    )
+  },
+
   execRemote(
     hostId: string,
     body: { command: string; cwd?: string; timeoutMs?: number },
@@ -399,8 +479,12 @@ export const sshApi = {
     return write<SshExecResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/exec`, body)
   },
 
-  createShell(hostId: string): Promise<SshSession> {
-    return write<SshSession>('POST', `/studio/ssh-hosts/${enc(hostId)}/shell`, {})
+  createShell(hostId: string, projectId?: string | null): Promise<SshSession> {
+    return write<SshSession>(
+      'POST',
+      `/studio/ssh-hosts/${enc(hostId)}/shell`,
+      projectId ? { projectId } : {},
+    )
   },
 
   listShells(hostId: string): Promise<{ items: SshSession[] }> {
@@ -435,30 +519,36 @@ export const sshApi = {
     return write<SshForward & { removed: boolean }>('DELETE', `/studio/ssh-forwards/${enc(forwardId)}`)
   },
 
-  listRemoteFiles(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshFsListResult> {
+  listRemoteFiles(hostId: string, params: WorkspaceQueryParams = {}): Promise<SshFsListResult> {
     return request<SshFsListResult>(`/studio/ssh-hosts/${enc(hostId)}/fs/list${workspaceQuery(params)}`)
   },
 
-  readRemoteFile(hostId: string, params: { root?: string; path: string }): Promise<SshFsFileResult> {
+  readRemoteFile(hostId: string, params: { root?: string; path: string; projectId?: string }): Promise<SshFsFileResult> {
     return request<SshFsFileResult>(`/studio/ssh-hosts/${enc(hostId)}/fs/read${workspaceQuery(params)}`)
   },
 
   writeRemoteFile(
     hostId: string,
-    body: { root?: string; path: string; content: string; expectedSha256?: string | null },
+    body: {
+      root?: string
+      path: string
+      content: string
+      expectedSha256?: string | null
+      projectId?: string
+    },
   ): Promise<SshFsWriteResult> {
     return write<SshFsWriteResult>('POST', `/studio/ssh-hosts/${enc(hostId)}/fs/write`, body)
   },
 
-  getGitStatus(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshGitStatusResult> {
+  getGitStatus(hostId: string, params: WorkspaceQueryParams = {}): Promise<SshGitStatusResult> {
     return request<SshGitStatusResult>(`/studio/ssh-hosts/${enc(hostId)}/git/status${workspaceQuery(params)}`)
   },
 
-  getGitBranches(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshGitBranchesResult> {
+  getGitBranches(hostId: string, params: WorkspaceQueryParams = {}): Promise<SshGitBranchesResult> {
     return request<SshGitBranchesResult>(`/studio/ssh-hosts/${enc(hostId)}/git/branches${workspaceQuery(params)}`)
   },
 
-  listGitWorktrees(hostId: string, params: { root?: string; path?: string } = {}): Promise<SshGitWorktreeListResult> {
+  listGitWorktrees(hostId: string, params: WorkspaceQueryParams = {}): Promise<SshGitWorktreeListResult> {
     return request<SshGitWorktreeListResult>(`/studio/ssh-hosts/${enc(hostId)}/git/worktrees${workspaceQuery(params)}`)
   },
 
@@ -468,7 +558,7 @@ export const sshApi = {
 
   removeGitWorktree(
     hostId: string,
-    body: { root?: string; path: string; confirm: boolean },
+    body: { root?: string; path: string; confirm: boolean; projectId?: string },
   ): Promise<SshGitWorktreeActionResult> {
     return write<SshGitWorktreeActionResult>('DELETE', `/studio/ssh-hosts/${enc(hostId)}/git/worktrees`, body)
   },

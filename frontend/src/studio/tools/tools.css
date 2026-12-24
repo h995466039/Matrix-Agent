@@ -1688,3 +1688,93 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Read-only remote / PR readiness card */
+
+.mt .mt-remote-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mt .mt-remote-row,
+.mt .mt-remote-url {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-width: 0;
+}
+
+.mt .mt-remote-url {
+  align-items: flex-start;
+}
+
+.mt .mt-remote-row > .mt-meta-text,
+.mt .mt-remote-url > .mt-meta-text {
+  flex: none;
+}
+
+.mt .mt-remote-url > .mt-code,
+.mt .mt-remote-link__meta > .mt-code {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mt .mt-remote-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+/* Long branch names wrap inside the compact remote card instead of being clipped. */
+.mt .mt-remote-row > .mt-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  line-height: 1.5;
+}
+
+.mt .mt-remote-link {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+
+.mt .mt-remote-link__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mt .mt-remote-link__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mt .mt-remote-link__actions .mt-btn {
+  padding-inline: 8px;
+}
+
+@container mt (max-width: 360px) {
+  .mt .mt-remote-link__actions .mt-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}

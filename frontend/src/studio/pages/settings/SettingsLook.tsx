@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore, useState } from 'react'
 import { Check } from 'lucide-react'
 import type { StudioFontScale } from '../../types'
 import { useStudio, useStudioActions } from '../../store'
+import {
+  getThemeChoice,
+  setStoredThemeChoice,
+  subscribeTheme,
+  type ThemeChoice,
+} from '../../theme'
 import { PrefRow, PrefSection, PrefSwitch, usePersistentBoolean } from '../ui'
 
-type ThemeChoice = 'light' | 'dark' | 'system'
-
-const THEME_CHOICE_KEY = 'matrix.studio.themeChoice'
 const REDUCED_MOTION_KEY = 'matrix.studio.reducedMotion'
 
 const THEMES: Array<{ value: ThemeChoice; label: string }> = [
@@ -21,22 +24,8 @@ const FONT_SCALE_OPTIONS: Array<{ value: StudioFontScale; label: string }> = [
   { value: 'large', label: '大' },
 ]
 
-function readThemeChoice(): ThemeChoice | null {
-  try {
-    const raw = window.localStorage.getItem(THEME_CHOICE_KEY)
-    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw
-  } catch {
-    // storage unavailable
-  }
-  return null
-}
-
-function writeThemeChoice(choice: ThemeChoice): void {
-  try {
-    window.localStorage.setItem(THEME_CHOICE_KEY, choice)
-  } catch {
-    // storage unavailable
-  }
+function chooseTheme(next: ThemeChoice) {
+  setStoredThemeChoice(next)
 }
 
 function ThemePreview({ skin }: { skin: 'light' | 'dark' }) {
@@ -53,7 +42,7 @@ export function LookSettings() {
   const actions = useStudioActions()
   const theme = useStudio((s) => s.theme)
   const fontScale = useStudio((s) => s.fontScale)
-  const [choice, setChoice] = useState<ThemeChoice>(() => readThemeChoice() ?? theme)
+  const choice = useSyncExternalStore(subscribeTheme, getThemeChoice, getThemeChoice)
   const [systemDark, setSystemDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
   )
@@ -70,11 +59,6 @@ export function LookSettings() {
   }, [])
 
   useEffect(() => {
-    if (choice !== 'system') return
-    actions.setTheme(systemDark ? 'dark' : 'light')
-  }, [choice, systemDark, actions])
-
-  useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)')
     const update = () => setSystemReduced(media.matches)
     media.addEventListener('change', update)
@@ -88,12 +72,6 @@ export function LookSettings() {
     else root.removeAttribute('data-reduce-motion')
     root.dataset.motion = active ? 'reduced' : 'full'
   }, [reduced, systemReduced])
-
-  const chooseTheme = (next: ThemeChoice) => {
-    setChoice(next)
-    writeThemeChoice(next)
-    if (next !== 'system') actions.setTheme(next)
-  }
 
   return (
     <>

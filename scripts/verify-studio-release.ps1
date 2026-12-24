@@ -7,7 +7,8 @@ Checks, without extracting or launching the application:
     on the archive size and SHA-256
   - archive/package naming, product name and version consistency
   - ZIP entry layout stays inside the single expected top-level folder
-  - required EXE, Node, backend, frontend and portable.json entries exist
+  - required EXE, Node, backend, frontend, CLI, matrix.cmd and portable.json
+    entries exist
   - runtime data folders (data, logs, webview) and .env entries are rejected
   - the executable SHA-256 matches the manifest
   - the executable Authenticode signature is checked using a temporary copy
@@ -286,7 +287,12 @@ try {
     $requiredFiles = @(
         'Matrix Agent.exe',
         'portable.json',
+        'matrix.cmd',
         'relay/node/node.exe',
+        'relay/cli/package.json',
+        'relay/cli/bin/matrix.mjs',
+        'relay/cli/cli/main.mjs',
+        'relay/cli/docs/STUDIO_CLI.zh-CN.md',
         'relay/backend/package.json',
         'relay/backend/dist/server.js',
         'relay/backend/scripts/start-local.mjs',
@@ -328,7 +334,7 @@ try {
     Assert-True -Condition ([string]$portableArch -ceq $arch) -Message "portable.json arch '$portableArch' does not match package arch '$arch'."
     Assert-True -Condition (($portableFlag -is [bool]) -and $portableFlag) -Message "portable.json portable must be boolean true."
 
-    Write-Output "[PASS] ZIP layout and required executable/runtime/backend/frontend/portable.json entries are present."
+    Write-Output "[PASS] ZIP layout and required executable/runtime/backend/frontend/CLI/matrix.cmd/portable.json entries are present."
     Write-Output "[PASS] portable.json product/version/platform/portable marker matches the manifest."
 
     $exeRelative = 'Matrix Agent.exe'

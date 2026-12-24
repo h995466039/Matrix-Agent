@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   CircleAlert,
   CircleCheck,
+  Copy,
   FileText,
   Folder,
+  FolderPlus,
   GitBranch,
   Link2,
   LoaderCircle,
@@ -16,12 +18,14 @@ import {
   Server,
   Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react'
 import {
   sshApi,
   sshErrorText,
   sshHostId,
+  sshProjectId,
   type SshForward,
   type SshForwardMode,
   type SshFsEntry,
@@ -29,6 +33,7 @@ import {
   type SshGitStatusResult,
   type SshGitWorktreeListResult,
   type SshHost,
+  type SshRemoteProject,
   type SshSession,
   type SshSessionState,
   type SshTestResult,
@@ -150,12 +155,61 @@ function relativeWorktreePath(root: string, target: string): string | null {
   return rel
 }
 
+function joinRemotePath(root: string, relative: string): string {
+  const base = root.trim().replace(/\/+$/, '')
+  const tail = relative.trim().replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!base) return tail ? `/${tail}` : '/'
+  if (!tail) return base
+  return `${base}/${tail}`
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall through to the legacy copy path
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.top = '-1000px'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const copied = document.execCommand('copy')
+    document.body.removeChild(area)
+    return copied
+  } catch {
+    return false
+  }
+}
+
 export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = {}) {
   const [hosts, setHosts] = useState<SshHost[]>([])
   const [hostsLoading, setHostsLoading] = useState(false)
   const [hostsError, setHostsError] = useState<string | null>(null)
   const [selectedHostId, setSelectedHostId] = useState('')
   const [testState, setTestState] = useState<{ busy?: boolean; result?: SshTestResult; error?: string }>({})
+
+  const [projects, setProjects] = useState<SshRemoteProject[]>([])
+  const [projectsLoading, setProjectsLoading] = useState(false)
+  const [projectsError, setProjectsError] = useState<string | null>(null)
+  const [selectedProjectId, setSelectedProjectId] = useState('')
+  const [projectFormOpen, setProjectFormOpen] = useState(false)
+  const [projectName, setProjectName] = useState('')
+  const [projectCode, setProjectCode] = useState('')
+  const [projectPath, setProjectPath] = useState('')
+  const [projectSaving, setProjectSaving] = useState(false)
+  const [projectFormError, setProjectFormError] = useState<string | null>(null)
+  const [projectDeleteBusy, setProjectDeleteBusy] = useState(false)
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false)
+  const [createdWorktree, setCreatedWorktree] = useState<{ rel: string; remotePath: string } | null>(null)
+  const [copyNotice, setCopyNotice] = useState<string | null>(null)
 
   const [tab, setTab] = useState<WorkbenchTab>('terminal')
   const [session, setSession] = useState<SshSession | null>(null)
@@ -212,6 +266,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   const fileOpenSeq = useRef(0)
   const gitSeq = useRef(0)
   const forwardSeq = useRef(0)
+  const projectSeq = useRef(0)
 
   const loadHosts = useCallback(async () => {
     const seq = ++requestSeq.current
@@ -253,10 +308,68 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   const selectedHostKey = selectedHost ? sshHostId(selectedHost) : ''
   const selectedHostDir = selectedHost?.dir ?? ''
 
+  const loadProjects = useCallback(async (hostKey: string) => {
+    if (!hostKey) return
+    const seq = ++projectSeq.current
+    setProjectsLoading(true)
+    setProjectsError(null)
+    try {
+      const result = await sshApi.listRemoteProjects(hostKey)
+      if (seq !== projectSeq.current) return
+      const items = Array.isArray(result.items) ? result.items : []
+      setProjects(items)
+      setSelectedProjectId((prev) =>
+        prev && items.some((project) => sshProjectId(project) === prev) ? prev : '',
+      )
+    } catch (caught) {
+      if (seq !== projectSeq.current) return
+      setProjectsError(sshErrorText(caught))
+      setProjects([])
+      setSelectedProjectId('')
+    } finally {
+      if (seq === projectSeq.current) setProjectsLoading(false)
+    }
+  }, [])
+
+  const selectedProject = useMemo(() => {
+    if (!selectedProjectId) return null
+    return (
+      projects.find(
+        (project) =>
+          sshProjectId(project) === selectedProjectId && project.hostId === selectedHostKey,
+      ) ?? null
+    )
+  }, [projects, selectedHostKey, selectedProjectId])
+  const selectedProjectKey = selectedProject ? sshProjectId(selectedProject) : ''
+  const effectiveRoot = selectedProject ? selectedProject.remotePath : selectedHostDir
+
   useEffect(() => {
     setTestState({})
     setError(null)
   }, [selectedHostKey])
+
+  // Reset project selection when the host changes, then load that host's projects.
+  useEffect(() => {
+    projectSeq.current += 1
+    setProjects([])
+    setSelectedProjectId('')
+    setProjectsError(null)
+    setProjectsLoading(false)
+    setProjectFormOpen(false)
+    setProjectFormError(null)
+    setProjectName('')
+    setProjectCode('')
+    setProjectPath('')
+    setProjectDeleteBusy(false)
+    setConfirmDeleteProject(false)
+    setCreatedWorktree(null)
+    setCopyNotice(null)
+    if (!selectedHostKey) return
+    void loadProjects(selectedHostKey)
+    return () => {
+      projectSeq.current += 1
+    }
+  }, [selectedHostKey, loadProjects])
 
   // Poll incremental terminal output while a session is open.
   useEffect(() => {
@@ -319,6 +432,103 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     setError(null)
   }
 
+  const closeActiveSessionForSwitch = () => {
+    const id = sessionIdRef.current
+    if (activeRef.current && id) {
+      activeRef.current = false
+      void sshApi.closeSession(id).catch(() => undefined)
+    }
+  }
+
+  const selectProject = (nextId: string) => {
+    if (nextId === selectedProjectId) return
+    closeActiveSessionForSwitch()
+    resetSessionView()
+    setSelectedProjectId(nextId)
+    setConfirmDeleteProject(false)
+    setCreatedWorktree(null)
+    setCopyNotice(null)
+    setProjectFormOpen(false)
+    setProjectFormError(null)
+  }
+
+  const submitProject = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedHost || projectSaving) return
+    const name = projectName.trim()
+    const code = projectCode.trim()
+    const remotePath = projectPath.trim()
+    if (!name || !code || !remotePath) {
+      setProjectFormError('请填写项目名称、项目代码和远程路径。')
+      return
+    }
+    if (!remotePath.startsWith('/') || remotePath.includes('\\')) {
+      setProjectFormError('远程路径必须是绝对的 POSIX 路径（以 / 开头，不能包含反斜杠）。')
+      return
+    }
+    setProjectSaving(true)
+    setProjectFormError(null)
+    setProjectsError(null)
+    try {
+      const created = await sshApi.createRemoteProject(selectedHostKey, { name, code, remotePath })
+      const createdId = sshProjectId(created)
+      setProjects((prev) => {
+        const rest = prev.filter((project) => sshProjectId(project) !== createdId)
+        return [...rest, created].toSorted((left, right) =>
+          left.name.localeCompare(right.name, 'zh-Hans-CN'),
+        )
+      })
+      selectProject(createdId)
+      setProjectName('')
+      setProjectCode('')
+      setProjectPath('')
+    } catch (caught) {
+      setProjectFormError(sshErrorText(caught))
+    } finally {
+      setProjectSaving(false)
+    }
+  }
+
+  const deleteSelectedProject = async () => {
+    if (!selectedHost || !selectedProject || projectDeleteBusy) return
+    if (!confirmDeleteProject) {
+      setConfirmDeleteProject(true)
+      return
+    }
+    setProjectDeleteBusy(true)
+    setProjectsError(null)
+    try {
+      await sshApi.deleteRemoteProject(sshProjectId(selectedProject), selectedProject.version)
+      closeActiveSessionForSwitch()
+      resetSessionView()
+      setSelectedProjectId('')
+      setConfirmDeleteProject(false)
+      setCreatedWorktree(null)
+      setCopyNotice(null)
+      setProjects((prev) =>
+        prev.filter((project) => sshProjectId(project) !== sshProjectId(selectedProject)),
+      )
+    } catch (caught) {
+      setProjectsError(sshErrorText(caught))
+      setConfirmDeleteProject(false)
+    } finally {
+      setProjectDeleteBusy(false)
+    }
+  }
+
+  const copyRemotePath = async (remotePath: string) => {
+    const copied = await copyTextToClipboard(remotePath)
+    setCopyNotice(copied ? `已复制远程路径：${remotePath}` : `复制失败，请手动选择路径：${remotePath}`)
+  }
+
+  const openWorktreeInFiles = (relPath: string) => {
+    setTab('files')
+    setOpenFile(null)
+    setFileEditing(false)
+    setFileError(null)
+    void loadDirectory(relPath, effectiveRoot)
+  }
+
   const testHost = async () => {
     if (!selectedHost || testState.busy) return
     const id = sshHostId(selectedHost)
@@ -343,7 +553,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     setError(null)
     resetSessionView()
     try {
-      const created = await sshApi.createShell(id)
+      const created = await sshApi.createShell(id, selectedProjectKey || undefined)
       sessionIdRef.current = created.sessionId
       cursorRef.current = created.next ?? 0
       activeRef.current = isActiveState(created.state)
@@ -412,13 +622,14 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     if (!selectedHost) return
     const seq = ++fileListSeq.current
     const hostIdValue = sshHostId(selectedHost)
+    const projectId = selectedProjectKey
     const root = (rootOverride ?? workspaceRoot).trim()
     setFilePath(dirPath)
     setFileListLoading(true)
     setFileListError(null)
     try {
       const result = await sshApi.listRemoteFiles(hostIdValue, {
-        ...(root ? { root } : {}),
+        ...(projectId ? { projectId } : root ? { root } : {}),
         ...(dirPath ? { path: dirPath } : {}),
       })
       if (seq !== fileListSeq.current) return
@@ -439,13 +650,14 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     if (!selectedHost) return
     const seq = ++fileOpenSeq.current
     const hostIdValue = sshHostId(selectedHost)
+    const projectId = selectedProjectKey
     const root = (rootOverride ?? workspaceRoot).trim()
     setFileOpenLoading(true)
     setFileError(null)
     setFileNotice(null)
     try {
       const result = await sshApi.readRemoteFile(hostIdValue, {
-        ...(root ? { root } : {}),
+        ...(projectId ? { projectId } : root ? { root } : {}),
         path: pathValue,
       })
       if (seq !== fileOpenSeq.current) return
@@ -499,7 +711,11 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     setFileNotice(null)
     try {
       const result = await sshApi.writeRemoteFile(sshHostId(selectedHost), {
-        ...(openFile.root ? { root: openFile.root } : {}),
+        ...(selectedProjectKey
+          ? { projectId: selectedProjectKey }
+          : openFile.root
+            ? { root: openFile.root }
+            : {}),
         path: openFile.path,
         content: openFile.content,
         expectedSha256: openFile.sha256,
@@ -531,7 +747,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     const seq = ++gitSeq.current
     const hostIdValue = sshHostId(selectedHost)
     const root = (rootOverride ?? workspaceRoot).trim()
-    const params = root ? { root } : {}
+    const params = selectedProjectKey ? { projectId: selectedProjectKey } : root ? { root } : {}
     setGitLoading(true)
     setGitError(null)
     try {
@@ -575,19 +791,23 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     try {
       const root = workspaceRoot.trim()
       const result = await sshApi.addGitWorktree(sshHostId(selectedHost), {
-        ...(root ? { root } : {}),
+        ...(selectedProjectKey ? { projectId: selectedProjectKey } : root ? { root } : {}),
         path: pathValue,
         mode: wtMode,
         ...(wtMode === 'detached' ? {} : { branch: branchValue }),
         ...(startValue ? { startPoint: startValue } : {}),
       })
       if (!result.ok) {
+        setCreatedWorktree(null)
         setGitActionError(
           `git worktree add 失败（exit ${String(result.exitCode ?? result.state)}）：${result.stderr || result.stdout || result.state}`,
         )
       } else {
+        const baseRoot = (result.root || gitStatus?.root || workspaceRoot || effectiveRoot).trim()
+        const remotePath = joinRemotePath(baseRoot, result.path)
+        setCreatedWorktree({ rel: result.path, remotePath })
         setGitActionOk(
-          `已创建工作树 ${result.path}${result.stdout.trim() ? `：${result.stdout.trim()}` : ''}`,
+          `已创建工作树 ${result.path}（远程路径 ${remotePath}）${result.stdout.trim() ? `：${result.stdout.trim()}` : ''}`,
         )
         setWtPath('worktrees/')
         setWtBranch('')
@@ -609,7 +829,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     try {
       const root = (gitStatus?.root || workspaceRoot).trim()
       const result = await sshApi.removeGitWorktree(sshHostId(selectedHost), {
-        ...(root ? { root } : {}),
+        ...(selectedProjectKey ? { projectId: selectedProjectKey } : root ? { root } : {}),
         path: relPath,
         confirm: true,
       })
@@ -619,6 +839,7 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
         )
       } else {
         setGitActionOk(`已移除工作树 ${result.path}`)
+        if (createdWorktree?.rel === relPath) setCreatedWorktree(null)
       }
       setConfirmRemove(null)
       await loadGit()
@@ -692,14 +913,14 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
   const selectTab = (next: WorkbenchTab) => {
     setTab(next)
     if (!selectedHost) return
-    if (next === 'files') void loadDirectory(filePath, workspaceRoot)
-    else if (next === 'git') void loadGit(workspaceRoot)
+    if (next === 'files') void loadDirectory(filePath, effectiveRoot)
+    else if (next === 'git') void loadGit(effectiveRoot)
     else if (next === 'forwards') void loadForwards()
   }
 
-  // Reset the workspace slice when the chosen host/root changes; load the active tab.
+  // Reset the workspace slice when the chosen host/project/root changes; load the active tab.
   useEffect(() => {
-    setWorkspaceRoot(selectedHostDir)
+    setWorkspaceRoot(effectiveRoot)
     setFilePath('')
     setFileEntries([])
     setFileListRoot('')
@@ -720,16 +941,21 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     setGitActionOk(null)
     setGitLoading(false)
     setConfirmRemove(null)
+    setWtPath('worktrees/')
+    setWtBranch('')
+    setWtStart('')
+    setCreatedWorktree(null)
+    setCopyNotice(null)
     setForwards([])
     setForwardError(null)
     setForwardLoading(false)
     if (!selectedHost) return
-    if (tab === 'files') void loadDirectory('', selectedHostDir)
-    else if (tab === 'git') void loadGit(selectedHostDir)
+    if (tab === 'files') void loadDirectory('', effectiveRoot)
+    else if (tab === 'git') void loadGit(effectiveRoot)
     else if (tab === 'forwards') void loadForwards()
-    // Intentionally keyed by host identity/dir; manual root edits load on action.
+    // Intentionally keyed by host/project/root identity; manual root edits load on action.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedHostKey, selectedHostDir])
+  }, [selectedHostKey, selectedHostDir, selectedProjectKey, effectiveRoot])
 
   const state = session?.state ?? (connecting ? 'starting' : error ? 'failed' : 'idle')
   const active = isActiveState(session?.state)
@@ -768,10 +994,12 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
     return '尚未连接。选择主机后点击「连接 / 新会话」；输出仅来自真实 ssh 子进程，不会伪造。'
   })()
 
-  const workspaceRootPlaceholder = selectedHost?.dir
-    ? `留空使用主机默认目录 ${selectedHost.dir}`
-    : '例如 /srv/app（主机未配置默认目录时必须填写）'
-  const gitRootBase = (gitStatus?.root || workspaceRoot || selectedHostDir).trim()
+  const workspaceRootPlaceholder = selectedProject
+    ? `项目远程路径 ${selectedProject.remotePath}`
+    : selectedHost?.dir
+      ? `留空使用主机默认目录 ${selectedHost.dir}`
+      : '例如 /srv/app（主机未配置默认目录时必须填写）'
+  const gitRootBase = (gitStatus?.root || workspaceRoot || effectiveRoot).trim()
   const canUseWorkspace = Boolean(selectedHost)
 
   return (
@@ -908,6 +1136,202 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
         </div>
       ) : null}
 
+      {selectedHost ? (
+        <section className="ssh-projects" aria-label="远程项目">
+          <div className="ssh-projects__head">
+            <FolderPlus size={14} aria-hidden="true" />
+            <strong className="ssh-projects__title">远程项目</strong>
+            <label className="ssh-projects__pick">
+              <span className="mt-sr-only">选择远程项目</span>
+              <select
+                className="mt-select"
+                aria-label="选择远程项目"
+                value={selectedProjectKey}
+                onChange={(event) => selectProject(event.target.value)}
+                disabled={projectsLoading || projectDeleteBusy}
+              >
+                <option value="">不指定项目（使用主机默认目录）</option>
+                {projects.map((project) => (
+                  <option key={sshProjectId(project)} value={sshProjectId(project)}>
+                    {project.name} · {project.code}
+                    {project.defaultBranch ? ` · ${project.defaultBranch}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="mt-grow" />
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => selectedHostKey && void loadProjects(selectedHostKey)}
+              disabled={projectsLoading || !selectedHostKey}
+            >
+              <RefreshCw
+                size={14}
+                className={projectsLoading ? 'mt-spin' : undefined}
+                aria-hidden="true"
+              />{' '}
+              刷新项目
+            </button>
+            <button
+              type="button"
+              className="mt-btn"
+              onClick={() => {
+                setProjectFormOpen((open) => !open)
+                setProjectFormError(null)
+              }}
+              disabled={projectsLoading || projectDeleteBusy}
+              aria-expanded={projectFormOpen}
+            >
+              <FolderPlus size={14} aria-hidden="true" /> {projectFormOpen ? '收起表单' : '添加项目'}
+            </button>
+            {selectedProject ? (
+              <button
+                type="button"
+                className={`mt-btn${confirmDeleteProject ? ' mt-btn-danger' : ''}`}
+                onClick={() => void deleteSelectedProject()}
+                onBlur={() => {
+                  if (!projectDeleteBusy) setConfirmDeleteProject(false)
+                }}
+                disabled={projectDeleteBusy}
+                title={
+                  confirmDeleteProject
+                    ? '再次点击确认删除该项目（活动项目终端会被关闭）'
+                    : '删除当前选中的远程项目'
+                }
+              >
+                {projectDeleteBusy ? (
+                  <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 size={14} aria-hidden="true" />
+                )}
+                {confirmDeleteProject ? '确认删除项目' : '删除项目'}
+              </button>
+            ) : null}
+          </div>
+
+          {projectsError ? (
+            <div className="ssh-workbench__notice is-error" role="alert">
+              <CircleAlert size={14} aria-hidden="true" />
+              <span>远程项目请求失败：{projectsError}</span>
+            </div>
+          ) : null}
+
+          {selectedProject ? (
+            <div className="ssh-projects__meta">
+              <code className="ssh-projects__path">{selectedProject.remotePath}</code>
+              <span>
+                默认分支 {selectedProject.defaultBranch ?? '（detached / 未提交）'}
+              </span>
+              {selectedProject.status ? (
+                <span
+                  className={`ssh-state-pill is-${
+                    selectedProject.status.ok
+                      ? selectedProject.status.clean
+                        ? 'ok'
+                        : 'warn'
+                      : 'error'
+                  }`}
+                >
+                  {selectedProject.status.clean
+                    ? '工作区干净'
+                    : `${selectedProject.status.changes.length} 项变更`}
+                </span>
+              ) : null}
+              <span>文件 / Git / 终端 / 工作树均以此项目路径为根</span>
+            </div>
+          ) : (
+            <div className="ssh-projects__hint">
+              未选择项目时沿用主机默认目录 {selectedHost.dir || '（未配置）'}；选择项目后文件、Git 工作树和终端均以项目远程路径为根。
+            </div>
+          )}
+
+          {projectFormOpen ? (
+            <form className="ssh-project-form" onSubmit={(event) => void submitProject(event)}>
+              <label className="ssh-root-field">
+                <span>项目名称 *</span>
+                <input
+                  className="mt-input"
+                  value={projectName}
+                  onChange={(event) => setProjectName(event.target.value)}
+                  placeholder="例如 主服务"
+                  aria-label="项目名称"
+                  disabled={projectSaving}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="ssh-root-field">
+                <span>项目代码 *</span>
+                <input
+                  className="mt-input"
+                  value={projectCode}
+                  onChange={(event) => setProjectCode(event.target.value)}
+                  placeholder="例如 app"
+                  aria-label="项目代码"
+                  disabled={projectSaving}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="ssh-root-field ssh-project-form__path">
+                <span>远程路径（绝对 POSIX 路径）*</span>
+                <input
+                  className="mt-input"
+                  value={projectPath}
+                  onChange={(event) => setProjectPath(event.target.value)}
+                  placeholder={
+                    selectedHost.dir
+                      ? `例如 ${selectedHost.dir.replace(/\/+$/, '')}/app（需位于主机目录下）`
+                      : '例如 /srv/app'
+                  }
+                  aria-label="项目远程路径"
+                  disabled={projectSaving}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <button
+                type="submit"
+                className="mt-btn mt-primary"
+                disabled={projectSaving || !selectedHostKey}
+              >
+                {projectSaving ? (
+                  <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                ) : (
+                  <FolderPlus size={14} aria-hidden="true" />
+                )}
+                {projectSaving ? '校验远程仓库中…' : '创建并校验项目'}
+              </button>
+              <button
+                type="button"
+                className="mt-btn"
+                onClick={() => {
+                  setProjectFormOpen(false)
+                  setProjectFormError(null)
+                  setProjectName('')
+                  setProjectCode('')
+                  setProjectPath('')
+                }}
+                disabled={projectSaving}
+              >
+                取消
+              </button>
+              {projectFormError ? (
+                <div className="ssh-workbench__notice is-error ssh-project-form__error" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span>项目校验失败：{projectFormError}</span>
+                </div>
+              ) : null}
+              <div className="ssh-field-hint ssh-project-form__hint">
+                创建时会通过固定 SSH 脚本校验远程路径存在、位于主机目录内且是真实 Git
+                仓库根目录，并返回默认分支与真实 status 摘要。
+              </div>
+            </form>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="ssh-tabs" role="tablist" aria-label="SSH 工作区视图">
         <button
           type="button"
@@ -1029,7 +1453,12 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 onChange={(event) => setWorkspaceRoot(event.target.value)}
                 placeholder={workspaceRootPlaceholder}
                 aria-label="远程项目根目录"
-                disabled={!canUseWorkspace || fileSaving}
+                disabled={!canUseWorkspace || fileSaving || Boolean(selectedProject)}
+                title={
+                  selectedProject
+                    ? '已选择远程项目：根目录固定为该项目的远程路径'
+                    : '未选择项目时使用主机默认目录或此处填写的根目录'
+                }
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -1221,7 +1650,12 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 onChange={(event) => setWorkspaceRoot(event.target.value)}
                 placeholder={workspaceRootPlaceholder}
                 aria-label="Git 远程项目根目录"
-                disabled={!canUseWorkspace || wtBusy !== null}
+                disabled={!canUseWorkspace || wtBusy !== null || Boolean(selectedProject)}
+                title={
+                  selectedProject
+                    ? '已选择远程项目：Git 根目录固定为该项目的远程路径'
+                    : '未选择项目时使用主机默认目录或此处填写的根目录'
+                }
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -1255,6 +1689,34 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                 <div className="ssh-workbench__notice is-ok" role="status">
                   <CircleCheck size={14} aria-hidden="true" />
                   <span>{gitActionOk}</span>
+                </div>
+              ) : null}
+              {copyNotice ? (
+                <div className="ssh-workbench__notice is-ok" role="status">
+                  <Copy size={14} aria-hidden="true" />
+                  <span>{copyNotice}</span>
+                </div>
+              ) : null}
+              {createdWorktree ? (
+                <div className="ssh-worktree-created" role="status" aria-label="已创建工作树远程路径">
+                  <div className="ssh-worktree-created__body">
+                    <strong>已创建工作树，远程路径</strong>
+                    <code>{createdWorktree.remotePath}</code>
+                  </div>
+                  <button
+                    type="button"
+                    className="mt-btn"
+                    onClick={() => void copyRemotePath(createdWorktree.remotePath)}
+                  >
+                    <Copy size={14} aria-hidden="true" /> 复制远程路径
+                  </button>
+                  <button
+                    type="button"
+                    className="mt-btn"
+                    onClick={() => openWorktreeInFiles(createdWorktree.rel)}
+                  >
+                    <Folder size={14} aria-hidden="true" /> 打开工作树目录
+                  </button>
                 </div>
               ) : null}
               {gitLoading ? (
@@ -1374,35 +1836,55 @@ export default function SshWorkbench({ hostId, className }: SshWorkbenchProps = 
                               {!rel ? <span className="ssh-muted">主工作树或不在受控根内的路径不可在此移除</span> : null}
                             </div>
                           </div>
-                          {rel ? (
+                          <div className="ssh-worktree-item__actions">
                             <button
                               type="button"
-                              className={`mt-btn${confirming ? ' mt-btn-danger' : ''}`}
-                              disabled={wtBusy !== null}
-                              onClick={() => {
-                                if (!confirming) {
-                                  setConfirmRemove(rel)
-                                  return
-                                }
-                                void removeWorktree(rel)
-                              }}
-                              onBlur={() => {
-                                if (confirmRemove === rel) setConfirmRemove(null)
-                              }}
-                              title={
-                                confirming
-                                  ? '再次点击确认移除（不强制，脏工作树会被 git 拒绝）'
-                                  : '移除工作树（需要二次确认，不使用 --force）'
-                              }
+                              className="mt-btn"
+                              onClick={() => void copyRemotePath(worktree.path)}
+                              title="复制该工作树的完整远程路径"
                             >
-                              {wtBusy === 'remove' && confirming ? (
-                                <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-                              ) : (
-                                <X size={14} aria-hidden="true" />
-                              )}
-                              {confirming ? '确认移除' : '移除'}
+                              <Copy size={14} aria-hidden="true" /> 复制路径
                             </button>
-                          ) : null}
+                            {rel ? (
+                              <button
+                                type="button"
+                                className="mt-btn"
+                                onClick={() => openWorktreeInFiles(rel)}
+                                title="在远程文件标签中打开该工作树目录"
+                              >
+                                <Folder size={14} aria-hidden="true" /> 打开目录
+                              </button>
+                            ) : null}
+                            {rel ? (
+                              <button
+                                type="button"
+                                className={`mt-btn${confirming ? ' mt-btn-danger' : ''}`}
+                                disabled={wtBusy !== null}
+                                onClick={() => {
+                                  if (!confirming) {
+                                    setConfirmRemove(rel)
+                                    return
+                                  }
+                                  void removeWorktree(rel)
+                                }}
+                                onBlur={() => {
+                                  if (confirmRemove === rel) setConfirmRemove(null)
+                                }}
+                                title={
+                                  confirming
+                                    ? '再次点击确认移除（不强制，脏工作树会被 git 拒绝）'
+                                    : '移除工作树（需要二次确认，不使用 --force）'
+                                }
+                              >
+                                {wtBusy === 'remove' && confirming ? (
+                                  <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+                                ) : (
+                                  <X size={14} aria-hidden="true" />
+                                )}
+                                {confirming ? '确认移除' : '移除'}
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       )
                     })}

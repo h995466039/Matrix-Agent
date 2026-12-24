@@ -6,6 +6,7 @@ import {
   buildHandoffModel,
   issueUrlStorageKey,
   loadSavedIssueUrl,
+  resolveGitRemoteContext,
   saveIssueUrlForDelivery,
   validateIssueUrl,
 } from '../src/studio/views/handoffModel.ts'
@@ -607,4 +608,173 @@ test('handoff markdown rejects non-http issue URLs and states missing evidence h
   assert.ok(!markdown.includes('github.com'))
   assert.equal(buildHandoffModel(null, pendingDelivery, PROJECTS), null)
   assert.equal(buildHandoffModel(projection, null, PROJECTS), null)
+})
+
+test('handoff remote context sanitizes URLs and emits truthful compare/PR links in Markdown', () => {
+  const model = buildHandoffModel(makeProjection(), makeDelivery(), PROJECTS, null, {
+    'P-WEB': {
+      remote: {
+        name: 'origin',
+        url: 'https://alice:ghp_supersecret@github.com/Acme/Orders.git?token=querySecret#frag',
+        host: 'github.com',
+        path: 'Acme/Orders',
+        provider: 'github',
+        scheme: 'https',
+      },
+      branch: 'feature/checkout',
+      localBranch: 'feature/checkout',
+      head: WEB_COMMIT,
+      upstream: 'origin/main',
+      hasUpstream: true,
+      ahead: 2,
+      behind: 1,
+      hasRemote: true,
+    },
+    'P-API': {
+      remote: {
+        name: 'upstream',
+        url: 'git@gitlab.com:Group/Sub/Payments.git',
+        host: 'gitlab.com',
+        path: 'Group/Sub/Payments',
+        provider: 'gitlab',
+        scheme: 'scp',
+      },
+      branch: 'feature/api',
+      localBranch: 'feature/api',
+      head: API_COMMIT,
+      upstream: 'upstream/main',
+      hasUpstream: true,
+      ahead: 0,
+      behind: 3,
+      hasRemote: true,
+    },
+  })
+  assert.ok(model)
+  const web = model.projects.find((project) => project.code === 'WEB')
+  const api = model.projects.find((project) => project.code === 'API')
+  assert.ok(web && api)
+  assert.equal(web.remoteInspected, true)
+  assert.equal(web.remote.name, 'origin')
+  assert.equal(web.remote.url, 'https://github.com/Acme/Orders.git')
+  assert.equal(web.remote.provider, 'github')
+  assert.equal(web.remote.ahead, 2)
+  assert.equal(web.remote.behind, 1)
+  assert.equal(web.remote.compareBase, 'main')
+  assert.equal(
+    web.remote.compareUrl,
+    'https://github.com/Acme/Orders/compare/main...feature%2Fcheckout',
+  )
+  assert.equal(
+    web.remote.newPrUrl,
+    'https://github.com/Acme/Orders/compare/main...feature%2Fcheckout?expand=1',
+  )
+  assert.equal(api.remote.url, 'git@gitlab.com:Group/Sub/Payments.git')
+  assert.equal(api.remote.provider, 'gitlab')
+  assert.equal(
+    api.remote.compareUrl,
+    'https://gitlab.com/Group/Sub/Payments/-/compare/main...feature%2Fapi',
+  )
+  assert.ok(
+    api.remote.newPrUrl.includes('/-/merge_requests/new?'),
+    'GitLab new MR link should be generated',
+  )
+  assert.ok(api.remote.newPrUrl.includes('merge_request%5Bsource_branch%5D=feature%2Fapi'))
+  assert.ok(api.remote.newPrUrl.includes('merge_request%5Btarget_branch%5D=main'))
+  assert.ok(!JSON.stringify(model).includes('ghp_supersecret'))
+  assert.ok(!JSON.stringify(model).includes('querySecret'))
+
+  const markdown = buildHandoffMarkdown(model)
+  assert.ok(markdown.includes('https://github.com/Acme/Orders.git'))
+  assert.ok(markdown.includes('https://github.com/Acme/Orders/compare/main...feature%2Fcheckout'))
+  assert.ok(markdown.includes('https://github.com/Acme/Orders/compare/main...feature%2Fcheckout?expand=1'))
+  assert.ok(markdown.includes('git@gitlab.com:Group/Sub/Payments.git'))
+  assert.ok(markdown.includes('https://gitlab.com/Group/Sub/Payments/-/compare/main...feature%2Fapi'))
+  assert.ok(markdown.includes('领先 2 个提交'))
+  assert.ok(markdown.includes('落后 3 个提交'))
+  assert.ok(markdown.includes('基于本地跟踪引用，未联网 fetch'))
+  assert.ok(markdown.includes('签收不推送'))
+  assert.ok(markdown.includes('不会自动执行 git push'))
+  assert.ok(markdown.includes('未编造 PR 编号'))
+  assert.ok(!markdown.includes('ghp_supersecret'))
+  assert.ok(!markdown.includes('querySecret'))
+  assert.ok(!markdown.includes('alice'))
+  assert.ok(!/pull\/\d+/.test(markdown), 'remote links must not invent PR numbers')
+
+  // Provider URL construction is strict about safe host/path and URL-encodes segments.
+  const gitea = resolveGitRemoteContext(
+    { name: 'origin', url: 'https://gitea.example.com/owner/repo.git' },
+    { branch: 'feature/next', upstream: 'origin/main' },
+  )
+  assert.ok(gitea)
+  assert.equal(gitea.provider, 'gitea')
+  assert.equal(
+    gitea.compareUrl,
+    'https://gitea.example.com/owner/repo/compare/main...feature%2Fnext',
+  )
+  assert.equal(gitea.newPrUrl, gitea.compareUrl)
+
+  const spoofed = resolveGitRemoteContext(
+    { name: 'origin', url: 'https://evil.example/acme/orders.git' },
+    { branch: 'feature/x', upstream: 'origin/main' },
+  )
+  assert.ok(spoofed)
+  assert.equal(spoofed.provider, 'other')
+  assert.equal(spoofed.compareUrl, null)
+  assert.equal(spoofed.newPrUrl, null)
+
+  const unsafePath = resolveGitRemoteContext(
+    { name: 'origin', url: 'https://github.com/acme/..%2fsecret.git' },
+    { branch: 'feature/x', upstream: 'origin/main' },
+  )
+  assert.ok(unsafePath)
+  assert.equal(unsafePath.url, null)
+  assert.equal(unsafePath.compareUrl, null)
+
+  const local = resolveGitRemoteContext(
+    { name: 'origin', url: 'file:///home/private/id_rsa_repo.git' },
+    { branch: 'main' },
+  )
+  assert.ok(local)
+  assert.equal(local.url, null)
+  assert.equal(local.host, null)
+  assert.equal(local.compareUrl, null)
+  assert.ok(!JSON.stringify(local).includes('id_rsa_repo'))
+})
+
+test('handoff remote context with no remote marks local-only repository and no PR links', () => {
+  const model = buildHandoffModel(makeProjection(), makeDelivery(), PROJECTS, null, {
+    'P-WEB': {
+      remote: null,
+      branch: 'main',
+      localBranch: 'main',
+      head: WEB_COMMIT,
+      upstream: null,
+      ahead: null,
+      behind: null,
+      hasRemote: false,
+    },
+    'P-API': {
+      remote: null,
+      branch: 'develop',
+      localBranch: 'develop',
+      head: API_COMMIT,
+      upstream: null,
+      ahead: null,
+      behind: null,
+      hasRemote: false,
+    },
+  })
+  assert.ok(model)
+  for (const project of model.projects) {
+    assert.equal(project.remoteInspected, true)
+    assert.equal(project.remote, null)
+  }
+  const markdown = buildHandoffMarkdown(model)
+  assert.ok(markdown.includes('仅本地仓库，未配置远端'))
+  assert.ok(markdown.includes('PR 链接：未生成（无远端 remote）'))
+  assert.ok(markdown.includes('签收不推送'))
+  assert.ok(markdown.includes('不会自动执行 git push'))
+  assert.ok(!markdown.includes('compare/main...'))
+  assert.ok(!markdown.includes('/merge_requests/new'))
+  assert.ok(!markdown.includes('/pull/'))
 })

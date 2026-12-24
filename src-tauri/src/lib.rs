@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
@@ -19,6 +20,250 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PORT: u16 = 4080;
 const BRIDGE_SCRIPT: &str = include_str!("desktop-bridge.js");
+const WINDOW_STATE_FILE: &str = "window-state.json";
+const DEFAULT_WINDOW_WIDTH: u32 = 1440;
+const DEFAULT_WINDOW_HEIGHT: u32 = 900;
+const MIN_WINDOW_WIDTH: u32 = 1024;
+const MIN_WINDOW_HEIGHT: u32 = 680;
+const MAX_WINDOW_DIMENSION: u32 = 16_384;
+const MAX_WINDOW_COORDINATE: i32 = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct WindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonitorBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+fn validate_window_state(state: &WindowState) -> bool {
+    state.width > 0
+        && state.height > 0
+        && state.width <= MAX_WINDOW_DIMENSION
+        && state.height <= MAX_WINDOW_DIMENSION
+        && (state.x as i64).abs() <= i64::from(MAX_WINDOW_COORDINATE)
+        && (state.y as i64).abs() <= i64::from(MAX_WINDOW_COORDINATE)
+}
+
+fn parse_window_state(raw: &str) -> Option<WindowState> {
+    let state: WindowState = serde_json::from_str(raw).ok()?;
+    validate_window_state(&state).then_some(state)
+}
+
+fn serialize_window_state(state: &WindowState) -> String {
+    serde_json::to_string_pretty(state).unwrap_or_default()
+}
+
+fn intersection_area(state: &WindowState, monitor: &MonitorBounds) -> u64 {
+    let left = i64::from(state.x).max(i64::from(monitor.x));
+    let top = i64::from(state.y).max(i64::from(monitor.y));
+    let right = (i64::from(state.x) + i64::from(state.width))
+        .min(i64::from(monitor.x) + i64::from(monitor.width));
+    let bottom = (i64::from(state.y) + i64::from(state.height))
+        .min(i64::from(monitor.y) + i64::from(monitor.height));
+    if right <= left || bottom <= top {
+        return 0;
+    }
+    ((right - left) as u64).saturating_mul((bottom - top) as u64)
+}
+
+fn select_monitor_index(state: &WindowState, monitors: &[MonitorBounds]) -> Option<usize> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let center_x = i64::from(state.x) * 2 + i64::from(state.width);
+    let center_y = i64::from(state.y) * 2 + i64::from(state.height);
+    let mut best: Option<(usize, u64, i128)> = None;
+    for (index, monitor) in monitors.iter().enumerate() {
+        let area = intersection_area(state, monitor);
+        let monitor_x = i64::from(monitor.x) * 2 + i64::from(monitor.width);
+        let monitor_y = i64::from(monitor.y) * 2 + i64::from(monitor.height);
+        let dx = i128::from(center_x - monitor_x);
+        let dy = i128::from(center_y - monitor_y);
+        let distance = dx * dx + dy * dy;
+        let better = match best {
+            None => true,
+            Some((_, best_area, best_distance)) => {
+                area > best_area || (area == best_area && distance < best_distance)
+            }
+        };
+        if better {
+            best = Some((index, area, distance));
+        }
+    }
+    best.map(|(index, _, _)| index)
+}
+
+fn clamp_window_state_with_monitor(
+    state: WindowState,
+    monitors: &[MonitorBounds],
+) -> Option<(WindowState, usize)> {
+    let index = select_monitor_index(&state, monitors)?;
+    let monitor = monitors[index];
+    let monitor_width = monitor.width.max(1);
+    let monitor_height = monitor.height.max(1);
+    let min_width = MIN_WINDOW_WIDTH.min(monitor_width);
+    let min_height = MIN_WINDOW_HEIGHT.min(monitor_height);
+    let width = state.width.clamp(min_width, monitor_width);
+    let height = state.height.clamp(min_height, monitor_height);
+    let max_x = monitor
+        .x
+        .saturating_add(monitor.width.saturating_sub(width) as i32);
+    let max_y = monitor
+        .y
+        .saturating_add(monitor.height.saturating_sub(height) as i32);
+    let clamped = WindowState {
+        x: state.x.clamp(monitor.x, max_x),
+        y: state.y.clamp(monitor.y, max_y),
+        width,
+        height,
+        maximized: state.maximized,
+    };
+    Some((clamped, index))
+}
+
+fn clamp_window_state(state: WindowState, monitors: &[MonitorBounds]) -> WindowState {
+    clamp_window_state_with_monitor(state, monitors)
+        .map(|(clamped, _)| clamped)
+        .unwrap_or_default()
+}
+
+fn resolve_window_state_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if let Ok(layout) = resolve_layout(app) {
+        if let Some(dir) = layout.data_dir {
+            return Some(dir.join(WINDOW_STATE_FILE));
+        }
+        if let Some(dir) = layout.log_dir {
+            return Some(dir.join(WINDOW_STATE_FILE));
+        }
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .map(simplify_path)
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    if let Some(dir) = desktop_env_path("RELAY_DESKTOP_DATA_DIR", exe_dir.as_deref()) {
+        return Some(dir.join(WINDOW_STATE_FILE));
+    }
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| simplify_path(dir).join("data").join(WINDOW_STATE_FILE))
+}
+
+fn load_window_state(path: &Path) -> Option<WindowState> {
+    let raw = fs::read_to_string(path).ok()?;
+    parse_window_state(&raw)
+}
+
+fn save_window_state(path: &Path, state: &WindowState) {
+    if let Some(parent) = path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let json = serialize_window_state(state);
+    let temp = path.with_extension("json.tmp");
+    if fs::write(&temp, &json).is_ok() {
+        if fs::rename(&temp, path).is_ok() {
+            return;
+        }
+        let _ = fs::remove_file(&temp);
+    }
+    let _ = fs::write(path, json);
+}
+
+fn capture_window_state(window: &tauri::WebviewWindow) -> Option<WindowState> {
+    let position = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    if size.width == 0 || size.height == 0 {
+        return None;
+    }
+    let state = WindowState {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        maximized: window.is_maximized().unwrap_or(false),
+    };
+    validate_window_state(&state).then_some(state)
+}
+
+fn save_current_window_state(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Some(state) = capture_window_state(&window) else {
+        return;
+    };
+    let Some(path) = resolve_window_state_path(app) else {
+        return;
+    };
+    save_window_state(&path, &state);
+}
+
+fn monitor_bounds(monitor: &tauri::Monitor) -> MonitorBounds {
+    let area = monitor.work_area();
+    let width = if area.size.width > 0 {
+        area.size.width
+    } else {
+        monitor.size().width
+    };
+    let height = if area.size.height > 0 {
+        area.size.height
+    } else {
+        monitor.size().height
+    };
+    MonitorBounds {
+        x: area.position.x,
+        y: area.position.y,
+        width,
+        height,
+    }
+}
+
+fn restored_window_layout(app: &tauri::AppHandle) -> Option<(WindowState, f64)> {
+    let path = resolve_window_state_path(app)?;
+    let state = load_window_state(&path)?;
+    let monitors = app.available_monitors().ok()?;
+    if monitors.is_empty() {
+        return None;
+    }
+    let bounds: Vec<MonitorBounds> = monitors.iter().map(monitor_bounds).collect();
+    let clamped = clamp_window_state(state, &bounds);
+    let index = select_monitor_index(&clamped, &bounds).unwrap_or(0);
+    let scale = monitors
+        .get(index)
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(1.0);
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    Some((clamped, scale))
+}
 
 struct BackendState {
     child: Option<Child>,
@@ -609,15 +854,29 @@ pub fn run() {
                         format!("cannot create WebView2 data dir {}: {error}", dir.display())
                     })?;
                 }
+                let restored_layout = restored_window_layout(app.handle());
                 let mut builder =
                     WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::External(url))
                         .title("Matrix Agent")
-                        .inner_size(1440.0, 900.0)
-                        .min_inner_size(1024.0, 680.0)
+                        .min_inner_size(MIN_WINDOW_WIDTH as f64, MIN_WINDOW_HEIGHT as f64)
                         .decorations(false)
                         .resizable(true)
-                        .center()
                         .initialization_script(BRIDGE_SCRIPT);
+                if let Some((state, scale_factor)) = restored_layout {
+                    builder = builder
+                        .position(state.x as f64 / scale_factor, state.y as f64 / scale_factor)
+                        .inner_size(
+                            state.width as f64 / scale_factor,
+                            state.height as f64 / scale_factor,
+                        );
+                    if state.maximized {
+                        builder = builder.maximized(true);
+                    }
+                } else {
+                    builder = builder
+                        .inner_size(DEFAULT_WINDOW_WIDTH as f64, DEFAULT_WINDOW_HEIGHT as f64)
+                        .center();
+                }
                 if let Some(dir) = webview_data_dir {
                     builder = builder.data_directory(dir);
                 }
@@ -631,7 +890,9 @@ pub fn run() {
                         return;
                     };
                     match guard.request() {
-                        CloseGateDecision::Allow => {}
+                        CloseGateDecision::Allow => {
+                            save_current_window_state(&app_for_close);
+                        }
                         CloseGateDecision::Block => api.prevent_close(),
                         CloseGateDecision::Prompt => {
                             api.prevent_close();
@@ -667,7 +928,11 @@ pub fn run() {
         });
 
     app.run(|app_handle, event| {
+        if matches!(&event, RunEvent::ExitRequested { .. }) {
+            save_current_window_state(app_handle);
+        }
         if let RunEvent::Exit = event {
+            save_current_window_state(app_handle);
             if let Some(state) = app_handle.try_state::<Mutex<BackendState>>() {
                 stop_backend(&state);
             }
@@ -729,5 +994,177 @@ mod tests {
         guard.confirm_failed();
         guard.cancel_prompt();
         assert_eq!(guard.request(), CloseGateDecision::Prompt);
+    }
+
+    fn monitor(x: i32, y: i32, width: u32, height: u32) -> MonitorBounds {
+        MonitorBounds {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn window_state_parses_valid_json_and_defaults_to_1440x900() {
+        let default = WindowState::default();
+        assert_eq!(default.width, 1440);
+        assert_eq!(default.height, 900);
+        assert!(!default.maximized);
+        assert!(validate_window_state(&default));
+
+        let state = WindowState {
+            x: -120,
+            y: 48,
+            width: 1600,
+            height: 1000,
+            maximized: true,
+        };
+        let parsed = parse_window_state(&serialize_window_state(&state)).unwrap();
+        assert_eq!(parsed, state);
+
+        let without_maximized =
+            parse_window_state(r#"{"x":10,"y":20,"width":1200,"height":800}"#).unwrap();
+        assert!(!without_maximized.maximized);
+    }
+
+    #[test]
+    fn window_state_rejects_corrupt_or_out_of_range_json() {
+        for raw in [
+            "",
+            "not json",
+            "null",
+            "[]",
+            r#"{"x":10,"y":20,"width":1200}"#,
+            r#"{"x":10,"y":20,"width":"1200","height":800}"#,
+            r#"{"x":10,"y":20,"width":0,"height":800}"#,
+            r#"{"x":10,"y":20,"width":1200,"height":0}"#,
+            r#"{"x":2000000,"y":20,"width":1200,"height":800}"#,
+            r#"{"x":10,"y":20,"width":20000,"height":800}"#,
+        ] {
+            assert!(
+                parse_window_state(raw).is_none(),
+                "accepted corrupt state: {raw}"
+            );
+        }
+
+        assert!(!validate_window_state(&WindowState {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 900,
+            maximized: false,
+        }));
+        assert!(!validate_window_state(&WindowState {
+            x: 2_000_000,
+            y: 0,
+            width: 1440,
+            height: 900,
+            maximized: false,
+        }));
+    }
+
+    #[test]
+    fn window_state_clamps_to_monitor_bounds_and_minimum_size() {
+        let monitors = [monitor(0, 0, 1920, 1040), monitor(1920, 0, 1920, 1040)];
+
+        let clamped = clamp_window_state(
+            WindowState {
+                x: -5000,
+                y: -5000,
+                width: 100,
+                height: 50,
+                maximized: false,
+            },
+            &monitors,
+        );
+        assert_eq!(
+            clamped,
+            WindowState {
+                x: 0,
+                y: 0,
+                width: MIN_WINDOW_WIDTH,
+                height: MIN_WINDOW_HEIGHT,
+                maximized: false,
+            }
+        );
+
+        let moved_back = clamp_window_state(
+            WindowState {
+                x: 1800,
+                y: 900,
+                width: 1440,
+                height: 900,
+                maximized: true,
+            },
+            &monitors,
+        );
+        assert_eq!(
+            moved_back,
+            WindowState {
+                x: 1920,
+                y: 140,
+                width: 1440,
+                height: 900,
+                maximized: true,
+            }
+        );
+
+        let oversized = clamp_window_state(
+            WindowState {
+                x: 400,
+                y: 300,
+                width: 5000,
+                height: 5000,
+                maximized: false,
+            },
+            &monitors[..1],
+        );
+        assert_eq!(
+            oversized,
+            WindowState {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+                maximized: false,
+            }
+        );
+
+        // A display smaller than the normal minimum still yields a usable,
+        // fully visible window rather than an out-of-bounds one.
+        let tiny = [monitor(-800, 0, 800, 600)];
+        let fitted = clamp_window_state(
+            WindowState {
+                x: 500,
+                y: 500,
+                width: 1440,
+                height: 900,
+                maximized: false,
+            },
+            &tiny,
+        );
+        assert_eq!(
+            fitted,
+            WindowState {
+                x: -800,
+                y: 0,
+                width: 800,
+                height: 600,
+                maximized: false,
+            }
+        );
+    }
+
+    #[test]
+    fn window_state_falls_back_when_no_monitors_are_available() {
+        let state = WindowState {
+            x: 10,
+            y: 20,
+            width: 1200,
+            height: 800,
+            maximized: true,
+        };
+        assert_eq!(clamp_window_state(state, &[]), WindowState::default());
     }
 }

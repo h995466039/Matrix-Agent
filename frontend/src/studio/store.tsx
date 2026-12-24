@@ -60,6 +60,12 @@ import {
   type StudioToast,
 } from './types'
 import {
+  getResolvedTheme,
+  initTheme,
+  setStoredThemeChoice,
+  subscribeTheme,
+} from './theme'
+import {
   contentDraftKeys,
   draftHasContent,
   EMPTY_MODEL_CATALOG,
@@ -508,9 +514,7 @@ function writeDrafts(drafts: Record<string, DraftState>): void {
 }
 
 const initialPrefs = typeof window !== 'undefined' ? readPrefs() : {}
-const initialTheme: StudioTheme =
-  initialPrefs.theme ??
-  (typeof window !== 'undefined' && window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark')
+const initialTheme: StudioTheme = getResolvedTheme()
 
 const initialDrafts = typeof window !== 'undefined' ? readStoredDrafts() : {}
 
@@ -581,6 +585,12 @@ export class StudioStore {
   private regenerating = new Set<string>()
   private branching = new Set<string>()
   private legacyDraftsChecked = false
+
+  constructor() {
+    this.state = { ...this.state, theme: initTheme() }
+    this.applyThemeDom(this.state.theme)
+    subscribeTheme(this.syncThemePreference)
+  }
 
   getState = (): StudioState => this.state
 
@@ -1220,10 +1230,11 @@ export class StudioStore {
     if (this.bootPromise) return this.bootPromise
     this.bootPromise = (async () => {
       const prefs = readPrefs()
+      const theme = getResolvedTheme()
       this.set({
         booting: true,
         bootError: null,
-        theme: prefs.theme ?? this.state.theme,
+        theme,
         openCodeGoPreferred: prefs.openCodeGoPreferred === true,
         ...(prefs.fontScale ? { fontScale: prefs.fontScale } : {}),
         ...(typeof prefs.navWidth === 'number' && prefs.navWidth > 0 ? { navWidth: prefs.navWidth } : {}),
@@ -1358,13 +1369,19 @@ export class StudioStore {
   }
 
   private applyThemeDom(theme: StudioTheme): void {
-    if (typeof document === 'undefined') return
-    document.documentElement.dataset.theme = theme
+    if (typeof document !== 'undefined') document.documentElement.dataset.theme = theme
     try {
       window.localStorage.setItem('relay.theme', theme)
     } catch {
       // ignore
     }
+  }
+
+  private syncThemePreference = (): void => {
+    const theme = getResolvedTheme()
+    if (theme !== this.state.theme) this.set({ theme })
+    this.applyThemeDom(theme)
+    writePrefs(this.state)
   }
 
   refreshConversations = async (): Promise<void> => {
@@ -2391,9 +2408,8 @@ export class StudioStore {
   }
 
   setTheme = (theme: StudioTheme): void => {
-    this.set({ theme })
-    this.applyThemeDom(theme)
-    writePrefs(this.state)
+    // Explicit title-bar/status-bar/settings changes leave system mode too.
+    setStoredThemeChoice(theme)
   }
 
   toggleTheme = (): void => {

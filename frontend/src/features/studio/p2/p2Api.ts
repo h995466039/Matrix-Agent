@@ -458,6 +458,33 @@ export interface GitHistoryResult {
   commits: GitCommit[]
 }
 
+export type GitRemoteProvider = 'github' | 'gitlab' | 'gitea' | 'other'
+export type GitRemoteScheme = 'https' | 'http' | 'ssh' | 'scp' | 'git' | 'local' | 'other'
+
+export interface GitRemoteEntry {
+  name: string
+  url: string | null
+  host: string | null
+  path: string | null
+  port: number | null
+  provider: GitRemoteProvider
+  scheme: GitRemoteScheme
+}
+
+export interface GitRemoteResult {
+  branch: string
+  localBranch: string | null
+  detached: boolean
+  head: string
+  remote: GitRemoteEntry | null
+  remotes: GitRemoteEntry[]
+  hasRemote: boolean
+  upstream: string | null
+  hasUpstream: boolean
+  ahead: number | null
+  behind: number | null
+}
+
 export interface GitActionRequest {
   scope: { conversationId: string; projectId: string }
   action: GitActionName
@@ -722,6 +749,12 @@ export const p2Api = {
     const scope = JSON.stringify({ conversationId, projectId })
     return request<GitHistoryResult>(
       `/studio/conversations/${enc(conversationId)}/git/history${qs({ scope, limit })}`,
+    )
+  },
+  gitRemote(conversationId: string, projectId: string) {
+    const scope = JSON.stringify({ conversationId, projectId })
+    return request<GitRemoteResult>(
+      `/studio/conversations/${enc(conversationId)}/git/remote${qs({ scope })}`,
     )
   },
   gitAction(conversationId: string, body: GitActionRequest) {

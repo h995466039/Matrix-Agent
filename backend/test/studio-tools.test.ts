@@ -1047,3 +1047,195 @@ test('Git: switch actions refuse dirty worktree (untracked/staged/unstaged), kee
   assert.equal(realGit('status', '--porcelain=v1'), '')
   assertLockReleased()
 })
+
+test('Git remote: no remote/upstream returns null fields without error and enforces scope', async context => {
+  const env = await setup(context)
+  const { app, project, conversationId, scope, repo } = env
+  const base = `/api/v1/studio/conversations/${conversationId}/git`
+  const scoped = `scope=${scopeQuery(scope)}`
+
+  const noRemote = await read(app, `${base}/remote?${scoped}`)
+  assert.equal(noRemote.statusCode, 200, noRemote.body)
+  const data = noRemote.json().data
+  assert.equal(data.branch, 'main')
+  assert.equal(data.localBranch, 'main')
+  assert.equal(data.detached, false)
+  assert.match(data.head, /^[0-9a-f]{40}$/)
+  assert.equal(data.remote, null)
+  assert.deepEqual(data.remotes, [])
+  assert.equal(data.hasRemote, false)
+  assert.equal(data.upstream, null)
+  assert.equal(data.hasUpstream, false)
+  assert.equal(data.ahead, null)
+  assert.equal(data.behind, null)
+  assert.equal(
+    data.head,
+    execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
+  )
+
+  // Conversation/project scope validation stays enforced.
+  const wrongConversation = await read(
+    app,
+    `${base}/remote?scope=${scopeQuery({ conversationId: 'CNV-OTHER', projectId: project.id })}`,
+  )
+  assert.equal(wrongConversation.statusCode, 400, wrongConversation.body)
+  assert.equal(wrongConversation.json().error.code, 'VALIDATION_ERROR')
+
+  const missingProject = await read(
+    app,
+    `${base}/remote?scope=${scopeQuery({ conversationId, projectId: 'PRJ-MISSING' })}`,
+  )
+  assert.equal(missingProject.statusCode, 404, missingProject.body)
+})
+
+test('Git remote: sanitizes credentials/query, preserves scp form, hides local paths and guesses providers', async context => {
+  const env = await setup(context)
+  const { app, project, conversationId, scope, repo } = env
+  const base = `/api/v1/studio/conversations/${conversationId}/git`
+  const scoped = `scope=${scopeQuery(scope)}`
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim()
+  const getRemote = async () => {
+    const res = await read(app, `${base}/remote?${scoped}`)
+    assert.equal(res.statusCode, 200, res.body)
+    return { res, data: res.json().data }
+  }
+
+  git('remote', 'add', 'upstream', 'https://gitlab.com/Group/Sub/Repo.git')
+  git(
+    'remote',
+    'add',
+    'origin',
+    'https://alice:ghp_supersecret_token@github.com/Acme/Orders.git?token=querySecret#frag',
+  )
+  const credentialed = await getRemote()
+  assert.ok(!credentialed.res.body.includes('ghp_supersecret_token'))
+  assert.ok(!credentialed.res.body.includes('alice'))
+  assert.ok(!credentialed.res.body.includes('querySecret'))
+  assert.equal(credentialed.data.remote.name, 'origin')
+  assert.equal(credentialed.data.remote.url, 'https://github.com/Acme/Orders.git')
+  assert.equal(credentialed.data.remote.host, 'github.com')
+  assert.equal(credentialed.data.remote.path, 'Acme/Orders')
+  assert.equal(credentialed.data.remote.provider, 'github')
+  assert.equal(credentialed.data.remote.scheme, 'https')
+  assert.equal(credentialed.data.remote.port, null)
+  assert.deepEqual(
+    credentialed.data.remotes.map((entry: { name: string; provider: string }) => [entry.name, entry.provider]),
+    [
+      ['origin', 'github'],
+      ['upstream', 'gitlab'],
+    ],
+  )
+
+  // SCP-style SSH remotes preserve the safe username/host form.
+  git('remote', 'set-url', 'origin', 'git@github.com:Acme/Orders.git')
+  const scp = await getRemote()
+  assert.equal(scp.data.remote.url, 'git@github.com:Acme/Orders.git')
+  assert.equal(scp.data.remote.scheme, 'scp')
+  assert.equal(scp.data.remote.host, 'github.com')
+  assert.equal(scp.data.remote.path, 'Acme/Orders')
+
+  // SSH URL: keep port and non-secret user; strip any password/query.
+  git('remote', 'set-url', 'origin', 'ssh://git:sshPassword@github.com:2222/Acme/Orders.git?x=1')
+  const ssh = await getRemote()
+  assert.ok(!ssh.res.body.includes('sshPassword'))
+  assert.ok(!ssh.res.body.includes('x=1'))
+  assert.equal(ssh.data.remote.url, 'ssh://git@github.com:2222/Acme/Orders.git')
+  assert.equal(ssh.data.remote.scheme, 'ssh')
+  assert.equal(ssh.data.remote.port, 2222)
+
+  // Token used as username is also stripped for HTTP(S).
+  git('remote', 'set-url', 'origin', 'https://ghp_tokenOnly@gitlab.com/Group/Sub/Repo.git')
+  const gitlab = await getRemote()
+  assert.ok(!gitlab.res.body.includes('ghp_tokenOnly'))
+  assert.equal(gitlab.data.remote.url, 'https://gitlab.com/Group/Sub/Repo.git')
+  assert.equal(gitlab.data.remote.provider, 'gitlab')
+  assert.equal(gitlab.data.remote.path, 'Group/Sub/Repo')
+
+  // Self-hosted Gitea guess.
+  git('remote', 'set-url', 'origin', 'https://gitea.example.com/owner/repo.git')
+  const gitea = await getRemote()
+  assert.equal(gitea.data.remote.provider, 'gitea')
+  assert.equal(gitea.data.remote.url, 'https://gitea.example.com/owner/repo.git')
+
+  // Local file path remotes are never exposed.
+  git('remote', 'set-url', 'origin', 'file:///home/private/id_rsa_repo.git')
+  const local = await getRemote()
+  assert.equal(local.data.remote.url, null)
+  assert.equal(local.data.remote.host, null)
+  assert.equal(local.data.remote.path, null)
+  assert.equal(local.data.remote.scheme, 'local')
+  assert.equal(local.data.remote.provider, 'other')
+  assert.ok(!local.res.body.includes('id_rsa_repo'))
+  assert.ok(!local.res.body.includes('/home/private'))
+
+  git('remote', 'remove', 'origin')
+  git('remote', 'remove', 'upstream')
+  const cleared = await getRemote()
+  assert.equal(cleared.data.remote, null)
+  assert.equal(cleared.data.hasRemote, false)
+})
+
+test('Git remote: reads upstream ahead/behind from local refs without network', async context => {
+  const env = await setup(context)
+  const { app, project, conversationId, scope, repo } = env
+  const base = `/api/v1/studio/conversations/${conversationId}/git`
+  const scoped = `scope=${scopeQuery(scope)}`
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim()
+  const getRemote = async () => {
+    const res = await read(app, `${base}/remote?${scoped}`)
+    assert.equal(res.statusCode, 200, res.body)
+    return res.json().data
+  }
+
+  const initialHead = git('rev-parse', 'HEAD')
+  git('remote', 'add', 'origin', 'git@github.com:Acme/Orders.git')
+  git('update-ref', 'refs/remotes/origin/main', initialHead)
+  git('branch', '--set-upstream-to=origin/main', 'main')
+
+  const tracked = await getRemote()
+  assert.equal(tracked.upstream, 'origin/main')
+  assert.equal(tracked.hasUpstream, true)
+  assert.equal(tracked.ahead, 0)
+  assert.equal(tracked.behind, 0)
+  assert.equal(tracked.remote.provider, 'github')
+
+  // Two local commits ahead.
+  for (const suffix of ['one', 'two']) {
+    fs.appendFileSync(path.join(repo, 'README.md'), `\nlocal ${suffix}\n`, 'utf8')
+    git('add', '--', 'README.md')
+    git('commit', '-q', '-m', `local ahead ${suffix}`)
+  }
+  const localHead = git('rev-parse', 'HEAD')
+
+  // One simulated remote-only commit (created purely from local objects, no network).
+  const tree = git('rev-parse', `${initialHead}^{tree}`)
+  const remoteCommit = git('commit-tree', tree, '-p', initialHead, '-m', 'remote only commit')
+  git('update-ref', 'refs/remotes/origin/main', remoteCommit)
+
+  const diverged = await getRemote()
+  assert.equal(diverged.branch, 'main')
+  assert.equal(diverged.localBranch, 'main')
+  assert.equal(diverged.head, localHead)
+  assert.equal(diverged.remote.url, 'git@github.com:Acme/Orders.git')
+  assert.equal(diverged.upstream, 'origin/main')
+  assert.equal(diverged.ahead, 2)
+  assert.equal(diverged.behind, 1)
+
+  // No upstream is not an error: upstream/ahead/behind are null.
+  git('branch', '--unset-upstream')
+  const noUpstream = await getRemote()
+  assert.equal(noUpstream.upstream, null)
+  assert.equal(noUpstream.hasUpstream, false)
+  assert.equal(noUpstream.ahead, null)
+  assert.equal(noUpstream.behind, null)
+
+  // Detached HEAD is reported honestly.
+  git('checkout', '-q', '--detach', localHead)
+  const detached = await getRemote()
+  assert.equal(detached.detached, true)
+  assert.equal(detached.localBranch, null)
+  assert.equal(detached.branch, 'HEAD')
+  assert.equal(detached.head, localHead)
+})

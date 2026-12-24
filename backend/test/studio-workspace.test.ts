@@ -641,6 +641,191 @@ test('workspace save rejects oversized, binary, unsupported, missing and escaped
   assert.equal(noop.statusCode, 200, noop.body)
 })
 
+test('workspace CSV and TSV files support UTF-8 read, search and save with conflict, lock and safety guards', async context => {
+  const env = await setup(context)
+  const { app, project, conversationId, repo, base, services, hasJunction, outsideDir } = env
+  const dataDir = path.join(repo, 'data')
+  fs.mkdirSync(dataDir, { recursive: true })
+  const csvPath = 'data/orders.csv'
+  const tsvPath = 'data/metrics.tsv'
+  const csvContent = 'id,name,note\r\n1,"Smith, Alice","said ""hi"""\r\n2,测试,\r\n'
+  const tsvContent = '指标\t值\n延迟\t42ms\n'
+  fs.writeFileSync(path.join(repo, csvPath), csvContent, 'utf8')
+  fs.writeFileSync(path.join(repo, tsvPath), tsvContent, 'utf8')
+
+  const dataTree = await app.inject({
+    method: 'GET',
+    url: `${base}/tree${query({ projectId: project.id, path: 'data' })}`,
+  })
+  assert.equal(dataTree.statusCode, 200, dataTree.body)
+  const dataEntries = dataTree.json().data.entries as Array<{
+    path: string
+    kind: string
+    supported?: boolean
+  }>
+  assert.equal(dataEntries.find(entry => entry.path === csvPath)?.supported, true)
+  assert.equal(dataEntries.find(entry => entry.path === tsvPath)?.supported, true)
+
+  for (const [needle, expectedPath] of [['orders.csv', csvPath], ['metrics', tsvPath]] as const) {
+    const search = await app.inject({
+      method: 'GET',
+      url: `${base}/search${query({ projectId: project.id, q: needle })}`,
+    })
+    assert.equal(search.statusCode, 200, search.body)
+    assert.ok(
+      search.json().data.items.some((item: { path: string }) => item.path === expectedPath),
+      search.body,
+    )
+  }
+
+  const csvRead = await readFileRequest(app, conversationId, project.id, csvPath)
+  assert.equal(csvRead.statusCode, 200, csvRead.body)
+  const csvData = csvRead.json().data
+  assert.equal(csvData.content, csvContent)
+  assert.equal(csvData.encoding, 'utf8')
+  assert.equal(csvData.eol, 'crlf')
+  assert.equal(csvData.sha256, sha256(Buffer.from(csvContent, 'utf8')))
+
+  const tsvRead = await readFileRequest(app, conversationId, project.id, tsvPath)
+  assert.equal(tsvRead.statusCode, 200, tsvRead.body)
+  const tsvData = tsvRead.json().data
+  assert.equal(tsvData.content, tsvContent)
+  assert.equal(tsvData.encoding, 'utf8')
+  assert.equal(tsvData.eol, 'lf')
+
+  const csvNext = 'id,name,note\r\n1,"Smith, Alice","said ""hi"""\r\n2,测试,更新\r\n3,新行,"含,逗号"\r\n'
+  const csvSaved = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: csvPath,
+    content: csvNext,
+    expectedSha256: csvData.sha256,
+  })
+  assert.equal(csvSaved.statusCode, 200, csvSaved.body)
+  const csvNextSha = sha256(Buffer.from(csvNext, 'utf8'))
+  assert.equal(csvSaved.json().data.sha256, csvNextSha)
+  assert.equal(fs.readFileSync(path.join(repo, csvPath), 'utf8'), csvNext)
+  assert.ok(!fs.readdirSync(dataDir).some(name => name.includes('.relay-save-')))
+
+  const csvConflict = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: csvPath,
+    content: 'id\r\nstale\r\n',
+    expectedSha256: csvData.sha256,
+  })
+  assert.equal(csvConflict.statusCode, 409, csvConflict.body)
+  assert.equal(csvConflict.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(csvConflict.json().error.details.reason, 'sha256_mismatch')
+  assert.equal(csvConflict.json().error.details.actualSha256, csvNextSha)
+  assert.equal(fs.readFileSync(path.join(repo, csvPath), 'utf8'), csvNext)
+
+  const tsvNext = '指标\t值\r\n延迟\t15ms\r\n错误率\t0.5%\r\n'
+  const tsvSaved = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: tsvPath,
+    content: tsvNext,
+    expectedSha256: tsvData.sha256,
+  })
+  assert.equal(tsvSaved.statusCode, 200, tsvSaved.body)
+  const tsvNextSha = sha256(Buffer.from(tsvNext, 'utf8'))
+  assert.equal(tsvSaved.json().data.sha256, tsvNextSha)
+  assert.equal(fs.readFileSync(path.join(repo, tsvPath), 'utf8'), tsvNext)
+
+  const tsvConflict = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: tsvPath,
+    content: '指标\nstale\n',
+    expectedSha256: tsvData.sha256,
+  })
+  assert.equal(tsvConflict.statusCode, 409, tsvConflict.body)
+  assert.equal(tsvConflict.json().error.code, 'VERSION_CONFLICT')
+  assert.equal(tsvConflict.json().error.details.reason, 'sha256_mismatch')
+  assert.equal(fs.readFileSync(path.join(repo, tsvPath), 'utf8'), tsvNext)
+
+  const locks = new StudioLockService(services.db)
+  locks.acquire({
+    projectId: project.id,
+    conversationId,
+    holderKind: 'agent',
+    holderId: 'csv-tsv-lock-1',
+    leaseMs: 60_000,
+  })
+  const lockedSave = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: csvPath,
+    content: 'id\r\nlocked\r\n',
+    expectedSha256: csvNextSha,
+  })
+  assert.equal(lockedSave.statusCode, 409, lockedSave.body)
+  assert.equal(lockedSave.json().error.code, 'WRITER_LOCK_CONFLICT')
+  assert.equal(fs.readFileSync(path.join(repo, csvPath), 'utf8'), csvNext)
+  locks.release(project.id, 'csv-tsv-lock-1')
+
+  fs.writeFileSync(path.join(repo, 'data', 'binary.csv'), Buffer.from([0x61, 0x00, 0x62]))
+  fs.writeFileSync(path.join(repo, 'data', 'invalid.tsv'), Buffer.from([0x61, 0xff, 0x62]))
+  fs.writeFileSync(path.join(repo, '.env.csv'), 'TOKEN=secret\n', 'utf8')
+  const binaryCsv = await readFileRequest(app, conversationId, project.id, 'data/binary.csv')
+  assert.equal(binaryCsv.statusCode, 415, binaryCsv.body)
+  assert.equal(binaryCsv.json().error.details.reason, 'binary_file')
+  const invalidTsv = await readFileRequest(app, conversationId, project.id, 'data/invalid.tsv')
+  assert.equal(invalidTsv.statusCode, 415, invalidTsv.body)
+  assert.equal(invalidTsv.json().error.details.reason, 'binary_file')
+
+  const nulSave = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: csvPath,
+    content: 'a\u0000b',
+    expectedSha256: csvNextSha,
+  })
+  assert.equal(nulSave.statusCode, 415, nulSave.body)
+  assert.equal(nulSave.json().error.details.reason, 'binary_file')
+
+  const tooBig = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: tsvPath,
+    content: 'a'.repeat(WORKSPACE_LIMITS.maxFileBytes + 1),
+    expectedSha256: tsvNextSha,
+  })
+  assert.equal(tooBig.statusCode, 413, tooBig.body)
+  assert.equal(tooBig.json().error.code, 'REQUEST_TOO_LARGE')
+  assert.equal(tooBig.json().error.details.reason, 'file_too_large')
+
+  const traversalRead = await readFileRequest(app, conversationId, project.id, '../outside.csv')
+  assert.equal(traversalRead.statusCode, 403, traversalRead.body)
+  assert.equal(traversalRead.json().error.details.reason, 'path_traversal')
+  const traversalSave = await saveFileRequest(app, conversationId, {
+    projectId: project.id,
+    path: '../outside.csv',
+    content: 'x\n',
+    expectedSha256: '0'.repeat(64),
+  })
+  assert.equal(traversalSave.statusCode, 403, traversalSave.body)
+  assert.equal(traversalSave.json().error.details.reason, 'path_traversal')
+
+  const protectedCsv = await readFileRequest(app, conversationId, project.id, '.git/orders.csv')
+  assert.equal(protectedCsv.statusCode, 403, protectedCsv.body)
+  assert.equal(protectedCsv.json().error.details.reason, 'protected_path')
+  const sensitiveCsv = await readFileRequest(app, conversationId, project.id, '.env.csv')
+  assert.equal(sensitiveCsv.statusCode, 415, sensitiveCsv.body)
+  assert.equal(sensitiveCsv.json().error.details.reason, 'extension_not_allowed')
+
+  if (hasJunction) {
+    const outsideCsv = path.join(outsideDir, 'outside.csv')
+    fs.writeFileSync(outsideCsv, 'id\noutside\n', 'utf8')
+    const escapedRead = await readFileRequest(app, conversationId, project.id, 'escape-dir/outside.csv')
+    assert.equal(escapedRead.statusCode, 403, escapedRead.body)
+    assert.equal(escapedRead.json().error.code, 'PATH_NOT_ALLOWED')
+    const escapedSave = await saveFileRequest(app, conversationId, {
+      projectId: project.id,
+      path: 'escape-dir/outside.csv',
+      content: 'pwned\n',
+      expectedSha256: sha256(fs.readFileSync(outsideCsv)),
+    })
+    assert.equal(escapedSave.statusCode, 403, escapedSave.body)
+    assert.equal(escapedSave.json().error.code, 'PATH_NOT_ALLOWED')
+    assert.equal(fs.readFileSync(outsideCsv, 'utf8'), 'id\noutside\n')
+  }
+})
+
 test('workspace save serializes concurrent writes and respects the shared project write lock', async context => {
   const env = await setup(context)
   const { app, project, conversationId, repo, services } = env

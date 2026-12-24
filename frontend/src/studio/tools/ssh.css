@@ -1037,6 +1037,154 @@
   color: var(--ssh-text);
 }
 
+/* -------------------------------------------------------------------------- */
+/* Remote projects                                                           */
+/* -------------------------------------------------------------------------- */
+
+.ssh-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: none;
+  min-width: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ssh-line);
+  background: color-mix(in srgb, var(--ssh-base) 46%, var(--ssh-panel));
+}
+
+.ssh-projects__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ssh-projects__head > svg {
+  flex: none;
+  color: var(--ssh-muted);
+}
+
+.ssh-projects__title {
+  flex: none;
+  color: var(--ssh-fg);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ssh-projects__pick {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(340px, 100%);
+}
+
+.ssh-projects__pick .mt-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 340px;
+}
+
+.ssh-projects__meta,
+.ssh-projects__hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  min-width: 0;
+  color: var(--ssh-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ssh-projects__path {
+  padding: 1px 6px;
+  border: 1px solid var(--ssh-line);
+  border-radius: 6px;
+  background: var(--ssh-panel);
+  color: var(--ssh-fg);
+  font: 11px/1.5 var(--ssh-mono);
+  overflow-wrap: anywhere;
+}
+
+.ssh-project-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 7px;
+  min-width: 0;
+  padding-top: 7px;
+  border-top: 1px dashed var(--ssh-line);
+}
+
+.ssh-project-form .ssh-root-field {
+  flex: 1 1 150px;
+  max-width: 220px;
+}
+
+.ssh-project-form .ssh-project-form__path {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.ssh-project-form__error,
+.ssh-project-form__hint {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.ssh-project-form__error {
+  margin: 0;
+}
+
+.ssh-worktree-created {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--ssh-ok) 30%, var(--ssh-line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ssh-ok) 7%, var(--ssh-panel));
+}
+
+.ssh-worktree-created__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--ssh-text);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ssh-worktree-created__body strong {
+  color: var(--ssh-fg);
+  font-weight: 600;
+}
+
+.ssh-worktree-created__body code {
+  color: var(--ssh-fg);
+  font: 11.5px/1.5 var(--ssh-mono);
+  overflow-wrap: anywhere;
+}
+
+.ssh-worktree-item {
+  flex-wrap: wrap;
+}
+
+.ssh-worktree-item__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  flex: none;
+  max-width: 100%;
+}
+
 .ssh-forward-list {
   display: flex;
   flex-direction: column;
@@ -1106,6 +1254,21 @@
   .ssh-root-field {
     max-width: none;
   }
+
+  .ssh-projects__pick,
+  .ssh-projects__pick .mt-select {
+    max-width: none;
+  }
+
+  .ssh-projects__pick {
+    flex: 1 1 100%;
+  }
+
+  .ssh-project-form .ssh-root-field,
+  .ssh-project-form .ssh-project-form__path {
+    flex-basis: 100%;
+    max-width: none;
+  }
 }
 
 @container ssh-workbench (max-width: 420px) {
@@ -1119,6 +1282,21 @@
 
   .ssh-tab {
     padding: 7px 7px;
+  }
+
+  .ssh-projects {
+    padding: 7px 9px;
+  }
+
+  .ssh-projects__head .mt-btn,
+  .ssh-worktree-item__actions .mt-btn,
+  .ssh-worktree-created .mt-btn {
+    flex: 1 1 auto;
+  }
+
+  .ssh-projects__meta,
+  .ssh-projects__hint {
+    align-items: flex-start;
   }
 }
 

@@ -118,6 +118,7 @@ export interface SshExecResult {
 export interface SshFsListInput {
   root?: string | null
   path?: string | null
+  projectId?: string | null
 }
 
 export interface SshFsEntry {
@@ -139,6 +140,7 @@ export interface SshFsListResult {
 export interface SshFsReadInput {
   root?: string | null
   path: string
+  projectId?: string | null
 }
 
 export interface SshFsReadResult {
@@ -157,6 +159,7 @@ export interface SshFsWriteInput {
   path: string
   content: string
   expectedSha256?: string | null
+  projectId?: string | null
 }
 
 export interface SshFsWriteResult {
@@ -244,12 +247,14 @@ export interface SshGitWorktreeAddInput {
   mode?: 'existing' | 'new' | 'detached'
   branch?: string | null
   startPoint?: string | null
+  projectId?: string | null
 }
 
 export interface SshGitWorktreeRemoveInput {
   root?: string | null
   path: string
   confirm: boolean
+  projectId?: string | null
 }
 
 export interface SshGitWorktreeActionResult {
@@ -295,10 +300,66 @@ export interface SshForwardView {
   reason: string | null
 }
 
+export interface SshRemoteProjectRow {
+  id: string
+  host_id: string
+  name: string
+  code: string
+  remote_path: string
+  default_branch: string | null
+  enabled: number
+  status_json: string
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface SshRemoteProjectStatusSummary {
+  ok: boolean
+  branch: string | null
+  detached: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  clean: boolean
+  changes: SshGitStatusChange[]
+}
+
+export interface SshRemoteProjectView {
+  projectId: string
+  id: string
+  hostId: string
+  name: string
+  code: string
+  remotePath: string
+  defaultBranch: string | null
+  enabled: boolean
+  status: SshRemoteProjectStatusSummary | null
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SshRemoteProjectCreateInput {
+  name: string
+  code: string
+  remotePath: string
+  enabled?: boolean
+}
+
+export interface SshRemoteProjectPatchInput {
+  expectedVersion?: number
+  name?: string
+  code?: string
+  remotePath?: string
+  enabled?: boolean
+}
+
 export interface SshSessionView {
   sessionId: string
   hostId: string
   hostName: string
+  projectId: string | null
   state: 'starting' | 'running' | 'exited' | 'canceled' | 'closed' | 'failed'
   pty: false
   limitation: string
@@ -358,6 +419,25 @@ CREATE TABLE IF NOT EXISTS studio_ssh_hosts (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS studio_remote_projects (
+  id TEXT PRIMARY KEY,
+  host_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  code TEXT NOT NULL,
+  remote_path TEXT NOT NULL,
+  default_branch TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  status_json TEXT NOT NULL DEFAULT '{}',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_remote_projects_host
+  ON studio_remote_projects(host_id, name COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_remote_projects_host_code
+  ON studio_remote_projects(host_id, code COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_remote_projects_host_name
+  ON studio_remote_projects(host_id, name COLLATE NOCASE);
 `)
 }
 
@@ -467,6 +547,107 @@ export function validateSshRemoteRoot(raw: string): string {
     throw validationError('远程文件与工作树命令需要 POSIX 路径（/ 或 ~/ 开头）。', 'Remote file and worktree operations require a POSIX path.', { field: 'root' })
   }
   return value
+}
+
+export function validateSshRemoteProjectPath(raw: string): string {
+  const value = raw.trim()
+  if (!value) throw validationError('远程项目路径不能为空。', 'The remote project path must not be empty.', { field: 'remotePath' })
+  if (value.length > 500) {
+    throw validationError('远程项目路径不能超过 500 个字符。', 'The remote project path must be at most 500 characters.', { field: 'remotePath' })
+  }
+  if (hasControlChars(value)) {
+    throw validationError('远程项目路径不能包含控制字符。', 'The remote project path must not contain control characters.', { field: 'remotePath' })
+  }
+  if (!value.startsWith('/') || value.includes('\\')) {
+    throw validationError('远程项目路径必须是绝对的 POSIX 路径（以 / 开头且不能包含反斜杠）。', 'The remote project path must be an absolute POSIX path.', {
+      field: 'remotePath',
+    })
+  }
+  const normalized = value.length > 1 ? value.replace(/\/+$/, '') : value
+  if (!normalized || normalized === '/') {
+    throw validationError('远程项目路径不能是根目录 /。', 'The remote project path must not be the filesystem root.', { field: 'remotePath' })
+  }
+  const segments = normalized.slice(1).split('/')
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    throw validationError('远程项目路径不能包含 .、.. 或空路径段。', 'The remote project path must not contain . or .. or empty segments.', {
+      field: 'remotePath',
+    })
+  }
+  return normalized
+}
+
+function validateRemoteProjectName(raw: string): string {
+  const value = validateName(raw)
+  if (value.length > 100) throw validationError('项目名称不能超过 100 个字符。', 'The project name must be at most 100 characters.', { field: 'name' })
+  return value
+}
+
+function validateRemoteProjectCode(raw: string): string {
+  const value = raw.trim()
+  if (!value) throw validationError('项目代码不能为空。', 'The project code must not be empty.', { field: 'code' })
+  if (value.length > 64) throw validationError('项目代码不能超过 64 个字符。', 'The project code must be at most 64 characters.', { field: 'code' })
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) {
+    throw validationError('项目代码只能包含字母、数字、点、下划线和连字符，且不能以符号开头。', 'The project code may only contain letters, digits, dots, underscores and dashes.', {
+      field: 'code',
+    })
+  }
+  return value
+}
+
+function parseGitStatusOutput(stdout: string): {
+  branch: string | null
+  detached: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  clean: boolean
+  changes: SshGitStatusChange[]
+} {
+  let branch: string | null = null
+  let detached = false
+  let upstream: string | null = null
+  let ahead = 0
+  let behind = 0
+  const changes: SshGitStatusChange[] = []
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (!rawLine) continue
+    if (rawLine.startsWith('## ')) {
+      let header = rawLine.slice(3).trim()
+      if (header.startsWith('HEAD (no branch)')) {
+        detached = true
+        continue
+      }
+      if (header.startsWith('No commits yet on ')) {
+        branch = header.slice('No commits yet on '.length).trim() || null
+        continue
+      }
+      if (header.startsWith('Initial commit on ')) {
+        branch = header.slice('Initial commit on '.length).trim() || null
+        continue
+      }
+      const bracket = header.indexOf(' [')
+      if (bracket >= 0) {
+        const meta = header.slice(bracket + 2).replace(/\]$/, '')
+        header = header.slice(0, bracket)
+        const aheadMatch = /ahead (\d+)/.exec(meta)
+        if (aheadMatch) ahead = Number(aheadMatch[1])
+        const behindMatch = /behind (\d+)/.exec(meta)
+        if (behindMatch) behind = Number(behindMatch[1])
+      }
+      const dots = header.indexOf('...')
+      if (dots >= 0) {
+        branch = header.slice(0, dots).trim() || null
+        upstream = header.slice(dots + 3).trim() || null
+      } else {
+        branch = header.trim() || null
+      }
+      continue
+    }
+    if (rawLine.length >= 3) {
+      changes.push({ status: rawLine.slice(0, 2), path: rawLine.slice(3) })
+    }
+  }
+  return { branch, detached, upstream, ahead, behind, clean: changes.length === 0, changes }
 }
 
 export function validateSshRelativePath(raw: string, options: { allowEmpty?: boolean; field?: string } = {}): string {
@@ -593,6 +774,25 @@ const REMOTE_OP_SCRIPTS: Record<string, string[]> = {
     '[ "$POT" = "$WANT" ] || fail "worktree path must not traverse symlinks" 43',
     '[ "$POT" != "$ROOT" ] || fail "cannot remove root worktree" 41',
     'git -C "$ROOT" worktree remove "$WANT"',
+  ],
+  'project-validate': [
+    ...REMOTE_SH_PRELUDE,
+    'rd', 'R=$(b64d "$IN")',
+    'rd', 'BASE_RAW=$(b64d "$IN")',
+    'case "$R" in /*) ;; *) fail "project path must be absolute" 41 ;; esac',
+    'case "$R" in *\\\\*) fail "project path must not contain backslashes" 41 ;; esac',
+    'case "/$R/" in *"/../"*|*"/./"*|*"//"*) fail "project path must not contain . .. or empty segments" 41 ;; esac',
+    '[ "$R" != "/" ] || fail "project path must not be root" 41',
+    '[ -d "$R" ] || fail "project path not found" 44',
+    'PROJ=$(CDPATH= cd -P "$R" 2>/dev/null && pwd -P) || fail "project path not accessible" 44',
+    '[ "$PROJ" != "/" ] || fail "project path must not be root" 41',
+    'if [ -n "$BASE_RAW" ]; then R="$BASE_RAW"; load_root; BASE="$ROOT"; is_in "$BASE" "$PROJ" || fail "project path escapes host directory" 43; fi',
+    'if RAW=$(git -C "$PROJ" rev-parse --show-toplevel --abbrev-ref HEAD 2>/dev/null); then TOP=$(printf "%s\\n" "$RAW" | sed -n "1p"); BR=$(printf "%s\\n" "$RAW" | sed -n "2p"); else TOP=$(git -C "$PROJ" rev-parse --show-toplevel 2>/dev/null) || fail "project path is not a git repository" 48; BR=$(git -C "$PROJ" rev-parse --abbrev-ref HEAD 2>/dev/null || printf "HEAD"); fi',
+    'TOP_REAL=$(CDPATH= cd -P "$TOP" 2>/dev/null && pwd -P) || fail "project path is not a git repository" 48',
+    '[ "$TOP_REAL" = "$PROJ" ] || fail "project path is not a git repository root" 48',
+    'STATUS=$(git -C "$PROJ" status --porcelain=v1 --branch --untracked-files=normal 2>/dev/null) || fail "git status failed" 48',
+    'printf "OK\\t%s\\t%s\\n" "$(printf "%s" "$PROJ" | base64 | tr -d "\\n")" "$(printf "%s" "$BR" | base64 | tr -d "\\n")"',
+    'printf "%s\\n" "$STATUS" | while IFS= read -r L || [ -n "$L" ]; do printf "S\\t%s\\n" "$(printf "%s" "$L" | base64 | tr -d "\\n")"; done',
   ],
 }
 
@@ -762,8 +962,11 @@ export function buildSshExecArgs(
 export function buildSshShellArgs(
   host: Pick<SshHostRow, 'address' | 'user' | 'port'>,
   ctx: SshInvocationContext,
+  cwd?: string | null,
 ): string[] {
-  return ['-T', ...buildSshCommonArgs({ ...ctx, keepalive: true }), ...destinationArgs(host)]
+  const args = ['-T', ...buildSshCommonArgs({ ...ctx, keepalive: true }), ...destinationArgs(host)]
+  if (cwd) args.push(`cd -- ${shellQuote(cwd)} && exec "\${SHELL:-/bin/sh}"`)
+  return args
 }
 
 export function buildSshForwardArgs(
@@ -945,6 +1148,7 @@ export class SshShellSession {
   readonly id: string
   readonly hostId: string
   readonly hostName: string
+  readonly projectId: string | null
   readonly startedAt: string
   readonly pty = false as const
   readonly limitation = SESSION_OUTPUT_LIMITATION
@@ -972,6 +1176,7 @@ export class SshShellSession {
     id: string
     hostId: string
     hostName: string
+    projectId?: string | null
     child: ChildProcess
     maxBufferChars: number
     sanitizeSecrets?: Array<string | null | undefined>
@@ -979,6 +1184,7 @@ export class SshShellSession {
     this.id = params.id
     this.hostId = params.hostId
     this.hostName = params.hostName
+    this.projectId = params.projectId ?? null
     this.child = params.child
     this.startedAt = nowIso()
     this.maxBufferChars = params.maxBufferChars
@@ -1069,6 +1275,7 @@ export class SshShellSession {
       sessionId: this.id,
       hostId: this.hostId,
       hostName: this.hostName,
+      projectId: this.projectId,
       state: this.state,
       pty: false,
       limitation: this.limitation,
@@ -1605,6 +1812,7 @@ export class StudioSshRuntime {
       if (error instanceof ApiError) throw error
       // Older databases may not have created the legacy connections table.
     }
+    this.db.prepare('DELETE FROM studio_remote_projects WHERE host_id = ?').run(hostId)
     this.db.prepare('DELETE FROM studio_ssh_hosts WHERE id = ?').run(hostId)
     return { removed: true }
   }
@@ -1934,7 +2142,266 @@ export class StudioSshRuntime {
 
   // ----- Remote workspace filesystem & git worktrees ----------------------
 
-  private resolveWorkspaceRoot(row: SshHostRow, requested: string | null | undefined): string {
+  private validateProjectVersion(row: SshRemoteProjectRow, expectedVersion: number | undefined): void {
+    if (expectedVersion !== undefined && Number(row.version) !== Number(expectedVersion)) {
+      throw versionConflict('远程项目版本已变化。', 'The remote project version is stale.', {
+        projectId: row.id,
+        expectedVersion,
+        currentVersion: Number(row.version),
+      })
+    }
+  }
+
+  private requireRemoteProject(projectId: string): SshRemoteProjectRow {
+    const row = this.db.prepare('SELECT * FROM studio_remote_projects WHERE id = ?').get(projectId) as unknown as
+      | SshRemoteProjectRow
+      | undefined
+    if (!row) throw notFound('远程项目', projectId)
+    return row
+  }
+
+  private requireProjectForHost(hostId: string, projectId: string): SshRemoteProjectRow {
+    const project = this.requireRemoteProject(projectId)
+    if (project.host_id !== hostId) {
+      throw new ApiError(
+        403,
+        'PATH_NOT_ALLOWED',
+        '该远程项目不属于当前 SSH 主机。',
+        'The remote project does not belong to this SSH host.',
+        { projectId, hostId },
+      )
+    }
+    return project
+  }
+
+  private optionalProjectForHost(hostId: string, projectId: string | null | undefined): SshRemoteProjectRow | null {
+    const value = typeof projectId === 'string' ? projectId.trim() : ''
+    if (!value) return null
+    return this.requireProjectForHost(hostId, value)
+  }
+
+  private mapProject(row: SshRemoteProjectRow): SshRemoteProjectView {
+    const parsedStatus = parseJson<SshRemoteProjectStatusSummary | null>(row.status_json, null)
+    const status =
+      parsedStatus && typeof parsedStatus === 'object' && typeof parsedStatus.ok === 'boolean'
+        ? {
+            ok: parsedStatus.ok,
+            branch: parsedStatus.branch ?? null,
+            detached: Boolean(parsedStatus.detached),
+            upstream: parsedStatus.upstream ?? null,
+            ahead: Number(parsedStatus.ahead) || 0,
+            behind: Number(parsedStatus.behind) || 0,
+            clean: Boolean(parsedStatus.clean),
+            changes: Array.isArray(parsedStatus.changes) ? parsedStatus.changes : [],
+          }
+        : null
+    return {
+      projectId: row.id,
+      id: row.id,
+      hostId: row.host_id,
+      name: row.name,
+      code: row.code,
+      remotePath: row.remote_path,
+      defaultBranch: row.default_branch,
+      enabled: Boolean(row.enabled),
+      status,
+      version: Number(row.version),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  private assertUniqueRemoteProject(
+    hostId: string,
+    excludeId: string | null,
+    name: string,
+    code: string,
+  ): void {
+    const duplicate = this.db
+      .prepare(
+        `SELECT id FROM studio_remote_projects
+         WHERE host_id = ? AND id != ?
+           AND (lower(name) = lower(?) OR lower(code) = lower(?))
+         LIMIT 1`,
+      )
+      .get(hostId, excludeId ?? '', name, code) as { id: string } | undefined
+    if (duplicate) {
+      throw new ApiError(
+        409,
+        'RESOURCE_IN_USE',
+        `远程项目 ${name} / ${code} 与已有项目重复。`,
+        `Remote project ${name} / ${code} duplicates an existing project.`,
+        { hostId, projectId: duplicate.id },
+      )
+    }
+  }
+
+  listRemoteProjects(hostId: string): { items: SshRemoteProjectView[] } {
+    this.requireHost(hostId)
+    const rows = this.db
+      .prepare('SELECT * FROM studio_remote_projects WHERE host_id = ? ORDER BY lower(name) ASC, id ASC')
+      .all(hostId) as unknown as SshRemoteProjectRow[]
+    return { items: rows.map((row) => this.mapProject(row)) }
+  }
+
+  getRemoteProject(projectId: string): SshRemoteProjectView {
+    return this.mapProject(this.requireRemoteProject(projectId))
+  }
+
+  private async validateRemoteProject(
+    row: SshHostRow,
+    keyPath: string | null,
+    projectPath: string,
+    hostDir: string | null,
+  ): Promise<{ remotePath: string; branch: string | null; status: SshRemoteProjectStatusSummary }> {
+    const result = await this.runRemoteWorkspaceOp(
+      row,
+      keyPath,
+      'project-validate',
+      [b64Field(projectPath), b64Field(hostDir?.trim() ?? '')],
+      { maxOutputBytes: Math.max(this.maxOutputBytes, 128 * 1024) },
+    )
+    if (result.timedOut || result.exitCode !== 0) throw this.remoteFailure(result, keyPath, '项目校验')
+    if (result.truncated) {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程项目状态输出超过限制。', 'Remote project validation output exceeded the limit.')
+    }
+    const lines = result.stdout.split(/\r?\n/)
+    const header = (lines[0] ?? '').split('\t')
+    if (header.length < 3 || header[0] !== 'OK') {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程项目校验响应格式无效。', 'Malformed remote project validation response.')
+    }
+    let decodedPath: string
+    let decodedBranch: string
+    try {
+      decodedPath = Buffer.from(header[1] ?? '', 'base64').toString('utf8')
+      decodedBranch = Buffer.from(header[2] ?? '', 'base64').toString('utf8').trim()
+    } catch {
+      throw new ApiError(502, 'ACTION_NOT_READY', '远程项目校验响应解码失败。', 'Failed to decode remote project validation response.')
+    }
+    const remotePath = validateSshRemoteProjectPath(decodedPath)
+    const statusLines: string[] = []
+    for (const line of lines.slice(1)) {
+      if (!line) continue
+      const parts = line.split('\t')
+      if (parts[0] !== 'S' || !parts[1]) continue
+      statusLines.push(Buffer.from(parts[1], 'base64').toString('utf8'))
+    }
+    const parsed = parseGitStatusOutput(statusLines.join('\n'))
+    const detached = parsed.detached || (decodedBranch === 'HEAD' && !parsed.branch)
+    const branch = detached ? null : parsed.branch ?? (decodedBranch || null)
+    const status: SshRemoteProjectStatusSummary = {
+      ok: true,
+      branch,
+      detached,
+      upstream: parsed.upstream,
+      ahead: parsed.ahead,
+      behind: parsed.behind,
+      clean: parsed.clean,
+      changes: parsed.changes,
+    }
+    return { remotePath, branch, status }
+  }
+
+  async createRemoteProject(hostId: string, input: SshRemoteProjectCreateInput): Promise<SshRemoteProjectView> {
+    const row = this.requireHost(hostId)
+    const keyPath = this.validateHostForOperation(row)
+    const name = validateRemoteProjectName(input.name)
+    const code = validateRemoteProjectCode(input.code)
+    const remotePath = validateSshRemoteProjectPath(input.remotePath)
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+      throw validationError('enabled 必须是布尔值。', 'enabled must be a boolean.', { field: 'enabled' })
+    }
+    this.assertUniqueRemoteProject(hostId, null, name, code)
+    const validation = await this.validateRemoteProject(row, keyPath, remotePath, row.dir)
+    const projectId = makeId('RPROJ')
+    const now = nowIso()
+    const enabled = input.enabled === false ? 0 : 1
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO studio_remote_projects(
+            id, host_id, name, code, remote_path, default_branch, enabled, status_json, version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        )
+        .run(
+          projectId,
+          hostId,
+          name,
+          code,
+          validation.remotePath,
+          validation.branch,
+          enabled,
+          JSON.stringify(validation.status),
+          now,
+          now,
+        )
+    } catch (error) {
+      this.assertUniqueRemoteProject(hostId, null, name, code)
+      throw error
+    }
+    return this.getRemoteProject(projectId)
+  }
+
+  async updateRemoteProject(
+    projectId: string,
+    input: SshRemoteProjectPatchInput,
+  ): Promise<SshRemoteProjectView> {
+    const row = this.requireRemoteProject(projectId)
+    this.validateProjectVersion(row, input.expectedVersion)
+    const host = this.requireHost(row.host_id)
+    const name = input.name === undefined ? row.name : validateRemoteProjectName(input.name)
+    const code = input.code === undefined ? row.code : validateRemoteProjectCode(input.code)
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+      throw validationError('enabled 必须是布尔值。', 'enabled must be a boolean.', { field: 'enabled' })
+    }
+    const enabled = input.enabled === undefined ? Number(row.enabled) : input.enabled ? 1 : 0
+    this.assertUniqueRemoteProject(row.host_id, projectId, name, code)
+    let remotePath = row.remote_path
+    let defaultBranch = row.default_branch
+    let statusJson = row.status_json
+    if (input.remotePath !== undefined) {
+      const requestedPath = validateSshRemoteProjectPath(input.remotePath)
+      if (requestedPath !== row.remote_path) {
+        const keyPath = this.validateHostForOperation(host)
+        const validation = await this.validateRemoteProject(host, keyPath, requestedPath, host.dir)
+        remotePath = validation.remotePath
+        defaultBranch = validation.branch
+        statusJson = JSON.stringify(validation.status)
+      }
+    }
+    const nextVersion = Number(row.version) + 1
+    const now = nowIso()
+    this.db
+      .prepare(
+        `UPDATE studio_remote_projects
+         SET name = ?, code = ?, remote_path = ?, default_branch = ?, enabled = ?, status_json = ?,
+             version = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(name, code, remotePath, defaultBranch, enabled, statusJson, nextVersion, now, projectId)
+    return this.getRemoteProject(projectId)
+  }
+
+  async deleteRemoteProject(
+    projectId: string,
+    expectedVersion?: number,
+  ): Promise<{ removed: boolean; projectId: string }> {
+    const row = this.requireRemoteProject(projectId)
+    this.validateProjectVersion(row, expectedVersion)
+    const closing: Array<Promise<unknown>> = []
+    for (const session of this.sessions.values()) {
+      if (session.projectId === projectId && !session.isTerminal()) {
+        closing.push(session.close().catch(() => undefined))
+      }
+    }
+    await Promise.all(closing)
+    this.db.prepare('DELETE FROM studio_remote_projects WHERE id = ?').run(projectId)
+    return { removed: true, projectId }
+  }
+
+  private resolveWorkspaceRoot(row: SshHostRow, requested: string | null | undefined, projectId?: string | null): string {
+    const project = this.optionalProjectForHost(row.id, projectId)
+    if (project) return validateSshRemoteProjectPath(project.remote_path)
     const explicit = typeof requested === 'string' ? requested.trim() : ''
     const configured = row.dir?.trim() ?? ''
     const raw = explicit || configured
@@ -2030,6 +2497,14 @@ export class StudioSshRuntime {
           'The remote file exceeds the size limit.',
           { exitCode: result.exitCode },
         )
+      case 48:
+        return new ApiError(
+          422,
+          'NOT_A_GIT_REPO',
+          detail || '远程路径不是有效的 Git 仓库。',
+          'The remote path is not a valid Git repository.',
+          { exitCode: result.exitCode },
+        )
       case 41:
         return new ApiError(
           400,
@@ -2097,7 +2572,7 @@ export class StudioSshRuntime {
   async listFiles(hostId: string, input: SshFsListInput): Promise<SshFsListResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
     const result = await this.runRemoteWorkspaceOp(
       row,
@@ -2155,7 +2630,7 @@ export class StudioSshRuntime {
   async readFile(hostId: string, input: SshFsReadInput): Promise<SshFsReadResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path, { field: 'path' })
     const result = await this.runRemoteWorkspaceOp(
       row,
@@ -2225,7 +2700,7 @@ export class StudioSshRuntime {
   async writeFile(hostId: string, input: SshFsWriteInput): Promise<SshFsWriteResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path, { field: 'path' })
     if (typeof input.content !== 'string') {
       throw validationError('文件内容必须是 UTF-8 字符串。', 'content must be a UTF-8 string.', { field: 'content' })
@@ -2292,73 +2767,28 @@ export class StudioSshRuntime {
   async gitStatus(hostId: string, input: SshFsListInput): Promise<SshGitStatusResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
     const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-status', [b64Field(root), b64Field(relPath)])
     this.assertWorkspacePreflight(result, keyPath, 'git status')
     const base = this.gitResultBase(result, hostId, root, relPath)
-    let branch: string | null = null
-    let detached = false
-    let upstream: string | null = null
-    let ahead = 0
-    let behind = 0
-    const changes: SshGitStatusChange[] = []
-    if (base.ok) {
-      for (const rawLine of result.stdout.split(/\r?\n/)) {
-        if (!rawLine) continue
-        if (rawLine.startsWith('## ')) {
-          let header = rawLine.slice(3).trim()
-          if (header.startsWith('HEAD (no branch)')) {
-            detached = true
-            continue
-          }
-          if (header.startsWith('No commits yet on ')) {
-            branch = header.slice('No commits yet on '.length).trim() || null
-            continue
-          }
-          if (header.startsWith('Initial commit on ')) {
-            branch = header.slice('Initial commit on '.length).trim() || null
-            continue
-          }
-          const bracket = header.indexOf(' [')
-          if (bracket >= 0) {
-            const meta = header.slice(bracket + 2).replace(/\]$/, '')
-            header = header.slice(0, bracket)
-            const aheadMatch = /ahead (\d+)/.exec(meta)
-            if (aheadMatch) ahead = Number(aheadMatch[1])
-            const behindMatch = /behind (\d+)/.exec(meta)
-            if (behindMatch) behind = Number(behindMatch[1])
-          }
-          const dots = header.indexOf('...')
-          if (dots >= 0) {
-            branch = header.slice(0, dots).trim() || null
-            upstream = header.slice(dots + 3).trim() || null
-          } else {
-            branch = header.trim() || null
-          }
-          continue
-        }
-        if (rawLine.length >= 3) {
-          changes.push({ status: rawLine.slice(0, 2), path: rawLine.slice(3) })
-        }
-      }
-    }
+    const parsed = base.ok ? parseGitStatusOutput(result.stdout) : parseGitStatusOutput('')
     return {
       ...base,
-      branch,
-      detached,
-      upstream,
-      ahead,
-      behind,
-      clean: base.ok && changes.length === 0,
-      changes,
+      branch: parsed.branch,
+      detached: parsed.detached,
+      upstream: parsed.upstream,
+      ahead: parsed.ahead,
+      behind: parsed.behind,
+      clean: base.ok && parsed.clean,
+      changes: parsed.changes,
     }
   }
 
   async gitBranches(hostId: string, input: SshFsListInput): Promise<SshGitBranchesResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
     const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-branches', [b64Field(root), b64Field(relPath)])
     this.assertWorkspacePreflight(result, keyPath, 'git branch')
@@ -2384,7 +2814,7 @@ export class StudioSshRuntime {
   async listWorktrees(hostId: string, input: SshFsListInput): Promise<SshGitWorktreeListResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path ?? '', { allowEmpty: true })
     const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-worktree-list', [b64Field(root), b64Field(relPath)])
     this.assertWorkspacePreflight(result, keyPath, 'git worktree list')
@@ -2449,7 +2879,7 @@ export class StudioSshRuntime {
   async addWorktree(hostId: string, input: SshGitWorktreeAddInput): Promise<SshGitWorktreeActionResult> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path, { field: 'path' })
     const rawBranch = typeof input.branch === 'string' ? input.branch.trim() : ''
     const mode = input.mode ?? (rawBranch ? 'existing' : 'detached')
@@ -2487,7 +2917,7 @@ export class StudioSshRuntime {
         { field: 'confirm' },
       )
     }
-    const root = this.resolveWorkspaceRoot(row, input.root)
+    const root = this.resolveWorkspaceRoot(row, input.root, input.projectId)
     const relPath = validateSshRelativePath(input.path, { field: 'path' })
     const result = await this.runRemoteWorkspaceOp(row, keyPath, 'git-worktree-remove', [b64Field(root), b64Field(relPath)])
     this.assertWorkspacePreflight(result, keyPath, 'git worktree remove')
@@ -2495,12 +2925,15 @@ export class StudioSshRuntime {
     return { ...base, removed: base.ok }
   }
 
-  async createShell(hostId: string): Promise<SshSessionView> {
+  async createShell(hostId: string, projectId?: string | null): Promise<SshSessionView> {
     const row = this.requireHost(hostId)
     const keyPath = this.validateHostForOperation(row)
+    const project = this.optionalProjectForHost(hostId, projectId)
+    const cwd = project ? validateSshRemoteProjectPath(project.remote_path) : null
     const args = buildSshShellArgs(
       { address: row.address, user: row.user, port: Number(row.port) },
       this.invocation(row, keyPath),
+      cwd,
     )
     const child = this.spawn(args, ['pipe', 'pipe', 'pipe'])
     const sessionId = makeId('SESS')
@@ -2508,6 +2941,7 @@ export class StudioSshRuntime {
       id: sessionId,
       hostId,
       hostName: row.name,
+      projectId: project?.id ?? null,
       child,
       maxBufferChars: this.maxBufferChars,
       sanitizeSecrets: [keyPath],

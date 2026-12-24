@@ -26,7 +26,8 @@
     "resources": {
       "resources/backend": "relay/backend",
       "resources/frontend": "relay/frontend",
-      "resources/node": "relay/node"
+      "resources/node": "relay/node",
+      "resources/cli": "relay/cli"
     },
     "windows": {
       "nsis": {

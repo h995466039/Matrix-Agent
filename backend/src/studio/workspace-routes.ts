@@ -42,7 +42,7 @@ export const WORKSPACE_LIMITS = {
 
 const EDITOR_EXTENSIONS = new Set([
   '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs',
-  '.json', '.jsonc', '.md', '.mdx', '.txt',
+  '.json', '.jsonc', '.md', '.mdx', '.txt', '.csv', '.tsv',
   '.css', '.scss', '.sass', '.less',
   '.html', '.htm', '.xml', '.yml', '.yaml', '.toml',
   '.ini', '.cfg', '.conf', '.properties', '.graphql', '.gql',

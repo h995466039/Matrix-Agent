@@ -1,6 +1,6 @@
 # Matrix Studio CLI（`matrix`）中文说明
 
-`matrix` 是 Agent IDE 第四阶段的最小 CLI 对齐实现：零新增依赖、Node 24+ ESM，只通过现有 Matrix 控制面 REST API 工作，不绕过鉴权、不伪造数据、不调用真实云模型。用于供给脚本、Agent 与 CI 快速查询状态、管理项目、发起 Studio 对话/任务、处理审批与只读检查 Git/工作树/自动化。
+`matrix` 是 Agent IDE 当前阶段的最小 CLI 对齐实现：零新增依赖、Node 24+ ESM，只通过现有 Matrix 控制面 REST API 工作，不绕过鉴权、不伪造数据、不调用真实云模型。用于供给脚本、Agent 与 CI 快速查询状态、管理项目、发起 Studio 对话/任务、处理审批与只读检查 Git/工作树/自动化。
 
 ## 安装与运行
 
@@ -22,6 +22,16 @@ matrix --help
 
 要求 Node 24 及以上（使用原生 `fetch`、ESM 与顶层 await）。没有新增 npm 依赖。
 
+### Windows 便携包中的 CLI
+
+桌面便携包内置了 `matrix` CLI 与随包 Node 运行时，不需要系统预装 Node.js，也不会修改全局 PATH：
+
+- 解压后根目录提供 `matrix.cmd`，它通过同目录 `relay\node\node.exe` 运行 `relay\cli\bin\matrix.mjs` 并转发全部参数（兼容含空格的路径与 `%*` 参数）。
+- 在解压目录打开终端运行 `matrix --help`（cmd.exe）或 `.\matrix.cmd --help`（PowerShell）查看用法；`matrix --version` 读取随包 `relay\cli\package.json` 中的版本号。
+- 也可以直接运行 `relay\node\node.exe relay\cli\bin\matrix.mjs --help`。
+- 随包 CLI 文件位于 `relay\cli\bin\matrix.mjs`、`relay\cli\cli\`、`relay\cli\package.json` 与 `relay\cli\docs\STUDIO_CLI.zh-CN.md`，不包含仓库 `node_modules`、根 `package.json` 或测试。
+- 启动便携桌面应用后，CLI 默认连接 `http://127.0.0.1:4080`；可用 `--base-url` 或 `MATRIX_API_BASE` 指向其它地址。鉴权使用 `--token` 或环境变量 `MATRIX_API_TOKEN`（其次 `RELAY_AUTH_TOKEN`）；Token 不会打印或写入包内文件，请勿保存在共享脚本或日志中。
+
 ## 全局选项与环境变量
 
 | 选项 | 环境变量 | 默认值 | 说明 |
@@ -31,7 +41,7 @@ matrix --help
 | `--json` | - | 关闭 | 输出稳定机器可读 JSON |
 | `--timeout <秒>` | - | `60` | 单次请求与等待生成完成的超时；支持小数秒 |
 | `-h`, `--help` | - | - | 显示总帮助或子命令帮助（如 `matrix chat --help`） |
-| `-V`, `--version` | - | - | 显示 CLI 版本（读取根 `package.json`） |
+| `-V`, `--version` | - | - | 显示 CLI 版本（仓库读取根 `package.json`，便携包读取随包 `relay\cli\package.json`） |
 | - | `MATRIX_CLI_POLL_MS` | `250` | 轮询会话投影的间隔毫秒数（可选，最小 10） |
 
 所有写请求都会携带 `Content-Type: application/json` 与 `Idempotency-Key`；GET 请求只携带 `Accept` 与必要的 `Authorization`。收到 `SIGINT`/`SIGTERM` 时会中止请求并返回退出码 `130`。
@@ -212,13 +222,13 @@ node bin/matrix.mjs project-actions read --conversation CNV... --action ACT... -
 
 ## 能力边界与未实现能力
 
-- **只读/最小对齐范围**：`automations` 与 `project-actions` 仅实现只读；`worktrees` 仅读取会话绑定/尝试或 SSH 主机工作树列表；`git` 仅只读 `status/diff/history`。不提供本地工作树创建/删除、Git 写操作、自动化写入或审批代批伪造。
+- **只读/最小对齐范围**：`automations` 与 `project-actions` 仅实现只读；`worktrees` 仅读取会话绑定/尝试或 SSH 主机工作树列表；`git` 仅只读 `status/diff/history`。不提供本地工作树创建/删除、Git 写操作、自动化写入或审批代批伪造。SSH 远程项目的登记/校验/修改/删除，以及只读 Git 远端卡与交接包 compare/PR 链接仅在桌面工作台提供，不在 CLI 子命令范围；CLI 也不执行调度、push、创建 PR 或联网探测。
 - **审批**：`approvals decide` 只能处理服务端存在的审批；`approvals authorize` 必须拿到会话投影中的真实方案摘要，或由调用方显式提供 `--digest`；不会绕过计划依赖/契约校验。
 - **流式**：不使用直连 SSE，而是轮询会话投影（默认 250ms）并按回答正文增量打印；`--timeout` 防止无限等待。会话生成失败会显示服务端真实错误并返回非 0。
 - **目标解析**：默认 `chat` 目标为目录中的 `model:mdl-chat`（若不存在则取首个支持 reply 的目标）；`task` 必须提供 `--engine` 或 `--target`。目录中没有的目标会明确报错，不会伪造目标或回退到云模型。
 - **鉴权**：CLI 不读取/改写后端数据文件，不绕过 `RELAY_AUTH_TOKEN`；缺少或无效 Token 时直接透传 `401/403` 并退出 `1`。
 - **版本**：控制面没有独立 `/version` 路由；`status` 报告 CLI 版本与 Studio `protocol`/`catalogRevision`。
-- **测试**：`tests/cli/cli.test.mjs` 使用 `node:test` 与本地临时 HTTP mock，覆盖帮助/参数/退出码、Token 与路径脱敏、`status`、`projects`、`chat` 提交/等待/流式/失败/超时、`task`、`approvals`、`worktrees`/`git`、`automations`、`project-actions`；不访问真实云模型。
+- **测试**：`tests/cli/cli.test.mjs` 使用 `node:test` 与本地临时 HTTP mock，覆盖帮助/参数/退出码、Token 与路径脱敏、`status`、`projects`、`chat` 提交/等待/流式/失败/超时、`task`、`approvals`、`worktrees`/`git`、`automations`、`project-actions`；`tests/cli/portable-cli.test.mjs` 使用临时便携目录与本地 mock 验证独立 staged CLI、`matrix.cmd` 及内置 Node 运行；均不访问真实云模型或真实 `4080` 服务。
 
 ## 开发与验证
 
@@ -229,3 +239,5 @@ npm run test:cli
 # 等价的 Node 命令
 node --test "tests/cli/*.test.mjs"
 ```
+
+打包时的暂存与便携包生成由 `scripts/prepare-desktop.mjs` 与 `scripts/package-portable-desktop.mjs` 完成（共享布局与 `matrix.cmd` 生成逻辑在 `scripts/portable-cli-layout.mjs`）；关联测试见 `tests/cli/portable-cli.test.mjs`。已存在的旧构建产物（如 `release-0.2.0-rc2`）未包含内置 CLI，需重新执行准备与打包。

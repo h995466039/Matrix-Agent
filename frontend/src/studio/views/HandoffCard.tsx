@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import type { ConversationProjection, DeliveryRevision } from '../../types'
 import { copyText, saveTextFile } from '../../desktop'
+import { p2Api } from '../../features/studio/p2/p2Api'
 import { useStudio, useStudioActions } from '../store'
 import { InlineNotice, ProjectChip, SectionCard, ToneBadge } from './SharedBits'
 import {
@@ -36,9 +37,11 @@ import {
   buildHandoffFileName,
   buildHandoffMarkdown,
   buildHandoffModel,
+  handoffRemoteProviderLabel,
   loadSavedIssueUrl,
   saveIssueUrlForDelivery,
   validateIssueUrl,
+  type HandoffRemoteContext,
 } from './handoffModel'
 
 export interface HandoffCardProps {
@@ -57,6 +60,7 @@ export default function HandoffCard({ projection, delivery, conversationId }: Ha
   const [issueNotice, setIssueNotice] = useState<string | null>(null)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const [actionError, setActionError] = useState<string | null>(null)
+  const [remoteContexts, setRemoteContexts] = useState<Record<string, HandoffRemoteContext>>({})
 
   useEffect(() => {
     if (!deliveryId) {
@@ -80,12 +84,71 @@ export default function HandoffCard({ projection, delivery, conversationId }: Ha
   const deliveryMatches =
     !conversationId || !delivery?.conversationId || delivery.conversationId === conversationId
 
-  const model = useMemo(
+  const baseModel = useMemo(
     () =>
       conversationMatches && deliveryMatches
         ? buildHandoffModel(projection, delivery, projects, issueUrl)
         : null,
     [conversationMatches, deliveryMatches, projection, delivery, projects, issueUrl],
+  )
+  const remoteProjectKey = useMemo(
+    () =>
+      (baseModel?.projects ?? [])
+        .map((project) => project.projectId)
+        .filter(Boolean)
+        .toSorted()
+        .join('|'),
+    [baseModel],
+  )
+
+  useEffect(() => {
+    if (!conversationId || !baseModel || !remoteProjectKey) {
+      setRemoteContexts({})
+      return
+    }
+    let cancelled = false
+    const projectIds = Array.from(new Set(remoteProjectKey.split('|').filter(Boolean)))
+    setRemoteContexts({})
+    void Promise.all(
+      projectIds.map(async (projectId) => {
+        try {
+          const result = await p2Api.gitRemote(conversationId, projectId)
+          const context: HandoffRemoteContext = {
+            remote: result.remote,
+            branch: result.branch,
+            localBranch: result.localBranch,
+            detached: result.detached,
+            head: result.head,
+            upstream: result.upstream,
+            hasUpstream: result.hasUpstream,
+            ahead: result.ahead,
+            behind: result.behind,
+            hasRemote: result.hasRemote,
+          }
+          return [projectId, context] as const
+        } catch {
+          return [projectId, null] as const
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return
+      const next: Record<string, HandoffRemoteContext> = {}
+      for (const [projectId, context] of entries) {
+        if (context) next[projectId] = context
+      }
+      setRemoteContexts(next)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, baseModel, remoteProjectKey])
+
+  const model = useMemo(
+    () =>
+      conversationMatches && deliveryMatches
+        ? buildHandoffModel(projection, delivery, projects, issueUrl, remoteContexts)
+        : null,
+    [conversationMatches, deliveryMatches, projection, delivery, projects, issueUrl, remoteContexts],
   )
   const markdown = useMemo(() => (model ? buildHandoffMarkdown(model) : ''), [model])
   const fileName = useMemo(
@@ -286,7 +349,11 @@ export default function HandoffCard({ projection, delivery, conversationId }: Ha
       <div className="ev-handoff-section">
         <div className="ev-handoff-section-head">
           <h4>源项目、分支与当前尝试提交</h4>
-          <span className="ev-muted">远端 remote / PR 未记录，以下仅展示本地证据</span>
+          <span className="ev-muted">
+            {model.projects.some((project) => project.remoteInspected)
+              ? '远端信息来自本地 Git 配置（只读，未 fetch/push；ahead/behind 基于本地跟踪引用）'
+              : '远端 remote / PR 未记录，以下仅展示本地证据'}
+          </span>
         </div>
         {model.projects.length === 0 ? (
           <p className="ev-muted ev-inline-empty">
@@ -311,6 +378,83 @@ export default function HandoffCard({ projection, delivery, conversationId }: Ha
                   <div className="ev-handoff-project-path">
                     <FolderGit2 size={12} aria-hidden="true" />
                     <code title={project.path}>{project.path}</code>
+                  </div>
+                ) : null}
+                {project.remote ? (
+                  <div className="ev-handoff-step ev-handoff-remote">
+                    <div className="ev-row ev-wrap">
+                      <span className="ev-handoff-chip">
+                        <Link2 size={11} aria-hidden="true" />
+                        远端 <code>{project.remote.name}</code>
+                      </span>
+                      <span className="ev-handoff-chip">
+                        {handoffRemoteProviderLabel(project.remote.provider)}
+                      </span>
+                      <span className="ev-handoff-chip">
+                        <GitBranch size={11} aria-hidden="true" />
+                        本地 <code>{project.remote.branch || project.projectBranch || 'HEAD'}</code>
+                      </span>
+                      {project.remote.upstream ? (
+                        <span className="ev-handoff-chip">
+                          上游 <code>{project.remote.upstream}</code>
+                        </span>
+                      ) : (
+                        <span className="ev-handoff-chip">未设置上游</span>
+                      )}
+                      {project.remote.upstream &&
+                      project.remote.ahead !== null &&
+                      project.remote.behind !== null ? (
+                        <>
+                          <span className="ev-handoff-chip">领先 {project.remote.ahead}</span>
+                          <span className="ev-handoff-chip">落后 {project.remote.behind}</span>
+                        </>
+                      ) : null}
+                    </div>
+                    {project.remote.url ? (
+                      <div className="ev-handoff-project-path">
+                        <Link2 size={12} aria-hidden="true" />
+                        <code title={project.remote.url}>{project.remote.url}</code>
+                      </div>
+                    ) : (
+                      <span className="ev-muted">远端地址为非主机 URL 或本地路径，已隐藏。</span>
+                    )}
+                    {project.remote.compareUrl || project.remote.newPrUrl ? (
+                      <div className="ev-row ev-wrap">
+                        {project.remote.compareUrl ? (
+                          <a
+                            className="ev-handoff-link"
+                            href={project.remote.compareUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="仅在你点击时于新标签打开，不会自动访问或推送"
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                            打开 compare（{project.remote.compareBase || 'main'}）
+                          </a>
+                        ) : null}
+                        {project.remote.newPrUrl ? (
+                          <a
+                            className="ev-handoff-link"
+                            href={project.remote.newPrUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="仅在你点击时于新标签打开；不会自动创建 PR 或推送"
+                          >
+                            <ExternalLink size={12} aria-hidden="true" />
+                            新建 PR 页面
+                          </a>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <span className="ev-muted">当前远端类型或路径不满足安全网页链接条件，未生成 PR 链接。</span>
+                    )}
+                    <span className="ev-muted">
+                      仅本地读取，不自动 fetch/push、不创建 PR；ahead/behind 相对本地跟踪引用。
+                    </span>
+                  </div>
+                ) : project.remoteInspected ? (
+                  <div className="ev-handoff-project-path">
+                    <span className="ev-muted">仅本地仓库，未配置远端（不生成 PR 链接，不会自动推送）</span>
                   </div>
                 ) : null}
                 {project.steps.map((step) => (

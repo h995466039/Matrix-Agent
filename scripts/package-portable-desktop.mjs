@@ -15,6 +15,12 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  assertStagedCliResources,
+  PORTABLE_CLI_DOC,
+  PORTABLE_CLI_LAUNCHER,
+  writeMatrixCmd,
+} from './portable-cli-layout.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tauriDir = path.join(root, 'src-tauri')
@@ -185,6 +191,13 @@ requireFile(path.join(resourcesDir, 'backend', 'package.json'), 'Backend manifes
 requireDirectory(path.join(resourcesDir, 'backend', 'node_modules'), 'Backend production dependencies')
 requireFile(path.join(resourcesDir, 'frontend', 'dist', 'index.html'), 'Bundled frontend')
 requireFile(path.join(resourcesDir, 'node', 'node.exe'), 'Bundled Node runtime')
+try {
+  assertStagedCliResources(resourcesDir)
+} catch (error) {
+  fail(
+    `${error instanceof Error ? error.message : String(error)}. Run \`npm run desktop:prepare\`.`,
+  )
+}
 
 const outputDir = resolveOutputDir()
 const stagingDir = path.join(outputDir, folderName)
@@ -223,9 +236,10 @@ cpSync(sourceExe, stagedExe)
 
 const relayOut = path.join(stagingDir, 'relay')
 mkdirSync(relayOut, { recursive: true })
-for (const name of ['backend', 'frontend', 'node']) {
+for (const name of ['backend', 'frontend', 'node', 'cli']) {
   cpSync(path.join(resourcesDir, name), path.join(relayOut, name), { recursive: true })
 }
+writeMatrixCmd(stagingDir)
 
 const marker = {
   schemaVersion: 1,
@@ -250,6 +264,13 @@ const readme = [
   '- 退出应用后再移动或删除本目录。删除本目录可清理便携版数据、日志与浏览器缓存，但不会删除你的仓库或 Worktree 目录。',
   '- 也可通过环境变量 RELAY_DESKTOP_DATA_DIR / RELAY_DESKTOP_LOG_DIR / RELAY_DESKTOP_WEBVIEW_DIR 覆盖数据、日志与浏览器缓存位置。',
   '',
+  '命令行 CLI（matrix）',
+  '- 本目录提供 matrix.cmd 启动器：使用随包 relay\\node\\node.exe 运行 relay\\cli\\bin\\matrix.mjs 并转发全部参数，不需要系统 Node.js，也不会写入或修改全局 PATH。',
+  '- 在解压目录打开终端运行 matrix --help（cmd.exe）或 .\\matrix.cmd --help（PowerShell）查看用法；matrix --version 查看版本；也可直接运行 relay\\node\\node.exe relay\\cli\\bin\\matrix.mjs --help。',
+  '- 默认连接本机控制面 http://127.0.0.1:4080（请先启动本应用，或用 --base-url / 环境变量 MATRIX_API_BASE 指向其它地址）。',
+  '- 鉴权使用 --token 或环境变量 MATRIX_API_TOKEN（其次 RELAY_AUTH_TOKEN）；Token 只随请求头发送，CLI 不会打印或保存，请勿写入共享脚本或日志。',
+  `- 详细说明见 ${`relay/cli/${PORTABLE_CLI_DOC}`.replaceAll('/', '\\')}。`,
+  '',
   '模型与外部引擎',
   '- 本安装包不内置任何模型、云端账号或额度，也不附带 OpenCode、PI、DSH 等外部 CLI/引擎。',
   '- 首次启动默认进入演示模式：回复由本地离线演示模板生成，不发送到外部服务；界面横幅与来源徽标会标明“演示模式/演示”，演示回复不代表真实模型可用性。',
@@ -271,11 +292,16 @@ for (const relative of [
   exeName,
   'portable.json',
   'README.txt',
+  PORTABLE_CLI_LAUNCHER,
   'relay/backend/dist/server.js',
   'relay/backend/scripts/start-local.mjs',
   'relay/backend/node_modules',
   'relay/frontend/dist/index.html',
   'relay/node/node.exe',
+  'relay/cli/bin/matrix.mjs',
+  'relay/cli/cli/main.mjs',
+  'relay/cli/package.json',
+  `relay/cli/${PORTABLE_CLI_DOC}`,
 ]) {
   if (!existsSync(path.join(stagingDir, relative))) {
     fail(`staged payload is incomplete: ${relative}`)

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  Copy,
+  ExternalLink,
   FileCode,
   FileDiff,
   GitBranch,
   GitBranchPlus,
   GitCommitHorizontal,
   GitCompare,
+  GitPullRequest,
   History,
   LoaderCircle,
   RefreshCw,
@@ -20,8 +23,14 @@ import {
   type GitCompareResult,
   type GitDiffResult,
   type GitHistoryResult,
+  type GitRemoteResult,
   type GitStatusResult,
 } from '../../features/studio/p2/p2Api'
+import { copyText } from '../../desktop'
+import {
+  handoffRemoteProviderLabel,
+  resolveGitRemoteContext,
+} from '../views/handoffModel'
 import { formatShortTime } from '../types'
 import {
   Loading,
@@ -162,6 +171,8 @@ function GitPanel({ conversationId }: { conversationId: string }) {
   const [diffError, setDiffError] = useState<string | null>(null)
   const [history, setHistory] = useState<GitHistoryResult | null>(null)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const [remote, setRemote] = useState<GitRemoteResult | null>(null)
+  const [remoteError, setRemoteError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<ActionErrorNotice | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -183,23 +194,28 @@ function GitPanel({ conversationId }: { conversationId: string }) {
         setStatus(null)
         setDiff(null)
         setHistory(null)
+        setRemote(null)
+        setRemoteError(null)
         return
       }
       const seq = ++requestSeq.current
       setBusy('refresh')
       try {
-        const [statusRes, diffRes, historyRes] = await Promise.allSettled([
+        const [statusRes, diffRes, historyRes, remoteRes] = await Promise.allSettled([
           p2Api.gitStatus(conversationId, projectId),
           p2Api.gitDiff(conversationId, projectId),
           p2Api.gitHistory(conversationId, projectId),
+          p2Api.gitRemote(conversationId, projectId),
         ])
         if (seq !== requestSeq.current) return
         if (statusRes.status === 'rejected') {
           setStatus(null)
           setDiff(null)
           setHistory(null)
+          setRemote(null)
           setDiffError(null)
           setHistoryError(null)
+          setRemoteError(null)
           setSelectedPath(null)
           setDiffPath('')
           setError(toolError(statusRes.reason))
@@ -224,6 +240,13 @@ function GitPanel({ conversationId }: { conversationId: string }) {
           setHistory(null)
           setHistoryError(toolError(historyRes.reason))
         }
+        if (remoteRes.status === 'fulfilled') {
+          setRemote(remoteRes.value)
+          setRemoteError(null)
+        } else {
+          setRemote(null)
+          setRemoteError(toolError(remoteRes.reason))
+        }
       } catch (err) {
         if (seq !== requestSeq.current) return
         setError(toolError(err))
@@ -243,6 +266,8 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     setError(null)
     setDiffError(null)
     setHistoryError(null)
+    setRemote(null)
+    setRemoteError(null)
     setActionError(null)
     setNotice(null)
     setSelectedPath(null)
@@ -535,6 +560,40 @@ function GitPanel({ conversationId }: { conversationId: string }) {
     return all
   }, [diff])
 
+  const remoteView = useMemo(() => {
+    if (!remote || !remote.remote) return null
+    const resolved = resolveGitRemoteContext(remote.remote, {
+      branch: remote.localBranch ?? remote.branch,
+      upstream: remote.upstream,
+    })
+    if (!resolved) return null
+    return {
+      ...resolved,
+      branch: remote.localBranch ?? remote.branch,
+      head: remote.head,
+      upstream: remote.upstream,
+      ahead: remote.ahead,
+      behind: remote.behind,
+    }
+  }, [remote])
+
+  const copyRemoteLink = async (url: string, label: string) => {
+    try {
+      await copyText(url)
+      toast.success(`${label}已复制`, url)
+    } catch {
+      toast.error('复制链接失败', '当前环境无法写入剪贴板，请手动选择链接复制。')
+    }
+  }
+
+  const openRemoteLink = (url: string) => {
+    // Only invoked by an explicit click; never prefetches or contacts the network otherwise.
+    const opened = window.open(url, '_blank', 'noopener,noreferrer')
+    if (!opened) {
+      toast.warn('浏览器拦截了新窗口', '请允许弹出窗口，或复制链接后手动打开。')
+    }
+  }
+
   if (!enabled) {
     return (
       <div className="mt">
@@ -705,6 +764,175 @@ function GitPanel({ conversationId }: { conversationId: string }) {
                   </li>
                 ))}
               </ul>
+            )}
+          </section>
+
+          <section className="mt-card mt-remote-card" aria-label="远端与 PR">
+            <div className="mt-card__head">
+              <h4 className="mt-title">
+                <GitPullRequest size={14} aria-hidden="true" /> 远端与 PR
+              </h4>
+              {remote && remote.remote ? (
+                <Pill tone="blue">{handoffRemoteProviderLabel(remoteView?.provider ?? remote.remote.provider)}</Pill>
+              ) : (
+                <Pill tone="neutral">仅本地</Pill>
+              )}
+              <Pill tone="neutral">只读</Pill>
+              <span className="mt-grow" />
+              {busy === 'refresh' ? <LoaderCircle size={14} className="mt-spin" aria-hidden="true" /> : null}
+            </div>
+            {remoteError ? <Notice tone="error">{remoteError}</Notice> : null}
+            {!remote ? (
+              !remoteError ? (
+                <p className="mt-muted mt-small">
+                  {busy === 'refresh' ? '正在读取远端信息…' : '尚未读取远端信息。'}
+                </p>
+              ) : null
+            ) : !remote.remote ? (
+              <>
+                <Notice tone="info">仅本地仓库，未配置远端</Notice>
+                <p className="mt-muted mt-small">
+                  未检测到 git remote（不会自动 fetch 或 push）。当前无法生成 compare 或新建 PR 网页链接，也不代表代码已推送到任何远端。
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="mt-remote-grid">
+                  <div className="mt-remote-row">
+                    <span className="mt-meta-text">远端</span>
+                    <code className="mt-code">{remote.remote.name}</code>
+                    <Pill tone="neutral">{remote.remote.scheme}</Pill>
+                    {remote.remotes.length > 1 ? (
+                      <span className="mt-muted mt-small">
+                        共 {remote.remotes.length} 个远端，优先显示 {remote.remote.name}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-remote-url">
+                    <span className="mt-meta-text">安全地址</span>
+                    {remote.remote.url ? (
+                      <code className="mt-code" title={remote.remote.url}>
+                        {remote.remote.url}
+                      </code>
+                    ) : (
+                      <span className="mt-muted mt-small">
+                        地址为非主机 URL、本地路径或含敏感信息，已隐藏
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-remote-row">
+                    <span className="mt-meta-text">本地分支</span>
+                    <Pill tone="blue">{remote.branch || status.branch || 'HEAD'}</Pill>
+                    {remote.detached ? <Pill tone="warn">detached HEAD</Pill> : null}
+                    <span className="mt-meta-text">
+                      HEAD{' '}
+                      <code className="mt-code" title={remote.head}>
+                        {remote.head ? remote.head.slice(0, 7) : '（无提交）'}
+                      </code>
+                    </span>
+                  </div>
+                  <div className="mt-remote-row">
+                    <span className="mt-meta-text">上游分支</span>
+                    {remote.upstream ? (
+                      <>
+                        <code className="mt-code">{remote.upstream}</code>
+                        <Pill tone={remote.ahead ? 'warn' : 'ok'}>
+                          领先 {remote.ahead ?? '—'}
+                        </Pill>
+                        <Pill tone={remote.behind ? 'warn' : 'ok'}>
+                          落后 {remote.behind ?? '—'}
+                        </Pill>
+                      </>
+                    ) : (
+                      <Pill tone="neutral">未设置上游</Pill>
+                    )}
+                  </div>
+                </div>
+                {remoteView?.compareUrl || remoteView?.newPrUrl ? (
+                  <div className="mt-remote-links">
+                    {remoteView.compareUrl ? (
+                      <div className="mt-remote-link">
+                        <div className="mt-remote-link__meta">
+                          <span className="mt-meta-text">
+                            Compare（基准 {remoteView.compareBase || 'main'}）
+                          </span>
+                          <code className="mt-code" title={remoteView.compareUrl}>
+                            {remoteView.compareUrl}
+                          </code>
+                        </div>
+                        <div className="mt-remote-link__actions">
+                          <button
+                            type="button"
+                            className="mt-btn"
+                            onClick={() => void copyRemoteLink(remoteView.compareUrl!, 'Compare 链接')}
+                          >
+                            <Copy size={13} aria-hidden="true" />
+                            复制链接
+                          </button>
+                          <button
+                            type="button"
+                            className="mt-btn"
+                            onClick={() => openRemoteLink(remoteView.compareUrl!)}
+                            title="仅在你点击时用新标签打开，不会自动请求或推送"
+                          >
+                            <ExternalLink size={13} aria-hidden="true" />
+                            打开页面
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                    {remoteView.newPrUrl ? (
+                      <div className="mt-remote-link">
+                        <div className="mt-remote-link__meta">
+                          <span className="mt-meta-text">新建 PR / MR 页面（人工确认）</span>
+                          <code className="mt-code" title={remoteView.newPrUrl}>
+                            {remoteView.newPrUrl}
+                          </code>
+                        </div>
+                        <div className="mt-remote-link__actions">
+                          <button
+                            type="button"
+                            className="mt-btn"
+                            onClick={() => void copyRemoteLink(remoteView.newPrUrl!, '新建 PR 链接')}
+                          >
+                            <Copy size={13} aria-hidden="true" />
+                            复制链接
+                          </button>
+                          <button
+                            type="button"
+                            className="mt-btn"
+                            onClick={() => openRemoteLink(remoteView.newPrUrl!)}
+                            title="仅在你点击时用新标签打开；不会自动创建 PR、push 或联网"
+                          >
+                            <ExternalLink size={13} aria-hidden="true" />
+                            打开页面
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : remote.detached ? (
+                  <Notice tone="warn">
+                    当前处于 detached HEAD（未位于本地分支），未生成 compare / 新建 PR 链接。
+                  </Notice>
+                ) : remote.remote.url ? (
+                  <Notice tone="warn">
+                    当前远端类型或 host/path 不满足安全网页链接条件，未生成 compare / 新建 PR 链接。
+                  </Notice>
+                ) : (
+                  <Notice tone="warn">
+                    远端地址不是安全的主机 URL（可能为本地路径或含凭据），已隐藏且不生成 PR 链接。
+                  </Notice>
+                )}
+                <small className="mt-muted">
+                  远端信息只读：不会自动 fetch、push、联网或创建 PR。ahead/behind 基于本地跟踪引用（未 fetch），不代表远端实时状态；链接仅在点击时复制或打开。
+                </small>
+                {remoteView?.compareUrl || remoteView?.newPrUrl ? (
+                  <small className="mt-muted">
+                    compare 与新建 PR 链接根据真实 remote 地址与当前分支生成，打开后请人工核对基准分支；本工具不会创建或修改 PR。
+                  </small>
+                ) : null}
+              </>
             )}
           </section>
 

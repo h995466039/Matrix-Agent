@@ -4,7 +4,7 @@
 
 > 说明：本指南按当前最终实现编写。当前只支持 `openai-compatible` 协议；`anthropic`、`gemini`、`ollama` 等协议尚未接入，测试、探测、导入和解析会明确失败。下文的 `<NAME>`、`<YOUR_KEY_PLACEHOLDER>` 都是占位符，不要粘贴真实密钥到文档、仓库或设置页。HTTP 供应商主验收只验证本机回环受控兼容上游，**不是其他云厂商或第三方网关的验收/兼容承诺**；OpenCode Go 固定模型路径另有本机登录下的真实浏览器与桌面 `--app` 验收（仅 `DeepSeek V4.1 Flash`，不代表其他厂商或其他模型通过）。
 >
-> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理及只读 Git/工作树/自动化，边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
+> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node），边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
 
 ## OpenCode Go 本机已登录路径（可选，文本普通回复，可选小文本/代码附件）
 
@@ -316,7 +316,11 @@ npm start
 - 自动化支持禁用；正式运行按 `timeout_sec` 计时，超时停止底层工作并记为失败；存在活动运行时拒绝删除；
 - Diff 行内批注与 Review 本地交接包：可导出摘要、变更、验证证据与签收记录，不联网、不自动推送/合并或创建 PR/Issue；
 - 内嵌浏览器实时 CDP screencast 画面与精确本地 dev 预览；桌面后台通知与活动任务关闭保护；OpenCode Go 推理强度与受控临时目录/CLI TEMP 修复；
-- `matrix` CLI 入口 `node bin/matrix.mjs --help`，详见 [STUDIO_CLI.zh-CN.md](STUDIO_CLI.zh-CN.md)。未验证的远程任务调度与代码签名不在当前可用能力内。
+- SSH 远程项目登记/校验，选中后文件、Git、worktree 与远程终端按项目根运行（仅本地工作台操作，未接入本地任务调度远程执行）；
+- Git 远端只读卡与 Review 交接包：读取本地 `git remote`/上游并脱敏，仅为 GitHub/GitLab/Gitea 安全地址生成 compare 与新建 PR 链接，点击时复制/打开，不自动 fetch、push、合并或创建 PR；
+- 编辑器 Markdown 安全预览/分栏（原始 HTML 作为文本、仅允许 http(s)/mailto 链接）与 CSV/TSV 表格视图（最多 500 行 × 32 列并提示截断）；
+- 主题浅色/深色/跟随系统持久化并实时响应系统切换；桌面恢复窗口位置、大小与最大化（越界自动收敛）；
+- `matrix` CLI 入口 `node bin/matrix.mjs --help`，详见 [STUDIO_CLI.zh-CN.md](STUDIO_CLI.zh-CN.md)；重新打包后的便携包提供根 `matrix.cmd` 与内置 Node。当前构建未签名；远程任务调度执行、外部 LSP/调试器均未实现。
 
 本次已接入真实请求并通过主验收的范围：
 
@@ -334,4 +338,4 @@ npm start
 - 测试/探测只验证 `GET /models` 与模型 ID 存在；真实对话还依赖上游正确实现第 3.2 节的 `/chat/completions` SSE 契约。上下文窗口、视觉、推理能力字段仅作配置/展示与请求参数依据，上游真实能力与生成质量需自行确认。
 - HTTP 供应商附件只支持图片（默认 PNG/JPEG/WebP、单张 8 MiB 上限且模型启用视觉，可粘贴/拖拽上传并纯图发送），不支持任意文件、音频或 PDF；OpenCode Go 文本模型仅支持小文本/代码附件并明确拒绝图片；多模态图片理解能力取决于上游实现。
 - 对话解析只处理文本内容与 usage，不支持工具调用/函数调用等扩展协议；`reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。
-- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、MCP、工作流、自动化等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm，Monaco 工作区编辑器支持文件树、多标签、冲突处理及 TS/JSON/CSS 诊断/补全/转到定义/格式化，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，SSH 工作树未接入本地任务调度执行代理）。MCP 调用、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。
+- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、MCP、工作流、自动化等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm，Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，但 SSH 远程项目与工作树尚未接入本地任务调度远程执行）。当前构建未签名；外部 LSP/调试器未接入；MCP 调用、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -6,6 +7,7 @@ import {
   useState,
   type ComponentType,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from 'react'
 import {
   AlertTriangle,
@@ -14,6 +16,9 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Columns2,
+  Copy,
+  Eye,
   FileCode,
   FilePlus,
   FileText,
@@ -29,6 +34,7 @@ import {
   Save,
   SaveAll,
   Search,
+  Table2,
   Trash2,
   X,
 } from 'lucide-react'
@@ -58,6 +64,17 @@ import {
   type WorkspaceInfo,
   type WorkspaceSearchItem,
 } from './workspaceApi'
+import {
+  isMarkdownPath,
+  parseMarkdown,
+  type MarkdownBlock,
+  type MarkdownInline,
+} from './markdownPreview'
+import {
+  delimitedKindForPath,
+  parseDelimited,
+  type DelimitedKind,
+} from './delimitedPreview'
 import './editor.css'
 
 type Monaco = typeof MonacoApi
@@ -793,6 +810,365 @@ function IdeTree({
   )
 }
 
+type IdeViewMode = 'edit' | 'split' | 'preview' | 'table'
+type PreviewSurface = 'markdown' | 'delimited' | null
+
+function previewSurfaceForPath(filePath: string): PreviewSurface {
+  if (isMarkdownPath(filePath)) return 'markdown'
+  if (delimitedKindForPath(filePath)) return 'delimited'
+  return null
+}
+
+function resolveViewMode(surface: PreviewSurface, stored: IdeViewMode | undefined): IdeViewMode {
+  if (surface === 'markdown') return stored === 'split' || stored === 'preview' ? stored : 'edit'
+  if (surface === 'delimited') return stored === 'table' ? 'table' : 'edit'
+  return 'edit'
+}
+
+function CopyableCodeBlock({ language, code }: { language: string; code: string }) {
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const timerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
+  const copy = useCallback(() => {
+    const mark = (state: 'copied' | 'failed') => {
+      setCopied(state)
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => setCopied('idle'), 1600)
+    }
+    const fallback = () => {
+      try {
+        const textarea = document.createElement('textarea')
+        textarea.value = code
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const success = document.execCommand('copy')
+        document.body.removeChild(textarea)
+        mark(success ? 'copied' : 'failed')
+      } catch {
+        mark('failed')
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(code)
+        .then(() => mark('copied'))
+        .catch(fallback)
+    } else {
+      fallback()
+    }
+  }, [code])
+  const label = copied === 'copied' ? '已复制' : copied === 'failed' ? '复制失败' : '复制'
+  return (
+    <div className="ide-md-code">
+      <div className="ide-md-code__head">
+        <span className="ide-md-code__lang">{language || 'text'}</span>
+        <button
+          type="button"
+          className={`ide-md-copy${copied === 'copied' ? ' is-copied' : ''}`}
+          onClick={copy}
+          aria-label={copied === 'copied' ? '代码已复制' : '复制代码'}
+          title="复制代码"
+        >
+          {copied === 'copied' ? (
+            <Check size={12} aria-hidden="true" />
+          ) : (
+            <Copy size={12} aria-hidden="true" />
+          )}
+          <span>{label}</span>
+        </button>
+      </div>
+      <pre>
+        <code className={language ? `language-${language}` : undefined}>{code}</code>
+      </pre>
+    </div>
+  )
+}
+
+function renderMarkdownInlines(inlines: MarkdownInline[], keyPrefix: string): ReactNode[] {
+  return inlines.map((inline, index) => {
+    const key = `${keyPrefix}-${index}`
+    switch (inline.kind) {
+      case 'text':
+        return <Fragment key={key}>{inline.text}</Fragment>
+      case 'strong':
+        return <strong key={key}>{renderMarkdownInlines(inline.children, key)}</strong>
+      case 'emphasis':
+        return <em key={key}>{renderMarkdownInlines(inline.children, key)}</em>
+      case 'strike':
+        return <del key={key}>{renderMarkdownInlines(inline.children, key)}</del>
+      case 'code':
+        return (
+          <code key={key} className="ide-md-inline-code">
+            {inline.text}
+          </code>
+        )
+      case 'link':
+        return (
+          <a key={key} href={inline.href} target="_blank" rel="noopener noreferrer" title={inline.href}>
+            {renderMarkdownInlines(inline.children, key)}
+          </a>
+        )
+      case 'break':
+        return <br key={key} />
+    }
+  })
+}
+
+function renderMarkdownHeading(
+  block: Extract<MarkdownBlock, { kind: 'heading' }>,
+  key: string,
+): ReactNode {
+  const children = renderMarkdownInlines(block.inlines, key)
+  switch (block.level) {
+    case 1:
+      return <h1 key={key}>{children}</h1>
+    case 2:
+      return <h2 key={key}>{children}</h2>
+    case 3:
+      return <h3 key={key}>{children}</h3>
+    case 4:
+      return <h4 key={key}>{children}</h4>
+    case 5:
+      return <h5 key={key}>{children}</h5>
+    case 6:
+      return <h6 key={key}>{children}</h6>
+  }
+}
+
+function renderMarkdownList(
+  block: Extract<MarkdownBlock, { kind: 'list' }>,
+  keyPrefix: string,
+): ReactNode {
+  const items = block.items.map((item, index) => {
+    const itemKey = `${keyPrefix}-${index}`
+    if (item.checked !== null) {
+      return (
+        <li key={itemKey} className="is-task">
+          <input
+            type="checkbox"
+            className="ide-md-task-check"
+            checked={item.checked}
+            disabled
+            readOnly
+            tabIndex={-1}
+            aria-label={item.checked ? '已完成' : '未完成'}
+          />
+          <div className="ide-md-task-body">
+            {item.blocks.length > 0 ? renderMarkdownBlocks(item.blocks, itemKey) : null}
+          </div>
+        </li>
+      )
+    }
+    return (
+      <li key={itemKey}>
+        {item.blocks.length > 0 ? (
+          renderMarkdownBlocks(item.blocks, itemKey)
+        ) : (
+          <span className="ide-md-empty-item" aria-hidden="true">
+            {'\u00a0'}
+          </span>
+        )}
+      </li>
+    )
+  })
+  return block.ordered ? (
+    <ol key={keyPrefix} start={block.start !== 1 ? block.start : undefined}>
+      {items}
+    </ol>
+  ) : (
+    <ul key={keyPrefix}>{items}</ul>
+  )
+}
+
+function renderMarkdownBlocks(blocks: MarkdownBlock[], keyPrefix: string): ReactNode[] {
+  return blocks.map((block, index) => {
+    const key = `${keyPrefix}-${index}`
+    switch (block.kind) {
+      case 'heading':
+        return renderMarkdownHeading(block, key)
+      case 'paragraph':
+        return <p key={key}>{renderMarkdownInlines(block.inlines, key)}</p>
+      case 'code':
+        return <CopyableCodeBlock key={key} language={block.language} code={block.code} />
+      case 'blockquote':
+        return <blockquote key={key}>{renderMarkdownBlocks(block.blocks, key)}</blockquote>
+      case 'hr':
+        return <hr key={key} />
+      case 'list':
+        return renderMarkdownList(block, key)
+      case 'table':
+        return (
+          <div className="ide-md-table-wrap" key={key}>
+            <table>
+              <thead>
+                <tr>
+                  {block.header.map((cell, column) => (
+                    <th
+                      key={column}
+                      scope="col"
+                      style={block.align[column] ? { textAlign: block.align[column] } : undefined}
+                    >
+                      {renderMarkdownInlines(cell, `${key}-h${column}`)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              {block.rows.length > 0 ? (
+                <tbody>
+                  {block.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {row.map((cell, column) => (
+                        <td
+                          key={column}
+                          style={block.align[column] ? { textAlign: block.align[column] } : undefined}
+                        >
+                          {renderMarkdownInlines(cell, `${key}-r${rowIndex}c${column}`)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              ) : null}
+            </table>
+          </div>
+        )
+    }
+  })
+}
+
+function PreviewStatusBanner({
+  conflict,
+  dirty,
+  label,
+}: {
+  conflict: boolean
+  dirty: boolean
+  label: string
+}) {
+  if (conflict) {
+    return (
+      <div className="ide-preview-banner is-conflict" role="alert">
+        <AlertTriangle size={14} aria-hidden="true" />
+        <div className="ide-preview-banner__body">
+          <strong>外部修改冲突 · 当前显示未保存草稿</strong>
+          <span>
+            文件已在别处被修改；{label}来自你的本地草稿，重新加载前不会覆盖磁盘版本。
+          </span>
+        </div>
+      </div>
+    )
+  }
+  if (!dirty) return null
+  return (
+    <div className="ide-preview-banner is-draft" role="note">
+      <Pencil size={12} aria-hidden="true" />
+      <span>草稿预览 · 尚未保存</span>
+    </div>
+  )
+}
+
+function MarkdownPreview({
+  content,
+  conflict,
+  dirty,
+}: {
+  content: string
+  conflict: boolean
+  dirty: boolean
+}) {
+  const blocks = useMemo(() => parseMarkdown(content), [content])
+  return (
+    <div className="ide-preview-pane">
+      <PreviewStatusBanner conflict={conflict} dirty={dirty} label="Markdown 预览" />
+      <div className="ide-preview-scroll">
+        {blocks.length === 0 ? (
+          <div className="ide-preview-empty">没有可预览的 Markdown 内容</div>
+        ) : (
+          <article className="ide-md" aria-label="Markdown 预览">
+            {renderMarkdownBlocks(blocks, 'md')}
+          </article>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function DelimitedPreview({
+  content,
+  kind,
+  conflict,
+  dirty,
+}: {
+  content: string
+  kind: DelimitedKind
+  conflict: boolean
+  dirty: boolean
+}) {
+  const table = useMemo(() => parseDelimited(content, kind), [content, kind])
+  const columns = Array.from({ length: table.columns }, (_, index) => index)
+  const headerRow = table.rows[0] ?? []
+  const bodyRows = table.rows.slice(1)
+  const notes: string[] = []
+  if (table.truncated) {
+    notes.push(
+      `内容超出预览上限，已截断：仅显示前 ${table.rows.length} 行 × ${table.columns} 列（原始 ${table.totalRows} 行 × ${table.totalColumns} 列，上限 ${table.maxRows} 行 × ${table.maxColumns} 列）。`,
+    )
+  }
+  if (table.unterminatedQuote) notes.push('检测到未闭合的引号，已按文件末尾解析。')
+  return (
+    <div className="ide-preview-pane">
+      <PreviewStatusBanner conflict={conflict} dirty={dirty} label="表格预览" />
+      <div className="ide-preview-scroll">
+        {notes.length > 0 ? (
+          <div className="ide-table-note" role="note">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>{notes.join(' ')}</span>
+          </div>
+        ) : null}
+        {table.rows.length === 0 ? (
+          <div className="ide-preview-empty">没有可显示的表格内容</div>
+        ) : (
+          <div className="ide-table-wrap">
+            <table
+              className="ide-table"
+              aria-label={kind === 'tsv' ? 'TSV 表格预览' : 'CSV 表格预览'}
+            >
+              <thead>
+                <tr>
+                  {columns.map((column) => (
+                    <th key={column} scope="col">
+                      {headerRow[column] ?? ''}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              {bodyRows.length > 0 ? (
+                <tbody>
+                  {bodyRows.map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {columns.map((column) => (
+                        <td key={column}>{row[column] ?? ''}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              ) : null}
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function EditorPanel({ conversationId }: { conversationId: string }) {
   const projection = useConversationProjection(conversationId)
   const projects = useToolProjects(projection)
@@ -819,6 +1195,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [viewModes, setViewModes] = useState<Record<string, IdeViewMode>>({})
 
   const projectStatesRef = useRef(projectStates)
   projectStatesRef.current = projectStates
@@ -1583,6 +1960,22 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     if (!projectState?.activePath) return null
     return projectState.tabs.find((tab) => tab.path === projectState.activePath) ?? null
   }, [projectState])
+  const activePreviewSurface = activeTab ? previewSurfaceForPath(activeTab.path) : null
+  const activeDelimitedKind = activeTab ? delimitedKindForPath(activeTab.path) : null
+  const activeViewKey = activeTab && projectId ? `${projectId}\u0000${activeTab.path}` : ''
+  const activeViewMode = resolveViewMode(
+    activePreviewSurface,
+    activeViewKey ? viewModes[activeViewKey] : undefined,
+  )
+  const setActiveViewMode = useCallback(
+    (mode: IdeViewMode) => {
+      if (!activeViewKey) return
+      setViewModes((previous) =>
+        previous[activeViewKey] === mode ? previous : { ...previous, [activeViewKey]: mode },
+      )
+    },
+    [activeViewKey],
+  )
   const openPaths = useMemo(
     () => new Set((projectState?.tabs ?? []).map((tab) => tab.path)),
     [projectState],
@@ -1608,7 +2001,11 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     void saveAllTabs(projectId)
   }
 
-  const needsMonaco = Boolean(activeTab && !activeTab.loading)
+  const needsMonaco = Boolean(
+    activeTab &&
+      !activeTab.loading &&
+      (activeViewMode === 'edit' || activeViewMode === 'split'),
+  )
   useEffect(() => {
     if (!needsMonaco || runtime) return
     let alive = true
@@ -1901,108 +2298,228 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     )
   }
 
+  const renderEditorSurface = () => {
+    if (activeTab && runtime && !runtimeError) {
+      return (
+        <runtime.Editor
+          height="100%"
+          width="100%"
+          path={projectId ? modelPathFor(projectId, activeTab.path) : activeTab.path}
+          language={fileLanguage}
+          theme={monacoTheme}
+          value={activeTab.content}
+          onChange={(value) => {
+            if (projectId) changeTabContent(projectId, activeTab.path, value ?? '')
+          }}
+          onMount={onEditorMount}
+          options={editorOptions}
+          loading={
+            <div className="ide-editor-loading" role="status">
+              <LoaderCircle size={16} className="mt-spin" aria-hidden="true" />
+              <span>正在加载编辑器…</span>
+            </div>
+          }
+        />
+      )
+    }
+    if (runtimeError) {
+      return (
+        <div className="ide-empty" role="alert">
+          <span className="ide-empty__icon is-error">
+            <CircleAlert size={22} aria-hidden="true" />
+          </span>
+          <strong>编辑器加载失败</strong>
+          <span>{runtimeError}</span>
+          <button
+            type="button"
+            className="mt-btn"
+            onClick={() => {
+              setRuntimeError(null)
+              setRuntimeAttempt((attempt) => attempt + 1)
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>重试加载编辑器</span>
+          </button>
+        </div>
+      )
+    }
+    return (
+      <div className="ide-editor-loading" role="status">
+        <LoaderCircle size={16} className="mt-spin" aria-hidden="true" />
+        <span>正在加载编辑器…</span>
+      </div>
+    )
+  }
+
+  const viewSwitch =
+    activeTab && !activeTab.loading && activePreviewSurface ? (
+      <div className="ide-view-switch" role="group" aria-label="视图切换">
+        {activePreviewSurface === 'markdown' ? (
+          <>
+            <button
+              type="button"
+              className={`ide-view-btn${activeViewMode === 'edit' ? ' is-active' : ''}`}
+              aria-pressed={activeViewMode === 'edit'}
+              onClick={() => setActiveViewMode('edit')}
+              title="编辑 Markdown 源码"
+            >
+              <Pencil size={12} aria-hidden="true" />
+              <span>编辑</span>
+            </button>
+            <button
+              type="button"
+              className={`ide-view-btn${activeViewMode === 'split' ? ' is-active' : ''}`}
+              aria-pressed={activeViewMode === 'split'}
+              onClick={() => setActiveViewMode('split')}
+              title="编辑并预览（分栏）"
+            >
+              <Columns2 size={12} aria-hidden="true" />
+              <span>分栏</span>
+            </button>
+            <button
+              type="button"
+              className={`ide-view-btn${activeViewMode === 'preview' ? ' is-active' : ''}`}
+              aria-pressed={activeViewMode === 'preview'}
+              onClick={() => setActiveViewMode('preview')}
+              title="预览 Markdown"
+            >
+              <Eye size={12} aria-hidden="true" />
+              <span>预览</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`ide-view-btn${activeViewMode === 'edit' ? ' is-active' : ''}`}
+              aria-pressed={activeViewMode === 'edit'}
+              onClick={() => setActiveViewMode('edit')}
+              title="编辑源码"
+            >
+              <Pencil size={12} aria-hidden="true" />
+              <span>编辑</span>
+            </button>
+            <button
+              type="button"
+              className={`ide-view-btn${activeViewMode === 'table' ? ' is-active' : ''}`}
+              aria-pressed={activeViewMode === 'table'}
+              onClick={() => setActiveViewMode('table')}
+              title={activeDelimitedKind === 'tsv' ? 'TSV 表格预览' : 'CSV 表格预览'}
+            >
+              <Table2 size={12} aria-hidden="true" />
+              <span>表格</span>
+            </button>
+          </>
+        )}
+      </div>
+    ) : null
+
   return (
     <div className="mt ide" aria-label="代码编辑器">
       <div className="ide-bar">
-        <ProjectSelect
-          projects={projects}
-          value={projectId}
-          onChange={selectProject}
-          label="项目工作树"
-        />
-        {workspace ? (
-          <span className="ide-workspace-chip" title={`当前工作树：项目根目录 ${workspace.rootLabel}`}>
-            <GitBranch size={13} aria-hidden="true" />
-            <span className="ellipsis">{workspaceBranch || '工作树'}</span>
-            <span className="ide-chip-sep" aria-hidden="true">/</span>
-            <span className="ellipsis">{workspace.rootLabel}</span>
-          </span>
-        ) : projectId ? (
-          <span className="ide-workspace-chip is-loading">
-            <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
-            <span>读取工作树…</span>
-          </span>
-        ) : null}
-        <span className="ide-bar__spacer" />
-        <div className="ide-bar__tools" role="group" aria-label="编辑器工具">
+        <div className="ide-bar__main">
+          <ProjectSelect
+            projects={projects}
+            value={projectId}
+            onChange={selectProject}
+            label="项目工作树"
+          />
+          {workspace ? (
+            <span className="ide-workspace-chip" title={`当前工作树：项目根目录 ${workspace.rootLabel}`}>
+              <GitBranch size={13} aria-hidden="true" />
+              <span className="ellipsis">{workspaceBranch || '工作树'}</span>
+              <span className="ide-chip-sep" aria-hidden="true">/</span>
+              <span className="ellipsis">{workspace.rootLabel}</span>
+            </span>
+          ) : projectId ? (
+            <span className="ide-workspace-chip is-loading">
+              <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+              <span>读取工作树…</span>
+            </span>
+          ) : null}
+          <span className="ide-bar__spacer" />
+          <div className="ide-bar__tools" role="group" aria-label="编辑器工具">
+            <button
+              type="button"
+              className="icon ide-icon-btn"
+              onClick={() => {
+                if (projectId && activeTab) void reloadTab(projectId, activeTab.path)
+              }}
+              disabled={!activeTab || activeTab.loading || activeTab.saving || replayReadOnly}
+              title="重新加载当前文件"
+              aria-label="重新加载当前文件"
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon ide-icon-btn"
+              onClick={() => {
+                if (projectId) void saveAllTabs(projectId)
+              }}
+              disabled={!canSaveAll}
+              title={replayReadOnly ? '历史回放为只读，不能保存' : '保存全部未保存文件（Ctrl+Shift+S）'}
+              aria-label="保存全部"
+            >
+              <SaveAll size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon ide-icon-btn"
+              onClick={formatActiveDocument}
+              disabled={!activeTab || activeTab.loading || replayReadOnly || !needsMonaco}
+              title="格式化文档（Shift+Alt+F）"
+              aria-label="格式化文档"
+            >
+              <AlignLeft size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon ide-icon-btn"
+              onClick={openFindReplace}
+              disabled={!activeTab || activeTab.loading || !needsMonaco}
+              title="查找与替换（Ctrl+F / Ctrl+H）"
+              aria-label="查找与替换"
+            >
+              <Search size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon ide-icon-btn"
+              onClick={() => setHelpOpen(true)}
+              title="快捷键帮助"
+              aria-label="快捷键帮助"
+            >
+              <Keyboard size={14} aria-hidden="true" />
+            </button>
+          </div>
           <button
             type="button"
-            className="icon ide-icon-btn"
+            className="mt-btn mt-primary ide-save-btn"
             onClick={() => {
-              if (projectId && activeTab) void reloadTab(projectId, activeTab.path)
+              if (projectId && activeTab) void saveTab(projectId, activeTab.path)
             }}
-            disabled={!activeTab || activeTab.loading || activeTab.saving || replayReadOnly}
-            title="重新加载当前文件"
-            aria-label="重新加载当前文件"
+            disabled={!canSave}
+            title={
+              replayReadOnly
+                ? '历史回放为只读，不能保存'
+                : activeTab?.error?.conflict
+                  ? '存在保存冲突，请先重新加载'
+                  : '保存当前文件（Ctrl+S）'
+            }
+            aria-label="保存当前文件"
           >
-            <RefreshCw size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon ide-icon-btn"
-            onClick={() => {
-              if (projectId) void saveAllTabs(projectId)
-            }}
-            disabled={!canSaveAll}
-            title={replayReadOnly ? '历史回放为只读，不能保存' : '保存全部未保存文件（Ctrl+Shift+S）'}
-            aria-label="保存全部"
-          >
-            <SaveAll size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon ide-icon-btn"
-            onClick={formatActiveDocument}
-            disabled={!activeTab || activeTab.loading || replayReadOnly}
-            title="格式化文档（Shift+Alt+F）"
-            aria-label="格式化文档"
-          >
-            <AlignLeft size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon ide-icon-btn"
-            onClick={openFindReplace}
-            disabled={!activeTab || activeTab.loading}
-            title="查找与替换（Ctrl+F / Ctrl+H）"
-            aria-label="查找与替换"
-          >
-            <Search size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon ide-icon-btn"
-            onClick={() => setHelpOpen(true)}
-            title="快捷键帮助"
-            aria-label="快捷键帮助"
-          >
-            <Keyboard size={14} aria-hidden="true" />
+            {saving ? (
+              <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
+            ) : (
+              <Save size={14} aria-hidden="true" />
+            )}
+            <span>{saving ? '保存中…' : '保存'}</span>
+            <kbd>Ctrl+S</kbd>
           </button>
         </div>
-        <button
-          type="button"
-          className="mt-btn mt-primary ide-save-btn"
-          onClick={() => {
-            if (projectId && activeTab) void saveTab(projectId, activeTab.path)
-          }}
-          disabled={!canSave}
-          title={
-            replayReadOnly
-              ? '历史回放为只读，不能保存'
-              : activeTab?.error?.conflict
-                ? '存在保存冲突，请先重新加载'
-                : '保存当前文件（Ctrl+S）'
-          }
-          aria-label="保存当前文件"
-        >
-          {saving ? (
-            <LoaderCircle size={14} className="mt-spin" aria-hidden="true" />
-          ) : (
-            <Save size={14} aria-hidden="true" />
-          )}
-          <span>{saving ? '保存中…' : '保存'}</span>
-          <kbd>Ctrl+S</kbd>
-        </button>
+        {viewSwitch}
       </div>
 
       <div className="ide-body">
@@ -2300,50 +2817,34 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 <LoaderCircle size={16} className="mt-spin" aria-hidden="true" />
                 <span>正在读取 {activeTab.path}…</span>
               </div>
-            ) : runtime && !runtimeError ? (
-              <runtime.Editor
-                height="100%"
-                width="100%"
-                path={projectId ? modelPathFor(projectId, activeTab.path) : activeTab.path}
-                language={fileLanguage}
-                theme={monacoTheme}
-                value={activeTab.content}
-                onChange={(value) => {
-                  if (projectId) changeTabContent(projectId, activeTab.path, value ?? '')
-                }}
-                onMount={onEditorMount}
-                options={editorOptions}
-                loading={
-                  <div className="ide-editor-loading" role="status">
-                    <LoaderCircle size={16} className="mt-spin" aria-hidden="true" />
-                    <span>正在加载编辑器…</span>
-                  </div>
-                }
-              />
-            ) : runtimeError ? (
-              <div className="ide-empty" role="alert">
-                <span className="ide-empty__icon is-error">
-                  <CircleAlert size={22} aria-hidden="true" />
-                </span>
-                <strong>编辑器加载失败</strong>
-                <span>{runtimeError}</span>
-                <button
-                  type="button"
-                  className="mt-btn"
-                  onClick={() => {
-                    setRuntimeError(null)
-                    setRuntimeAttempt((attempt) => attempt + 1)
-                  }}
-                >
-                  <RefreshCw size={13} aria-hidden="true" />
-                  <span>重试加载编辑器</span>
-                </button>
+            ) : activeViewMode === 'split' && activePreviewSurface === 'markdown' ? (
+              <div className="ide-workspace-view is-split">
+                <div className="ide-code-pane">{renderEditorSurface()}</div>
+                <MarkdownPreview
+                  content={activeTab.content}
+                  conflict={activeTab.error?.conflict === true}
+                  dirty={dirty}
+                />
+              </div>
+            ) : activeViewMode === 'preview' && activePreviewSurface === 'markdown' ? (
+              <div className="ide-workspace-view is-preview">
+                <MarkdownPreview
+                  content={activeTab.content}
+                  conflict={activeTab.error?.conflict === true}
+                  dirty={dirty}
+                />
+              </div>
+            ) : activeViewMode === 'table' && activeDelimitedKind ? (
+              <div className="ide-workspace-view is-table">
+                <DelimitedPreview
+                  content={activeTab.content}
+                  kind={activeDelimitedKind}
+                  conflict={activeTab.error?.conflict === true}
+                  dirty={dirty}
+                />
               </div>
             ) : (
-              <div className="ide-editor-loading" role="status">
-                <LoaderCircle size={16} className="mt-spin" aria-hidden="true" />
-                <span>正在加载编辑器…</span>
-              </div>
+              renderEditorSurface()
             )}
           </div>
 
