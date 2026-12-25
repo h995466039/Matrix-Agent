@@ -36,6 +36,27 @@ function readPlan(text) {
   }
 }
 
+function resolvePreviousValue(raw, previous) {
+  if (typeof raw === 'string') {
+    const exact = /^\{\{prev\.([A-Za-z0-9_]+)\}\}$/.exec(raw)
+    if (exact) {
+      const value = previous?.[exact[1]]
+      return value === undefined || value === null ? '' : value
+    }
+    return raw.replace(/\{\{prev\.([A-Za-z0-9_]+)\}\}/g, (_match, key) => {
+      const value = previous?.[key]
+      return value === undefined || value === null ? '' : String(value)
+    })
+  }
+  if (Array.isArray(raw)) return raw.map((entry) => resolvePreviousValue(entry, previous))
+  if (raw && typeof raw === 'object') {
+    return Object.fromEntries(
+      Object.entries(raw).map(([key, value]) => [key, resolvePreviousValue(value, previous)]),
+    )
+  }
+  return raw
+}
+
 let prompt = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {
@@ -61,10 +82,12 @@ process.stdin.on('end', async () => {
     })
   }
   const results = []
+  let previousResult = null
   for (const [index, rawStep] of plan.entries()) {
     const step = rawStep && typeof rawStep === 'object' ? rawStep : {}
     const name = typeof step.name === 'string' ? step.name : ''
-    const args = step.arguments && typeof step.arguments === 'object' ? step.arguments : {}
+    const rawArgs = step.arguments && typeof step.arguments === 'object' ? step.arguments : {}
+    const args = resolvePreviousValue(rawArgs, previousResult)
     const tool = `studio_${name}`
     emit({
       type: 'tool_use',
@@ -109,6 +132,16 @@ process.stdin.on('end', async () => {
         state: { status: 'completed', input: args, output: resultText },
       },
     })
+    if (!isError) {
+      try {
+        const parsed = JSON.parse(resultText)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          previousResult = { ...(previousResult ?? {}), ...parsed }
+        }
+      } catch {
+        // Keep the last structured result when this tool returned plain text.
+      }
+    }
     results.push({ name, isError, resultText })
     if (isError) break
   }

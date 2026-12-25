@@ -28,6 +28,8 @@
     "test:e2e:studio-provider-responses": "node tests/e2e/studio-provider-responses.mjs",
     "test:e2e:studio-multimodal-chat": "node tests/e2e/studio-multimodal-chat.mjs",
     "test:e2e:studio-orca-import": "node tests/e2e/studio-orca-import.mjs",
+    "test:e2e:studio-harness-browser": "node tests/e2e/studio-harness-browser.mjs",
+    "test:e2e:studio-harness-bot-automation": "node tests/e2e/studio-harness-bot-automation.mjs",
     "test:e2e:studio-legacy": "node tests/e2e/studio-p0-smoke.mjs",
     "test:v5-ui": "node tests/e2e/v5-conversation-ui.mjs",
     "test:v5-collab-ui": "node tests/e2e/v5-collaboration-ui.mjs",

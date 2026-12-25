@@ -6,9 +6,18 @@ import { ApiError, notFound, type ErrorCode } from '../errors.js'
 import { makeId, nowIso, parseJson } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
-import type { StudioInput, StudioReceipt, StudioSelectedTarget } from '../types/studio.js'
+import type {
+  StudioInput,
+  StudioReceipt,
+  StudioSelectedTarget,
+  StudioSessionPermissionMode,
+} from '../types/studio.js'
 import { withStudioIdempotency, requireStudioConversationRow } from './http.js'
 import { seedStudioCatalog } from './catalog.js'
+import {
+  isStudioSessionPermissionMode,
+  setStudioSessionPermission,
+} from './session-permission.js'
 import type { StudioService } from './service.js'
 import type { WorkConversationService } from '../work-conversation/service.js'
 
@@ -88,6 +97,7 @@ CREATE TABLE IF NOT EXISTS studio_automations (
   precheck_json TEXT,
   timeout_sec INTEGER NOT NULL DEFAULT 60,
   reuse INTEGER NOT NULL DEFAULT 0,
+  session_permission TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   next_run_at TEXT,
   last_run_at TEXT,
@@ -134,6 +144,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_aut
     ['studio_automation_runs', 'scheduler_kind', 'TEXT'],
     ['studio_automation_runs', 'scheduler_generation_id', 'TEXT'],
     ['studio_automation_runs', 'preview', 'INTEGER NOT NULL DEFAULT 0'],
+    ['studio_automations', 'session_permission', 'TEXT'],
   ]
   for (const [table, column, definition] of columns) {
     const existing = db
@@ -308,6 +319,7 @@ interface AutomationRow {
   precheck_json: string | null
   timeout_sec: number
   reuse: number
+  session_permission: string | null
   version: number
   next_run_at: string | null
   last_run_at: string | null
@@ -355,6 +367,7 @@ interface AutomationItem {
   precheck: PrecheckConfig | null
   timeout: number
   reuse: boolean
+  sessionPermission: StudioSessionPermissionMode | null
   version: number
   nextRunAt: string | null
   lastRunAt: string | null
@@ -399,6 +412,7 @@ interface NormalizedAutomation {
   precheck: PrecheckConfig | null
   timeout: number
   reuse: boolean
+  sessionPermission: StudioSessionPermissionMode | null
 }
 
 // ---------------------------------------------------------------------------
@@ -651,6 +665,9 @@ function mapAutomationItem(row: AutomationRow): AutomationItem {
     precheck: parseJson<PrecheckConfig | null>(row.precheck_json, null),
     timeout: Number(row.timeout_sec),
     reuse: Boolean(row.reuse),
+    sessionPermission: isStudioSessionPermissionMode(row.session_permission)
+      ? row.session_permission
+      : null,
     version: Number(row.version),
     nextRunAt: row.next_run_at,
     lastRunAt: row.last_run_at,
@@ -1225,6 +1242,10 @@ const atSchema = z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 const timeZoneSchema = z.string().trim().min(1).max(64)
 const scheduleSchema = z.enum(['weekdays', 'daily', 'weekly', 'hourly', 'manual'])
 
+const automationSessionPermissionSchema = z
+  .enum(['ask', 'accept_edits', 'approve_for_me', 'full_access'])
+  .nullable()
+
 const createAutomationSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
@@ -1240,6 +1261,7 @@ const createAutomationSchema = z
     precheck: precheckSchema.nullable().optional(),
     timeout: z.coerce.number().int().min(1).max(3600).optional(),
     reuse: z.boolean().optional(),
+    sessionPermission: automationSessionPermissionSchema.optional(),
   })
   .strict()
 
@@ -1259,6 +1281,7 @@ const updateAutomationSchema = z
     precheck: precheckSchema.nullable().optional(),
     timeout: z.coerce.number().int().min(1).max(3600).optional(),
     reuse: z.boolean().optional(),
+    sessionPermission: automationSessionPermissionSchema.optional(),
   })
   .strict()
 
@@ -3211,6 +3234,7 @@ export class StudioWorkflowService {
       precheck: PrecheckConfig | null
       timeout: number
       reuse: boolean
+      sessionPermission: StudioSessionPermissionMode | null
     },
   ): NormalizedAutomation {
     if (!isValidTimeZone(input.timeZone)) {
@@ -3269,6 +3293,17 @@ export class StudioWorkflowService {
         ...(input.precheck.timeout !== undefined ? { timeout: input.precheck.timeout } : {}),
       }
     }
+    let sessionPermission: StudioSessionPermissionMode | null = null
+    if (input.sessionPermission !== null && input.sessionPermission !== undefined) {
+      if (!isStudioSessionPermissionMode(input.sessionPermission)) {
+        throw validationError(
+          'sessionPermission 必须是 ask、accept_edits、approve_for_me 或 full_access。',
+          'sessionPermission must be ask, accept_edits, approve_for_me or full_access.',
+          { field: 'sessionPermission' },
+        )
+      }
+      sessionPermission = input.sessionPermission
+    }
     return {
       name: input.name,
       owner: { kind: input.owner.kind, id: input.owner.id, version: Number(input.owner.version) },
@@ -3283,6 +3318,7 @@ export class StudioWorkflowService {
       precheck,
       timeout,
       reuse: input.reuse,
+      sessionPermission,
     }
   }
 
@@ -3312,6 +3348,7 @@ export class StudioWorkflowService {
       precheck,
       timeout: body.timeout ?? precheck?.timeout ?? 60,
       reuse: body.reuse ?? false,
+      sessionPermission: body.sessionPermission ?? null,
     })
     const now = nowIso()
     const next = computeNextRunAt(normalized, new Date())
@@ -3320,9 +3357,9 @@ export class StudioWorkflowService {
       .prepare(
         `INSERT INTO studio_automations(
           id, name, owner_json, space_id, project_ids_json, instruction, schedule, at_time, weekday,
-          time_zone, enabled, precheck_json, timeout_sec, reuse, version, next_run_at, last_run_at,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
+          time_zone, enabled, precheck_json, timeout_sec, reuse, session_permission, version,
+          next_run_at, last_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -3339,6 +3376,7 @@ export class StudioWorkflowService {
         normalized.precheck === null ? null : JSON.stringify(normalized.precheck),
         normalized.timeout,
         normalized.reuse ? 1 : 0,
+        normalized.sessionPermission,
         next,
         now,
         now,
@@ -3405,6 +3443,12 @@ export class StudioWorkflowService {
       precheck: body.precheck !== undefined ? body.precheck : existingPrecheck,
       timeout: body.timeout ?? body.precheck?.timeout ?? Number(row.timeout_sec),
       reuse: body.reuse ?? Boolean(row.reuse),
+      sessionPermission:
+        body.sessionPermission !== undefined
+          ? body.sessionPermission
+          : isStudioSessionPermissionMode(row.session_permission)
+            ? row.session_permission
+            : null,
     }
     const normalized = this.normalizeAutomation(merged)
     const now = nowIso()
@@ -3416,7 +3460,7 @@ export class StudioWorkflowService {
           `UPDATE studio_automations
            SET name = ?, owner_json = ?, space_id = ?, project_ids_json = ?, instruction = ?,
                schedule = ?, at_time = ?, weekday = ?, time_zone = ?, enabled = ?, precheck_json = ?,
-               timeout_sec = ?, reuse = ?, version = ?, next_run_at = ?, updated_at = ?
+               timeout_sec = ?, reuse = ?, session_permission = ?, version = ?, next_run_at = ?, updated_at = ?
            WHERE id = ? AND version = ?`,
         )
         .run(
@@ -3433,6 +3477,7 @@ export class StudioWorkflowService {
           normalized.precheck === null ? null : JSON.stringify(normalized.precheck),
           normalized.timeout,
           normalized.reuse ? 1 : 0,
+          normalized.sessionPermission,
           nextVersion,
           next,
           now,
@@ -3955,6 +4000,9 @@ export class StudioWorkflowService {
           nowIso: opts.clockIso,
         })
         reused = false
+      }
+      if (isStudioSessionPermissionMode(automation.session_permission)) {
+        setStudioSessionPermission(this.db, conversationId, automation.session_permission)
       }
       const conversation = this.db
         .prepare('SELECT revision FROM work_conversations WHERE id = ?')

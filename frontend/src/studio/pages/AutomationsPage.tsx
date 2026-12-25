@@ -29,8 +29,10 @@ import {
   type P1AutomationSchedule,
   type P1CreateAutomationBody,
   type P1LegacySpace,
+  type P1SessionPermissionMode,
   type P1TargetKey,
 } from '../../features/studio/p1/p1Api'
+import { SESSION_PERMISSION_MODES, sessionPermissionMeta } from '../conversation/permissionModel'
 import { useStudio, useStudioActions } from '../store'
 import { errorText, targetInitials, targetKeyOf } from '../types'
 import {
@@ -162,6 +164,7 @@ export default function AutomationsPage() {
   const [fTimeout, setFTimeout] = useState('60')
   const [fReuse, setFReuse] = useState(true)
   const [fEnabled, setFEnabled] = useState(true)
+  const [fSessionPermission, setFSessionPermission] = useState<P1SessionPermissionMode | ''>('')
   const createKeys = useIdempotencyKey('p1-automation')
 
   const [runBusy, setRunBusy] = useState('')
@@ -386,6 +389,7 @@ export default function AutomationsPage() {
     setFTimeout('60')
     setFReuse(true)
     setFEnabled(true)
+    setFSessionPermission('')
     setItemError('')
   }
 
@@ -406,6 +410,7 @@ export default function AutomationsPage() {
     setFTimeout(String(item.timeout || 60))
     setFReuse(item.reuse)
     setFEnabled(item.enabled)
+    setFSessionPermission(item.sessionPermission ?? '')
     setSelectedId(item.id)
     setRemoveConfirm(false)
     setItemError('')
@@ -536,6 +541,7 @@ export default function AutomationsPage() {
       enabled: fEnabled,
       reuse: fReuse,
       timeout: timeoutValue,
+      sessionPermission: fSessionPermission === '' ? null : fSessionPermission,
       spaceId: formSpace ? formSpace.id : null,
       projectIds: fProjectIds,
       precheck: precheckValue ? { command: precheckValue } : null,
@@ -988,6 +994,29 @@ export default function AutomationsPage() {
                         disabled={createBusy}
                       />
                     </label>
+                    <label className="cat-field">
+                      <span>定时任务会话权限</span>
+                      <select
+                        value={fSessionPermission}
+                        onChange={(event) =>
+                          setFSessionPermission(event.target.value as P1SessionPermissionMode | '')
+                        }
+                        disabled={createBusy}
+                        aria-label="定时任务会话权限"
+                      >
+                        <option value="">使用全局默认（新会话创建时生效）</option>
+                        {SESSION_PERMISSION_MODES.map((item) => (
+                          <option key={item.mode} value={item.mode}>
+                            {item.label} · {item.description}
+                            {item.warning ? '（高风险）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <small>
+                        仅作用于该定时任务创建或复用的会话；选择 full_access
+                        时，Bot 在定时/正式运行时可不经逐次批准自动执行工具，请谨慎使用。
+                      </small>
+                    </label>
                     <div className="cat-pair">
                       <label className="cat-field">
                         <span>预检命令（可选）</span>
@@ -1133,6 +1162,9 @@ export default function AutomationsPage() {
                                 {targetName(item.owner)} · {spaceName(item.spaceId)}
                                 {item.projectIds.length > 0
                                   ? ` · ${item.projectIds.map(projectCode).join(' + ')}`
+                                  : ''}
+                                {item.sessionPermission
+                                  ? ` · ${sessionPermissionMeta(item.sessionPermission).label}`
                                   : ''}
                               </small>
                             </span>

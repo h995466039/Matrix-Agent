@@ -883,6 +883,12 @@ export function applyStudioWorkflowRunAction(
 
 export type P1AutomationSchedule = 'weekdays' | 'daily' | 'weekly' | 'hourly' | 'manual'
 
+export type P1SessionPermissionMode =
+  | 'ask'
+  | 'accept_edits'
+  | 'approve_for_me'
+  | 'full_access'
+
 export interface P1AutomationPrecheck {
   command?: string
   timeout?: number
@@ -903,6 +909,7 @@ export interface P1AutomationItem {
   precheck: P1AutomationPrecheck | null
   timeout: number
   reuse: boolean
+  sessionPermission?: P1SessionPermissionMode | null
   version: number
   nextRunAt: string | null
   lastRunAt: string | null
@@ -924,6 +931,7 @@ export interface P1CreateAutomationBody {
   precheck?: P1AutomationPrecheck | null
   timeout?: number
   reuse?: boolean
+  sessionPermission?: P1SessionPermissionMode | null
 }
 
 export interface P1AutomationRun {
