@@ -25,6 +25,7 @@ import {
   normalizeActivityList,
   normalizeAnnotation,
   normalizeBrowserView,
+  normalizeDownloadList,
   normalizeProfile,
   normalizeProfileList,
   normalizeRecordsResult,
@@ -35,6 +36,7 @@ import {
   type WorkspaceBrowserActionPayload,
   type WorkspaceBrowserActivityEvent,
   type WorkspaceBrowserAnnotation,
+  type WorkspaceBrowserDownload,
   type WorkspaceBrowserProfile,
   type WorkspaceBrowserProfileScope,
   type WorkspaceBrowserRecordsResult,
@@ -243,6 +245,11 @@ export const workspaceBrowserApi = {
       })}`,
     )
     return normalizeRecordsResult(data)
+  },
+
+  async listDownloads(browserId: string): Promise<WorkspaceBrowserDownload[]> {
+    const data = await apiRequest<unknown>(`${browserBase(browserId)}/downloads`)
+    return normalizeDownloadList(listFrom<unknown>(data))
   },
 
   async listAnnotations(browserId: string, tabId: string): Promise<WorkspaceBrowserAnnotation[]> {

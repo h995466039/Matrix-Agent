@@ -13,6 +13,7 @@ import {
   ArrowRight,
   Camera,
   CircleAlert,
+  Download,
   Globe,
   Keyboard,
   LoaderCircle,
@@ -35,19 +36,25 @@ import {
   buildBrowserActionBody,
   describeActivityEvent,
   describeRuntimeBadge,
+  downloadDisplayName,
+  downloadStateLabel,
+  downloadStateTone,
   filterSnapshotNodes,
   findSnapshotNode,
   flattenSnapshotNodes,
   formatActionOutcome,
   formatActor,
+  formatBytes,
   localPreviewOriginOf,
   mapClientPointToViewport,
   normalizeBrowserAddress,
+  summarizeDownloads,
   type FlatSnapshotNode,
   type WorkspaceBrowserActionPayload,
   type WorkspaceBrowserActivityEvent,
   type WorkspaceBrowserAnnotation,
   type WorkspaceBrowserConsoleRecord,
+  type WorkspaceBrowserDownload,
   type WorkspaceBrowserNetworkRecord,
   type WorkspaceBrowserProfile,
   type WorkspaceBrowserRecord,
@@ -57,7 +64,14 @@ import {
 } from './workspaceBrowserModel'
 import './workspaceBrowser.css'
 
-type PanelTab = 'snapshot' | 'console' | 'network' | 'annotations' | 'activity' | 'runtime'
+type PanelTab =
+  | 'snapshot'
+  | 'console'
+  | 'network'
+  | 'annotations'
+  | 'downloads'
+  | 'activity'
+  | 'runtime'
 type StreamState = 'idle' | 'connecting' | 'live' | 'snapshot' | 'paused' | 'error'
 type GetWhat = 'text' | 'value' | 'html' | 'url' | 'title'
 
@@ -66,6 +80,7 @@ const PANEL_TABS: Array<{ id: PanelTab; label: string; icon: typeof ScanSearch }
   { id: 'console', label: '控制台', icon: Terminal },
   { id: 'network', label: '网络', icon: Network },
   { id: 'annotations', label: '标注', icon: Globe },
+  { id: 'downloads', label: '下载', icon: Download },
   { id: 'activity', label: '活动', icon: Monitor },
   { id: 'runtime', label: '运行时', icon: Power },
 ]
@@ -194,6 +209,10 @@ export default function WorkspaceBrowserWorkbench({
   const [activity, setActivity] = useState<WorkspaceBrowserActivityEvent[]>([])
   const [activityError, setActivityError] = useState<string | null>(null)
 
+  const [downloads, setDownloads] = useState<WorkspaceBrowserDownload[]>([])
+  const [downloadsError, setDownloadsError] = useState<string | null>(null)
+  const [downloadsLoading, setDownloadsLoading] = useState(false)
+
   const [runtime, setRuntime] = useState<WorkspaceBrowserRuntimeStatus | null>(null)
   const [runtimeLoading, setRuntimeLoading] = useState(false)
   const [runtimeError, setRuntimeError] = useState<string | null>(null)
@@ -238,6 +257,7 @@ export default function WorkspaceBrowserWorkbench({
   const loadSnapshotRef = useRef<(quiet?: boolean) => Promise<void>>(async () => {})
   const loadAnnotationsRef = useRef<() => Promise<void>>(async () => {})
   const loadActivityRef = useRef<() => Promise<void>>(async () => {})
+  const loadDownloadsRef = useRef<(quiet?: boolean) => Promise<void>>(async () => {})
   const loadRuntimeRef = useRef<(probe?: boolean) => Promise<void>>(async () => {})
 
   const open = session?.state === 'open'
@@ -263,6 +283,8 @@ export default function WorkspaceBrowserWorkbench({
     [records],
   )
   const orderedActivity = useMemo(() => activity.toReversed(), [activity])
+  const downloadSummary = useMemo(() => summarizeDownloads(downloads), [downloads])
+  const hasActiveDownloads = downloadSummary.active > 0
   const currentProfile = useMemo(() => {
     if (!session) return null
     const named = session.profileId
@@ -494,6 +516,27 @@ export default function WorkspaceBrowserWorkbench({
   }, [browserId])
   loadActivityRef.current = loadActivity
 
+  const loadDownloads = useCallback(
+    async (quiet = false) => {
+      if (!quiet && mountedRef.current) {
+        setDownloadsLoading(true)
+        setDownloadsError(null)
+      }
+      try {
+        const items = await workspaceBrowserApi.listDownloads(browserId)
+        if (!mountedRef.current) return
+        setDownloads(items)
+        setDownloadsError(null)
+      } catch (caught) {
+        if (mountedRef.current) setDownloadsError(studioErrorText(caught))
+      } finally {
+        if (!quiet && mountedRef.current) setDownloadsLoading(false)
+      }
+    },
+    [browserId],
+  )
+  loadDownloadsRef.current = loadDownloads
+
   const loadScreenshot = useCallback(
     async (manual = false) => {
       const current = sessionRef.current
@@ -667,6 +710,7 @@ export default function WorkspaceBrowserWorkbench({
         if (streamStateRef.current === 'error') void loadScreenshot(false)
         void loadRecordsRef.current()
         void loadActivityRef.current()
+        void loadDownloadsRef.current(true)
         return true
       } catch (caught) {
         if (!mountedRef.current) return false
@@ -718,6 +762,9 @@ export default function WorkspaceBrowserWorkbench({
     setAnnotationsError(null)
     setActivity([])
     setActivityError(null)
+    setDownloads([])
+    setDownloadsError(null)
+    setDownloadsLoading(false)
     setConfirmClose(false)
     setConfirmClearProfile(false)
     setProfileConfirmDeleteId(null)
@@ -730,6 +777,7 @@ export default function WorkspaceBrowserWorkbench({
         if (cancelled || !mountedRef.current) return
         applyView(view)
         setLoading(false)
+        void loadDownloadsRef.current(false)
         if (view.state === 'open') {
           updateStreamState('connecting')
           void loadSnapshotRef.current(true)
@@ -1013,6 +1061,20 @@ export default function WorkspaceBrowserWorkbench({
     return () => window.clearInterval(timer)
   }, [open, browserId])
 
+  // Downloads: refresh when the panel opens, poll while pending/approved or while visible.
+  useEffect(() => {
+    if (panelTab === 'downloads') void loadDownloadsRef.current(true)
+  }, [panelTab, browserId])
+
+  useEffect(() => {
+    if (!open) return
+    if (panelTab !== 'downloads' && !hasActiveDownloads) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadDownloadsRef.current(true)
+    }, panelTab === 'downloads' ? 1500 : 2000)
+    return () => window.clearInterval(timer)
+  }, [panelTab, hasActiveDownloads, open, browserId])
+
   useEffect(() => {
     if (!open) return
     let throttle: number | null = null
@@ -1022,6 +1084,7 @@ export default function WorkspaceBrowserWorkbench({
         throttle = null
         void pollOnce()
         void loadActivityRef.current()
+        void loadDownloadsRef.current(true)
       }, 220)
     }
     const unsubscribe = studioEventSource.subscribe(
@@ -1212,6 +1275,7 @@ export default function WorkspaceBrowserWorkbench({
     void loadAnnotationsRef.current()
     void loadRecordsRef.current()
     void loadActivityRef.current()
+    void loadDownloadsRef.current(true)
     refreshFrame()
   }
 
@@ -1909,6 +1973,9 @@ export default function WorkspaceBrowserWorkbench({
                   {entry.id === 'annotations' && annotations.length > 0 ? (
                     <span className="wbw-count">{annotations.length}</span>
                   ) : null}
+                  {entry.id === 'downloads' && downloadSummary.active > 0 ? (
+                    <span className="wbw-count">{downloadSummary.active}</span>
+                  ) : null}
                 </button>
               )
             })}
@@ -2436,6 +2503,121 @@ export default function WorkspaceBrowserWorkbench({
               </div>
             ) : null}
 
+            {panelTab === 'downloads' ? (
+              <div className="wbw-panel-section">
+                <div className="wbw-panel-toolbar">
+                  <div className="wbw-panel-title-row">
+                    <strong>下载</strong>
+                    <CfPill tone="muted">共 {downloadSummary.total} 条</CfPill>
+                    {downloadSummary.active > 0 ? (
+                      <CfPill tone="info">进行中 {downloadSummary.active}</CfPill>
+                    ) : null}
+                    {downloadSummary.completed > 0 ? (
+                      <CfPill tone="ok">已完成 {downloadSummary.completed}</CfPill>
+                    ) : null}
+                    {downloadSummary.failed > 0 ? (
+                      <CfPill tone="danger">失败 {downloadSummary.failed}</CfPill>
+                    ) : null}
+                    {downloadSummary.canceled > 0 ? (
+                      <CfPill tone="muted">已取消 {downloadSummary.canceled}</CfPill>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="wbw-btn wbw-btn--sm"
+                    onClick={() => void loadDownloadsRef.current(false)}
+                    disabled={downloadsLoading}
+                  >
+                    {downloadsLoading ? (
+                      <LoaderCircle size={12} className="wbw-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw size={12} aria-hidden="true" />
+                    )}
+                    刷新
+                  </button>
+                </div>
+                {downloadsError ? <CfError message={downloadsError} /> : null}
+                <p className="wbw-muted wbw-small">
+                  下载文件保存在应用受控目录；此面板只显示状态与安全返回的路径信息，不会自动打开或执行下载文件。
+                </p>
+                {downloads.length === 0 ? (
+                  <p className="wbw-muted">
+                    {downloadsLoading ? '正在读取下载记录…' : '暂无下载记录。'}
+                  </p>
+                ) : (
+                  <div className="wbw-download-list" role="list" aria-label="浏览器下载记录">
+                    {downloads.map((download) => {
+                      const pending = download.state === 'pending' || download.state === 'approved'
+                      const name = downloadDisplayName(download)
+                      const tabTitle =
+                        download.tabId && download.tabId !== activeTabId
+                          ? session.tabs.find((entry) => entry.tabId === download.tabId)?.title
+                          : null
+                      return (
+                        <article key={download.id} className="wbw-download-item" role="listitem">
+                          <div className="wbw-download-head">
+                            <span className="wbw-download-icon" aria-hidden="true">
+                              {pending ? (
+                                <LoaderCircle size={14} className="wbw-spin" />
+                              ) : (
+                                <Download size={14} />
+                              )}
+                            </span>
+                            <b className="wbw-download-name" title={name}>
+                              {name}
+                            </b>
+                            <CfPill tone={downloadStateTone(download.state)}>
+                              {downloadStateLabel(download.state)}
+                            </CfPill>
+                          </div>
+                          <div className="wbw-download-meta">
+                            <span>大小 {formatBytes(download.bytes)}</span>
+                            <span>创建 {shortTime(download.createdAt)}</span>
+                            {download.updatedAt && download.updatedAt !== download.createdAt ? (
+                              <span>更新 {shortTime(download.updatedAt)}</span>
+                            ) : null}
+                            <span className="wbw-mono">{download.id}</span>
+                            {download.tabId ? (
+                              <span title={tabTitle ?? download.tabId}>
+                                标签 {tabTitle || download.tabId}
+                              </span>
+                            ) : null}
+                          </div>
+                          {download.url ? (
+                            <div className="wbw-download-row">
+                              <span className="wbw-download-label">来源</span>
+                              <code className="wbw-download-url" title={download.url}>
+                                {download.url}
+                              </code>
+                            </div>
+                          ) : null}
+                          <div className="wbw-download-row">
+                            <span className="wbw-download-label">保存位置</span>
+                            {download.targetPath ? (
+                              <code className="wbw-download-path" title={download.targetPath}>
+                                {download.targetPath}
+                              </code>
+                            ) : (
+                              <span className="wbw-muted">
+                                {download.state === 'completed'
+                                  ? '服务端未返回目标路径（可能不在受控下载目录内）'
+                                  : download.state === 'failed' || download.state === 'canceled'
+                                    ? '未保存文件'
+                                    : '完成后由服务端返回受控目录内的路径'}
+                              </span>
+                            )}
+                          </div>
+                          {download.state === 'failed' ? (
+                            <p className="wbw-download-note">下载失败；可在页面中重试或检查网络/权限。</p>
+                          ) : null}
+                        </article>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
             {panelTab === 'activity' ? (
               <div className="wbw-panel-section">
                 <div className="wbw-panel-toolbar">
@@ -2455,7 +2637,7 @@ export default function WorkspaceBrowserWorkbench({
                 {activityError ? <CfError message={activityError} /> : null}
                 {orderedActivity.length === 0 ? (
                   <p className="wbw-muted">
-                    暂无浏览器事件记录。操作员与 Agent 的会话 / 标签 / 标注事件会显示在这里。
+                    暂无浏览器事件记录。操作员与 Agent 的会话 / 标签 / 标注 / 下载事件会显示在这里。
                   </p>
                 ) : (
                   <div className="wbw-activity-list" role="log" aria-label="浏览器活动">

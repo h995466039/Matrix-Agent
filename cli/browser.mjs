@@ -25,7 +25,19 @@ const BROWSER_SUBCOMMANDS = [
   'eval',
   'records',
   'annotate',
+  'downloads',
+  'offline',
+  'headers',
+  'media',
+  'storage',
+  'device',
 ]
+
+const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const STORAGE_KEY_MAX = 512
+const STORAGE_VALUE_MAX_BYTES = 32 * 1024
+const MAX_HEADERS = 50
+const DEFAULT_VIEWPORT = { width: 1280, height: 800 }
 
 function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -140,6 +152,84 @@ function parseCoordinate(raw, flagName) {
   const value = Number(raw)
   if (!Number.isFinite(value)) throw new UsageError(`${flagName} 必须是数字`)
   return value
+}
+
+function parseNumberFlag(flags, name, options = {}) {
+  const raw = singleFlag(flags, name)
+  if (raw === undefined) return undefined
+  const text = String(raw).trim()
+  if (text === '' || !Number.isFinite(Number(text))) throw new UsageError(`${name} 必须是数字`)
+  const value = Number(text)
+  if (options.min !== undefined && value < options.min) {
+    throw new UsageError(`${name} 必须在 ${options.min}–${options.max} 之间`)
+  }
+  if (options.max !== undefined && value > options.max) {
+    throw new UsageError(`${name} 必须在 ${options.min}–${options.max} 之间`)
+  }
+  return value
+}
+
+function parseBooleanFlagPresence(flags, name) {
+  const raw = singleFlag(flags, name)
+  if (raw === undefined) return undefined
+  return raw !== 'false'
+}
+
+function parseHeaderEntries(args) {
+  if (args.length === 0) {
+    throw new UsageError('browser headers set 需要至少一个 <name:value> 参数')
+  }
+  const headers = {}
+  for (const entry of args) {
+    const text = String(entry)
+    const colon = text.indexOf(':')
+    if (colon <= 0) {
+      throw new UsageError(`请求头格式无效（需要 <name:value>）：${text}`)
+    }
+    const name = text.slice(0, colon).trim()
+    const value = text.slice(colon + 1).trim()
+    if (!name || name.length > 200 || !HEADER_NAME_PATTERN.test(name)) {
+      throw new UsageError(`请求头名称无效：${name || '(空)'}`)
+    }
+    if (value.length > 2000) {
+      throw new UsageError(`请求头 ${name} 的值超过 2000 字符`)
+    }
+    if (/[\r\n\u0000]/.test(value)) {
+      throw new UsageError(`请求头 ${name} 的值不能包含 CR/LF/NUL`)
+    }
+    headers[name] = value
+  }
+  if (Object.keys(headers).length > MAX_HEADERS) {
+    throw new UsageError(`最多允许设置 ${MAX_HEADERS} 个请求头`)
+  }
+  return headers
+}
+
+function parseStorageValue(raw) {
+  const text = String(raw)
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+function validateStorageKey(raw) {
+  const key = String(raw ?? '')
+  if (key.length === 0 || key.length > STORAGE_KEY_MAX || /[\u0000-\u001f\u007f]/.test(key)) {
+    throw new UsageError(`--key 必须是 1–${STORAGE_KEY_MAX} 个非控制字符`)
+  }
+  return key
+}
+
+function previewValue(value) {
+  let text
+  try {
+    text = typeof value === 'string' ? value : JSON.stringify(value)
+  } catch {
+    text = String(value)
+  }
+  return truncate(String(text ?? ''), 160)
 }
 
 function renderSnapshotNodes(nodes) {
@@ -503,6 +593,266 @@ export async function cmdBrowser(ctx) {
       data,
       human: `已添加标注 ${annotation?.id ?? '-'}（浏览器 ${browserId} · tab ${tabId}）`,
     }
+  }
+
+  if (sub === 'downloads') {
+    assertAllowedFlags(ctx.flags, ['--browser'])
+    requireNoExtra(args, 'browser downloads')
+    const browserId = await resolveBrowserId(ctx)
+    const result = await ctx.client.get(`${browserBase(ctx, browserId)}/downloads`)
+    const raw = asObject(result)
+    const items = Array.isArray(raw.items) ? raw.items : Array.isArray(result) ? result : []
+    const data = { ...raw, browserId: raw.browserId ?? browserId, items }
+    const human =
+      items.length === 0
+        ? `浏览器 ${browserId} 暂无下载记录`
+        : formatTable(
+            ['ID', '文件名', '状态', '字节', 'URL'],
+            items.slice(0, 30).map((item) => {
+              const entry = asObject(item)
+              const bytes =
+                entry.bytes === null || entry.bytes === undefined ? '-' : String(entry.bytes)
+              return [
+                truncate(String(entry.id ?? '-'), 24),
+                truncate(String(entry.suggestedFilename ?? '-'), 32),
+                String(entry.state ?? '-'),
+                bytes,
+                truncate(redactString(String(entry.url ?? '-'), ctx.token), 60),
+              ]
+            }),
+          ) + (items.length > 30 ? `\n… 其余 ${items.length - 30} 条记录请使用 --json` : '')
+    return { data, human }
+  }
+
+  if (sub === 'offline') {
+    assertAllowedFlags(ctx.flags, ['--browser'])
+    const mode = args[0]
+    if (mode !== 'on' && mode !== 'off') {
+      throw new UsageError('browser offline 需要 on 或 off')
+    }
+    requireNoExtra(args.slice(1), 'browser offline')
+    const browserId = await resolveBrowserId(ctx)
+    const offline = mode === 'on'
+    const data = { ...(await postAction(ctx, browserId, 'setOffline', { offline })), offline }
+    return {
+      data,
+      human: `离线模式已${offline ? '开启' : '关闭'}（浏览器 ${browserId}）`,
+    }
+  }
+
+  if (sub === 'headers') {
+    assertAllowedFlags(ctx.flags, ['--browser'])
+    const mode = args[0]
+    if (mode !== 'set' && mode !== 'clear') {
+      throw new UsageError('browser headers 需要 set <name:value>... 或 clear')
+    }
+    let headers
+    if (mode === 'set') {
+      headers = parseHeaderEntries(args.slice(1))
+    } else {
+      requireNoExtra(args.slice(1), 'browser headers clear')
+      headers = {}
+    }
+    const browserId = await resolveBrowserId(ctx)
+    const data = await postAction(ctx, browserId, 'setHeaders', { headers })
+    const names = Object.keys(headers).sort()
+    const human =
+      mode === 'set'
+        ? `已设置 ${names.length} 个请求头（浏览器 ${browserId}）：${names.join(', ')}`
+        : `已清除请求头（浏览器 ${browserId}）`
+    return { data, human }
+  }
+
+  if (sub === 'media') {
+    assertAllowedFlags(ctx.flags, ['--browser', '--color-scheme', '--reduced-motion'])
+    requireNoExtra(args, 'browser media')
+    const colorScheme = parseEnumFlag(ctx.flags, '--color-scheme', [
+      'dark',
+      'light',
+      'no-preference',
+    ])
+    const reducedMotion = parseEnumFlag(ctx.flags, '--reduced-motion', ['reduce', 'no-preference'])
+    if (colorScheme === undefined && reducedMotion === undefined) {
+      throw new UsageError('browser media 需要至少提供 --color-scheme 或 --reduced-motion')
+    }
+    const payload = {
+      ...(colorScheme === undefined ? {} : { colorScheme }),
+      ...(reducedMotion === undefined ? {} : { reducedMotion }),
+    }
+    const browserId = await resolveBrowserId(ctx)
+    const data = await postAction(ctx, browserId, 'setMedia', payload)
+    const summary = [
+      colorScheme === undefined ? null : `color-scheme=${colorScheme}`,
+      reducedMotion === undefined ? null : `reduced-motion=${reducedMotion}`,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return {
+      data,
+      human: `媒体模拟已更新：${summary}（浏览器 ${browserId}）`,
+    }
+  }
+
+  if (sub === 'storage') {
+    assertAllowedFlags(ctx.flags, ['--browser', '--area', '--key', '--value'])
+    const operation = args[0]
+    if (operation !== 'get' && operation !== 'set' && operation !== 'clear') {
+      throw new UsageError('browser storage 需要 get、set 或 clear')
+    }
+    requireNoExtra(args.slice(1), `browser storage ${operation}`)
+    const area = parseEnumFlag(ctx.flags, '--area', ['local', 'session'], { required: true })
+    const keyRaw = singleFlag(ctx.flags, '--key')
+    const valueRaw = singleFlag(ctx.flags, '--value')
+    if (operation !== 'clear' && keyRaw === undefined) {
+      throw new UsageError(`browser storage ${operation} 需要 --key <k>`)
+    }
+    const key = operation === 'clear' ? undefined : validateStorageKey(keyRaw)
+    if (operation === 'set' && valueRaw === undefined) {
+      throw new UsageError('browser storage set 需要 --value <v>')
+    }
+    const action =
+      operation === 'get'
+        ? area === 'local'
+          ? 'storageLocalGet'
+          : 'storageSessionGet'
+        : operation === 'set'
+          ? area === 'local'
+            ? 'storageLocalSet'
+            : 'storageSessionSet'
+          : area === 'local'
+            ? 'storageLocalClear'
+            : 'storageSessionClear'
+    let payload = {}
+    let parsedValue
+    if (operation === 'get') {
+      payload = { key }
+    } else if (operation === 'set') {
+      parsedValue = parseStorageValue(valueRaw)
+      let bytes
+      try {
+        bytes = Buffer.byteLength(
+          typeof parsedValue === 'string' ? parsedValue : JSON.stringify(parsedValue),
+          'utf8',
+        )
+      } catch {
+        bytes = Number.POSITIVE_INFINITY
+      }
+      if (!Number.isFinite(bytes)) {
+        throw new UsageError('browser storage set 的 --value 必须可 JSON 序列化')
+      }
+      if (bytes > STORAGE_VALUE_MAX_BYTES) {
+        throw new UsageError(`browser storage set 的值超过 ${STORAGE_VALUE_MAX_BYTES} 字节上限`)
+      }
+      payload = { key, value: parsedValue }
+    }
+    const browserId = await resolveBrowserId(ctx)
+    const data = {
+      ...(await postAction(ctx, browserId, action, payload)),
+      area,
+      operation,
+      ...(key === undefined ? {} : { key }),
+      ...(operation === 'set' ? { value: parsedValue } : {}),
+    }
+    const resultValue = data.result !== undefined ? data.result : data.actionResult
+    let human
+    if (operation === 'get') {
+      const resultObj = asObject(resultValue)
+      if (resultObj.found === false) {
+        human = `存储 ${area}[${key}] 未设置（浏览器 ${browserId}）`
+      } else if (resultValue === undefined) {
+        human = `已读取存储 ${area}[${key}]（浏览器 ${browserId}）`
+      } else {
+        const valueText =
+          'value' in resultObj ? previewValue(resultObj.value) : previewValue(resultValue)
+        human = `存储 ${area}[${key}] = ${valueText}（浏览器 ${browserId}）`
+      }
+    } else if (operation === 'set') {
+      const resultObj = asObject(resultValue)
+      human = `已写入存储 ${area}[${key}]${
+        typeof resultObj.bytes === 'number' ? `（${resultObj.bytes} 字节）` : ''
+      }（浏览器 ${browserId}）`
+    } else {
+      human = `已清空存储区域 ${area}（浏览器 ${browserId}）`
+    }
+    return { data, human }
+  }
+
+  if (sub === 'device') {
+    const mode = args[0]
+    if (mode === 'set') {
+      assertAllowedFlags(ctx.flags, [
+        '--browser',
+        '--width',
+        '--height',
+        '--scale',
+        '--mobile',
+        '--touch',
+        '--user-agent',
+      ])
+      requireNoExtra(args.slice(1), 'browser device set')
+      const width = parseIntegerFlag(ctx.flags, '--width', { required: true, min: 50, max: 8192 })
+      const height = parseIntegerFlag(ctx.flags, '--height', { required: true, min: 50, max: 8192 })
+      const scale = parseNumberFlag(ctx.flags, '--scale', { min: 0.1, max: 5 })
+      const isMobile = parseBooleanFlagPresence(ctx.flags, '--mobile')
+      const hasTouch = parseBooleanFlagPresence(ctx.flags, '--touch')
+      const userAgentRaw = singleFlag(ctx.flags, '--user-agent')
+      const payload = { width, height }
+      if (scale !== undefined) payload.deviceScaleFactor = scale
+      if (isMobile !== undefined) payload.isMobile = isMobile
+      if (hasTouch !== undefined) payload.hasTouch = hasTouch
+      if (userAgentRaw !== undefined) {
+        const userAgent = String(userAgentRaw).trim()
+        if (!userAgent) throw new UsageError('--user-agent 不能为空')
+        if (userAgent.length > 1000 || /[\u0000-\u001f\u007f]/.test(userAgent)) {
+          throw new UsageError('--user-agent 不合法（最多 1000 字符，不能含控制字符）')
+        }
+        payload.userAgent = userAgent
+      }
+      const browserId = await resolveBrowserId(ctx)
+      const data = await postAction(ctx, browserId, 'setDevice', payload)
+      const summary = [
+        `${width}x${height}`,
+        scale === undefined ? null : `scale=${scale}`,
+        isMobile === undefined ? null : `mobile=${String(isMobile)}`,
+        hasTouch === undefined ? null : `touch=${String(hasTouch)}`,
+        userAgentRaw === undefined ? null : 'userAgent=自定义',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      return {
+        data,
+        human: `设备模拟已设置：${summary}（浏览器 ${browserId}）`,
+      }
+    }
+    if (mode === 'clear') {
+      assertAllowedFlags(ctx.flags, ['--browser'])
+      requireNoExtra(args.slice(1), 'browser device clear')
+      const browserId = await resolveBrowserId(ctx)
+      const browser = await fetchBrowser(ctx, browserId)
+      const viewport = asObject(browser.viewport)
+      const width =
+        Number.isInteger(viewport.width) && viewport.width >= 50 && viewport.width <= 8192
+          ? viewport.width
+          : DEFAULT_VIEWPORT.width
+      const height =
+        Number.isInteger(viewport.height) && viewport.height >= 50 && viewport.height <= 8192
+          ? viewport.height
+          : DEFAULT_VIEWPORT.height
+      const payload = {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        isMobile: false,
+        hasTouch: false,
+        userAgent: '',
+      }
+      const data = { ...(await postAction(ctx, browserId, 'setDevice', payload)), reset: true }
+      return {
+        data,
+        human: `设备模拟已重置为 ${width}x${height}（scale=1 · mobile=false · touch=false，浏览器 ${browserId}）`,
+      }
+    }
+    throw new UsageError('browser device 需要 set 或 clear')
   }
 
   throw new UsageError(`未知 browser 子命令：${sub}`)

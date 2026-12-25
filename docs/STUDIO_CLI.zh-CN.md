@@ -1,6 +1,6 @@
 # Matrix Studio CLI（`matrix`）中文说明
 
-`matrix` 是 Agent IDE 当前阶段的最小 CLI 对齐实现：零新增依赖、Node 24+ ESM，只通过现有 Matrix 控制面 REST API 工作，不绕过鉴权、不伪造数据、不调用真实云模型。用于供给脚本、Agent 与 CI 快速查询状态、管理项目、发起 Studio 对话/任务、处理审批、会话权限与 AI 工具审批、只读检查 Git/工作树/自动化。
+`matrix` 是 Agent IDE 当前阶段的最小 CLI 对齐实现：零新增依赖、Node 24+ ESM，除本机声明式插件工具链（`matrix plugin`，纯本地文件校验/隔离 dry-run）外只通过现有 Matrix 控制面 REST API 工作，不绕过鉴权、不伪造数据、不调用真实云模型。用于供给脚本、Agent 与 CI 快速查询状态、管理项目、发起 Studio 对话/任务、处理审批、会话权限与 AI 工具审批、只读检查 Git/工作树/自动化，以及创建/校验/检查/隔离测试声明式插件。
 
 > **第六阶段 CLI 范围**：未新增 CLI 命令或选项。Forge（系统 `gh`/`glab` 检测、只读 Issue/Checks、显式确认后创建 PR/MR 及回退链接）、本地并行工作树列表/创建/受控删除与终端选定工作树、QuickSwitch 全局搜索/导航、SSH 远程项目/工作树任务运行（`pi`/`dsh`/`opencode`/`git`/`shell` 白名单、流式输出、取消、退出状态）均为桌面工作台/现有 HTTP API 能力，不在 `matrix` 子命令范围。
 >
@@ -398,6 +398,13 @@ node bin/matrix.mjs collab reply MSG... --body "已处理"
 - `browser eval [--browser <id>] --expression <js> [--await-promise]`：`POST .../actions {action:"eval",expression,awaitPromise?}`。
 - `browser records [--browser <id>] [--kind all|console|network] [--after N] [--limit N]`：`GET .../records`，输出 Console/Network 记录摘要。
 - `browser annotate [--browser <id>] [--tab <tabId>] --body <文本> [--ref <@eN>] [--url <url>]`：`POST .../tabs/:tabId/annotations`，正文 `{body,url?,selectedRef?}`；省略 `--tab` 时取当前活跃标签页。
+- `browser downloads [--browser <id>]`：`GET .../downloads`（Operator 与 Agent 路由均支持），输出下载记录（ID、文件名、状态、字节、URL）；人类输出不显示 `targetPath`，不打开或复制下载文件。
+- `browser offline on|off [--browser <id>]`：`POST .../actions {action:"setOffline",offline}`，切换本会话离线网络模拟。
+- `browser headers set <name:value>... [--browser <id>] | clear [--browser <id>]`：`POST .../actions {action:"setHeaders",headers}`；`set` 整体替换本会话附加请求头（最多 50 个，名称/值校验见后端规则），`clear` 发送空对象 `{}` 清除。值可含 `:`（按第一个冒号分割），禁止 CR/LF/NUL；人类输出只显示请求头名称，不回显值。
+- `browser media [--color-scheme dark|light|no-preference] [--reduced-motion reduce|no-preference] [--browser <id>]`：`POST .../actions {action:"setMedia",colorScheme?,reducedMotion?}`，至少提供一项；未提供的项不会写入载荷。
+- `browser storage get|set|clear --area local|session --key <k> [--value <v>] [--browser <id>]`：映射到 `storageLocalGet/Set/Clear` 或 `storageSessionGet/Set/Clear` 动作；`set` 的 `--value` 先尝试 `JSON.parse`，成功则发送解析后的 JSON 值（数字/布尔/对象/数组/字符串），失败则按原始字符串发送；`clear` 清空整个存储区域（不需要 `--key`）；值上限 32 KiB，键上限 512 字符。
+- `browser device set --width <n> --height <n> [--scale <n>] [--mobile] [--touch] [--user-agent <ua>] [--browser <id>]`：`POST .../actions {action:"setDevice",width,height,deviceScaleFactor?,isMobile?,hasTouch?,userAgent?}`；宽高为 50–8192 整数且必填，`--scale`（`deviceScaleFactor`）范围 0.1–5，`--mobile`/`--touch` 可写 `--mobile=false`/`--touch=false` 显式关闭。
+- `browser device clear [--browser <id>]`：先 `GET .../browsers/:bid` 读取当前 `viewport`（读取失败或非法时回退 1280×800），再发送 `setDevice {width,height,deviceScaleFactor:1,isMobile:false,hasTouch:false,userAgent:""}` 重置设备模拟（保留当前视口尺寸）。
 
 ```bash
 node bin/matrix.mjs browser tabs --browser BRW... --json
@@ -409,11 +416,73 @@ node bin/matrix.mjs browser screenshot --browser BRW... --out ./shot.png
 node bin/matrix.mjs browser eval --browser BRW... --expression "document.title"
 node bin/matrix.mjs browser records --browser BRW... --kind network --limit 50 --json
 node bin/matrix.mjs browser annotate --browser BRW... --tab TAB... --body "检查登录按钮" --ref @e12
+node bin/matrix.mjs browser downloads --browser BRW... --json
+node bin/matrix.mjs browser offline on --browser BRW...
+node bin/matrix.mjs browser headers set "X-Debug: 1" "Authorization: Bearer ..." --browser BRW...
+node bin/matrix.mjs browser headers clear --browser BRW...
+node bin/matrix.mjs browser media --color-scheme dark --reduced-motion reduce --browser BRW...
+node bin/matrix.mjs browser storage set --area local --key theme --value '{"dark":true}' --browser BRW...
+node bin/matrix.mjs browser storage get --area local --key theme --browser BRW... --json
+node bin/matrix.mjs browser storage clear --area session --browser BRW...
+node bin/matrix.mjs browser device set --width 390 --height 844 --scale 2 --mobile --touch --browser BRW...
+node bin/matrix.mjs browser device clear --browser BRW...
 ```
+
+### `matrix plugin`（声明式插件工具链）
+
+`matrix plugin` 是本机纯文件系统工具链（SPEC §8.3 P2），**不联网、不调用后端 API、不导入/执行任何插件文件**，也不修改真实 `dataDir` 或数据库。插件包是目录，根目录必须包含 `matrix-plugin.json`：
+
+```json
+{
+  "id": "acme-review-kit",
+  "name": "Acme Review Kit",
+  "version": "1.2.3",
+  "description": "声明式审查技能与 MCP 预设",
+  "resources": {
+    "skills": ["skills/diff-review/SKILL.md"],
+    "mcpServers": ["mcp/api-docs.json"],
+    "workflows": ["workflows/review.json"],
+    "permissions": ["skills:install", "mcp:preset", "workflows:install"]
+  }
+}
+```
+
+校验规则（严格模式）：
+
+- `id`：小写字母/数字开头与结尾，可含 `. _ -`，最长 64，不能含 `..`；`version`：semver（如 `1.2.3`）；`name` 1–100 字符、`description` 1–500 字符；未知字段、缺失字段与类型错误均拒绝。
+- 仅允许声明式文件：根清单 `matrix-plugin.json`、Markdown（`.md`，技能需含一级标题 `# 标题`，可包含 `SKILL.md`/`README.md`）与 JSON（`.json`）。拒绝 `.js/.mjs/.cjs/.jsx/.ts/.tsx/.py/.sh/.bat/.cmd/.ps1/.exe/.dll/.so/.jar` 等可执行/脚本扩展名、未知扩展名、含 shebang（`#!`）文件、单文件超过 256 KiB（清单 64 KiB）、总大小超过 1 MiB、超过 100 个文件或超过 8 层目录。
+- 任意位置（含目录联接）的符号链接均拒绝；资源路径必须是插件目录内的相对路径，禁止绝对路径、盘符/冒号、空段、`.`、`..` 与重复路径；引用资源必须存在且类型匹配（技能 `.md`、MCP 预设/工作流 `.json`）。
+- MCP 预设 JSON 仅允许 `key/name/description/transport(http|sse)/url/enabled/requiresSetup`，`url` 仅允许 http/https 且不能内嵌用户名/口令，`enabled` 不能为 `true`；拒绝 `command/args/env` 等 stdio 可执行字段。工作流 JSON 仅允许 `key/name/description/steps`，步骤为非空文本数组。
+- `permissions` 不允许暗示代码执行能力的 `fs/net/commands/browser/shell/exec/process/code` 前缀。
+- 内容指纹：`sha256:` + 对所有普通文件按 POSIX 相对路径排序后的 `${path}:${size}:${fileSha256}` 列表（换行连接）计算 SHA-256；跨目录复制保持稳定，文件内容变化即改变。
+
+子命令：
+
+- `matrix plugin create <dir> [--template skill|mcp|bundle] [--force] [--json]`：生成脚手架。`skill` 生成 `matrix-plugin.json` + `skills/demo-skill/SKILL.md` + `README.md`；`mcp` 生成清单 + `mcp/example.json`（停用 HTTP MCP 预设）+ `README.md`；`bundle` 同时包含技能、MCP 预设、声明式工作流与清单。默认拒绝已存在且非空的目录（退出码 `1`，错误码 `PLUGIN_DIR_NOT_EMPTY`）；`--force` 仅写入/覆盖脚手架文件，不删除目录内其他文件。目标目录不存在时递归创建；不写任何可执行文件。
+- `matrix plugin validate <dir> [--json]`：校验 manifest schema、路径、资源内容与可执行文件并输出内容指纹与每个文件的 SHA-256；校验失败退出码 `1`，错误码 `PLUGIN_INVALID`，JSON 错误 `details.issues[]` 含 `{code,path,message}`（如 `MANIFEST_SCHEMA`、`MANIFEST_MISSING`、`EXECUTABLE_FILE`、`EXECUTABLE_CONTENT`、`PATH_TRAVERSAL`、`SYMLINK_NOT_ALLOWED`、`RESOURCE_INVALID`、`UNSAFE_PERMISSION`）。人类输出逐条列出问题路径与原因。
+- `matrix plugin inspect <dir> [--json]`：校验通过后输出插件元数据、将创建/引用的技能、MCP 预设、工作流、权限需求、文件列表与内容指纹。
+- `matrix plugin test <dir> [--json]`：在 `os.tmpdir()` 下创建隔离临时 `dataDir`，dry-run 模拟 `validate → install → enable → uninstall → rollback`，校验每个文件哈希、启用状态写入/回读、卸载后无残留资源且源插件目录指纹未变化；临时目录结束时清理，不联网、不使用真实数据库/后端。失败时返回 `PLUGIN_INVALID`（校验问题）或 `PLUGIN_TEST_FAILED`（dry-run 步骤失败）。
+- `matrix plugin dev <dir> [--once] [--json]`：`--once` 执行一次 validate + dry-run test（稳定退出码：通过 `0`，校验/测试失败 `1`，用法错误 `2`）；不带 `--once` 时进入 watch 模式，监听目录文件变化（递归 `fs.watch`，不可用时回退轮询）并在 150ms 防抖后重新 validate/test，`--json` 每次事件输出一行 JSON（`event:"plugin-dev"`、`type:"check"` 等）。watch 模式仅校验/隔离测试，**不会自动安装、启用或执行插件**，也不调用 operator-only 后端热重载 API；按 `Ctrl+C`（`SIGINT`）或 `SIGTERM` 干净关闭监听并退出 `0`。
+- `<dir>` 也可通过 `--dir <dir>` 提供，但不能同时使用位置参数与 `--dir`。
+
+```bash
+# 创建并校验/检查脚手架（纯本地）
+node bin/matrix.mjs plugin create ./my-plugin --template skill --json
+node bin/matrix.mjs plugin validate ./my-plugin --json
+node bin/matrix.mjs plugin inspect ./my-plugin --json
+node bin/matrix.mjs plugin test ./my-plugin --json
+node bin/matrix.mjs plugin dev ./my-plugin --once --json
+
+# 监听变化持续校验与隔离 dry-run（Ctrl+C 停止；不启用、不执行插件）
+node bin/matrix.mjs plugin dev ./my-plugin
+```
+
+退出码：`0` 成功；`1` 校验/测试失败、目录非空、目录不可读；`2` 用法错误（未知子命令/选项、非法 `--template`、缺少目录）。JSON 成功输出 `{ok:true,data}`，失败输出 `{ok:false,error:{code,message,details?}}` 到 stderr；`plugin test` / `plugin dev --once` 的异步或事件输出均不包含 Token 或网络请求。
 
 ## 能力边界与未实现能力
 
 - **只读/最小对齐范围**：`automations` 与 `project-actions` 仅实现只读；`worktrees` 仅读取会话绑定/尝试或 SSH 主机工作树列表；`git` 仅只读 `status/diff/history`。不提供本地工作树创建/删除、Git 写操作、自动化写入或审批代批伪造。第六阶段能力均不在 CLI 子命令范围：Forge（`gh`/`glab` 检测、Issue/Checks 只读、显式确认后创建 PR/MR 与回退链接）、QuickSwitch 全局搜索与导航、SSH 远程项目/工作树任务运行（含流式输出、取消与退出状态）以及桌面端 remote 项目登记/校验/修改/删除、只读 Git 远端卡与交接包 compare/PR 链接仅在桌面工作台提供；CLI 也不执行本地任务调度、push、合并或创建 PR/MR、联网探测。第七阶段已新增 `session-permission` 与 `tool-approvals` 命令（支持查看/设置会话权限、查看/设置全局默认权限、列出/批准/拒绝 AI 工具审批）；CLI 不暴露本地工具网关桥（`/api/v1/studio/tool-bridge/:token/tools|call`），`chat` 也不内联权限或审批选项。所有写操作仅 operator 可调用，受限 agent token 返回 `403`；`full_access` 可通过 `session-permission` 显式设置并会显示高风险警告。
+- **声明式插件工具链边界**：`matrix plugin create/validate/inspect/test/dev` 仅操作本地声明式插件目录（`matrix-plugin.json` + Markdown/JSON），拒绝可执行文件、shebang、符号链接与越界路径，不下载/不联网/不执行任何插件代码、不修改真实 `dataDir` 或数据库；`plugin test` 只在 `os.tmpdir()` 临时隔离目录中模拟安装/启用/卸载/回滚；`plugin dev` watch 模式只重复本地 validate/test，不自动启用插件、也不调用后端 operator-only 热重载 API（无后端热重载副作用）。未来代码插件（fs/net/commands/browser 权限清单、独立 worker/沙箱、`--approve` 权限提升确认等）不在本阶段与 CLI 范围。
 - **审批**：`approvals decide` 只能处理服务端存在的审批；`approvals authorize` 必须拿到会话投影中的真实方案摘要，或由调用方显式提供 `--digest`；不会绕过计划依赖/契约校验。
 - **流式**：不使用直连 SSE，而是轮询会话投影（默认 250ms）并按回答正文增量打印；`--timeout` 防止无限等待。会话生成失败会显示服务端真实错误并返回非 0。
 - **目标解析**：默认 `chat` 目标为目录中的 `model:mdl-chat`（若不存在则取首个支持 reply 的目标）；`task` 必须提供 `--engine` 或 `--target`。目录中没有的目标会明确报错，不会伪造目标或回退到云模型。

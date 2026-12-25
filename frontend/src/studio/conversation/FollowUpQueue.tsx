@@ -404,20 +404,41 @@ export function FollowUpQueueCard({
 }: FollowUpQueueCardProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftBody, setDraftBody] = useState('')
+  const cardRef = useRef<HTMLDivElement>(null)
   if (queue.items.length === 0 && !queue.paused) return null
   const reasonLabel = PAUSE_REASON_LABEL[queue.pauseReason] ?? (queue.pauseReason || '已暂停')
+
+  const focusEditButton = (id: string) => {
+    window.requestAnimationFrame(() => {
+      const row = Array.from(
+        cardRef.current?.querySelectorAll<HTMLElement>('[data-followup-item]') ?? [],
+      ).find((node) => node.dataset.followupItem === id)
+      row?.querySelector<HTMLButtonElement>('[data-followup-action="edit"]')?.focus({
+        preventScroll: true,
+      })
+    })
+  }
+
+  const canSave = (item: QueuedFollowUp) =>
+    draftBody.trim().length > 0 || Boolean(item.attachments && item.attachments.length > 0)
 
   const beginEdit = (item: QueuedFollowUp) => {
     setEditingId(item.id)
     setDraftBody(item.body)
   }
 
+  const cancelEdit = (item: QueuedFollowUp) => {
+    setEditingId(null)
+    setDraftBody('')
+    focusEditButton(item.id)
+  }
+
   const commitEdit = (item: QueuedFollowUp) => {
-    const trimmed = draftBody.trim()
-    if (!trimmed && !(item.attachments && item.attachments.length > 0)) return
+    if (!canSave(item)) return
     onEdit(item.id, draftBody)
     setEditingId(null)
     setDraftBody('')
+    focusEditButton(item.id)
   }
 
   const onEditKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>, item: QueuedFollowUp) => {
@@ -427,13 +448,13 @@ export function FollowUpQueueCard({
       commitEdit(item)
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      setEditingId(null)
-      setDraftBody('')
+      cancelEdit(item)
     }
   }
 
   return (
     <div
+      ref={cardRef}
       className={`conv-queue conv-followup${queue.paused ? ' conv-followup--paused' : ''}`}
       role="status"
       aria-label={`排队跟进 ${queue.items.length} 条`}
@@ -495,16 +516,15 @@ export function FollowUpQueueCard({
                   <button
                     type="button"
                     className="conv-followup-btn"
-                    onClick={() => {
-                      setEditingId(null)
-                      setDraftBody('')
-                    }}
+                    onClick={() => cancelEdit(item)}
                   >
                     取消
                   </button>
                   <button
                     type="button"
                     className="conv-followup-btn primary"
+                    disabled={!canSave(item)}
+                    title={canSave(item) ? '保存排队消息' : '输入内容或保留附件后才能保存'}
                     onClick={() => commitEdit(item)}
                   >
                     保存
@@ -546,6 +566,7 @@ export function FollowUpQueueCard({
                     <button
                       type="button"
                       className="conv-followup-icon"
+                      data-followup-action="edit"
                       onClick={() => beginEdit(item)}
                       disabled={sendingNow}
                       aria-label={`编辑排队消息 ${index + 1}`}

@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Terminal,
+  UserCog,
 } from 'lucide-react'
 import { PageDialog } from '../pages/ui'
 import { useStudio, useStudioActions } from '../store'
@@ -26,6 +27,7 @@ import {
 } from '../components/ui'
 import { listWorkspaces } from '../fleet/fleetApi'
 import AgentLaunchDialog from './AgentLaunchDialog'
+import AgentProfilesDialog from './AgentProfilesDialog'
 import AgentSessionView from './AgentSessionView'
 import {
   AGENT_SESSION_STATES,
@@ -73,6 +75,7 @@ export default function AgentsPage() {
   const [workspaceOptions, setWorkspaceOptions] = useState<Array<{ id: string; name: string }>>([])
   const [launchOpen, setLaunchOpen] = useState(false)
   const [launchAgentId, setLaunchAgentId] = useState<string | undefined>(undefined)
+  const [profilesOpen, setProfilesOpen] = useState(false)
   const [filters, setFilters] = useState<AgentSessionFilters>(() => ({
     ...DEFAULT_AGENT_SESSION_FILTERS,
     ...agentStore.getState().sessionFilters,
@@ -234,6 +237,15 @@ export default function AgentsPage() {
                 {store.sessionsLoading || store.runtimesLoading ? (
                   <CfSpinner label="加载中" />
                 ) : null}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setProfilesOpen(true)}
+                  title="管理 Agent 配置档案（主目录、环境变量引用、凭据引用与默认项）"
+                >
+                  <UserCog size={14} aria-hidden="true" />
+                  配置档案
+                </button>
                 <button
                   type="button"
                   className="btn"
@@ -629,6 +641,9 @@ export default function AgentsPage() {
         </div>
       </PageDialog>
 
+      {profilesOpen ? (
+        <AgentProfilesDialog onClose={() => setProfilesOpen(false)} />
+      ) : null}
       {launchOpen ? (
         <AgentLaunchDialog
           initialAgentId={launchAgentId}

@@ -17,6 +17,9 @@ const BOOLEAN_FLAGS = new Set([
   '--dedicated-worktree',
   '--needs-attention',
   '--await-promise',
+  '--once',
+  '--mobile',
+  '--touch',
 ])
 const VALUE_FLAGS = new Set([
   '--base-url',
@@ -97,6 +100,16 @@ const VALUE_FLAGS = new Set([
   '--branch',
   '--base-ref',
   '--role',
+  '--template',
+  '--dir',
+  '--area',
+  '--key',
+  '--color-scheme',
+  '--reduced-motion',
+  '--width',
+  '--height',
+  '--scale',
+  '--user-agent',
 ])
 // --wait is optional-value: boolean for send/wait commands, seconds for `collab inbox --wait <sec>`.
 const OPTIONAL_VALUE_FLAGS = new Set(['--wait'])

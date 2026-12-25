@@ -235,6 +235,32 @@ export interface WorkspaceBrowserActivityEvent {
   createdAt: string
 }
 
+export type WorkspaceBrowserDownloadState = 'pending' | 'approved' | 'completed' | 'canceled' | 'failed'
+
+export interface WorkspaceBrowserDownload {
+  id: string
+  browserId: string
+  tabId: string | null
+  url: string
+  suggestedFilename: string | null
+  targetPath: string | null
+  state: WorkspaceBrowserDownloadState
+  bytes: number | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WorkspaceBrowserDownloadSummary {
+  total: number
+  pending: number
+  approved: number
+  completed: number
+  canceled: number
+  failed: number
+  active: number
+  completedBytes: number
+}
+
 export interface WorkspaceBrowserActionPayload {
   action: string
   pageRevision?: number
@@ -537,6 +563,43 @@ export function normalizeActivityList(raw: unknown): WorkspaceBrowserActivityEve
   const rec = asRecord(raw)
   const source = Array.isArray(raw) ? raw : Array.isArray(rec.items) ? rec.items : asArray(raw)
   return source.map(normalizeActivityEvent)
+}
+
+const DOWNLOAD_STATES: readonly WorkspaceBrowserDownloadState[] = [
+  'pending',
+  'approved',
+  'completed',
+  'canceled',
+  'failed',
+]
+
+export function normalizeDownloadState(raw: unknown): WorkspaceBrowserDownloadState {
+  return typeof raw === 'string' && (DOWNLOAD_STATES as readonly string[]).includes(raw)
+    ? (raw as WorkspaceBrowserDownloadState)
+    : 'failed'
+}
+
+export function normalizeDownload(raw: unknown): WorkspaceBrowserDownload {
+  const outer = asRecord(raw)
+  const rec = isRecord(outer.download) ? outer.download : outer
+  return {
+    id: str(rec.id ?? rec.downloadId ?? rec.download_id),
+    browserId: str(rec.browserId ?? rec.browser_id),
+    tabId: nullableStr(rec.tabId ?? rec.tab_id),
+    url: str(rec.url),
+    suggestedFilename: nullableStr(rec.suggestedFilename ?? rec.suggested_filename),
+    targetPath: nullableStr(rec.targetPath ?? rec.target_path),
+    state: normalizeDownloadState(rec.state),
+    bytes: numOrNull(rec.bytes),
+    createdAt: str(rec.createdAt ?? rec.created_at),
+    updatedAt: str(rec.updatedAt ?? rec.updated_at ?? rec.createdAt ?? rec.created_at),
+  }
+}
+
+export function normalizeDownloadList(raw: unknown): WorkspaceBrowserDownload[] {
+  const rec = asRecord(raw)
+  const source = Array.isArray(raw) ? raw : Array.isArray(rec.items) ? rec.items : asArray(raw)
+  return source.map(normalizeDownload).filter((item) => item.id.length > 0)
 }
 
 export function normalizeActionOutcome(raw: unknown): WorkspaceBrowserActionOutcome {
@@ -857,6 +920,117 @@ export function browserActionLabel(action: string): string {
   return BROWSER_ACTION_LABELS[action] ?? action
 }
 
+export function downloadStateLabel(state: WorkspaceBrowserDownloadState): string {
+  switch (state) {
+    case 'pending':
+      return '进行中'
+    case 'approved':
+      return '已批准'
+    case 'completed':
+      return '已完成'
+    case 'canceled':
+      return '已取消'
+    case 'failed':
+      return '失败'
+    default:
+      return state
+  }
+}
+
+export function downloadStateTone(
+  state: WorkspaceBrowserDownloadState,
+): 'ok' | 'warn' | 'info' | 'muted' | 'danger' {
+  switch (state) {
+    case 'completed':
+      return 'ok'
+    case 'approved':
+      return 'info'
+    case 'pending':
+      return 'info'
+    case 'canceled':
+      return 'muted'
+    case 'failed':
+      return 'danger'
+    default:
+      return 'muted'
+  }
+}
+
+/** Display name only; backend already sanitizes suggestedFilename (basename). */
+export function downloadDisplayName(download: WorkspaceBrowserDownload): string {
+  const suggested = download.suggestedFilename?.trim()
+  if (suggested) return suggested
+  if (download.url) {
+    try {
+      const parsed = new URL(download.url)
+      const segment = parsed.pathname.split('/').filter(Boolean).pop()
+      if (segment) {
+        try {
+          return decodeURIComponent(segment)
+        } catch {
+          return segment
+        }
+      }
+    } catch {
+      // fall through to id
+    }
+  }
+  return download.id || '下载文件'
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  const units = ['KiB', 'MiB', 'GiB', 'TiB']
+  let value = bytes / 1024
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index += 1
+  }
+  const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10
+  return `${rounded} ${units[index]}`
+}
+
+export function summarizeDownloads(downloads: WorkspaceBrowserDownload[]): WorkspaceBrowserDownloadSummary {
+  const summary: WorkspaceBrowserDownloadSummary = {
+    total: downloads.length,
+    pending: 0,
+    approved: 0,
+    completed: 0,
+    canceled: 0,
+    failed: 0,
+    active: 0,
+    completedBytes: 0,
+  }
+  for (const download of downloads) {
+    switch (download.state) {
+      case 'pending':
+        summary.pending += 1
+        break
+      case 'approved':
+        summary.approved += 1
+        break
+      case 'completed':
+        summary.completed += 1
+        if (download.bytes !== null && Number.isFinite(download.bytes) && download.bytes > 0) {
+          summary.completedBytes += download.bytes
+        }
+        break
+      case 'canceled':
+        summary.canceled += 1
+        break
+      case 'failed':
+        summary.failed += 1
+        break
+      default:
+        break
+    }
+  }
+  summary.active = summary.pending + summary.approved
+  return summary
+}
+
 export function describeActivityEvent(event: WorkspaceBrowserActivityEvent): {
   title: string
   detail: string
@@ -886,6 +1060,34 @@ export function describeActivityEvent(event: WorkspaceBrowserActivityEvent): {
     return {
       title: action === 'newTab' ? '新建标签' : action === 'switchTab' ? '切换标签' : action === 'closeTab' ? '关闭标签' : '标签变化',
       detail: [nullableStr(payload.tabId), payload.tabCount !== undefined ? `${String(payload.tabCount)} 个标签` : null]
+        .filter(Boolean)
+        .join(' · '),
+      actor: actorRaw,
+    }
+  }
+  if (event.type === 'studio.browser.download') {
+    const action = str(payload.action, 'started')
+    const title =
+      action === 'started'
+        ? '下载开始'
+        : action === 'approved'
+          ? '下载已批准'
+          : action === 'completed'
+            ? '下载完成'
+            : action === 'canceled'
+              ? '下载已取消'
+              : action === 'failed'
+                ? '下载失败'
+                : '下载状态更新'
+    const filename = nullableStr(payload.suggestedFilename)
+    const bytes = numOrNull(payload.bytes)
+    return {
+      title,
+      detail: [
+        filename,
+        bytes !== null ? formatBytes(bytes) : null,
+        str(payload.state) ? `状态 ${str(payload.state)}` : null,
+      ]
         .filter(Boolean)
         .join(' · '),
       actor: actorRaw,

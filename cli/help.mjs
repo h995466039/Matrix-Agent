@@ -41,7 +41,8 @@ const GENERAL_HELP = `matrix — Matrix Agent 控制面 CLI（Agent IDE 最小�
   agents installed|models|profiles|launch|list|show|read|send|wait|stop|close|search
   fleet [--since 7d] [--project <id>] [--state <s>] [--agent <id>] [--filter <文本>]
   collab run|send|ask|reply|inbox|check|task|dispatch|worker|gate ...
-  browser tabs|snapshot|click|fill|navigate|screenshot|eval|records|annotate ...
+  browser tabs|snapshot|click|fill|navigate|screenshot|eval|records|annotate|downloads|offline|headers|media|storage|device ...
+  plugin create|validate|inspect|test|dev <dir> ...   （声明式插件工具链，不执行代码/不联网）
 
 退出码:
   0 成功 · 1 API/任务失败 · 2 用法错误 · 3 连接失败 · 130 用户取消
@@ -283,15 +284,69 @@ matrix browser screenshot [--browser <id>] [--tab <tabId>] [--out <文件路径>
 matrix browser eval [--browser <id>] --expression <js> [--await-promise] [--json]
 matrix browser records [--browser <id>] [--kind all|console|network] [--after N] [--limit N] [--json]
 matrix browser annotate [--browser <id>] [--tab <tabId>] --body <文本> [--ref <@eN>] [--url <url>] [--json]
+matrix browser downloads [--browser <id>] [--json]
+matrix browser offline on|off [--browser <id>] [--json]
+matrix browser headers set <name:value>... [--browser <id>] [--json]
+matrix browser headers clear [--browser <id>] [--json]
+matrix browser media [--color-scheme dark|light|no-preference] [--reduced-motion reduce|no-preference] [--browser <id>] [--json]
+matrix browser storage get|set|clear --area local|session --key <k> [--value <v>] [--browser <id>] [--json]
+matrix browser device set --width <n> --height <n> [--scale <n>] [--mobile] [--touch] [--user-agent <ua>] [--browser <id>] [--json]
+matrix browser device clear [--browser <id>] [--json]
 
 浏览器选择：
   - --browser <browserId>，其次环境变量 MATRIX_BROWSER_ID；Agent 模式缺省取 /studio/agent-control/browser
     返回的首个 open 浏览器。
 路由：
-  - Operator：GET/POST /studio/browsers/:bid/*（snapshot/records/screenshot/actions/tabs/:tabId/annotations）。
+  - Operator：GET/POST /studio/browsers/:bid/*（snapshot/records/downloads/screenshot/actions/tabs/:tabId/annotations）。
   - Agent：/studio/agent-control/browser/*（同一工作区校验由服务端执行）。
   - screenshot 带 --out 时保存二进制到文件（--json 仅输出元数据）；不带 --out 且 --json 时输出 base64，
-    否则直接向 stdout 输出二进制。写操作（actions/annotations）带 Idempotency-Key。`,
+    否则直接向 stdout 输出二进制。写操作（actions/annotations）带 Idempotency-Key。
+P1 动作（PATCH/新增子命令，全部 POST .../actions 并生成新的 Idempotency-Key）：
+  - downloads：GET .../downloads（只读，不打开/复制下载文件）。
+  - offline on|off：action=setOffline {offline}。
+  - headers set k:v ...：action=setHeaders {headers}（整体替换本会话附加请求头，最多 50 个）；
+    headers clear：action=setHeaders {headers:{}}。人类输出只显示头名称，不打印值。
+  - media：action=setMedia {colorScheme?,reducedMotion?}，至少提供一个枚举选项。
+  - storage get|set|clear --area local|session --key <k> [--value <v>]：
+    action=storageLocalGet/Set/Clear 或 storageSessionGet/Set/Clear；set 的 --value 先尝试
+    JSON.parse，失败则按原始字符串发送；clear 清空整个区域（忽略 --key）。
+  - device set：action=setDevice {width,height,deviceScaleFactor?,isMobile?,hasTouch?,userAgent?}；
+    --mobile/--touch 可写 --mobile=false 显式关闭。
+  - device clear：读取当前浏览器 viewport（GET .../browsers/:bid），发送 setDevice
+    {width,height,deviceScaleFactor:1,isMobile:false,hasTouch:false,userAgent:""} 重置设备模拟。`,
+
+  plugin: `matrix plugin create <dir> [--template skill|mcp|bundle] [--force] [--json]
+matrix plugin validate <dir> [--json]
+matrix plugin inspect <dir> [--json]
+matrix plugin test <dir> [--json]
+matrix plugin dev <dir> [--once] [--json]
+
+声明式插件工具链（SPEC §8.3 P2）：纯本地校验/隔离 dry-run，不联网、不导入或执行任何插件文件。
+插件包为目录，包含 matrix-plugin.json：
+  {id, name, version, description, resources:{skills?, mcpServers?, workflows?, permissions?}}
+  - id：小写字母/数字开头结尾（可含 . _ -，最长 64，禁止 ..）；version 为 semver。
+  - 资源仅允许声明式文件：Markdown（技能/SKILL.md、README.md）与 JSON（MCP HTTP/SSE 预设、
+    声明式工作流、清单）。拒绝 .js/.mjs/.cjs/.ts/.tsx/.py/.sh/.bat/.cmd/.exe/.dll 等可执行/脚本
+    文件、shebang（#!）、未知扩展名、任何符号链接/目录联接、越界/绝对/.. 资源路径与重复/缺失资源。
+  - MCP 预设仅允许 key/name/description/transport(http|sse)/url/enabled(false)/requiresSetup，
+    禁止 command/args/env/stdio；工作流仅允许 key/name/description/steps 文本步骤。
+  - permissions 不允许 fs/net/commands/browser/shell/exec 等代码执行能力。
+  - 内容指纹：sha256 over 按路径排序的 "path:size:sha256" 列表（稳定且跨目录复制一致）。
+
+子命令：
+  - create：生成脚手架（skill：SKILL.md；mcp：MCP 预设 JSON；bundle：技能+MCP+工作流+README），
+    默认拒绝非空目录；--force 仅覆盖/写入脚手架文件，不删除目录内其他文件。
+  - validate：严格 schema/路径/资源/可执行内容校验并输出内容指纹与文件哈希。
+  - inspect：输出资源列表（技能/MCP 预设/工作流）、权限需求、文件与内容指纹。
+  - test：在 os.tmpdir() 临时隔离 dataDir 中模拟 install → enable → uninstall → rollback，
+    校验无残留资源且源插件指纹未变化（无网络、无真实数据库）。
+  - dev --once：执行一次 validate + dry-run test（稳定退出码 0/1）。
+    dev 无 --once：监听目录变化并重复 validate/test（--json 输出逐行事件）；仅校验不启用/不执行插件，
+    不调用后端 API；Ctrl+C（SIGINT）干净停止。
+  - <dir> 也可通过 --dir <dir> 提供，二者只能选其一。
+退出码：0 成功；1 校验/测试失败或目录非空；2 用法错误（非法模板/缺少参数/未知选项）。
+校验失败 JSON 错误码为 PLUGIN_INVALID（details.issues 含 code/path/message），dry-run 失败为
+PLUGIN_TEST_FAILED；创建到非空目录为 PLUGIN_DIR_NOT_EMPTY。`,
 }
 
 export function helpFor(topic) {

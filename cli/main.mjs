@@ -22,6 +22,7 @@ import { cmdAgents } from './agents.mjs'
 import { cmdBrowser } from './browser.mjs'
 import { cmdCollab } from './collab.mjs'
 import { cmdFleet } from './fleet.mjs'
+import { cmdPlugin } from './plugin.mjs'
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:4080'
 const DEFAULT_TIMEOUT_SEC = 60
@@ -241,6 +242,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           break
         case 'browser':
           result = await cmdBrowser(ctx)
+          break
+        case 'plugin':
+          result = await cmdPlugin(ctx)
           break
         default:
           throw new UsageError(`未知命令 ${command}；运行 matrix --help 查看用法`)

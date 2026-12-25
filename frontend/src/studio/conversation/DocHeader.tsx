@@ -33,6 +33,7 @@ import {
   viewLensMatch,
 } from './helpers'
 import { useReplayControls } from './useReplayControls'
+import { copyTextToClipboard } from './clipboard'
 
 export interface DocHeaderProps {
   tabKey: string
@@ -178,11 +179,10 @@ export default function DocHeader({
   const copyText = useCallback(
     async (text: string, okTitle: string) => {
       setOpenPop(null)
-      try {
-        if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
-        await navigator.clipboard.writeText(text)
+      const copied = await copyTextToClipboard(text)
+      if (copied) {
         actions.showToast(okTitle, undefined, 'ok')
-      } catch {
+      } else {
         actions.showToast('复制失败', '当前环境无法写入剪贴板，请手动选择文本复制。', 'warn')
       }
     },

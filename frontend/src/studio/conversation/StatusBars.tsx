@@ -132,7 +132,7 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
           <button
             type="button"
             disabled={pending !== null}
-            title="重试 · 按原问题和当前快照重新生成最新回答"
+            title={`${retryLabel} · 按原问题和当前快照重新生成最新回答`}
             aria-label={`${retryLabel}（重新生成）`}
             onClick={() => void run('regen')}
           >

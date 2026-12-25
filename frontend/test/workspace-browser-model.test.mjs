@@ -7,12 +7,16 @@ import {
   buildBrowserActionBody,
   describeActivityEvent,
   describeRuntimeBadge,
+  downloadDisplayName,
+  downloadStateLabel,
+  downloadStateTone,
   extractSnapshotRefs,
   filterSnapshotNodes,
   findSnapshotNode,
   flattenSnapshotNodes,
   formatActionOutcome,
   formatActor,
+  formatBytes,
   isElementRef,
   liveRequestHeaders,
   localPreviewOriginOf,
@@ -22,11 +26,13 @@ import {
   normalizeAnnotation,
   normalizeBrowserAddress,
   normalizeBrowserView,
+  normalizeDownloadList,
   normalizeProfile,
   normalizeRecordsResult,
   normalizeRuntimeStatus,
   normalizeSnapshot,
   screenshotRequestHeaders,
+  summarizeDownloads,
 } from '../src/studio/browser/workspaceBrowserModel.ts'
 
 function node(ref, role, name, extra = {}) {
@@ -536,4 +542,202 @@ test('formatActor, labels and action outcomes are human readable', () => {
   assert.equal(formatActionOutcome('eval', { value: { a: 1 }, type: 'object' }), '[object] {\n  "a": 1\n}')
   assert.equal(formatActionOutcome('click', undefined), '（无返回值）')
   assert.equal(formatActionOutcome('click', null), 'null')
+})
+
+test('normalizeDownloadList unwraps fields and validates download states', () => {
+  const items = normalizeDownloadList({
+    items: [
+      {
+        id: 'DLD-1',
+        browser_id: 'BRW-1',
+        tab_id: 'TAB-1',
+        url: 'https://example.com/files/report.pdf',
+        suggested_file_name: 'report.pdf',
+        suggestedFilename: 'report.pdf',
+        target_path: null,
+        state: 'pending',
+        bytes: null,
+        created_at: '2026-12-25T10:00:00.000Z',
+        updated_at: '2026-12-25T10:00:01.000Z',
+      },
+      {
+        download: {
+          id: 'DLD-2',
+          browserId: 'BRW-1',
+          url: 'https://example.com/export.csv',
+          suggestedFilename: 'export.csv',
+          targetPath: 'F:/data/browser-downloads/BRW-1/export.csv',
+          state: 'completed',
+          bytes: '2048',
+          createdAt: '2026-12-25T10:01:00.000Z',
+        },
+      },
+      { id: 'DLD-3', state: 'bogus', url: '', bytes: 'nope' },
+      { state: 'pending' },
+    ],
+  })
+  assert.equal(items.length, 3)
+  assert.equal(items[0].id, 'DLD-1')
+  assert.equal(items[0].browserId, 'BRW-1')
+  assert.equal(items[0].tabId, 'TAB-1')
+  assert.equal(items[0].state, 'pending')
+  assert.equal(items[0].bytes, null)
+  assert.equal(items[0].suggestedFilename, 'report.pdf')
+  assert.equal(items[0].updatedAt, '2026-12-25T10:00:01.000Z')
+
+  assert.equal(items[1].id, 'DLD-2')
+  assert.equal(items[1].state, 'completed')
+  assert.equal(items[1].bytes, 2048)
+  assert.equal(items[1].targetPath, 'F:/data/browser-downloads/BRW-1/export.csv')
+  assert.equal(items[1].updatedAt, '2026-12-25T10:01:00.000Z')
+
+  assert.equal(items[2].state, 'failed')
+  assert.equal(items[2].bytes, null)
+  assert.equal(items[2].tabId, null)
+  assert.deepEqual(normalizeDownloadList([{ id: 'DLD-4', state: 'approved' }]).map((d) => d.state), ['approved'])
+  assert.deepEqual(normalizeDownloadList({ items: null }), [])
+})
+
+test('download labels, tones, display names and byte formatting are stable', () => {
+  assert.equal(downloadStateLabel('pending'), '进行中')
+  assert.equal(downloadStateLabel('approved'), '已批准')
+  assert.equal(downloadStateLabel('completed'), '已完成')
+  assert.equal(downloadStateLabel('canceled'), '已取消')
+  assert.equal(downloadStateLabel('failed'), '失败')
+  assert.equal(downloadStateTone('completed'), 'ok')
+  assert.equal(downloadStateTone('pending'), 'info')
+  assert.equal(downloadStateTone('approved'), 'info')
+  assert.equal(downloadStateTone('canceled'), 'muted')
+  assert.equal(downloadStateTone('failed'), 'danger')
+
+  assert.equal(
+    downloadDisplayName({
+      id: 'DLD-1',
+      browserId: 'BRW-1',
+      tabId: null,
+      url: 'https://example.com/files/report.pdf',
+      suggestedFilename: 'report.pdf',
+      targetPath: null,
+      state: 'pending',
+      bytes: null,
+      createdAt: '',
+      updatedAt: '',
+    }),
+    'report.pdf',
+  )
+  assert.equal(
+    downloadDisplayName({
+      id: 'DLD-2',
+      browserId: 'BRW-1',
+      tabId: null,
+      url: 'https://example.com/files/%E6%8A%A5%E5%91%8A.csv?token=1',
+      suggestedFilename: null,
+      targetPath: null,
+      state: 'pending',
+      bytes: null,
+      createdAt: '',
+      updatedAt: '',
+    }),
+    '报告.csv',
+  )
+  assert.equal(
+    downloadDisplayName({
+      id: 'DLD-3',
+      browserId: 'BRW-1',
+      tabId: null,
+      url: 'not a url',
+      suggestedFilename: '   ',
+      targetPath: null,
+      state: 'failed',
+      bytes: null,
+      createdAt: '',
+      updatedAt: '',
+    }),
+    'DLD-3',
+  )
+
+  assert.equal(formatBytes(null), '—')
+  assert.equal(formatBytes(undefined), '—')
+  assert.equal(formatBytes(-1), '—')
+  assert.equal(formatBytes(0), '0 B')
+  assert.equal(formatBytes(512), '512 B')
+  assert.equal(formatBytes(1024), '1 KiB')
+  assert.equal(formatBytes(1536), '1.5 KiB')
+  assert.equal(formatBytes(120 * 1024), '120 KiB')
+  assert.equal(formatBytes(2.5 * 1024 * 1024), '2.5 MiB')
+  assert.equal(formatBytes(5 * 1024 ** 3), '5 GiB')
+})
+
+test('summarizeDownloads counts states and completed bytes', () => {
+  const base = {
+    browserId: 'BRW-1',
+    tabId: null,
+    url: 'https://example.com/a',
+    suggestedFilename: 'a',
+    targetPath: null,
+    createdAt: '',
+    updatedAt: '',
+  }
+  const summary = summarizeDownloads([
+    { ...base, id: '1', state: 'pending', bytes: 100 },
+    { ...base, id: '2', state: 'approved', bytes: 50 },
+    { ...base, id: '3', state: 'completed', bytes: 1024 },
+    { ...base, id: '4', state: 'completed', bytes: 2048 },
+    { ...base, id: '5', state: 'completed', bytes: null },
+    { ...base, id: '6', state: 'canceled', bytes: 10 },
+    { ...base, id: '7', state: 'failed', bytes: null },
+  ])
+  assert.equal(summary.total, 7)
+  assert.equal(summary.pending, 1)
+  assert.equal(summary.approved, 1)
+  assert.equal(summary.completed, 3)
+  assert.equal(summary.canceled, 1)
+  assert.equal(summary.failed, 1)
+  assert.equal(summary.active, 2)
+  assert.equal(summary.completedBytes, 3072)
+  assert.deepEqual(summarizeDownloads([]), {
+    total: 0,
+    pending: 0,
+    approved: 0,
+    completed: 0,
+    canceled: 0,
+    failed: 0,
+    active: 0,
+    completedBytes: 0,
+  })
+})
+
+test('describeActivityEvent summarizes download events', () => {
+  const started = describeActivityEvent({
+    id: 10,
+    type: 'studio.browser.download',
+    workspaceId: null,
+    sessionId: null,
+    browserId: 'BRW-1',
+    payload: { action: 'started', suggestedFilename: 'report.pdf', state: 'pending' },
+    createdAt: '',
+  })
+  assert.equal(started.title, '下载开始')
+  assert.match(started.detail, /report\.pdf/)
+  const completed = describeActivityEvent({
+    id: 11,
+    type: 'studio.browser.download',
+    workspaceId: null,
+    sessionId: null,
+    browserId: 'BRW-1',
+    payload: { action: 'completed', suggestedFilename: 'report.pdf', bytes: 2048, state: 'completed' },
+    createdAt: '',
+  })
+  assert.equal(completed.title, '下载完成')
+  assert.match(completed.detail, /2 KiB/)
+  const failed = describeActivityEvent({
+    id: 12,
+    type: 'studio.browser.download',
+    workspaceId: null,
+    sessionId: null,
+    browserId: 'BRW-1',
+    payload: { action: 'failed', suggestedFilename: 'missing.bin' },
+    createdAt: '',
+  })
+  assert.equal(failed.title, '下载失败')
 })

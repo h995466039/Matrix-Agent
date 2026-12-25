@@ -1,0 +1,336 @@
+/* Agent profile management dialog. Scoped under .ap-dialog and built on the
+ * collab.css / prototype.css theme tokens (light/dark, focus-visible). */
+
+.ap-dialog {
+  --ap-fg: var(--fg, #19212b);
+  --ap-text: var(--text, #384454);
+  --ap-muted: var(--muted, #5d6673);
+  --ap-panel: var(--panel, #f7f8fa);
+  --ap-base: var(--base, #fff);
+  --ap-line: var(--line, #e1e6eb);
+  --ap-info: var(--blue, #166cc0);
+  --ap-ok: var(--ok, #11754b);
+
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  color: var(--ap-text);
+}
+
+.ap-dialog,
+.ap-dialog *,
+.ap-dialog *::before,
+.ap-dialog *::after {
+  box-sizing: border-box;
+}
+
+.ap-dialog .ap-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.ap-dialog .ap-toolbar-left .cf-filter {
+  max-width: 100%;
+}
+
+.ap-dialog .ap-toolbar-left .cf-select {
+  max-width: min(230px, 100%);
+}
+
+.ap-dialog .ap-toolbar-actions {
+  flex: none;
+}
+
+.ap-dialog .ap-notice {
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--ap-ok) 32%, var(--ap-line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ap-ok) 8%, var(--ap-panel));
+  color: var(--ap-fg);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-alert-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-alert-row > .cf-error {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+/* ----- create / edit form ------------------------------------------------ */
+
+.ap-dialog .ap-form-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--ap-info) 32%, var(--ap-line));
+  border-radius: 10px;
+  background: var(--ap-panel);
+}
+
+.ap-dialog .ap-form-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-form-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-form-title b {
+  color: var(--ap-fg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-form-title small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-form-card .cf-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-form-card .cf-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-form-card .cf-field {
+  min-width: 0;
+}
+
+.ap-dialog .ap-form-card .cf-field-hint {
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ap-muted);
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-form-actions {
+  justify-content: flex-end;
+}
+
+/* ----- grouped profile list ---------------------------------------------- */
+
+.ap-dialog .ap-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  min-width: 0;
+  padding: 4px 2px;
+  border-bottom: 1px solid var(--ap-line);
+}
+
+.ap-dialog .ap-group-head b {
+  color: var(--ap-fg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--ap-line);
+  border-radius: 9px;
+  background: var(--ap-base);
+}
+
+.ap-dialog .ap-card.is-default {
+  border-color: color-mix(in srgb, var(--ap-ok) 36%, var(--ap-line));
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ap-ok) 70%, transparent);
+}
+
+.ap-dialog .ap-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-label {
+  color: var(--ap-fg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ap-dialog .ap-kv {
+  display: grid;
+  grid-template-columns: minmax(78px, 0.28fr) minmax(0, 1fr);
+  gap: 3px 8px;
+  align-items: start;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ap-dialog .ap-kv > span:nth-child(odd) {
+  color: var(--ap-muted);
+  font-weight: 600;
+}
+
+.ap-dialog .ap-kv > code,
+.ap-dialog .ap-kv > span:nth-child(even),
+.ap-dialog .ap-kv > .ap-chips {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ap-dialog .ap-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 4px;
+  min-width: 0;
+}
+
+.ap-dialog .ap-chip {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 5px;
+  border: 1px solid var(--ap-line);
+  border-radius: 5px;
+  background: var(--ap-panel);
+  color: var(--ap-fg);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ap-dialog .ap-card-actions {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  align-self: flex-start;
+}
+
+.ap-dialog .ap-delete-confirm {
+  flex: 1 0 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, light-dark(#b52d3f, #ff8d8d) 30%, var(--ap-line));
+  border-radius: 7px;
+  background: color-mix(in srgb, light-dark(#b52d3f, #ff8d8d) 6%, var(--ap-base));
+}
+
+@media (max-width: 760px) {
+  .ap-dialog .ap-form-card .cf-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .ap-dialog .ap-toolbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .ap-dialog .ap-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ap-dialog .ap-card-main {
+    flex: none;
+  }
+
+  .ap-dialog .ap-card-actions {
+    justify-content: flex-start;
+    align-self: stretch;
+  }
+
+  .ap-dialog .ap-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
+
+  .ap-dialog .ap-kv > span:nth-child(odd) {
+    margin-top: 4px;
+  }
+
+  .ap-dialog .ap-form-actions {
+    justify-content: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-dialog *,
+  .ap-dialog *::before,
+  .ap-dialog *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:root[data-reduce-motion] .ap-dialog *,
+:root[data-reduce-motion] .ap-dialog *::before,
+:root[data-reduce-motion] .ap-dialog *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}

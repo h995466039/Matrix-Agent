@@ -33,6 +33,7 @@ import {
   FolderGit2,
   GitFork,
   ListChecks,
+  ListPlus,
   Lock,
   MessageSquare,
   MessageSquarePlus,
@@ -155,7 +156,13 @@ import {
 export interface ComposerProps {
   activeTab: string
   projection: ConversationProjection | null
-  jump?: { onClick: () => void }
+  jump?: {
+    onClick: () => void
+    label?: string
+    ariaLabel?: string
+    live?: boolean
+    unseenCount?: number
+  }
   autoFocus?: boolean
 }
 
@@ -2316,19 +2323,31 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 : replyQueueMode
                   ? '加入排队 · Enter'
                   : '发送 · Enter'
+  const textareaDescribedBy =
+    [
+      readOnly ? 'conv-readonly-note' : '',
+      projectProblem ? 'conv-project-problem' : '',
+      feedback ? 'conv-feedback' : '',
+      attachmentBlockReason ? 'conv-attachment-block' : '',
+      attachmentError ? 'conv-attachment-error' : '',
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined
 
   return (
     <div id="bottom" className="conv-bottom">
       {jump ? (
         <button
           type="button"
-          className="conv-jump"
+          className={`conv-jump${jump.live ? ' conv-jump--live' : ''}`}
           onClick={jump.onClick}
-          aria-label="回到最新消息"
-          title="回到最新消息"
+          aria-label={jump.ariaLabel ?? '回到最新消息'}
+          title={jump.ariaLabel ?? '回到最新消息'}
+          data-live={jump.live ? 'true' : undefined}
+          data-unseen={jump.unseenCount && jump.unseenCount > 0 ? jump.unseenCount : undefined}
         >
           <ArrowDown size={14} aria-hidden="true" />
-          回到最新
+          <span>{jump.label ?? '回到最新'}</span>
         </button>
       ) : null}
       <GenerationBar projection={projection} tabKey={activeTab} />
@@ -2496,18 +2515,18 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         </div>
       ) : null}
       {readOnly ? (
-        <div className="conv-readonly" role="status">
+        <div id="conv-readonly-note" className="conv-readonly" role="status">
           <Lock size={13} aria-hidden="true" />
           <span>{readOnlyReason || '当前会话为只读。'}</span>
         </div>
       ) : null}
       {projectProblem ? (
-        <div className="cat-problem conv-problem" role="status">
+        <div id="conv-project-problem" className="cat-problem conv-problem" role="status">
           {projectProblemText}
         </div>
       ) : null}
       {feedback ? (
-        <div className="feedback conv-feedback" role="status">
+        <div id="conv-feedback" className="feedback conv-feedback" role="status">
           {feedback}
           {feedbackGuide ? (
             <span className="conv-guide"> {feedbackGuide}</span>
@@ -2708,12 +2727,12 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           </div>
         ) : null}
         {attachmentBlockReason ? (
-          <div className="conv-attach-note conv-attach-error" role="alert">
+          <div id="conv-attachment-block" className="conv-attach-note conv-attach-error" role="alert">
             {attachmentBlockReason}
           </div>
         ) : null}
         {attachmentError ? (
-          <div className="conv-attach-note conv-attach-error" role="alert">
+          <div id="conv-attachment-error" className="conv-attach-note conv-attach-error" role="alert">
             {attachmentError}
           </div>
         ) : null}
@@ -2734,6 +2753,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           disabled={readOnly}
           placeholder={readOnly ? readOnlyReason || '当前会话只读' : '输入消息，/ 使用命令，@ 引用上下文…'}
           aria-label="写消息"
+          aria-describedby={textareaDescribedBy}
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={Boolean(suggest)}
@@ -3114,15 +3134,25 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             disabled={sendDisabled}
             title={sendTitle}
             aria-label={sendTitle}
+            aria-busy={sending && !replyQueueMode}
+            data-mode={sending && !replyQueueMode ? 'sending' : replyQueueMode ? 'queue' : 'send'}
             onClick={() => void submit()}
           >
             {sending && !replyQueueMode ? (
               <span className="spinner conv-send-spinner" aria-hidden="true" />
+            ) : replyQueueMode ? (
+              <ListPlus size={18} aria-hidden="true" />
             ) : (
               <ArrowUp size={19} aria-hidden="true" />
             )}
           </button>
         </div>
+        {dragActive ? (
+          <div className="conv-drop-hint" role="status">
+            <Paperclip size={15} aria-hidden="true" />
+            松开以添加附件
+          </div>
+        ) : null}
       </div>
 
       <div className="underbar between conv-underbar">

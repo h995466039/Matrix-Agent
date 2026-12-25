@@ -169,6 +169,11 @@ export class AgentStore {
     }
   }
 
+  /** Replace cached profiles (used by the profile manager after list/mutations). */
+  setProfiles(profiles: AgentProfile[]): void {
+    this.set({ profiles })
+  }
+
   /* ------------------------------- Sessions ------------------------------- */
 
   async loadSessions(

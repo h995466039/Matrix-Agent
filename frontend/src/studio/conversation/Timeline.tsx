@@ -4,7 +4,6 @@ import {
   Ban,
   Check,
   ChevronRight,
-  Copy,
   Eye,
   FileCode,
   FilePlus2,
@@ -43,6 +42,7 @@ import {
   makeDefaultDraft,
   targetInitials,
 } from '../types'
+import CopyButton from './CopyButton'
 import RichText from './RichText'
 import StatusCards from './StatusCards'
 import { FailureNote, presentFailure } from '../failurePresentation'
@@ -430,7 +430,7 @@ function UserMessageRow({
   }
 
   return (
-    <div className="conv-item conv-user">
+    <div className="conv-item conv-user" data-item-id={item.id}>
       <div className="question cat-question">
         <div>
           {chips.length ? <span className="conv-user-chips">{chips}</span> : null}
@@ -473,41 +473,67 @@ function UserMessageRow({
         </div>
         <small className="conv-user-meta" title={detail || undefined}>
           {sender}
-          {time ? ` · ${time}` : ''}
+          {time ? (
+            <>
+              {' · '}
+              <time dateTime={item.createdAt}>{time}</time>
+            </>
+          ) : null}
         </small>
       </div>
-      {canBranch ? (
+      {hasBody || canBranch ? (
         <div className="row dc-tools conv-dc-tools conv-user-tools">
-          <button
-            type="button"
-            className="conv-tool-btn"
-            title={
-              branchDisabledReason ??
-              '编辑并重发：从这条消息分支到新会话，预填正文、目标和项目范围，不自动发送'
-            }
-            aria-label="编辑并重发"
-            aria-busy={branching === 'edit'}
-            disabled={branchDisabled}
-            onClick={() => void startBranch(true)}
-          >
-            <PencilLine size={14} aria-hidden="true" />
-            {branching === 'edit' ? '分支中…' : '编辑并重发'}
-          </button>
-          <button
-            type="button"
-            className="conv-tool-btn"
-            title={
-              branchDisabledReason ??
-              '从此分支：复制到这条用户消息为止（不含其回复），打开独立新会话'
-            }
-            aria-label="从此分支"
-            aria-busy={branching === 'branch'}
-            disabled={branchDisabled}
-            onClick={() => void startBranch(false)}
-          >
-            <GitFork size={14} aria-hidden="true" />
-            {branching === 'branch' ? '分支中…' : '从此分支'}
-          </button>
+          {hasBody ? (
+            <CopyButton
+              text={body}
+              label="复制"
+              copiedLabel="已复制"
+              failedLabel="复制失败"
+              title="复制这条消息的文本"
+              ariaLabel="复制消息"
+              className="conv-tool-btn"
+              iconSize={14}
+              dataAction="copy-user-message"
+              onCopied={() => actions.showToast('已复制消息', undefined, 'ok')}
+              onFailed={() =>
+                actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')
+              }
+            />
+          ) : null}
+          {canBranch ? (
+            <>
+              <button
+                type="button"
+                className="conv-tool-btn"
+                title={
+                  branchDisabledReason ??
+                  '编辑并重发：从这条消息分支到新会话，预填正文、目标和项目范围，不自动发送'
+                }
+                aria-label="编辑并重发"
+                aria-busy={branching === 'edit'}
+                disabled={branchDisabled}
+                onClick={() => void startBranch(true)}
+              >
+                <PencilLine size={14} aria-hidden="true" />
+                {branching === 'edit' ? '分支中…' : '编辑并重发'}
+              </button>
+              <button
+                type="button"
+                className="conv-tool-btn"
+                title={
+                  branchDisabledReason ??
+                  '从此分支：复制到这条用户消息为止（不含其回复），打开独立新会话'
+                }
+                aria-label="从此分支"
+                aria-busy={branching === 'branch'}
+                disabled={branchDisabled}
+                onClick={() => void startBranch(false)}
+              >
+                <GitFork size={14} aria-hidden="true" />
+                {branching === 'branch' ? '分支中…' : '从此分支'}
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -627,16 +653,6 @@ function AssistantMessageRow({
         })
       : null
 
-  const copy = async () => {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('unavailable')
-      await navigator.clipboard.writeText(body)
-      actions.showToast('已复制回复', undefined, 'ok')
-    } catch {
-      actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')
-    }
-  }
-
   const quote = () => {
     const tabKey = store.getState().activeTab
     if (!tabKey) return
@@ -751,7 +767,7 @@ function AssistantMessageRow({
       Boolean(usage))
 
   return (
-    <article className="conv-item conv-reply" aria-busy={active}>
+    <article className="conv-item conv-reply" data-item-id={item.id} aria-busy={active}>
       <div className="author">
         <span className={`avatar conv-avatar conv-avatar--${kindClass}`} aria-hidden="true">
           {targetInitials(name)}
@@ -815,15 +831,21 @@ function AssistantMessageRow({
         <div className="row dc-tools conv-dc-tools">
           {state === 'stopped' ? <small>已停止</small> : null}
           {body ? (
-            <button
-              type="button"
+            <CopyButton
+              text={body}
+              label="复制"
+              copiedLabel="已复制"
+              failedLabel="复制失败"
+              title="复制这条回复的完整文本"
+              ariaLabel="复制回复"
               className="conv-tool-btn"
-              title="复制回复"
-              onClick={() => void copy()}
-            >
-              <Copy size={14} aria-hidden="true" />
-              复制
-            </button>
+              iconSize={14}
+              dataAction="copy-reply"
+              onCopied={() => actions.showToast('已复制回复', undefined, 'ok')}
+              onFailed={() =>
+                actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')
+              }
+            />
           ) : null}
           {body && !readOnly ? (
             <button
@@ -840,7 +862,7 @@ function AssistantMessageRow({
             <button
               type="button"
               className="conv-tool-btn"
-              title="重试 · 按原问题和当前快照重新生成最新回答"
+              title={`${retryLabel} · 按原问题和当前快照重新生成最新回答`}
               aria-label={`${retryLabel}（重新生成）`}
               onClick={regenerate}
             >
@@ -1457,8 +1479,15 @@ function areMessagePropsEqual(prev: MessageRowProps, next: MessageRowProps): boo
 
 const EMPTY_ATTACHMENTS: ConversationProjection['attachments'] = []
 
+const EMPTY_STARTERS = [
+  '先梳理这个项目的结构和关键入口',
+  '检查当前改动，指出潜在风险和遗漏',
+  '先制定实施计划，我确认后再修改代码',
+] as const
+
 export default function Timeline({ projection, tabKey, targets }: TimelineProps) {
   const actions = useStudioActions()
+  const store = useStudioStore()
   const [imageViewer, setImageViewer] = useState<ImageViewerSource | null>(null)
   const openImageViewer = useCallback((source: ImageViewerSource) => {
     setImageViewer(source)
@@ -1511,6 +1540,33 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
   )
   const branchDisabledReason = activeGen ? '当前生成尚未结束，结束后可分支' : undefined
   const canBranch = branchFeatureEnabled && !readOnly
+
+  const seedEmptyDraft = useCallback(
+    (text: string) => {
+      const studioState = store.getState()
+      const tab = studioState.activeTab
+      if (!tab) return
+      const currentBody = studioState.drafts[tab]?.body ?? ''
+      if (currentBody.trim()) {
+        actions.showToast('草稿已有内容', '没有覆盖当前草稿，请先清空或手动补充。', 'info')
+        document.getElementById('message')?.focus({ preventScroll: true })
+        return
+      }
+      actions.updateDraft(tab, { body: text })
+      window.requestAnimationFrame(() => {
+        const input = document.getElementById('message') as HTMLTextAreaElement | null
+        if (!input) return
+        input.focus({ preventScroll: true })
+        const end = input.value.length
+        try {
+          input.setSelectionRange(end, end)
+        } catch {
+          // ignore selection failures
+        }
+      })
+    },
+    [actions, store],
+  )
 
   const latestReplyId = useMemo(() => {
     let found: string | null = null
@@ -1614,6 +1670,21 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
           <p>
             在下方输入消息开始对话，也可粘贴或拖入图片；也可以切换顶部的 计划 / 星图 / 蜂群 / 评审，查看工程进度与交付。
           </p>
+          {!readOnly ? (
+            <div className="conv-empty-starters" role="group" aria-label="试试这样开始">
+              {EMPTY_STARTERS.map((starter) => (
+                <button
+                  key={starter}
+                  type="button"
+                  className="conv-empty-starter"
+                  title="填入输入框，不自动发送"
+                  onClick={() => seedEmptyDraft(starter)}
+                >
+                  {starter}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       )}
       {imageViewer ? (
