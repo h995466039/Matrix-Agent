@@ -608,6 +608,7 @@ const initialState: StudioInternalState = {
   lastError: null,
   replayAt: null,
   online: true,
+  automationEventSeq: 0,
   newConversationView: 'chat',
 }
 
@@ -929,6 +930,12 @@ export class StudioStore {
       onEvent: (type, data, seq) => {
         if (!this.rememberEventSeq(seq)) return
         const payload = payloadRecord(data)
+        if (
+          type === 'studio.automation.failed' ||
+          (type === 'studio.run.updated' && typeof payload.automationId === 'string')
+        ) {
+          this.set((state) => ({ automationEventSeq: state.automationEventSeq + 1 }))
+        }
         if (type === 'item.updated') {
           const eventItem = payloadRecord(payload.item)
           const eventItemPayload = payloadRecord(eventItem.payload)

@@ -1264,6 +1264,7 @@ const V5_STREAM_EVENTS = [
 const STUDIO_STREAM_EVENTS = [
   'studio.catalog.updated',
   'studio.run.updated',
+  'studio.automation.failed',
 ]
 
 export function subscribeToEvents(
@@ -2081,7 +2082,7 @@ export interface OrcaImportBotCandidate {
   existingBotName?: string | null
 }
 
-export type OrcaImportAutomationSchedule = 'daily' | 'weekdays' | 'weekly' | 'hourly'
+export type OrcaImportAutomationSchedule = 'daily' | 'weekdays' | 'weekly' | 'hourly' | 'custom'
 
 export interface OrcaImportAutomationCandidate {
   id: string
@@ -2092,6 +2093,7 @@ export interface OrcaImportAutomationCandidate {
   schedule?: OrcaImportAutomationSchedule | null
   at?: string | null
   weekday?: number | null
+  dtstart?: string | null
   timeZone?: string | null
   precheckCommand?: string | null
   rrule?: string | null

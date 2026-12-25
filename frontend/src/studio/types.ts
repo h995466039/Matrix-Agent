@@ -127,6 +127,7 @@ export interface StudioState {
   lastError: string | null
   replayAt: number | null
   online: boolean
+  automationEventSeq: number
   newConversationView: StudioConversationView
 }
 

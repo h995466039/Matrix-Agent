@@ -890,7 +890,7 @@ export function applyStudioWorkflowRunAction(
 
 // --------------------------------------------------------------- automations
 
-export type P1AutomationSchedule = 'weekdays' | 'daily' | 'weekly' | 'hourly' | 'manual'
+export type P1AutomationSchedule = 'weekdays' | 'daily' | 'weekly' | 'hourly' | 'manual' | 'custom'
 
 export type P1SessionPermissionMode =
   | 'ask'
@@ -913,6 +913,8 @@ export interface P1AutomationItem {
   schedule: P1AutomationSchedule
   at: string
   weekday: number | null
+  rrule?: string | null
+  dtstart?: string | null
   timeZone: string
   enabled: boolean
   precheck: P1AutomationPrecheck | null
@@ -933,8 +935,10 @@ export interface P1CreateAutomationBody {
   projectIds?: string[]
   instruction: string
   schedule: P1AutomationSchedule
-  at: string
+  at?: string
   weekday?: number | null
+  rrule?: string | null
+  dtstart?: string | null
   timeZone: string
   enabled?: boolean
   precheck?: P1AutomationPrecheck | null

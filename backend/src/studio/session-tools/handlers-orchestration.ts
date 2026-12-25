@@ -213,7 +213,7 @@ const precheckSchema = O(
   [],
 )
 
-const SCHEDULES = ['weekdays', 'daily', 'weekly', 'hourly', 'manual'] as const
+const SCHEDULES = ['weekdays', 'daily', 'weekly', 'hourly', 'manual', 'custom'] as const
 const AT_PATTERN = '^([01]\\d|2[0-3]):[0-5]\\d$'
 
 // ---------------------------------------------------------------------------
@@ -607,7 +607,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'create_automation',
     title: '创建定时任务',
     description:
-      '创建 Studio Automation（POST /studio/automations）。必填：name、owner（目标引用 kind/id/version；可用别名 target）、instruction、schedule（weekdays/daily/weekly/hourly/manual）、at（HH:MM，24 小时制）、timeZone（IANA 时区名，如 Asia/Shanghai）。可选：spaceId（可 null）、projectIds、weekday（0–7，可 null）、enabled、precheck（{command, timeout} 或 null）、timeout（秒）、reuse。后端校验目标/空间/项目与时区。',
+      '创建 Studio Automation（POST /studio/automations）。必填：name、owner（目标引用 kind/id/version；可用别名 target）、instruction、schedule（weekdays/daily/weekly/hourly/manual/custom）、at（HH:MM，24 小时制；custom 可省略或使用推导展示时间）、timeZone（IANA 时区名，如 Asia/Shanghai）。可选：spaceId（可 null）、projectIds、weekday（0–7，可 null）、rrule（schedule=custom 时必填，RFC 5545 RRULE，如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0，支持 YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、COUNT、UNTIL、BYDAY、BYMONTHDAY、BYMONTH、BYHOUR、BYMINUTE、BYSETPOS、WKST 等）、dtstart（可选 ISO 时间，缺省为当前时间）、enabled、precheck（{command, timeout} 或 null）、timeout（秒）、reuse。后端校验目标/空间/项目、时区与 RRULE。',
     category: 'create',
     properties: {
       name: S('定时任务名称（1–120 字符）。', { minLength: 1, maxLength: 120 }),
@@ -618,16 +618,21 @@ export const orchestrationTools: StudioToolSpec[] = [
         maxItems: 20,
       }),
       instruction: S('任务指令（1–4000 字符）。', { minLength: 1, maxLength: 4000 }),
-      schedule: E(SCHEDULES, '调度周期：weekdays / daily / weekly / hourly / manual。'),
-      at: S('执行时间 HH:MM（00:00–23:59）。', { minLength: 5, maxLength: 5, pattern: AT_PATTERN }),
+      schedule: E(SCHEDULES, '调度周期：weekdays / daily / weekly / hourly / manual / custom。'),
+      at: S('执行时间 HH:MM（00:00–23:59）；custom 调度可省略。', { minLength: 5, maxLength: 5, pattern: AT_PATTERN }),
       weekday: nullable(I('可选：星期几（0–7），仅 weekly 等调度需要。', { minimum: 0, maximum: 7 })),
+      rrule: S('custom 调度的 RFC 5545 RRULE（例如 FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0）。', {
+        minLength: 1,
+        maxLength: 2048,
+      }),
+      dtstart: S('可选：custom 调度起始时间（ISO 时间戳，缺省当前时间）。', { minLength: 1, maxLength: 64 }),
       timeZone: S('IANA 时区名（1–64 字符，如 Asia/Shanghai、UTC）。', { minLength: 1, maxLength: 64 }),
       enabled: B('是否启用（默认 true）。'),
       precheck: nullable(precheckSchema),
       timeout: I('运行超时秒数（1–3600）。', { minimum: 1, maximum: 3600 }),
       reuse: B('是否复用上一次会话上下文（默认 false）。'),
     },
-    required: ['name', 'instruction', 'schedule', 'at', 'timeZone'],
+    required: ['name', 'instruction', 'schedule', 'timeZone'],
     summarize: (args) =>
       `创建定时任务「${sanitizeSummaryText(args.name, 60)}」${typeof args.schedule === 'string' ? `（${args.schedule} ${typeof args.at === 'string' ? args.at : ''} ${typeof args.timeZone === 'string' ? args.timeZone : ''}）` : ''}`,
     async handler(args, rt) {
@@ -637,12 +642,14 @@ export const orchestrationTools: StudioToolSpec[] = [
         owner,
         instruction: args.instruction,
         schedule: args.schedule,
-        at: args.at,
         timeZone: args.timeZone,
       }
+      if (hasArg(args, 'at')) body.at = args.at
       if (hasArg(args, 'spaceId')) body.spaceId = args.spaceId
       if (hasArg(args, 'projectIds')) body.projectIds = args.projectIds
       if (hasArg(args, 'weekday')) body.weekday = args.weekday
+      if (hasArg(args, 'rrule')) body.rrule = args.rrule
+      if (hasArg(args, 'dtstart')) body.dtstart = args.dtstart
       if (hasArg(args, 'enabled')) body.enabled = args.enabled
       if (hasArg(args, 'precheck')) body.precheck = args.precheck
       if (hasArg(args, 'timeout')) body.timeout = args.timeout
@@ -656,7 +663,7 @@ export const orchestrationTools: StudioToolSpec[] = [
     name: 'update_automation',
     title: '更新定时任务',
     description:
-      '更新 Automation（PATCH /studio/automations/:id）。automationId 必填；expectedVersion 可选（省略时先读取当前版本）。可更新 name、owner（或 target）、spaceId、projectIds、instruction、schedule、at、weekday、timeZone、enabled、precheck、timeout、reuse；至少提供一个字段。更新会校验计划并增加版本号。',
+      '更新 Automation（PATCH /studio/automations/:id）。automationId 必填；expectedVersion 可选（省略时先读取当前版本）。可更新 name、owner（或 target）、spaceId、projectIds、instruction、schedule、at、weekday、rrule、dtstart、timeZone、enabled、precheck、timeout、reuse；至少提供一个字段。custom 调度使用 rrule/dtstart；更新会校验计划并增加版本号。',
     category: 'edit',
     properties: {
       automationId: S('定时任务 ID。', { minLength: 1, maxLength: 128 }),
@@ -672,6 +679,8 @@ export const orchestrationTools: StudioToolSpec[] = [
       schedule: E(SCHEDULES, '新的调度周期。'),
       at: S('新的执行时间 HH:MM。', { minLength: 5, maxLength: 5, pattern: AT_PATTERN }),
       weekday: nullable(I('新的星期几（0–7），可传 null。', { minimum: 0, maximum: 7 })),
+      rrule: S('新的 RFC 5545 RRULE（schedule=custom 时使用）。', { minLength: 1, maxLength: 2048 }),
+      dtstart: S('新的 custom 调度起始时间（ISO 时间戳）。', { minLength: 1, maxLength: 64 }),
       timeZone: S('新的 IANA 时区名。', { minLength: 1, maxLength: 64 }),
       enabled: B('是否启用（可用于暂停 paused=true 时传 false，或恢复传 true）。'),
       precheck: nullable(precheckSchema),
@@ -699,6 +708,8 @@ export const orchestrationTools: StudioToolSpec[] = [
         'schedule',
         'at',
         'weekday',
+        'rrule',
+        'dtstart',
         'timeZone',
         'enabled',
         'precheck',

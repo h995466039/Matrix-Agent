@@ -190,7 +190,7 @@ test('studio workflow schema includes preview and scheduler linkage columns', as
     ],
     studio_automations: [
       'id', 'name', 'owner_json', 'space_id', 'project_ids_json', 'instruction', 'schedule', 'at_time',
-      'weekday', 'time_zone', 'enabled', 'precheck_json', 'timeout_sec', 'reuse', 'retry_max',
+      'weekday', 'rrule', 'dtstart', 'time_zone', 'enabled', 'precheck_json', 'timeout_sec', 'reuse', 'retry_max',
       'retry_backoff_sec', 'version', 'next_run_at', 'last_run_at', 'created_at', 'updated_at',
     ],
     studio_automation_runs: [
@@ -1191,6 +1191,84 @@ test('automations CRUD validates schedule/timezone/target/scope and recomputes n
   assert.equal(afterDelete.statusCode, 404, afterDelete.body)
 })
 
+test('custom RRULE automations validate rules, persist normalized schedules and recompute nextRunAt', async context => {
+  const { app, space, orders } = await setupStudio(context, 'relay-automations-custom-')
+  const basePayload = {
+    name: '每月对账与工作日汇总',
+    owner: { ...BOT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '按自定义 RRULE 执行',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    timeout: 60,
+  }
+  const createdResponse = await post(app, '/api/v1/studio/automations', {
+    ...basePayload,
+    schedule: 'custom',
+    rrule: 'rrule:freq=weekly;byday=mo,we,fr;byhour=9;byminute=30',
+    dtstart: '2026-12-21T00:00:00.000Z',
+  })
+  assert.equal(createdResponse.statusCode, 201, createdResponse.body)
+  const created = createdResponse.json().data.item
+  assert.equal(created.schedule, 'custom')
+  assert.equal(created.rrule, 'FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=30')
+  assert.equal(created.at, '09:30')
+  assert.equal(created.weekday, null)
+  assert.equal(created.dtstart, '2026-12-21T00:00:00.000Z')
+  assert.ok(created.nextRunAt)
+  const nextLocal = localTimeParts(created.nextRunAt, 'Asia/Shanghai')
+  assert.equal(nextLocal.hour, 9)
+  assert.equal(nextLocal.minute, 30)
+  assert.ok(['Mon', 'Wed', 'Fri'].includes(nextLocal.weekday))
+
+  const invalidCases: Array<Record<string, unknown>> = [
+    { schedule: 'custom' },
+    { schedule: 'custom', rrule: 'FREQ=SECONDLY' },
+    { schedule: 'custom', rrule: 'BYHOUR=9' },
+    { schedule: 'custom', rrule: 'FREQ=DAILY;COUNT=2;UNTIL=20270101T000000Z' },
+    { schedule: 'custom', rrule: 'FREQ=DAILY;BYDAY=XX' },
+    { schedule: 'custom', rrule: 'FREQ=DAILY', dtstart: 'not-a-date' },
+    { schedule: 'weekdays', at: 'bad-time' },
+  ]
+  for (const invalid of invalidCases) {
+    const response = await post(app, '/api/v1/studio/automations', {
+      ...basePayload,
+      ...(invalid.schedule === 'weekdays' ? { schedule: 'weekdays' } : {}),
+      ...invalid,
+    } as Record<string, unknown>, key('custom-invalid'))
+    assert.equal(response.statusCode, 400, `${JSON.stringify(invalid)} -> ${response.body}`)
+  }
+
+  const updatedResponse = await patch(app, `/api/v1/studio/automations/${created.id}`, {
+    expectedVersion: 1,
+    rrule: 'FREQ=DAILY;BYHOUR=10;BYMINUTE=15',
+  })
+  assert.equal(updatedResponse.statusCode, 200, updatedResponse.body)
+  const updated = updatedResponse.json().data.item
+  assert.equal(updated.rrule, 'FREQ=DAILY;BYHOUR=10;BYMINUTE=15')
+  assert.equal(updated.at, '10:15')
+  assert.notEqual(updated.dtstart, created.dtstart)
+  const updatedLocal = localTimeParts(updated.nextRunAt, 'Asia/Shanghai')
+  assert.equal(updatedLocal.hour, 10)
+  assert.equal(updatedLocal.minute, 15)
+
+  const legacyResponse = await patch(app, `/api/v1/studio/automations/${created.id}`, {
+    expectedVersion: 2,
+    schedule: 'daily',
+    at: '11:45',
+  })
+  assert.equal(legacyResponse.statusCode, 200, legacyResponse.body)
+  const legacy = legacyResponse.json().data.item
+  assert.equal(legacy.schedule, 'daily')
+  assert.equal(legacy.rrule, null)
+  assert.equal(legacy.dtstart, null)
+  assert.equal(legacy.at, '11:45')
+  const legacyLocal = localTimeParts(legacy.nextRunAt, 'Asia/Shanghai')
+  assert.equal(legacyLocal.hour, 11)
+  assert.equal(legacyLocal.minute, 45)
+})
+
 test('automation runs: previews never execute, real precheck gates formal runs, formal runs use the real scheduler and reuse conversations', async context => {
   const { app, services, space, orders, pay } = await setupStudio(context, 'relay-automation-runs-')
   const countConversations = () =>
@@ -1894,6 +1972,132 @@ test('computeNextRunAt and tick schedule due automations with the real scheduler
     computeNextRunAt(
       { schedule: 'daily', at: '09:30', timeZone: 'Asia/Shanghai', enabled: false },
       new Date('2026-12-23T00:00:00.000Z'),
+    ),
+    null,
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:30',
+        rrule: 'FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=30',
+        dtstart: '2026-12-21T00:00:00.000Z',
+        timeZone: 'Asia/Shanghai',
+        enabled: true,
+      },
+      new Date('2026-12-25T02:00:00.000Z'),
+    ),
+    '2026-12-28T01:30:00.000Z',
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:00',
+        rrule: 'FREQ=MONTHLY;BYMONTHDAY=31;BYHOUR=9;BYMINUTE=0',
+        dtstart: '2026-01-31T00:00:00.000Z',
+        timeZone: 'Asia/Shanghai',
+        enabled: true,
+      },
+      new Date('2026-01-31T10:00:00.000Z'),
+    ),
+    '2026-03-31T01:00:00.000Z',
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '00:15',
+        rrule: 'FREQ=HOURLY;INTERVAL=2;BYMINUTE=15',
+        dtstart: '2026-01-01T00:00:00.000Z',
+        timeZone: 'UTC',
+        enabled: true,
+      },
+      new Date('2026-01-01T00:20:00.000Z'),
+    ),
+    '2026-01-01T02:15:00.000Z',
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:00',
+        rrule: 'FREQ=DAILY;BYHOUR=9,18;BYMINUTE=0,30',
+        dtstart: '2026-01-01T00:00:00.000Z',
+        timeZone: 'UTC',
+        enabled: true,
+      },
+      new Date('2026-01-01T10:00:00.000Z'),
+    ),
+    '2026-01-01T18:00:00.000Z',
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:30',
+        rrule: 'FREQ=DAILY;BYHOUR=9;BYMINUTE=30',
+        dtstart: '2026-03-01T00:00:00.000Z',
+        timeZone: 'America/New_York',
+        enabled: true,
+      },
+      new Date('2026-03-07T15:00:00.000Z'),
+    ),
+    '2026-03-08T13:30:00.000Z',
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:00',
+        rrule: 'FREQ=DAILY;COUNT=2;BYHOUR=9;BYMINUTE=0',
+        dtstart: '2026-01-01T09:00:00.000Z',
+        timeZone: 'UTC',
+        enabled: true,
+      },
+      new Date('2026-01-01T09:00:00.000Z'),
+    ),
+    '2026-01-02T09:00:00.000Z',
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:00',
+        rrule: 'FREQ=DAILY;COUNT=2;BYHOUR=9;BYMINUTE=0',
+        dtstart: '2026-01-01T09:00:00.000Z',
+        timeZone: 'UTC',
+        enabled: true,
+      },
+      new Date('2026-01-02T09:00:00.000Z'),
+    ),
+    null,
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:00',
+        rrule: 'FREQ=DAILY;UNTIL=20260103T000000Z;BYHOUR=9;BYMINUTE=0',
+        dtstart: '2026-01-01T00:00:00.000Z',
+        timeZone: 'UTC',
+        enabled: true,
+      },
+      new Date('2026-01-02T10:00:00.000Z'),
+    ),
+    null,
+  )
+  assert.equal(
+    computeNextRunAt(
+      {
+        schedule: 'custom',
+        at: '09:00',
+        rrule: 'FREQ=SECONDLY',
+        dtstart: '2026-01-01T00:00:00.000Z',
+        timeZone: 'UTC',
+        enabled: true,
+      },
+      new Date('2026-01-01T00:00:00.000Z'),
     ),
     null,
   )

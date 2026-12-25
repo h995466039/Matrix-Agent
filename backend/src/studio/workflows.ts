@@ -21,6 +21,12 @@ import type {
 import { withStudioIdempotency, requireStudioConversationRow } from './http.js'
 import { seedStudioCatalog } from './catalog.js'
 import {
+  computeRruleNextRunAt,
+  deriveRruleDisplayAt,
+  isValidRruleStart,
+  parseRruleText,
+} from './schedule-rrule.js'
+import {
   isStudioSessionPermissionMode,
   setStudioSessionPermission,
 } from './session-permission.js'
@@ -98,6 +104,8 @@ CREATE TABLE IF NOT EXISTS studio_automations (
   schedule TEXT NOT NULL,
   at_time TEXT NOT NULL,
   weekday INTEGER,
+  rrule TEXT,
+  dtstart TEXT,
   time_zone TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   precheck_json TEXT,
@@ -157,6 +165,8 @@ CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_aut
     ['studio_automations', 'session_permission', 'TEXT'],
     ['studio_automations', 'retry_max', 'INTEGER NOT NULL DEFAULT 0'],
     ['studio_automations', 'retry_backoff_sec', 'INTEGER NOT NULL DEFAULT 60'],
+    ['studio_automations', 'rrule', 'TEXT'],
+    ['studio_automations', 'dtstart', 'TEXT'],
     ['studio_automation_runs', 'retry_attempt', 'INTEGER NOT NULL DEFAULT 0'],
     ['studio_automation_runs', 'retry_of_run_id', 'TEXT'],
   ]
@@ -311,7 +321,7 @@ interface RunEventRow {
   text: string
 }
 
-type AutomationSchedule = 'weekdays' | 'daily' | 'weekly' | 'hourly' | 'manual'
+type AutomationSchedule = 'weekdays' | 'daily' | 'weekly' | 'hourly' | 'manual' | 'custom'
 
 interface PrecheckConfig {
   command?: string
@@ -341,6 +351,8 @@ interface AutomationRow {
   schedule: AutomationSchedule
   at_time: string
   weekday: number | null
+  rrule: string | null
+  dtstart: string | null
   time_zone: string
   enabled: number
   precheck_json: string | null
@@ -393,6 +405,8 @@ interface AutomationItem {
   schedule: AutomationSchedule
   at: string
   weekday: number | null
+  rrule: string | null
+  dtstart: string | null
   timeZone: string
   enabled: boolean
   precheck: PrecheckConfig | null
@@ -442,6 +456,8 @@ interface NormalizedAutomation {
   schedule: AutomationSchedule
   at: string
   weekday: number | null
+  rrule: string | null
+  dtstart: string | null
   timeZone: string
   enabled: boolean
   precheck: PrecheckConfig | null
@@ -567,6 +583,8 @@ export interface NextRunInput {
   schedule: AutomationSchedule | string
   at: string
   weekday?: number | null
+  rrule?: string | null
+  dtstart?: string | null
   timeZone: string
   enabled: boolean
 }
@@ -574,6 +592,10 @@ export interface NextRunInput {
 export function computeNextRunAt(input: NextRunInput, from: Date = new Date()): string | null {
   if (!input.enabled || input.schedule === 'manual') return null
   if (!isValidTimeZone(input.timeZone)) return null
+  if (input.schedule === 'custom') {
+    if (!input.rrule || !input.dtstart) return null
+    return computeRruleNextRunAt(input.rrule, input.dtstart, input.timeZone, from)
+  }
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(input.at)
   if (!match) return null
   const hour = Number(match[1])
@@ -697,6 +719,8 @@ function mapAutomationItem(row: AutomationRow): AutomationItem {
     schedule: row.schedule,
     at: row.at_time,
     weekday: row.weekday === null ? null : Number(row.weekday),
+    rrule: row.rrule ?? null,
+    dtstart: row.dtstart ?? null,
     timeZone: row.time_zone,
     enabled: Boolean(row.enabled),
     precheck: parseJson<PrecheckConfig | null>(row.precheck_json, null),
@@ -1421,7 +1445,9 @@ const precheckSchema = z
 
 const atSchema = z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 const timeZoneSchema = z.string().trim().min(1).max(64)
-const scheduleSchema = z.enum(['weekdays', 'daily', 'weekly', 'hourly', 'manual'])
+const scheduleSchema = z.enum(['weekdays', 'daily', 'weekly', 'hourly', 'manual', 'custom'])
+const rruleSchema = z.string().trim().min(1).max(2048)
+const dtstartSchema = z.string().trim().min(1).max(64)
 
 const automationSessionPermissionSchema = z
   .enum(['ask', 'accept_edits', 'approve_for_me', 'full_access'])
@@ -1435,8 +1461,10 @@ const createAutomationSchema = z
     projectIds: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
     instruction: z.string().trim().min(1).max(4000),
     schedule: scheduleSchema,
-    at: atSchema,
+    at: atSchema.optional(),
     weekday: z.coerce.number().int().min(0).max(7).nullable().optional(),
+    rrule: rruleSchema.nullable().optional(),
+    dtstart: dtstartSchema.nullable().optional(),
     timeZone: timeZoneSchema,
     enabled: z.boolean().optional(),
     precheck: precheckSchema.nullable().optional(),
@@ -1459,6 +1487,8 @@ const updateAutomationSchema = z
     schedule: scheduleSchema.optional(),
     at: atSchema.optional(),
     weekday: z.coerce.number().int().min(0).max(7).nullable().optional(),
+    rrule: rruleSchema.nullable().optional(),
+    dtstart: dtstartSchema.nullable().optional(),
     timeZone: timeZoneSchema.optional(),
     enabled: z.boolean().optional(),
     precheck: precheckSchema.nullable().optional(),
@@ -3617,6 +3647,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       schedule: AutomationSchedule
       at: string
       weekday: number | null
+      rrule: string | null
+      dtstart: string | null
       timeZone: string
       enabled: boolean
       precheck: PrecheckConfig | null
@@ -3635,15 +3667,54 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       )
     }
     let weekday: number | null = null
-    if (input.schedule === 'weekly') {
-      if (input.weekday === null || input.weekday === undefined) {
+    let at = input.at
+    let rrule: string | null = null
+    let dtstart: string | null = null
+    if (input.schedule === 'custom') {
+      const rawRule = input.rrule?.trim() ?? ''
+      if (!rawRule) {
         throw validationError(
-          'weekly 调度必须提供 weekday（0–7）。',
-          'weekly schedules require weekday (0–7).',
-          { field: 'weekday' },
+          'custom 调度必须提供 rrule（RFC 5545 RRULE）。',
+          'custom schedules require an RFC 5545 rrule.',
+          { field: 'rrule' },
         )
       }
-      weekday = Number(input.weekday)
+      const parsedRule = parseRruleText(rawRule)
+      if (!parsedRule.ok) {
+        throw validationError(`无效的 rrule：${parsedRule.reason}`, `Invalid rrule: ${parsedRule.reason}`, {
+          field: 'rrule',
+        })
+      }
+      rrule = parsedRule.value.rrule
+      const rawStart = input.dtstart?.trim() ?? ''
+      if (rawStart) {
+        if (!isValidRruleStart(rawStart)) {
+          throw validationError('dtstart 必须是有效的 ISO 时间。', 'dtstart must be a valid ISO timestamp.', {
+            field: 'dtstart',
+          })
+        }
+        dtstart = new Date(Date.parse(rawStart)).toISOString()
+      } else {
+        dtstart = nowIso()
+      }
+      at =
+        parsedRule.value.displayAt ??
+        (/^([01]\d|2[0-3]):[0-5]\d$/.test(input.at) ? input.at : deriveRruleDisplayAt(rrule))
+      weekday = null
+    } else {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(at)) {
+        throw validationError('at 必须是 HH:MM（24 小时制）。', 'at must be HH:MM (24-hour).', { field: 'at' })
+      }
+      if (input.schedule === 'weekly') {
+        if (input.weekday === null || input.weekday === undefined) {
+          throw validationError(
+            'weekly 调度必须提供 weekday（0–7）。',
+            'weekly schedules require weekday (0–7).',
+            { field: 'weekday' },
+          )
+        }
+        weekday = Number(input.weekday)
+      }
     }
     requireTargetRow(this.db, input.owner, '定时任务负责人')
     let spaceProjects: string[] | null = null
@@ -3717,8 +3788,10 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       projectIds,
       instruction: input.instruction,
       schedule: input.schedule,
-      at: input.at,
+      at,
       weekday,
+      rrule,
+      dtstart,
       timeZone: input.timeZone,
       enabled: input.enabled,
       precheck,
@@ -3749,8 +3822,10 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       projectIds: projectIds ?? [],
       instruction: body.instruction,
       schedule: body.schedule,
-      at: body.at,
+      at: body.at ?? '',
       weekday: body.weekday ?? null,
+      rrule: body.rrule ?? null,
+      dtstart: body.dtstart ?? null,
       timeZone: body.timeZone,
       enabled: body.enabled ?? true,
       precheck,
@@ -3767,9 +3842,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       .prepare(
         `INSERT INTO studio_automations(
           id, name, owner_json, space_id, project_ids_json, instruction, schedule, at_time, weekday,
-          time_zone, enabled, precheck_json, timeout_sec, reuse, retry_max, retry_backoff_sec,
-          session_permission, version, next_run_at, last_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
+          rrule, dtstart, time_zone, enabled, precheck_json, timeout_sec, reuse, retry_max,
+          retry_backoff_sec, session_permission, version, next_run_at, last_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -3781,6 +3856,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         normalized.schedule,
         normalized.at,
         normalized.weekday,
+        normalized.rrule,
+        normalized.dtstart,
         normalized.timeZone,
         normalized.enabled ? 1 : 0,
         normalized.precheck === null ? null : JSON.stringify(normalized.precheck),
@@ -3850,6 +3927,15 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         : row.weekday === null
           ? null
           : Number(row.weekday),
+      rrule: body.rrule !== undefined ? body.rrule : (row.rrule ?? null),
+      dtstart:
+        body.dtstart !== undefined
+          ? body.dtstart
+          : (body.schedule === 'custom' || body.rrule !== undefined) &&
+              body.rrule !== undefined &&
+              body.rrule !== row.rrule
+            ? null
+            : (row.dtstart ?? null),
       timeZone: body.timeZone ?? row.time_zone,
       enabled: body.enabled ?? Boolean(row.enabled),
       precheck: body.precheck !== undefined ? body.precheck : existingPrecheck,
@@ -3873,9 +3959,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         .prepare(
           `UPDATE studio_automations
            SET name = ?, owner_json = ?, space_id = ?, project_ids_json = ?, instruction = ?,
-               schedule = ?, at_time = ?, weekday = ?, time_zone = ?, enabled = ?, precheck_json = ?,
-               timeout_sec = ?, reuse = ?, retry_max = ?, retry_backoff_sec = ?, session_permission = ?,
-               version = ?, next_run_at = ?, updated_at = ?
+               schedule = ?, at_time = ?, weekday = ?, rrule = ?, dtstart = ?, time_zone = ?,
+               enabled = ?, precheck_json = ?, timeout_sec = ?, reuse = ?, retry_max = ?,
+               retry_backoff_sec = ?, session_permission = ?, version = ?, next_run_at = ?, updated_at = ?
            WHERE id = ? AND version = ?`,
         )
         .run(
@@ -3887,6 +3973,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           normalized.schedule,
           normalized.at,
           normalized.weekday,
+          normalized.rrule,
+          normalized.dtstart,
           normalized.timeZone,
           normalized.enabled ? 1 : 0,
           normalized.precheck === null ? null : JSON.stringify(normalized.precheck),
@@ -3959,6 +4047,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       schedule: row.schedule,
       at: row.at_time,
       weekday: row.weekday === null ? null : Number(row.weekday),
+      rrule: row.rrule ?? null,
+      dtstart: row.dtstart ?? null,
       timeZone: row.time_zone,
       enabled: Boolean(row.enabled),
     }

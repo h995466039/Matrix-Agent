@@ -550,7 +550,7 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
       },
       {
         id: 'auto-monthly',
-        name: 'Orca Monthly Unsupported',
+        name: 'Orca Monthly Report',
         prompt: 'Monthly report',
         agentId: 'codex',
         projectId: 'project-gamma',
@@ -773,7 +773,7 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   const autoSunday = detected.automations.find((item: any) => item.name === 'Orca Sunday Digest')
   const autoHourly = detected.automations.find((item: any) => item.name === 'Orca Hourly Watch')
   const autoMonthly = detected.automations.find(
-    (item: any) => item.name === 'Orca Monthly Unsupported',
+    (item: any) => item.name === 'Orca Monthly Report',
   )
   const autoBadTz = detected.automations.find((item: any) => item.name === 'Orca Bad Timezone')
   assert.ok(autoDaily && autoWeekdays && autoSunday && autoHourly && autoMonthly && autoBadTz)
@@ -792,9 +792,10 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   assert.equal(autoSunday.at, '06:05')
   assert.equal(autoHourly.schedule, 'hourly')
   assert.equal(autoHourly.at, '00:20')
-  assert.equal(autoMonthly.schedule, null)
+  assert.equal(autoMonthly.schedule, 'custom')
+  assert.equal(autoMonthly.at, '09:00')
   assert.equal(autoMonthly.eligible, false)
-  assert.match(String(autoMonthly.reason), /不支持/)
+  assert.match(String(autoMonthly.reason), /Bot/)
   assert.equal(autoBadTz.schedule, 'daily')
   assert.equal(autoBadTz.eligible, false)
   assert.match(String(autoBadTz.reason), /时区/)
@@ -935,8 +936,8 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   const eligibleHourly = detectedEnabled.automations.find(
     (item: any) => item.name === 'Orca Hourly Watch',
   )
-  const stillMonthly = detectedEnabled.automations.find(
-    (item: any) => item.name === 'Orca Monthly Unsupported',
+  const eligibleMonthly = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Monthly Report',
   )
   const stillBadTz = detectedEnabled.automations.find(
     (item: any) => item.name === 'Orca Bad Timezone',
@@ -948,13 +949,14 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   assert.equal(eligibleWeekdays.eligible, true)
   assert.equal(eligibleSunday.eligible, true)
   assert.equal(eligibleHourly.eligible, true)
-  assert.equal(stillMonthly.eligible, false)
+  assert.equal(eligibleMonthly.eligible, true)
+  assert.equal(eligibleMonthly.schedule, 'custom')
   assert.equal(stillBadTz.eligible, false)
 
   const automationImportResponse = await post(
     '/api/v1/studio/import/orca',
     {
-      automations: [eligibleDaily, eligibleWeekdays, eligibleSunday, eligibleHourly].map(
+      automations: [eligibleDaily, eligibleWeekdays, eligibleSunday, eligibleHourly, eligibleMonthly].map(
         (item: any) => ({ id: item.id }),
       ),
     },
@@ -962,10 +964,10 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   )
   assertNoLeakedSecrets(automationImportResponse.body)
   const automationImported = dataOf(automationImportResponse)
-  assert.equal(automationImported.results.length, 4)
+  assert.equal(automationImported.results.length, 5)
   assert.deepEqual(
     automationImported.results.map((item: any) => item.status),
-    ['imported', 'imported', 'imported', 'imported'],
+    ['imported', 'imported', 'imported', 'imported', 'imported'],
   )
   assert.ok(
     automationImported.results.every(
@@ -977,12 +979,13 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   const automationRows = db
     .prepare('SELECT * FROM studio_automations ORDER BY name ASC')
     .all() as Array<Record<string, unknown>>
-  assert.equal(automationRows.length, 4)
+  assert.equal(automationRows.length, 5)
   assert.ok(automationRows.every((row) => Number(row.enabled) === 0))
   const dailyRow = automationRows.find((row) => row.name === 'Orca Daily Review')
   const weekdaysRow = automationRows.find((row) => row.name === 'Orca Weekday Checks')
   const sundayRow = automationRows.find((row) => row.name === 'Orca Sunday Digest')
   const hourlyRow = automationRows.find((row) => row.name === 'Orca Hourly Watch')
+  const monthlyRow = automationRows.find((row) => row.name === 'Orca Monthly Report')
   assert.equal(dailyRow?.schedule, 'daily')
   assert.equal(dailyRow?.at_time, '09:30')
   assert.equal(dailyRow?.time_zone, 'Asia/Shanghai')
@@ -1003,6 +1006,9 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
   assert.equal(sundayRow?.at_time, '06:05')
   assert.equal(hourlyRow?.schedule, 'hourly')
   assert.equal(hourlyRow?.at_time, '00:20')
+  assert.equal(monthlyRow?.schedule, 'custom')
+  assert.equal(monthlyRow?.rrule, 'FREQ=MONTHLY;BYHOUR=9')
+  assert.ok(monthlyRow?.dtstart)
   assertNoLeakedSecrets(JSON.stringify(automationRows))
 
   const detectedFinal = dataOf(await get('/api/v1/studio/import/orca'))
@@ -1011,6 +1017,7 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
     'Orca Weekday Checks',
     'Orca Sunday Digest',
     'Orca Hourly Watch',
+    'Orca Monthly Report',
   ]) {
     const item = detectedFinal.automations.find((entry: any) => entry.name === name)
     assert.equal(item.eligible, false)
@@ -1131,9 +1138,21 @@ test('Orca import maps additional common RRULE forms exactly and rejects unsuppo
       makeAutomation(
         'rrule-until',
         'RRULE Daily Until',
-        'FREQ=DAILY;UNTIL=20260101T000000Z',
+        'FREQ=DAILY;UNTIL=20270101T000000Z',
       ),
       makeAutomation('rrule-weekend', 'RRULE Weekend', 'FREQ=WEEKLY;BYDAY=SA,SU'),
+      makeAutomation('rrule-seconds', 'RRULE Seconds Frequency', 'FREQ=SECONDLY'),
+      makeAutomation('rrule-missing-freq', 'RRULE Missing Frequency', 'BYHOUR=9'),
+      makeAutomation(
+        'rrule-count-until',
+        'RRULE Count And Until',
+        'FREQ=DAILY;COUNT=2;UNTIL=20270101T000000Z',
+      ),
+      makeAutomation(
+        'rrule-invalid-day',
+        'RRULE Invalid Day',
+        'FREQ=WEEKLY;BYDAY=XX',
+      ),
       makeAutomation(
         'rrule-remote-host',
         'RRULE Remote Host',
@@ -1188,12 +1207,62 @@ test('Orca import maps additional common RRULE forms exactly and rejects unsuppo
     schedule: string
     at: string
     weekday: number | null
+    rrule?: string
   }> = [
     { name: 'RRULE Daily Interval1', schedule: 'daily', at: '09:00', weekday: null },
     { name: 'RRULE Weekdays Interval1', schedule: 'weekdays', at: '09:00', weekday: null },
     { name: 'RRULE Weekly MO', schedule: 'weekly', at: '09:00', weekday: 1 },
     { name: 'RRULE Hourly Interval1', schedule: 'hourly', at: '00:00', weekday: null },
     { name: 'RRULE Daily Weekdays', schedule: 'weekdays', at: '09:00', weekday: null },
+    {
+      name: 'RRULE Daily Multi BYHOUR',
+      schedule: 'custom',
+      at: '09:00',
+      weekday: null,
+      rrule: 'FREQ=DAILY;BYHOUR=9,18',
+    },
+    {
+      name: 'RRULE Hourly Multi BYMINUTE',
+      schedule: 'custom',
+      at: '00:00',
+      weekday: null,
+      rrule: 'FREQ=HOURLY;BYMINUTE=5,35',
+    },
+    {
+      name: 'RRULE Hourly BYHOUR',
+      schedule: 'custom',
+      at: '10:00',
+      weekday: null,
+      rrule: 'FREQ=HOURLY;BYHOUR=10;BYMINUTE=0',
+    },
+    {
+      name: 'RRULE Weekly Interval2',
+      schedule: 'custom',
+      at: '09:00',
+      weekday: null,
+      rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO',
+    },
+    {
+      name: 'RRULE Yearly',
+      schedule: 'custom',
+      at: '09:00',
+      weekday: null,
+      rrule: 'FREQ=YEARLY;BYHOUR=9',
+    },
+    {
+      name: 'RRULE Daily Until',
+      schedule: 'custom',
+      at: '09:00',
+      weekday: null,
+      rrule: 'FREQ=DAILY;UNTIL=20270101T000000Z',
+    },
+    {
+      name: 'RRULE Weekend',
+      schedule: 'custom',
+      at: '09:00',
+      weekday: null,
+      rrule: 'FREQ=WEEKLY;BYDAY=SA,SU',
+    },
   ]
   for (const expected of expectedSupported) {
     const item = findAutomation(expected.name)
@@ -1206,30 +1275,20 @@ test('Orca import maps additional common RRULE forms exactly and rejects unsuppo
     assert.equal(item.ownerVersion, 1, expected.name)
   }
 
-  const expectedUnsupported: Array<{ name: string; pattern: RegExp }> = [
-    { name: 'RRULE Daily Multi BYHOUR', pattern: /多个 BYHOUR/ },
-    { name: 'RRULE Hourly Multi BYMINUTE', pattern: /多个 BYMINUTE/ },
-    { name: 'RRULE Hourly BYHOUR', pattern: /HOURLY.*BYHOUR|BYHOUR.*HOURLY/ },
-    { name: 'RRULE Weekly Interval2', pattern: /间隔|INTERVAL/ },
-    { name: 'RRULE Yearly', pattern: /不支持的 RRULE 频率/ },
-    { name: 'RRULE Daily Until', pattern: /UNTIL|字段/ },
-    { name: 'RRULE Weekend', pattern: /每周多日|BYDAY/ },
-    { name: 'RRULE Remote Host', pattern: /远程主机/ },
+  const expectedUnsupported: Array<{ name: string; pattern: RegExp; schedule: string | null }> = [
+    { name: 'RRULE Seconds Frequency', pattern: /不支持的 rrule 频率/, schedule: null },
+    { name: 'RRULE Missing Frequency', pattern: /缺少 FREQ/, schedule: null },
+    { name: 'RRULE Count And Until', pattern: /COUNT 与 UNTIL/, schedule: null },
+    { name: 'RRULE Invalid Day', pattern: /BYDAY/, schedule: null },
+    { name: 'RRULE Remote Host', pattern: /远程主机/, schedule: 'daily' },
   ]
   for (const expected of expectedUnsupported) {
     const item = findAutomation(expected.name)
     assert.ok(item, `missing automation ${expected.name}`)
     assert.equal(item.eligible, false, expected.name)
     assert.match(String(item.reason), expected.pattern, expected.name)
+    assert.equal(item.schedule, expected.schedule, expected.name)
   }
-  assert.equal(findAutomation('RRULE Daily Multi BYHOUR').schedule, null)
-  assert.equal(findAutomation('RRULE Hourly Multi BYMINUTE').schedule, null)
-  assert.equal(findAutomation('RRULE Hourly BYHOUR').schedule, null)
-  assert.equal(findAutomation('RRULE Weekly Interval2').schedule, null)
-  assert.equal(findAutomation('RRULE Yearly').schedule, null)
-  assert.equal(findAutomation('RRULE Daily Until').schedule, null)
-  assert.equal(findAutomation('RRULE Weekend').schedule, null)
-  assert.equal(findAutomation('RRULE Remote Host').schedule, 'daily')
 
   const projectCandidate = detected.projects.find((item: any) => item.name === 'RRULE Repo')
   assert.ok(projectCandidate)
@@ -1260,6 +1319,10 @@ test('Orca import maps additional common RRULE forms exactly and rejects unsuppo
     assert.equal(row.schedule, expected.schedule, expected.name)
     assert.equal(row.at_time, expected.at, expected.name)
     assert.equal(row.weekday, expected.weekday, expected.name)
+    if (expected.schedule === 'custom') {
+      assert.equal(row.rrule, expected.rrule, expected.name)
+      assert.ok(typeof row.dtstart === 'string' && row.dtstart.length > 0, expected.name)
+    }
     assert.equal(Number(row.enabled), 0, expected.name)
     assert.deepEqual(JSON.parse(String(row.owner_json)), {
       kind: 'bot',
@@ -1268,23 +1331,24 @@ test('Orca import maps additional common RRULE forms exactly and rejects unsuppo
     })
   }
 
+  const rejectedNames = [...expectedUnsupported.map((item) => item.name)]
   const rejectedResponse = await post(
     '/api/v1/studio/import/orca',
     {
-      automations: ['RRULE Daily Multi BYHOUR', 'RRULE Remote Host'].map((name) => ({
+      automations: rejectedNames.map((name) => ({
         id: findAutomation(name).id,
       })),
     },
     'orca-rrule-import-rejected-1',
   )
   const rejected = dataOf(rejectedResponse)
-  assert.equal(rejected.results.length, 2)
+  assert.equal(rejected.results.length, rejectedNames.length)
   assert.deepEqual(
     rejected.results.map((item: any) => item.status),
-    ['failed', 'failed'],
+    Array(rejectedNames.length).fill('failed'),
   )
-  assert.match(String(rejected.results[0].message), /多个 BYHOUR/)
-  assert.match(String(rejected.results[1].message), /远程主机/)
+  assert.match(String(rejected.results[0].message), /不支持的 rrule 频率/)
+  assert.match(String(rejected.results[rejectedNames.length - 1].message), /远程主机/)
   assert.equal(
     Number(db.prepare('SELECT COUNT(*) AS count FROM studio_automations').get()!.count),
     expectedSupported.length,

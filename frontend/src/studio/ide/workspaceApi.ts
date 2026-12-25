@@ -103,7 +103,7 @@ export interface WorkspaceErrorInfo {
   reason: string | null
 }
 
-export type WorkspaceLspLanguage = 'python' | 'go' | 'rust' | 'typescript' | 'javascript'
+export type WorkspaceLspLanguage = 'python' | 'java' | 'go' | 'rust' | 'typescript' | 'javascript'
 
 export interface WorkspaceLspSessionInfo {
   language: string

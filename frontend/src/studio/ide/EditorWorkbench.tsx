@@ -499,6 +499,7 @@ const EMPTY_MARKERS: MarkerSummary = { errors: 0, warnings: 0, infos: 0 }
 const LSP_MARKER_OWNER = 'matrix-studio-lsp'
 const EXTERNAL_LSP_LANGUAGES: readonly WorkspaceLspLanguage[] = [
   'python',
+  'java',
   'go',
   'rust',
   'typescript',
@@ -506,10 +507,23 @@ const EXTERNAL_LSP_LANGUAGES: readonly WorkspaceLspLanguage[] = [
 ]
 const LSP_LANGUAGE_LABELS: Record<WorkspaceLspLanguage, string> = {
   python: 'Python',
+  java: 'Java',
   go: 'Go',
   rust: 'Rust',
   typescript: 'TypeScript',
   javascript: 'JavaScript',
+}
+const LSP_INSTALL_HINTS: Record<WorkspaceLspLanguage, string> = {
+  python:
+    '安装 pyright（npm i -g pyright）或 python-lsp-server（pip install python-lsp-server），或设置 MATRIX_STUDIO_LSP_PYTHON_COMMAND',
+  java:
+    '安装 JDK 与 Eclipse JDT LS（jdtls）并加入 PATH，或设置 MATRIX_STUDIO_LSP_JAVA_COMMAND（可带 -data 参数）',
+  go: '安装 gopls，或设置 MATRIX_STUDIO_LSP_GO_COMMAND',
+  rust: '安装 rust-analyzer，或设置 MATRIX_STUDIO_LSP_RUST_COMMAND',
+  typescript:
+    '安装 typescript-language-server（npm i -g typescript-language-server typescript），或设置 MATRIX_STUDIO_LSP_TS_COMMAND',
+  javascript:
+    '安装 typescript-language-server（npm i -g typescript-language-server typescript），或设置 MATRIX_STUDIO_LSP_TS_COMMAND',
 }
 const BUILTIN_LANGUAGE_LABELS: Record<string, string> = {
   typescript: 'TypeScript',
@@ -547,6 +561,7 @@ function lspLanguageForIdePath(filePath: string): WorkspaceLspLanguage | null {
   const language = languageForPath(filePath)
   if (
     language === 'python' ||
+    language === 'java' ||
     language === 'go' ||
     language === 'rust' ||
     language === 'typescript' ||
@@ -2371,6 +2386,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     let cancelled = false
     let timer = 0
     let attempts = 0
+    let timeoutRetries = 0
     const run = () => {
       if (cancelled || seq !== lspDiagSeqRef.current) return
       const editorModel = editorRef.current?.getModel()
@@ -2392,6 +2408,14 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
       })
         .then((result) => {
           if (cancelled || seq !== lspDiagSeqRef.current) return
+          // Slow servers (e.g. jdtls on first Java import) may need a few
+          // seconds before publishing diagnostics. Retry twice quietly before
+          // surfacing an honest timeout status.
+          if (result.timedOut && timeoutRetries < 2) {
+            timeoutRetries += 1
+            timer = window.setTimeout(run, 1200)
+            return
+          }
           const nextMarkers = result.diagnostics.map((diagnostic) => ({
             startLineNumber: diagnostic.line,
             startColumn: diagnostic.column,
@@ -2654,8 +2678,8 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
           label: `LSP: ${label} ${reasonText}`,
           title:
             info.reason === 'invalid_override'
-              ? `环境变量覆盖的 ${label} 命令格式无效；编辑与保存不受影响，补全/悬停/跳转定义不可用。`
-              : `未在本地检测到 ${label} 语言服务器；编辑与保存不受影响，补全/悬停/跳转定义不可用。`,
+              ? `环境变量覆盖的 ${label} 命令格式无效；编辑与保存不受影响，补全/悬停/跳转定义不可用。提示：${LSP_INSTALL_HINTS[activeLspLanguage]}。`
+              : `未在本地检测到 ${label} 语言服务器；编辑与保存不受影响，补全/悬停/跳转定义不可用。提示：${LSP_INSTALL_HINTS[activeLspLanguage]}。`,
         }
       }
       const diagTimedOut = lspDiagState?.key === lspDiagKey && lspDiagState.phase === 'timeout'
@@ -3574,7 +3598,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
               ))}
             </dl>
             <p className="ide-modal__text">
-              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。Python、Go、Rust（以及已安装时的 TypeScript/JavaScript）可通过本机语言服务器（pyright-langserver/pylsp、gopls、rust-analyzer、typescript-language-server）提供真实诊断、补全、悬停与转到定义；未安装时不会伪造结果，也不影响编辑与保存。
+              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。Python、Java、Go、Rust（以及已安装时的 TypeScript/JavaScript）可通过本机语言服务器（pyright-langserver/basedpyright-langserver/pylsp、jdtls、gopls、rust-analyzer、typescript-language-server）提供真实诊断、补全、悬停与转到定义；未安装时不会伪造结果，也不影响编辑与保存。语言服务器需在本机安装并位于 PATH，或通过对应的 MATRIX_STUDIO_LSP_*_COMMAND 环境变量指定。
             </p>
             <div className="ide-modal__actions">
               <button type="button" className="mt-btn mt-primary" onClick={() => setHelpOpen(false)}>

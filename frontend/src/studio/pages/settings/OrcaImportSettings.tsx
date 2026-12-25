@@ -96,6 +96,10 @@ function automationScheduleLabel(automation: OrcaImportAutomationCandidate): str
   if (automation.schedule === 'daily') return `每日 ${at}`
   if (automation.schedule === 'weekdays') return `工作日 ${at}`
   if (automation.schedule === 'hourly') return `每小时第 ${at.slice(3) || '00'} 分`
+  if (automation.schedule === 'custom') {
+    const rrule = (automation.rrule ?? '').trim()
+    return rrule ? `RRULE ${rrule.length > 80 ? `${rrule.slice(0, 77)}...` : rrule}` : '自定义 RRULE'
+  }
   const days = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
   return `每${days[automation.weekday ?? 0] ?? '周'} ${at}`
 }

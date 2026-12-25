@@ -6,7 +6,12 @@ import type { TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { deriveAgentToken } from '../src/auth.js'
-import { STUDIO_LSP_LIMITS, StudioLspManager, parseLspCommandLine } from '../src/studio/lsp-runtime.js'
+import {
+  STUDIO_LSP_LIMITS,
+  StudioLspManager,
+  lspLanguageForPath,
+  parseLspCommandLine,
+} from '../src/studio/lsp-runtime.js'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 import type { RuntimeEnvironment } from '../src/env.js'
 
@@ -18,6 +23,7 @@ const OPERATOR_TOKEN = 'operator-studio-lsp-token'
 
 const LSP_ENV_KEYS = [
   'MATRIX_STUDIO_LSP_PYTHON_COMMAND',
+  'MATRIX_STUDIO_LSP_JAVA_COMMAND',
   'MATRIX_STUDIO_LSP_GO_COMMAND',
   'MATRIX_STUDIO_LSP_RUST_COMMAND',
   'MATRIX_STUDIO_LSP_TS_COMMAND',
@@ -90,10 +96,15 @@ function publish(uri, doc) {
     timers.delete(uri)
     const current = docs.get(uri)
     if (!current || current.version !== version) return
+    // Emit a normalized drive-letter URI like real servers (e.g. pyright):
+    // file:///c%3A/... instead of the file:///C:/... URI sent in didOpen.
+    const publishedUri = uri.replace(/^file:\/\/\/([A-Za-z]):/, (_match, drive) => {
+      return 'file:///' + String(drive).toLowerCase() + '%3A'
+    })
     send({
       jsonrpc: '2.0',
       method: 'textDocument/publishDiagnostics',
-      params: { uri, version, diagnostics: diagnosticsFor(current.text) },
+      params: { uri: publishedUri, version, diagnostics: diagnosticsFor(current.text) },
     })
   }
   timers.set(uri, setTimeout(fire, slowMs > 0 ? slowMs : 5))
@@ -449,6 +460,7 @@ test('LSP status reports real local detection, env overrides and honest unavaila
   const pidFile = pidFileIn(root, 'status')
 
   process.env.MATRIX_STUDIO_LSP_PYTHON_COMMAND = fakeCommand(scriptPath, pidFile)
+  process.env.MATRIX_STUDIO_LSP_JAVA_COMMAND = fakeCommand(scriptPath, null)
   process.env.MATRIX_STUDIO_LSP_TS_COMMAND = fakeCommand(scriptPath, null)
   process.env.MATRIX_STUDIO_LSP_GO_COMMAND = path.join(root, 'missing-gopls-binary')
   process.env.MATRIX_STUDIO_LSP_RUST_COMMAND = '"unterminated'
@@ -474,11 +486,25 @@ test('LSP status reports real local detection, env overrides and honest unavaila
   assert.equal(data.languages.python.version, null)
   assert.equal(data.languages.python.session, null)
 
+  assert.equal(data.languages.java.available, true)
+  assert.equal(data.languages.java.override, true)
+  assert.equal(data.languages.java.language, 'java')
+  assert.equal(data.languages.java.serverLanguage, 'java')
+  assert.equal(data.languages.java.reason, null)
+  assert.equal(data.languages.java.serverName, null)
+  assert.equal(data.languages.java.session, null)
+
   assert.equal(data.languages.typescript.available, true)
   assert.equal(data.languages.typescript.override, true)
   assert.equal(data.languages.javascript.available, true)
   assert.equal(data.languages.javascript.serverLanguage, 'typescript')
   assert.equal(data.languages.javascript.override, true)
+
+  assert.equal(lspLanguageForPath('src/Main.java'), 'java')
+  assert.equal(lspLanguageForPath('src/app.py'), 'python')
+  assert.equal(lspLanguageForPath('src/app.tsx'), 'typescript')
+  assert.equal(lspLanguageForPath('src/app.mjs'), 'javascript')
+  assert.equal(lspLanguageForPath('README.md'), null)
 
   assert.equal(data.languages.go.available, false)
   assert.equal(data.languages.go.reason, 'not_installed')
@@ -505,6 +531,40 @@ test('LSP status reports real local detection, env overrides and honest unavaila
   })
   assert.equal(parseLspCommandLine('node "unclosed'), null)
   assert.equal(parseLspCommandLine('node --x\nwhoami'), null)
+})
+
+test('LSP Java sources use an independent Java language-server session', async context => {
+  const env = await setup(context)
+  const { app, base, project, root, scriptPath } = env
+  process.env.MATRIX_STUDIO_LSP_JAVA_COMMAND = fakeCommand(scriptPath, pidFileIn(root, 'java'))
+
+  const diagnostics = await pollJson(app, 'POST', `${base}/diagnostics`, {
+    projectId: project.id,
+    path: 'src/Main.java',
+    content: 'class Main { BAD token }\n',
+  })
+  assert.equal(diagnostics.status, 200, diagnostics.raw)
+  assert.equal(diagnostics.body.data.language, 'java')
+  assert.equal(diagnostics.body.data.server, 'fake-lsp')
+  assert.equal(diagnostics.body.data.count, 1)
+  assert.equal(diagnostics.body.data.diagnostics[0].message, 'Found BAD token')
+
+  const hover = await pollJson(app, 'POST', `${base}/request`, {
+    projectId: project.id,
+    path: 'src/Main.java',
+    content: 'class Main {}\n',
+    method: 'hover',
+    position: { line: 0, character: 6 },
+  })
+  assert.equal(hover.status, 200, hover.raw)
+  assert.equal(hover.body.data.language, 'java')
+  assert.equal(hover.body.data.hover.contents, '**fake hover**')
+
+  const status = await pollJson(app, 'GET', `${base}/status?projectId=${encodeURIComponent(project.id)}`)
+  assert.equal(status.status, 200, status.raw)
+  assert.equal(status.body.data.languages.java.available, true)
+  assert.equal(status.body.data.languages.java.session.language, 'java')
+  assert.equal(status.body.data.languages.java.session.server, 'fake-lsp')
 })
 
 test('LSP diagnostics synced from editor content publishes real diagnostics and updates via didChange', async context => {

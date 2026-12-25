@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
   ChevronDown,
@@ -57,6 +57,7 @@ const SCHEDULE_OPTIONS: Array<{ value: P1AutomationSchedule; label: string }> = 
   { value: 'daily', label: '每天' },
   { value: 'weekly', label: '每周' },
   { value: 'hourly', label: '每小时' },
+  { value: 'custom', label: '自定义 RRULE' },
   { value: 'manual', label: '仅手动' },
 ]
 
@@ -133,8 +134,13 @@ function scheduleText(
   schedule: P1AutomationSchedule | string,
   at: string,
   weekday?: number | null,
+  rrule?: string | null,
 ): string {
   if (schedule === 'manual') return '仅手动'
+  if (schedule === 'custom') {
+    const rule = (rrule ?? '').trim()
+    return rule ? `RRULE ${rule.length > 84 ? `${rule.slice(0, 81)}...` : rule}` : '自定义 RRULE'
+  }
   if (schedule === 'hourly') {
     const minute = Number.parseInt(at.slice(3, 5), 10)
     return `每小时第 ${Number.isFinite(minute) ? minute : 0} 分`
@@ -215,6 +221,7 @@ export default function AutomationsPage() {
   const [fSchedule, setFSchedule] = useState<P1AutomationSchedule>('weekdays')
   const [fAt, setFAt] = useState('09:30')
   const [fWeekday, setFWeekday] = useState('1')
+  const [fRrule, setFRrule] = useState('')
   const [fTimeZone, setFTimeZone] = useState(browserTimeZone)
   const [fPrecheck, setFPrecheck] = useState('')
   const [fTimeout, setFTimeout] = useState('60')
@@ -235,6 +242,8 @@ export default function AutomationsPage() {
   const [runtime, setRuntime] = useState<StudioAutomationRuntime | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeBusy, setRuntimeBusy] = useState(false)
+  const automationEventSeq = useStudio((s) => s.automationEventSeq)
+  const automationEventSeqRef = useRef(automationEventSeq)
 
   const load = useCallback(
     async (quiet = false) => {
@@ -253,6 +262,13 @@ export default function AutomationsPage() {
     },
     [actions],
   )
+
+  useEffect(() => {
+    if (automationEventSeq === automationEventSeqRef.current) return
+    automationEventSeqRef.current = automationEventSeq
+    void load(true)
+    setRunsTick((tick) => tick + 1)
+  }, [automationEventSeq, load])
 
   useEffect(() => {
     void load()
@@ -348,6 +364,7 @@ export default function AutomationsPage() {
         space,
         projectNames,
         item.schedule,
+        item.rrule ?? '',
         item.timeZone,
       ]
         .join(' ')
@@ -475,6 +492,7 @@ export default function AutomationsPage() {
     setFSchedule('weekdays')
     setFAt('09:30')
     setFWeekday('1')
+    setFRrule('')
     setFTimeZone(browserTimeZone())
     setFPrecheck('')
     setFTimeout('60')
@@ -498,6 +516,7 @@ export default function AutomationsPage() {
     setFSchedule(item.schedule)
     setFAt(item.at)
     setFWeekday(String(item.weekday ?? 1))
+    setFRrule(item.rrule ?? '')
     setFTimeZone(item.timeZone || browserTimeZone())
     setFPrecheck(item.precheck?.command ?? '')
     setFTimeout(String(item.timeout || 60))
@@ -595,7 +614,13 @@ export default function AutomationsPage() {
       return
     }
     const atValue = fAt.trim()
-    if (!AT_PATTERN.test(atValue)) {
+    const rruleValue = fRrule.trim()
+    if (fSchedule === 'custom') {
+      if (!rruleValue) {
+        setFormError('自定义 RRULE 调度必须填写 rrule，例如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0。')
+        return
+      }
+    } else if (!AT_PATTERN.test(atValue)) {
       setFormError('执行时间必须为 HH:MM（24 小时制）。')
       return
     }
@@ -644,7 +669,7 @@ export default function AutomationsPage() {
       owner: { kind: ownerTarget.kind, id: ownerTarget.id, version: ownerTarget.version },
       instruction: instructionValue,
       schedule: fSchedule,
-      at: atValue,
+      ...(fSchedule === 'custom' ? { rrule: rruleValue } : { at: atValue }),
       ...(fSchedule === 'weekly' ? { weekday: weekdayValue } : {}),
       timeZone: zoneValue,
       enabled: fEnabled,
@@ -874,7 +899,7 @@ export default function AutomationsPage() {
                   <span className="flex stack">
                     <b className="ellipsis">{item.name}</b>
                     <small className="ellipsis">
-                      {item.enabled ? scheduleText(item.schedule, item.at, item.weekday) : '已停用'} ·{' '}
+                      {item.enabled ? scheduleText(item.schedule, item.at, item.weekday, item.rrule) : '已停用'} ·{' '}
                       {targetName(item.owner)}
                     </small>
                   </span>
@@ -1121,16 +1146,18 @@ export default function AutomationsPage() {
                           />
                         </label>
                       )}
-                      <label className="cat-field">
-                        <span>{fSchedule === 'hourly' ? '每小时第几分（HH:MM）' : '执行时间（HH:MM）'}</span>
-                        <input
-                          type="time"
-                          value={fAt}
-                          onChange={(event) => setFAt(event.target.value)}
-                          required
-                          disabled={createBusy || fSchedule === 'manual'}
-                        />
-                      </label>
+                      {fSchedule === 'custom' ? null : (
+                        <label className="cat-field">
+                          <span>{fSchedule === 'hourly' ? '每小时第几分（HH:MM）' : '执行时间（HH:MM）'}</span>
+                          <input
+                            type="time"
+                            value={fAt}
+                            onChange={(event) => setFAt(event.target.value)}
+                            required
+                            disabled={createBusy || fSchedule === 'manual'}
+                          />
+                        </label>
+                      )}
                     </div>
                     {fSchedule === 'weekly' ? (
                       <label className="cat-field">
@@ -1145,8 +1172,24 @@ export default function AutomationsPage() {
                         />
                       </label>
                     ) : null}
+                    {fSchedule === 'custom' ? (
+                      <label className="cat-field">
+                        <span>自定义 RRULE（RFC 5545）</span>
+                        <input
+                          value={fRrule}
+                          onChange={(event) => setFRrule(event.target.value)}
+                          placeholder="FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0"
+                          maxLength={2048}
+                          required
+                          disabled={createBusy}
+                        />
+                        <small>
+                          支持 FREQ=YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、BYDAY（含多日）、BYMONTHDAY、BYMONTH、BYHOUR、BYMINUTE、BYSETPOS、WKST、COUNT、UNTIL；时区使用上方 IANA 时区，显示时间由规则推导。
+                        </small>
+                      </label>
+                    ) : null}
                     <small className="page-inline-note">
-                      当前周期：{scheduleText(fSchedule, fAt, Number.parseInt(fWeekday, 10))} · 时区{' '}
+                      当前周期：{scheduleText(fSchedule, fAt, Number.parseInt(fWeekday, 10), fRrule)} · 时区{' '}
                       {fTimeZone || '—'} ·{' '}
                       {runtime?.scheduleEnabled
                         ? `保存后由运行时定时调度在应用运行期间触发（每 ${runtime.scheduleIntervalMs} ms 检查）`
@@ -1370,7 +1413,7 @@ export default function AutomationsPage() {
                               </small>
                             </span>
                             <span className="dt-stack dt-trigger">
-                              <span>{scheduleText(item.schedule, item.at, item.weekday)}</span>
+                              <span>{scheduleText(item.schedule, item.at, item.weekday, item.rrule)}</span>
                               <small>
                                 {item.schedule === 'manual'
                                   ? '仅手动触发'
@@ -1438,7 +1481,7 @@ export default function AutomationsPage() {
                         {selected.enabled ? '已启用' : '已停用'}
                       </Pill>
                       <Pill tone={selected.schedule === 'manual' ? 'muted' : 'info'}>
-                        {scheduleText(selected.schedule, selected.at, selected.weekday)}
+                        {scheduleText(selected.schedule, selected.at, selected.weekday, selected.rrule)}
                       </Pill>
                       <button
                         type="button"
@@ -1501,7 +1544,7 @@ export default function AutomationsPage() {
                       </div>
                       <div className="dt-prose">{selected.instruction}</div>
                       <div className="page-auto-dates">
-                        <span>周期：{scheduleText(selected.schedule, selected.at, selected.weekday)}</span>
+                        <span>周期：{scheduleText(selected.schedule, selected.at, selected.weekday, selected.rrule)}</span>
                         <span>时区：{selected.timeZone}</span>
                         <span>
                           {scheduleAutoEnabled

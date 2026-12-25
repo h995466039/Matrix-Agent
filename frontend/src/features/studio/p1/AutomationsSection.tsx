@@ -37,7 +37,7 @@ const OWNER_OPTIONS: Array<{ value: string; key: P1TargetKey }> = [
   { value: 'agent:ag-qh:1', key: { kind: 'agent', id: 'ag-qh', version: 1 } },
 ]
 
-const SCHEDULES: P1AutomationSchedule[] = ['weekdays', 'daily', 'weekly', 'hourly', 'manual']
+const SCHEDULES: P1AutomationSchedule[] = ['weekdays', 'daily', 'weekly', 'hourly', 'custom', 'manual']
 const WEEKDAY_LABELS = ['0 Sun', '1 Mon', '2 Tue', '3 Wed', '4 Thu', '5 Fri', '6 Sat', '7 Sun']
 const AT_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 
@@ -83,6 +83,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
   const [schedule, setSchedule] = useState<P1AutomationSchedule>('weekdays')
   const [at, setAt] = useState('09:30')
   const [weekday, setWeekday] = useState('1')
+  const [rrule, setRrule] = useState('')
   const [timeZone, setTimeZone] = useState('Asia/Shanghai')
   const [precheckCommand, setPrecheckCommand] = useState('')
   const [timeoutSec, setTimeoutSec] = useState('60')
@@ -96,12 +97,20 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
     const nameValue = name.trim()
     const instructionValue = instruction.trim()
     const atValue = at.trim()
+    const rruleValue = rrule.trim()
     const zoneValue = timeZone.trim()
     if (!nameValue || !instructionValue) {
       setCreateError(t(locale, 'name 和 instruction 均为必填。', 'name and instruction are required.'))
       return
     }
-    if (!AT_PATTERN.test(atValue)) {
+    if (schedule === 'custom') {
+      if (!rruleValue) {
+        setCreateError(
+          t(locale, 'custom 调度必须填写 rrule（RFC 5545 RRULE）。', 'custom schedules require an RFC 5545 rrule.'),
+        )
+        return
+      }
+    } else if (!AT_PATTERN.test(atValue)) {
       setCreateError(t(locale, 'at 必须为 HH:MM（24 小时制）。', 'at must be HH:MM (24-hour).'))
       return
     }
@@ -134,7 +143,7 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
       projectIds,
       instruction: instructionValue,
       schedule,
-      at: atValue,
+      ...(schedule === 'custom' ? { rrule: rruleValue } : { at: atValue }),
       ...(schedule === 'weekly' ? { weekday: weekdayValue } : {}),
       timeZone: zoneValue,
       enabled: true,
@@ -259,9 +268,23 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
               ))}
             </select>
           </Field>
-          <Field label="at (HH:MM)" hint={t(locale, 'manual/hourly 也需要合法 HH:MM。', 'manual/hourly still require a valid HH:MM.')}>
-            <input type="time" value={at} onChange={event => setAt(event.target.value)} />
-          </Field>
+          {schedule === 'custom' ? (
+            <Field
+              label="rrule (RFC 5545)"
+              hint={t(
+                locale,
+                '例如 FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0；支持 YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、COUNT、UNTIL 等。',
+                'e.g. FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0; supports YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY, INTERVAL, COUNT, UNTIL.',
+              )}
+              className="studio-p1-field--wide"
+            >
+              <input value={rrule} onChange={event => setRrule(event.target.value)} placeholder="FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=0" />
+            </Field>
+          ) : (
+            <Field label="at (HH:MM)" hint={t(locale, 'manual/hourly 也需要合法 HH:MM。', 'manual/hourly still require a valid HH:MM.')}>
+              <input type="time" value={at} onChange={event => setAt(event.target.value)} />
+            </Field>
+          )}
           {schedule === 'weekly' ? (
             <Field label="weekday (0–7)">
               <select value={weekday} onChange={event => setWeekday(event.target.value)}>
@@ -403,8 +426,10 @@ export function AutomationsSection({ locale, projection }: AutomationsSectionPro
                   </div>
                   <div className="studio-p1-kv">
                     <span className="studio-p1-mono">
-                      {item.schedule} {item.at}
-                      {item.schedule === 'weekly' && item.weekday !== null ? ` · weekday ${item.weekday}` : ''} · {item.timeZone}
+                      {item.schedule === 'custom'
+                        ? `custom ${item.rrule ?? ''}`
+                        : `${item.schedule} ${item.at}${item.schedule === 'weekly' && item.weekday !== null ? ` · weekday ${item.weekday}` : ''}`}{' '}
+                      · {item.timeZone}
                     </span>
                     <span>owner {formatTargetKey(item.owner)}</span>
                     <span>next {formatStamp(item.nextRunAt)}</span>

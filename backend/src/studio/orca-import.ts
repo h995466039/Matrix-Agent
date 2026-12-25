@@ -27,6 +27,7 @@ import {
   validateSshUser,
 } from './ssh-runtime.js'
 import { StudioWorkflowService } from './workflows.js'
+import { parseRruleText } from './schedule-rrule.js'
 
 interface JsonObject {
   [key: string]: unknown
@@ -165,7 +166,7 @@ export interface OrcaImportBotCandidate {
   existingBotName: string | null
 }
 
-export type OrcaImportAutomationSchedule = 'daily' | 'weekdays' | 'weekly' | 'hourly'
+export type OrcaImportAutomationSchedule = 'daily' | 'weekdays' | 'weekly' | 'hourly' | 'custom'
 
 export interface OrcaImportAutomationCandidate {
   id: string
@@ -176,6 +177,7 @@ export interface OrcaImportAutomationCandidate {
   schedule: OrcaImportAutomationSchedule | null
   at: string | null
   weekday: number | null
+  dtstart: string | null
   timeZone: string | null
   precheckCommand: string | null
   rrule: string | null
@@ -317,6 +319,7 @@ interface RawAutomationEntry {
   hostId: string | null
   projectPath: string | null
   rrule: string | null
+  dtstart: string | null
   timezone: string | null
   enabled: boolean | null
   precheckCommand: string | null
@@ -349,6 +352,28 @@ function isRecord(value: unknown): value is JsonObject {
 function firstString(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
+}
+
+function firstDateIso(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      const ms = value > 100_000_000_000 ? value : value * 1000
+      const parsed = new Date(ms)
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString()
+    }
+    if (typeof value === 'string' && value.trim()) {
+      const trimmed = value.trim()
+      const numeric = /^\d+$/.test(trimmed) ? Number(trimmed) : null
+      if (numeric !== null && Number.isFinite(numeric) && numeric > 0) {
+        const ms = numeric > 100_000_000_000 ? numeric : numeric * 1000
+        const parsed = new Date(ms)
+        if (!Number.isNaN(parsed.getTime())) return parsed.toISOString()
+      }
+      const parsed = Date.parse(trimmed)
+      if (Number.isFinite(parsed)) return new Date(parsed).toISOString()
+    }
   }
   return null
 }
@@ -734,6 +759,7 @@ function readProfileState(dbPath: string): ProfileStateData {
         hostId: firstString(runContext.hostId, item.hostId),
         projectPath: mappedRawPath ? path.resolve(mappedRawPath) : null,
         rrule: firstString(item.rrule, item.rruleString, item.recurrence),
+        dtstart: firstDateIso(item.nextRunAt, item.dtstart, item.startAt, item.createdAt),
         timezone: firstString(item.timezone, item.timeZone),
         enabled: typeof item.enabled === 'boolean' ? item.enabled : null,
         precheckCommand: precheck ? firstString(precheck.command) : null,
@@ -1099,10 +1125,28 @@ type ParsedAutomationSchedule =
       schedule: OrcaImportAutomationSchedule
       at: string
       weekday: number | null
+      rrule?: string | null
     }
   | { ok: false; reason: string }
 
 function parseAutomationSchedule(raw: string | null): ParsedAutomationSchedule {
+  const simple = parseSimpleAutomationSchedule(raw)
+  if (simple.ok) return simple
+  const custom = parseRruleText(raw ?? '')
+  if (custom.ok) {
+    const fallbackAt = /(?:^|;)\s*FREQ=HOURLY(?:;|$)/i.test(raw ?? '') ? '00:00' : '09:00'
+    return {
+      ok: true,
+      schedule: 'custom',
+      at: custom.value.displayAt ?? fallbackAt,
+      weekday: null,
+      rrule: custom.value.rrule,
+    }
+  }
+  return { ok: false, reason: custom.reason || simple.reason }
+}
+
+function parseSimpleAutomationSchedule(raw: string | null): ParsedAutomationSchedule {
   const text = (raw ?? '').trim()
   if (!text) return { ok: false, reason: '缺少 rrule 调度规则' }
   const body = text.replace(/^RRULE\s*:/i, '').trim()
@@ -1413,11 +1457,13 @@ function formatScheduleLabel(
   schedule: OrcaImportAutomationSchedule | null,
   at: string | null,
   weekday: number | null,
+  rrule?: string | null,
 ): string {
   if (!schedule) return '未识别调度'
   if (schedule === 'daily') return `每日 ${at ?? ''}`.trim()
   if (schedule === 'weekdays') return `工作日 ${at ?? ''}`.trim()
   if (schedule === 'hourly') return `每小时第 ${at?.slice(3) ?? '00'} 分`
+  if (schedule === 'custom') return `RRULE ${truncateText(rrule ?? '', 80)}`.trim()
   const names = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
   return `每${names[weekday ?? 0] ?? '周'} ${at ?? ''}`.trim()
 }
@@ -2190,6 +2236,7 @@ class OrcaImportService {
       const schedule = scheduleParsed.ok ? scheduleParsed.schedule : null
       const at = scheduleParsed.ok ? scheduleParsed.at : null
       const weekday = scheduleParsed.ok ? scheduleParsed.weekday : null
+      const normalizedRrule = scheduleParsed.ok ? (scheduleParsed.rrule ?? null) : null
       let timeZone: string | null = null
       let timeZoneProblem: string | null = null
       const rawTimeZone = raw.timezone?.trim() ?? ''
@@ -2270,9 +2317,10 @@ class OrcaImportService {
         schedule,
         at,
         weekday,
+        dtstart: raw.dtstart,
         timeZone,
         precheckCommand,
-        rrule: raw.rrule,
+        rrule: normalizedRrule ?? raw.rrule,
         sourceEnabled: raw.enabled,
         orcaProjectId: raw.projectId,
         projectPath,
@@ -2792,6 +2840,8 @@ class OrcaImportService {
           schedule: candidate.schedule,
           at: candidate.at,
           weekday: candidate.weekday,
+          ...(candidate.schedule === 'custom' && candidate.rrule ? { rrule: candidate.rrule } : {}),
+          ...(candidate.schedule === 'custom' && candidate.dtstart ? { dtstart: candidate.dtstart } : {}),
           timeZone: candidate.timeZone,
           enabled: false,
           ...(candidate.precheckCommand
@@ -2803,7 +2853,7 @@ class OrcaImportService {
           status: 'imported',
           automationId: created.item.id,
           projectId,
-          message: `已导入自动化（${formatScheduleLabel(candidate.schedule, candidate.at, candidate.weekday)}），默认停用；请核对关联 Bot、项目与触发时间后手动启用。`,
+          message: `已导入自动化（${formatScheduleLabel(candidate.schedule, candidate.at, candidate.weekday, candidate.rrule)}），默认停用；请核对关联 Bot、项目与触发时间后手动启用。`,
         })
       } catch (error) {
         results.push({

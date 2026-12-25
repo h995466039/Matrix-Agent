@@ -588,7 +588,7 @@ Bot 工具可选 `files / images / checks / preview / write`，write 同时要�
 | `GET /studio/workflow-runs/:rid` | 规划阶段起可读 | `{runId,workflowId?,definitionVersion?,conversationId,state,revision,steps,summary?,error?}` |
 | `GET /studio/workflow-runs/:rid/events` | 按 `after` 补读 | `{items,nextAfter}`，事件含 `seq,runId,revision,kind,stepId?,attemptId?,time,text` |
 | `POST /studio/workflow-runs/:rid/actions` | `{revision,action,stepId?,attemptId?,message?,reason?}`。动作 message、retry、pause、resume、stop、approve、reject，逐步动作需当前步骤和尝试 | `{runId,revision,state}`，版本或尝试过期报 `409 VERSION_CONFLICT / ATTEMPT_STALE` |
-| `/studio/automations` 集合 | `{name,owner,spaceId,projectIds,instruction,schedule,at,weekday?,timeZone,enabled,precheck?,timeout,reuse}` | 含 `nextRunAt,lastRunAt`。定时类型 weekdays、daily、weekly、hourly、manual。按 IANA 时区计算 UTC 触发，手动或停用下一次为 null |
+| `/studio/automations` 集合 | `{name,owner,spaceId,projectIds,instruction,schedule,at?,weekday?,rrule?,dtstart?,timeZone,enabled,precheck?,timeout,reuse,retryMax?,retryBackoffSec?,sessionPermission?}` | 含 `nextRunAt,lastRunAt,rrule,dtstart,retryMax,retryBackoffSec,sessionPermission`。定时类型 weekdays、daily、weekly、hourly、manual、custom；custom 使用 RFC 5545 `rrule`（支持 YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、COUNT、UNTIL、BYDAY/BYMONTHDAY/BYMONTH/BYHOUR/BYMINUTE/BYSETPOS/WKST 等）与 `dtstart`，按 IANA 时区保持本地时间并处理 DST；手动或停用下一次为 null |
 | `POST /studio/automations/:automationId/runs` | `{expectedVersion,dryRun:true,previousRunId?}`，手动试跑与重跑跳过预检 | 202 `{runId,state}`。试跑生成预览记录，正式触发另验权限 |
 | `GET /studio/workflows/:wid/runs`、`GET /studio/automations/:automationId/runs` | 两类定义均可查运行列表，追加 `/:runId` 读详情，列表分页参数待定 | 记录 `definitionVersion,trigger,state,startedAt,endedAt,steps,error`，定时另给 `precheckResult,conversationId,turnId,reused` |
 

@@ -35,14 +35,15 @@ export const STUDIO_LSP_LIMITS = {
   diagnosticsTimeoutMs: 1_500,
 } as const
 
-export const STUDIO_LSP_LANGUAGES = ['python', 'go', 'rust', 'typescript', 'javascript'] as const
+export const STUDIO_LSP_LANGUAGES = ['python', 'java', 'go', 'rust', 'typescript', 'javascript'] as const
 export type StudioLspLanguage = (typeof STUDIO_LSP_LANGUAGES)[number]
-export type StudioLspServerLanguage = 'python' | 'go' | 'rust' | 'typescript'
+export type StudioLspServerLanguage = 'python' | 'java' | 'go' | 'rust' | 'typescript'
 export type StudioLspRequestMethod = 'completion' | 'hover' | 'definition'
 
 const EXTENSION_LSP_LANGUAGE: Record<string, StudioLspLanguage> = {
   py: 'python',
   pyi: 'python',
+  java: 'java',
   go: 'go',
   rs: 'rust',
   ts: 'typescript',
@@ -57,6 +58,7 @@ const EXTENSION_LSP_LANGUAGE: Record<string, StudioLspLanguage> = {
 
 const LANGUAGE_DISPLAY_NAME: Record<StudioLspLanguage, string> = {
   python: 'Python',
+  java: 'Java',
   go: 'Go',
   rust: 'Rust',
   typescript: 'TypeScript',
@@ -412,6 +414,7 @@ export function loadStudioLspScope(
 
 const OVERRIDE_ENV: Record<StudioLspServerLanguage, string> = {
   python: 'MATRIX_STUDIO_LSP_PYTHON_COMMAND',
+  java: 'MATRIX_STUDIO_LSP_JAVA_COMMAND',
   go: 'MATRIX_STUDIO_LSP_GO_COMMAND',
   rust: 'MATRIX_STUDIO_LSP_RUST_COMMAND',
   typescript: 'MATRIX_STUDIO_LSP_TS_COMMAND',
@@ -420,7 +423,12 @@ const OVERRIDE_ENV: Record<StudioLspServerLanguage, string> = {
 const DEFAULT_COMMANDS: Record<StudioLspServerLanguage, Array<{ command: string; args: string[] }>> = {
   python: [
     { command: 'pyright-langserver', args: ['--stdio'] },
+    { command: 'basedpyright-langserver', args: ['--stdio'] },
     { command: 'pylsp', args: [] },
+  ],
+  java: [
+    { command: 'jdtls', args: [] },
+    { command: 'jdt-language-server', args: [] },
   ],
   go: [{ command: 'gopls', args: [] }],
   rust: [{ command: 'rust-analyzer', args: [] }],
@@ -534,8 +542,12 @@ function commandVariants(base: string, env: NodeJS.ProcessEnv): string[] {
     .split(';')
     .map((ext) => ext.trim())
     .filter((ext) => ext.length > 0)
-  const variants = [base]
+  if (path.extname(base)) return [base]
+  // Prefer real Windows executables/shims (.cmd/.exe/.bat) over the
+  // extensionless POSIX shell shims that npm/pip also place next to them.
+  const variants: string[] = []
   for (const ext of extensions) variants.push(`${base}${ext}`)
+  variants.push(base)
   return variants
 }
 
@@ -668,8 +680,8 @@ function unsupportedLanguageError(relativePath: string): ApiError {
   return lspApiError(
     422,
     'LSP_UNSUPPORTED_LANGUAGE',
-    `无法为 ${relativePath} 识别受支持的语言服务器（支持 Python、Go、Rust、TypeScript/JavaScript）。`,
-    `No supported language server is available for ${relativePath} (supported: Python, Go, Rust, TypeScript/JavaScript).`,
+    `无法为 ${relativePath} 识别受支持的语言服务器（支持 Python、Java、Go、Rust、TypeScript/JavaScript）。`,
+    `No supported language server is available for ${relativePath} (supported: Python, Java, Go, Rust, TypeScript/JavaScript).`,
     { path: relativePath },
   )
 }
@@ -1271,6 +1283,18 @@ function normalizeHover(raw: unknown): StudioLspHover | null {
   return { contents, range: normalizeRange1Based(record.range) }
 }
 
+function documentUriIdentity(uri: string): string {
+  try {
+    if (uri.startsWith('file://')) {
+      const resolved = path.resolve(fileURLToPath(uri))
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    }
+  } catch {
+    // Fall back to the raw URI when it is not a valid file URL.
+  }
+  return uri
+}
+
 function normalizeDefinitions(
   raw: unknown,
   rootReal: string,
@@ -1300,8 +1324,14 @@ function normalizeDefinitions(
     let relativePath: string | null = null
     try {
       if (uri.startsWith('file://')) {
-        const absolute = fileURLToPath(uri)
-        const relative = path.relative(rootReal, absolute)
+        const absolute = path.resolve(fileURLToPath(uri))
+        let canonical = absolute
+        try {
+          canonical = fs.realpathSync.native(absolute)
+        } catch {
+          canonical = absolute
+        }
+        const relative = path.relative(rootReal, canonical)
         if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
           relativePath = relative.split(path.sep).join('/')
         }
@@ -1671,7 +1701,10 @@ class StudioLspSession {
     if (!params || typeof params !== 'object') return
     const record = params as Record<string, unknown>
     if (typeof record.uri !== 'string') return
-    const doc = this.docs.get(record.uri)
+    const recordIdentity = documentUriIdentity(record.uri)
+    const doc =
+      this.docs.get(record.uri) ??
+      [...this.docs.values()].find((entry) => documentUriIdentity(entry.uri) === recordIdentity)
     if (!doc) return
     const rawVersion = record.version
     const version =
@@ -1683,7 +1716,7 @@ class StudioLspSession {
     doc.publishedVersion = version
     doc.diagnostics = diagnostics
     for (const waiter of [...this.waiters]) {
-      if (waiter.uri !== record.uri || waiter.minVersion > version) continue
+      if (documentUriIdentity(waiter.uri) !== recordIdentity || waiter.minVersion > version) continue
       clearTimeout(waiter.timer)
       this.waiters = this.waiters.filter((entry) => entry !== waiter)
       waiter.resolve({ diagnostics, timedOut: false })
