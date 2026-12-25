@@ -431,7 +431,7 @@ try {
     await dialog.waitFor({ state: 'hidden' })
   }
 
-  // 7b. MCP with mcpClient=false only saves configuration; probe/sync/auth/call are disabled.
+  // 7b. MCP now runs a real controlled client; saved servers can be probed/synced/called.
   await page.locator('#hNav').getByRole('button', { name: /技能库/ }).first().click()
   const libraryDialog = page.locator('dialog#panel[open]')
   await libraryDialog.waitFor({ state: 'visible' })
@@ -443,18 +443,15 @@ try {
   const mcpDetailHeading = libraryDialog.getByRole('heading', { name: '验收 MCP 配置' })
   await mcpDetailHeading.waitFor({ state: 'visible' })
   const mcpText = await libraryDialog.locator('.lib-main').innerText()
-  assert.ok(mcpText.includes('仅保存配置，未接入会话工具'), `MCP disabled explanation missing: ${mcpText}`)
-  assert.ok(!mcpText.includes('当前会话可用'), `MCP mcpClient=false must not claim session availability: ${mcpText}`)
+  assert.ok(mcpText.includes('已配置，待检测/同步'), `MCP configured state missing: ${mcpText}`)
+  assert.ok(!mcpText.includes('仅保存配置，未接入会话工具'), `MCP should not claim config-only mode: ${mcpText}`)
+  assert.ok(mcpText.includes('检测连接') && mcpText.includes('同步工具'), `MCP controls missing: ${mcpText}`)
   const probeButtons = libraryDialog.getByRole('button', { name: '检测连接' })
   assert.ok((await probeButtons.count()) >= 1, 'MCP detail should render probe control')
-  for (let index = 0; index < (await probeButtons.count()); index += 1) {
-    assert.equal(await probeButtons.nth(index).isDisabled(), true, 'probe must be disabled when mcpClient=false')
-  }
+  assert.equal(await probeButtons.first().isDisabled(), false, 'probe must be enabled with real MCP client')
   const syncButtons = libraryDialog.getByRole('button', { name: '同步工具' })
   assert.ok((await syncButtons.count()) >= 1, 'MCP detail should render sync controls')
-  for (let index = 0; index < (await syncButtons.count()); index += 1) {
-    assert.equal(await syncButtons.nth(index).isDisabled(), true, 'sync must be disabled when mcpClient=false')
-  }
+  assert.equal(await syncButtons.first().isDisabled(), false, 'sync must be enabled with real MCP client')
   await page.keyboard.press('Escape')
   await libraryDialog.waitFor({ state: 'hidden' })
 

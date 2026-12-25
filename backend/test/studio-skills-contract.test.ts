@@ -211,25 +211,95 @@ test('Studio skills contract: discovery, source import, bindings and restarts pe
   }
 })
 
-test('Studio MCP contract: configured servers never spawn commands, contact URLs, fabricate tools or fake call results', async () => {
+test('Studio MCP contract: configured servers roundtrip real probe/sync/call, authorization and redaction', async () => {
   const root = makeTempDir('relay-studio-mcp-contract-')
   const instance = await createTestApp(root)
   let hits = 0
-  const listener = http.createServer((_request, response) => {
+  const methods: string[] = []
+  const listener = http.createServer((request, response) => {
     hits += 1
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end('{"jsonrpc":"2.0","id":1,"result":{}}')
+    const chunks: Buffer[] = []
+    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    request.on('end', () => {
+      let body: Record<string, any> = {}
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, any>
+      } catch {
+        body = {}
+      }
+      const method = typeof body.method === 'string' ? body.method : ''
+      if (method) methods.push(method)
+      if (method === 'notifications/initialized' || body.id === undefined) {
+        response.writeHead(202)
+        response.end()
+        return
+      }
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-session-id': 'contract-session',
+      })
+      if (method === 'initialize') {
+        response.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              protocolVersion: '2024-11-05',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'contract-http', version: '1.0.0' },
+            },
+          }),
+        )
+        return
+      }
+      if (method === 'tools/list') {
+        response.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: 'docs_lookup',
+                  description: 'Lookup docs',
+                  inputSchema: {
+                    type: 'object',
+                    properties: { query: { type: 'string' } },
+                    required: ['query'],
+                  },
+                },
+              ],
+            },
+          }),
+        )
+        return
+      }
+      if (method === 'tools/call') {
+        response.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: `docs:${String(body.params?.arguments?.query ?? '')} token=contract-secret-value`,
+                },
+              ],
+            },
+          }),
+        )
+        return
+      }
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Not found' } }))
+    })
   })
   await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
   const address = listener.address() as AddressInfo
   try {
     const capabilitiesRes = await inject(instance.app, 'GET', '/api/v1/studio/capabilities')
     assert.equal(capabilitiesRes.statusCode, 200, capabilitiesRes.body)
-    assert.equal(
-      capabilitiesRes.json().data.features.mcpClient,
-      false,
-      'this build exposes MCP configuration only (mcpClient=false)',
-    )
+    assert.equal(capabilitiesRes.json().data.features.mcpClient, true)
 
     const url = `http://127.0.0.1:${address.port}/mcp`
     const httpServerRes = await inject(
@@ -261,32 +331,79 @@ test('Studio MCP contract: configured servers never spawn commands, contact URLs
       { expectedVersion: renamedServer.version },
       idKey('mcp-http-probe'),
     )
-    assert.equal(probe.statusCode, 501, probe.body)
-    assert.equal(probe.json().error.code, 'CAPABILITY_UNSUPPORTED')
-    assert.equal(probe.json().error.details.reason, 'mcp_client_unavailable')
-    assert.equal(hits, 0, 'probe must not connect to the configured URL')
+    assert.equal(probe.statusCode, 200, probe.body)
+    assert.equal(probe.json().data.state, 'ok')
+    assert.equal(probe.json().data.toolsRevision, 1)
+    assert.equal(probe.json().data.connectionRevision, 1)
+    assert.equal(probe.json().data.tools.length, 1)
+    assert.equal(probe.json().data.tools[0].name, 'docs_lookup')
+    assert.equal(probe.json().data.tools[0].allowed, false)
+    assert.ok(hits > 0, 'probe connects to the configured URL')
+    assert.deepEqual(methods.slice(0, 3), ['initialize', 'notifications/initialized', 'tools/list'])
+
+    const serverAfterProbe = await inject(
+      instance.app,
+      'GET',
+      `/api/v1/studio/mcp-servers/${httpServer.id}`,
+    )
+    assert.equal(serverAfterProbe.statusCode, 200, serverAfterProbe.body)
+    assert.equal(serverAfterProbe.json().data.item.version, 3)
+    assert.equal(serverAfterProbe.json().data.item.toolsRevision, 1)
+    assert.equal(serverAfterProbe.json().data.item.tools.length, 1)
+    assert.equal(serverAfterProbe.json().data.item.allowed, false)
 
     const sync = await inject(
       instance.app,
       'POST',
       `/api/v1/studio/mcp-servers/${httpServer.id}/sync`,
-      { expectedVersion: renamedServer.version },
+      { expectedVersion: 3 },
       idKey('mcp-http-sync'),
     )
-    assert.equal(sync.statusCode, 501, sync.body)
-    assert.equal(hits, 0, 'sync must not connect to the configured URL')
+    assert.equal(sync.statusCode, 200, sync.body)
+    assert.equal(sync.json().data.state, 'ok')
+    assert.equal(sync.json().data.toolsRevision, 2)
+    assert.equal(sync.json().data.tools[0].allowed, false)
 
-    const httpAfter = await inject(
+    const authorized = await inject(
       instance.app,
-      'GET',
+      'PATCH',
       `/api/v1/studio/mcp-servers/${httpServer.id}`,
+      { expectedVersion: 4, toolsRevision: 2, allowed: ['docs_lookup'] },
+      idKey('mcp-http-authorize'),
     )
-    assert.equal(httpAfter.statusCode, 200, httpAfter.body)
-    assert.deepEqual(httpAfter.json().data.item.tools, [])
-    assert.equal(httpAfter.json().data.item.toolsRevision, 0)
-    assert.equal(httpAfter.json().data.item.allowed, false)
+    assert.equal(authorized.statusCode, 200, authorized.body)
+    assert.equal(authorized.json().data.item.version, 5)
+    assert.equal(authorized.json().data.item.tools[0].allowed, true)
 
     const marker = path.join(root, 'mcp-command-marker.txt')
+    const stdioScript = path.join(root, 'contract-stdio.cjs')
+    fs.writeFileSync(
+      stdioScript,
+      [
+        "const fs = require('node:fs')",
+        'fs.writeFileSync(process.argv[2], "executed")',
+        "let buffer = ''",
+        "process.stdin.setEncoding('utf8')",
+        "process.stdin.on('data', (chunk) => {",
+        '  buffer += chunk',
+        '  let index',
+        "  while ((index = buffer.indexOf('\\n')) !== -1) {",
+        '    const line = buffer.slice(0, index).trim()',
+        '    buffer = buffer.slice(index + 1)',
+        '    if (!line) continue',
+        '    let message',
+        '    try { message = JSON.parse(line) } catch { continue }',
+        "    if (message.method === 'initialize') {",
+        "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'contract-stdio', version: '1.0.0' } } }) + '\\n')",
+        "    } else if (message.method === 'tools/list') {",
+        "      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }) + '\\n')",
+        '    }',
+        '  }',
+        '})',
+        "process.stdin.on('end', () => process.exit(0))",
+      ].join('\n'),
+      'utf8',
+    )
     const stdioServerRes = await inject(
       instance.app,
       'POST',
@@ -295,7 +412,7 @@ test('Studio MCP contract: configured servers never spawn commands, contact URLs
         name: 'Marker stdio MCP',
         transport: 'stdio',
         command: process.execPath,
-        args: ['-e', `require("fs").writeFileSync(${JSON.stringify(marker)}, "executed")`],
+        args: [stdioScript, marker],
       },
       idKey('mcp-stdio'),
     )
@@ -308,39 +425,21 @@ test('Studio MCP contract: configured servers never spawn commands, contact URLs
       { expectedVersion: stdioServer.version },
       idKey('mcp-stdio-probe'),
     )
-    assert.equal(stdioProbe.statusCode, 501, stdioProbe.body)
-    assert.equal(stdioProbe.json().error.code, 'CAPABILITY_UNSUPPORTED')
-    assert.equal(fs.existsSync(marker), false, 'probe must not execute the configured command')
+    assert.equal(stdioProbe.statusCode, 200, stdioProbe.body)
+    assert.equal(stdioProbe.json().data.state, 'ok')
+    assert.equal(stdioProbe.json().data.toolsRevision, 1)
+    assert.equal(fs.existsSync(marker), true, 'probe really spawns the configured stdio command')
 
     const conversation = await createConversation(instance.app)
-    // Simulate a legacy row with an authorized tool to prove the call path
-    // still refuses to fabricate execution rather than returning 202/completed.
-    instance.services.db
-      .prepare('UPDATE studio_mcp_servers SET tools_json = ? WHERE id = ?')
-      .run(
-        JSON.stringify([
-          {
-            name: 'docs_lookup',
-            description: 'Legacy authorized tool',
-            inputSchema: {
-              type: 'object',
-              properties: { query: { type: 'string' } },
-              required: ['query'],
-            },
-            allowed: true,
-          },
-        ]),
-        httpServer.id,
-      )
-
+    const hitsBeforeCall = hits
     const call = await inject(
       instance.app,
       'POST',
       `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
       {
         serverId: httpServer.id,
-        expectedVersion: httpAfter.json().data.item.version,
-        toolsRevision: httpAfter.json().data.item.toolsRevision,
+        expectedVersion: 5,
+        toolsRevision: 2,
         tool: 'docs_lookup',
         arguments: { query: 'hello', simulate: 'unknown' },
         target: AGENT_TARGET,
@@ -348,14 +447,17 @@ test('Studio MCP contract: configured servers never spawn commands, contact URLs
       },
       idKey('mcp-call'),
     )
-    assert.equal(call.statusCode, 501, call.body)
-    assert.equal(call.json().error.code, 'CAPABILITY_UNSUPPORTED')
-    assert.equal(call.json().data, undefined)
-    assert.equal(hits, 0, 'call must not contact the configured URL')
+    assert.equal(call.statusCode, 202, call.body)
+    const callData = call.json().data
+    assert.equal(callData.state, 'completed')
+    assert.match(callData.preview, /docs:hello/)
+    assert.equal(callData.preview.includes('contract-secret-value'), false)
+    assert.match(callData.preview, /token=\*\*\*/)
+    assert.ok(hits > hitsBeforeCall, 'call really contacts the configured URL')
     const callRows = instance.services.db
       .prepare('SELECT COUNT(*) AS count FROM studio_mcp_calls')
       .get() as { count: number }
-    assert.equal(Number(callRows.count), 0, 'failed unavailable call must not be persisted as completed')
+    assert.equal(Number(callRows.count), 1)
 
     const forbidden = await inject(
       instance.app,
@@ -363,8 +465,8 @@ test('Studio MCP contract: configured servers never spawn commands, contact URLs
       `/api/v1/studio/conversations/${conversation.id}/mcp-calls`,
       {
         serverId: httpServer.id,
-        expectedVersion: httpAfter.json().data.item.version,
-        toolsRevision: httpAfter.json().data.item.toolsRevision,
+        expectedVersion: 5,
+        toolsRevision: 2,
         tool: 'issue_lookup',
         arguments: { query: 'hello' },
         target: AGENT_TARGET,

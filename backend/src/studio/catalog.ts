@@ -51,9 +51,9 @@ export const STUDIO_FEATURES: StudioFeatures = {
   automations: true,
   skills: true,
   // Real local executors are wired for terminal, browser, SSH, workspace
-  // editing, Git and tool excerpts. MCP client execution and conversation
-  // fork/worktree executors are still unavailable.
-  mcpClient: false,
+  // editing, Git, tool excerpts and controlled stdio/HTTP MCP clients.
+  // Conversation fork/worktree executors are still unavailable.
+  mcpClient: true,
   terminal: true,
   ssh: true,
   // Git status/diff/history are real read-only operations.

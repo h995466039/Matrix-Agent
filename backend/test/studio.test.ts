@@ -169,7 +169,7 @@ test('GET /api/v1/studio/capabilities reports protocol 1, reply feature, limits 
   assert.equal(data.features.visionInput, true)
   assert.equal(data.features.git, true, 'real read-only Git tools remain enabled')
   assert.equal(data.features.fork, false, 'fork has no real executor yet')
-  assert.equal(data.features.mcpClient, false, 'MCP client execution is unavailable')
+  assert.equal(data.features.mcpClient, true, 'real controlled MCP client execution is enabled')
   assert.equal(data.features.terminal, true, 'real local terminal executor is enabled')
   assert.equal(data.features.ssh, true, 'real SSH host/session/forward routes are enabled')
   assert.equal(data.features.browser, true, 'real isolated browser executor is enabled')

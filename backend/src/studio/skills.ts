@@ -7,6 +7,15 @@ import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import type { StudioTargetKey, StudioTargetKind } from '../types/studio.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import {
+  fetchMcpTools,
+  invokeMcpTool,
+  McpClientError,
+  resolveMcpCredential,
+  type McpToolCallResult,
+  type McpToolDescriptor,
+  type McpTransportConfig,
+} from './mcp-client.js'
 
 /* -------------------------------------------------------------------------- */
 /* Schema                                                                     */
@@ -719,28 +728,20 @@ function validateHttpUrl(raw: string): string {
   return value
 }
 
-function mcpClientUnavailable(
-  serverId: string,
-  transport: 'stdio' | 'http',
-  action: string,
-): ApiError {
-  return new ApiError(
-    501,
-    'CAPABILITY_UNSUPPORTED',
-    `MCP 服务器 ${serverId} 的配置已保存，但当前未接入受控 MCP 客户端，无法执行${action}。`,
-    `MCP server ${serverId} is configured, but no controlled MCP client is connected; ${action} is unavailable.`,
-    {
-      serverId,
-      transport,
-      configured: true,
-      connected: false,
-      reason: 'mcp_client_unavailable',
-      action,
-    },
-  )
-}
-
 const REDACTED = '***'
+const MCP_DEFAULT_TIMEOUT_MS = 5_000
+const MCP_MIN_TIMEOUT_MS = 50
+const MCP_MAX_TIMEOUT_MS = 60_000
+const MCP_PREVIEW_MAX_CHARS = 16_000
+const MCP_ERROR_MAX_CHARS = 1_000
+
+function mcpTimeoutMs(): number {
+  const raw = Number(process.env.MATRIX_STUDIO_MCP_TIMEOUT_MS)
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.min(Math.max(Math.trunc(raw), MCP_MIN_TIMEOUT_MS), MCP_MAX_TIMEOUT_MS)
+  }
+  return MCP_DEFAULT_TIMEOUT_MS
+}
 
 export function redactMcpExcerpt(text: string): string {
   let output = text.replace(/\bsk-[A-Za-z0-9][A-Za-z0-9_-]*/g, REDACTED)
@@ -757,6 +758,105 @@ export function redactMcpExcerpt(text: string): string {
     `$1$2${REDACTED}`,
   )
   return output
+}
+
+function sanitizeMcpText(text: string, secrets: string[] = []): string {
+  let output = text
+  for (const secret of secrets) {
+    if (typeof secret !== 'string' || secret.length < 4) continue
+    output = output.split(secret).join(REDACTED)
+  }
+  return redactMcpExcerpt(output)
+}
+
+function truncateMcpText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars)}\n…`
+}
+
+function stringifyMcpValue(value: unknown): string {
+  if (typeof value === 'string') return value
+  try {
+    const serialized = JSON.stringify(value)
+    return typeof serialized === 'string' ? serialized : String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function formatMcpToolResult(result: McpToolCallResult): string {
+  const parts: string[] = []
+  if (Array.isArray(result.content)) {
+    for (const item of result.content) {
+      if (typeof item === 'string') {
+        parts.push(item)
+        continue
+      }
+      if (item && typeof item === 'object') {
+        const record = item as Record<string, unknown>
+        if (record.type === 'text' && typeof record.text === 'string') {
+          parts.push(record.text)
+          continue
+        }
+        if (
+          record.type === 'resource' &&
+          record.resource &&
+          typeof record.resource === 'object' &&
+          typeof (record.resource as Record<string, unknown>).text === 'string'
+        ) {
+          parts.push((record.resource as Record<string, unknown>).text as string)
+          continue
+        }
+        if (typeof record.text === 'string') {
+          parts.push(record.text)
+          continue
+        }
+        parts.push(stringifyMcpValue(record))
+        continue
+      }
+      if (item !== null && item !== undefined) parts.push(String(item))
+    }
+  } else if (typeof result.content === 'string') {
+    parts.push(result.content)
+  }
+  if (parts.length === 0 && result.structuredContent !== undefined) {
+    parts.push(stringifyMcpValue(result.structuredContent))
+  }
+  if (parts.length === 0) {
+    parts.push(stringifyMcpValue(result.raw ?? {}))
+  }
+  return parts.join('\n')
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((entry) => stableJson(entry)).join(',')}]`
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(',')}}`
+  }
+  const serialized = JSON.stringify(value)
+  return typeof serialized === 'string' ? serialized : 'null'
+}
+
+function mergeMcpTools(previousTools: StudioMcpTool[], remoteTools: McpToolDescriptor[]): StudioMcpTool[] {
+  const previousByName = new Map(previousTools.map((tool) => [tool.name, tool]))
+  return remoteTools.map((tool) => {
+    const previous = previousByName.get(tool.name)
+    const allowed = Boolean(
+      previous &&
+        previous.allowed &&
+        stableJson(previous.inputSchema) === stableJson(tool.inputSchema),
+    )
+    return {
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      allowed,
+    }
+  })
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1776,19 +1876,60 @@ export class StudioSkillsService {
     return { removed: true }
   }
 
-  private assertCredentialUsable(row: StudioMcpServerRow): void {
-    if ((row.credential_ref ?? null) === 'missing') {
+  private assertCredentialUsable(row: StudioMcpServerRow): string | undefined {
+    const resolved = resolveMcpCredential(row.credential_ref ?? null)
+    if (resolved.state === 'missing') {
       throw new ApiError(
         422,
         'MCP_CREDENTIAL_MISSING',
-        `MCP 服务器 ${row.id} 缺少凭据。`,
-        `MCP server ${row.id} is missing its credential.`,
-        { serverId: row.id, credentialState: 'missing' },
+        `MCP 服务器 ${row.id} 缺少可用凭据。`,
+        `MCP server ${row.id} is missing a usable credential.`,
+        { serverId: row.id, credentialState: 'missing', reason: resolved.reason },
       )
     }
+    return resolved.state === 'ready' ? resolved.token : undefined
   }
 
-  refreshMcpServer(serverId: string, expectedVersion: number) {
+  private mcpTransportConfig(row: StudioMcpServerRow, token?: string): McpTransportConfig {
+    if (row.transport === 'stdio') {
+      const command = typeof row.command === 'string' ? row.command.trim() : ''
+      if (!command) {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `MCP 服务器 ${row.id} 缺少 stdio 启动命令。`,
+          `MCP server ${row.id} is missing its stdio command.`,
+          { serverId: row.id, transport: row.transport },
+        )
+      }
+      const args = parseJson<unknown>(row.args_json, [])
+      const safeArgs = Array.isArray(args)
+        ? args.filter((value): value is string => typeof value === 'string')
+        : []
+      return { transport: 'stdio', command, args: safeArgs }
+    }
+    const url = validateHttpUrl(row.url ?? '')
+    return { transport: 'http', url, ...(token ? { token } : {}) }
+  }
+
+  private mcpUnreachableError(row: StudioMcpServerRow, error: unknown): ApiError {
+    const reason = error instanceof McpClientError ? error.code : 'MCP_UNREACHABLE'
+    return new ApiError(
+      502,
+      'MCP_UNREACHABLE',
+      `MCP 服务器 ${row.id} 连接失败（${reason}）。`,
+      `MCP server ${row.id} could not be reached (${reason}).`,
+      {
+        serverId: row.id,
+        transport: row.transport,
+        connected: false,
+        reason,
+        retryable: true,
+      },
+    )
+  }
+
+  async refreshMcpServer(serverId: string, expectedVersion: number) {
     const row = this.requireServerRow(serverId)
     if (Number(expectedVersion) !== Number(row.version)) {
       throw versionConflict('MCP 服务器', serverId, Number(expectedVersion), Number(row.version))
@@ -1802,11 +1943,57 @@ export class StudioSkillsService {
         { serverId, state: 'disabled' },
       )
     }
-    this.assertCredentialUsable(row)
-    // No mature, controlled MCP client is wired into this backend yet. Keep the
-    // saved configuration intact and report the gap explicitly instead of
-    // fabricating tools or claiming a successful probe/sync.
-    throw mcpClientUnavailable(serverId, row.transport, '连接探测或工具同步')
+    const token = this.assertCredentialUsable(row)
+    const config = this.mcpTransportConfig(row, token)
+    let remoteTools: McpToolDescriptor[]
+    try {
+      remoteTools = await fetchMcpTools(config, { timeoutMs: mcpTimeoutMs() })
+    } catch (error) {
+      throw this.mcpUnreachableError(row, error)
+    }
+
+    const current = this.requireServerRow(serverId)
+    if (Number(expectedVersion) !== Number(current.version)) {
+      throw versionConflict('MCP 服务器', serverId, Number(expectedVersion), Number(current.version))
+    }
+    if (Number(current.enabled) !== 1) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `MCP 服务器 ${serverId} 已停用，不能探测或同步。`,
+        `MCP server ${serverId} is disabled and cannot be probed or synced.`,
+        { serverId, state: 'disabled' },
+      )
+    }
+
+    const previousTools = parseTools(current.tools_json)
+    const nextTools = mergeMcpTools(previousTools, remoteTools)
+    const now = nowIso()
+    const nextVersion = Number(current.version) + 1
+    const nextToolsRevision = Number(current.tools_revision) + 1
+    this.database
+      .prepare(
+        `UPDATE studio_mcp_servers
+         SET version = ?, tools_revision = ?, tools_json = ?, updated_at = ?
+         WHERE id = ? AND version = ?`,
+      )
+      .run(
+        nextVersion,
+        nextToolsRevision,
+        JSON.stringify(nextTools),
+        now,
+        serverId,
+        Number(current.version),
+      )
+    const updated = this.requireServerRow(serverId)
+    return {
+      state: 'ok' as const,
+      checkedAt: now,
+      reason: null,
+      connectionRevision: Number(updated.connection_revision),
+      toolsRevision: Number(updated.tools_revision),
+      tools: parseTools(updated.tools_json),
+    }
   }
 
   /* ------------------------------- MCP calls ------------------------------ */
@@ -1827,7 +2014,7 @@ export class StudioSkillsService {
     return row
   }
 
-  createMcpCall(conversationId: string, body: CreateMcpCallInput) {
+  async createMcpCall(conversationId: string, body: CreateMcpCallInput) {
     const conversation = requireStudioConversationRow(this.database, conversationId)
     if (conversation.state !== 'active' && conversation.state !== 'paused') {
       throw new ApiError(
@@ -1950,9 +2137,117 @@ export class StudioSkillsService {
       )
     }
 
-    // Tool authorization and scope are still validated above, but without a
-    // controlled MCP client no call may be executed or recorded as completed.
-    throw mcpClientUnavailable(server.id, server.transport, '工具调用')
+    const token = this.assertCredentialUsable(server)
+    const config = this.mcpTransportConfig(server, token)
+    const callId = makeId('MCPCALL')
+    const startedAt = nowIso()
+    this.database
+      .prepare(
+        `INSERT INTO studio_mcp_calls(
+          id, cid, server_id, call_id, expected_server_version, tools_revision,
+          connection_revision, tool, arguments_json, target_json, project_ids_json,
+          state, revision, preview, error_json, created_at, updated_at, completed_at
+        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'running', 1, NULL, NULL, ?, ?, NULL)`,
+      )
+      .run(
+        callId,
+        conversationId,
+        server.id,
+        Number(server.version),
+        Number(server.tools_revision),
+        Number(server.connection_revision),
+        body.tool,
+        JSON.stringify(body.arguments),
+        JSON.stringify(body.target),
+        JSON.stringify(projectIds),
+        startedAt,
+        startedAt,
+      )
+
+    let state: 'completed' | 'failed' | 'unknown' = 'failed'
+    let preview: string | null = null
+    let errorPayload: Record<string, unknown> | null = null
+    const secrets = token ? [token] : []
+    try {
+      const result = await invokeMcpTool(config, body.tool, body.arguments, {
+        timeoutMs: mcpTimeoutMs(),
+      })
+      const safeText = truncateMcpText(
+        sanitizeMcpText(formatMcpToolResult(result), secrets),
+        MCP_PREVIEW_MAX_CHARS,
+      )
+      const nextPreview = safeText.length > 0 ? safeText : null
+      if (result.isError) {
+        state = 'failed'
+        preview = nextPreview
+        errorPayload = {
+          code: 'MCP_TOOL_ERROR',
+          message: truncateMcpText(
+            safeText || 'MCP tool returned an error.',
+            MCP_ERROR_MAX_CHARS,
+          ),
+        }
+      } else {
+        state = 'completed'
+        preview = nextPreview
+      }
+    } catch (error) {
+      if (error instanceof McpClientError) {
+        if (error.code === 'MCP_RPC_ERROR') {
+          state = 'failed'
+          const message = truncateMcpText(
+            sanitizeMcpText(error.rpcMessage ?? error.message, secrets),
+            MCP_ERROR_MAX_CHARS,
+          )
+          errorPayload = {
+            code: 'MCP_RPC_ERROR',
+            message,
+            ...(typeof error.rpcCode === 'number' ? { rpcCode: error.rpcCode } : {}),
+          }
+        } else if (error.ambiguous) {
+          state = 'unknown'
+          errorPayload = {
+            code: error.code,
+            message: truncateMcpText(
+              sanitizeMcpText(error.message, secrets),
+              MCP_ERROR_MAX_CHARS,
+            ),
+          }
+        } else {
+          state = 'failed'
+          errorPayload = {
+            code: error.code,
+            message: truncateMcpText(
+              sanitizeMcpText(error.message, secrets),
+              MCP_ERROR_MAX_CHARS,
+            ),
+          }
+        }
+      } else {
+        state = 'failed'
+        errorPayload = {
+          code: 'MCP_CALL_FAILED',
+          message: 'MCP tool call failed.',
+        }
+      }
+    }
+
+    const completedAt = nowIso()
+    this.database
+      .prepare(
+        `UPDATE studio_mcp_calls
+         SET state = ?, preview = ?, error_json = ?, updated_at = ?, completed_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        state,
+        preview,
+        errorPayload ? JSON.stringify(errorPayload) : null,
+        completedAt,
+        completedAt,
+        callId,
+      )
+    return this.getMcpCall(conversationId, callId)
   }
 
   getMcpCall(conversationId: string, callId: string) {

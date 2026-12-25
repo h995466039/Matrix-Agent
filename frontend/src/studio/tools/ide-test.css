@@ -1,0 +1,341 @@
+/* Local styles for IdeTestPanel (Studio "测试与调试" card).
+ * Scoped under .ide-panel; layout/buttons/pills reuse tools.css and colors
+ * come from prototype.css tokens so dark and light themes both work. */
+
+.ide-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ide-panel .ide-location {
+  gap: 6px 8px;
+}
+
+.ide-panel .ide-pick {
+  max-width: 100%;
+}
+
+.ide-panel .ide-pick .mt-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.ide-panel .ide-run-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ide-panel .ide-run-row .ide-pick {
+  flex: 1 1 190px;
+  min-width: 0;
+}
+
+.ide-panel .ide-run-row .mt-btn {
+  flex: 0 0 auto;
+}
+
+.ide-panel .ide-command {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dark) 72%, var(--panel));
+  color: var(--text);
+  font: 11.5px/1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ide-panel .ide-run-meta {
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ide-panel .ide-run-meta .ide-command {
+  display: inline-block;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.ide-panel .ide-btn-sm {
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.ide-panel .ide-inspector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ide-panel .ide-inspector > span {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ide-panel .ide-console {
+  display: block;
+  margin: 0;
+  padding: 9px 10px;
+  min-height: 64px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--dark);
+  color: var(--text);
+  font: 11.5px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 2;
+  overscroll-behavior: contain;
+}
+
+.ide-panel .ide-console:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ide-panel .ide-history {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  list-style: none;
+}
+
+.ide-panel .ide-history__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+}
+
+.ide-panel .ide-history__item:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.ide-panel .ide-history__item.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--fg);
+}
+
+.ide-panel .ide-history__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ide-panel .ide-history__kind {
+  color: var(--muted);
+  font: 600 10.5px/1.4 var(--mono);
+}
+
+.ide-panel .ide-history__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.ide-panel .ide-history__meta {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ide-panel .ide-more {
+  min-width: 0;
+}
+
+.ide-panel .ide-more > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.ide-panel .ide-more > summary:hover {
+  color: var(--fg);
+  background: transparent;
+}
+
+.ide-panel .ide-more > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.ide-panel .ide-more[open] > summary {
+  margin-bottom: 7px;
+  color: var(--fg);
+}
+
+.ide-panel .ide-more > summary > svg {
+  transition: transform 0.16s var(--ease);
+}
+
+.ide-panel .ide-more[open] > summary > svg {
+  transform: rotate(180deg);
+}
+
+.ide-panel .ide-custom[open] > summary > svg {
+  transform: none;
+}
+
+.ide-panel .ide-limitations {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ide-panel .ide-limitations li {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.ide-panel .ide-custom__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  min-width: 0;
+  list-style: none;
+}
+
+.ide-panel .ide-custom__item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.ide-panel .ide-custom__name {
+  min-width: 0;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ide-panel .ide-custom__item .ide-command {
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.ide-panel .ide-custom__form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.ide-panel .ide-custom__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.ide-panel .ide-field-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.ide-panel .ide-textarea {
+  height: auto;
+  min-height: 64px;
+  padding: 6px 9px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* Narrow workbench/phone widths: controls stack instead of overflowing. */
+@container mt (max-width: 420px) {
+  .ide-panel .ide-run-row .ide-pick {
+    flex-basis: 100%;
+  }
+
+  .ide-panel .ide-run-row .mt-btn {
+    flex: 1 1 auto;
+  }
+
+  .ide-panel .ide-custom__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 520px) {
+  .ide-panel .ide-run-row .ide-pick {
+    flex-basis: 100%;
+  }
+
+  .ide-panel .ide-run-row .mt-btn {
+    flex: 1 1 auto;
+  }
+
+  .ide-panel .ide-custom__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ide-panel *,
+  .ide-panel *::before,
+  .ide-panel *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}

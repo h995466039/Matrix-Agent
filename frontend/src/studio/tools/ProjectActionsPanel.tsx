@@ -33,6 +33,7 @@ import {
   useToolToast,
   type PillTone,
 } from './shared'
+import IdeTestPanel from './IdeTestPanel'
 
 export interface ProjectActionsPanelProps {
   conversationId: string | null
@@ -417,27 +418,8 @@ function ProjectActionsInner({
           </form>
 
           <Notice tone="warn">
-            当前部署未配置受控测试、预览与写入执行器：运行检查、启动预览、修改和撤销不可用，后端会拒绝并提示。请通过工程任务执行受控测试、预览和修改。
+            受管项目动作的写入执行器未配置：修改和撤销不可用，后端会拒绝并提示。测试与调试请使用下方“测试与调试”面板（真实本地进程，不写入会话回执）。
           </Notice>
-
-          <div className="mt-row">
-            <button
-              type="button"
-              className="mt-btn"
-              disabled
-              title="当前部署未配置受控测试执行器，请通过工程任务运行受控检查。"
-            >
-              <FileText size={14} aria-hidden="true" /> 运行检查（不可用）
-            </button>
-            <button
-              type="button"
-              className="mt-btn"
-              disabled
-              title="当前部署未配置受控预览执行器，请通过工程任务启动受控预览。"
-            >
-              <FileText size={14} aria-hidden="true" /> 启动预览（不可用）
-            </button>
-          </div>
 
           <div className="mt-divider" role="separator" />
 
@@ -461,6 +443,14 @@ function ProjectActionsInner({
             <small className="mt-muted">修改与撤销需要受控写入执行器，请通过工程任务执行。</small>
           </div>
         </section>
+
+        <IdeTestPanel
+          conversationId={conversationId}
+          projectId={projectId}
+          projectCode={projectCode}
+          readOnly={replayAt !== null}
+          onChanged={onChanged}
+        />
 
         {receipt ? <ReceiptCard receipt={receipt} /> : null}
       </div>

@@ -629,7 +629,7 @@ test('Studio skills: CRUD, builtin protection, scope availability and validateSk
   void importedItem
 })
 
-test('Studio MCP servers: configuration CRUD, scope, versioning and explicit unconnected-client errors', async context => {
+test('Studio MCP servers: configuration CRUD, scope, versioning and credential/connection failures', async context => {
   const { instance, app } = await setup('relay-studio-mcp-servers-')
   context.after(instance.close)
 
@@ -706,11 +706,9 @@ test('Studio MCP servers: configuration CRUD, scope, versioning and explicit unc
     { expectedVersion: 1 },
     probeKey,
   )
-  assert.equal(probe.statusCode, 501, probe.body)
-  assert.equal(probe.json().error.code, 'CAPABILITY_UNSUPPORTED')
-  assert.equal(probe.json().error.details.configured, true)
-  assert.equal(probe.json().error.details.connected, false)
-  assert.equal(probe.json().error.details.reason, 'mcp_client_unavailable')
+  assert.equal(probe.statusCode, 422, probe.body)
+  assert.equal(probe.json().error.code, 'MCP_CREDENTIAL_MISSING')
+  assert.equal(probe.json().error.details.credentialState, 'missing')
   assert.equal(probe.json().data, undefined)
 
   const probeReplay = await inject(
@@ -720,7 +718,7 @@ test('Studio MCP servers: configuration CRUD, scope, versioning and explicit unc
     { expectedVersion: 1 },
     probeKey,
   )
-  assert.equal(probeReplay.statusCode, 501, probeReplay.body)
+  assert.equal(probeReplay.statusCode, 422, probeReplay.body)
 
   const serverAfterProbe = await inject(app, 'GET', `/api/v1/studio/mcp-servers/${server.id}`)
   assert.equal(serverAfterProbe.statusCode, 200, serverAfterProbe.body)
@@ -736,8 +734,8 @@ test('Studio MCP servers: configuration CRUD, scope, versioning and explicit unc
     { expectedVersion: 1 },
     idKey('mcp-sync'),
   )
-  assert.equal(sync.statusCode, 501, sync.body)
-  assert.equal(sync.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(sync.statusCode, 422, sync.body)
+  assert.equal(sync.json().error.code, 'MCP_CREDENTIAL_MISSING')
 
   const unknownAllowed = await inject(
     app,
@@ -867,8 +865,10 @@ test('Studio MCP servers: configuration CRUD, scope, versioning and explicit unc
     { expectedVersion: 1 },
     idKey('mcp-stdio-probe'),
   )
-  assert.equal(stdioProbe.statusCode, 501, stdioProbe.body)
-  assert.equal(stdioProbe.json().error.code, 'CAPABILITY_UNSUPPORTED')
+  assert.equal(stdioProbe.statusCode, 502, stdioProbe.body)
+  assert.equal(stdioProbe.json().error.code, 'MCP_UNREACHABLE')
+  assert.equal(typeof stdioProbe.json().error.details.reason, 'string')
+  assert.equal(stdioProbe.json().data, undefined)
 
   const argsChange = await inject(
     app,

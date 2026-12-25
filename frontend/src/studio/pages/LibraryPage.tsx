@@ -31,6 +31,7 @@ import {
   Search,
   Pencil,
   Sparkles,
+  Store,
   Tag,
   Terminal,
   Trash2,
@@ -55,6 +56,9 @@ import { useActiveProjection, useStudio, useStudioActions } from '../store'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
 import { planSkillInsertion } from '../conversation/skillDraft'
 import { PageDialog, Pill, PrefSwitch, formatDateTime } from './ui'
+import PluginsMarketplace from './PluginsMarketplace'
+
+type LibrarySection = 'skills' | 'mcp' | 'plugins'
 
 const ORIGIN_LABELS: Record<string, string> = {
   builtin: '内置',
@@ -276,7 +280,7 @@ export default function LibraryPage() {
   const skillsEnabled = capabilities?.features?.skills !== false
   const mcpEnabled = capabilities?.features?.mcpClient !== false
 
-  const [section, setSection] = useState<'skills' | 'mcp'>('skills')
+  const [section, setSection] = useState<LibrarySection>('skills')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
 
@@ -526,7 +530,7 @@ export default function LibraryPage() {
 
   /* ------------------------------ navigation ------------------------------- */
 
-  const switchSection = (next: 'skills' | 'mcp') => {
+  const switchSection = (next: LibrarySection) => {
     if (next === section) return
     setSection(next)
     setQuery('')
@@ -539,6 +543,10 @@ export default function LibraryPage() {
     setMcpFormError('')
     setCallState(null)
     setDeleteTarget(null)
+    // Keep the skill/MCP lists fresh after plugin marketplace installs, toggles
+    // or uninstalls changed rows in the shared tables.
+    if (next === 'skills') void loadSkills(true)
+    if (next === 'mcp') void loadMcp(true)
   }
 
   const changeFilter = (next: string) => {
@@ -553,6 +561,7 @@ export default function LibraryPage() {
 
   const refreshCurrent = () => {
     setRevealTick((tick) => tick + 1)
+    if (section === 'plugins') return
     if (section === 'skills') {
       if (filter === 'discover') void loadDiscover()
       else void loadSkills(true)
@@ -1222,6 +1231,7 @@ export default function LibraryPage() {
       : '刷新配置'
 
   const renderIndex = (): ReactNode => {
+    if (section === 'plugins') return null
     if (section === 'skills') {
       if (!skillsEnabled) {
         return (
@@ -1966,7 +1976,7 @@ export default function LibraryPage() {
         <small className="lib-note muted">
           stdio 参数以空格分隔，包含空格的参数请用引号包裹。
           {mcpEnabled
-            ? '当前仅保存服务器配置：受控 MCP 客户端尚未接通，不会执行启动命令、连接 URL 或生成工具。'
+            ? '保存后不会自动连接；请在详情中点击「检测连接」或「同步工具」执行真实 MCP 握手并获取工具（stdio 会启动所填命令，HTTP 会访问所填 URL）。'
             : '当前 mcpClient=false：仅保存配置，未接入会话工具；仍可保存服务器配置，但不会执行启动命令、连接 URL 或生成工具。'}
         </small>
       </div>
@@ -1975,7 +1985,7 @@ export default function LibraryPage() {
           {mcpBusy === 'create'
             ? '正在保存配置…'
             : mcpEnabled
-              ? '保存后可在详情中查看配置状态；客户端未接通时检测与调用不会执行。'
+              ? '保存后可在详情中检测连接、同步工具并授权调用；stdio 服务器会启动配置的命令，HTTP 服务器会访问配置的地址。'
               : '当前 mcpClient=false：仅保存配置，未接入会话工具；检测、同步、授权与调用均禁用。'}
         </small>
         <button
@@ -2108,7 +2118,7 @@ export default function LibraryPage() {
             </p>
           ) : !connected ? (
             <p className="cat-notice warn" role="status">
-              当前仅保存服务器配置：受控 MCP 客户端尚未接通，检测或同步不会生成工具，调用不会执行，也不会执行启动命令或访问该 URL。
+              尚未检测连接或尚未同步工具：点击「检测连接」或「同步工具」执行真实 MCP 握手并生成工具列表；连接失败会显示真实错误。
             </p>
           ) : null}
 
@@ -2126,7 +2136,9 @@ export default function LibraryPage() {
                 : server.enabled
                   ? server.available === false
                     ? '当前会话不可用'
-                    : '当前会话可用'
+                    : connected
+                      ? '已连接，可调用已授权工具'
+                      : '已配置，待检测/同步'
                   : ''}
             </span>
             <span className="flex" />
@@ -2478,17 +2490,20 @@ export default function LibraryPage() {
   }
 
   const revealKey =
-    section === 'skills'
-      ? editor && editorOpen
-        ? 'skill-editor'
-        : filter === 'discover'
-          ? `discover-${selectedCandidate?.candidateId ?? 'none'}`
-          : `skill-${selectedSkill?.id ?? 'none'}-${filter}`
-      : mcpEditor
-        ? 'mcp-editor'
-        : `mcp-${selectedServer?.id ?? 'none'}-${filter}`
+    section === 'plugins'
+      ? 'plugins'
+      : section === 'skills'
+        ? editor && editorOpen
+          ? 'skill-editor'
+          : filter === 'discover'
+            ? `discover-${selectedCandidate?.candidateId ?? 'none'}`
+            : `skill-${selectedSkill?.id ?? 'none'}-${filter}`
+        : mcpEditor
+          ? 'mcp-editor'
+          : `mcp-${selectedServer?.id ?? 'none'}-${filter}`
 
   const renderMain = (): ReactNode => {
+    if (section === 'plugins') return <PluginsMarketplace />
     if (section === 'skills') {
       if (editor && editorOpen) return renderSkillEditor(editor)
       if (filter === 'discover') return renderCandidateDetail()
@@ -2502,13 +2517,16 @@ export default function LibraryPage() {
     <PageDialog className="skill-library" labelledBy="prefTitle" title="技能库">
       <div className="modal-body">
         <div className="lib-shell">
-          <nav className="lib-nav" aria-label="技能库">
+          <nav
+            className={`lib-nav${section === 'plugins' ? ' lib-nav--plugins' : ''}`}
+            aria-label="技能库"
+          >
             <button type="button" className="lib-return" onClick={actions.closePage}>
               <ArrowLeft size={16} />
               返回工作区
               <kbd>Esc</kbd>
             </button>
-            <div className="lib-tabs" role="group" aria-label="技能库分类">
+            <div className="lib-tabs lib-tabs--three" role="group" aria-label="技能库分类">
               <button
                 type="button"
                 aria-pressed={section === 'skills'}
@@ -2525,92 +2543,128 @@ export default function LibraryPage() {
                 <Plug size={16} />
                 MCP 服务器
               </button>
-            </div>
-            <label className="pref-search">
-              <Search size={16} />
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={section === 'skills' ? '搜索技能或命令' : '搜索服务器或工具'}
-                aria-label={section === 'skills' ? '搜索技能或命令' : '搜索服务器或工具'}
-                autoComplete="off"
-              />
-            </label>
-            <div className="lib-filters">
-              <select
-                value={filter}
-                onChange={(event) => changeFilter(event.target.value)}
-                aria-label="筛选范围"
-              >
-                {(section === 'skills' ? SKILL_FILTERS : MCP_FILTERS).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
               <button
                 type="button"
-                className="icon"
-                aria-label={refreshTitle}
-                title={refreshTitle}
-                onClick={refreshCurrent}
-                disabled={filteredIndexBusy}
+                aria-pressed={section === 'plugins'}
+                onClick={() => switchSection('plugins')}
               >
-                <RefreshCw size={15} className={filteredIndexBusy ? 'page-spin' : undefined} />
+                <Store size={16} />
+                插件市场
               </button>
-              {!conversationId ? <small className="page-inline-note">未打开会话</small> : null}
             </div>
-            <div
-              className="lib-index"
-              aria-label={section === 'skills' ? '技能目录' : 'MCP 服务器目录'}
-            >
-              {renderIndex()}
-            </div>
-            {section === 'skills' && editor && !editorOpen ? (
-              <button
-                type="button"
-                className="lib-resume"
-                onClick={() => setEditorOpen(true)}
-              >
-                <Pencil size={15} />
-                继续编辑草稿
-              </button>
-            ) : null}
-            <div className="lib-add">
-              {section === 'skills' ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => openSkillEditor('source')}
-                    disabled={!skillsEnabled || !!busy}
-                  >
-                    <Upload size={15} />
-                    导入 .md
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => openSkillEditor('form')}
-                    disabled={!skillsEnabled || !!busy}
-                  >
-                    <Plus size={15} />
-                    新建技能
-                  </button>
-                </>
-              ) : (
+            {section === 'plugins' ? (
+              <div className="plg-nav-note">
+                <span className="plg-nav-badge">
+                  <Store size={13} aria-hidden="true" />
+                  本地声明式目录
+                </span>
+                <p>
+                  插件是内置的只读清单，安装只写入技能库与停用的 MCP 预设，不下载或执行远程代码。
+                </p>
+                <ul>
+                  <li>
+                    <Sparkles size={13} aria-hidden="true" />
+                    随包技能安装即启用，可随插件一键启停
+                  </li>
+                  <li>
+                    <Plug size={13} aria-hidden="true" />
+                    MCP 预设默认停用，需补全后手动启用
+                  </li>
+                  <li>
+                    <Trash2 size={13} aria-hidden="true" />
+                    卸载仅移除未修改的随包资源，保留自建内容
+                  </li>
+                </ul>
+              </div>
+            ) : (
+              <>
+              <label className="pref-search">
+                <Search size={16} />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={section === 'skills' ? '搜索技能或命令' : '搜索服务器或工具'}
+                  aria-label={section === 'skills' ? '搜索技能或命令' : '搜索服务器或工具'}
+                  autoComplete="off"
+                />
+              </label>
+              <div className="lib-filters">
+                <select
+                  value={filter}
+                  onChange={(event) => changeFilter(event.target.value)}
+                  aria-label="筛选范围"
+                >
+                  {(section === 'skills' ? SKILL_FILTERS : MCP_FILTERS).map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={openMcpCreate}
-                  disabled={!!mcpBusy || mcpEditor}
+                  className="icon"
+                  aria-label={refreshTitle}
+                  title={refreshTitle}
+                  onClick={refreshCurrent}
+                  disabled={filteredIndexBusy}
                 >
-                  <Plus size={15} />
-                  添加服务器
+                  <RefreshCw size={15} className={filteredIndexBusy ? 'page-spin' : undefined} />
                 </button>
-              )}
-            </div>
+                {!conversationId ? <small className="page-inline-note">未打开会话</small> : null}
+              </div>
+              <div
+                className="lib-index"
+                aria-label={section === 'skills' ? '技能目录' : 'MCP 服务器目录'}
+              >
+                {renderIndex()}
+              </div>
+              {section === 'skills' && editor && !editorOpen ? (
+                <button
+                  type="button"
+                  className="lib-resume"
+                  onClick={() => setEditorOpen(true)}
+                >
+                  <Pencil size={15} />
+                  继续编辑草稿
+                </button>
+              ) : null}
+              <div className="lib-add">
+                {section === 'skills' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => openSkillEditor('source')}
+                      disabled={!skillsEnabled || !!busy}
+                    >
+                      <Upload size={15} />
+                      导入 .md
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => openSkillEditor('form')}
+                      disabled={!skillsEnabled || !!busy}
+                    >
+                      <Plus size={15} />
+                      新建技能
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={openMcpCreate}
+                    disabled={!!mcpBusy || mcpEditor}
+                  >
+                    <Plus size={15} />
+                    添加服务器
+                  </button>
+                )}
+              </div>
+              </>
+            )}
           </nav>
           <div className="lib-main page-reveal" key={`${revealKey}-${revealTick}`}>
             {renderMain()}
