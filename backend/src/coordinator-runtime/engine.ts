@@ -9,6 +9,7 @@ import { redactPublicText } from '../conversation/public-text.js'
 import type { RelayDatabase } from '../db.js'
 import type { RuntimeEnvironment } from '../env.js'
 import type { RunManager } from '../run-manager.js'
+import { opencodeDenyAllEnv } from '../opencode-permissions.js'
 import { effectiveHarness } from '../routes/types.js'
 import type { CoordinatorConfig, Harness } from '../types.js'
 import { isInside, makeId } from '../util.js'
@@ -37,12 +38,18 @@ function coordinatorEnv(harness: Harness, directory: string, authToken: string, 
         (harness === 'DSH' && key === 'DSH_HOME')) child[key] = value
   }
   if (harness === 'OPENCODE') {
-    const permission = { '*': 'deny' }
-    child.OPENCODE_PERMISSION = JSON.stringify(permission)
-    child.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permission, tools: { '*': false }, share: 'disabled', snapshot: false })
-    child.OPENCODE_DISABLE_PROJECT_CONFIG = '1'
-    child.OPENCODE_DISABLE_EXTERNAL_SKILLS = '1'
-    child.OPENCODE_DISABLE_DEFAULT_PLUGINS = '1'
+    const permissionEnv = opencodeDenyAllEnv({})
+    for (const key of [
+      'OPENCODE_PERMISSION',
+      'OPENCODE_CONFIG_CONTENT',
+      'OPENCODE_DISABLE_PROJECT_CONFIG',
+      'OPENCODE_DISABLE_EXTERNAL_SKILLS',
+      'OPENCODE_DISABLE_DEFAULT_PLUGINS',
+      'OPENCODE_DISABLE_AUTOUPDATE',
+    ]) {
+      const value = permissionEnv[key]
+      if (value !== undefined) child[key] = value
+    }
   }
   return child
 }

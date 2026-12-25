@@ -1,8 +1,14 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { ChildProcess } from 'node:child_process'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import crossSpawn from 'cross-spawn'
 import { z } from 'zod'
 import type { RelayDatabase } from '../db.js'
 import type { EventBus } from '../events.js'
 import { ApiError, notFound, type ErrorCode } from '../errors.js'
+import { redactRuntimeText } from '../logs.js'
+import { sanitizeChildProcessEnv, terminateProcessTree } from '../process.js'
 import { makeId, nowIso, parseJson } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
@@ -165,8 +171,9 @@ const ACTIVE_RUN_STATES = ['planning', 'queued', 'running', 'paused', 'waiting_d
 const TERMINAL_RUN_STATES = new Set(['completed', 'stopped', 'failed', 'rejected', 'canceled'])
 const WORKFLOW_PREVIEW_REASON =
   '目标驱动规则编排仅用于预演：不会真实派发或执行步骤，也不会产生真实执行结果。请将预演计划导入手动工作流编辑器，核对目标与项目并保存后，再由受控任务调度器运行。'
-const AUTOMATION_PRECHECK_UNAVAILABLE =
-  '受管预检执行器尚未接入受控调度：为避免在未隔离工作区运行命令或伪造预检结果，本次正式运行未启动。'
+const PRECHECK_MAX_OUTPUT_BYTES = 64 * 1024
+const PRECHECK_MIN_TIMEOUT_SEC = 1
+const PRECHECK_MAX_TIMEOUT_SEC = 3600
 
 type TargetKind = 'model' | 'engine' | 'agent' | 'bot' | 'team'
 
@@ -299,9 +306,16 @@ interface PrecheckConfig {
 }
 
 interface PrecheckResult {
-  exitCode: number
+  exitCode: number | null
   timedOut: boolean
   durationMs: number
+  command?: string
+  cwd?: string | null
+  stdout?: string
+  stderr?: string
+  outputTruncated?: boolean
+  signal?: string | null
+  error?: string | null
 }
 
 interface AutomationRow {
@@ -840,6 +854,146 @@ function isUniqueConstraintError(error: unknown): boolean {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+class TailByteBuffer {
+  private chunks: Buffer[] = []
+  private size = 0
+  private truncated = false
+
+  constructor(private readonly maxBytes: number) {}
+
+  push(chunk: Buffer): void {
+    if (chunk.length === 0) return
+    if (chunk.length >= this.maxBytes) {
+      this.chunks = [chunk.subarray(chunk.length - this.maxBytes)]
+      this.size = this.maxBytes
+      this.truncated = true
+      return
+    }
+    this.chunks.push(chunk)
+    this.size += chunk.length
+    while (this.size > this.maxBytes && this.chunks.length > 0) {
+      const first = this.chunks[0]!
+      const excess = this.size - this.maxBytes
+      if (first.length <= excess) {
+        this.chunks.shift()
+        this.size -= first.length
+      } else {
+        this.chunks[0] = first.subarray(excess)
+        this.size -= excess
+      }
+      this.truncated = true
+    }
+  }
+
+  toString(): string {
+    return Buffer.concat(this.chunks).toString('utf8')
+  }
+
+  get wasTruncated(): boolean {
+    return this.truncated
+  }
+}
+
+interface PrecheckProcessOutcome {
+  exitCode: number | null
+  signal: string | null
+  timedOut: boolean
+  stdout: string
+  stderr: string
+  outputTruncated: boolean
+  error: string | null
+  durationMs: number
+}
+
+function runPrecheckProcess(input: {
+  command: string
+  cwd: string
+  timeoutMs: number
+}): Promise<PrecheckProcessOutcome> {
+  return new Promise((resolve) => {
+    const startedAt = Date.now()
+    const stdout = new TailByteBuffer(PRECHECK_MAX_OUTPUT_BYTES)
+    const stderr = new TailByteBuffer(PRECHECK_MAX_OUTPUT_BYTES)
+    let settled = false
+    let timedOut = false
+    let spawnError: string | null = null
+    let timer: NodeJS.Timeout | undefined
+    let killFallback: NodeJS.Timeout | undefined
+    let child: ChildProcess
+
+    const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (killFallback) clearTimeout(killFallback)
+      const durationMs = Math.max(0, Date.now() - startedAt)
+      resolve({
+        // A timed-out shell may still report a synthetic exit code (for
+        // example cmd.exe returns 1 after taskkill); timeout is authoritative.
+        exitCode: timedOut ? null : code,
+        signal: signal ?? null,
+        timedOut,
+        stdout: redactRuntimeText(stdout.toString(), '', process.env),
+        stderr: redactRuntimeText(stderr.toString(), '', process.env),
+        outputTruncated: stdout.wasTruncated || stderr.wasTruncated,
+        error: spawnError ? redactRuntimeText(spawnError, '', process.env) : null,
+        durationMs,
+      })
+    }
+
+    try {
+      child = crossSpawn(input.command, [], {
+        cwd: input.cwd,
+        env: sanitizeChildProcessEnv(process.env),
+        shell: true,
+        windowsHide: true,
+        stdio: 'pipe',
+        detached: process.platform !== 'win32',
+      })
+    } catch (caught) {
+      spawnError = errorMessage(caught)
+      finish(null, null)
+      return
+    }
+
+    child.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk))
+    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk))
+    child.stdin?.on('error', () => {
+      // The precheck command may exit without reading stdin.
+    })
+    child.stdin?.end()
+
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      spawnError = `${error.code ? `${error.code}: ` : ''}${error.message}`
+      // A spawn failure may not emit close on every platform.
+      setTimeout(() => finish(null, null), 0)
+    })
+    child.once('close', (code, signal) => finish(code, signal as NodeJS.Signals | null))
+
+    timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      void terminateProcessTree(child.pid, {
+        platform: process.platform,
+        processGroup: process.platform !== 'win32',
+        graceMs: 250,
+      }).finally(() => {
+        if (settled) return
+        killFallback = setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Process already exited.
+          }
+          finish(null, null)
+        }, 5000)
+        killFallback.unref?.()
+      })
+    }, input.timeoutMs)
+    timer.unref?.()
+  })
 }
 
 const FIXTURE_REPLY_UNSUPPORTED =
@@ -1414,6 +1568,7 @@ export class StudioWorkflowService {
   private readonly conversations?: WorkConversationService
   private readonly runLocks = new Map<string, Promise<unknown>>()
   private readonly automationRunLocks = new Map<string, Promise<void>>()
+  private readonly activePrechecks = new Set<string>()
   private runtimeChain: Promise<void> = Promise.resolve()
   private runtime: WorkflowRuntimeStatus = {
     scheduleEnabled: false,
@@ -2575,66 +2730,71 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     const now = nowIso()
     const runId = makeId('WF-R')
     const projectIds = parseJson<string[]>(workflow.project_ids_json, [])
-    this.db.transaction(() => {
-      this.db
-        .prepare(
-          `INSERT INTO studio_workflow_runs(
-            id, workflow_id, conversation_id, goal, space_id, space_version, definition_version,
-            scope_json, workers_json, approval, execute, preview, preview_reason, state, revision,
-            steps_json, summary, error, created_at, updated_at, started_at, ended_at
-          ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'auto', 1, 0, NULL, 'queued', 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
-        )
-        .run(
-          runId,
-          workflow.id,
-          body.conversationId,
-          workflow.goal ?? '',
-          Number(workflow.version),
-          JSON.stringify({ projectIds }),
-          JSON.stringify({ mode: 'workflow' }),
-          JSON.stringify(steps),
-          now,
-          now,
-          now,
-        )
-    })
+    // Hold the per-run lock from insertion through initial dispatch so the
+    // background runtime advancement loop cannot dispatch the same pending
+    // steps concurrently with a stale conversation revision.
+    return this.withRunLock(runId, async () => {
+      this.db.transaction(() => {
+        this.db
+          .prepare(
+            `INSERT INTO studio_workflow_runs(
+              id, workflow_id, conversation_id, goal, space_id, space_version, definition_version,
+              scope_json, workers_json, approval, execute, preview, preview_reason, state, revision,
+              steps_json, summary, error, created_at, updated_at, started_at, ended_at
+            ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'auto', 1, 0, NULL, 'queued', 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
+          )
+          .run(
+            runId,
+            workflow.id,
+            body.conversationId,
+            workflow.goal ?? '',
+            Number(workflow.version),
+            JSON.stringify({ projectIds }),
+            JSON.stringify({ mode: 'workflow' }),
+            JSON.stringify(steps),
+            now,
+            now,
+            now,
+          )
+      })
 
-    const row = this.requireRunRow(runId)
-    const events: RunEventInput[] = []
-    await this.dispatchReadySteps(row, steps, events)
-    propagateBlockedSteps(steps, events)
-    const state = deriveRunState(steps)
-    const endedAt = TERMINAL_RUN_STATES.has(state) ? nowIso() : null
-    const firstFailed = steps.find((step) => step.state === 'failed')
-    const error =
-      state === 'failed'
-        ? firstFailed?.error ?? '受控调度器未能派发任何步骤。'
-        : null
-    const summary = state === 'completed' ? this.summaryFromSteps(steps) : null
-    this.db.transaction(() => {
-      this.writeRunSnapshotRaw(runId, steps, state, error, endedAt, 1, summary)
-      for (const event of events) {
-        appendRunEvent(
-          this.db,
-          runId,
-          1,
-          event.kind,
-          event.text,
-          now,
-          event.stepId ?? null,
-          event.attemptId ?? null,
-        )
+      const row = this.requireRunRow(runId)
+      const events: RunEventInput[] = []
+      await this.dispatchReadySteps(row, steps, events)
+      propagateBlockedSteps(steps, events)
+      const state = deriveRunState(steps)
+      const endedAt = TERMINAL_RUN_STATES.has(state) ? nowIso() : null
+      const firstFailed = steps.find((step) => step.state === 'failed')
+      const error =
+        state === 'failed'
+          ? firstFailed?.error ?? '受控调度器未能派发任何步骤。'
+          : null
+      const summary = state === 'completed' ? this.summaryFromSteps(steps) : null
+      this.db.transaction(() => {
+        this.writeRunSnapshotRaw(runId, steps, state, error, endedAt, 1, summary)
+        for (const event of events) {
+          appendRunEvent(
+            this.db,
+            runId,
+            1,
+            event.kind,
+            event.text,
+            now,
+            event.stepId ?? null,
+            event.attemptId ?? null,
+          )
+        }
+      })
+      this.emitRunUpdated(runId, 1, state, body.conversationId)
+      return {
+        runId,
+        revision: 1,
+        state,
+        steps,
+        preview: false,
+        executionMode: 'scheduler',
       }
     })
-    this.emitRunUpdated(runId, 1, state, body.conversationId)
-    return {
-      runId,
-      revision: 1,
-      state,
-      steps,
-      preview: false,
-      executionMode: 'scheduler',
-    }
   }
 
   async getRun(runId: string): Promise<Record<string, unknown>> {
@@ -3913,6 +4073,117 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     })
   }
 
+  private resolvePrecheckCwd(automation: AutomationRow): { cwd: string | null; error: string | null } {
+    const projectIds = parseJson<string[]>(automation.project_ids_json, [])
+    const firstProjectId = projectIds[0]
+    if (!firstProjectId) {
+      return {
+        cwd: null,
+        error: '预检需要至少一个关联项目作为工作目录；该定时任务未配置项目，未执行预检命令。',
+      }
+    }
+    const project = this.db
+      .prepare('SELECT id, code, name, path FROM projects WHERE id = ?')
+      .get(firstProjectId) as { id: string; code: string; name: string; path: string } | undefined
+    if (!project) {
+      return {
+        cwd: null,
+        error: `预检无法定位首个关联项目 ${firstProjectId}，未执行预检命令。`,
+      }
+    }
+    const rawPath = typeof project.path === 'string' ? project.path.trim() : ''
+    if (!rawPath) {
+      return {
+        cwd: null,
+        error: `项目 ${project.code || firstProjectId} 未配置本地路径，无法执行预检命令。`,
+      }
+    }
+    try {
+      const resolved = fs.realpathSync.native(path.resolve(rawPath))
+      if (!fs.statSync(resolved).isDirectory()) {
+        return {
+          cwd: null,
+          error: `项目 ${project.code || firstProjectId} 的本地路径不是目录，无法执行预检命令。`,
+        }
+      }
+      return { cwd: resolved, error: null }
+    } catch {
+      return {
+        cwd: null,
+        error: `项目 ${project.code || firstProjectId} 的本地路径不存在或不可用，无法执行预检命令。`,
+      }
+    }
+  }
+
+  private resolvePrecheckTimeoutSec(automation: AutomationRow, precheck: PrecheckConfig | null): number {
+    const raw = Number(precheck?.timeout ?? automation.timeout_sec ?? 60)
+    if (!Number.isFinite(raw)) return 60
+    return Math.min(PRECHECK_MAX_TIMEOUT_SEC, Math.max(PRECHECK_MIN_TIMEOUT_SEC, Math.trunc(raw)))
+  }
+
+  private async runAutomationPrecheck(
+    automation: AutomationRow,
+    command: string,
+    precheck: PrecheckConfig | null,
+  ): Promise<{ result: PrecheckResult; timeoutSec: number }> {
+    const timeoutSec = this.resolvePrecheckTimeoutSec(automation, precheck)
+    const startedAt = Date.now()
+    const cwdResolution = this.resolvePrecheckCwd(automation)
+    if (!cwdResolution.cwd) {
+      return {
+        timeoutSec,
+        result: {
+          exitCode: null,
+          timedOut: false,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          command,
+          cwd: null,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          signal: null,
+          error: cwdResolution.error,
+        },
+      }
+    }
+    const outcome = await runPrecheckProcess({
+      command,
+      cwd: cwdResolution.cwd,
+      timeoutMs: timeoutSec * 1000,
+    })
+    return {
+      timeoutSec,
+      result: {
+        exitCode: outcome.exitCode,
+        timedOut: outcome.timedOut,
+        durationMs: outcome.durationMs,
+        command,
+        cwd: cwdResolution.cwd,
+        stdout: outcome.stdout,
+        stderr: outcome.stderr,
+        outputTruncated: outcome.outputTruncated,
+        signal: outcome.signal,
+        error: outcome.error,
+      },
+    }
+  }
+
+  private precheckFailureMessage(result: PrecheckResult, timeoutSec: number): string {
+    if (result.timedOut) {
+      return `预检失败：命令在 ${timeoutSec} 秒内未完成，已终止进程树；本次正式运行未启动。`
+    }
+    if (result.error) {
+      return `预检失败：${result.error}；本次正式运行未启动。`
+    }
+    if (result.exitCode !== null) {
+      return `预检失败：命令退出码 ${result.exitCode}；本次正式运行未启动。`
+    }
+    if (result.signal) {
+      return `预检失败：命令被信号 ${result.signal} 终止；本次正式运行未启动。`
+    }
+    return '预检失败：命令未返回有效退出码；本次正式运行未启动。'
+  }
+
   private async executeAutomation(
     automation: AutomationRow,
     opts: {
@@ -3953,25 +4224,48 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     }
 
     const precheck = parseJson<PrecheckConfig | null>(automation.precheck_json, null)
-    if (precheck && typeof precheck.command === 'string' && precheck.command.trim().length > 0) {
-      const fields = {
-        state: 'skipped_precheck',
-        precheckResult: null,
-        conversationId: null,
-        turnId: null,
-        inputId: null,
-        schedulerKind: null,
-        generationId: null,
-        reused: false,
-        error: AUTOMATION_PRECHECK_UNAVAILABLE,
-        clockIso: opts.clockIso,
-        ended: true,
+    const precheckCommand =
+      precheck && typeof precheck.command === 'string' && precheck.command.trim().length > 0
+        ? precheck.command.trim()
+        : null
+    let precheckResult: PrecheckResult | null = null
+    if (precheckCommand) {
+      if (reserved) this.activePrechecks.add(opts.runId)
+      let outcome: { result: PrecheckResult; timeoutSec: number }
+      try {
+        outcome = await this.runAutomationPrecheck(automation, precheckCommand, precheck)
+      } finally {
+        if (reserved) this.activePrechecks.delete(opts.runId)
       }
-      const row = reserved
-        ? this.updateAutomationRunExecution(opts.runId, fields)
-        : this.insertAutomationRunRow(automation, { runId: opts.runId, trigger: opts.trigger, scheduledAt: opts.scheduledAt, preview: false, ...fields })
-      if (updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
-      return { run: mapAutomationRunRow(row), created: true }
+      precheckResult = outcome.result
+      const passed =
+        precheckResult.exitCode === 0 && !precheckResult.timedOut && !precheckResult.error
+      if (!passed) {
+        const fields = {
+          state: 'precheck_failed',
+          precheckResult,
+          conversationId: null,
+          turnId: null,
+          inputId: null,
+          schedulerKind: null,
+          generationId: null,
+          reused: false,
+          error: this.precheckFailureMessage(precheckResult, outcome.timeoutSec),
+          clockIso: opts.clockIso,
+          ended: true,
+        }
+        const row = reserved
+          ? this.updateAutomationRunExecution(opts.runId, fields)
+          : this.insertAutomationRunRow(automation, {
+              runId: opts.runId,
+              trigger: opts.trigger,
+              scheduledAt: opts.scheduledAt,
+              preview: false,
+              ...fields,
+            })
+        if (updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+        return { run: mapAutomationRunRow(row), created: true }
+      }
     }
 
     let state = 'queued'
@@ -4107,7 +4401,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
 
     const fields = {
       state,
-      precheckResult: null,
+      precheckResult,
       conversationId,
       turnId,
       inputId,
@@ -4267,6 +4561,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
 
   private async syncAutomationRunRowLocked(row: AutomationRunRow): Promise<AutomationRunRow> {
     if (!['queued', 'running', 'dispatching'].includes(row.state)) return row
+    // A reserved run that is executing its managed precheck has no scheduler
+    // linkage yet; never treat the precheck wait as a stale dispatch receipt.
+    if (row.state === 'dispatching' && this.activePrechecks.has(row.id)) return row
     let nextState = row.state
     let nextError = row.error
     if (row.state === 'dispatching' && !row.scheduler_kind) {
@@ -4470,12 +4767,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       const synced = await this.syncAutomationRunRow(existing)
       return mapAutomationRunRow(synced)
     }
-    const precheck = parseJson<PrecheckConfig | null>(automation.precheck_json, null)
-    const needsFormalReservation =
-      !dryRun && !(precheck && typeof precheck.command === 'string' && precheck.command.trim().length > 0)
     let reserved = false
     const runId = makeId('AR')
-    if (needsFormalReservation) {
+    if (!dryRun) {
       try {
         this.reserveAutomationRun(automation, {
           runId,

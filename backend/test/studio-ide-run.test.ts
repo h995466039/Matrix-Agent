@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { deriveAgentToken } from '../src/auth.js'
 import { RelayDatabase } from '../src/db.js'
@@ -17,6 +18,7 @@ import {
   type IdeRunSnapshot,
   type StudioIdeRunManager,
 } from '../src/studio/ide-run-routes.js'
+import type { IdeDebugSnapshot } from '../src/studio/ide-debug.js'
 import { worktreeIdForPath } from '../src/studio/worktree-routes.js'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 
@@ -165,6 +167,31 @@ const SERVER_ENTRY_SOURCE = `console.log('SERVER-ENTRY-LOADED')
 setInterval(() => {}, 1000)
 `
 
+// Line numbers matter for the breakpoint integration test:
+//  4: const total = 40 + 2
+// 12: console.log('RESULT ' + result.total)
+const DEBUG_TARGET_SOURCE = `function compute(label, apiKey, retries) {
+  const password = 'DEBUG-PASSWORD-VALUE-NEVER-LEAK'
+  const accessToken = 'DEBUG-ACCESS-TOKEN-NEVER-LEAK'
+  const total = 40 + 2
+  const items = ['alpha', 'beta']
+  console.log('DEBUG-TARGET-CONSOLE ' + label)
+  return { total, label, retries, password, accessToken, items }
+}
+console.log('BEFORE-BREAKPOINT')
+setTimeout(() => {
+  const result = compute('demo', 'sk-test-key-should-redact-1234567890', 3)
+  console.log('RESULT ' + result.total)
+}, 150)
+setInterval(() => {
+  globalThis.__ideDebugTicks = (globalThis.__ideDebugTicks || 0) + 1
+}, 100)
+`
+
+const DEBUG_EXIT_SOURCE = `const label = 'exit'
+console.log('DEBUG-EXIT ' + label)
+`
+
 const PACKAGE_JSON = {
   name: 'ide-fixture',
   version: '1.0.0',
@@ -176,6 +203,8 @@ const PACKAGE_JSON = {
     'test:hang': 'node test-runner.mjs hang-cancel',
     'test:env': 'node test-runner.mjs env',
     'test:incremental': 'node test-runner.mjs incremental',
+    'debug:target': 'node debug-target.js',
+    'debug:exit': 'node debug-exit.js',
     build: 'node test-runner.mjs pass',
     dev: 'node server.js',
   },
@@ -185,6 +214,8 @@ function writeFixtureProject(repo: string): void {
   fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify(PACKAGE_JSON, null, 2) + '\n', 'utf8')
   fs.writeFileSync(path.join(repo, 'test-runner.mjs'), TEST_RUNNER_SOURCE, 'utf8')
   fs.writeFileSync(path.join(repo, 'server.js'), SERVER_ENTRY_SOURCE, 'utf8')
+  fs.writeFileSync(path.join(repo, 'debug-target.js'), DEBUG_TARGET_SOURCE, 'utf8')
+  fs.writeFileSync(path.join(repo, 'debug-exit.js'), DEBUG_EXIT_SOURCE, 'utf8')
   fs.writeFileSync(path.join(repo, 'pyproject.toml'), '[project]\nname = "ide-fixture"\n', 'utf8')
   fs.writeFileSync(path.join(repo, 'pytest.ini'), '[pytest]\n', 'utf8')
   fs.writeFileSync(path.join(repo, 'go.mod'), 'module example.com/ide-fixture\n\ngo 1.22\n', 'utf8')
@@ -341,6 +372,38 @@ async function readConfig(
   const response = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/config${query}`)
   assert.equal(response.status, 200, response.raw)
   return response.body.data as IdeProjectConfigView
+}
+
+async function debugAction(
+  app: FastifyInstance,
+  runId: string,
+  body: Record<string, unknown>,
+  options: InjectOptions = {},
+  projectId = PROJECT_ID,
+): Promise<{ status: number; body: any; raw: string }> {
+  return api(app, 'POST', `/studio/projects/${projectId}/ide/runs/${runId}/debug/actions`, {
+    ...options,
+    body,
+  })
+}
+
+async function waitForDebug(
+  app: FastifyInstance,
+  runId: string,
+  predicate: (snapshot: IdeDebugSnapshot) => boolean,
+  timeoutMs = 15_000,
+  label = 'debug snapshot',
+): Promise<IdeDebugSnapshot> {
+  let latest: IdeDebugSnapshot | null = null
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const response = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/runs/${runId}/debug`)
+    assert.equal(response.status, 200, response.raw)
+    latest = response.body.data as IdeDebugSnapshot
+    if (predicate(latest)) return latest
+    await delay(60)
+  }
+  assert.fail(`Timed out waiting for ${label}; latest=${JSON.stringify(latest)}`)
 }
 
 // ---------------------------------------------------------------------------
@@ -882,6 +945,337 @@ test('starts a real Node inspector debug session, exposes ws endpoint and cancel
   assert.equal(history.status, 200, history.raw)
   assert.equal(history.body.data.items.length, 1)
   assert.equal(history.body.data.items[0].inspector.port, running.inspector!.port)
+})
+
+test('embedded CDP debugger connects, sets/removes breakpoints, evaluates, steps, pauses and resumes a real Node inspector run', async (t) => {
+  const harness = await createHarness(t)
+  const { app } = harness
+  const config = await readConfig(app, `?conversationId=${CONVERSATION_ID}`)
+  const debugCandidate = config.debugCandidates.find((item) => item.entry === 'debug-target.js')
+  assert.ok(debugCandidate, 'debug:target script should be detected as a debug candidate')
+
+  const started = await startRun(app, {
+    kind: 'debug',
+    candidateId: debugCandidate!.id,
+    conversationId: CONVERSATION_ID,
+    timeoutMs: 30_000,
+  })
+  let running = started
+  await waitUntil(async () => {
+    running = await getRun(app, started.id)
+    return running.inspector !== null || TERMINAL_STATUSES.has(running.status)
+  }, 15_000, 'debug-target inspector endpoint')
+  assert.equal(running.status, 'running', JSON.stringify(running))
+  assert.ok(running.inspector, running.output)
+
+  // Operator-only auth, required Idempotency-Key and project scoping.
+  const agentSnap = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/runs/${started.id}/debug`, { role: 'agent' })
+  assert.equal(agentSnap.status, 403, agentSnap.raw)
+  const agentAction = await debugAction(app, started.id, { action: 'connect' }, { role: 'agent' })
+  assert.equal(agentAction.status, 403, agentAction.raw)
+  const noKey = await debugAction(app, started.id, { action: 'connect' }, { key: null })
+  assert.equal(noKey.status, 400, noKey.raw)
+  const foreignSnap = await api(app, 'GET', `/studio/projects/${OTHER_PROJECT_ID}/ide/runs/${started.id}/debug`)
+  assert.equal(foreignSnap.status, 404, foreignSnap.raw)
+  const foreignAction = await debugAction(app, started.id, { action: 'connect' }, {}, OTHER_PROJECT_ID)
+  assert.equal(foreignAction.status, 404, foreignAction.raw)
+
+  const beforeRes = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/runs/${started.id}/debug`)
+  assert.equal(beforeRes.status, 200, beforeRes.raw)
+  const before = beforeRes.body.data as IdeDebugSnapshot
+  assert.equal(before.connected, false)
+  assert.equal(before.connecting, false)
+  assert.equal(before.paused, false)
+  assert.equal(before.runActive, true)
+  assert.equal(before.kind, 'debug')
+  assert.equal(before.inspector?.url, running.inspector!.url)
+  assert.deepEqual(before.callFrames, [])
+  assert.deepEqual(before.breakpoints, [])
+  assert.ok(before.limitations.length >= 3)
+  assert.ok(before.limitations.some((line) => line.includes('CDP')))
+
+  // Connect and replay with the same Idempotency-Key.
+  const connectKey = idempotencyKey('debug-connect')
+  const connectRes = await debugAction(app, started.id, { action: 'connect' }, { key: connectKey })
+  assert.equal(connectRes.status, 200, connectRes.raw)
+  let snap = connectRes.body.data as IdeDebugSnapshot
+  assert.equal(snap.connected, true)
+  assert.equal(snap.paused, true, JSON.stringify(snap))
+  assert.ok(snap.pauseReason, JSON.stringify(snap))
+  assert.ok(snap.callFrames.length >= 1, JSON.stringify(snap))
+  const entryFrame = snap.callFrames[0]!
+  assert.equal(entryFrame.file, 'debug-target.js')
+  assert.ok(entryFrame.lineNumber >= 1)
+  assert.ok(entryFrame.columnNumber >= 1)
+  assert.ok(entryFrame.url.startsWith('file://'))
+  assert.ok(entryFrame.scopes.some((scope) => scope.variables.length > 0), JSON.stringify(entryFrame))
+
+  const replay = await debugAction(app, started.id, { action: 'connect' }, { key: connectKey })
+  assert.equal(replay.status, 200, replay.raw)
+  assert.equal(replay.body.data.connected, true)
+  assert.equal(replay.body.data.paused, true)
+  const reusedKey = await debugAction(app, started.id, { action: 'pause' }, { key: connectKey })
+  assert.equal(reusedKey.status, 409, reusedKey.raw)
+  assert.equal(reusedKey.body.error.code, 'IDEMPOTENCY_KEY_REUSED')
+
+  // Strict zod validation: unknown actions, extra fields, malformed payloads.
+  for (const bad of [
+    { action: 'nope' },
+    { action: 'connect', extra: 1 },
+    { action: 'set_breakpoint', path: 'debug-target.js', lineNumber: 4, extra: true },
+    { action: 'set_breakpoint', path: 'debug-target.js', lineNumber: 0 },
+    { action: 'set_breakpoint', lineNumber: 4 },
+    { action: 'set_breakpoint', path: 'debug-target.js', url: 'file:///x.js', lineNumber: 4 },
+    { action: 'remove_breakpoint', breakpointId: '' },
+    { action: 'evaluate', expression: '   ' },
+    { action: 'evaluate', expression: 'x'.repeat(2001) },
+    { action: 'set_breakpoint', path: '../outside.js', lineNumber: 1 },
+    { action: 'set_breakpoint', path: 'C:\\Windows\\system32\\x.js', lineNumber: 1 },
+  ]) {
+    const rejected = await debugAction(app, started.id, bad)
+    assert.equal(rejected.status, 400, `${JSON.stringify(bad)}: ${rejected.raw}`)
+  }
+  const outsideUrl = pathToFileURL(path.join(harness.root, 'outside-breakpoint.js')).href
+  const outsideBp = await debugAction(app, started.id, { action: 'set_breakpoint', url: outsideUrl, lineNumber: 1 })
+  assert.equal(outsideBp.status, 403, outsideBp.raw)
+  assert.equal(outsideBp.body.error.code, 'PATH_NOT_ALLOWED')
+
+  // Evaluate in the paused frame/global scope.
+  const evalRes = await debugAction(app, started.id, { action: 'evaluate', expression: '1 + 2' })
+  assert.equal(evalRes.status, 200, evalRes.raw)
+  snap = evalRes.body.data as IdeDebugSnapshot
+  assert.ok(
+    snap.recentOutput.some((entry) => entry.kind === 'evaluation' && entry.text.includes('=> 3')),
+    JSON.stringify(snap.recentOutput),
+  )
+
+  // Set a real breakpoint by project-relative path; the script is already
+  // loaded so Node returns a concrete location.
+  const bpRes = await debugAction(app, started.id, {
+    action: 'set_breakpoint',
+    path: 'debug-target.js',
+    lineNumber: 4,
+  })
+  assert.equal(bpRes.status, 200, bpRes.raw)
+  snap = bpRes.body.data as IdeDebugSnapshot
+  assert.equal(snap.breakpoints.length, 1, JSON.stringify(snap.breakpoints))
+  const bp = snap.breakpoints[0]!
+  assert.ok(bp.breakpointId.length > 0)
+  assert.equal(bp.file, 'debug-target.js')
+  assert.equal(bp.lineNumber, 4)
+  assert.ok(bp.url.startsWith('file://') && bp.url.endsWith('/debug-target.js'), bp.url)
+  assert.ok(bp.locations.length >= 1, JSON.stringify(bp))
+  assert.equal(bp.locations[0]!.lineNumber, 4)
+
+  // Also accept a file:// URL and remove it again.
+  const urlBpRes = await debugAction(app, started.id, {
+    action: 'set_breakpoint',
+    url: bp.url,
+    lineNumber: 12,
+  })
+  assert.equal(urlBpRes.status, 200, urlBpRes.raw)
+  snap = urlBpRes.body.data as IdeDebugSnapshot
+  assert.equal(snap.breakpoints.length, 2)
+  const urlBp = snap.breakpoints.find((item) => item.breakpointId !== bp.breakpointId)!
+  assert.equal(urlBp.file, 'debug-target.js')
+  assert.equal(urlBp.lineNumber, 12)
+  assert.equal(urlBp.locations[0]?.lineNumber, 12)
+  const removed = await debugAction(app, started.id, { action: 'remove_breakpoint', breakpointId: urlBp.breakpointId })
+  assert.equal(removed.status, 200, removed.raw)
+  assert.equal((removed.body.data as IdeDebugSnapshot).breakpoints.length, 1)
+  const removedAgain = await debugAction(app, started.id, { action: 'remove_breakpoint', breakpointId: urlBp.breakpointId })
+  assert.equal(removedAgain.status, 404, removedAgain.raw)
+
+  // Resume from the initial entry pause -> should hit the line 4 breakpoint.
+  const resume1 = await debugAction(app, started.id, { action: 'resume' })
+  assert.equal(resume1.status, 200, resume1.raw)
+  assert.equal((resume1.body.data as IdeDebugSnapshot).paused, false)
+
+  const hit = await waitForDebug(
+    app,
+    started.id,
+    (s) =>
+      s.paused &&
+      s.callFrames[0]?.file === 'debug-target.js' &&
+      s.callFrames[0]?.lineNumber === 4 &&
+      s.callFrames[0]?.scopes.some((scope) => scope.variables.length > 0),
+    15_000,
+    'breakpoint pause inside compute()',
+  )
+  const computeFrame = hit.callFrames[0]!
+  assert.equal(computeFrame.functionName, 'compute')
+  assert.equal(computeFrame.lineNumber, 4)
+  assert.match(computeFrame.url, /^file:\/\/\/.*debug-target\.js$/)
+  assert.ok((computeFrame.columnNumber ?? 0) >= 1)
+  const variables = new Map<string, { value: string; redacted?: boolean; type: string }>()
+  for (const scope of computeFrame.scopes) {
+    for (const variable of scope.variables) variables.set(variable.name, variable)
+  }
+  assert.equal(variables.get('label')?.value, 'demo', JSON.stringify(computeFrame.scopes))
+  assert.equal(variables.get('retries')?.value, '3', JSON.stringify(computeFrame.scopes))
+  for (const secretName of ['apiKey', 'password', 'accessToken']) {
+    const variable = variables.get(secretName)
+    assert.ok(variable, `expected ${secretName} in scopes: ${JSON.stringify(computeFrame.scopes)}`)
+    assert.equal(variable!.value, '[REDACTED]', `${secretName} must be redacted`)
+    assert.equal(variable!.redacted, true)
+  }
+  const hitJson = JSON.stringify(hit)
+  for (const secret of [
+    'DEBUG-PASSWORD-VALUE-NEVER-LEAK',
+    'DEBUG-ACCESS-TOKEN-NEVER-LEAK',
+    'sk-test-key-should-redact-1234567890',
+  ]) {
+    assert.equal(hitJson.includes(secret), false, `debug snapshot leaked ${secret}`)
+  }
+  assert.ok(
+    hit.recentOutput.some((entry) => entry.kind === 'console' && entry.text.includes('BEFORE-BREAKPOINT')),
+    JSON.stringify(hit.recentOutput),
+  )
+
+  // Evaluate using paused-call-frame locals; secret-looking names are redacted.
+  const localEval = await debugAction(app, started.id, {
+    action: 'evaluate',
+    expression: "label + ':' + retries",
+  })
+  assert.equal(localEval.status, 200, localEval.raw)
+  snap = localEval.body.data as IdeDebugSnapshot
+  assert.ok(
+    snap.recentOutput.some((entry) => entry.kind === 'evaluation' && entry.text.includes('=> demo:3')),
+    JSON.stringify(snap.recentOutput),
+  )
+  const secretEval = await debugAction(app, started.id, { action: 'evaluate', expression: 'password' })
+  assert.equal(secretEval.status, 200, secretEval.raw)
+  snap = secretEval.body.data as IdeDebugSnapshot
+  const lastEval = [...snap.recentOutput].reverse().find((entry) => entry.kind === 'evaluation')
+  assert.ok(lastEval && lastEval.text.includes('=> [REDACTED]'), JSON.stringify(snap.recentOutput))
+  assert.equal(JSON.stringify(snap).includes('DEBUG-PASSWORD-VALUE-NEVER-LEAK'), false)
+
+  // Step over line 4 -> pause on line 5.
+  const step = await debugAction(app, started.id, { action: 'step_over' })
+  assert.equal(step.status, 200, step.raw)
+  const stepped = await waitForDebug(
+    app,
+    started.id,
+    (s) => s.paused && s.callFrames[0]?.functionName === 'compute' && s.callFrames[0]?.lineNumber === 5,
+    10_000,
+    'step over to line 5',
+  )
+  assert.equal(stepped.callFrames[0]!.lineNumber, 5)
+
+  // Resume to completion of compute(); the process keeps running on its interval.
+  const resume2 = await debugAction(app, started.id, { action: 'resume' })
+  assert.equal(resume2.status, 200, resume2.raw)
+  assert.equal((resume2.body.data as IdeDebugSnapshot).paused, false)
+  await waitUntil(async () => {
+    const run = await getRun(app, started.id)
+    return run.output.includes('RESULT 42')
+  }, 10_000, 'debug-target completion output')
+  const afterRun = await waitForDebug(
+    app,
+    started.id,
+    (s) => s.connected && !s.paused && s.recentOutput.some((entry) => entry.text.includes('DEBUG-TARGET-CONSOLE demo')),
+    10_000,
+    'console output captured over CDP',
+  )
+  assert.ok(afterRun.runActive)
+
+  // Stepping while running is rejected; pausing an idle interval loop works.
+  const notPaused = await debugAction(app, started.id, { action: 'step_over' })
+  assert.equal(notPaused.status, 409, notPaused.raw)
+  assert.equal(notPaused.body.error.code, 'ACTION_NOT_AVAILABLE')
+  const pauseRes = await debugAction(app, started.id, { action: 'pause' })
+  assert.equal(pauseRes.status, 200, pauseRes.raw)
+  snap = pauseRes.body.data as IdeDebugSnapshot
+  assert.equal(snap.paused, true, JSON.stringify(snap))
+  assert.ok(snap.callFrames.length >= 1, JSON.stringify(snap))
+  for (const frame of snap.callFrames) {
+    assert.ok(frame.lineNumber >= 1 && frame.columnNumber >= 1, JSON.stringify(frame))
+    assert.ok(frame.url.length > 0, `paused call frame should recover its script URL: ${JSON.stringify(frame)}`)
+  }
+  const resume3 = await debugAction(app, started.id, { action: 'resume' })
+  assert.equal(resume3.status, 200, resume3.raw)
+  assert.equal((resume3.body.data as IdeDebugSnapshot).paused, false)
+
+  // Cancel closes the inspector WebSocket and clears live debugger state.
+  const canceled = await api(app, 'POST', `/studio/projects/${PROJECT_ID}/ide/runs/${started.id}/cancel`)
+  assert.equal(canceled.status, 200, canceled.raw)
+  assert.equal(canceled.body.data.status, 'canceled')
+  const afterCancelRes = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/runs/${started.id}/debug`)
+  assert.equal(afterCancelRes.status, 200, afterCancelRes.raw)
+  const afterCancel = afterCancelRes.body.data as IdeDebugSnapshot
+  assert.equal(afterCancel.runActive, false)
+  assert.equal(afterCancel.runStatus, 'canceled')
+  assert.equal(afterCancel.connected, false)
+  assert.equal(afterCancel.connecting, false)
+  assert.equal(afterCancel.paused, false)
+  assert.deepEqual(afterCancel.callFrames, [])
+  assert.deepEqual(afterCancel.breakpoints, [])
+  const connectAfterCancel = await debugAction(app, started.id, { action: 'connect' })
+  assert.equal(connectAfterCancel.status, 409, connectAfterCancel.raw)
+  assert.equal(connectAfterCancel.body.error.code, 'INVALID_STATE_TRANSITION')
+})
+
+test('embedded debugger closes cleanly when a debug run exits and rejects non-debug runs', async (t) => {
+  const harness = await createHarness(t)
+  const { app } = harness
+  const config = await readConfig(app, `?conversationId=${CONVERSATION_ID}`)
+  const exitCandidate = config.debugCandidates.find((item) => item.entry === 'debug-exit.js')
+  assert.ok(exitCandidate)
+
+  const started = await startRun(app, {
+    kind: 'debug',
+    candidateId: exitCandidate!.id,
+    conversationId: CONVERSATION_ID,
+    timeoutMs: 20_000,
+  })
+  let running = started
+  await waitUntil(async () => {
+    running = await getRun(app, started.id)
+    return running.inspector !== null || TERMINAL_STATUSES.has(running.status)
+  }, 15_000, 'debug-exit inspector endpoint')
+  assert.equal(running.status, 'running', JSON.stringify(running))
+  assert.ok(running.inspector, running.output)
+
+  const connected = await debugAction(app, started.id, { action: 'connect' })
+  assert.equal(connected.status, 200, connected.raw)
+  assert.equal((connected.body.data as IdeDebugSnapshot).connected, true)
+  assert.equal((connected.body.data as IdeDebugSnapshot).paused, true, connected.raw)
+
+  const resumed = await debugAction(app, started.id, { action: 'resume' })
+  assert.equal(resumed.status, 200, resumed.raw)
+  const final = await waitForTerminal(app, started.id)
+  assert.equal(final.status, 'passed', JSON.stringify(final))
+  assert.ok(final.output.includes('DEBUG-EXIT exit'), final.output)
+
+  const afterRes = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/runs/${started.id}/debug`)
+  assert.equal(afterRes.status, 200, afterRes.raw)
+  const after = afterRes.body.data as IdeDebugSnapshot
+  assert.equal(after.runActive, false)
+  assert.equal(after.runStatus, 'passed')
+  assert.equal(after.connected, false)
+  assert.equal(after.connecting, false)
+  assert.equal(after.paused, false)
+  assert.deepEqual(after.callFrames, [])
+  assert.deepEqual(after.breakpoints, [])
+
+  const connectAfterEnd = await debugAction(app, started.id, { action: 'connect' })
+  assert.equal(connectAfterEnd.status, 409, connectAfterEnd.raw)
+  assert.equal(connectAfterEnd.body.error.code, 'INVALID_STATE_TRANSITION')
+
+  // Non-debug runs do not expose the debugger surface.
+  const testRun = await startRun(app, {
+    kind: 'test',
+    candidateId: 'npm:test',
+    conversationId: CONVERSATION_ID,
+  })
+  const testFinal = await waitForTerminal(app, testRun.id)
+  assert.equal(testFinal.status, 'passed', JSON.stringify(testFinal))
+  const testDebug = await api(app, 'GET', `/studio/projects/${PROJECT_ID}/ide/runs/${testRun.id}/debug`)
+  assert.equal(testDebug.status, 400, testDebug.raw)
+  assert.equal(testDebug.body.error.code, 'VALIDATION_ERROR')
+  const testAction = await debugAction(app, testRun.id, { action: 'connect' })
+  assert.equal(testAction.status, 400, testAction.raw)
+  assert.equal(testAction.body.error.code, 'VALIDATION_ERROR')
 })
 
 // ---------------------------------------------------------------------------

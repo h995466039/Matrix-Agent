@@ -8,6 +8,8 @@
  *   GET  /studio/projects/:projectId/ide/runs?limit=&kind=&conversationId=
  *   GET  /studio/projects/:projectId/ide/runs/:runId?after=
  *   POST /studio/projects/:projectId/ide/runs/:runId/cancel (+ Idempotency-Key, operator)
+ *   GET  /studio/projects/:projectId/ide/runs/:runId/debug (operator)
+ *   POST /studio/projects/:projectId/ide/runs/:runId/debug/actions (+ Idempotency-Key, operator)
  *
  * This surface is operator/UI initiated only. It is never registered as a
  * model/MCP tool. Commands are detected from real project files or stored as
@@ -20,8 +22,10 @@
  *
  * Debug sessions are real Node Inspector child processes
  * (`node --inspect-brk=127.0.0.1:<port> <entry>`). They expose stdout/stderr
- * and the inspector ws:// endpoint, but this module does not implement DAP /
- * breakpoints / variable inspection.
+ * and the inspector ws:// endpoint. The operator-only debug routes under
+ * `/runs/:runId/debug` attach the embedded CDP-over-WebSocket debugger
+ * (see ide-debug.ts) for breakpoints, pause/resume, stepping, call stacks,
+ * scopes and expression evaluation. This is Node Inspector/CDP, not DAP.
  *
  * Process safety:
  *   - cwd is the project root or a controlled linked worktree that belongs to
@@ -47,6 +51,12 @@ import type { RelayServices } from '../routes/types.js'
 import { countTestCases, parseTestCases } from '../test-parser.js'
 import { isInside, makeId, nowIso, parseJson, sha256 } from '../util.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import {
+  IDE_DEBUG_LIMITATIONS,
+  StudioIdeDebugManager,
+  ideDebugActionSchema,
+  type IdeDebugTarget,
+} from './ide-debug.js'
 import { readGitWorktreeList, sameWorktreePath, worktreeIdForPath } from './worktree-routes.js'
 
 export const IDE_RUN_LIMITS = {
@@ -67,11 +77,7 @@ const MAX_OUTPUT_RENDER_CHARS = 240_000
 const MAX_CONFIG_SCAN_FILES = 300
 const ANSI_PATTERN = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
 
-const DEBUG_LIMITATIONS = [
-  '调试会话是真实的 Node Inspector 子进程（node --inspect-brk=127.0.0.1:<port> <entry>），进程会停在入口等待调试器连接。',
-  '用输出中的 ws:// 地址连接 Chrome DevTools 或 VS Code 即可真正调试；本面板不提供断点、单步、变量查看等内置 DAP 界面。',
-  '仅支持显式 JavaScript 入口文件（.js/.mjs/.cjs）；未编译的 TypeScript 入口和 npm 脚本自动附加 Inspector 不在支持范围内。',
-]
+const DEBUG_LIMITATIONS = IDE_DEBUG_LIMITATIONS
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -305,6 +311,7 @@ interface ActiveRun {
   projectId: string
   conversationId: string | null
   worktreeId: string | null
+  rootReal: string
   kind: IdeRunKind
   source: string
   candidateId: string | null
@@ -1265,6 +1272,7 @@ export class StudioIdeRunManager {
   readonly limits: ResolvedLimits
   private readonly active = new Map<string, ActiveRun>()
   private readonly env: { worktreesRoot: string; allowedWorktreeRoots: string[] }
+  private debug: StudioIdeDebugManager | null = null
 
   constructor(
     private readonly db: RelayDatabase,
@@ -1275,6 +1283,11 @@ export class StudioIdeRunManager {
     this.env = readDbEnv(services)
     ensureStudioIdeSchema(db)
     this.recoverInterruptedRuns()
+  }
+
+  /** Attach the embedded CDP debugger manager (called by the route registrar). */
+  setDebugManager(debug: StudioIdeDebugManager | null): void {
+    this.debug = debug
   }
 
   private recoverInterruptedRuns(): void {
@@ -1492,6 +1505,7 @@ export class StudioIdeRunManager {
       projectId: root.project.id,
       conversationId: input.conversationId?.trim() || null,
       worktreeId: root.worktreeId,
+      rootReal: root.rootReal,
       kind: input.kind,
       source,
       candidateId,
@@ -1686,6 +1700,9 @@ export class StudioIdeRunManager {
   ): void {
     if (run.finished) return
     run.finished = true
+    // Close any attached CDP session before finalizing so no socket or timer
+    // survives the run.
+    this.debug?.closeRun(run.id)
     if (run.timer) clearTimeout(run.timer)
     run.timer = null
     // Flush any trailing multi-byte characters held by the decoders.
@@ -1832,6 +1849,39 @@ export class StudioIdeRunManager {
     return this.rowSnapshot(row, options.after)
   }
 
+  /** Resolve the project-scoped debug target for the embedded debugger routes. */
+  getDebugTarget(projectId: string, runId: string): IdeDebugTarget | null {
+    const active = this.active.get(runId)
+    if (active && active.projectId === projectId) {
+      return {
+        runId: active.id,
+        projectId: active.projectId,
+        conversationId: active.conversationId,
+        worktreeId: active.worktreeId,
+        kind: active.kind,
+        status: active.status,
+        active: !active.finished,
+        inspector: active.inspector,
+        rootReal: active.rootReal,
+      }
+    }
+    const row = this.loadRow(projectId, runId)
+    if (!row) return null
+    const inspector = row.inspector_json ? parseJson<IdeInspectorInfo | null>(row.inspector_json, null) : null
+    const kind: IdeRunKind = row.kind === 'debug' ? 'debug' : 'test'
+    return {
+      runId: row.id,
+      projectId: row.project_id,
+      conversationId: row.conversation_id,
+      worktreeId: row.worktree_id,
+      kind,
+      status: row.status as IdeRunStatus,
+      active: false,
+      inspector,
+      rootReal: null,
+    }
+  }
+
   listRuns(
     projectId: string,
     query: { limit?: number; kind?: IdeRunKind; conversationId?: string } = {},
@@ -1880,6 +1930,7 @@ export class StudioIdeRunManager {
     const active = this.active.get(runId)
     if (active && active.projectId === projectId) {
       if (!active.timedOut) active.cancelRequested = true
+      this.debug?.closeRun(runId)
       const pid = active.child?.pid
       if (pid) {
         await terminateProcessTree(pid, {
@@ -1913,6 +1964,7 @@ export class StudioIdeRunManager {
     for (const run of runs) {
       run.cancelRequested = true
       run.shutdownRequested = true
+      this.debug?.closeRun(run.id)
       const pid = run.child?.pid
       if (pid) {
         void terminateProcessTree(pid, {
@@ -1933,6 +1985,7 @@ export class StudioIdeRunManager {
     for (const run of [...this.active.values()]) {
       this.finishRun(run, null, 'SIGKILL')
     }
+    if (this.debug) await this.debug.shutdown()
   }
 }
 
@@ -1996,8 +2049,8 @@ function requireOperator(request: FastifyRequest): void {
   throw new ApiError(
     403,
     'PATH_NOT_ALLOWED',
-    '仅本地操作员可以启动、取消或配置 IDE 测试与调试运行。',
-    'Only the local operator can start, cancel or configure IDE test and debug runs.',
+    '仅本地操作员可以启动、取消、配置或调试 IDE 测试与调试运行。',
+    'Only the local operator can start, cancel, configure or debug IDE test and debug runs.',
   )
 }
 
@@ -2012,6 +2065,10 @@ export function registerStudioIdeRunRoutes(
   options: IdeRunManagerOptions = {},
 ): StudioIdeRunManager {
   const manager = new StudioIdeRunManager(services.db, services, options)
+  const debugManager = new StudioIdeDebugManager({
+    resolveTarget: (projectId, runId) => manager.getDebugTarget(projectId, runId),
+  })
+  manager.setDebugManager(debugManager)
   const base = `${prefix}/studio/projects/:projectId/ide`
 
   app.get(`${base}/config`, async (request, reply) => {
@@ -2059,6 +2116,22 @@ export function registerStudioIdeRunRoutes(
     return withStudioIdempotency(request, reply, services.db, 200, () =>
       manager.cancel(projectId, runId),
     )
+  })
+
+  app.get(`${base}/runs/:runId/debug`, async (request, reply) => {
+    requireOperator(request)
+    const { projectId, runId } = parseWith(runParamsSchema, request.params)
+    reply.header('Cache-Control', 'no-store')
+    return ok(await debugManager.getSnapshot(projectId, runId))
+  })
+
+  app.post(`${base}/runs/:runId/debug/actions`, async (request, reply) => {
+    requireOperator(request)
+    const { projectId, runId } = parseWith(runParamsSchema, request.params)
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const action = parseWith(ideDebugActionSchema, request.body ?? {})
+      return debugManager.action(projectId, runId, action)
+    })
   })
 
   app.addHook('onClose', async () => {

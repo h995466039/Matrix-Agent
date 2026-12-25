@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
 import type { FastifyInstance } from 'fastify'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
@@ -896,7 +898,7 @@ test('automations CRUD validates schedule/timezone/target/scope and recomputes n
   assert.equal(afterDelete.statusCode, 404, afterDelete.body)
 })
 
-test('automation runs: previews never execute, unavailable precheck is explicit, formal runs use the real scheduler and reuse conversations', async context => {
+test('automation runs: previews never execute, real precheck gates formal runs, formal runs use the real scheduler and reuse conversations', async context => {
   const { app, services, space, orders, pay } = await setupStudio(context, 'relay-automation-runs-')
   const countConversations = () =>
     Number(
@@ -935,18 +937,22 @@ test('automation runs: previews never execute, unavailable precheck is explicit,
   assert.equal(preview.precheckResult, null)
   assert.equal(countConversations(), initialConversations)
 
-  const unavailablePrecheck = await post(app, `/api/v1/studio/automations/${precheckAutomation.id}/runs`, {
+  const precheckFormal = await post(app, `/api/v1/studio/automations/${precheckAutomation.id}/runs`, {
     expectedVersion: 1,
     dryRun: false,
     now: '2026-12-23T01:31:00.000Z',
   })
-  assert.equal(unavailablePrecheck.statusCode, 202, unavailablePrecheck.body)
-  const skipped = unavailablePrecheck.json().data
-  assert.equal(skipped.state, 'skipped_precheck')
-  assert.equal(skipped.preview, false)
-  assert.equal(skipped.precheckResult, null)
-  assert.match(skipped.error, /预检执行器尚未接入/)
-  assert.equal(skipped.conversationId, null)
+  assert.equal(precheckFormal.statusCode, 202, precheckFormal.body)
+  const precheckRun = precheckFormal.json().data
+  // The real precheck passes, then the fixture BOT target fails the formal run.
+  assert.equal(precheckRun.state, 'failed')
+  assert.equal(precheckRun.preview, false)
+  assert.equal(precheckRun.precheckResult.exitCode, 0)
+  assert.equal(precheckRun.precheckResult.timedOut, false)
+  assert.ok(precheckRun.precheckResult.durationMs >= 0)
+  assert.match(precheckRun.precheckResult.stdout, /ok/)
+  assert.match(precheckRun.error, /fixture 演示模型模板/)
+  assert.equal(precheckRun.conversationId, null)
   assert.equal(countConversations(), initialConversations)
 
   const duplicatePrecheck = await post(app, `/api/v1/studio/automations/${precheckAutomation.id}/runs`, {
@@ -955,7 +961,8 @@ test('automation runs: previews never execute, unavailable precheck is explicit,
     now: '2026-12-23T01:31:00.000Z',
   })
   assert.equal(duplicatePrecheck.statusCode, 202, duplicatePrecheck.body)
-  assert.equal(duplicatePrecheck.json().data.runId, skipped.runId)
+  assert.equal(duplicatePrecheck.json().data.runId, precheckRun.runId)
+  assert.equal(duplicatePrecheck.json().data.precheckResult.exitCode, 0)
 
   // Fixture reply targets are demo templates and must never count as real success.
   const fixtureAutomationResponse = await post(app, '/api/v1/studio/automations', {
@@ -1733,4 +1740,414 @@ test('manual workflow step with engine owner uses the explicit target harness in
   assert.ok(attempt)
   assert.equal(attempt.harness, 'DSH')
   assert.equal(JSON.parse(attempt.config_snapshot_json).readOnly, true)
+})
+
+test('automation precheck executes in the first project root, never on preview, and passing precheck proceeds to the formal run', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-precheck-pass-')
+  const ordersRoot = fs.realpathSync.native(
+    (services.db.prepare('SELECT path FROM projects WHERE id = ?').get(orders.id) as { path: string }).path,
+  )
+  const marker = path.join(ordersRoot, 'precheck-marker.txt')
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: '预检通过',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: {
+      command: 'node -e "require(\'fs\').appendFileSync(\'precheck-marker.txt\', \'x\')"',
+      timeout: 30,
+    },
+    reuse: false,
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+
+  const preview = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: true,
+    now: '2026-12-23T01:30:00.000Z',
+  })
+  assert.equal(preview.statusCode, 202, preview.body)
+  assert.equal(preview.json().data.state, 'previewed')
+  assert.equal(preview.json().data.precheckResult, null)
+  assert.equal(fs.existsSync(marker), false, 'preview must never execute the precheck command')
+
+  const formal = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T01:31:00.000Z',
+  })
+  assert.equal(formal.statusCode, 202, formal.body)
+  const run = formal.json().data
+  assert.equal(run.state, 'queued')
+  assert.equal(run.precheckResult.exitCode, 0)
+  assert.equal(run.precheckResult.timedOut, false)
+  assert.ok(run.precheckResult.durationMs >= 0)
+  assert.equal(run.precheckResult.cwd, ordersRoot)
+  assert.match(run.precheckResult.command, /appendFileSync/)
+  assert.equal(typeof run.precheckResult.stdout, 'string')
+  assert.equal(typeof run.precheckResult.stderr, 'string')
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'x')
+  assert.match(run.conversationId ?? '', /^CNV-/)
+
+  const completed = await waitFor(
+    () => automationRunDetail(app, automation.id, run.runId),
+    (detail) => detail.state === 'completed',
+  )
+  assert.equal(completed.precheckResult.exitCode, 0)
+  assert.equal(completed.precheckResult.cwd, ordersRoot)
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'x', 'precheck must run exactly once per formal run')
+  const after = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${automation.id}` })
+  assert.equal(after.statusCode, 200, after.body)
+  assert.equal(after.json().data.item.lastRunAt, '2026-12-23T01:31:00.000Z')
+})
+
+test('failing automation precheck records precheck_failed without creating a conversation; missing project or path fails clearly', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-precheck-fail-')
+  const countConversations = () =>
+    Number(
+      (services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }).count,
+    )
+  const initialConversations = countConversations()
+
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: '预检失败',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: { command: 'node -e "process.exit(3)"' },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+  const failed = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T01:32:00.000Z',
+  })
+  assert.equal(failed.statusCode, 202, failed.body)
+  const run = failed.json().data
+  assert.equal(run.state, 'precheck_failed')
+  assert.equal(run.precheckResult.exitCode, 3)
+  assert.equal(run.precheckResult.timedOut, false)
+  assert.match(run.error, /预检失败/)
+  assert.match(run.error, /3/)
+  assert.equal(run.conversationId, null)
+  assert.equal(run.turnId, null)
+  assert.equal(run.inputId, null)
+  assert.equal(countConversations(), initialConversations)
+  const stored = services.db
+    .prepare('SELECT state, precheck_result_json, error FROM studio_automation_runs WHERE id = ?')
+    .get(run.runId) as { state: string; precheck_result_json: string; error: string }
+  assert.equal(stored.state, 'precheck_failed')
+  assert.equal(JSON.parse(stored.precheck_result_json).exitCode, 3)
+  assert.match(stored.error, /预检失败/)
+  const after = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${automation.id}` })
+  assert.equal(after.json().data.item.lastRunAt, '2026-12-23T01:32:00.000Z')
+
+  // No project: precheck must fail explicitly instead of running in an arbitrary cwd.
+  const noProject = await post(app, '/api/v1/studio/automations', {
+    name: '无项目预检',
+    owner: { ...AGENT },
+    spaceId: null,
+    projectIds: [],
+    instruction: '只读调查',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: { command: 'node -e "process.exit(0)"' },
+  })
+  assert.equal(noProject.statusCode, 201, noProject.body)
+  const noProjectRun = await post(app, `/api/v1/studio/automations/${noProject.json().data.item.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T01:33:00.000Z',
+  })
+  assert.equal(noProjectRun.statusCode, 202, noProjectRun.body)
+  const noProjectData = noProjectRun.json().data
+  assert.equal(noProjectData.state, 'precheck_failed')
+  assert.equal(noProjectData.precheckResult.exitCode, null)
+  assert.equal(noProjectData.precheckResult.cwd, null)
+  assert.match(noProjectData.error, /项目|工作目录/)
+  assert.equal(noProjectData.conversationId, null)
+  assert.equal(countConversations(), initialConversations)
+
+  // Missing project path: precheck fails clearly instead of spawning.
+  const ordersRoot = fs.realpathSync.native(
+    (services.db.prepare('SELECT path FROM projects WHERE id = ?').get(orders.id) as { path: string }).path,
+  )
+  services.db
+    .prepare('UPDATE projects SET path = ? WHERE id = ?')
+    .run(path.join(ordersRoot, 'missing-dir'), orders.id)
+  const missingPath = await post(app, '/api/v1/studio/automations', {
+    name: '路径缺失预检',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: { command: 'node -e "process.exit(0)"' },
+  })
+  assert.equal(missingPath.statusCode, 201, missingPath.body)
+  const missingPathRun = await post(app, `/api/v1/studio/automations/${missingPath.json().data.item.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T01:34:00.000Z',
+  })
+  assert.equal(missingPathRun.statusCode, 202, missingPathRun.body)
+  const missingPathData = missingPathRun.json().data
+  assert.equal(missingPathData.state, 'precheck_failed')
+  assert.equal(missingPathData.precheckResult.exitCode, null)
+  assert.match(missingPathData.error, /不存在|不可用/)
+  assert.equal(countConversations(), initialConversations)
+})
+
+test('automation precheck timeout kills the process tree and records precheck_failed', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-precheck-timeout-')
+  const ordersRoot = fs.realpathSync.native(
+    (services.db.prepare('SELECT path FROM projects WHERE id = ?').get(orders.id) as { path: string }).path,
+  )
+  const lateMarker = path.join(ordersRoot, 'late-marker.txt')
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: '预检超时',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: {
+      command:
+        'node -e "setTimeout(() => { require(\'fs\').writeFileSync(\'late-marker.txt\', \'late\') }, 2500)"',
+      timeout: 1,
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+  const startedAt = Date.now()
+  const timedOut = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T01:35:00.000Z',
+  })
+  assert.equal(timedOut.statusCode, 202, timedOut.body)
+  const run = timedOut.json().data
+  assert.equal(run.state, 'precheck_failed')
+  assert.equal(run.precheckResult.timedOut, true)
+  assert.equal(run.precheckResult.exitCode, null)
+  assert.ok(run.precheckResult.durationMs >= 700, `durationMs=${run.precheckResult.durationMs}`)
+  assert.ok(Date.now() - startedAt < 10_000)
+  assert.match(run.error, /预检失败/)
+  assert.match(run.error, /1 秒/)
+  assert.equal(run.conversationId, null)
+  // The timed-out child would write this marker at ~2.5s if the tree survived.
+  await new Promise((resolve) => setTimeout(resolve, 2200))
+  assert.equal(fs.existsSync(lateMarker), false, 'timed-out precheck process tree must be killed')
+})
+
+test('duplicate manual automation runs with the same now dedupe and execute precheck only once', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-precheck-dedupe-')
+  const ordersRoot = fs.realpathSync.native(
+    (services.db.prepare('SELECT path FROM projects WHERE id = ?').get(orders.id) as { path: string }).path,
+  )
+  const marker = path.join(ordersRoot, 'dedupe-marker.txt')
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: '预检去重',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: {
+      command: 'node -e "setTimeout(() => require(\'fs\').appendFileSync(\'dedupe-marker.txt\', \'x\'), 400)"',
+      timeout: 30,
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+  const payload = {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T02:30:00.000Z',
+  }
+  const [first, second] = await Promise.all([
+    post(app, `/api/v1/studio/automations/${automation.id}/runs`, payload),
+    post(app, `/api/v1/studio/automations/${automation.id}/runs`, payload),
+  ])
+  assert.equal(first.statusCode, 202, first.body)
+  assert.equal(second.statusCode, 202, second.body)
+  const runId = first.json().data.runId as string
+  assert.equal(second.json().data.runId, runId)
+  const completed = await waitFor(
+    () => automationRunDetail(app, automation.id, runId),
+    (detail) => detail.state === 'completed',
+  )
+  assert.equal(completed.precheckResult.exitCode, 0)
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'x', 'precheck must not execute twice for the same scheduled_at')
+  const replay = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, payload)
+  assert.equal(replay.statusCode, 202, replay.body)
+  assert.equal(replay.json().data.runId, runId)
+  assert.equal(replay.json().data.precheckResult.exitCode, 0)
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'x')
+})
+
+test('scheduled tick runs automation precheck and updates next_run_at/last_run_at for pass and failure', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-precheck-tick-')
+  const countConversations = () =>
+    Number(
+      (services.db.prepare('SELECT COUNT(*) AS count FROM work_conversations').get() as { count: number }).count,
+    )
+  const passing = await post(app, '/api/v1/studio/automations', {
+    name: '定时预检通过',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '定时只读调查订单',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: { command: 'echo scheduled-ok' },
+    reuse: false,
+  })
+  assert.equal(passing.statusCode, 201, passing.body)
+  const passingAutomation = passing.json().data.item
+  const dueAt = '2026-12-23T01:30:00.000Z'
+  services.db
+    .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
+    .run(dueAt, passingAutomation.id)
+  const ticker = new StudioWorkflowService({
+    db: services.db,
+    events: services.events,
+    studio: services.studio,
+    conversations: services.conversations,
+  })
+  const firstTick = await ticker.tick(new Date(dueAt))
+  assert.equal(firstTick.processed, 1)
+  assert.equal(firstTick.runs.length, 1)
+  const scheduledRun = firstTick.runs[0]!
+  assert.equal(scheduledRun.trigger, 'scheduled')
+  assert.equal(scheduledRun.scheduledAt, dueAt)
+  assert.equal(scheduledRun.state, 'queued')
+  assert.equal(scheduledRun.precheckResult?.exitCode, 0)
+  assert.match(scheduledRun.precheckResult?.stdout ?? '', /scheduled-ok/)
+  const completed = await waitFor(
+    () => automationRunDetail(app, passingAutomation.id, scheduledRun.runId),
+    (run) => run.state === 'completed',
+  )
+  assert.equal(completed.precheckResult.exitCode, 0)
+  const afterPass = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${passingAutomation.id}` })
+  assert.equal(afterPass.statusCode, 200, afterPass.body)
+  assert.equal(afterPass.json().data.item.nextRunAt, '2026-12-24T01:30:00.000Z')
+  assert.equal(afterPass.json().data.item.lastRunAt, dueAt)
+
+  const conversationsBeforeFailure = countConversations()
+  const failing = await post(app, '/api/v1/studio/automations', {
+    name: '定时预检失败',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '定时只读调查订单',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: { command: 'node -e "process.exit(2)"' },
+    reuse: false,
+  })
+  assert.equal(failing.statusCode, 201, failing.body)
+  const failingAutomation = failing.json().data.item
+  const dueAt2 = '2026-12-23T01:30:00.000Z'
+  services.db
+    .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
+    .run(dueAt2, failingAutomation.id)
+  const secondTick = await ticker.tick(new Date(dueAt2))
+  assert.equal(secondTick.processed, 1)
+  const failedRun = secondTick.runs[0]!
+  assert.equal(failedRun.trigger, 'scheduled')
+  assert.equal(failedRun.state, 'precheck_failed')
+  assert.equal(failedRun.precheckResult?.exitCode, 2)
+  assert.match(failedRun.error ?? '', /预检失败/)
+  assert.equal(failedRun.conversationId, null)
+  assert.equal(countConversations(), conversationsBeforeFailure)
+  const afterFail = await app.inject({ method: 'GET', url: `/api/v1/studio/automations/${failingAutomation.id}` })
+  assert.equal(afterFail.statusCode, 200, afterFail.body)
+  assert.equal(afterFail.json().data.item.nextRunAt, '2026-12-24T01:30:00.000Z')
+  assert.equal(afterFail.json().data.item.lastRunAt, dueAt2)
+})
+
+test('automation precheck env is sanitized so control-plane and provider secrets never leak into output', async context => {
+  const { app, services, space, orders } = await setupStudio(context, 'relay-precheck-env-')
+  const canaries = {
+    RELAY_AUTH_TOKEN: 'canary-relay-auth-token-9f3a',
+    MATRIX_STUDIO_KEY_TEST: 'canary-studio-key-7c2b',
+    TEST_API_KEY: 'canary-api-key-4d1e',
+  }
+  const previous = new Map<string, string | undefined>()
+  for (const [name, value] of Object.entries(canaries)) {
+    previous.set(name, process.env[name])
+    process.env[name] = value
+  }
+  context.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: '预检环境脱敏',
+    owner: { ...AGENT },
+    spaceId: space.id,
+    projectIds: [orders.id],
+    instruction: '只读调查订单',
+    schedule: 'manual',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+    precheck: {
+      command:
+        'node -e "console.log(\'A=\' + String(process.env.RELAY_AUTH_TOKEN) + \' B=\' + String(process.env.MATRIX_STUDIO_KEY_TEST) + \' C=\' + String(process.env.TEST_API_KEY))"',
+    },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+  const response = await post(app, `/api/v1/studio/automations/${automation.id}/runs`, {
+    expectedVersion: 1,
+    dryRun: false,
+    now: '2026-12-23T03:30:00.000Z',
+  })
+  assert.equal(response.statusCode, 202, response.body)
+  const run = response.json().data
+  assert.equal(run.state, 'queued')
+  assert.equal(run.precheckResult.exitCode, 0)
+  const stdout = String(run.precheckResult.stdout ?? '')
+  assert.match(stdout, /A=undefined/)
+  assert.match(stdout, /B=undefined/)
+  assert.match(stdout, /C=undefined/)
+  for (const value of Object.values(canaries)) {
+    assert.equal(stdout.includes(value), false, `precheck output leaked ${value}`)
+    assert.equal(String(run.precheckResult.stderr ?? '').includes(value), false)
+  }
+  await waitFor(
+    () => automationRunDetail(app, automation.id, run.runId),
+    (detail) => detail.state === 'completed',
+  )
 })

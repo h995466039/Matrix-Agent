@@ -2,24 +2,37 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bug,
   ChevronDown,
+  CornerDownRight,
+  CornerUpRight,
+  Crosshair,
   FlaskConical,
   ListChecks,
   LoaderCircle,
+  Pause,
   Play,
+  PlugZap,
   Plus,
   RefreshCw,
+  Send,
   Square,
+  StepForward,
   Terminal,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react'
 import {
   cancelIdeRun,
   getIdeConfig,
+  getIdeDebugSnapshot,
   getIdeRun,
   listIdeRuns,
+  runIdeDebugAction,
   startIdeRun,
   updateIdeConfig,
+  type IdeDebugActionInput,
+  type IdeDebugOutputEntry,
+  type IdeDebugSnapshot,
   type IdeProjectConfig,
   type IdeRunKind,
   type IdeRunSnapshot,
@@ -31,6 +44,14 @@ import './ide-test.css'
 
 const MAX_RENDER_OUTPUT = 120_000
 const POLL_INTERVAL_MS = 450
+const DEBUG_POLL_INTERVAL_MS = 900
+
+function debugOutputLabel(entry: IdeDebugOutputEntry): string {
+  if (entry.kind === 'evaluation') return entry.level === 'error' ? '求值错误' : '求值'
+  if (entry.kind === 'console') return `控制台·${entry.level}`
+  if (entry.kind === 'exception') return '异常'
+  return '调试器'
+}
 
 export interface IdeTestPanelProps {
   conversationId: string
@@ -154,10 +175,28 @@ export default function IdeTestPanel({
   const [customCommand, setCustomCommand] = useState('node')
   const [customArgs, setCustomArgs] = useState('')
 
+  // Embedded Node Inspector / CDP debugger state (only for debug runs).
+  const [debug, setDebug] = useState<IdeDebugSnapshot | null>(null)
+  const [debugError, setDebugError] = useState<string | null>(null)
+  const [debugLoadError, setDebugLoadError] = useState<string | null>(null)
+  const [debugBusy, setDebugBusy] = useState<string | null>(null)
+  const [debugRefresh, setDebugRefresh] = useState(0)
+  const debugReqSeqRef = useRef(0)
+  const bpPrefillDoneRef = useRef(false)
+  const [bpFile, setBpFile] = useState('')
+  const [bpLine, setBpLine] = useState('')
+  const [evalExpr, setEvalExpr] = useState('')
+
   const hasProject = projectId.trim().length > 0
   const activeRun = run !== null && isActiveStatus(run.status)
   const busy = action !== null || activeRun
   const controlsBusy = busy || configBusy
+
+  const debugRunId = run?.kind === 'debug' ? run.id : null
+  const debugRunActive = run?.kind === 'debug' && isActiveStatus(run.status)
+  const debugInspectorReady = run?.kind === 'debug' && run.inspector !== null
+  const showDebugger = debugRunId !== null && debugInspectorReady
+  const debugControlsDisabled = debugBusy !== null || readOnly || !debugRunActive || !debug?.connected
 
   // Switch project/conversation: drop the previous selection and output.
   useEffect(() => {
@@ -300,6 +339,61 @@ export default function IdeTestPanel({
     element.scrollTop = element.scrollHeight
   }, [output, runIdValue])
 
+  // Drop debugger state whenever the selected run (or project) changes.
+  useEffect(() => {
+    debugReqSeqRef.current += 1
+    bpPrefillDoneRef.current = false
+    setDebug(null)
+    setDebugError(null)
+    setDebugLoadError(null)
+    setDebugBusy(null)
+    setBpFile('')
+    setBpLine('')
+    setEvalExpr('')
+  }, [projectId, debugRunId])
+
+  // Auto-refresh debugger status while a debug run with an inspector exists.
+  // The first status read never attaches; attaching requires the explicit
+  // "连接调试器" action so polling cannot disrupt the debug child.
+  useEffect(() => {
+    if (!hasProject || !debugRunId || !debugInspectorReady) return
+    const runId = debugRunId
+    let cancelled = false
+    let timer: number | undefined
+    const load = async (): Promise<void> => {
+      const seq = debugReqSeqRef.current
+      try {
+        const snapshot = await getIdeDebugSnapshot(projectId, runId)
+        if (cancelled || seq !== debugReqSeqRef.current) return
+        setDebug(snapshot)
+        setDebugLoadError(null)
+      } catch (error) {
+        if (cancelled || seq !== debugReqSeqRef.current) return
+        setDebugLoadError(toolError(error))
+      }
+      if (!cancelled && debugRunActive) {
+        timer = window.setTimeout(() => {
+          void load()
+        }, DEBUG_POLL_INTERVAL_MS)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [hasProject, projectId, debugRunId, debugInspectorReady, debugRunActive, debugRefresh])
+
+  // Offer the first project-relative frame file as the breakpoint path hint
+  // once per selected run (never overwrite or refill after the user edits it).
+  useEffect(() => {
+    if (!debug || bpPrefillDoneRef.current) return
+    const file = debug.callFrames.find((frame) => frame.file)?.file ?? null
+    if (!file) return
+    bpPrefillDoneRef.current = true
+    setBpFile((prev) => (prev.trim().length > 0 ? prev : file))
+  }, [debug])
+
   const selectedTest = useMemo(
     () => config?.testCandidates.find((item) => item.id === testId) ?? null,
     [config, testId],
@@ -424,6 +518,51 @@ export default function IdeTestPanel({
       .filter((item) => item.id !== id)
       .map((item) => ({ name: item.name, command: item.command, args: item.args }))
     await saveCustomCommands(existing, '已移除自定义测试命令')
+  }
+
+  const debugAct = async (next: IdeDebugActionInput): Promise<void> => {
+    if (!debugRunId || debugBusy !== null || readOnly) return
+    setDebugBusy(next.action)
+    setDebugError(null)
+    try {
+      const snapshot = await runIdeDebugAction(projectId, debugRunId, next)
+      debugReqSeqRef.current += 1
+      setDebug(snapshot)
+      setDebugRefresh((value) => value + 1)
+    } catch (error) {
+      setDebugError(toolError(error))
+      toast.error('调试器操作失败', error)
+      setDebugRefresh((value) => value + 1)
+    } finally {
+      setDebugBusy(null)
+    }
+  }
+
+  const submitBreakpoint = (): void => {
+    if (!debugRunId || debugBusy !== null || readOnly) return
+    const file = bpFile.trim()
+    const line = Number(bpLine.trim())
+    if (!file) {
+      toast.warn('请填写断点文件', '使用相对当前运行根目录的路径，例如 server.js。')
+      return
+    }
+    if (!Number.isInteger(line) || line < 1 || line > 1_000_000) {
+      toast.warn('断点行号无效', '请输入从 1 开始的正整数行号。')
+      return
+    }
+    void debugAct({ action: 'set_breakpoint', path: file, lineNumber: line })
+  }
+
+  const submitEval = (): void => {
+    if (!debugRunId || debugBusy !== null || readOnly) return
+    const expression = evalExpr.trim()
+    if (!expression) return
+    setEvalExpr('')
+    void debugAct({ action: 'evaluate', expression })
+  }
+
+  const refreshDebug = (): void => {
+    setDebugRefresh((value) => value + 1)
   }
 
   const copyInspector = async (url: string): Promise<void> => {
@@ -610,8 +749,9 @@ export default function IdeTestPanel({
             )}
             {config.debugCandidates.length > 0 ? (
               <p className="mt-muted mt-small">
-                调试会启动真实的 Node Inspector 进程并暂停在入口等待连接，本面板不提供内置断点或单步界面；可用输出中的
-                ws:// 地址连接 Chrome DevTools 或 VS Code。
+                调试会启动真实的 Node Inspector 进程并暂停在入口等待连接；运行后可在“调试器”面板中连接（Node
+                Inspector / CDP，非 DAP），设置断点、单步、查看调用栈/作用域变量或求值，也可用输出中的 ws://
+                地址连接外部 Chrome DevTools。
               </p>
             ) : null}
           </>
@@ -702,6 +842,445 @@ export default function IdeTestPanel({
             <Notice tone={run.status === 'failed' || run.status === 'timed_out' ? 'error' : 'info'}>
               {describeError(run.errorMessage, run.timeoutMs)}
             </Notice>
+          ) : null}
+
+          {showDebugger ? (
+            <section className="ide-debug" aria-label="内置调试器">
+              <div className="ide-debug__head">
+                <h5 className="ide-debug__title">
+                  <Bug size={13} aria-hidden="true" /> 内置调试器
+                </h5>
+                <Pill tone="neutral">CDP · Node Inspector</Pill>
+                {debug ? (
+                  debug.connected ? (
+                    <Pill tone={debug.paused ? 'warn' : 'ok'}>{debug.paused ? '已暂停' : '运行中'}</Pill>
+                  ) : debug.connecting ? (
+                    <Pill tone="accent">
+                      <LoaderCircle size={11} className="mt-spin" aria-hidden="true" /> 连接中…
+                    </Pill>
+                  ) : (
+                    <Pill tone="neutral">未连接</Pill>
+                  )
+                ) : (
+                  <Pill tone="neutral">
+                    <LoaderCircle size={11} className="mt-spin" aria-hidden="true" /> 读取状态…
+                  </Pill>
+                )}
+                <span className="mt-grow" />
+                <button
+                  type="button"
+                  className="mt-icon-btn"
+                  onClick={refreshDebug}
+                  disabled={debugBusy !== null}
+                  aria-label="刷新调试器状态"
+                  title="刷新调试器状态"
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                </button>
+              </div>
+
+              {!debugRunActive ? (
+                <Notice tone="info">调试运行已结束，内置调试器已断开，不能再执行调试操作。</Notice>
+              ) : null}
+              {debugError && debugRunActive ? <Notice tone="error">{debugError}</Notice> : null}
+              {debugLoadError ? <Notice tone="warn">{debugLoadError}</Notice> : null}
+              {debug?.error ? <Notice tone="warn">{debug.error}</Notice> : null}
+              {!debug && !debugLoadError ? <p className="mt-muted mt-small">正在读取调试器状态…</p> : null}
+
+              {debugRunActive && debug && !debug.connected ? (
+                <div className="ide-debug__connect">
+                  <button
+                    type="button"
+                    className="mt-btn mt-primary ide-btn-sm"
+                    onClick={() => void debugAct({ action: 'connect' })}
+                    disabled={debugBusy !== null || readOnly || debug.connecting}
+                  >
+                    {debugBusy === 'connect' || debug.connecting ? (
+                      <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                    ) : (
+                      <PlugZap size={13} aria-hidden="true" />
+                    )}
+                    连接调试器
+                  </button>
+                  <span className="mt-meta-text">
+                    {debug.connecting
+                      ? '正在附加到 Node Inspector…'
+                      : '通过 CDP 附加到该运行的 Node Inspector；附加后会停在入口或已设置的断点处。'}
+                  </span>
+                </div>
+              ) : null}
+
+              {debug && debug.connected ? (
+                <div className="ide-debug__controls" role="group" aria-label="调试控制">
+                  {debug.paused ? (
+                    <>
+                      <button
+                        type="button"
+                        className="mt-btn mt-primary ide-btn-sm"
+                        onClick={() => void debugAct({ action: 'resume' })}
+                        disabled={debugBusy !== null || readOnly}
+                        title="继续运行"
+                      >
+                        {debugBusy === 'resume' ? (
+                          <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                        ) : (
+                          <Play size={13} aria-hidden="true" />
+                        )}
+                        继续
+                      </button>
+                      <button
+                        type="button"
+                        className="mt-btn ide-btn-sm"
+                        onClick={() => void debugAct({ action: 'step_over' })}
+                        disabled={debugBusy !== null || readOnly}
+                        title="单步跳过：执行当前行，不进入函数调用"
+                      >
+                        {debugBusy === 'step_over' ? (
+                          <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                        ) : (
+                          <StepForward size={13} aria-hidden="true" />
+                        )}
+                        单步跳过
+                      </button>
+                      <button
+                        type="button"
+                        className="mt-btn ide-btn-sm"
+                        onClick={() => void debugAct({ action: 'step_into' })}
+                        disabled={debugBusy !== null || readOnly}
+                        title="单步进入：遇到函数调用时进入函数"
+                      >
+                        {debugBusy === 'step_into' ? (
+                          <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                        ) : (
+                          <CornerDownRight size={13} aria-hidden="true" />
+                        )}
+                        单步进入
+                      </button>
+                      <button
+                        type="button"
+                        className="mt-btn ide-btn-sm"
+                        onClick={() => void debugAct({ action: 'step_out' })}
+                        disabled={debugBusy !== null || readOnly}
+                        title="单步跳出：执行完当前函数并返回调用处"
+                      >
+                        {debugBusy === 'step_out' ? (
+                          <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                        ) : (
+                          <CornerUpRight size={13} aria-hidden="true" />
+                        )}
+                        单步跳出
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mt-btn ide-btn-sm"
+                      onClick={() => void debugAct({ action: 'pause' })}
+                      disabled={debugBusy !== null || readOnly}
+                      title="暂停执行"
+                    >
+                      {debugBusy === 'pause' ? (
+                        <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                      ) : (
+                        <Pause size={13} aria-hidden="true" />
+                      )}
+                      暂停
+                    </button>
+                  )}
+                  {debug.paused && debug.pauseReason ? (
+                    <span className="mt-meta-text">
+                      暂停原因：<code className="mt-code">{debug.pauseReason}</code>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {debug ? (
+                <>
+                  <div className="ide-debug__section">
+                    <div className="ide-debug__section-head">
+                      <span className="ide-debug__label">调用栈</span>
+                      {debug.paused ? (
+                        <span className="mt-meta-text">{debug.callFrames.length} 帧</span>
+                      ) : null}
+                    </div>
+                    {debug.paused && debug.callFrames.length > 0 ? (
+                      <ol className="ide-debug__frames">
+                        {debug.callFrames.map((frame, frameIndex) => (
+                          <li
+                            key={`${frameIndex}-${frame.functionName}-${frame.url}-${frame.lineNumber}`}
+                            className={`ide-debug__frame${frameIndex === 0 ? ' is-top' : ''}`}
+                          >
+                            <div className="ide-debug__frame-head">
+                              <span className="ide-debug__fn">{frame.functionName || '(anonymous)'}</span>
+                              <span className="ide-debug__loc" title={frame.url || undefined}>
+                                {frame.file ?? (frame.url || 'unknown')}:{frame.lineNumber}:{frame.columnNumber}
+                              </span>
+                            </div>
+                            {frame.scopes.length > 0 ? (
+                              frameIndex === 0 ? (
+                                <div className="ide-debug__scopes">
+                                  {frame.scopes.map((scope, scopeIndex) => (
+                                    <div
+                                      key={`${scopeIndex}-${scope.type}-${scope.name}`}
+                                      className="ide-debug__scope"
+                                    >
+                                      <div className="ide-debug__scope-name">
+                                        {scope.type}
+                                        {scope.name ? ` · ${scope.name}` : ''}
+                                      </div>
+                                      {scope.variables.length > 0 ? (
+                                        <ul className="ide-debug__vars">
+                                          {scope.variables.map((variable, variableIndex) => (
+                                            <li
+                                              key={`${variableIndex}-${variable.name}`}
+                                              className="ide-debug__var"
+                                            >
+                                              <span className="ide-debug__var-name">{variable.name}</span>
+                                              <span className="ide-debug__var-type">{variable.type}</span>
+                                              <span
+                                                className={`ide-debug__var-value${variable.redacted ? ' is-redacted' : ''}`}
+                                                title={variable.value}
+                                              >
+                                                {variable.redacted ? '[REDACTED]' : variable.value}
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      ) : (
+                                        <span className="ide-debug__scope-empty">
+                                          {scope.type === 'global' ? '全局作用域未展开' : '无变量'}
+                                        </span>
+                                      )}
+                                      {scope.variablesTruncated ? (
+                                        <span className="ide-debug__scope-note">
+                                          变量较多，仅显示前 {scope.variables.length} 个
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <details className="ide-debug__scopes ide-debug__scopes--fold">
+                                  <summary>作用域与变量（{frame.scopes.length}）</summary>
+                                  {frame.scopes.map((scope, scopeIndex) => (
+                                    <div
+                                      key={`${scopeIndex}-${scope.type}-${scope.name}`}
+                                      className="ide-debug__scope"
+                                    >
+                                      <div className="ide-debug__scope-name">
+                                        {scope.type}
+                                        {scope.name ? ` · ${scope.name}` : ''}
+                                      </div>
+                                      {scope.variables.length > 0 ? (
+                                        <ul className="ide-debug__vars">
+                                          {scope.variables.map((variable, variableIndex) => (
+                                            <li
+                                              key={`${variableIndex}-${variable.name}`}
+                                              className="ide-debug__var"
+                                            >
+                                              <span className="ide-debug__var-name">{variable.name}</span>
+                                              <span className="ide-debug__var-type">{variable.type}</span>
+                                              <span
+                                                className={`ide-debug__var-value${variable.redacted ? ' is-redacted' : ''}`}
+                                                title={variable.value}
+                                              >
+                                                {variable.redacted ? '[REDACTED]' : variable.value}
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      ) : (
+                                        <span className="ide-debug__scope-empty">
+                                          {scope.type === 'global' ? '全局作用域未展开' : '无变量'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </details>
+                              )
+                            ) : null}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="mt-muted mt-small">
+                        {debug.paused
+                          ? '正在读取调用栈与作用域…'
+                          : debug.connected
+                            ? '运行中；命中 breakpoint 或点击“暂停”后显示调用栈。'
+                            : '未连接调试器。'}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="ide-debug__section">
+                    <div className="ide-debug__section-head">
+                      <span className="ide-debug__label">断点</span>
+                      <span className="mt-meta-text">{debug.breakpoints.length} 个</span>
+                    </div>
+                    {debug.breakpoints.length > 0 ? (
+                      <ul className="ide-debug__bps">
+                        {debug.breakpoints.map((breakpoint) => (
+                          <li key={breakpoint.breakpointId} className="ide-debug__bp">
+                            <Crosshair size={12} aria-hidden="true" />
+                            <code className="ide-debug__bp-loc" title={breakpoint.url}>
+                              {breakpoint.file ?? breakpoint.url}:{breakpoint.lineNumber}
+                            </code>
+                            <Pill tone={breakpoint.locations.length > 0 ? 'ok' : 'neutral'}>
+                              {breakpoint.locations.length > 0 ? '已解析' : '待解析'}
+                            </Pill>
+                            <button
+                              type="button"
+                              className="mt-icon-btn"
+                              onClick={() =>
+                                void debugAct({
+                                  action: 'remove_breakpoint',
+                                  breakpointId: breakpoint.breakpointId,
+                                })
+                              }
+                              disabled={debugControlsDisabled}
+                              aria-label={`移除断点 ${breakpoint.file ?? breakpoint.url}:${breakpoint.lineNumber}`}
+                              title="移除断点"
+                            >
+                              {debugBusy === 'remove_breakpoint' ? (
+                                <LoaderCircle size={12} className="mt-spin" aria-hidden="true" />
+                              ) : (
+                                <X size={12} aria-hidden="true" />
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-muted mt-small">还没有断点。</p>
+                    )}
+                    <form
+                      className="ide-debug__form"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        submitBreakpoint()
+                      }}
+                    >
+                      <label className="ide-debug__field ide-debug__field--grow">
+                        <span className="mt-sr-only">断点文件（相对运行根目录）</span>
+                        <input
+                          className="mt-input"
+                          value={bpFile}
+                          onChange={(event) => setBpFile(event.target.value)}
+                          placeholder="相对路径，例如 server.js"
+                          maxLength={300}
+                          spellCheck={false}
+                          autoComplete="off"
+                          disabled={debugControlsDisabled}
+                          aria-label="断点文件（相对运行根目录）"
+                        />
+                      </label>
+                      <label className="ide-debug__field ide-debug__field--line">
+                        <span className="mt-sr-only">断点行号</span>
+                        <input
+                          className="mt-input"
+                          value={bpLine}
+                          onChange={(event) => setBpLine(event.target.value)}
+                          placeholder="行号"
+                          inputMode="numeric"
+                          maxLength={7}
+                          disabled={debugControlsDisabled}
+                          aria-label="断点行号"
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        className="mt-btn ide-btn-sm"
+                        disabled={
+                          debugControlsDisabled ||
+                          bpFile.trim().length === 0 ||
+                          bpLine.trim().length === 0
+                        }
+                      >
+                        {debugBusy === 'set_breakpoint' ? (
+                          <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                        ) : (
+                          <Plus size={13} aria-hidden="true" />
+                        )}
+                        添加断点
+                      </button>
+                    </form>
+                    <p className="mt-muted mt-small">
+                      行号从 1 开始；文件路径相对当前调试运行的项目/工作树根目录，仅接受根目录内的文件。
+                    </p>
+                  </div>
+
+                  <div className="ide-debug__section">
+                    <div className="ide-debug__section-head">
+                      <span className="ide-debug__label">表达式求值</span>
+                      {debug.connected ? (
+                        <span className="mt-meta-text">
+                          {debug.paused ? '在暂停的调用帧上求值' : '在全局上下文求值'}
+                        </span>
+                      ) : null}
+                    </div>
+                    <form
+                      className="ide-debug__form"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        submitEval()
+                      }}
+                    >
+                      <label className="ide-debug__field ide-debug__field--grow">
+                        <span className="mt-sr-only">JavaScript 表达式</span>
+                        <input
+                          className="mt-input"
+                          value={evalExpr}
+                          onChange={(event) => setEvalExpr(event.target.value)}
+                          placeholder={debug.paused ? "例如：label + ':' + retries" : '例如：process.version'}
+                          maxLength={2000}
+                          spellCheck={false}
+                          autoComplete="off"
+                          disabled={debugControlsDisabled}
+                          aria-label="JavaScript 表达式"
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        className="mt-btn ide-btn-sm"
+                        disabled={debugControlsDisabled || evalExpr.trim().length === 0}
+                      >
+                        {debugBusy === 'evaluate' ? (
+                          <LoaderCircle size={13} className="mt-spin" aria-hidden="true" />
+                        ) : (
+                          <Send size={13} aria-hidden="true" />
+                        )}
+                        求值
+                      </button>
+                    </form>
+                    {debug.recentOutput.length > 0 ? (
+                      <div
+                        className="ide-debug__log"
+                        role="log"
+                        aria-label="调试器控制台与求值输出"
+                        tabIndex={0}
+                      >
+                        {debug.recentOutput.map((entry, index) => (
+                          <div
+                            key={`${index}-${entry.at}-${entry.kind}`}
+                            className={`ide-debug__log-entry is-${entry.kind}${entry.level === 'error' ? ' is-error' : ''}`}
+                          >
+                            <span className="ide-debug__log-kind">{debugOutputLabel(entry)}</span>
+                            <span className="ide-debug__log-text">{entry.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-muted mt-small">尚无控制台或求值输出。</p>
+                    )}
+                    <p className="mt-muted mt-small">
+                      求值会真实执行 JavaScript；敏感名称/令牌样式的值会被服务端脱敏显示。
+                    </p>
+                  </div>
+                </>
+              ) : null}
+            </section>
           ) : null}
 
           <pre ref={consoleRef} className="ide-console" tabIndex={0} aria-label="运行输出">

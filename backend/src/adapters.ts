@@ -746,7 +746,11 @@ export class OpenCodeAdapter extends BaseAdapter {
       context.tempDir,
       `${context.runId}-${context.attempt}.opencode-prompt.md`,
     )
-    const args = ['run', '--format', 'json']
+    // Coordinator runs rely on inline deny-all permissions; OpenCode v2 only
+    // applies OPENCODE_CONFIG_CONTENT to a private --standalone server.
+    const args = context.coordinatorEnv
+      ? ['--standalone', 'run', '--format', 'json']
+      : ['run', '--format', 'json']
     if (!context.coordinatorEnv) {
       fs.mkdirSync(context.tempDir, { recursive: true, mode: 0o700 })
       fs.writeFileSync(promptPath, context.prompt, { mode: 0o600, flag: 'w' })

@@ -50,6 +50,7 @@ import {
   automationFormalRunBlockReason,
   isAutomationRunActive,
 } from './automationUi'
+import './automation-precheck.css'
 
 const SCHEDULE_OPTIONS: Array<{ value: P1AutomationSchedule; label: string }> = [
   { value: 'weekdays', label: '工作日' },
@@ -76,6 +77,24 @@ interface StudioAutomationRuntime {
   schedulerRunning: boolean
   advanceTimerRunning: boolean
   note: string
+}
+
+/** Extended precheck result fields returned by the backend (p1Api keeps the legacy subset). */
+interface AutomationPrecheckResultView {
+  exitCode?: number | null
+  timedOut?: boolean
+  durationMs?: number
+  command?: string
+  cwd?: string | null
+  stdout?: string
+  stderr?: string
+  outputTruncated?: boolean
+  signal?: string | null
+  error?: string | null
+}
+
+function precheckPassed(result: AutomationPrecheckResultView): boolean {
+  return result.exitCode === 0 && !result.timedOut && !result.error
 }
 
 function browserTimeZone(): string {
@@ -108,6 +127,7 @@ function automationRunLabel(state: string): string {
   if (state === 'dispatching') return '提交中'
   if (state === 'queued') return '已排队'
   if (state === 'completed') return '已完成'
+  if (state === 'precheck_failed') return '预检失败（未执行）'
   if (state === 'skipped_precheck') return '跳过（预检未执行）'
   if (state === 'failed') return '失败'
   if (state === 'running') return '运行中'
@@ -120,6 +140,7 @@ function automationRunDataState(state: string): string {
   if (state === 'completed') return '成功'
   if (state === 'previewed') return '预演'
   if (state === 'dispatching') return '提交中'
+  if (state === 'precheck_failed') return '预检失败'
   if (state === 'skipped_precheck') return '已跳过'
   if (state === 'queued' || state === 'running') return '运行中'
   if (state === 'failed') return '失败'
@@ -658,19 +679,26 @@ export default function AutomationsPage() {
       const label = automationRunLabel(result.state)
       const toastTitle = dryRun
         ? '已生成试运行预演记录（未执行）'
-        : result.state === 'skipped_precheck'
-          ? '正式运行已跳过（预检未执行）'
-          : result.state === 'failed'
-            ? '正式运行未执行（提交失败）'
-            : result.state === 'queued' || result.state === 'dispatching' || result.state === 'running'
-              ? '已提交受控任务调度器'
-              : result.state === 'completed'
-                ? '正式运行已完成'
-                : '正式运行已更新'
+        : result.state === 'precheck_failed'
+          ? '预检失败，正式运行未启动'
+          : result.state === 'skipped_precheck'
+            ? '正式运行已跳过（预检未执行）'
+            : result.state === 'failed'
+              ? '正式运行未执行（提交失败）'
+              : result.state === 'queued' || result.state === 'dispatching' || result.state === 'running'
+                ? '已提交受控任务调度器'
+                : result.state === 'completed'
+                  ? '正式运行已完成'
+                  : '正式运行已更新'
       actions.showToast(
         toastTitle,
         `${result.runId} · ${label}${result.error ? ` · ${result.error}` : ''}`,
-        result.state === 'failed' || result.state === 'skipped_precheck' || result.error ? 'warn' : 'ok',
+        result.state === 'failed' ||
+          result.state === 'precheck_failed' ||
+          result.state === 'skipped_precheck' ||
+          result.error
+          ? 'warn'
+          : 'ok',
       )
       setSelectedId(item.id)
       setRunsTick((tick) => tick + 1)
@@ -1108,7 +1136,7 @@ export default function AutomationsPage() {
                       </label>
                     </div>
                     <small className="muted">
-                      受管预检执行器尚未接入：配置了预检命令的任务正式运行会被跳过并说明原因，不会伪造退出码或启动回合。手动试运行只产生预演记录，不等待计划时间，也不执行指令。
+                      预检命令会在首个关联项目的根目录中通过系统 shell 真实执行（使用脱敏环境变量，超时后终止进程树）；退出码非 0、超时或无法启动时，本次正式运行记为「预检失败」且不会创建会话或回合。未配置项目或项目路径不可用时预检会明确失败。手动试运行只产生预演记录，不等待计划时间，也不执行预检或指令。
                     </small>
                     <div className="cat-footer">
                       <button
@@ -1368,7 +1396,7 @@ export default function AutomationsPage() {
                         <div className="dt-stack dt-grow">
                           <small>
                             {selected.precheck?.command
-                              ? `预检 · ${selected.precheck.command} · ${selected.precheck.timeout ?? selected.timeout} 秒超时 · 受管执行器未接入，正式运行将跳过并说明`
+                              ? `预检 · ${selected.precheck.command} · ${selected.precheck.timeout ?? selected.timeout} 秒超时 · 在首个项目根目录执行，失败会阻止正式运行`
                               : '未设置预检'}
                           </small>
                           <small>
@@ -1453,7 +1481,12 @@ export default function AutomationsPage() {
 
                     {runs.length > 0 ? (
                       <div className="dt-table ow-records">
-                        {runs.map((run, index) => (
+                        {runs.map((run, index) => {
+                          const precheck = run.precheckResult as
+                            | AutomationPrecheckResultView
+                            | null
+                            | undefined
+                          return (
                           <details
                             className="dt-run ow-record"
                             key={run.runId}
@@ -1486,19 +1519,64 @@ export default function AutomationsPage() {
                                   <span>计划时刻 {formatDateTime(run.scheduledAt)}</span>
                                 ) : null}
                               </div>
-                              {run.precheckResult ? (
-                                <div className="ow-console">
-                                  {`预检 · exit ${run.precheckResult.exitCode ?? '—'}${
-                                    run.precheckResult.timedOut ? ' · 超时' : ''
-                                  }${
-                                    typeof run.precheckResult.durationMs === 'number'
-                                      ? ` · ${run.precheckResult.durationMs} ms`
-                                      : ''
-                                  }`}
+                              {precheck ? (
+                                <div className="auto-precheck">
+                                  <div className="auto-precheck-head">
+                                    <span
+                                      className={`auto-precheck-status ${
+                                        precheckPassed(precheck) ? 'is-ok' : 'is-fail'
+                                      }`}
+                                    >
+                                      {precheckPassed(precheck) ? '预检通过' : '预检失败'}
+                                    </span>
+                                    <span className="auto-precheck-meta">
+                                      {`exit ${precheck.exitCode ?? '—'}`}
+                                      {precheck.timedOut ? ' · 超时' : ''}
+                                      {typeof precheck.durationMs === 'number'
+                                        ? ` · ${precheck.durationMs} ms`
+                                        : ''}
+                                      {precheck.signal ? ` · 信号 ${precheck.signal}` : ''}
+                                      {precheck.outputTruncated ? ' · 输出已截断' : ''}
+                                    </span>
+                                  </div>
+                                  {precheck.command ? (
+                                    <div className="auto-precheck-cmd">
+                                      <span>命令</span>
+                                      <code>{precheck.command}</code>
+                                    </div>
+                                  ) : null}
+                                  {precheck.cwd ? (
+                                    <div className="auto-precheck-cmd">
+                                      <span>目录</span>
+                                      <code>{precheck.cwd}</code>
+                                    </div>
+                                  ) : null}
+                                  {precheck.error ? (
+                                    <div className="auto-precheck-error">{precheck.error}</div>
+                                  ) : null}
+                                  {precheck.stdout || precheck.stderr ? (
+                                    <details className="auto-precheck-output">
+                                      <summary>查看预检输出</summary>
+                                      {precheck.stdout ? (
+                                        <div className="auto-precheck-stream">
+                                          <span>stdout</span>
+                                          <pre>{precheck.stdout}</pre>
+                                        </div>
+                                      ) : null}
+                                      {precheck.stderr ? (
+                                        <div className="auto-precheck-stream">
+                                          <span>stderr</span>
+                                          <pre>{precheck.stderr}</pre>
+                                        </div>
+                                      ) : null}
+                                    </details>
+                                  ) : (
+                                    <small className="muted">预检命令没有产生输出。</small>
+                                  )}
                                 </div>
                               ) : run.state === 'skipped_precheck' ? (
                                 <small className="muted">
-                                  预检未执行：受管预检执行器尚未接入，未伪造退出码，也未启动受控回合。
+                                  预检未执行（旧记录）：该历史运行记录于受管预检执行器接入之前，未伪造退出码，也未启动受控回合。
                                 </small>
                               ) : null}
                               {((run as P1AutomationRun & { preview?: boolean }).preview || run.state === 'previewed') ? (
@@ -1509,7 +1587,9 @@ export default function AutomationsPage() {
                                   {run.error}
                                 </p>
                               ) : null}
-                              {run.state === 'failed' && !run.conversationId ? (
+                              {run.state === 'precheck_failed' ? (
+                                <small className="muted">预检未通过：未创建会话、回合或任务输入。</small>
+                              ) : run.state === 'failed' && !run.conversationId ? (
                                 <small className="muted">本次正式运行未执行，也未创建会话。</small>
                               ) : null}
                               <div className="dt-wrap">
@@ -1535,7 +1615,8 @@ export default function AutomationsPage() {
                               </div>
                             </div>
                           </details>
-                        ))}
+                          )
+                        })}
                       </div>
                     ) : null}
                   </section>

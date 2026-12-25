@@ -18,12 +18,19 @@ import {
   stopRelay,
 } from '../ui/lib/harness.mjs'
 
-const SECRET = 'sk-e2e-orca-secret-should-never-leak'
+const SECRET = '{{SECRET_1c8kz0pa}}'
+const MCP_ENV_SECRET = '{{SECRET_9m2qx7vd}}'
+const SSH_PASSWORD_SECRET = '{{SECRET_4t6rw1ns}}'
 const PROJECT_NAME = 'Orca E2E Repo'
 const PROJECT_CODE = 'ORCA_E2E'
 const PROVIDER_NAME = 'Orca E2E Provider'
+const SSH_NAME = 'Orca E2E SSH'
+const SKILL_KEY = 'e2e-orca-skill'
+const SKILL_NAME = 'E2E Orca Skill'
+const BOT_NAME = 'Orca E2E Bot'
+const AUTOMATION_NAME = 'Orca E2E Automation'
 
-function createOrcaProfile(appDataDir, repoPath, plainFolder) {
+function createOrcaProfile(appDataDir, repoPath, plainFolder, keyPath) {
   const dir = join(appDataDir, 'orca', 'profiles', 'local-default')
   mkdirSync(dir, { recursive: true })
   const dbPath = join(dir, 'profile-state.db')
@@ -65,6 +72,43 @@ function createOrcaProfile(appDataDir, repoPath, plainFolder) {
       kind: item.kind,
       sourceRepoIds: [item.repoId],
     }))))
+    insert.run('sshTargets', JSON.stringify([
+      {
+        id: 'ssh-e2e',
+        label: SSH_NAME,
+        configHost: 'e2e-host',
+        host: '192.0.2.50',
+        port: 2202,
+        username: 'e2e',
+        identityFile: keyPath,
+        identitiesOnly: true,
+        password: SSH_PASSWORD_SECRET,
+      },
+    ]))
+    insert.run('bots', JSON.stringify([
+      {
+        id: 'bot-e2e',
+        name: BOT_NAME,
+        hostId: 'local',
+        folder: 'e2e-folder',
+        agent: 'codex',
+        paused: false,
+      },
+    ]))
+    insert.run('automations', JSON.stringify([
+      {
+        id: 'auto-e2e',
+        name: AUTOMATION_NAME,
+        prompt: 'E2E automation prompt',
+        agentId: 'codex',
+        projectId: 'project-e2e-repo',
+        runContext: { repoId: 'repo-e2e-repo', hostId: 'local' },
+        rrule: 'FREQ=DAILY;BYHOUR=10;BYMINUTE=15',
+        timezone: 'UTC',
+        enabled: true,
+        precheck: { command: 'git status --short' },
+      },
+    ]))
   } finally {
     db.close()
   }
@@ -95,6 +139,13 @@ function createOpencodeConfig(homeDir) {
             settings: { baseURL: 'https://api.anthropic.test/v1', apiKey: 'x' },
           },
         },
+        mcp: {
+          'e2e-mcp': {
+            type: 'local',
+            command: ['node', 'e2e-mcp.js'],
+            environment: { E2E_MCP_SECRET: MCP_ENV_SECRET },
+          },
+        },
       },
       null,
       2,
@@ -104,21 +155,52 @@ function createOpencodeConfig(homeDir) {
   return configPath
 }
 
+function createSkillFiles(appDataDir) {
+  const validDir = join(appDataDir, 'orca', 'skills', SKILL_KEY)
+  mkdirSync(validDir, { recursive: true })
+  const validPath = join(validDir, 'SKILL.md')
+  writeFileSync(
+    validPath,
+    [
+      '---',
+      `name: ${SKILL_KEY}`,
+      `title: ${SKILL_NAME}`,
+      'description: E2E imported Orca skill',
+      '---',
+      '',
+      '# E2E Orca Skill',
+      '',
+      'Keep the verification concise.',
+      '',
+    ].join('\n'),
+    'utf8',
+  )
+  const badDir = join(appDataDir, 'orca', 'skills', 'e2e-bad-skill')
+  mkdirSync(badDir, { recursive: true })
+  writeFileSync(join(badDir, 'SKILL.md'), 'missing frontmatter', 'utf8')
+  return { validPath, badDir }
+}
+
 async function run() {
   const root = makeRoot()
   const repoPath = makeRepo(root, 'orca-alpha')
   const plainFolder = join(root, 'plain-folder')
   mkdirSync(plainFolder, { recursive: true })
-  const appDataDir = join(root, 'home', 'AppData', 'Roaming')
   const homeDir = join(root, 'home')
-  const profilePath = createOrcaProfile(appDataDir, repoPath, plainFolder)
+  const appDataDir = join(homeDir, 'AppData', 'Roaming')
+  const sshDir = join(homeDir, '.ssh')
+  mkdirSync(sshDir, { recursive: true })
+  const keyPath = join(sshDir, 'id_e2e_ed25519')
+  writeFileSync(keyPath, 'e2e-private-key-material', 'utf8')
+  const profilePath = createOrcaProfile(appDataDir, repoPath, plainFolder, keyPath)
   const configPath = createOpencodeConfig(homeDir)
+  const { validPath: skillPath, badDir: badSkillDir } = createSkillFiles(appDataDir)
   const shotsDir = join(root, 'shots')
   mkdirSync(shotsDir, { recursive: true })
   const server = await startRelay({ root })
   const api = apiFactory(server)
   const browser = await launchBrowser()
-  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1200 } })
   const page = await context.newPage()
   page.setDefaultTimeout(30000)
   const pageErrors = []
@@ -148,39 +230,81 @@ async function run() {
       document.querySelector('.studio-orca-import__summary')?.textContent?.includes('1 个可导入项目'),
     )
     const bodyText = await page.locator('body').innerText()
-    assert.ok(bodyText.includes('发现 1 个可导入项目、1 个可导入供应商'), bodyText.slice(0, 800))
+    assert.ok(
+      bodyText.includes(
+        '发现 1 个可导入项目、1 个可导入供应商、1 个 MCP 服务、1 台 SSH 主机、1 个技能、1 个 Bot、0 个自动化',
+      ),
+      bodyText.slice(0, 1200),
+    )
     assert.ok(bodyText.includes(PROJECT_NAME))
     assert.ok(bodyText.includes(repoPath))
     assert.ok(bodyText.includes(PROVIDER_NAME))
     assert.ok(bodyText.includes('MATRIX_STUDIO_KEY_MAGPIE'))
     assert.ok(bodyText.includes('e2e-vision-model'))
+    assert.ok(bodyText.includes('e2e-mcp'))
+    assert.ok(bodyText.includes(SSH_NAME))
+    assert.ok(bodyText.includes(SKILL_NAME))
+    assert.ok(bodyText.includes(BOT_NAME))
+    assert.ok(bodyText.includes(AUTOMATION_NAME))
+    assert.ok(bodyText.includes('默认停用'))
     assert.ok(!bodyText.includes(SECRET), 'plaintext OpenCode secret must never reach the UI')
+    assert.ok(!bodyText.includes(MCP_ENV_SECRET), 'plaintext MCP env secret must never reach the UI')
+    assert.ok(
+      !bodyText.includes(SSH_PASSWORD_SECRET),
+      'plaintext SSH password must never reach the UI',
+    )
 
     const projectRow = importRoot.locator(`[data-orca-project]`).filter({ hasText: PROJECT_NAME })
     const providerRow = importRoot.locator('[data-orca-provider="magpie"]')
+    const mcpRow = importRoot.locator('[data-orca-mcp="e2e-mcp"]')
+    const sshRow = importRoot.locator('[data-orca-ssh]').filter({ hasText: SSH_NAME })
+    const skillRow = importRoot.locator(`[data-orca-skill="${SKILL_KEY}"]`)
+    const badSkillRow = importRoot.locator('[data-orca-skill]').filter({ hasText: '格式无效' })
+    const botRow = importRoot.locator('[data-orca-bot]').filter({ hasText: BOT_NAME })
+    const automationRow = importRoot
+      .locator('[data-orca-automation]')
+      .filter({ hasText: AUTOMATION_NAME })
     await projectRow.waitFor({ state: 'visible' })
     await providerRow.waitFor({ state: 'visible' })
+    await mcpRow.waitFor({ state: 'visible' })
+    await sshRow.waitFor({ state: 'visible' })
+    await skillRow.waitFor({ state: 'visible' })
+    await botRow.waitFor({ state: 'visible' })
+    await automationRow.waitFor({ state: 'visible' })
     assert.equal(await projectRow.locator('input[type="checkbox"]').isChecked(), true)
     assert.equal(await providerRow.locator('input[type="checkbox"]').isChecked(), true)
+    assert.equal(await mcpRow.locator('input[type="checkbox"]').isChecked(), true)
+    assert.equal(await sshRow.locator('input[type="checkbox"]').isChecked(), true)
+    assert.equal(await skillRow.locator('input[type="checkbox"]').isChecked(), true)
+    assert.equal(await botRow.locator('input[type="checkbox"]').isChecked(), true)
+    assert.equal(await automationRow.locator('input[type="checkbox"]').isDisabled(), true)
+    assert.equal(await badSkillRow.locator('input[type="checkbox"]').isDisabled(), true)
     const plainRow = importRoot.locator('[data-orca-project]').filter({ hasText: 'Orca Plain Folder' })
     assert.equal(await plainRow.locator('input[type="checkbox"]').isDisabled(), true)
     const unsupportedRow = importRoot.locator('[data-orca-provider="unsupported"]')
     assert.equal(await unsupportedRow.locator('input[type="checkbox"]').isDisabled(), true)
     await page.screenshot({ path: join(shotsDir, '01-orca-import-detected-dark-1440.png') })
 
-    // 2. Edit the generated project code and import both selected items.
+    // 2. Edit the generated project code and import all selected eligible items.
     const codeInput = projectRow.locator('input[aria-label^="项目 code"]')
     await codeInput.fill(PROJECT_CODE)
     await importRoot.getByRole('button', { name: '导入所选配置' }).click()
     await importRoot.locator('.studio-orca-import__results').waitFor({ state: 'visible' })
     await page.waitForFunction(() =>
-      document.querySelectorAll('.studio-orca-import__result-row[data-import-status="imported"]').length === 2,
+      document.querySelectorAll('.studio-orca-import__result-row[data-import-status="imported"]').length === 6,
     )
     const resultText = await importRoot.locator('.studio-orca-import__results').innerText()
     assert.ok(resultText.includes(PROJECT_CODE), resultText)
     assert.ok(resultText.includes('已导入'), resultText)
     assert.ok(resultText.includes('MATRIX_STUDIO_KEY_MAGPIE'), resultText)
     assert.ok(resultText.includes('e2e-vision-model'), resultText)
+    assert.ok(resultText.includes('MCP 服务'), resultText)
+    assert.ok(resultText.includes('SSH 主机'), resultText)
+    assert.ok(resultText.includes('技能'), resultText)
+    assert.ok(resultText.includes('Bot'), resultText)
+    assert.ok(!resultText.includes(SECRET), 'plaintext secret must not appear in results')
+    assert.ok(!resultText.includes(MCP_ENV_SECRET), 'MCP env secret must not appear in results')
+    assert.ok(!resultText.includes(SSH_PASSWORD_SECRET), 'SSH password must not appear in results')
 
     // 3. Verify real backend state and secret hygiene.
     const projects = ok(await api('GET', '/projects'), 'list projects').items
@@ -194,21 +318,76 @@ async function run() {
     assert.equal(importedProvider.credentialState, 'missing')
     assert.ok(!JSON.stringify(providers).includes(SECRET))
 
+    const mcpServers = ok(await api('GET', '/studio/mcp-servers'), 'list mcp servers').items
+    const importedMcp = mcpServers.find((item) => item.name === 'e2e-mcp')
+    assert.ok(importedMcp, 'missing imported MCP server e2e-mcp')
+    assert.equal(importedMcp.transport, 'stdio')
+    assert.equal(importedMcp.enabled, false)
+    assert.equal(importedMcp.command, 'node')
+    assert.deepEqual(importedMcp.args, ['e2e-mcp.js'])
+    assert.ok(!JSON.stringify(mcpServers).includes(MCP_ENV_SECRET))
+
+    const sshHosts = ok(await api('GET', '/studio/ssh-hosts'), 'list ssh hosts').items
+    const importedSsh = sshHosts.find((item) => item.name === SSH_NAME)
+    assert.ok(importedSsh, `missing imported SSH host ${SSH_NAME}`)
+    assert.equal(importedSsh.auth, 'key')
+    assert.equal(importedSsh.credentialConfigured, true)
+    assert.equal(importedSsh.address, '192.0.2.50')
+    assert.equal(importedSsh.port, 2202)
+    assert.ok(!JSON.stringify(sshHosts).includes(SSH_PASSWORD_SECRET))
+
+    const skillsList = ok(await api('GET', '/studio/skills'), 'list skills').items
+    const importedSkill = skillsList.find((item) => item.key === SKILL_KEY)
+    assert.ok(importedSkill, `missing imported skill ${SKILL_KEY}`)
+    assert.equal(importedSkill.origin, 'import')
+    assert.equal(importedSkill.enabled, true)
+
+    const profiles = ok(await api('GET', '/studio/profiles'), 'list profiles').items
+    const importedBot = profiles.find((item) => item.kind === 'bot' && item.name === BOT_NAME)
+    assert.ok(importedBot, `missing imported bot ${BOT_NAME}`)
+    assert.equal(importedBot.enabled, false)
+    assert.ok(importedBot.bio.includes('Orca'))
+    assert.ok(importedBot.bio.includes('codex'))
+
+    const automations = ok(await api('GET', '/studio/automations'), 'list automations').items
+    assert.equal(automations.length, 0)
+
     // 4. The refreshed detection marks imported candidates as existing and keeps results.
-    await page.waitForFunction((code) => {
+    await page.waitForFunction((name) => {
       const project = Array.from(document.querySelectorAll('[data-orca-project]')).find((node) =>
         node.textContent?.includes('Orca E2E Repo'),
       )
       const provider = document.querySelector('[data-orca-provider="magpie"]')
+      const mcp = document.querySelector('[data-orca-mcp="e2e-mcp"]')
+      const ssh = Array.from(document.querySelectorAll('[data-orca-ssh]')).find((node) =>
+        node.textContent?.includes(name),
+      )
+      const skill = document.querySelector('[data-orca-skill="e2e-orca-skill"]')
+      const bot = Array.from(document.querySelectorAll('[data-orca-bot]')).find((node) =>
+        node.textContent?.includes('Orca E2E Bot'),
+      )
       return (
-        project?.textContent?.includes(code) &&
+        project?.textContent?.includes('ORCA_E2E') &&
         project?.querySelector('input[type="checkbox"]')?.disabled === true &&
         provider?.textContent?.includes('已存在') &&
-        provider?.querySelector('input[type="checkbox"]')?.disabled === true
+        provider?.querySelector('input[type="checkbox"]')?.disabled === true &&
+        mcp?.textContent?.includes('已存在') &&
+        mcp?.querySelector('input[type="checkbox"]')?.disabled === true &&
+        ssh?.textContent?.includes('已存在') &&
+        ssh?.querySelector('input[type="checkbox"]')?.disabled === true &&
+        skill?.textContent?.includes('已存在') &&
+        skill?.querySelector('input[type="checkbox"]')?.disabled === true &&
+        bot?.textContent?.includes('已存在') &&
+        bot?.querySelector('input[type="checkbox"]')?.disabled === true
       )
-    }, PROJECT_CODE)
+    }, SSH_NAME)
     const afterText = await page.locator('body').innerText()
     assert.ok(!afterText.includes(SECRET), 'plaintext secret must not appear after import')
+    assert.ok(!afterText.includes(MCP_ENV_SECRET), 'MCP env secret must not appear after import')
+    assert.ok(
+      !afterText.includes(SSH_PASSWORD_SECRET),
+      'SSH password must not appear after import',
+    )
 
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('\n')}`)
     assert.deepEqual(consoleErrors, [], `console errors: ${consoleErrors.join('\n')}`)
@@ -221,8 +400,12 @@ async function run() {
         projectCode: importedProject.code,
         providerId: importedProvider.id,
         providerCredentialState: importedProvider.credentialState,
+        mcpServerId: importedMcp.id,
+        sshHostId: importedSsh.id,
+        skillId: importedSkill.id,
+        botId: importedBot.id,
         screenshots: [join(shotsDir, '01-orca-import-detected-dark-1440.png')],
-        fixtureSources: { profilePath, configPath },
+        fixtureSources: { profilePath, configPath, skillPath, badSkillDir },
         root,
       }),
     )

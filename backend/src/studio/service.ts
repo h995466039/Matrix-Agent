@@ -2396,20 +2396,6 @@ export class StudioService {
           { projectId, harness: target.harness, allowedHarnesses: project.allowedHarnesses },
         )
       }
-      if (target.harness === 'OPENCODE') {
-        throw new ApiError(
-          422,
-          'CAPABILITY_UNSUPPORTED',
-          'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。',
-          'The OpenCode engineering engine is not enabled: read-only isolation is unverified, so it cannot run engineering tasks.',
-          {
-            projectId,
-            harness: target.harness,
-            reason: 'harness_unsupported',
-            target: targetKeyOf(target),
-          },
-        )
-      }
       if (this.deps.config && !this.deps.config.harness(target.harness).enabled) {
         throw new ApiError(
           422,

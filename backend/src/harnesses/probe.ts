@@ -3,9 +3,11 @@ import path from 'node:path'
 import crossSpawn from 'cross-spawn'
 import type { RuntimeEnvironment } from '../env.js'
 import type { ConfigService } from '../config-service.js'
+import type { RelayDatabase } from '../db.js'
 import type { Harness, HarnessDescriptor, SupportState } from '../types.js'
 import { resolveHarnessCommand } from '../command-resolver.js'
 import { dshHelpArgs, dshTransport, dshVersionArgs, isDshTuiCommand } from '../dsh-command.js'
+import { opencodeReadOnlyEnv, verifyOpenCodeReadOnlyProbe } from '../opencode-permissions.js'
 import { runCommandCapture, sanitizeChildProcessEnv, type CommandCaptureResult } from '../process.js'
 import { nowIso, sha256 } from '../util.js'
 
@@ -442,18 +444,57 @@ async function runProbe(
     descriptor.capabilities.nativeFollowUp = 'unsupported'
     descriptor.capabilities.cooperativeInterrupt = 'unsupported'
     descriptor.capabilities.continueNativeSession = 'unverified'
-    // OPENCODE_PERMISSION cannot be verified from `--help`, and any failure to
-    // enforce it would silently become a write-capable session. Keep strict
-    // read-only unverified so Studio rejects OpenCode engineering tasks before
-    // acceptance instead of trusting prompt-only read-only instructions.
-    descriptor.capabilities.enforcedReadOnly = 'unverified'
+    // OpenCode v2 only applies inline OPENCODE_CONFIG_CONTENT to a private
+    // `--standalone` server and uses an ordered `permissions` array. Verify the
+    // effective `build` agent policy from `debug agents`; never trust `--help`
+    // or prompt-only read-only instructions. v1 CLIs without this verifiable
+    // path stay unverified and are rejected before engineering task acceptance.
+    const hasStandalone = has('--standalone')
+    let readOnlyVerified = false
+    let readOnlyDetail =
+      'OpenCode CLI help unavailable; read-only isolation cannot be verified.'
+    if (helpOk && hasStandalone) {
+      const debugAgents = await runCommandCapture(command, ['--standalone', 'debug', 'agents'], {
+        cwd: env.dataDir,
+        timeoutMs: Math.min(timeoutMs, 10_000),
+        env: opencodeReadOnlyEnv(process.env),
+      })
+      const verification = verifyOpenCodeReadOnlyProbe(debugAgents.stdout)
+      const debugOk =
+        !debugAgents.errorCode &&
+        !debugAgents.timedOut &&
+        debugAgents.exitCode === 0 &&
+        verification.ok
+      readOnlyVerified = debugOk
+      readOnlyDetail = debugOk
+        ? 'OpenCode v2 --standalone debug agents confirms the effective build policy denies edit/shell and allows only read/grep/glob/list.'
+        : debugAgents.errorCode
+          ? `OpenCode debug agents failed to start (${debugAgents.errorCode}).`
+          : debugAgents.timedOut
+            ? 'OpenCode debug agents timed out.'
+            : debugAgents.exitCode !== 0
+              ? `OpenCode debug agents exited ${debugAgents.exitCode}.`
+              : verification.reason ?? 'OpenCode effective permissions could not be verified.'
+      evidence.checks.push({
+        name: 'debug-agents',
+        ok: debugOk,
+        detail: readOnlyDetail,
+      })
+    } else {
+      evidence.checks.push({
+        name: 'debug-agents',
+        ok: false,
+        detail: helpOk
+          ? 'OpenCode run --help does not expose --standalone; inline read-only config cannot be verified.'
+          : 'OpenCode CLI help unavailable; debug agents cannot be verified.',
+      })
+    }
+    descriptor.capabilities.enforcedReadOnly = readOnlyVerified ? 'supported' : 'unverified'
     descriptor.capabilities.toolApprovals = 'unsupported'
     evidence.checks.push({
       name: 'read-only-isolation',
-      ok: false,
-      detail: helpOk
-        ? 'OpenCode permission environment cannot be verified from CLI help; Studio engineering read-only isolation remains unverified.'
-        : 'OpenCode CLI help unavailable; read-only isolation cannot be verified.',
+      ok: readOnlyVerified,
+      detail: readOnlyDetail,
     })
   }
 
@@ -468,6 +509,7 @@ export class HarnessHandshake {
   constructor(
     private readonly env: RuntimeEnvironment,
     private readonly config: ConfigService,
+    private readonly db?: RelayDatabase,
   ) {}
 
   async list(options: { force?: boolean } = {}): Promise<HarnessDescriptor[]> {
@@ -515,6 +557,18 @@ export class HarnessHandshake {
     }
     if (harness === 'PI') {
       descriptor.limits = { promptBytes: 512 * 1024 }
+    }
+    if (this.db) {
+      try {
+        this.db
+          .prepare(
+            `INSERT INTO schema_meta(key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          )
+          .run(`harness_enforced_readonly_${harness}`, descriptor.capabilities.enforcedReadOnly)
+      } catch {
+        // Capability persistence is best effort; live probes remain authoritative.
+      }
     }
     this.cache.set(harness, { digest, at: Date.now(), descriptor })
     return descriptor

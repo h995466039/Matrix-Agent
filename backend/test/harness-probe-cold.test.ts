@@ -254,9 +254,28 @@ test('persistent PI help timeout remains unverified after exactly two attempts',
 
 function makeBehaviorOpencode(
   root: string,
-  options: { helpOk: boolean },
+  options: { helpOk: boolean; debugAgentsOk?: boolean },
 ): string {
   const scriptPath = path.join(root, 'behavior-opencode.mjs')
+  const debugAgents = JSON.stringify([
+    {
+      id: 'build',
+      name: 'Build',
+      mode: 'primary',
+      hidden: false,
+      permissions: [
+        { action: '*', resource: '*', effect: 'allow' },
+        { action: '*', resource: '*', effect: 'deny' },
+        { action: 'read', resource: '*', effect: 'allow' },
+        { action: 'grep', resource: '*', effect: 'allow' },
+        { action: 'glob', resource: '*', effect: 'allow' },
+        { action: 'list', resource: '*', effect: 'allow' },
+        { action: 'read', resource: '*.env', effect: 'deny' },
+        { action: 'read', resource: '*.env.*', effect: 'deny' },
+        { action: 'read', resource: '*.env.example', effect: 'allow' },
+      ],
+    },
+  ])
   const source = `#!/usr/bin/env node
 const args = process.argv.slice(2)
 if (args.includes('--version') || args.includes('-v')) {
@@ -266,10 +285,17 @@ if (args.includes('--version') || args.includes('-v')) {
 if (args.includes('run') && args.includes('--help')) {
   process.stdout.write(${JSON.stringify(
     options.helpOk
-      ? 'opencode run [flags] [message...]\n--format choice\n--model string\n--auto\n'
+      ? 'opencode run [flags] [message...]\n--format choice\n--model string\n--auto\n--standalone\n'
       : 'opencode run [flags] [message...]\n--model string\n--auto\n',
   )})
   process.exit(0)
+}
+if (args.includes('--standalone') && args.includes('debug') && args.includes('agents')) {
+  if (${options.debugAgentsOk === true ? 'true' : 'false'}) {
+    process.stdout.write(${JSON.stringify(debugAgents)})
+    process.exit(0)
+  }
+  process.exit(1)
 }
 process.exit(1)
 `
@@ -312,8 +338,11 @@ test('OpenCode probe reports CLI help success/failure honestly and never grants 
 
   const targets = await okInstance.app.inject({ method: 'GET', url: '/api/v1/studio/targets?kind=engine' })
   assert.equal(targets.statusCode, 200, targets.body)
-  const engineIds = targets.json().data.items.map((item: { id: string }) => item.id)
-  assert.ok(!engineIds.includes('eng-opencode'), 'OpenCode must not be listed as an available Studio engineering engine')
+  const engineItems = targets.json().data.items as Array<{ id: string; availability?: { state: string; reason?: string | null } }>
+  const opencodeEngine = engineItems.find((item) => item.id === 'eng-opencode')
+  assert.ok(opencodeEngine, 'OpenCode engine target is seeded')
+  assert.equal(opencodeEngine.availability?.state, 'unavailable')
+  assert.match(opencodeEngine.availability?.reason ?? '', /OpenCode/)
 
   // A legacy persisted OPENCODE agent target is exposed as unavailable and
   // rejected before acceptance instead of promising engineering capability.
@@ -379,7 +408,7 @@ test('OpenCode probe reports CLI help success/failure honestly and never grants 
   })
   assert.equal(rejected.statusCode, 422, rejected.body)
   assert.equal(rejected.json().error.code, 'CAPABILITY_UNSUPPORTED')
-  assert.equal(rejected.json().error.details.reason, 'harness_unsupported')
+  assert.equal(rejected.json().error.details.reason, 'read_only_unverified')
 
   const failRoot = makeTempDir('relay-probe-opencode-fail-')
   const failInstance = await createTestApp(failRoot, {
@@ -396,6 +425,81 @@ test('OpenCode probe reports CLI help success/failure honestly and never grants 
   assert.equal(failDescriptor.probe.state, 'failed')
   assert.match(failDescriptor.probe.reason ?? '', /--format/)
   assert.equal(failDescriptor.capabilities.enforcedReadOnly, 'unverified')
+})
+
+test('OpenCode v2 probe verifies effective read-only permissions and enables the engineering engine', async (context) => {
+  const root = makeTempDir('relay-probe-opencode-v2-')
+  const instance = await createTestApp(root, {
+    commandOverrides: {
+      PI: fixtureCommand('fake-pi'),
+      DSH: fixtureCommand('fake-dsh'),
+      OPENCODE: makeBehaviorOpencode(root, { helpOk: true, debugAgentsOk: true }),
+    },
+  })
+  context.after(instance.close)
+  const { app } = instance
+  const response = await app.inject({ method: 'GET', url: '/api/v1/harnesses?force=1' })
+  assert.equal(response.statusCode, 200, response.body)
+  const descriptor = response.json().data.items.find((item: { harness: string }) => item.harness === 'OPENCODE')
+  assert.equal(descriptor.probe.state, 'ok')
+  assert.equal(descriptor.capabilities.enforcedReadOnly, 'supported')
+  const evidence = JSON.parse(fs.readFileSync(descriptor.probe.evidenceRef, 'utf8'))
+  assert.ok(
+    evidence.checks.some(
+      (check: { name: string; ok: boolean }) => check.name === 'debug-agents' && check.ok === true,
+    ),
+  )
+  assert.ok(
+    evidence.checks.some(
+      (check: { name: string; ok: boolean }) => check.name === 'read-only-isolation' && check.ok === true,
+    ),
+  )
+
+  const targets = await app.inject({ method: 'GET', url: '/api/v1/studio/targets?kind=engine' })
+  assert.equal(targets.statusCode, 200, targets.body)
+  const opencodeEngine = targets.json().data.items.find((item: { id: string }) => item.id === 'eng-opencode')
+  assert.ok(opencodeEngine)
+  assert.notEqual(opencodeEngine.availability?.state, 'unavailable')
+
+  const profile = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/profiles',
+    headers: { 'idempotency-key': key('oc-profile') },
+    payload: {
+      kind: 'agent',
+      name: 'OpenCode 工程代理',
+      bio: '使用已验证只读隔离的 OpenCode v2',
+      harness: 'OPENCODE',
+    },
+  })
+  assert.equal(profile.statusCode, 201, profile.body)
+  assert.equal(profile.json().data.item.harness, 'OPENCODE')
+
+  const repo = createTempGitRepo(root, 'opencode-v2-repo')
+  const project = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'OCV2', name: 'OC v2', path: repo, allowedHarnesses: ['OPENCODE'] },
+  })
+  assert.equal(project.statusCode, 201, project.body)
+  const projectId = project.json().data.project.id as string
+  const accepted = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/conversations',
+    headers: { 'idempotency-key': key('oc-v2-task') },
+    payload: {
+      projectIds: [projectId],
+      input: {
+        clientId: 'oc-v2-task',
+        body: 'Inspect the repository with the verified OpenCode engine',
+        target: { kind: 'engine', id: 'eng-opencode', version: 1 },
+        route: 'task',
+        intent: 'inspect',
+        projectIds: [projectId],
+      },
+    },
+  })
+  assert.ok(accepted.statusCode < 400, accepted.body)
 })
 
 test('missing local CLI rejects Studio engineering task before acceptance', async (context) => {

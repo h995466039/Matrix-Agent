@@ -206,3 +206,105 @@ export function getIdeRun(projectId: string, runId: string, after?: number): Pro
 export function cancelIdeRun(projectId: string, runId: string): Promise<IdeRunSnapshot> {
   return write<IdeRunSnapshot>('POST', `${ideBase(projectId)}/runs/${enc(runId)}/cancel`)
 }
+
+/* -------------------------------------------------------------------------- */
+/* Embedded Node Inspector / CDP debugger                                     */
+/* -------------------------------------------------------------------------- */
+
+export interface IdeDebugVariable {
+  name: string
+  type: string
+  value: string
+  redacted?: boolean
+}
+
+export interface IdeDebugScope {
+  type: string
+  name: string
+  variables: IdeDebugVariable[]
+  variablesTruncated?: boolean
+}
+
+export interface IdeDebugCallFrame {
+  functionName: string
+  url: string
+  file: string | null
+  /** 1-based line number. */
+  lineNumber: number
+  /** 1-based column number. */
+  columnNumber: number
+  scopes: IdeDebugScope[]
+}
+
+export interface IdeDebugBreakpointLocation {
+  scriptId: string
+  /** 1-based line number. */
+  lineNumber: number
+  /** 1-based column number. */
+  columnNumber: number
+}
+
+export interface IdeDebugBreakpoint {
+  breakpointId: string
+  url: string
+  file: string | null
+  /** Requested 1-based line number. */
+  lineNumber: number
+  columnNumber: number | null
+  locations: IdeDebugBreakpointLocation[]
+  createdAt: string
+}
+
+export interface IdeDebugOutputEntry {
+  kind: 'console' | 'evaluation' | 'exception' | 'debugger'
+  level: string
+  text: string
+  at: string
+}
+
+export interface IdeDebugSnapshot {
+  runId: string
+  projectId: string
+  runStatus: IdeRunStatus
+  runActive: boolean
+  kind: 'debug'
+  inspector: IdeInspectorInfo | null
+  connected: boolean
+  connecting: boolean
+  paused: boolean
+  /** Pause reason reported by `Debugger.paused` while paused, else null. */
+  reason: string | null
+  pauseReason: string | null
+  callFrames: IdeDebugCallFrame[]
+  breakpoints: IdeDebugBreakpoint[]
+  recentOutput: IdeDebugOutputEntry[]
+  error: string | null
+  limitations: string[]
+}
+
+export type IdeDebugActionInput =
+  | { action: 'connect' }
+  | { action: 'pause' }
+  | { action: 'resume' }
+  | { action: 'step_over' }
+  | { action: 'step_into' }
+  | { action: 'step_out' }
+  | { action: 'set_breakpoint'; path?: string; url?: string; lineNumber: number }
+  | { action: 'remove_breakpoint'; breakpointId: string }
+  | { action: 'evaluate'; expression: string }
+
+export function getIdeDebugSnapshot(projectId: string, runId: string): Promise<IdeDebugSnapshot> {
+  return request<IdeDebugSnapshot>(`${ideBase(projectId)}/runs/${enc(runId)}/debug`)
+}
+
+export function runIdeDebugAction(
+  projectId: string,
+  runId: string,
+  action: IdeDebugActionInput,
+): Promise<IdeDebugSnapshot> {
+  return request<IdeDebugSnapshot>(`${ideBase(projectId)}/runs/${enc(runId)}/debug/actions`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': newIdempotencyKey('ide-debug') },
+    body: JSON.stringify(action),
+  })
+}

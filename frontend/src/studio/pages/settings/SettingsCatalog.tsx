@@ -90,8 +90,7 @@ import {
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
-const HARNESS_OPTIONS: StudioProfileHarness[] = ['PI', 'DSH']
-const OPENCODE_ENGINE_REASON = 'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。'
+const HARNESS_OPTIONS: StudioProfileHarness[] = ['PI', 'DSH', 'OPENCODE']
 const BUILTIN_PROFILE_IDS = new Set(['ag-qh', 'ag-zy', 'bot-release', 'bot-review', 'matrix'])
 
 const PERMISSION_OPTIONS: Array<{ value: StudioAgentPermission; label: string }> = [
@@ -440,21 +439,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   })
 
   const noun = kind === 'bot' ? 'Bot' : 'Agent'
-  const engineStatusOf = (selected?: StudioProfileHarness | null): EngineProbeStatus => {
-    if (selected === 'OPENCODE') {
-      return {
-        state: 'unavailable',
-        reason: OPENCODE_ENGINE_REASON,
-        version: '',
-        checkedAt: '',
-        loading: false,
-      }
-    }
-    return engineStatuses[(selected ?? 'PI') as EngineHarness]
-  }
+  const engineStatusOf = (selected?: StudioProfileHarness | null): EngineProbeStatus =>
+    engineStatuses[(selected ?? 'PI') as EngineHarness]
   const engineSummary = (selected?: StudioProfileHarness | null): string => {
     const selectedHarness = selected ?? 'PI'
-    if (selectedHarness === 'OPENCODE') return 'OPENCODE · 工程引擎未开放'
     return `${selectedHarness} · ${engineStatusLabel(engineStatusOf(selectedHarness), engineStatusLoading)}`
   }
   const unavailableEngines = (kind === 'agent' ? HARNESS_OPTIONS : []).filter(
@@ -809,11 +797,6 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               onChange={(event) => setHarness(event.target.value as StudioProfileHarness)}
               disabled={busy === 'save' || editingProfile?.id === 'ag-qh'}
             >
-              {harness === 'OPENCODE' ? (
-                <option value="OPENCODE" disabled>
-                  OPENCODE · 未开放（不可用于工程任务）
-                </option>
-              ) : null}
               {HARNESS_OPTIONS.map((option) => {
                 const status = engineStatuses[option as EngineHarness]
                 return (
@@ -824,15 +807,13 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               })}
             </select>
             <small>
-              {harness === 'OPENCODE'
-                ? `${OPENCODE_ENGINE_REASON} 请改选 PI 或 DSH。`
-                : engineStatusLoading || engineStatusOf(harness).loading
-                  ? `正在通过后端探测本机 ${harness} CLI…`
-                  : engineStatusOf(harness).state === 'available'
-                    ? `后端探测：本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
-                    : engineStatusOf(harness).state === 'unavailable'
-                      ? `后端探测：未检测到可用的本机 ${harness} CLI${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。保存配置不受限，但安装 CLI 并重启 Matrix Studio 前该引擎不能执行工程任务，不应视为可用工程能力。`
-                      : '后端尚未给出明确的探测结果；未知状态不会自动判定为不可用，可点击「重新探测引擎并刷新目标」后复核（无需重启）。'}
+              {engineStatusLoading || engineStatusOf(harness).loading
+                ? `正在通过后端探测本机 ${harness} CLI…`
+                : engineStatusOf(harness).state === 'available'
+                  ? `后端探测：本机 ${harness} CLI 可用${engineStatusOf(harness).version ? `（${engineStatusOf(harness).version}）` : ''}；登录与模型可用性仍以实际执行为准。`
+                  : engineStatusOf(harness).state === 'unavailable'
+                    ? `后端探测：本机 ${harness} 当前不可用${engineStatusOf(harness).reason ? `（${engineStatusOf(harness).reason}）` : ''}。保存配置不受限，但修复后该引擎才能执行工程任务，不应视为可用工程能力。`
+                    : '后端尚未给出明确的探测结果；未知状态不会自动判定为不可用，可点击「重新探测引擎并刷新目标」后复核（无需重启）。'}
             </small>
           </label>
         ) : (

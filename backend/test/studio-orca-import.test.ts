@@ -341,3 +341,701 @@ test('Orca import reports absent sources and keeps POST operator-only', async (c
   assert.equal(forbidden.statusCode, 403)
   assert.equal(forbidden.json().error.code, 'FORBIDDEN')
 })
+
+function writeOpencodeConfigsWithMcp(homeDir: string): { v1Path: string; v2Path: string } {
+  const v1Dir = path.join(homeDir, '.config', 'opencode')
+  fs.mkdirSync(v1Dir, { recursive: true })
+  const v1Path = path.join(v1Dir, 'opencode.json')
+  fs.writeFileSync(
+    v1Path,
+    JSON.stringify(
+      {
+        mcp: {
+          'local-v1': {
+            type: 'local',
+            command: ['node', 'server.js', '--stdio'],
+            environment: {
+              MCP_ENV_SECRET: 'mcp-env-secret-should-not-leak',
+            },
+            enabled: true,
+          },
+          'remote-v1': {
+            type: 'remote',
+            url: 'https://mcp.example.test/rpc',
+            headers: {
+              Authorization: 'Bearer {env:MCP_REMOTE_TOKEN}',
+              'X-Custom-Secret': 'mcp-header-secret-should-not-leak',
+            },
+            enabled: true,
+          },
+          'plain-remote': {
+            type: 'remote',
+            url: 'https://plain.example.test/mcp',
+            headers: {
+              Authorization: 'Bearer mcp-literal-secret-should-not-leak',
+            },
+          },
+          'sse-unsupported': {
+            type: 'sse',
+            url: 'https://sse.example.test/sse',
+          },
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  const v2Dir = path.join(homeDir, '.opencode')
+  fs.mkdirSync(v2Dir, { recursive: true })
+  const v2Path = path.join(v2Dir, 'opencode.jsonc')
+  fs.writeFileSync(
+    v2Path,
+    `{
+      // OpenCode v2 nested MCP server map
+      "mcp": {
+        "servers": {
+          "v2-stdio": {
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", "@example/mcp-server"],
+          },
+          "v2-http": {
+            "type": "http",
+            "url": "http://127.0.0.1:7777/mcp",
+            "headers": { "Authorization": "Bearer {env:V2_SOURCE_TOKEN}" },
+          },
+        },
+      },
+    }`,
+    'utf8',
+  )
+  return { v1Path, v2Path }
+}
+
+test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and automations safely', async (context) => {
+  const root = makeTempDir('relay-orca-import-extended-')
+  const appDataDir = path.join(root, 'AppData', 'Roaming')
+  const homeDir = path.join(root, 'home')
+  fs.mkdirSync(appDataDir, { recursive: true })
+  fs.mkdirSync(homeDir, { recursive: true })
+  const gammaRepo = createTempGitRepo(root, 'gamma-repo')
+  const keyDir = path.join(homeDir, '.ssh')
+  fs.mkdirSync(keyDir, { recursive: true })
+  const allowedKeyPath = path.join(keyDir, 'id_orca_ed25519')
+  fs.writeFileSync(
+    allowedKeyPath,
+    '-----BEGIN OPENSSH PRIVATE KEY-----\nkey-material-should-not-leak\n-----END OPENSSH PRIVATE KEY-----\n',
+    'utf8',
+  )
+  const outsideDir = path.join(root, 'outside-keys')
+  fs.mkdirSync(outsideDir, { recursive: true })
+  const outsideKeyPath = path.join(outsideDir, 'id_outside')
+  fs.writeFileSync(outsideKeyPath, 'outside-key-material', 'utf8')
+  const missingKeyPath = path.join(keyDir, 'id_missing')
+
+  const profilePath = createOrcaProfile(appDataDir, {
+    repos: [{ id: 'repo-gamma', path: gammaRepo, displayName: 'Gamma Repo', kind: 'git' }],
+    projects: [
+      {
+        id: 'project-gamma',
+        displayName: 'Gamma Repo',
+        sourceRepoIds: ['repo-gamma'],
+        kind: 'git',
+      },
+    ],
+    projectHostSetups: [
+      {
+        id: 'setup-gamma',
+        projectId: 'project-gamma',
+        hostId: 'local',
+        repoId: 'repo-gamma',
+        path: gammaRepo,
+        displayName: 'Gamma Repo',
+        kind: 'git',
+      },
+    ],
+    sshTargets: [
+      {
+        id: 'ssh-key',
+        label: 'Orca Key Host',
+        configHost: 'key-host',
+        host: '192.0.2.10',
+        port: 2222,
+        username: 'deploy',
+        identityFile: allowedKeyPath,
+        identitiesOnly: true,
+        password: 'ssh-password-should-not-leak',
+        passphrase: 'ssh-passphrase-should-not-leak',
+      },
+      {
+        id: 'ssh-agent',
+        label: 'Orca Agent Host',
+        configHost: 'agent-host',
+        host: 'agent.example.test',
+        username: 'ops',
+      },
+      {
+        id: 'ssh-outside',
+        label: 'Orca Outside Key',
+        host: '192.0.2.11',
+        username: 'deploy',
+        identityFile: outsideKeyPath,
+      },
+      {
+        id: 'ssh-missing',
+        label: 'Orca Missing Key',
+        host: '192.0.2.12',
+        username: 'deploy',
+        identityFile: missingKeyPath,
+      },
+    ],
+    bots: [
+      {
+        id: 'bot-codex-1',
+        name: 'Orca Codex Bot',
+        hostId: 'local',
+        folder: 'workspace/codex',
+        agent: 'codex',
+        paused: false,
+      },
+      {
+        id: 'bot-claude-1',
+        name: 'Orca Claude Bot',
+        folder: 'workspace/claude',
+        agent: 'claude',
+        paused: true,
+      },
+    ],
+    automations: [
+      {
+        id: 'auto-daily',
+        name: 'Orca Daily Review',
+        prompt: 'Review the repository and summarize changes',
+        agentId: 'codex',
+        projectId: 'project-gamma',
+        runContext: { repoId: 'repo-gamma', hostId: 'local' },
+        rrule: 'FREQ=DAILY;BYHOUR=9;BYMINUTE=30',
+        timezone: 'Asia/Shanghai',
+        enabled: true,
+        precheck: { command: 'git status --short' },
+      },
+      {
+        id: 'auto-weekdays',
+        name: 'Orca Weekday Checks',
+        prompt: 'Run weekday checks',
+        agentId: 'codex',
+        runContext: { repoId: 'repo-gamma', hostId: 'local' },
+        rrule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=15',
+        timezone: 'UTC',
+        enabled: false,
+      },
+      {
+        id: 'auto-weekly-sun',
+        name: 'Orca Sunday Digest',
+        prompt: 'Prepare weekly digest',
+        agentId: 'codex',
+        projectId: 'project-gamma',
+        rrule: 'FREQ=WEEKLY;BYDAY=SU;BYHOUR=6;BYMINUTE=5;INTERVAL=1',
+        timezone: 'UTC',
+      },
+      {
+        id: 'auto-hourly',
+        name: 'Orca Hourly Watch',
+        prompt: 'Watch services hourly',
+        agentId: 'codex',
+        projectId: 'project-gamma',
+        rrule: 'FREQ=HOURLY;BYMINUTE=20',
+        timezone: 'UTC',
+      },
+      {
+        id: 'auto-monthly',
+        name: 'Orca Monthly Unsupported',
+        prompt: 'Monthly report',
+        agentId: 'codex',
+        projectId: 'project-gamma',
+        rrule: 'FREQ=MONTHLY;BYHOUR=9',
+        timezone: 'UTC',
+      },
+      {
+        id: 'auto-bad-tz',
+        name: 'Orca Bad Timezone',
+        prompt: 'Bad timezone automation',
+        agentId: 'codex',
+        projectId: 'project-gamma',
+        rrule: 'FREQ=DAILY;BYHOUR=7;BYMINUTE=0',
+        timezone: 'Mars/Olympus',
+      },
+    ],
+  })
+  const { v1Path, v2Path } = writeOpencodeConfigsWithMcp(homeDir)
+
+  const globalSkillDir = path.join(appDataDir, 'orca', 'skills')
+  const validSkillDir = path.join(globalSkillDir, 'orca-plan')
+  fs.mkdirSync(validSkillDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(validSkillDir, 'SKILL.md'),
+    [
+      '---',
+      'name: orca-plan',
+      'title: Orca 计划',
+      'description: Imported Orca planning skill',
+      '---',
+      '',
+      '# Orca Plan',
+      '',
+      'Plan small verifiable steps.',
+      '',
+    ].join('\n'),
+    'utf8',
+  )
+  const badSkillDir = path.join(globalSkillDir, 'bad-skill')
+  fs.mkdirSync(badSkillDir, { recursive: true })
+  fs.writeFileSync(path.join(badSkillDir, 'SKILL.md'), 'not a valid skill', 'utf8')
+  const botSkillDir = path.join(
+    appDataDir,
+    'orca',
+    'bot-linked-skills',
+    'bot-codex-1',
+    'skills',
+    'orca-review',
+  )
+  fs.mkdirSync(botSkillDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(botSkillDir, 'SKILL.md'),
+    [
+      '---',
+      'name: orca-review',
+      'title: Orca 审查',
+      'description: Imported Orca review skill',
+      '---',
+      '',
+      '# Orca Review',
+      '',
+      'Review correctness and compatibility.',
+      '',
+    ].join('\n'),
+    'utf8',
+  )
+
+  process.env.MATRIX_STUDIO_KEY_REMOTE_V1 = 'mcp-env-token-should-not-leak'
+  context.after(() => {
+    delete process.env.MATRIX_STUDIO_KEY_REMOTE_V1
+  })
+
+  const instance = await createTestApp(root, {
+    orcaAppDataDir: appDataDir,
+    orcaHomeDir: homeDir,
+  })
+  context.after(instance.close)
+  const { app } = instance
+  const get = async (url: string) => app.inject({ method: 'GET', url })
+  const post = async (url: string, payload: unknown, idempotencyKey: string) =>
+    app.inject({
+      method: 'POST',
+      url,
+      headers: { 'idempotency-key': idempotencyKey },
+      payload: payload as Record<string, unknown>,
+    })
+  const dataOf = (response: { statusCode: number; body: string; json: () => any }): any => {
+    assert.ok(response.statusCode < 400, response.body)
+    const body = response.json()
+    assert.equal(body.ok, true, response.body)
+    return body.data
+  }
+  const assertNoLeakedSecrets = (body: string) => {
+    for (const secret of [
+      'mcp-env-secret-should-not-leak',
+      'mcp-header-secret-should-not-leak',
+      'mcp-literal-secret-should-not-leak',
+      'mcp-env-token-should-not-leak',
+      'ssh-password-should-not-leak',
+      'ssh-passphrase-should-not-leak',
+      'key-material-should-not-leak',
+      'outside-key-material',
+    ]) {
+      assert.ok(!body.includes(secret), `response must not leak secret: ${secret}`)
+    }
+  }
+
+  const detectResponse = await get('/api/v1/studio/import/orca')
+  assertNoLeakedSecrets(detectResponse.body)
+  const detected = dataOf(detectResponse)
+  assert.equal(detected.detected, true)
+  assert.equal(detected.sources.orcaProfiles.length, 1)
+  assert.equal(detected.sources.orcaProfiles[0].sshTargetCount, 4)
+  assert.equal(detected.sources.orcaProfiles[0].botCount, 2)
+  assert.equal(detected.sources.orcaProfiles[0].automationCount, 6)
+  assert.equal(detected.sources.opencodeConfigs.length, 2)
+  const v1Source = detected.sources.opencodeConfigs.find((item: any) => item.path === v1Path)
+  const v2Source = detected.sources.opencodeConfigs.find((item: any) => item.path === v2Path)
+  assert.equal(v1Source.mcpServerCount, 4)
+  assert.equal(v2Source.mcpServerCount, 2)
+  assert.ok(detected.skillSources.length >= 2)
+
+  assert.equal(detected.mcpServers.length, 6)
+  const localV1 = detected.mcpServers.find((item: any) => item.sourceKey === 'local-v1')
+  const remoteV1 = detected.mcpServers.find((item: any) => item.sourceKey === 'remote-v1')
+  const plainRemote = detected.mcpServers.find((item: any) => item.sourceKey === 'plain-remote')
+  const sseUnsupported = detected.mcpServers.find(
+    (item: any) => item.sourceKey === 'sse-unsupported',
+  )
+  const v2Stdio = detected.mcpServers.find((item: any) => item.sourceKey === 'v2-stdio')
+  const v2Http = detected.mcpServers.find((item: any) => item.sourceKey === 'v2-http')
+  assert.ok(localV1 && remoteV1 && plainRemote && sseUnsupported && v2Stdio && v2Http)
+  assert.equal(localV1.transport, 'stdio')
+  assert.equal(localV1.command, 'node')
+  assert.deepEqual(localV1.args, ['server.js', '--stdio'])
+  assert.equal(localV1.eligible, true)
+  assert.equal(localV1.enabledOnImport, false)
+  assert.equal(localV1.credentialRef, null)
+  assert.equal(localV1.hasRedactedSecrets, true)
+  assert.equal(remoteV1.transport, 'http')
+  assert.equal(remoteV1.url, 'https://mcp.example.test/rpc')
+  assert.equal(remoteV1.credentialRef, 'env:MATRIX_STUDIO_KEY_REMOTE_V1')
+  assert.equal(remoteV1.keyEnvName, 'MATRIX_STUDIO_KEY_REMOTE_V1')
+  assert.equal(remoteV1.sourceEnvVar, 'MCP_REMOTE_TOKEN')
+  assert.equal(remoteV1.envReady, true)
+  assert.equal(remoteV1.requiresEnvSetup, false)
+  assert.equal(remoteV1.eligible, true)
+  assert.equal(plainRemote.credentialRef, null)
+  assert.equal(plainRemote.hasRedactedSecrets, true)
+  assert.equal(plainRemote.requiresEnvSetup, true)
+  assert.equal(plainRemote.eligible, true)
+  assert.equal(sseUnsupported.supported, false)
+  assert.equal(sseUnsupported.eligible, false)
+  assert.match(String(sseUnsupported.reason), /sse/i)
+  assert.equal(v2Stdio.transport, 'stdio')
+  assert.equal(v2Stdio.command, 'npx')
+  assert.deepEqual(v2Stdio.args, ['-y', '@example/mcp-server'])
+  assert.equal(v2Stdio.eligible, true)
+  assert.equal(v2Http.transport, 'http')
+  assert.equal(v2Http.credentialRef, 'env:MATRIX_STUDIO_KEY_V2_HTTP')
+  assert.equal(v2Http.sourceEnvVar, 'V2_SOURCE_TOKEN')
+  assert.equal(v2Http.envReady, false)
+  assert.equal(v2Http.requiresEnvSetup, true)
+  assert.equal(v2Http.eligible, true)
+
+  assert.equal(detected.sshHosts.length, 4)
+  const keyHost = detected.sshHosts.find((item: any) => item.name === 'Orca Key Host')
+  const agentHost = detected.sshHosts.find((item: any) => item.name === 'Orca Agent Host')
+  const outsideHost = detected.sshHosts.find((item: any) => item.name === 'Orca Outside Key')
+  const missingHost = detected.sshHosts.find((item: any) => item.name === 'Orca Missing Key')
+  assert.ok(keyHost && agentHost && outsideHost && missingHost)
+  assert.equal(keyHost.address, '192.0.2.10')
+  assert.equal(keyHost.port, 2222)
+  assert.equal(keyHost.user, 'deploy')
+  assert.equal(keyHost.auth, 'key')
+  assert.equal(keyHost.credentialRef, allowedKeyPath)
+  assert.equal(keyHost.eligible, true)
+  assert.equal(agentHost.auth, 'agent')
+  assert.equal(agentHost.credentialRef, null)
+  assert.equal(agentHost.port, 22)
+  assert.equal(agentHost.eligible, true)
+  assert.equal(outsideHost.auth, 'key')
+  assert.equal(outsideHost.credentialRef, null)
+  assert.equal(outsideHost.eligible, false)
+  assert.match(String(outsideHost.reason), /私钥目录/)
+  assert.equal(missingHost.auth, 'key')
+  assert.equal(missingHost.eligible, false)
+  assert.match(String(missingHost.reason), /不存在|不可访问/)
+
+  const skillPlan = detected.skills.find((item: any) => item.key === 'orca-plan')
+  const skillReview = detected.skills.find((item: any) => item.key === 'orca-review')
+  const badSkill = detected.skills.find(
+    (item: any) => item.sourcePath.endsWith(path.join('bad-skill', 'SKILL.md')),
+  )
+  assert.ok(skillPlan && skillReview && badSkill)
+  assert.equal(skillPlan.eligible, true)
+  assert.equal(skillPlan.name, 'Orca 计划')
+  assert.equal(skillPlan.sourceKind, 'global')
+  assert.equal(skillReview.eligible, true)
+  assert.equal(skillReview.sourceKind, 'bot')
+  assert.equal(skillReview.botId, 'bot-codex-1')
+  assert.equal(badSkill.eligible, false)
+  assert.match(String(badSkill.reason), /技能/)
+
+  const botCodex = detected.bots.find((item: any) => item.name === 'Orca Codex Bot')
+  const botClaude = detected.bots.find((item: any) => item.name === 'Orca Claude Bot')
+  assert.ok(botCodex && botClaude)
+  assert.equal(botCodex.eligible, true)
+  assert.equal(botCodex.agent, 'codex')
+  assert.equal(botCodex.folder, 'workspace/codex')
+  assert.match(botCodex.bio, /Orca/)
+  assert.match(botCodex.bio, /codex/)
+  assert.match(botClaude.bio, /workspace\/claude/)
+  assert.equal(botCodex.eligible, true)
+
+  const autoDaily = detected.automations.find((item: any) => item.name === 'Orca Daily Review')
+  const autoWeekdays = detected.automations.find(
+    (item: any) => item.name === 'Orca Weekday Checks',
+  )
+  const autoSunday = detected.automations.find((item: any) => item.name === 'Orca Sunday Digest')
+  const autoHourly = detected.automations.find((item: any) => item.name === 'Orca Hourly Watch')
+  const autoMonthly = detected.automations.find(
+    (item: any) => item.name === 'Orca Monthly Unsupported',
+  )
+  const autoBadTz = detected.automations.find((item: any) => item.name === 'Orca Bad Timezone')
+  assert.ok(autoDaily && autoWeekdays && autoSunday && autoHourly && autoMonthly && autoBadTz)
+  assert.equal(autoDaily.schedule, 'daily')
+  assert.equal(autoDaily.at, '09:30')
+  assert.equal(autoDaily.timeZone, 'Asia/Shanghai')
+  assert.equal(autoDaily.precheckCommand, 'git status --short')
+  assert.equal(autoDaily.projectPath, gammaRepo)
+  assert.equal(autoDaily.eligible, false)
+  assert.match(String(autoDaily.reason), /Bot/)
+  assert.equal(autoWeekdays.schedule, 'weekdays')
+  assert.equal(autoWeekdays.at, '08:15')
+  assert.equal(autoWeekdays.weekday, null)
+  assert.equal(autoSunday.schedule, 'weekly')
+  assert.equal(autoSunday.weekday, 0)
+  assert.equal(autoSunday.at, '06:05')
+  assert.equal(autoHourly.schedule, 'hourly')
+  assert.equal(autoHourly.at, '00:20')
+  assert.equal(autoMonthly.schedule, null)
+  assert.equal(autoMonthly.eligible, false)
+  assert.match(String(autoMonthly.reason), /不支持/)
+  assert.equal(autoBadTz.schedule, 'daily')
+  assert.equal(autoBadTz.eligible, false)
+  assert.match(String(autoBadTz.reason), /时区/)
+
+  const importBody = {
+    projects: [{ id: detected.projects.find((item: any) => item.name === 'Gamma Repo').id }],
+    mcpServers: [localV1, remoteV1, plainRemote, v2Stdio, v2Http].map((item: any) => ({
+      id: item.id,
+    })),
+    sshHosts: [{ id: keyHost.id }, { id: agentHost.id }],
+    skills: [{ id: skillPlan.id }, { id: skillReview.id }],
+    bots: [{ id: botCodex.id }, { id: botClaude.id }],
+  }
+  const importResponse = await post('/api/v1/studio/import/orca', importBody, 'orca-extended-1')
+  assertNoLeakedSecrets(importResponse.body)
+  const imported = dataOf(importResponse)
+  assert.equal(imported.results.length, 12)
+  assert.deepEqual(
+    imported.results.map((item: any) => item.status),
+    Array(12).fill('imported'),
+  )
+  const mcpResults = imported.results.filter((item: any) => item.kind === 'mcp_server')
+  const sshResults = imported.results.filter((item: any) => item.kind === 'ssh_host')
+  const skillResults = imported.results.filter((item: any) => item.kind === 'skill')
+  const botResults = imported.results.filter((item: any) => item.kind === 'bot')
+  assert.equal(mcpResults.length, 5)
+  assert.equal(sshResults.length, 2)
+  assert.equal(skillResults.length, 2)
+  assert.equal(botResults.length, 2)
+  assert.ok(mcpResults.every((item: any) => item.mcpServerId && /默认停用/.test(item.message)))
+  const localResult = mcpResults.find((item: any) => item.id === localV1.id)
+  const v2HttpResult = mcpResults.find((item: any) => item.id === v2Http.id)
+  const plainRemoteResult = mcpResults.find((item: any) => item.id === plainRemote.id)
+  assert.match(String(localResult.message), /环境变量|请求头|凭据/)
+  assert.match(String(v2HttpResult.message), /MATRIX_STUDIO_KEY_V2_HTTP/)
+  assert.match(String(plainRemoteResult.message), /手动配置凭据/)
+  assert.ok(sshResults.every((item: any) => item.sshHostId && /SSH 主机/.test(item.message)))
+  assert.ok(skillResults.every((item: any) => item.skillId && /技能/.test(item.message)))
+  assert.ok(botResults.every((item: any) => item.botId && /默认停用/.test(item.message)))
+  const codexBotId = botResults.find((item: any) => item.name === 'Orca Codex Bot').botId
+
+  const db = instance.services.db
+  const mcpRows = db.prepare('SELECT * FROM studio_mcp_servers ORDER BY name ASC').all() as Array<
+    Record<string, unknown>
+  >
+  assert.equal(mcpRows.length, 5)
+  assert.ok(mcpRows.every((row) => Number(row.enabled) === 0))
+  const remoteRow = mcpRows.find((row) => row.name === 'remote-v1')
+  const v2HttpRow = mcpRows.find((row) => row.name === 'v2-http')
+  const localRow = mcpRows.find((row) => row.name === 'local-v1')
+  assert.equal(remoteRow?.credential_ref, 'env:MATRIX_STUDIO_KEY_REMOTE_V1')
+  assert.equal(v2HttpRow?.credential_ref, 'env:MATRIX_STUDIO_KEY_V2_HTTP')
+  assert.equal(localRow?.command, 'node')
+  assert.deepEqual(JSON.parse(String(localRow?.args_json)), ['server.js', '--stdio'])
+  assertNoLeakedSecrets(JSON.stringify(mcpRows))
+
+  const sshRows = db.prepare('SELECT * FROM studio_ssh_hosts ORDER BY name ASC').all() as Array<
+    Record<string, unknown>
+  >
+  assert.equal(sshRows.length, 2)
+  const keyRow = sshRows.find((row) => row.name === 'Orca Key Host')
+  const agentRow = sshRows.find((row) => row.name === 'Orca Agent Host')
+  assert.equal(keyRow?.auth, 'key')
+  assert.equal(keyRow?.credential_ref, allowedKeyPath)
+  assert.equal(agentRow?.auth, 'agent')
+  assert.equal(agentRow?.credential_ref, null)
+  assertNoLeakedSecrets(JSON.stringify(sshRows))
+
+  const skillRows = db
+    .prepare("SELECT * FROM studio_skills WHERE key IN ('orca-plan', 'orca-review') ORDER BY key ASC")
+    .all() as Array<Record<string, unknown>>
+  assert.equal(skillRows.length, 2)
+  assert.ok(skillRows.every((row) => row.origin === 'import' && Number(row.enabled) === 1))
+  assert.match(String(skillRows.find((row) => row.key === 'orca-plan')?.body), /Orca Plan/)
+
+  const botRows = db
+    .prepare("SELECT * FROM studio_profiles WHERE kind = 'bot' AND name LIKE 'Orca %' ORDER BY name ASC")
+    .all() as Array<Record<string, unknown>>
+  assert.equal(botRows.length, 2)
+  assert.ok(botRows.every((row) => Number(row.enabled) === 0))
+  const codexRow = botRows.find((row) => row.name === 'Orca Codex Bot')
+  assert.match(String(codexRow?.bio), /从 Orca 导入/)
+  assert.match(String(codexRow?.bio), /codex/)
+  assert.match(String(codexRow?.bio), /workspace\/codex/)
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS count FROM studio_automations").get()!.count), 0)
+  assertNoLeakedSecrets(JSON.stringify(botRows))
+
+  const detectedAfterImport = dataOf(await get('/api/v1/studio/import/orca'))
+  for (const sourceKey of ['local-v1', 'remote-v1', 'plain-remote', 'v2-stdio', 'v2-http']) {
+    const item = detectedAfterImport.mcpServers.find((entry: any) => entry.sourceKey === sourceKey)
+    assert.equal(item.eligible, false)
+    assert.ok(item.existingServerId)
+  }
+  const keyHostAfter = detectedAfterImport.sshHosts.find(
+    (item: any) => item.name === 'Orca Key Host',
+  )
+  const agentHostAfter = detectedAfterImport.sshHosts.find(
+    (item: any) => item.name === 'Orca Agent Host',
+  )
+  assert.equal(keyHostAfter.eligible, false)
+  assert.ok(keyHostAfter.existingHostId)
+  assert.equal(agentHostAfter.eligible, false)
+  assert.ok(agentHostAfter.existingHostId)
+  const planAfter = detectedAfterImport.skills.find((item: any) => item.key === 'orca-plan')
+  const reviewAfter = detectedAfterImport.skills.find((item: any) => item.key === 'orca-review')
+  assert.equal(planAfter.eligible, false)
+  assert.ok(planAfter.existingSkillId)
+  assert.equal(reviewAfter.eligible, false)
+  assert.ok(reviewAfter.existingSkillId)
+  const codexAfter = detectedAfterImport.bots.find((item: any) => item.name === 'Orca Codex Bot')
+  assert.equal(codexAfter.eligible, false)
+  assert.equal(codexAfter.existingBotId, codexBotId)
+  const dailyAfterImport = detectedAfterImport.automations.find(
+    (item: any) => item.name === 'Orca Daily Review',
+  )
+  assert.equal(dailyAfterImport.eligible, false)
+  assert.match(String(dailyAfterImport.reason), /停用/)
+
+  // Enable the imported Codex bot through the real profile API, then rescan.
+  const patchResponse = await app.inject({
+    method: 'PATCH',
+    url: `/api/v1/studio/profiles/${codexBotId}`,
+    headers: { 'idempotency-key': 'orca-enable-codex-bot' },
+    payload: { expectedVersion: 1, enabled: true },
+  })
+  assert.ok(patchResponse.statusCode < 400, patchResponse.body)
+
+  const detectedEnabled = dataOf(await get('/api/v1/studio/import/orca'))
+  const eligibleDaily = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Daily Review',
+  )
+  const eligibleWeekdays = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Weekday Checks',
+  )
+  const eligibleSunday = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Sunday Digest',
+  )
+  const eligibleHourly = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Hourly Watch',
+  )
+  const stillMonthly = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Monthly Unsupported',
+  )
+  const stillBadTz = detectedEnabled.automations.find(
+    (item: any) => item.name === 'Orca Bad Timezone',
+  )
+  assert.equal(eligibleDaily.eligible, true)
+  assert.equal(eligibleDaily.ownerId, codexBotId)
+  assert.equal(eligibleDaily.ownerVersion, 2)
+  assert.ok(eligibleDaily.projectId)
+  assert.equal(eligibleWeekdays.eligible, true)
+  assert.equal(eligibleSunday.eligible, true)
+  assert.equal(eligibleHourly.eligible, true)
+  assert.equal(stillMonthly.eligible, false)
+  assert.equal(stillBadTz.eligible, false)
+
+  const automationImportResponse = await post(
+    '/api/v1/studio/import/orca',
+    {
+      automations: [eligibleDaily, eligibleWeekdays, eligibleSunday, eligibleHourly].map(
+        (item: any) => ({ id: item.id }),
+      ),
+    },
+    'orca-extended-automations-1',
+  )
+  assertNoLeakedSecrets(automationImportResponse.body)
+  const automationImported = dataOf(automationImportResponse)
+  assert.equal(automationImported.results.length, 4)
+  assert.deepEqual(
+    automationImported.results.map((item: any) => item.status),
+    ['imported', 'imported', 'imported', 'imported'],
+  )
+  assert.ok(
+    automationImported.results.every(
+      (item: any) =>
+        item.kind === 'automation' && item.automationId && /默认停用/.test(item.message),
+    ),
+  )
+
+  const automationRows = db
+    .prepare('SELECT * FROM studio_automations ORDER BY name ASC')
+    .all() as Array<Record<string, unknown>>
+  assert.equal(automationRows.length, 4)
+  assert.ok(automationRows.every((row) => Number(row.enabled) === 0))
+  const dailyRow = automationRows.find((row) => row.name === 'Orca Daily Review')
+  const weekdaysRow = automationRows.find((row) => row.name === 'Orca Weekday Checks')
+  const sundayRow = automationRows.find((row) => row.name === 'Orca Sunday Digest')
+  const hourlyRow = automationRows.find((row) => row.name === 'Orca Hourly Watch')
+  assert.equal(dailyRow?.schedule, 'daily')
+  assert.equal(dailyRow?.at_time, '09:30')
+  assert.equal(dailyRow?.time_zone, 'Asia/Shanghai')
+  assert.equal(dailyRow?.weekday, null)
+  assert.equal(dailyRow?.instruction, 'Review the repository and summarize changes')
+  assert.equal(dailyRow?.precheck_json, JSON.stringify({ command: 'git status --short' }))
+  assert.deepEqual(JSON.parse(String(dailyRow?.project_ids_json)), [eligibleDaily.projectId])
+  assert.deepEqual(JSON.parse(String(dailyRow?.owner_json)), {
+    kind: 'bot',
+    id: codexBotId,
+    version: 2,
+  })
+  assert.equal(weekdaysRow?.schedule, 'weekdays')
+  assert.equal(weekdaysRow?.at_time, '08:15')
+  assert.equal(weekdaysRow?.weekday, null)
+  assert.equal(sundayRow?.schedule, 'weekly')
+  assert.equal(sundayRow?.weekday, 0)
+  assert.equal(sundayRow?.at_time, '06:05')
+  assert.equal(hourlyRow?.schedule, 'hourly')
+  assert.equal(hourlyRow?.at_time, '00:20')
+  assertNoLeakedSecrets(JSON.stringify(automationRows))
+
+  const detectedFinal = dataOf(await get('/api/v1/studio/import/orca'))
+  for (const name of [
+    'Orca Daily Review',
+    'Orca Weekday Checks',
+    'Orca Sunday Digest',
+    'Orca Hourly Watch',
+  ]) {
+    const item = detectedFinal.automations.find((entry: any) => entry.name === name)
+    assert.equal(item.eligible, false)
+    assert.ok(item.existingAutomationId)
+  }
+
+  const rescanSkipBody = {
+    mcpServers: [{ id: localV1.id }],
+    sshHosts: [{ id: keyHost.id }],
+    skills: [{ id: skillPlan.id }],
+    bots: [{ id: botCodex.id }],
+    automations: [{ id: eligibleDaily.id }],
+  }
+  const skipResponse = await post('/api/v1/studio/import/orca', rescanSkipBody, 'orca-extended-skip-1')
+  assertNoLeakedSecrets(skipResponse.body)
+  const skipped = dataOf(skipResponse)
+  assert.deepEqual(
+    skipped.results.map((item: any) => item.status),
+    ['skipped', 'skipped', 'skipped', 'skipped', 'skipped'],
+  )
+  assert.ok(skipped.results.find((item: any) => item.kind === 'mcp_server').mcpServerId)
+  assert.ok(skipped.results.find((item: any) => item.kind === 'ssh_host').sshHostId)
+  assert.ok(skipped.results.find((item: any) => item.kind === 'skill').skillId)
+  assert.ok(skipped.results.find((item: any) => item.kind === 'bot').botId)
+  assert.ok(skipped.results.find((item: any) => item.kind === 'automation').automationId)
+
+  assert.ok(fs.existsSync(profilePath))
+})

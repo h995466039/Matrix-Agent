@@ -28,16 +28,25 @@ function statusFromDescriptor(descriptor?: HarnessDescriptor): EngineProbeStatus
     return { state: 'unknown', reason: '', version: '', checkedAt: '', loading: false }
   }
   const probeState = descriptor.probe?.state
-  const state: EngineAvailabilityState =
+  let state: EngineAvailabilityState =
     probeState === 'ok' ? 'available' : probeState === 'failed' ? 'unavailable' : 'unknown'
+  let reason =
+    state === 'unavailable'
+      ? descriptor.probe?.reason || '后端探测未找到可用的本机 CLI。'
+      : state === 'available'
+        ? ''
+        : descriptor.probe?.reason || ''
+  if (
+    descriptor.harness === 'OPENCODE' &&
+    state === 'available' &&
+    descriptor.capabilities?.enforcedReadOnly !== 'supported'
+  ) {
+    state = 'unavailable'
+    reason = 'OpenCode 只读隔离未验证：需要 OpenCode v2 CLI 且探测通过。'
+  }
   return {
     state,
-    reason:
-      state === 'unavailable'
-        ? descriptor.probe?.reason || '后端探测未找到可用的本机 CLI。'
-        : state === 'available'
-          ? ''
-          : descriptor.probe?.reason || '',
+    reason,
     version: typeof descriptor.version === 'string' ? descriptor.version : '',
     checkedAt: typeof descriptor.probe?.checkedAt === 'string' ? descriptor.probe.checkedAt : '',
     loading: false,
@@ -167,11 +176,13 @@ export function useEngineProbeStatuses(options?: {
         : 'harness' in payload && payload.harness
           ? [payload.harness as ProbedHarnessConfig]
           : []
+      const descriptors = await getHarnessDescriptors(true).catch(() => null)
       const next = initialStatuses()
       for (const harness of ENGINE_HARNESSES) {
-        next[harness] = statusFromProbeConfig(
-          harnesses.find((item) => item.harness === harness),
-        )
+        const descriptor = descriptors?.items?.find((item) => item.harness === harness)
+        next[harness] = descriptor
+          ? statusFromDescriptor(descriptor)
+          : statusFromProbeConfig(harnesses.find((item) => item.harness === harness))
       }
       setStatuses(next)
       await onProbedRef.current?.()
@@ -199,7 +210,7 @@ export function useEngineProbeStatuses(options?: {
 export function engineStatusLabel(status: EngineProbeStatus | undefined, loading = false): string {
   if (!status || status.loading || loading) return '探测中'
   if (status.state === 'available') return '已探测可用'
-  if (status.state === 'unavailable') return '未检测到本机 CLI'
+  if (status.state === 'unavailable') return '不可用'
   return '状态未知（未判定为不可用）'
 }
 

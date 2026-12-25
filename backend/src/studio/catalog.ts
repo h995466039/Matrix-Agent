@@ -188,6 +188,18 @@ function builtinEngineTargets(models: StudioModelDescriptor[]): BuiltinTargetSee
       defaultModelId: 'mdl-chat',
       harness: 'DSH',
     },
+    {
+      id: 'eng-opencode',
+      kind: 'engine',
+      version: 1,
+      name: 'OpenCode',
+      bio: '本机 OpenCode CLI 工程引擎（需 OpenCode v2 且只读隔离探测通过）',
+      routes: ['reply', 'task'],
+      reason: null,
+      models,
+      defaultModelId: 'mdl-chat',
+      harness: 'OPENCODE',
+    },
   ]
 }
 
@@ -576,6 +588,30 @@ function readEngineAvailability(db: RelayDatabase): Map<EngineHarness, StudioEng
       })
     }
   }
+  // OpenCode engineering tasks require a verified read-only policy. The
+  // capability handshake persists its latest verification result in
+  // schema_meta; never advertise OpenCode as available before that passes.
+  let opencodeReadOnly: string | null = null
+  try {
+    const row = db
+      .prepare("SELECT value FROM schema_meta WHERE key = 'harness_enforced_readonly_OPENCODE'")
+      .get() as { value?: string } | undefined
+    opencodeReadOnly = typeof row?.value === 'string' ? row.value : null
+  } catch {
+    opencodeReadOnly = null
+  }
+  if (opencodeReadOnly !== 'supported') {
+    const current = states.get('OPENCODE')
+    states.set('OPENCODE', {
+      state: 'unavailable',
+      reason:
+        current?.state === 'unavailable' && current.reason
+          ? current.reason
+          : 'OpenCode 只读隔离未验证：需要 OpenCode v2 CLI 且探测通过。',
+      checkedAt: current?.checkedAt ?? null,
+      source: 'backend_probe',
+    })
+  }
   return states
 }
 
@@ -584,17 +620,6 @@ function availabilityForHarness(
   states: Map<EngineHarness, StudioEngineAvailability>,
 ): StudioEngineAvailability | undefined {
   if (!harness) return undefined
-  if (harness === 'OPENCODE') {
-    // OpenCode's read-only isolation is not verifiable from its CLI help and
-    // the Studio engineering chain cannot enforce it. Never advertise it as a
-    // usable engineering engine even when the local executable probes online.
-    return {
-      state: 'unavailable',
-      reason: 'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。',
-      checkedAt: states.get('OPENCODE')?.checkedAt ?? null,
-      source: 'unknown',
-    }
-  }
   return (
     states.get(harness) ?? {
       state: 'unknown',
@@ -641,7 +666,10 @@ function mapTargetRow(
     engineAvailability ?? readEngineAvailability(db),
   )
   const hasBinding =
-    (row.kind === 'agent' || row.kind === 'engine') && row.id !== 'eng-pi' && row.id !== 'eng-dsh'
+    (row.kind === 'agent' || row.kind === 'engine') &&
+    row.id !== 'eng-pi' &&
+    row.id !== 'eng-dsh' &&
+    row.id !== 'eng-opencode'
   const agentPermission =
     row.kind === 'agent' && isAgentPermission(config.permission) ? config.permission : null
   const agentArgs = Array.isArray(config.args)

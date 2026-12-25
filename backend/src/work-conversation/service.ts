@@ -10597,15 +10597,6 @@ export class WorkConversationService {
         details: { projectId: project.id, harness: selection.harness, reason: 'harness_disabled' },
       }
     }
-    if (selection.harness === 'OPENCODE') {
-      return {
-        code: 'CAPABILITY_UNSUPPORTED',
-        message: 'OpenCode 工程引擎尚未开放：只读隔离未验证，不能执行工程任务。',
-        messageEn:
-          'The OpenCode engineering engine is not enabled: read-only isolation is unverified, so it cannot run engineering tasks.',
-        details: { projectId: project.id, harness: selection.harness, reason: 'harness_unsupported' },
-      }
-    }
     return null
   }
 

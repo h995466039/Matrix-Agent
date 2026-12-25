@@ -814,12 +814,11 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   const opencodeAgent = await write(app, 'POST', '/api/v1/studio/profiles', {
     kind: 'agent',
     name: 'OpenCode 代理',
-    bio: '不应开放为工程引擎',
+    bio: 'OpenCode v2 探测通过后可执行工程任务',
     harness: 'OPENCODE',
   })
-  assert.equal(opencodeAgent.statusCode, 422, opencodeAgent.body)
-  assert.equal(errorCode(opencodeAgent), 'CAPABILITY_UNSUPPORTED')
-  assert.equal(opencodeAgent.json().error.details.reason, 'harness_unsupported')
+  assert.equal(opencodeAgent.statusCode, 201, opencodeAgent.body)
+  assert.equal(dataOf(opencodeAgent).item.harness, 'OPENCODE')
 
   const agentResponse = await write(app, 'POST', '/api/v1/studio/profiles', {
     kind: 'agent',

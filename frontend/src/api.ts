@@ -1823,9 +1823,9 @@ export type StudioProviderProtocol =
 export type StudioCredentialState = 'ready' | 'missing' | 'unneeded'
 export type StudioProbeState = 'ok' | 'failed' | 'stale'
 export type StudioProfileKind = 'agent' | 'bot'
-/** OPENCODE is kept only for reading legacy profiles; it is not offered for new engineering Agents. */
+/** OPENCODE is available for engineering Agents only after the OpenCode v2 read-only probe passes. */
 export type StudioProfileHarness = 'PI' | 'DSH' | 'OPENCODE'
-export type StudioEngineeringHarness = 'PI' | 'DSH'
+export type StudioEngineeringHarness = 'PI' | 'DSH' | 'OPENCODE'
 export type StudioBotTemplate = 'blank' | 'review' | 'release' | 'daily'
 export type StudioBotTool = 'files' | 'images' | 'checks' | 'preview' | 'write'
 export type StudioAgentPermission = 'read' | 'ask' | 'workspace'
@@ -1953,6 +1953,9 @@ export interface OrcaImportProfileSource {
   profileId: string
   readable: boolean
   projectCount: number
+  sshTargetCount?: number
+  botCount?: number
+  automationCount?: number
   error?: string | null
 }
 
@@ -1960,6 +1963,14 @@ export interface OrcaImportConfigSource {
   path: string
   readable: boolean
   providerCount: number
+  mcpServerCount?: number
+  error?: string | null
+}
+
+export interface OrcaImportSkillSource {
+  path: string
+  readable: boolean
+  skillCount: number
   error?: string | null
 }
 
@@ -2004,19 +2015,128 @@ export interface OrcaImportProviderCandidate {
   existingProviderName?: string | null
 }
 
+export interface OrcaImportMcpServerCandidate {
+  id: string
+  sourceKey: string
+  name: string
+  transport: 'stdio' | 'http' | 'unsupported'
+  supported: boolean
+  command?: string | null
+  args: string[]
+  url?: string | null
+  credentialRef?: string | null
+  sourceEnvVar?: string | null
+  keyEnvName?: string | null
+  envReady: boolean
+  requiresEnvSetup: boolean
+  hasRedactedSecrets: boolean
+  enabledOnImport: false
+  eligible: boolean
+  reason?: string | null
+  existingServerId?: string | null
+  existingServerName?: string | null
+}
+
+export interface OrcaImportSshHostCandidate {
+  id: string
+  sourceId?: string | null
+  name: string
+  address: string
+  port: number
+  user: string
+  auth: 'key' | 'agent'
+  identityFile?: string | null
+  credentialRef?: string | null
+  eligible: boolean
+  reason?: string | null
+  existingHostId?: string | null
+  existingHostName?: string | null
+}
+
+export interface OrcaImportSkillCandidate {
+  id: string
+  sourcePath: string
+  sourceKind: 'bot' | 'global'
+  botId?: string | null
+  key?: string | null
+  name: string
+  description?: string | null
+  eligible: boolean
+  reason?: string | null
+  existingSkillId?: string | null
+  existingSkillName?: string | null
+}
+
+export interface OrcaImportBotCandidate {
+  id: string
+  sourceId?: string | null
+  name: string
+  agent?: string | null
+  folder?: string | null
+  paused?: boolean | null
+  bio: string
+  eligible: boolean
+  reason?: string | null
+  existingBotId?: string | null
+  existingBotName?: string | null
+}
+
+export type OrcaImportAutomationSchedule = 'daily' | 'weekdays' | 'weekly' | 'hourly'
+
+export interface OrcaImportAutomationCandidate {
+  id: string
+  sourceId?: string | null
+  name: string
+  agentId?: string | null
+  instruction?: string | null
+  schedule?: OrcaImportAutomationSchedule | null
+  at?: string | null
+  weekday?: number | null
+  timeZone?: string | null
+  precheckCommand?: string | null
+  rrule?: string | null
+  sourceEnabled?: boolean | null
+  orcaProjectId?: string | null
+  projectPath?: string | null
+  projectId?: string | null
+  projectName?: string | null
+  ownerId?: string | null
+  ownerVersion?: number | null
+  ownerName?: string | null
+  eligible: boolean
+  reason?: string | null
+  existingAutomationId?: string | null
+  existingAutomationName?: string | null
+}
+
 export interface OrcaImportDetection {
   detected: boolean
   sources: {
     orcaProfiles: OrcaImportProfileSource[]
     opencodeConfigs: OrcaImportConfigSource[]
   }
+  skillSources?: OrcaImportSkillSource[]
   warnings: string[]
   projects: OrcaImportProjectCandidate[]
   providers: OrcaImportProviderCandidate[]
+  mcpServers?: OrcaImportMcpServerCandidate[]
+  sshHosts?: OrcaImportSshHostCandidate[]
+  skills?: OrcaImportSkillCandidate[]
+  bots?: OrcaImportBotCandidate[]
+  automations?: OrcaImportAutomationCandidate[]
 }
 
+export type OrcaImportResultKind =
+  | 'project'
+  | 'provider'
+  | 'mcp_server'
+  | 'ssh_host'
+  | 'skill'
+  | 'bot'
+  | 'automation'
+
 export interface OrcaImportResultItem {
-  kind: 'project' | 'provider'
+  kind: OrcaImportResultKind
   id: string
   name: string
   status: 'imported' | 'skipped' | 'failed'
@@ -2029,11 +2149,21 @@ export interface OrcaImportResultItem {
   keyEnvName?: string | null
   urlEnvName?: string | null
   suggestedModels?: string[]
+  mcpServerId?: string | null
+  sshHostId?: string | null
+  skillId?: string | null
+  botId?: string | null
+  automationId?: string | null
 }
 
 export interface OrcaImportSelection {
   projects?: Array<{ id: string; code?: string; name?: string }>
   providers?: Array<{ id: string; name?: string; credentialRef?: string | null }>
+  mcpServers?: Array<{ id: string; name?: string }>
+  sshHosts?: Array<{ id: string; name?: string }>
+  skills?: Array<{ id: string; name?: string }>
+  bots?: Array<{ id: string; name?: string }>
+  automations?: Array<{ id: string; name?: string }>
 }
 
 export interface OrcaImportResponse {

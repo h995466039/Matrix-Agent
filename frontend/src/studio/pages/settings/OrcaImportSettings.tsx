@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  BookOpen,
+  Bot,
+  CalendarClock,
   Check,
   CircleAlert,
   Download,
@@ -7,12 +10,16 @@ import {
   Globe,
   Loader2,
   RefreshCw,
+  Server,
+  Terminal,
 } from 'lucide-react'
 import {
   detectOrcaImport,
   importFromOrca,
   newClientKey,
+  type OrcaImportAutomationCandidate,
   type OrcaImportDetection,
+  type OrcaImportMcpServerCandidate,
   type OrcaImportResultItem,
 } from '../../../api'
 import { providerProtocolLabel } from '../../providerProtocol'
@@ -41,6 +48,35 @@ function credentialHint(provider: OrcaImportDetection['providers'][number]): str
   return '本机回环地址且来源未配置密钥，无需凭据引用。'
 }
 
+function mcpHint(server: OrcaImportMcpServerCandidate): string {
+  if (server.credentialRef) {
+    if (server.envReady) {
+      return `凭据环境变量已就绪（${server.keyEnvName ?? 'env'}）；导入时默认停用。`
+    }
+    return `来源使用环境变量引用 ${server.sourceEnvVar ?? 'env'}；导入时默认停用，请设置 ${server.keyEnvName ?? 'MATRIX_STUDIO_KEY_<NAME>'} 并重启应用后手动启用。`
+  }
+  if (server.hasRedactedSecrets) {
+    return '来源的环境变量或请求头值不会复制；导入时默认停用，请手动配置凭据并核对后启用、探测工具。'
+  }
+  return '导入时默认停用；请核对命令或地址后手动启用并探测工具。'
+}
+
+function mcpTransportLabel(server: OrcaImportMcpServerCandidate): string {
+  if (server.transport === 'stdio') return 'stdio'
+  if (server.transport === 'http') return 'http'
+  return '传输未支持'
+}
+
+function automationScheduleLabel(automation: OrcaImportAutomationCandidate): string {
+  if (!automation.schedule) return '调度未支持'
+  const at = automation.at ?? ''
+  if (automation.schedule === 'daily') return `每日 ${at}`
+  if (automation.schedule === 'weekdays') return `工作日 ${at}`
+  if (automation.schedule === 'hourly') return `每小时第 ${at.slice(3) || '00'} 分`
+  const days = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  return `每${days[automation.weekday ?? 0] ?? '周'} ${at}`
+}
+
 function resultTone(result: OrcaImportResultItem): PillTone {
   if (result.status === 'imported') {
     return result.credentialState === 'missing' ? 'warn' : 'ok'
@@ -55,6 +91,34 @@ function resultLabel(result: OrcaImportResultItem): string {
   return result.status === 'skipped' ? '已跳过' : '失败'
 }
 
+function resultKindLabel(kind: OrcaImportResultItem['kind']): string {
+  switch (kind) {
+    case 'project':
+      return '项目'
+    case 'provider':
+      return '供应商'
+    case 'mcp_server':
+      return 'MCP 服务'
+    case 'ssh_host':
+      return 'SSH 主机'
+    case 'skill':
+      return '技能'
+    case 'bot':
+      return 'Bot'
+    case 'automation':
+      return '自动化'
+    default:
+      return '配置'
+  }
+}
+
+function toggleInSet(previous: Set<string>, id: string): Set<string> {
+  const next = new Set(previous)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  return next
+}
+
 export function OrcaImportSettings() {
   const actions = useStudioActions()
   const [detection, setDetection] = useState<OrcaImportDetection | null>(null)
@@ -62,6 +126,11 @@ export function OrcaImportSettings() {
   const [loadError, setLoadError] = useState('')
   const [selectedProjects, setSelectedProjects] = useState<Set<string>>(new Set())
   const [selectedProviders, setSelectedProviders] = useState<Set<string>>(new Set())
+  const [selectedMcpServers, setSelectedMcpServers] = useState<Set<string>>(new Set())
+  const [selectedSshHosts, setSelectedSshHosts] = useState<Set<string>>(new Set())
+  const [selectedSkills, setSelectedSkills] = useState<Set<string>>(new Set())
+  const [selectedBots, setSelectedBots] = useState<Set<string>>(new Set())
+  const [selectedAutomations, setSelectedAutomations] = useState<Set<string>>(new Set())
   const [projectCodes, setProjectCodes] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [importError, setImportError] = useState('')
@@ -80,6 +149,23 @@ export function OrcaImportSettings() {
       setSelectedProviders(
         new Set(next.providers.filter((item) => item.eligible).map((item) => item.id)),
       )
+      setSelectedMcpServers(
+        new Set((next.mcpServers ?? []).filter((item) => item.eligible).map((item) => item.id)),
+      )
+      setSelectedSshHosts(
+        new Set((next.sshHosts ?? []).filter((item) => item.eligible).map((item) => item.id)),
+      )
+      setSelectedSkills(
+        new Set((next.skills ?? []).filter((item) => item.eligible).map((item) => item.id)),
+      )
+      setSelectedBots(
+        new Set((next.bots ?? []).filter((item) => item.eligible).map((item) => item.id)),
+      )
+      setSelectedAutomations(
+        new Set(
+          (next.automations ?? []).filter((item) => item.eligible).map((item) => item.id),
+        ),
+      )
       const nextCodes: Record<string, string> = {}
       for (const item of next.projects) nextCodes[item.id] = item.suggestedCode
       setProjectCodes(nextCodes)
@@ -96,21 +182,31 @@ export function OrcaImportSettings() {
   }, [load, reloadToken])
 
   const toggleProject = (id: string) => {
-    setSelectedProjects((previous) => {
-      const next = new Set(previous)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+    setSelectedProjects((previous) => toggleInSet(previous, id))
   }
 
   const toggleProvider = (id: string) => {
-    setSelectedProviders((previous) => {
-      const next = new Set(previous)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+    setSelectedProviders((previous) => toggleInSet(previous, id))
+  }
+
+  const toggleMcpServer = (id: string) => {
+    setSelectedMcpServers((previous) => toggleInSet(previous, id))
+  }
+
+  const toggleSshHost = (id: string) => {
+    setSelectedSshHosts((previous) => toggleInSet(previous, id))
+  }
+
+  const toggleSkill = (id: string) => {
+    setSelectedSkills((previous) => toggleInSet(previous, id))
+  }
+
+  const toggleBot = (id: string) => {
+    setSelectedBots((previous) => toggleInSet(previous, id))
+  }
+
+  const toggleAutomation = (id: string) => {
+    setSelectedAutomations((previous) => toggleInSet(previous, id))
   }
 
   const runImport = async () => {
@@ -124,13 +220,38 @@ export function OrcaImportSettings() {
     const providers = detection.providers
       .filter((item) => selectedProviders.has(item.id) && item.eligible)
       .map((item) => ({ id: item.id }))
-    if (projects.length === 0 && providers.length === 0) return
+    const mcpServers = (detection.mcpServers ?? [])
+      .filter((item) => selectedMcpServers.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
+    const sshHosts = (detection.sshHosts ?? [])
+      .filter((item) => selectedSshHosts.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
+    const skills = (detection.skills ?? [])
+      .filter((item) => selectedSkills.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
+    const bots = (detection.bots ?? [])
+      .filter((item) => selectedBots.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
+    const automations = (detection.automations ?? [])
+      .filter((item) => selectedAutomations.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
+    if (
+      projects.length === 0 &&
+      providers.length === 0 &&
+      mcpServers.length === 0 &&
+      sshHosts.length === 0 &&
+      skills.length === 0 &&
+      bots.length === 0 &&
+      automations.length === 0
+    ) {
+      return
+    }
     setBusy(true)
     setImportError('')
     setResults([])
     try {
       const response = await importFromOrca(
-        { projects, providers },
+        { projects, providers, mcpServers, sshHosts, skills, bots, automations },
         newClientKey('studio-orca-import'),
       )
       const nextResults = Array.isArray(response.results) ? response.results : []
@@ -159,17 +280,35 @@ export function OrcaImportSettings() {
     detection?.projects.filter((item) => item.eligible).length ?? 0
   const eligibleProviders =
     detection?.providers.filter((item) => item.eligible).length ?? 0
-  const selectedCount = selectedProjects.size + selectedProviders.size
+  const mcpCandidates = detection?.mcpServers ?? []
+  const sshCandidates = detection?.sshHosts ?? []
+  const skillCandidates = detection?.skills ?? []
+  const botCandidates = detection?.bots ?? []
+  const automationCandidates = detection?.automations ?? []
+  const eligibleMcp = mcpCandidates.filter((item) => item.eligible).length
+  const eligibleSsh = sshCandidates.filter((item) => item.eligible).length
+  const eligibleSkills = skillCandidates.filter((item) => item.eligible).length
+  const eligibleBots = botCandidates.filter((item) => item.eligible).length
+  const eligibleAutomations = automationCandidates.filter((item) => item.eligible).length
+  const selectedCount =
+    selectedProjects.size +
+    selectedProviders.size +
+    selectedMcpServers.size +
+    selectedSshHosts.size +
+    selectedSkills.size +
+    selectedBots.size +
+    selectedAutomations.size
   const profileSources = detection?.sources.orcaProfiles ?? []
   const configSources = detection?.sources.opencodeConfigs ?? []
+  const skillSources = detection?.skillSources ?? []
 
   return (
     <PrefSection title="从 Orca 导入">
       <div className="studio-orca-import">
         <p className="studio-orca-import__hint">
-          只读扫描本机 Orca 的项目列表和 OpenCode 自定义供应商配置，勾选后一键导入 Matrix
-          Agent。不会修改 Orca，也不会读取或保存明文密钥；导入后的项目和供应商由 Matrix
-          Agent 独立管理。
+          只读扫描本机 Orca 的项目、SSH 目标、Bot、技能、自动化，以及 OpenCode
+          的自定义供应商与 MCP 服务；勾选后导入 Matrix Agent。不会修改 Orca，也不会复制明文密钥、请求头或环境变量值；MCP
+          服务、Bot 与自动化导入后默认停用，请核对后再按需启用。
         </p>
 
         {loading ? (
@@ -193,13 +332,15 @@ export function OrcaImportSettings() {
               <div className="stack flex">
                 <b>
                   {detection.detected
-                    ? `发现 ${eligibleProjects} 个可导入项目、${eligibleProviders} 个可导入供应商`
+                    ? `发现 ${eligibleProjects} 个可导入项目、${eligibleProviders} 个可导入供应商、${eligibleMcp} 个 MCP 服务、${eligibleSsh} 台 SSH 主机、${eligibleSkills} 个技能、${eligibleBots} 个 Bot、${eligibleAutomations} 个自动化`
                     : '未检测到本机 Orca 配置'}
                 </b>
                 <small>
-                  {profileSources.length > 0 || configSources.length > 0
-                    ? `已扫描 ${profileSources.length} 个 Orca profile 与 ${configSources.length} 个 OpenCode 配置文件。`
-                    : '已查找 Orca 的 profile-state.db 与 OpenCode 的 opencode.json/opencode.jsonc；未找到可读取文件。'}
+                  {profileSources.length > 0 ||
+                  configSources.length > 0 ||
+                  skillSources.length > 0
+                    ? `已扫描 ${profileSources.length} 个 Orca profile、${configSources.length} 个 OpenCode 配置文件与 ${skillSources.length} 个技能目录。`
+                    : '已查找 Orca 的 profile-state.db、技能目录与 OpenCode 的 opencode.json/opencode.jsonc；未找到可读取文件。'}
                 </small>
               </div>
               <button
@@ -229,7 +370,7 @@ export function OrcaImportSettings() {
                   <li key={`profile:${source.path}`}>
                     Orca profile {source.profileId}：{source.path}
                     {source.readable
-                      ? `（${source.projectCount} 个项目）`
+                      ? `（${source.projectCount} 个项目、${source.sshTargetCount ?? 0} 个 SSH 目标、${source.botCount ?? 0} 个 Bot、${source.automationCount ?? 0} 个自动化）`
                       : `（${source.error ?? '不可读取'}）`}
                   </li>
                 ))}
@@ -237,7 +378,15 @@ export function OrcaImportSettings() {
                   <li key={`config:${source.path}`}>
                     OpenCode 配置：{source.path}
                     {source.readable
-                      ? `（${source.providerCount} 个供应商）`
+                      ? `（${source.providerCount} 个供应商、${source.mcpServerCount ?? 0} 个 MCP 服务）`
+                      : `（${source.error ?? '不可读取'}）`}
+                  </li>
+                ))}
+                {skillSources.map((source) => (
+                  <li key={`skills:${source.path}`}>
+                    Orca 技能目录：{source.path}
+                    {source.readable
+                      ? `（${source.skillCount} 个技能）`
                       : `（${source.error ?? '不可读取'}）`}
                   </li>
                 ))}
@@ -374,6 +523,281 @@ export function OrcaImportSettings() {
               </div>
             ) : null}
 
+            {mcpCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>MCP 服务</h4>
+                  <small>
+                    {eligibleMcp} 个可导入 / 共 {mcpCandidates.length} 个
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca MCP 服务候选">
+                  {mcpCandidates.map((server) => {
+                    const selected = selectedMcpServers.has(server.id)
+                    const endpoint =
+                      server.transport === 'stdio'
+                        ? [server.command ?? '', ...server.args].join(' ').trim() ||
+                          '缺少启动命令'
+                        : server.url ?? '缺少服务地址'
+                    return (
+                      <div
+                        key={server.id}
+                        className={`studio-orca-import__item${server.eligible ? '' : ' is-disabled'}`}
+                        data-orca-mcp={server.sourceKey}
+                        data-orca-id={server.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入 MCP 服务 ${server.name}`}
+                          checked={selected}
+                          disabled={!server.eligible || busy}
+                          onChange={() => toggleMcpServer(server.id)}
+                        />
+                        <Server size={15} aria-hidden="true" className="studio-orca-import__icon" />
+                        <div className="stack flex">
+                          <b>
+                            {server.name}
+                            <Pill tone={server.supported ? 'info' : 'warn'}>
+                              {mcpTransportLabel(server)}
+                            </Pill>
+                            <Pill tone="muted">默认停用</Pill>
+                            {server.existingServerId ? <Pill tone="muted">已存在</Pill> : null}
+                          </b>
+                          <small title={endpoint}>{endpoint}</small>
+                          <small className={server.requiresEnvSetup ? 'warn' : ''}>
+                            {mcpHint(server)}
+                          </small>
+                          {server.reason ? (
+                            <small className={server.existingServerId ? '' : 'warn'}>
+                              {server.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {sshCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>SSH 主机</h4>
+                  <small>
+                    {eligibleSsh} 个可导入 / 共 {sshCandidates.length} 个
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca SSH 主机候选">
+                  {sshCandidates.map((host) => {
+                    const selected = selectedSshHosts.has(host.id)
+                    return (
+                      <div
+                        key={host.id}
+                        className={`studio-orca-import__item${host.eligible ? '' : ' is-disabled'}`}
+                        data-orca-ssh={host.id}
+                        data-orca-id={host.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入 SSH 主机 ${host.name}`}
+                          checked={selected}
+                          disabled={!host.eligible || busy}
+                          onChange={() => toggleSshHost(host.id)}
+                        />
+                        <Terminal size={15} aria-hidden="true" className="studio-orca-import__icon" />
+                        <div className="stack flex">
+                          <b>
+                            {host.name}
+                            <Pill tone="info">
+                              {host.auth === 'key' ? '私钥认证' : 'ssh-agent'}
+                            </Pill>
+                            {host.existingHostId ? <Pill tone="muted">已存在</Pill> : null}
+                          </b>
+                          <small>
+                            {host.user || '?'}@{host.address || '?'}:{host.port}
+                          </small>
+                          {host.auth === 'key' && host.identityFile ? (
+                            <small title={host.identityFile}>{host.identityFile}</small>
+                          ) : null}
+                          {host.reason ? (
+                            <small className={host.existingHostId ? '' : 'warn'}>
+                              {host.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {skillCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>技能</h4>
+                  <small>
+                    {eligibleSkills} 个可导入 / 共 {skillCandidates.length} 个
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca 技能候选">
+                  {skillCandidates.map((skill) => {
+                    const selected = selectedSkills.has(skill.id)
+                    return (
+                      <div
+                        key={skill.id}
+                        className={`studio-orca-import__item${skill.eligible ? '' : ' is-disabled'}`}
+                        data-orca-skill={skill.key ?? skill.id}
+                        data-orca-id={skill.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入技能 ${skill.name}`}
+                          checked={selected}
+                          disabled={!skill.eligible || busy}
+                          onChange={() => toggleSkill(skill.id)}
+                        />
+                        <BookOpen size={15} aria-hidden="true" className="studio-orca-import__icon" />
+                        <div className="stack flex">
+                          <b>
+                            {skill.name}
+                            <Pill tone={skill.key ? 'info' : 'warn'}>
+                              {skill.key ?? '格式无效'}
+                            </Pill>
+                            {skill.existingSkillId ? <Pill tone="muted">已存在</Pill> : null}
+                          </b>
+                          <small>
+                            {skill.sourceKind === 'bot'
+                              ? `Bot ${skill.botId ?? ''} 关联技能`
+                              : '全局技能'}
+                            {skill.description ? ` · ${skill.description}` : ''}
+                          </small>
+                          {skill.reason ? (
+                            <small className={skill.existingSkillId ? '' : 'warn'}>
+                              {skill.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {botCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>Bot</h4>
+                  <small>
+                    {eligibleBots} 个可导入 / 共 {botCandidates.length} 个
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca Bot 候选">
+                  {botCandidates.map((bot) => {
+                    const selected = selectedBots.has(bot.id)
+                    return (
+                      <div
+                        key={bot.id}
+                        className={`studio-orca-import__item${bot.eligible ? '' : ' is-disabled'}`}
+                        data-orca-bot={bot.id}
+                        data-orca-id={bot.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入 Bot ${bot.name}`}
+                          checked={selected}
+                          disabled={!bot.eligible || busy}
+                          onChange={() => toggleBot(bot.id)}
+                        />
+                        <Bot size={15} aria-hidden="true" className="studio-orca-import__icon" />
+                        <div className="stack flex">
+                          <b>
+                            {bot.name}
+                            {bot.agent ? <Pill tone="info">{bot.agent}</Pill> : null}
+                            <Pill tone="muted">默认停用</Pill>
+                            {bot.existingBotId ? <Pill tone="muted">已存在</Pill> : null}
+                          </b>
+                          <small>{bot.bio}</small>
+                          {bot.reason ? (
+                            <small className={bot.existingBotId ? '' : 'warn'}>
+                              {bot.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {automationCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>自动化</h4>
+                  <small>
+                    {eligibleAutomations} 个可导入 / 共 {automationCandidates.length} 个
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca 自动化候选">
+                  {automationCandidates.map((automation) => {
+                    const selected = selectedAutomations.has(automation.id)
+                    return (
+                      <div
+                        key={automation.id}
+                        className={`studio-orca-import__item${automation.eligible ? '' : ' is-disabled'}`}
+                        data-orca-automation={automation.id}
+                        data-orca-id={automation.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入自动化 ${automation.name}`}
+                          checked={selected}
+                          disabled={!automation.eligible || busy}
+                          onChange={() => toggleAutomation(automation.id)}
+                        />
+                        <CalendarClock
+                          size={15}
+                          aria-hidden="true"
+                          className="studio-orca-import__icon"
+                        />
+                        <div className="stack flex">
+                          <b>
+                            {automation.name}
+                            <Pill tone={automation.schedule ? 'info' : 'warn'}>
+                              {automationScheduleLabel(automation)}
+                            </Pill>
+                            <Pill tone="muted">默认停用</Pill>
+                            {automation.existingAutomationId ? (
+                              <Pill tone="muted">已存在</Pill>
+                            ) : null}
+                          </b>
+                          <small>
+                            Bot：{automation.ownerName ?? '未映射'}
+                            {automation.agentId ? `（agentId: ${automation.agentId}）` : ''} · 项目：
+                            {automation.projectName ?? automation.projectPath ?? '未映射'}
+                            {automation.timeZone ? ` · 时区：${automation.timeZone}` : ''}
+                          </small>
+                          {automation.precheckCommand ? (
+                            <small title={automation.precheckCommand}>
+                              预检：{automation.precheckCommand}
+                            </small>
+                          ) : null}
+                          {automation.reason ? (
+                            <small className={automation.existingAutomationId ? '' : 'warn'}>
+                              {automation.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
             {importError ? (
               <p className="page-notice page-notice--error" role="alert">
                 <CircleAlert size={14} aria-hidden="true" />
@@ -399,7 +823,7 @@ export function OrcaImportSettings() {
                       <div className="stack flex">
                         <b>
                           <Pill tone={resultTone(result)}>{resultLabel(result)}</Pill>
-                          {result.kind === 'project' ? '项目' : '供应商'} · {result.name}
+                          {resultKindLabel(result.kind)} · {result.name}
                           {result.code ? ` · ${result.code}` : ''}
                         </b>
                         {result.message ? <small>{result.message}</small> : null}

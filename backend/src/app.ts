@@ -244,7 +244,7 @@ export async function createRelayApp(
     coordinator,
     managerLogger,
   )
-  const harnessHandshake = new HarnessHandshake(env, config)
+  const harnessHandshake = new HarnessHandshake(env, config, db)
   const conversations = new WorkConversationService({
     db,
     env,

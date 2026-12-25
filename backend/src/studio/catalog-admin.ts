@@ -48,10 +48,6 @@ const PROVIDER_PROTOCOLS = [
 ] as const
 type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number]
 
-const OPENCODE_ENGINE_UNAVAILABLE_MESSAGE =
-  'OpenCode 工程引擎尚未开放：只读隔离未验证，不能用于 Agent 工程任务。'
-const OPENCODE_ENGINE_UNAVAILABLE_MESSAGE_EN =
-  'The OpenCode engineering engine is not enabled: read-only isolation is unverified, so it cannot run Agent engineering tasks.'
 const AGENT_DISPLAY_ONLY_FIELDS = ['command', 'args', 'cwd']
 
 const HARNESSES = ['PI', 'DSH', 'OPENCODE'] as const
@@ -1790,15 +1786,6 @@ export class StudioCatalogAdminService {
 
     if (kind === 'agent') {
       const harness = requireEnum(raw.harness, HARNESSES, 'harness')
-      if (harness === 'OPENCODE') {
-        throw new ApiError(
-          422,
-          'CAPABILITY_UNSUPPORTED',
-          OPENCODE_ENGINE_UNAVAILABLE_MESSAGE,
-          OPENCODE_ENGINE_UNAVAILABLE_MESSAGE_EN,
-          { field: 'harness', harness, reason: 'harness_unsupported' },
-        )
-      }
       if (raw.template !== undefined && raw.template !== null && raw.template !== '') {
         invalid('Agent 不支持 template。', 'Agents do not accept a template.', {
           field: 'template',

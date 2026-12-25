@@ -9,6 +9,7 @@ import type {
   NormalizedAdapterEvent,
 } from '../types.js'
 import { dshRunArgs, formatDshFailureReason } from '../dsh-command.js'
+import { opencodeReadOnlyEnv } from '../opencode-permissions.js'
 import { LfLineDecoder, sanitizeChildProcessEnv, terminateProcessTree } from '../process.js'
 import { redactRuntimeText } from '../logs.js'
 import { truncateText } from '../util.js'
@@ -129,27 +130,6 @@ export function piRpcArgs(input: {
   return args
 }
 
-function opencodePermissionEnv(): NodeJS.ProcessEnv {
-  const permission = {
-    '*': 'deny',
-    read: 'allow',
-    grep: 'allow',
-    glob: 'allow',
-    list: 'allow',
-  }
-  return {
-    OPENCODE_PERMISSION: JSON.stringify(permission),
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      permission,
-      share: 'disabled',
-      snapshot: false,
-    }),
-    OPENCODE_DISABLE_PROJECT_CONFIG: '1',
-    OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
-    OPENCODE_DISABLE_DEFAULT_PLUGINS: '1',
-  }
-}
-
 function driverArgs(input: V5AttemptStartInput): { args: string[]; stdin?: string; cleanup?: () => void; env?: NodeJS.ProcessEnv } {
   if (input.harness === 'PI') {
     return {
@@ -177,7 +157,11 @@ function driverArgs(input: V5AttemptStartInput): { args: string[]; stdin?: strin
   const promptPath = path.resolve(input.tempDir, `${input.attemptId}.opencode-prompt.md`)
   fs.mkdirSync(input.tempDir, { recursive: true, mode: 0o700 })
   fs.writeFileSync(promptPath, input.prompt, { mode: 0o600, flag: 'w' })
-  const args = ['run', '--format', 'json']
+  // OpenCode v2 only applies inline OPENCODE_CONFIG_CONTENT to a private
+  // `--standalone` server; without it the background service would ignore the
+  // read-only permissions. Read-only runs are only accepted after the probe
+  // verifies the effective build policy via `--standalone debug agents`.
+  const args = input.readOnly ? ['--standalone', 'run', '--format', 'json'] : ['run', '--format', 'json']
   if (!input.readOnly) args.push('--auto')
   if (input.model) {
     const base = input.provider ? `${input.provider}/${input.model}` : input.model
@@ -190,7 +174,7 @@ function driverArgs(input: V5AttemptStartInput): { args: string[]; stdin?: strin
   args.push(promptPath)
   return {
     args,
-    ...(input.readOnly ? { env: { ...process.env, ...opencodePermissionEnv() } } : {}),
+    ...(input.readOnly ? { env: opencodeReadOnlyEnv(process.env) } : {}),
     cleanup: () => {
       try {
         fs.rmSync(promptPath, { force: true })
