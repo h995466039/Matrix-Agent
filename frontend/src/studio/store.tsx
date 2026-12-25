@@ -16,6 +16,7 @@ import type {
   StudioSessionPermissionMode,
   StudioSessionPermissionState,
   StudioTarget,
+  StudioToolApprovalItem,
   StudioUsage,
   WorkConversationItem,
 } from '../types'
@@ -24,6 +25,7 @@ import {
   attachStudioProjects,
   branchStudioConversation,
   createStudioConversation,
+  decideStudioToolApproval,
   decideStudioToolCall,
   getBootstrap,
   getConversationCollaboration,
@@ -32,6 +34,7 @@ import {
   listConversations,
   listStudioModels,
   listStudioTargets,
+  listStudioToolApprovals,
   newClientKey,
   reconcileStudioGeneration,
   regenerateStudioGeneration,
@@ -196,6 +199,14 @@ const TERMINAL_GENERATION_STATES = new Set<StudioGenerationState>([
   'stopped',
   'failed',
   'interrupted',
+])
+const TOOL_APPROVAL_REFRESH_STATES = new Set<string>([
+  'awaiting_approval',
+  'running',
+  'denied',
+  'completed',
+  'canceled',
+  'failed',
 ])
 
 function isDraftSelection(value: unknown): value is DraftSelection {
@@ -583,6 +594,9 @@ const initialState: StudioInternalState = {
   fontScale: initialPrefs.fontScale ?? 'standard',
   quickSwitchOpen: false,
   pendingOpen: false,
+  pendingToolCalls: [],
+  pendingToolCallsLoading: false,
+  pendingToolCallsError: null,
   settingsSection: 'look',
   activeProjectFilter: null,
   toast: null,
@@ -604,6 +618,8 @@ export class StudioStore {
   private refreshTimers = new Map<string, number>()
   private conversationsRefreshTimer: number | null = null
   private targetsRefreshTimer: number | null = null
+  private pendingToolCallsRefreshTimer: number | null = null
+  private pendingToolCallsSeq = 0
   private hashBound = false
   private pendingRequests = new Map<string, { key: string; clientId: string }>()
   private toastSeq = 0
@@ -694,6 +710,17 @@ export class StudioStore {
     this.targetsRefreshTimer = window.setTimeout(() => {
       this.targetsRefreshTimer = null
       void this.refreshTargets()
+    }, delay)
+  }
+
+  private schedulePendingToolCallsRefresh(delay = 80): void {
+    if (typeof window === 'undefined') return
+    if (this.pendingToolCallsRefreshTimer != null) {
+      window.clearTimeout(this.pendingToolCallsRefreshTimer)
+    }
+    this.pendingToolCallsRefreshTimer = window.setTimeout(() => {
+      this.pendingToolCallsRefreshTimer = null
+      void this.refreshPendingToolCalls()
     }, delay)
   }
 
@@ -890,11 +917,33 @@ export class StudioStore {
         // re-read projections in case the retained replay window was exceeded.
         if (reconnected) this.resyncOpenConversations()
         else this.scheduleRefresh(this.activeConversationId() ?? '', 80)
+        // The global pending-approval list is independent of which
+        // conversation (if any) is open; reconcile it on every open/reconnect.
+        void this.refreshPendingToolCalls()
       },
       onError: () => this.set({ online: false }),
       onEvent: (type, data, seq) => {
         if (!this.rememberEventSeq(seq)) return
         const payload = payloadRecord(data)
+        if (type === 'item.updated') {
+          const eventItem = payloadRecord(payload.item)
+          const eventItemPayload = payloadRecord(eventItem.payload)
+          const toolState =
+            typeof eventItemPayload.state === 'string'
+              ? eventItemPayload.state
+              : typeof eventItem.state === 'string'
+                ? eventItem.state
+                : null
+          if (
+            eventItem.sourceType === 'studio_tool' &&
+            toolState !== null &&
+            TOOL_APPROVAL_REFRESH_STATES.has(toolState)
+          ) {
+            // Tool approval state can change in conversations that are not
+            // loaded in any tab; always reconcile the global approval queue.
+            this.schedulePendingToolCallsRefresh(80)
+          }
+        }
         if (type === 'studio.catalog.updated') {
           this.scheduleTargetsRefresh()
           return
@@ -1276,13 +1325,29 @@ export class StudioStore {
       })
       this.applyThemeDom(this.state.theme)
       try {
-        const [bootstrap, capabilities, targets, conversations, models] = await Promise.all([
-          getBootstrap(),
-          getStudioCapabilities().catch(() => null),
-          listStudioTargets({ limit: 100 }).catch(() => ({ catalogRevision: 0, items: [], nextCursor: null })),
-          listConversations({ limit: 60 }).catch(() => ({ items: [], nextCursor: null })),
-          listStudioModels().catch(() => ({ items: [] })),
-        ])
+        const approvalsToken = ++this.pendingToolCallsSeq
+        const approvalsPromise = listStudioToolApprovals()
+          .then((result) => ({
+            items: Array.isArray(result?.items) ? result.items : [],
+            error: null as string | null,
+          }))
+          .catch((error: unknown) => ({
+            items: null as StudioToolApprovalItem[] | null,
+            error: errorText(error),
+          }))
+        const [bootstrap, capabilities, targets, conversations, models, approvals] =
+          await Promise.all([
+            getBootstrap(),
+            getStudioCapabilities().catch(() => null),
+            listStudioTargets({ limit: 100 }).catch(() => ({
+              catalogRevision: 0,
+              items: [],
+              nextCursor: null,
+            })),
+            listConversations({ limit: 60 }).catch(() => ({ items: [], nextCursor: null })),
+            listStudioModels().catch(() => ({ items: [] })),
+            approvalsPromise,
+          ])
         const resolvedTargets = targets.items.length
           ? targets.items
           : []
@@ -1299,6 +1364,13 @@ export class StudioStore {
           catalogRevision: targets.catalogRevision ?? 0,
           conversations: conversations.items ?? [],
           online: true,
+          ...(this.pendingToolCallsSeq === approvalsToken
+            ? {
+                pendingToolCalls: approvals.items ?? this.state.pendingToolCalls,
+                pendingToolCallsError: approvals.error,
+                pendingToolCallsLoading: false,
+              }
+            : {}),
         })
         this.reconcileLegacyDrafts()
         this.ensureEvents()
@@ -2466,6 +2538,79 @@ export class StudioStore {
     }
   }
 
+  refreshPendingToolCalls = async (): Promise<void> => {
+    const token = ++this.pendingToolCallsSeq
+    this.set({ pendingToolCallsLoading: true, pendingToolCallsError: null })
+    try {
+      const result = await listStudioToolApprovals()
+      if (this.pendingToolCallsSeq !== token) return
+      this.set({
+        pendingToolCalls: Array.isArray(result?.items) ? result.items : [],
+        pendingToolCallsLoading: false,
+        pendingToolCallsError: null,
+      })
+    } catch (error) {
+      if (this.pendingToolCallsSeq !== token) return
+      // Keep the previous list visible; surface the failure for retry.
+      this.set({
+        pendingToolCallsLoading: false,
+        pendingToolCallsError: errorText(error),
+      })
+    }
+  }
+
+  decideToolApproval = async (
+    conversationId: string,
+    callId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ): Promise<boolean> => {
+    if (!conversationId || !callId) {
+      this.pushToast('无法处理工具调用', '缺少会话或工具调用标识。', 'warn')
+      return false
+    }
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+    try {
+      const result = await decideStudioToolApproval(
+        callId,
+        { decision, ...(trimmedReason ? { reason: trimmedReason } : {}) },
+        newClientKey('studio-tool-decision'),
+      )
+      this.set((state) => ({
+        pendingToolCalls: state.pendingToolCalls.filter((item) => item.callId !== callId),
+      }))
+      const projectionLoaded = Boolean(this.state.projections[conversationId])
+      const active = this.activeConversationId() === conversationId
+      if (projectionLoaded) {
+        this.applyToolCallDecision(conversationId, callId, decision, result?.toolCall)
+      }
+      if (projectionLoaded || active) {
+        void this.refreshProjection(conversationId)
+      }
+      this.pushToast(
+        decision === 'approve' ? '已批准工具调用' : '已拒绝工具调用',
+        decision === 'approve'
+          ? '工具将继续执行，状态与结果会实时更新。'
+          : '已拒绝本次工具调用，不会执行该操作。',
+        decision === 'approve' ? 'ok' : 'info',
+      )
+      return true
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        await Promise.all([
+          this.refreshPendingToolCalls(),
+          this.refreshProjection(conversationId),
+        ])
+      }
+      this.pushToast(
+        decision === 'approve' ? '批准失败' : '拒绝失败',
+        errorText(error),
+        'error',
+      )
+      return false
+    }
+  }
+
   attachProjectsChecked = async (
     projectIds: string[],
     purpose = '用户在会话中明确选择加入项目',
@@ -2610,6 +2755,7 @@ export class StudioStore {
 
   setPendingOpen = (open: boolean): void => {
     this.set({ pendingOpen: open, ...(open ? { quickSwitchOpen: false } : {}) })
+    if (open) void this.refreshPendingToolCalls()
   }
 
   openSettings = (section = 'look'): void => {
@@ -2640,6 +2786,8 @@ export class StudioStore {
     refreshProjects: this.refreshProjects,
     refreshTargets: this.refreshTargets,
     refreshProjection: this.refreshProjection,
+    refreshPendingToolCalls: this.refreshPendingToolCalls,
+    decideToolApproval: this.decideToolApproval,
     openConversation: this.openConversation,
     newDraft: this.newDraft,
     setActiveTab: this.setActiveTab,

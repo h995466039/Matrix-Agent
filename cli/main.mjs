@@ -12,8 +12,10 @@ import {
   cmdGit,
   cmdProjectActions,
   cmdProjects,
+  cmdSessionPermission,
   cmdStatus,
   cmdTask,
+  cmdToolApprovals,
   cmdWorktrees,
 } from './commands.mjs'
 
@@ -203,6 +205,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           break
         case 'project-actions':
           result = await cmdProjectActions(ctx)
+          break
+        case 'session-permission':
+          result = await cmdSessionPermission(ctx)
+          break
+        case 'tool-approvals':
+          result = await cmdToolApprovals(ctx)
           break
         default:
           throw new UsageError(`未知命令 ${command}；运行 matrix --help 查看用法`)

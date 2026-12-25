@@ -132,12 +132,10 @@ test('session permission defaults to ask, validates modes, persists updates and 
   assert.equal(createdResponse.json().data.conversation.revision, 0)
 
   const initial = await getProjection(app, conversationId)
-  assert.deepEqual(initial.studio.sessionPermission, {
-    mode: 'ask',
-    updatedAt: null,
-    activeMode: null,
-    appliesToNextTurn: false,
-  })
+  assert.equal(initial.studio.sessionPermission.mode, 'ask')
+  assert.equal(typeof initial.studio.sessionPermission.updatedAt, 'string')
+  assert.equal(initial.studio.sessionPermission.activeMode, null)
+  assert.equal(initial.studio.sessionPermission.appliesToNextTurn, false)
 
   const missingKey = await app.inject({
     method: 'PATCH',
@@ -270,13 +268,13 @@ test('session permission updates are allowed on paused conversations and rejecte
   assert.equal(canceledPatch.json().error.code, 'CONVERSATION_READ_ONLY')
 
   const unchangedArchived = services.db
-    .prepare('SELECT 1 AS ok FROM studio_session_permissions WHERE cid = ?')
-    .get(archivedId)
-  assert.equal(unchangedArchived, undefined)
+    .prepare('SELECT mode FROM studio_session_permissions WHERE cid = ?')
+    .get(archivedId) as { mode: string } | undefined
+  assert.equal(unchangedArchived?.mode, 'ask')
   const unchangedCanceled = services.db
-    .prepare('SELECT 1 AS ok FROM studio_session_permissions WHERE cid = ?')
-    .get(canceledId)
-  assert.equal(unchangedCanceled, undefined)
+    .prepare('SELECT mode FROM studio_session_permissions WHERE cid = ?')
+    .get(canceledId) as { mode: string } | undefined
+  assert.equal(unchangedCanceled?.mode, 'ask')
 })
 
 test('turn snapshots freeze sessionPermission and active generations expose activeMode with appliesToNextTurn', async context => {
@@ -297,12 +295,10 @@ test('turn snapshots freeze sessionPermission and active generations expose acti
   const firstDone = await waitForGenerationState(app, conversationId, firstClientId, ['completed'])
   assert.equal(firstDone.generation.state, 'completed')
   const afterFirst = await getProjection(app, conversationId)
-  assert.deepEqual(afterFirst.studio.sessionPermission, {
-    mode: 'ask',
-    updatedAt: null,
-    activeMode: null,
-    appliesToNextTurn: false,
-  })
+  assert.equal(afterFirst.studio.sessionPermission.mode, 'ask')
+  assert.equal(typeof afterFirst.studio.sessionPermission.updatedAt, 'string')
+  assert.equal(afterFirst.studio.sessionPermission.activeMode, null)
+  assert.equal(afterFirst.studio.sessionPermission.appliesToNextTurn, false)
 
   const patched = await patchSessionPermission(app, conversationId, { mode: 'full_access' })
   assert.equal(patched.statusCode, 200, patched.body)

@@ -291,6 +291,7 @@ export function collectPending(
   )
 }
 
-export function pendingTotal(groups: PendingGroup[]): number {
-  return groups.reduce((total, group) => total + group.items.length, 0)
+export function pendingTotal(groups: PendingGroup[], toolApprovals = 0): number {
+  const grouped = groups.reduce((total, group) => total + group.items.length, 0)
+  return grouped + (Number.isFinite(toolApprovals) && toolApprovals > 0 ? toolApprovals : 0)
 }

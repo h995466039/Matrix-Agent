@@ -4,6 +4,7 @@ import {
   DesktopNotificationTracker,
   collectActiveTasks,
   desktopNotificationsEnabled,
+  toolApprovalNotice,
 } from '../src/studio/shell/desktopActivity.ts'
 
 const at = '2026-12-24T10:00:00.000Z'
@@ -103,6 +104,27 @@ function projection(overrides = {}) {
     readAnchor: null,
     capabilities: { canEdit: true, canStop: true, canPause: true, canResume: true, canCancel: true, canSend: true },
     ...rest,
+  }
+}
+
+function toolApproval(overrides = {}) {
+  return {
+    callId: 'CALL-1',
+    conversationId: 'CNV-2',
+    conversationTitle: '后台会话',
+    tool: 'studio_write_file',
+    name: 'write_file',
+    title: '写入 README.md',
+    category: 'edit',
+    state: 'awaiting_approval',
+    permissionMode: 'ask',
+    approvalRequired: true,
+    summary: '更新 README 使用说明',
+    argsPreview: '{"path":"README.md"}',
+    generationId: 'GEN-1',
+    createdAt: at,
+    expiresAt: null,
+    ...overrides,
   }
 }
 
@@ -363,6 +385,100 @@ test('notification preference defaults on and respects a stored off switch', () 
     if (previous === undefined) delete globalThis.window
     else globalThis.window = previous
   }
+})
+
+test('notification tracker baselines pending tool approvals and emits new ones once', () => {
+  const tracker = new DesktopNotificationTracker()
+  const existing = toolApproval({
+    callId: 'CALL-EXISTING',
+    conversationId: 'CNV-1',
+    conversationTitle: '已打开会话',
+  })
+
+  // Existing tests that omit pendingToolCalls keep the old behavior and do
+  // not consume the first approval snapshot.
+  assert.deepEqual(tracker.sync({ projections: {} }), [])
+
+  // The first snapshot containing pending tool calls is only a baseline.
+  assert.deepEqual(tracker.sync({ projections: {}, pendingToolCalls: [existing] }), [])
+  assert.deepEqual(tracker.sync({ projections: {}, pendingToolCalls: [existing] }), [])
+
+  const fresh = toolApproval({
+    callId: 'CALL-2',
+    conversationId: 'CNV-2',
+    conversationTitle: '后台重构',
+    title: '写入 README.md',
+    summary: '更新 README 使用说明',
+  })
+  const notices = tracker.sync({ projections: {}, pendingToolCalls: [existing, fresh] })
+  assert.equal(notices.length, 1)
+  assert.equal(notices[0].kind, 'tool-approval')
+  assert.equal(notices[0].id, 'tool-approval:CNV-2:CALL-2')
+  assert.equal(notices[0].conversationId, 'CNV-2')
+  assert.equal(notices[0].title, 'AI 工具等待批准 · 后台重构')
+  assert.equal(notices[0].body, '写入 README.md：更新 README 使用说明')
+
+  // Already-notified pending calls never repeat on subsequent syncs.
+  assert.deepEqual(tracker.sync({ projections: {}, pendingToolCalls: [existing, fresh] }), [])
+  // Omitting pendingToolCalls again leaves the approval baseline untouched.
+  assert.deepEqual(tracker.sync({ projections: {} }), [])
+  assert.deepEqual(tracker.sync({ projections: {}, pendingToolCalls: [existing, fresh] }), [])
+
+  // Removed calls leave the baseline; a different newly pending call notifies.
+  const next = toolApproval({
+    callId: 'CALL-3',
+    conversationId: 'CNV-3',
+    conversationTitle: '发布检查',
+    title: '执行测试',
+    summary: '运行 npm test',
+  })
+  const afterRemoval = tracker.sync({ projections: {}, pendingToolCalls: [next] })
+  assert.equal(afterRemoval.length, 1)
+  assert.equal(afterRemoval[0].kind, 'tool-approval')
+  assert.equal(afterRemoval[0].id, 'tool-approval:CNV-3:CALL-3')
+  assert.equal(afterRemoval[0].title, 'AI 工具等待批准 · 发布检查')
+  assert.equal(afterRemoval[0].body, '执行测试：运行 npm test')
+  assert.deepEqual(tracker.sync({ projections: {}, pendingToolCalls: [next] }), [])
+
+  // An empty first snapshot is a valid baseline; the next new approval notifies.
+  const emptyFirst = new DesktopNotificationTracker()
+  assert.deepEqual(emptyFirst.sync({ projections: {}, pendingToolCalls: [] }), [])
+  const firstNew = emptyFirst.sync({ projections: {}, pendingToolCalls: [next] })
+  assert.equal(firstNew.length, 1)
+  assert.equal(firstNew[0].id, 'tool-approval:CNV-3:CALL-3')
+
+  // reset() re-establishes the baseline.
+  tracker.reset()
+  assert.deepEqual(tracker.sync({ projections: {}, pendingToolCalls: [next] }), [])
+})
+
+test('tool approval notices sanitize whitespace and truncate long bodies', () => {
+  const long = toolApprovalNotice(
+    toolApproval({
+      callId: 'CALL-LONG',
+      conversationTitle: '很长\n会话\t标题',
+      title: '写入文件',
+      summary: `第一行\n${'a'.repeat(400)}`,
+    }),
+  )
+  assert.equal(long.id, 'tool-approval:CNV-2:CALL-LONG')
+  assert.equal(long.title, 'AI 工具等待批准 · 很长 会话 标题')
+  assert.equal(long.title.includes('\n'), false)
+  assert.ok(long.body.length <= 180)
+  assert.ok(long.body.endsWith('…'))
+  assert.equal(long.body.includes('\n'), false)
+
+  const bare = toolApprovalNotice(
+    toolApproval({
+      callId: 'CALL-BARE',
+      title: '',
+      tool: 'studio_create_space',
+      name: 'create_space',
+      summary: '',
+    }),
+  )
+  assert.equal(bare.title, 'AI 工具等待批准 · 后台会话')
+  assert.equal(bare.body, 'studio_create_space')
 })
 
 test('notifyHuman uses bridge.notify, then granted browser Notification, otherwise stays silent', async () => {

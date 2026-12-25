@@ -17,6 +17,8 @@ const VALUE_FLAGS = new Set([
   '--conversation',
   '--target',
   '--model',
+  '--mode',
+  '--reason',
   '--reasoning',
   '--body',
   '--title',

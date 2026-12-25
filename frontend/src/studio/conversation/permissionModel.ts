@@ -300,6 +300,23 @@ export function toolDecisionLabel(decision: unknown): string {
   return ''
 }
 
+/** Human-readable remaining lifetime for a pending tool approval, or '' when unknown. */
+export function toolApprovalExpiryLabel(
+  expiresAt: string | null | undefined,
+  now = Date.now(),
+): string {
+  if (!expiresAt) return ''
+  const timestamp = Date.parse(expiresAt)
+  if (!Number.isFinite(timestamp)) return ''
+  const diff = timestamp - now
+  if (diff <= 0) return '已超时'
+  const minutes = Math.ceil(diff / 60_000)
+  if (minutes < 60) return `${minutes} 分钟后超时`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时后超时`
+  return `${Math.floor(hours / 24)} 天后超时`
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }

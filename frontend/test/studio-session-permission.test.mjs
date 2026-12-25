@@ -21,6 +21,7 @@ import {
   toolCallCategoryMeta,
   toolCallStateMeta,
   toolDecisionLabel,
+  toolApprovalExpiryLabel,
 } from '../src/studio/conversation/permissionModel.ts'
 
 test('session permission metadata is complete, ordered and unique', () => {
@@ -331,4 +332,18 @@ test('tool call payload parser validates shape, fills defaults and rejects legac
   })
   assert.ok(codeOnlyError)
   assert.deepEqual(codeOnlyError.error, { code: 'USER_DENIED', message: 'USER_DENIED' })
+})
+
+test('tool approval expiry label describes minutes, hours, days and overdue states', () => {
+  const now = Date.parse('2026-12-25T10:00:00.000Z')
+  assert.equal(toolApprovalExpiryLabel(null, now), '')
+  assert.equal(toolApprovalExpiryLabel(undefined, now), '')
+  assert.equal(toolApprovalExpiryLabel('not-a-date', now), '')
+  assert.equal(toolApprovalExpiryLabel('2026-12-25T09:59:59.000Z', now), '已超时')
+  assert.equal(toolApprovalExpiryLabel('2026-12-25T10:00:00.000Z', now), '已超时')
+  assert.equal(toolApprovalExpiryLabel('2026-12-25T10:00:30.000Z', now), '1 分钟后超时')
+  assert.equal(toolApprovalExpiryLabel('2026-12-25T10:42:00.000Z', now), '42 分钟后超时')
+  assert.equal(toolApprovalExpiryLabel('2026-12-25T12:00:00.000Z', now), '2 小时后超时')
+  assert.equal(toolApprovalExpiryLabel('2026-12-26T10:00:00.000Z', now), '1 天后超时')
+  assert.equal(toolApprovalExpiryLabel('2026-12-27T11:00:00.000Z', now), '2 天后超时')
 })

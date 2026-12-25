@@ -25,6 +25,7 @@ import type {
 import type {
   StudioCapabilities,
   StudioConversationSummary,
+  StudioDefaultSessionPermissionState,
   StudioGeneration,
   StudioInput,
   StudioReceipt,
@@ -52,8 +53,10 @@ import { mapGenerationRow, type GenerationRow, type TurnRow } from './rows.js'
 import { validateSkillBindings } from './skills.js'
 import {
   ensureStudioSessionPermissionSchema,
+  getStudioDefaultSessionPermission,
   getStudioSessionPermission,
   isStudioSessionPermissionMode,
+  setStudioDefaultSessionPermission,
   setStudioSessionPermission,
   STUDIO_SESSION_PERMISSION_MODES,
 } from './session-permission.js'
@@ -210,6 +213,27 @@ export class StudioService {
     )
   }
 
+  getDefaultSessionPermission(): {
+    defaultSessionPermission: StudioDefaultSessionPermissionState
+  } {
+    return { defaultSessionPermission: getStudioDefaultSessionPermission(this.db) }
+  }
+
+  updateDefaultSessionPermission(
+    mode: StudioSessionPermissionMode,
+  ): { defaultSessionPermission: StudioDefaultSessionPermissionState } {
+    if (!isStudioSessionPermissionMode(mode)) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        '无效的默认会话权限模式。',
+        'Invalid default session permission mode.',
+        { mode, allowedModes: [...STUDIO_SESSION_PERMISSION_MODES] },
+      )
+    }
+    return { defaultSessionPermission: setStudioDefaultSessionPermission(this.db, mode) }
+  }
+
   updateSessionPermission(
     conversationId: string,
     mode: StudioSessionPermissionMode,
@@ -310,13 +334,19 @@ export class StudioService {
     }
     const now = nowIso()
     const conversationId = makeId('CNV')
+    const initialSessionPermission = getStudioDefaultSessionPermission(this.db).mode
     const title = payload.title
       ? cleanTitle(payload.title, 200)
       : payload.input?.body
         ? cleanTitle(payload.input.body, 40)
         : '新会话'
     const normalized = payload.input
-      ? this.normalizeInput(payload.input, null, requestedProjectIds)
+      ? this.normalizeInput(
+          payload.input,
+          null,
+          requestedProjectIds,
+          initialSessionPermission,
+        )
       : null
     const result = this.db.transaction(() => {
       this.db
@@ -330,6 +360,11 @@ export class StudioService {
       this.db
         .prepare('INSERT INTO studio_conversations(cid, protocol, created_at, upgraded_at) VALUES (?, 1, ?, NULL)')
         .run(conversationId, now)
+      this.db
+        .prepare(
+          'INSERT INTO studio_session_permissions(cid, mode, updated_at) VALUES (?, ?, ?)',
+        )
+        .run(conversationId, initialSessionPermission, now)
       let linkItems: WorkConversationItem[] = []
       if (requestedProjectIds.length > 0) {
         linkItems = this.linkProjectsInTx(
@@ -398,6 +433,7 @@ export class StudioService {
     }
     const now = nowIso()
     const conversationId = makeId('CNV')
+    const initialSessionPermission = getStudioDefaultSessionPermission(this.db).mode
     const title = payload.title
       ? cleanTitle(payload.title, 200)
       : input.body.trim()
@@ -415,6 +451,11 @@ export class StudioService {
       this.db
         .prepare('INSERT INTO studio_conversations(cid, protocol, created_at, upgraded_at) VALUES (?, 1, ?, NULL)')
         .run(conversationId, now)
+      this.db
+        .prepare(
+          'INSERT INTO studio_session_permissions(cid, mode, updated_at) VALUES (?, ?, ?)',
+        )
+        .run(conversationId, initialSessionPermission, now)
       if (!initialProjectIds.length) return [] as WorkConversationItem[]
       return this.linkProjectsInTx(
         conversationId,
@@ -459,6 +500,7 @@ export class StudioService {
         this.db.prepare('DELETE FROM work_conversation_items WHERE work_conversation_id = ?').run(conversationId)
         this.db.prepare('DELETE FROM work_conversation_members WHERE work_conversation_id = ?').run(conversationId)
         this.db.prepare('DELETE FROM mission_links WHERE work_conversation_id = ?').run(conversationId)
+        this.db.prepare('DELETE FROM studio_session_permissions WHERE cid = ?').run(conversationId)
         this.db.prepare('DELETE FROM studio_conversations WHERE cid = ?').run(conversationId)
         this.db.prepare('DELETE FROM work_conversations WHERE id = ?').run(conversationId)
         if (missionId) {
@@ -1710,6 +1752,7 @@ export class StudioService {
     input: StudioInput,
     conversationId: string | null,
     initialProjectIds: string[] = [],
+    initialSessionPermission?: StudioSessionPermissionMode,
   ): NormalizedInput {
     if (input.route !== 'reply') {
       throw new ApiError(
@@ -1884,7 +1927,7 @@ export class StudioService {
       attachmentIds: attachments.map((attachment) => attachment.id),
       sessionPermission: conversationId
         ? getStudioSessionPermission(this.db, conversationId).mode
-        : 'ask',
+        : (initialSessionPermission ?? getStudioDefaultSessionPermission(this.db).mode),
     }
     return {
       input: cleanInput,
@@ -2401,7 +2444,7 @@ export class StudioService {
       context,
       sessionPermission: conversationId
         ? getStudioSessionPermission(this.db, conversationId).mode
-        : 'ask',
+        : getStudioDefaultSessionPermission(this.db).mode,
     }
     const cleanInput: StudioInput = { ...input, body, projectIds, intent, context: context as unknown as StudioInput['context'] }
     return {

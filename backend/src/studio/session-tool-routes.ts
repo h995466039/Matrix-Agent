@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { isLoopbackHost } from '../auth.js'
-import { ApiError } from '../errors.js'
+import { ApiError, type ErrorCode } from '../errors.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import { withStudioIdempotency } from './http.js'
@@ -54,7 +54,7 @@ function requireDecisionOperator(request: FastifyRequest): void {
   if (request.relayAuth?.role !== 'agent') return
   throw new ApiError(
     403,
-    'PATH_NOT_ALLOWED',
+    'FORBIDDEN' as ErrorCode,
     '仅本地操作员可以审批 Studio 工具调用。',
     'Only the local operator can decide Studio tool calls.',
   )
@@ -129,6 +129,22 @@ export function registerStudioSessionToolRoutes(
     return withStudioIdempotency(request, reply, services.db, 200, () => {
       const body = parseWith(decisionBodySchema, request.body)
       return gateway.decideToolCall(id, callId, body.decision, body.reason)
+    })
+  })
+
+  app.get(`${prefix}/studio/tool-approvals`, async (request, reply) => {
+    requireDecisionOperator(request)
+    reply.header('Cache-Control', 'no-store')
+    const items = gateway.listPendingApprovals()
+    return ok({ items, total: items.length })
+  })
+
+  app.post(`${prefix}/studio/tool-approvals/:callId/decision`, async (request, reply) => {
+    requireDecisionOperator(request)
+    const { callId } = request.params as { callId: string }
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const body = parseWith(decisionBodySchema, request.body)
+      return gateway.decideToolCallByCallId(callId, body.decision, body.reason)
     })
   })
 

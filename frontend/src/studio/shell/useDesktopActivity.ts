@@ -35,6 +35,7 @@ export function useDesktopActivity() {
   const conversations = useStudio((state) => state.conversations)
   const sending = useStudio((state) => state.sending)
   const activeTab = useStudio((state) => state.activeTab)
+  const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const booted = useStudio((state) => state.booted)
 
   const tasks = useMemo(
@@ -117,7 +118,8 @@ export function useDesktopActivity() {
 
   useEffect(() => {
     if (!booted) return
-    const notices = trackerRef.current?.sync({ projections, conversations }) ?? []
+    const notices =
+      trackerRef.current?.sync({ projections, conversations, pendingToolCalls }) ?? []
     if (!notices.length) return
     if (!desktopNotificationsEnabled()) return
     if (!isWindowInBackground()) return
@@ -128,7 +130,7 @@ export function useDesktopActivity() {
       }
     }
     if (delivered) setUnread(true)
-  }, [booted, projections, conversations])
+  }, [booted, projections, conversations, pendingToolCalls])
 
   useEffect(() => {
     if (typeof document === 'undefined') return

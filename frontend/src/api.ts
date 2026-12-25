@@ -63,6 +63,7 @@ import type {
   UserInput,
   WorkConversationItem,
   StudioCapabilities,
+  StudioDefaultSessionPermissionState,
   StudioGeneration,
   StudioInput,
   StudioReasoningEffort,
@@ -71,6 +72,7 @@ import type {
   StudioSessionPermissionMode,
   StudioSessionPermissionState,
   StudioTarget,
+  StudioToolApprovalItem,
   StudioToolCallState,
   StudioUsage,
 } from './types'
@@ -1748,6 +1750,44 @@ export function updateStudioSessionPermission(
       body: JSON.stringify(payload),
     },
   )
+}
+
+export function getDefaultStudioSessionPermission(): Promise<{
+  defaultSessionPermission: StudioDefaultSessionPermissionState
+}> {
+  return request('/studio/settings/session-permission')
+}
+
+export function updateDefaultStudioSessionPermission(
+  payload: { mode: StudioSessionPermissionMode },
+  idempotencyKey?: string,
+): Promise<{ defaultSessionPermission: StudioDefaultSessionPermissionState }> {
+  return request('/studio/settings/session-permission', {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function listStudioToolApprovals(): Promise<{
+  items: StudioToolApprovalItem[]
+  total: number
+}> {
+  return request('/studio/tool-approvals')
+}
+
+export function decideStudioToolApproval(
+  callId: string,
+  payload: { decision: 'approve' | 'deny'; reason?: string },
+  idempotencyKey?: string,
+): Promise<{
+  toolCall: { id: string; state: StudioToolCallState; decision: 'approved' | 'denied' | null }
+}> {
+  return request(`/studio/tool-approvals/${encodeURIComponent(callId)}/decision`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
 }
 
 export function decideStudioToolCall(

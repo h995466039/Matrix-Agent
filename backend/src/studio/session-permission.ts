@@ -1,5 +1,8 @@
 import type { RelayDatabase } from '../db.js'
-import type { StudioSessionPermissionMode } from '../types/studio.js'
+import type {
+  StudioDefaultSessionPermissionState,
+  StudioSessionPermissionMode,
+} from '../types/studio.js'
 import { nowIso } from '../util.js'
 
 export const STUDIO_SESSION_PERMISSION_MODES: readonly StudioSessionPermissionMode[] = [
@@ -19,6 +22,11 @@ export function ensureStudioSessionPermissionSchema(db: RelayDatabase): void {
 CREATE TABLE IF NOT EXISTS studio_session_permissions (
   cid TEXT PRIMARY KEY REFERENCES work_conversations(id) ON DELETE CASCADE,
   mode TEXT NOT NULL CHECK(mode IN ('ask','accept_edits','approve_for_me','full_access')),
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS studio_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 `)
@@ -63,5 +71,42 @@ export function setStudioSessionPermission(
        mode = excluded.mode,
        updated_at = excluded.updated_at`,
   ).run(cid, mode, updatedAt)
+  return { mode, updatedAt }
+}
+
+const DEFAULT_SESSION_PERMISSION_KEY = 'default_session_permission'
+
+export function getStudioDefaultSessionPermission(
+  db: RelayDatabase,
+): StudioDefaultSessionPermissionState {
+  const row = db
+    .prepare('SELECT value, updated_at FROM studio_settings WHERE key = ?')
+    .get(DEFAULT_SESSION_PERMISSION_KEY) as
+    | { value?: unknown; updated_at?: unknown }
+    | undefined
+  if (!row || !isStudioSessionPermissionMode(row.value)) {
+    return { mode: 'ask', updatedAt: null }
+  }
+  return {
+    mode: row.value,
+    updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
+  }
+}
+
+export function setStudioDefaultSessionPermission(
+  db: RelayDatabase,
+  mode: StudioSessionPermissionMode,
+): StudioDefaultSessionPermissionState {
+  if (!isStudioSessionPermissionMode(mode)) {
+    throw new Error(`Invalid Studio default session permission mode: ${String(mode)}`)
+  }
+  const updatedAt = nowIso()
+  db.prepare(
+    `INSERT INTO studio_settings(key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_at = excluded.updated_at`,
+  ).run(DEFAULT_SESSION_PERMISSION_KEY, mode, updatedAt)
   return { mode, updatedAt }
 }

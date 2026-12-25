@@ -1233,3 +1233,274 @@ export async function cmdProjectActions(ctx) {
   if (data?.summary) lines.push(`摘要: ${data.summary}`)
   return { data, human: lines.join('\n') }
 }
+
+const SESSION_PERMISSION_MODES = ['ask', 'accept_edits', 'approve_for_me', 'full_access']
+
+const SESSION_PERMISSION_META = {
+  ask: {
+    label: '询问批准',
+    description: '只读自动执行，修改、创建与执行前先询问你',
+    warning: false,
+  },
+  accept_edits: {
+    label: '接受编辑',
+    description: '工作区文件编辑自动执行，创建、执行与删除前询问',
+    warning: false,
+  },
+  approve_for_me: {
+    label: '替我批准',
+    description: '常规创建、编辑与执行自动完成，破坏性操作仍需确认',
+    warning: false,
+  },
+  full_access: {
+    label: '完全访问',
+    description: '所有会话工具自动执行，不再逐次确认',
+    warning: true,
+  },
+}
+
+function isSessionPermissionMode(value) {
+  return typeof value === 'string' && SESSION_PERMISSION_MODES.includes(value)
+}
+
+function sessionPermissionMeta(mode) {
+  return SESSION_PERMISSION_META[mode] ?? SESSION_PERMISSION_META.ask
+}
+
+function parseSessionPermissionMode(flags, options = {}) {
+  const raw = singleFlag(flags, '--mode', { required: options.required !== false })
+  if (raw === undefined) return undefined
+  const value = raw.trim().toLowerCase()
+  if (!isSessionPermissionMode(value)) {
+    throw new UsageError('--mode 仅支持 ask、accept_edits、approve_for_me 或 full_access')
+  }
+  return value
+}
+
+function normalizeSessionPermission(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { mode: 'ask', updatedAt: null, activeMode: null, appliesToNextTurn: false }
+  }
+  const mode = isSessionPermissionMode(raw.mode) ? raw.mode : 'ask'
+  const activeMode = isSessionPermissionMode(raw.activeMode) ? raw.activeMode : null
+  const updatedAt = typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : null
+  const appliesToNextTurn =
+    typeof raw.appliesToNextTurn === 'boolean'
+      ? raw.appliesToNextTurn
+      : Boolean(activeMode && activeMode !== mode)
+  return { mode, updatedAt, activeMode, appliesToNextTurn }
+}
+
+function normalizeDefaultSessionPermission(raw) {
+  const mode = isSessionPermissionMode(raw?.mode) ? raw.mode : 'ask'
+  const updatedAt = typeof raw?.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : null
+  return { mode, updatedAt }
+}
+
+function sessionPermissionNextTurnNotice(state) {
+  if (state.appliesToNextTurn || (state.activeMode && state.activeMode !== state.mode)) {
+    const running = state.activeMode
+      ? `当前运行中的回复继续使用 ${state.activeMode}（${sessionPermissionMeta(state.activeMode).label}），`
+      : ''
+    return `${running}新权限将在下一条消息生效（下一轮）`
+  }
+  return '立即生效'
+}
+
+function formatSessionPermissionLines(state, options = {}) {
+  const meta = sessionPermissionMeta(state.mode)
+  const lines = [
+    `当前模式: ${state.mode}（${meta.label}）${options.unset ? '（未显式设置，按默认 ask 处理）' : ''}`,
+    `模式说明: ${meta.description}`,
+  ]
+  if (meta.warning) {
+    lines.push('注意: full_access 为高风险模式：所有会话工具将自动执行，不再逐次确认，请谨慎使用。')
+  }
+  lines.push(
+    `activeMode: ${state.activeMode ?? '-'} · appliesToNextTurn: ${String(state.appliesToNextTurn)}`,
+  )
+  lines.push(`生效: ${sessionPermissionNextTurnNotice(state)}`)
+  lines.push(`更新时间: ${state.updatedAt ?? '无'}`)
+  return lines
+}
+
+async function showDefaultSessionPermission(ctx) {
+  const data = await ctx.client.get('/studio/settings/session-permission')
+  const defaultSessionPermission = normalizeDefaultSessionPermission(data?.defaultSessionPermission)
+  const meta = sessionPermissionMeta(defaultSessionPermission.mode)
+  const lines = [
+    '全局默认会话权限',
+    `当前默认模式: ${defaultSessionPermission.mode}（${meta.label}）`,
+    `模式说明: ${meta.description}`,
+  ]
+  if (meta.warning) {
+    lines.push('注意: full_access 为高风险模式：所有会话工具将自动执行，不再逐次确认，请谨慎使用。')
+  }
+  lines.push(`更新时间: ${defaultSessionPermission.updatedAt ?? '无'}`)
+  lines.push('说明: 仅影响新建会话，已有会话保持各自权限。')
+  return { data: { defaultSessionPermission }, human: lines.join('\n') }
+}
+
+async function setDefaultSessionPermission(ctx) {
+  const mode = parseSessionPermissionMode(ctx.flags, { required: true })
+  const result = await ctx.client.patch(
+    '/studio/settings/session-permission',
+    { mode },
+    { idempotencyKey: newKey('session-permission-default') },
+  )
+  const defaultSessionPermission = normalizeDefaultSessionPermission(
+    result?.defaultSessionPermission,
+  )
+  const meta = sessionPermissionMeta(defaultSessionPermission.mode)
+  const lines = [
+    `已更新全局默认会话权限为 ${defaultSessionPermission.mode}（${meta.label}）`,
+    `模式说明: ${meta.description}`,
+  ]
+  if (meta.warning) {
+    lines.push('注意: full_access 为高风险模式：所有会话工具将自动执行，不再逐次确认，请谨慎使用。')
+  }
+  lines.push(`更新时间: ${defaultSessionPermission.updatedAt ?? '无'}`)
+  lines.push('说明: 仅影响新建会话，已有会话保持各自权限。')
+  return { data: { defaultSessionPermission }, human: lines.join('\n') }
+}
+
+export async function cmdSessionPermission(ctx) {
+  const sub = ctx.positionals[0]
+  const rest = ctx.positionals.slice(1)
+  if (!sub) {
+    throw new UsageError(
+      '用法: matrix session-permission show|set --conversation <id> | default show|set [--mode <mode>]',
+    )
+  }
+  if (sub === 'show') {
+    assertAllowedFlags(ctx.flags, ['--conversation'])
+    requireNoExtra(rest, 'session-permission show')
+    const conversationId = singleFlag(ctx.flags, '--conversation', { required: true })
+    const projection = await ctx.client.get(`/conversations/${enc(conversationId)}`)
+    const rawState = projection?.studio?.sessionPermission
+    const hasState = Boolean(rawState && typeof rawState === 'object' && !Array.isArray(rawState))
+    const sessionPermission = normalizeSessionPermission(rawState)
+    const lines = [
+      `会话: ${projection?.conversation?.id ?? conversationId}`,
+      ...formatSessionPermissionLines(sessionPermission, { unset: !hasState }),
+    ]
+    return { data: { conversationId, sessionPermission }, human: lines.join('\n') }
+  }
+  if (sub === 'set') {
+    assertAllowedFlags(ctx.flags, ['--conversation', '--mode'])
+    requireNoExtra(rest, 'session-permission set')
+    const conversationId = singleFlag(ctx.flags, '--conversation', { required: true })
+    const mode = parseSessionPermissionMode(ctx.flags, { required: true })
+    const result = await ctx.client.patch(
+      `/studio/conversations/${enc(conversationId)}/session-permission`,
+      { mode },
+      { idempotencyKey: newKey('session-permission') },
+    )
+    const sessionPermission = normalizeSessionPermission(result?.sessionPermission)
+    const lines = [
+      `已更新会话 ${conversationId} 的权限模式`,
+      `会话: ${conversationId}`,
+      ...formatSessionPermissionLines(sessionPermission),
+    ]
+    return { data: { conversationId, sessionPermission }, human: lines.join('\n') }
+  }
+  if (sub === 'default') {
+    const action = rest[0]
+    if (action === 'show' || action === 'set') {
+      const extra = rest.slice(1)
+      if (action === 'show') {
+        assertAllowedFlags(ctx.flags, [])
+        requireNoExtra(extra, 'session-permission default show')
+        return await showDefaultSessionPermission(ctx)
+      }
+      assertAllowedFlags(ctx.flags, ['--mode'])
+      requireNoExtra(extra, 'session-permission default set')
+      return await setDefaultSessionPermission(ctx)
+    }
+    assertAllowedFlags(ctx.flags, ['--mode'])
+    requireNoExtra(rest, 'session-permission default')
+    if (singleFlag(ctx.flags, '--mode') === undefined) {
+      return await showDefaultSessionPermission(ctx)
+    }
+    return await setDefaultSessionPermission(ctx)
+  }
+  throw new UsageError(`未知 session-permission 子命令：${sub}（支持 show、set、default）`)
+}
+
+export async function cmdToolApprovals(ctx) {
+  const sub = ctx.positionals[0]
+  const rest = ctx.positionals.slice(1)
+  if (!sub) {
+    throw new UsageError(
+      '用法: matrix tool-approvals list | approve <callId> | deny <callId> [--reason <文本>] [--conversation <id>]',
+    )
+  }
+  if (sub === 'list') {
+    assertAllowedFlags(ctx.flags, [])
+    requireNoExtra(rest, 'tool-approvals list')
+    const result = await ctx.client.get('/studio/tool-approvals')
+    const items = Array.isArray(result?.items) ? result.items : []
+    const total =
+      typeof result?.total === 'number' && Number.isFinite(result.total)
+        ? result.total
+        : items.length
+    const human =
+      items.length === 0
+        ? '暂无待审批工具调用'
+        : formatTable(
+            ['CallID', '会话', '工具', '类别/权限', '状态', '摘要', '参数'],
+            items.map((item) => {
+              const conversation = [item.conversationTitle, item.conversationId]
+                .filter(Boolean)
+                .join(' / ')
+              const toolName = item.tool ?? item.name ?? ''
+              const tool = [item.title, toolName && toolName !== item.title ? toolName : '']
+                .filter(Boolean)
+                .join(' / ')
+              const category = [item.category, item.permissionMode].filter(Boolean).join(' / ')
+              const argsPreview = redactString(String(item.argsPreview ?? ''), ctx.token)
+              return [
+                item.callId ?? '',
+                truncate(conversation, 36),
+                truncate(tool || toolName, 36),
+                category || '-',
+                item.state ?? '',
+                truncate(item.summary ?? '', 60),
+                truncate(argsPreview, 80),
+              ]
+            }),
+          )
+    return { data: { items, total }, human }
+  }
+  if (sub === 'approve' || sub === 'deny') {
+    assertAllowedFlags(ctx.flags, ['--reason', '--conversation'])
+    const callId = requirePositional(rest, 0, '<callId>')
+    requireNoExtra(rest.slice(1), `tool-approvals ${sub}`)
+    const conversationId = singleFlag(ctx.flags, '--conversation')
+    const reasonRaw = singleFlag(ctx.flags, '--reason')
+    let reason
+    if (reasonRaw !== undefined) {
+      reason = reasonRaw.trim()
+      if (reason.length > 500) {
+        throw new UsageError('--reason 不能超过 500 个字符')
+      }
+    }
+    const decision = sub === 'approve' ? 'approve' : 'deny'
+    const body = { decision, ...(reason ? { reason } : {}) }
+    const path = conversationId
+      ? `/studio/conversations/${enc(conversationId)}/tool-calls/${enc(callId)}/decision`
+      : `/studio/tool-approvals/${enc(callId)}/decision`
+    const result = await ctx.client.post(path, body, {
+      idempotencyKey: newKey('tool-approval'),
+    })
+    const toolCall = result?.toolCall ?? null
+    const state = toolCall?.state ?? 'unknown'
+    const human = [
+      `已${decision === 'approve' ? '批准' : '拒绝'}工具调用 ${callId}`,
+      `状态: ${state}`,
+      ...(conversationId ? [`会话: ${conversationId}`] : []),
+    ].join('\n')
+    return { data: { toolCall }, human }
+  }
+  throw new UsageError(`未知 tool-approvals 子命令：${sub}（支持 list、approve、deny）`)
+}

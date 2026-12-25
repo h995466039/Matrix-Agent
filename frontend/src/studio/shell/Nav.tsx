@@ -197,6 +197,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const agents = useStudio((state) => state.agents)
   const activeProjectFilter = useStudio((state) => state.activeProjectFilter)
   const page = useStudio((state) => state.page)
+  const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const settingsSection = useStudio((state) => state.settingsSection)
   const actions = useStudioActions()
 
@@ -212,8 +213,9 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const flipRef = useRef<{ previous: Map<Element, number>; listId: string } | null>(null)
 
   const pendingCount = useMemo(
-    () => pendingTotal(collectPending(projections, conversations)),
-    [projections, conversations],
+    () =>
+      pendingTotal(collectPending(projections, conversations), pendingToolCalls.length),
+    [projections, conversations, pendingToolCalls],
   )
 
   const scope = useMemo(
@@ -584,7 +586,9 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
         <button
           type="button"
           data-action="inbox"
-          title={`待处理 · ${modLabel('I')}`}
+          data-count={String(pendingCount)}
+          title={`待处理 · ${pendingCount} · ${modLabel('I')}`}
+          aria-label={`待处理 · ${pendingCount}`}
           onClick={() => runAndDismiss(() => actions.setPendingOpen(true))}
         >
           <Inbox size={17} aria-hidden="true" />

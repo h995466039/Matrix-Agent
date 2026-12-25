@@ -15,6 +15,8 @@ test('help, version and usage errors use stable exit codes', async () => {
   assert.match(help.stdout, /projects/)
   assert.match(help.stdout, /chat/)
   assert.match(help.stdout, /approvals/)
+  assert.match(help.stdout, /session-permission/)
+  assert.match(help.stdout, /tool-approvals/)
 
   const version = await runCli(['--version'])
   assert.equal(version.code, 0)
@@ -41,6 +43,19 @@ test('help, version and usage errors use stable exit codes', async () => {
   const chatHelp = await runCli(['chat', '--help'])
   assert.equal(chatHelp.code, 0)
   assert.match(chatHelp.stdout, /--conversation/)
+
+  const sessionPermissionHelp = await runCli(['session-permission', '--help'])
+  assert.equal(sessionPermissionHelp.code, 0)
+  assert.match(sessionPermissionHelp.stdout, /session-permission set --conversation <id> --mode/)
+  assert.match(sessionPermissionHelp.stdout, /full_access/)
+  assert.match(sessionPermissionHelp.stdout, /operator only/)
+  assert.match(sessionPermissionHelp.stdout, /OpenCode Go/)
+
+  const toolApprovalsHelp = await runCli(['tool-approvals', '--help'])
+  assert.equal(toolApprovalsHelp.code, 0)
+  assert.match(toolApprovalsHelp.stdout, /tool-approvals list/)
+  assert.match(toolApprovalsHelp.stdout, /Idempotency-Key/)
+  assert.match(toolApprovalsHelp.stdout, /自定义 HTTP 模型/)
 })
 
 test('connection failures exit 3 without leaking secrets', async () => {
@@ -1254,4 +1269,708 @@ test('conversations, automations list and project-actions read', async (t) => {
   assert.equal(actionHuman.code, 0, actionHuman.stderr)
   assert.match(actionHuman.stdout, /ACT1/)
   assert.match(actionHuman.stdout, /write_file/)
+})
+
+test('session-permission show/set/default use real API paths and validate modes', async (t) => {
+  const token = 'session-permission-secret-token'
+  const mock = await startMockServer((request) => {
+    if (request.method === 'GET' && request.path === '/api/v1/conversations/CNV1') {
+      return {
+        data: {
+          conversation: { id: 'CNV1' },
+          studio: {
+            sessionPermission: {
+              mode: 'accept_edits',
+              updatedAt: '2026-12-25T00:00:00Z',
+              activeMode: 'ask',
+              appliesToNextTurn: true,
+            },
+          },
+        },
+      }
+    }
+    if (request.method === 'GET' && request.path === '/api/v1/conversations/CNVLEGACY') {
+      return { data: { conversation: { id: 'CNVLEGACY' }, studio: {} } }
+    }
+    if (request.method === 'GET' && request.path === '/api/v1/conversations/CNVNULL') {
+      return { data: { conversation: { id: 'CNVNULL' }, studio: { sessionPermission: null } } }
+    }
+    if (request.method === 'GET' && request.path === '/api/v1/conversations/CNVFULL') {
+      return {
+        data: {
+          conversation: { id: 'CNVFULL' },
+          studio: {
+            sessionPermission: {
+              mode: 'full_access',
+              updatedAt: '2026-12-25T00:00:00Z',
+              activeMode: null,
+              appliesToNextTurn: false,
+            },
+          },
+        },
+      }
+    }
+    if (
+      request.method === 'PATCH' &&
+      request.path === '/api/v1/studio/conversations/CNV1/session-permission'
+    ) {
+      return {
+        data: {
+          sessionPermission: {
+            mode: request.body.mode,
+            updatedAt: '2026-12-25T00:01:00Z',
+            activeMode: 'accept_edits',
+            appliesToNextTurn: request.body.mode !== 'accept_edits',
+          },
+        },
+      }
+    }
+    if (request.method === 'GET' && request.path === '/api/v1/studio/settings/session-permission') {
+      return {
+        data: {
+          defaultSessionPermission: {
+            mode: 'ask',
+            updatedAt: null,
+          },
+        },
+      }
+    }
+    if (request.method === 'PATCH' && request.path === '/api/v1/studio/settings/session-permission') {
+      return {
+        data: {
+          defaultSessionPermission: {
+            mode: request.body.mode,
+            updatedAt: '2026-12-25T00:02:00Z',
+          },
+        },
+      }
+    }
+    return { status: 404, error: { code: 'RESOURCE_NOT_FOUND', message: 'not found' } }
+  })
+  t.after(() => mock.close())
+
+  const show = await runCli([
+    'session-permission',
+    'show',
+    '--conversation',
+    'CNV1',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(show.code, 0, show.stderr)
+  assert.match(show.stdout, /CNV1/)
+  assert.match(show.stdout, /accept_edits/)
+  assert.match(show.stdout, /接受编辑/)
+  assert.match(show.stdout, /activeMode: ask/)
+  assert.match(show.stdout, /下一轮/)
+  assert.match(show.stdout, /2026-12-25T00:00:00Z/)
+
+  const showJson = await runCli([
+    'session-permission',
+    'show',
+    '--conversation',
+    'CNV1',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(showJson.code, 0, showJson.stderr)
+  const showPayload = parseJson(showJson.stdout)
+  assert.equal(showPayload.ok, true)
+  assert.deepEqual(showPayload.data, {
+    conversationId: 'CNV1',
+    sessionPermission: {
+      mode: 'accept_edits',
+      updatedAt: '2026-12-25T00:00:00Z',
+      activeMode: 'ask',
+      appliesToNextTurn: true,
+    },
+  })
+
+  const legacyJson = await runCli([
+    'session-permission',
+    'show',
+    '--conversation',
+    'CNVLEGACY',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(legacyJson.code, 0, legacyJson.stderr)
+  assert.deepEqual(parseJson(legacyJson.stdout).data, {
+    conversationId: 'CNVLEGACY',
+    sessionPermission: {
+      mode: 'ask',
+      updatedAt: null,
+      activeMode: null,
+      appliesToNextTurn: false,
+    },
+  })
+
+  const legacyHuman = await runCli([
+    'session-permission',
+    'show',
+    '--conversation',
+    'CNVLEGACY',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(legacyHuman.code, 0, legacyHuman.stderr)
+  assert.match(legacyHuman.stdout, /未显式设置/)
+  assert.match(legacyHuman.stdout, /询问批准/)
+
+  const nullShow = await runCli([
+    'session-permission',
+    'show',
+    '--conversation',
+    'CNVNULL',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(nullShow.code, 0, nullShow.stderr)
+  assert.equal(parseJson(nullShow.stdout).data.sessionPermission.mode, 'ask')
+
+  const fullShow = await runCli([
+    'session-permission',
+    'show',
+    '--conversation',
+    'CNVFULL',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(fullShow.code, 0, fullShow.stderr)
+  assert.match(fullShow.stdout, /完全访问/)
+  assert.match(fullShow.stdout, /高风险/)
+  assert.match(fullShow.stdout, /自动执行/)
+
+  const set = await runCli([
+    'session-permission',
+    'set',
+    '--conversation',
+    'CNV1',
+    '--mode',
+    'approve_for_me',
+    '--base-url',
+    mock.url,
+    '--token',
+    token,
+  ])
+  assert.equal(set.code, 0, set.stderr)
+  assert.match(set.stdout, /approve_for_me/)
+  assert.match(set.stdout, /替我批准/)
+  assert.match(set.stdout, /下一条消息生效/)
+
+  const setJson = await runCli([
+    'session-permission',
+    'set',
+    '--conversation',
+    'CNV1',
+    '--mode',
+    'accept_edits',
+    '--json',
+    '--base-url',
+    mock.url,
+    '--token',
+    token,
+  ])
+  assert.equal(setJson.code, 0, setJson.stderr)
+  assert.deepEqual(parseJson(setJson.stdout).data, {
+    conversationId: 'CNV1',
+    sessionPermission: {
+      mode: 'accept_edits',
+      updatedAt: '2026-12-25T00:01:00Z',
+      activeMode: 'accept_edits',
+      appliesToNextTurn: false,
+    },
+  })
+
+  const conversationPatches = mock.requests.filter(
+    (request) =>
+      request.method === 'PATCH' &&
+      request.path === '/api/v1/studio/conversations/CNV1/session-permission',
+  )
+  assert.equal(conversationPatches.length, 2)
+  assert.deepEqual(conversationPatches[0].body, { mode: 'approve_for_me' })
+  assert.deepEqual(conversationPatches[1].body, { mode: 'accept_edits' })
+  for (const patch of conversationPatches) {
+    assert.ok(patch.headers['idempotency-key'])
+    assert.ok(!patch.headers['idempotency-key'].includes(token))
+    assert.equal(patch.headers.authorization, `Bearer ${token}`)
+  }
+  assert.notEqual(
+    conversationPatches[0].headers['idempotency-key'],
+    conversationPatches[1].headers['idempotency-key'],
+  )
+
+  const requestsBeforeInvalid = mock.requests.length
+  const badMode = await runCli([
+    'session-permission',
+    'set',
+    '--conversation',
+    'CNV1',
+    '--mode',
+    'yolo',
+    '--json',
+  ])
+  assert.equal(badMode.code, 2)
+  assert.equal(parseJson(badMode.stderr).error.code, 'USAGE')
+  assert.match(parseJson(badMode.stderr).error.message, /--mode/)
+
+  const missingConversation = await runCli(['session-permission', 'set', '--mode', 'ask'])
+  assert.equal(missingConversation.code, 2)
+  assert.match(missingConversation.stderr, /--conversation/)
+
+  const missingMode = await runCli([
+    'session-permission',
+    'set',
+    '--conversation',
+    'CNV1',
+  ])
+  assert.equal(missingMode.code, 2)
+  assert.match(missingMode.stderr, /--mode/)
+
+  const missingSub = await runCli(['session-permission'])
+  assert.equal(missingSub.code, 2)
+  const unknownSub = await runCli(['session-permission', 'bogus'])
+  assert.equal(unknownSub.code, 2)
+  assert.match(unknownSub.stderr, /未知 session-permission 子命令/)
+  assert.equal(mock.requests.length, requestsBeforeInvalid)
+
+  const defaultShow = await runCli([
+    'session-permission',
+    'default',
+    'show',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(defaultShow.code, 0, defaultShow.stderr)
+  assert.match(defaultShow.stdout, /询问批准/)
+  assert.match(defaultShow.stdout, /仅影响新建会话，已有会话保持各自权限/)
+
+  const defaultShowJson = await runCli([
+    'session-permission',
+    'default',
+    'show',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(defaultShowJson.code, 0, defaultShowJson.stderr)
+  assert.deepEqual(parseJson(defaultShowJson.stdout).data, {
+    defaultSessionPermission: { mode: 'ask', updatedAt: null },
+  })
+
+  const defaultCompatShow = await runCli([
+    'session-permission',
+    'default',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(defaultCompatShow.code, 0, defaultCompatShow.stderr)
+  assert.deepEqual(parseJson(defaultCompatShow.stdout).data, {
+    defaultSessionPermission: { mode: 'ask', updatedAt: null },
+  })
+
+  const defaultSet = await runCli([
+    'session-permission',
+    'default',
+    'set',
+    '--mode',
+    'full_access',
+    '--base-url',
+    mock.url,
+    '--token',
+    token,
+  ])
+  assert.equal(defaultSet.code, 0, defaultSet.stderr)
+  assert.match(defaultSet.stdout, /完全访问/)
+  assert.match(defaultSet.stdout, /高风险/)
+  assert.match(defaultSet.stdout, /自动执行/)
+  assert.match(defaultSet.stdout, /仅影响新建会话，已有会话保持各自权限/)
+
+  const defaultSetJson = await runCli([
+    'session-permission',
+    'default',
+    '--mode',
+    'accept_edits',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(defaultSetJson.code, 0, defaultSetJson.stderr)
+  assert.deepEqual(parseJson(defaultSetJson.stdout).data, {
+    defaultSessionPermission: { mode: 'accept_edits', updatedAt: '2026-12-25T00:02:00Z' },
+  })
+
+  const defaultPatches = mock.requests.filter(
+    (request) =>
+      request.method === 'PATCH' &&
+      request.path === '/api/v1/studio/settings/session-permission',
+  )
+  assert.equal(defaultPatches.length, 2)
+  assert.deepEqual(defaultPatches[0].body, { mode: 'full_access' })
+  assert.deepEqual(defaultPatches[1].body, { mode: 'accept_edits' })
+  for (const patch of defaultPatches) {
+    assert.ok(patch.headers['idempotency-key'])
+    assert.ok(!patch.headers['idempotency-key'].includes(token))
+  }
+  assert.equal(defaultPatches[0].headers.authorization, `Bearer ${token}`)
+  assert.notEqual(
+    defaultPatches[0].headers['idempotency-key'],
+    defaultPatches[1].headers['idempotency-key'],
+  )
+
+  const badDefaultMode = await runCli([
+    'session-permission',
+    'default',
+    'set',
+    '--mode',
+    'nope',
+    '--json',
+  ])
+  assert.equal(badDefaultMode.code, 2)
+  assert.match(parseJson(badDefaultMode.stderr).error.message, /--mode/)
+  assert.equal(
+    mock.requests.filter(
+      (request) =>
+        request.method === 'PATCH' &&
+        request.path === '/api/v1/studio/settings/session-permission',
+    ).length,
+    2,
+  )
+})
+
+test('tool-approvals list/approve/deny use real API paths, redact previews and handle errors', async (t) => {
+  const token = 'tool-approval-secret-token'
+  let emptyList = false
+  const mock = await startMockServer((request) => {
+    if (request.method === 'GET' && request.path === '/api/v1/studio/tool-approvals') {
+      if (emptyList) return { data: { items: [], total: 0 } }
+      return {
+        data: {
+          items: [
+            {
+              callId: 'CALL1',
+              conversationId: 'CNV1',
+              conversationTitle: '修复登录',
+              tool: 'bash',
+              name: 'shell',
+              title: '运行测试',
+              category: 'execute',
+              state: 'awaiting_approval',
+              permissionMode: 'ask',
+              approvalRequired: true,
+              summary: '运行 npm test',
+              argsPreview: `cwd=C:\\Users\\alice\\secret\\proj token=${token}\n${'x'.repeat(300)}`,
+              generationId: 'GEN1',
+              createdAt: '2026-12-25T00:00:00Z',
+              expiresAt: '2026-12-25T01:00:00Z',
+            },
+          ],
+          total: 1,
+        },
+      }
+    }
+    if (request.method === 'POST') {
+      const match =
+        /^\/api\/v1\/studio\/tool-approvals\/([^/]+)\/decision$/.exec(request.path) ??
+        /^\/api\/v1\/studio\/conversations\/([^/]+)\/tool-calls\/([^/]+)\/decision$/.exec(
+          request.path,
+        )
+      if (match) {
+        const callId = match[2] ?? match[1]
+        if (callId === 'CALL404') {
+          return {
+            status: 404,
+            error: {
+              code: 'TOOL_CALL_NOT_FOUND',
+              message: `未找到工具调用 CALL404 token=${token} path=C:\\Users\\alice\\secret\\proj`,
+              details: { callId: 'CALL404' },
+            },
+          }
+        }
+        if (callId === 'CALL409') {
+          return {
+            status: 409,
+            error: {
+              code: 'TOOL_CALL_STATE_CONFLICT',
+              message: '工具调用已处理，无法再次决策',
+              details: { state: 'completed' },
+            },
+          }
+        }
+        if (callId === 'CALL403') {
+          return {
+            status: 403,
+            error: { code: 'FORBIDDEN', message: '仅 operator 可执行工具审批决策' },
+          }
+        }
+        const decision = request.body?.decision
+        return {
+          data: {
+            toolCall: {
+              id: callId,
+              state: decision === 'approve' ? 'running' : 'denied',
+              decision: decision === 'approve' ? 'approved' : 'denied',
+            },
+          },
+        }
+      }
+    }
+    return { status: 404, error: { code: 'RESOURCE_NOT_FOUND', message: 'not found' } }
+  })
+  t.after(() => mock.close())
+
+  const listJson = await runCli([
+    'tool-approvals',
+    'list',
+    '--json',
+    '--base-url',
+    mock.url,
+    '--token',
+    token,
+  ])
+  assert.equal(listJson.code, 0, listJson.stderr)
+  const listPayload = parseJson(listJson.stdout)
+  assert.equal(listPayload.ok, true)
+  assert.equal(listPayload.data.total, 1)
+  assert.equal(listPayload.data.items.length, 1)
+  assert.equal(listPayload.data.items[0].callId, 'CALL1')
+  assert.equal(listPayload.data.items[0].argsPreview.includes(token), false)
+  assert.ok(listPayload.data.items[0].argsPreview.includes('***'))
+  assert.ok(listJson.stdout.includes('…/proj'))
+  assert.ok(!listJson.stdout.includes(token))
+  assert.ok(!listJson.stdout.includes('alice'))
+
+  const listHuman = await runCli([
+    'tool-approvals',
+    'list',
+    '--base-url',
+    mock.url,
+    '--token',
+    token,
+  ])
+  assert.equal(listHuman.code, 0, listHuman.stderr)
+  assert.match(listHuman.stdout, /CALL1/)
+  assert.match(listHuman.stdout, /修复登录/)
+  assert.match(listHuman.stdout, /运行测试/)
+  assert.match(listHuman.stdout, /bash/)
+  assert.match(listHuman.stdout, /execute/)
+  assert.match(listHuman.stdout, /ask/)
+  assert.match(listHuman.stdout, /运行 npm test/)
+  assert.match(listHuman.stdout, /…\/proj/)
+  assert.ok(!listHuman.stdout.includes(token))
+  assert.ok(!listHuman.stdout.includes('alice'))
+  assert.ok(!listHuman.stdout.includes('x'.repeat(120)))
+  const listRow = listHuman.stdout.split('\n').find((line) => line.includes('CALL1'))
+  assert.ok(listRow)
+  assert.ok(listRow.includes('…'))
+
+  emptyList = true
+  const emptyHuman = await runCli(['tool-approvals', 'list', '--base-url', mock.url])
+  assert.equal(emptyHuman.code, 0, emptyHuman.stderr)
+  assert.match(emptyHuman.stdout, /暂无待审批/)
+  emptyList = false
+
+  const approveGlobal = await runCli([
+    'tool-approvals',
+    'approve',
+    'CALL1',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(approveGlobal.code, 0, approveGlobal.stderr)
+  assert.match(approveGlobal.stdout, /已批准工具调用 CALL1/)
+  assert.match(approveGlobal.stdout, /状态: running/)
+
+  const approveScoped = await runCli([
+    'tool-approvals',
+    'approve',
+    'CALL2',
+    '--conversation',
+    'CNV2',
+    '--reason',
+    '  允许执行  ',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(approveScoped.code, 0, approveScoped.stderr)
+  assert.deepEqual(parseJson(approveScoped.stdout).data, {
+    toolCall: { id: 'CALL2', state: 'running', decision: 'approved' },
+  })
+
+  const denyGlobal = await runCli([
+    'tool-approvals',
+    'deny',
+    'CALL3',
+    '--reason',
+    '   ',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(denyGlobal.code, 0, denyGlobal.stderr)
+  assert.match(denyGlobal.stdout, /已拒绝工具调用 CALL3/)
+  assert.match(denyGlobal.stdout, /状态: denied/)
+
+  const denyScoped = await runCli([
+    'tool-approvals',
+    'deny',
+    'CALL4',
+    '--conversation',
+    'CNV3',
+    '--reason',
+    '太危险，不执行',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(denyScoped.code, 0, denyScoped.stderr)
+  assert.deepEqual(parseJson(denyScoped.stdout).data, {
+    toolCall: { id: 'CALL4', state: 'denied', decision: 'denied' },
+  })
+
+  const maxReason = await runCli([
+    'tool-approvals',
+    'approve',
+    'CALL5',
+    '--reason',
+    'r'.repeat(500),
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(maxReason.code, 0, maxReason.stderr)
+
+  const approveGlobalReq = mock.requests.find(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/api/v1/studio/tool-approvals/CALL1/decision',
+  )
+  assert.ok(approveGlobalReq)
+  assert.deepEqual(approveGlobalReq.body, { decision: 'approve' })
+  assert.ok(approveGlobalReq.headers['idempotency-key'])
+
+  const approveScopedReq = mock.requests.find(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/api/v1/studio/conversations/CNV2/tool-calls/CALL2/decision',
+  )
+  assert.ok(approveScopedReq)
+  assert.deepEqual(approveScopedReq.body, { decision: 'approve', reason: '允许执行' })
+  assert.ok(approveScopedReq.headers['idempotency-key'])
+  assert.ok(!mock.requests.some((request) => request.path.includes('/tool-approvals/CALL2/')))
+
+  const denyGlobalReq = mock.requests.find(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/api/v1/studio/tool-approvals/CALL3/decision',
+  )
+  assert.ok(denyGlobalReq)
+  assert.deepEqual(denyGlobalReq.body, { decision: 'deny' })
+  assert.ok(denyGlobalReq.headers['idempotency-key'])
+
+  const denyScopedReq = mock.requests.find(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/api/v1/studio/conversations/CNV3/tool-calls/CALL4/decision',
+  )
+  assert.ok(denyScopedReq)
+  assert.deepEqual(denyScopedReq.body, { decision: 'deny', reason: '太危险，不执行' })
+  assert.ok(denyScopedReq.headers['idempotency-key'])
+
+  const maxReasonReq = mock.requests.find(
+    (request) =>
+      request.method === 'POST' &&
+      request.path === '/api/v1/studio/tool-approvals/CALL5/decision',
+  )
+  assert.ok(maxReasonReq)
+  assert.equal(maxReasonReq.body.reason.length, 500)
+
+  const decisionRequests = mock.requests.filter(
+    (request) => request.method === 'POST' && request.path.endsWith('/decision'),
+  )
+  assert.equal(decisionRequests.length, 5)
+  assert.equal(
+    new Set(decisionRequests.map((request) => request.headers['idempotency-key'])).size,
+    5,
+  )
+
+  const requestsBeforeUsageErrors = mock.requests.length
+  const missingCallId = await runCli(['tool-approvals', 'approve', '--json'])
+  assert.equal(missingCallId.code, 2)
+  assert.match(parseJson(missingCallId.stderr).error.message, /callId/)
+
+  const missingSub = await runCli(['tool-approvals'])
+  assert.equal(missingSub.code, 2)
+  const unknownSub = await runCli(['tool-approvals', 'bogus'])
+  assert.equal(unknownSub.code, 2)
+  assert.match(unknownSub.stderr, /未知 tool-approvals 子命令/)
+
+  const extraArg = await runCli(['tool-approvals', 'approve', 'CALL1', 'EXTRA'])
+  assert.equal(extraArg.code, 2)
+
+  const badFlag = await runCli(['tool-approvals', 'list', '--foo', 'bar'])
+  assert.equal(badFlag.code, 2)
+  assert.match(badFlag.stderr, /未知选项 --foo/)
+
+  const tooLongReason = await runCli([
+    'tool-approvals',
+    'deny',
+    'CALL1',
+    '--reason',
+    'x'.repeat(501),
+    '--json',
+  ])
+  assert.equal(tooLongReason.code, 2)
+  assert.match(parseJson(tooLongReason.stderr).error.message, /500/)
+  assert.equal(mock.requests.length, requestsBeforeUsageErrors)
+
+  const notFound = await runCli([
+    'tool-approvals',
+    'approve',
+    'CALL404',
+    '--json',
+    '--base-url',
+    mock.url,
+    '--token',
+    token,
+  ])
+  assert.equal(notFound.code, 1)
+  const notFoundPayload = parseJson(notFound.stderr)
+  assert.equal(notFoundPayload.ok, false)
+  assert.equal(notFoundPayload.error.code, 'TOOL_CALL_NOT_FOUND')
+  assert.equal(notFoundPayload.error.status, 404)
+  assert.match(notFoundPayload.error.message, /未找到工具调用 CALL404/)
+  assert.ok(notFoundPayload.error.message.includes('***'))
+  assert.ok(!notFound.stderr.includes(token))
+  assert.ok(!notFound.stderr.includes('alice'))
+  assert.ok(!notFound.stderr.includes('C:\\'))
+
+  const conflict = await runCli([
+    'tool-approvals',
+    'deny',
+    'CALL409',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(conflict.code, 1)
+  assert.match(conflict.stderr, /错误\[TOOL_CALL_STATE_CONFLICT\]: 工具调用已处理，无法再次决策/)
+  assert.match(conflict.stderr, /HTTP 409/)
+
+  const forbidden = await runCli([
+    'tool-approvals',
+    'approve',
+    'CALL403',
+    '--json',
+    '--base-url',
+    mock.url,
+  ])
+  assert.equal(forbidden.code, 1)
+  const forbiddenPayload = parseJson(forbidden.stderr)
+  assert.equal(forbiddenPayload.error.code, 'FORBIDDEN')
+  assert.equal(forbiddenPayload.error.status, 403)
+  assert.match(forbiddenPayload.error.message, /operator/)
 })

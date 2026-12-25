@@ -12,6 +12,7 @@ import {
   PanelLeft,
   Search,
   Shield,
+  ShieldCheck,
   Sun,
   Terminal,
   Users,
@@ -66,6 +67,13 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
         label: 'Bots',
         icon: Bot,
         keywords: '机器人 助手 角色 模板 提示词 工具 项目 权限',
+      },
+      {
+        key: 'permissions',
+        label: '会话权限',
+        icon: ShieldCheck,
+        keywords:
+          '权限 ask accept_edits approve_for_me full_access 会话 默认 新会话 审批 工具 批准 自动执行 询问批准 完全访问',
       },
       {
         key: 'agents',

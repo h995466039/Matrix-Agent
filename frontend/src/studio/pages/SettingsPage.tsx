@@ -5,6 +5,7 @@ import { PageDialog } from './ui'
 import { AccessSettings } from './settings/SettingsAccess'
 import { ModelsSettings, ProfilesSettings, ProvidersSettings } from './settings/SettingsCatalog'
 import { KeysSettings, LayoutSettings, LookSettings } from './settings/SettingsLook'
+import { SessionPermissionSettings } from './settings/SettingsPermissions'
 import {
   ALL_SETTINGS_ITEMS,
   SettingsNav,
@@ -73,6 +74,8 @@ export default function SettingsPage() {
         return <ProfilesSettings kind="agent" />
       case 'bots':
         return <ProfilesSettings kind="bot" />
+      case 'permissions':
+        return <SessionPermissionSettings />
       case 'models':
         return <ModelsSettings />
       case 'providers':

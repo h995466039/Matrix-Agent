@@ -10,6 +10,7 @@ import type {
   StudioSessionPermissionMode,
   StudioTarget,
   StudioTiming,
+  StudioToolApprovalItem,
   WorkConversationListItem,
 } from '../types'
 
@@ -116,6 +117,9 @@ export interface StudioState {
   fontScale: StudioFontScale
   quickSwitchOpen: boolean
   pendingOpen: boolean
+  pendingToolCalls: StudioToolApprovalItem[]
+  pendingToolCallsLoading: boolean
+  pendingToolCallsError: string | null
   settingsSection: string
   activeProjectFilter: string | null
   toast: StudioToast | null
@@ -132,6 +136,13 @@ export interface StudioActions {
   refreshProjects: () => Promise<void>
   refreshTargets: () => Promise<void>
   refreshProjection: (conversationId?: string) => Promise<ConversationProjection | null>
+  refreshPendingToolCalls: () => Promise<void>
+  decideToolApproval: (
+    conversationId: string,
+    callId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ) => Promise<boolean>
   openConversation: (conversationId: string) => Promise<void>
   newDraft: (seed?: Partial<DraftState> & { projectId?: string }) => string
   setActiveTab: (key: string) => void

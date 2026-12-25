@@ -2,6 +2,7 @@ import type {
   ConversationProjection,
   StudioGeneration,
   StudioGenerationState,
+  StudioToolApprovalItem,
   WorkConversationListItem,
 } from '../../types'
 
@@ -180,6 +181,7 @@ export type DesktopNoticeKind =
   | 'attempt-failed'
   | 'approval'
   | 'decision'
+  | 'tool-approval'
 
 export interface DesktopNotice {
   id: string
@@ -278,6 +280,38 @@ function pendingDescriptors(projection: ConversationProjection): Map<string, Pen
   return map
 }
 
+function compactNoticeText(value: unknown, limit: number): string {
+  if (typeof value !== 'string') return ''
+  let flattened = ''
+  for (const char of value) {
+    const code = char.charCodeAt(0)
+    flattened += code < 32 || code === 127 ? ' ' : char
+  }
+  const clean = flattened.replace(/\s+/g, ' ').trim()
+  if (clean.length <= limit) return clean
+  return `${clean.slice(0, Math.max(0, limit - 1)).trimEnd()}…`
+}
+
+/** Build the one-line desktop notification for a newly waiting AI tool call. */
+export function toolApprovalNotice(item: StudioToolApprovalItem): DesktopNotice {
+  const conversationId = typeof item.conversationId === 'string' ? item.conversationId : ''
+  const conversationTitle = compactNoticeText(item.conversationTitle, 80) || '会话'
+  const callTitle =
+    compactNoticeText(item.title, 80) ||
+    compactNoticeText(item.tool, 80) ||
+    compactNoticeText(item.name, 80) ||
+    'AI 工具调用'
+  const summary = compactNoticeText(item.summary, 140)
+  const body = summary ? `${callTitle}：${summary}` : callTitle
+  return {
+    id: `tool-approval:${conversationId}:${item.callId}`,
+    conversationId,
+    kind: 'tool-approval',
+    title: `AI 工具等待批准 · ${conversationTitle}`,
+    body: compactNoticeText(body, 180),
+  }
+}
+
 /**
  * Stateful diff tracker for background notifications.
  *
@@ -288,14 +322,19 @@ function pendingDescriptors(projection: ConversationProjection): Map<string, Pen
  */
 export class DesktopNotificationTracker {
   private memories = new Map<string, ConversationMemory>()
+  private toolBaselineReady = false
+  private knownToolCallIds = new Set<string>()
 
   reset(): void {
     this.memories.clear()
+    this.toolBaselineReady = false
+    this.knownToolCallIds.clear()
   }
 
   sync(input: {
     projections: Record<string, ConversationProjection>
     conversations?: WorkConversationListItem[]
+    pendingToolCalls?: StudioToolApprovalItem[]
   }): DesktopNotice[] {
     const conversations = input.conversations ?? []
     const notices: DesktopNotice[] = []
@@ -403,6 +442,30 @@ export class DesktopNotificationTracker {
     for (const conversationId of this.memories.keys()) {
       if (!Object.prototype.hasOwnProperty.call(input.projections, conversationId)) {
         this.memories.delete(conversationId)
+      }
+    }
+
+    // Global AI tool approvals are tracked independently from conversations so
+    // approvals in unopened chats still notify. The first snapshot with this
+    // field only establishes a baseline (older pending calls never notify).
+    if (input.pendingToolCalls) {
+      const currentIds = new Set<string>()
+      for (const item of input.pendingToolCalls) {
+        if (!item || typeof item.callId !== 'string' || !item.callId) continue
+        currentIds.add(item.callId)
+      }
+      if (!this.toolBaselineReady) {
+        this.toolBaselineReady = true
+        this.knownToolCallIds = currentIds
+      } else {
+        const announced = new Set<string>()
+        for (const item of input.pendingToolCalls) {
+          if (!item || typeof item.callId !== 'string' || !item.callId) continue
+          if (this.knownToolCallIds.has(item.callId) || announced.has(item.callId)) continue
+          announced.add(item.callId)
+          notices.push(toolApprovalNotice(item))
+        }
+        this.knownToolCallIds = currentIds
       }
     }
 

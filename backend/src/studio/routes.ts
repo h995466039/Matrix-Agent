@@ -254,6 +254,33 @@ export function registerStudioRoutes(
 
   app.get(`${prefix}/studio/capabilities`, async () => ok(studio.capabilities()))
 
+  app.get(`${prefix}/studio/settings/session-permission`, async (request) => {
+    if (request.relayAuth?.role === 'agent') {
+      throw new ApiError(
+        403,
+        'FORBIDDEN' as ErrorCode,
+        '受限的 Agent Token 不能读取或修改默认会话权限。',
+        'A restricted agent token cannot read or change default session permissions.',
+      )
+    }
+    return ok(studio.getDefaultSessionPermission())
+  })
+
+  app.patch(`${prefix}/studio/settings/session-permission`, async (request, reply) => {
+    if (request.relayAuth?.role === 'agent') {
+      throw new ApiError(
+        403,
+        'FORBIDDEN' as ErrorCode,
+        '受限的 Agent Token 不能修改默认会话权限。',
+        'A restricted agent token cannot change default session permissions.',
+      )
+    }
+    return withStudioIdempotency(request, reply, services, 200, () => {
+      const body = parseWith(sessionPermissionSchema, request.body)
+      return studio.updateDefaultSessionPermission(body.mode)
+    })
+  })
+
   app.get(`${prefix}/studio/targets`, async (request) => {
     const query = parseWith(targetsQuerySchema, request.query)
     return ok(studio.listTargets(query))

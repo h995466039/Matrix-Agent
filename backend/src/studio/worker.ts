@@ -296,7 +296,7 @@ export class StudioGenerationWorker {
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       }
       const runtime = this.toolRuntime
-      if (input.model.id === OPENCODE_GO_MODEL_ID && runtime) {
+      if (!input.model.isFixture && runtime) {
         const permissionMode = resolveSessionPermissionMode(snapshot)
         const projectIds = resolveTurnProjectIds(this.db, turn.id, snapshot)
         try {
@@ -318,7 +318,18 @@ export class StudioGenerationWorker {
           }
           toolSessionToken = session.token
           toolSessionRuntime = runtime
-          request.toolSession = { endpoint: session.endpoint, permissionMode }
+          const probeGateway =
+            this.injectedAdapter === undefined && this.injectedOpenCodeGoAdapter === undefined
+          if (
+            await shouldAttachToolSession(
+              runtime,
+              session.endpoint,
+              controller.signal,
+              probeGateway,
+            )
+          ) {
+            request.toolSession = { endpoint: session.endpoint, permissionMode }
+          }
         } catch (error) {
           if (toolSessionToken && toolSessionRuntime) {
             try {
@@ -588,6 +599,46 @@ function resolveBotRoleInstructions(
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
   return trimmed ? trimmed : undefined
+}
+
+function isHttpToolGateway(runtime: StudioToolRuntimePort): boolean {
+  const candidate = runtime as unknown as Record<string, unknown>
+  return (
+    typeof candidate.assertActiveSession === 'function' &&
+    typeof candidate.listTools === 'function'
+  )
+}
+
+/**
+ * The in-process gateway serves its loopback bridge from the same app server.
+ * Fake/runtime ports and injected adapters are attached unconditionally; for the
+ * default HTTP gateway path, skip attaching when the loopback bridge endpoint is
+ * not currently reachable instead of converting every provider turn into a
+ * bridge failure. The session itself is still created and closed by the caller.
+ */
+async function shouldAttachToolSession(
+  runtime: StudioToolRuntimePort,
+  endpoint: string,
+  signal: AbortSignal,
+  probeGateway: boolean,
+): Promise<boolean> {
+  if (!probeGateway || !isHttpToolGateway(runtime)) return true
+  if (signal.aborted) return false
+  try {
+    const url = new URL(endpoint)
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/tools`
+    const timeout = AbortSignal.timeout(500)
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.any([signal, timeout]),
+    })
+    await response.body?.cancel().catch(() => {})
+    return response.ok
+  } catch {
+    return false
+  }
 }
 
 function resolveSessionPermissionMode(snapshot: TurnTargetSnapshot): StudioSessionPermissionMode {

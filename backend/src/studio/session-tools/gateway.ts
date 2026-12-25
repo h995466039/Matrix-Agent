@@ -5,6 +5,7 @@ import { makeId, nowIso, parseJson, sha256 } from '../../util.js'
 import type { ConversationJournal } from '../../work-conversation/store.js'
 import type {
   StudioSessionPermissionMode,
+  StudioToolApprovalItem,
   StudioToolCallCategory,
   StudioToolCallPayload,
   StudioToolCallState,
@@ -734,6 +735,107 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       ...(sanitizedReason ? { reason: sanitizedReason } : {}),
     })
     return { toolCall: { id: callId, state: 'denied', decision: 'denied' } }
+  }
+
+  decideToolCallByCallId(
+    callId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ): SessionToolDecisionResult {
+    if (typeof callId !== 'string' || !callId.trim()) {
+      throw new ApiError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        '找不到对应的工具调用。',
+        'The tool call was not found.',
+      )
+    }
+    const normalizedCallId = callId.trim()
+    const row = this.getCallRow(normalizedCallId)
+    if (!row) {
+      throw new ApiError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        `工具调用 ${normalizedCallId} 不存在。`,
+        `Tool call ${normalizedCallId} was not found.`,
+        { callId: normalizedCallId },
+      )
+    }
+    return this.decideToolCall(row.cid, normalizedCallId, decision, reason)
+  }
+
+  listPendingApprovals(): StudioToolApprovalItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, w.title AS conversation_title
+         FROM studio_tool_calls c
+         LEFT JOIN work_conversations w ON w.id = c.cid
+         WHERE c.state = 'awaiting_approval'
+         ORDER BY c.created_at ASC, c.id ASC`,
+      )
+      .all() as unknown as Array<ToolCallRow & { conversation_title?: string | null }>
+    return rows.map((row) => {
+      const live = this.pendingCalls.get(row.id)
+      let summary = live?.summary ?? ''
+      let argsPreview = live?.argsPreview ?? ''
+      if (!summary || !argsPreview) {
+        const payload = this.readJournalCallPayload(row.cid, row.id)
+        if (!summary && typeof payload?.summary === 'string' && payload.summary.trim()) {
+          summary = payload.summary
+        }
+        if (
+          !argsPreview &&
+          typeof payload?.argsPreview === 'string' &&
+          payload.argsPreview.trim()
+        ) {
+          argsPreview = payload.argsPreview
+        }
+      }
+      const createdMs = Date.parse(row.created_at)
+      const expiresAt = Number.isFinite(createdMs)
+        ? new Date(createdMs + this.approvalTimeoutMs).toISOString()
+        : null
+      const conversationTitle =
+        typeof row.conversation_title === 'string' && row.conversation_title.trim()
+          ? row.conversation_title
+          : '未命名会话'
+      return {
+        callId: row.id,
+        conversationId: row.cid,
+        conversationTitle,
+        tool: `studio_${row.tool_name}`,
+        name: row.tool_name,
+        title: row.title,
+        category: normalizeCategory(row.category),
+        state: row.state as StudioToolCallState,
+        permissionMode: normalizePermissionMode(row.permission_mode),
+        approvalRequired: Boolean(row.approval_required),
+        summary: summary || row.title,
+        argsPreview: argsPreview || row.args_json,
+        generationId: row.generation_id,
+        createdAt: row.created_at,
+        expiresAt,
+      }
+    })
+  }
+
+  private readJournalCallPayload(
+    cid: string,
+    callId: string,
+  ): Record<string, unknown> | undefined {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT payload_json FROM work_conversation_items
+           WHERE work_conversation_id = ? AND source_key = ?
+           LIMIT 1`,
+        )
+        .get(cid, `studio:tool-call:${callId}`) as { payload_json?: unknown } | undefined
+      if (!row || typeof row.payload_json !== 'string') return undefined
+      return parseJson<Record<string, unknown>>(row.payload_json, {})
+    } catch {
+      return undefined
+    }
   }
 
   private requireSession(token: string): ToolSession {

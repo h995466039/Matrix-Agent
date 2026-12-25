@@ -33,6 +33,11 @@ const GENERAL_HELP = `matrix — Matrix Agent 控制面 CLI（Agent IDE 最小�
   git status|diff|history --conversation <id> [--project <id>] [--worktree <id>]
   automations list [--limit N] [--cursor C]   （只读）
   project-actions read --conversation <id> --action <actionId>  （只读）
+  session-permission show --conversation <id>
+  session-permission set --conversation <id> --mode ask|accept_edits|approve_for_me|full_access
+  session-permission default show|set [--mode <mode>]   （全局默认仅影响新建会话）
+  tool-approvals list
+  tool-approvals approve|deny <callId> [--reason <文本>] [--conversation <id>]
 
 退出码:
   0 成功 · 1 API/任务失败 · 2 用法错误 · 3 连接失败 · 130 用户取消
@@ -115,6 +120,53 @@ matrix git history --conversation <id> [--project <projectId>] [--worktree <work
   'project-actions': `matrix project-actions read --conversation <id> --action <actionId> [--json]
 
 只读调用 GET /api/v1/studio/conversations/:id/project-actions/:actionId。`,
+
+  'session-permission': `matrix session-permission show --conversation <id> [--json]
+matrix session-permission set --conversation <id> --mode ask|accept_edits|approve_for_me|full_access [--json]
+matrix session-permission default show [--json]
+matrix session-permission default set --mode <mode> [--json]
+matrix session-permission default [--mode <mode>] [--json]   （无 --mode 等价 show，有 --mode 等价 set）
+
+查看或修改会话权限模式与全局默认会话权限。仅对真实调用工具的模型生效
+（例如 OpenCode Go 与自定义 HTTP 模型）。
+
+模式说明:
+  ask             询问批准：只读自动执行，修改、创建与执行前先询问你
+  accept_edits    接受编辑：工作区文件编辑自动执行，创建、执行与删除前询问
+  approve_for_me  替我批准：常规创建、编辑与执行自动完成，破坏性操作仍需确认
+  full_access     完全访问：所有会话工具自动执行，不再逐次确认（高风险，请谨慎使用）
+
+REST 路径:
+  GET   /api/v1/conversations/:id                              读取会话投影 studio.sessionPermission
+  PATCH /api/v1/studio/conversations/:id/session-permission    更新会话权限（Idempotency-Key，operator only）
+  GET   /api/v1/studio/settings/session-permission             读取全局默认权限
+  PATCH /api/v1/studio/settings/session-permission             更新全局默认权限（Idempotency-Key，operator only）
+
+说明:
+  - PATCH 接口仅 operator 可调用；权限不足时显示真实 API 错误。
+  - 全局默认仅影响新建会话，已有会话保持各自权限。
+  - 运行中的回复继续使用其冻结的 activeMode，新权限在下一轮（下一条消息）生效。
+  - 旧会话缺失或为 null 的 sessionPermission 按默认 ask（询问批准）说明。
+  - full_access 会跳过逐次确认并自动执行所有会话工具，存在高风险。`,
+
+  'tool-approvals': `matrix tool-approvals list [--json]
+matrix tool-approvals approve <callId> [--reason <文本>] [--conversation <id>] [--json]
+matrix tool-approvals deny <callId> [--reason <文本>] [--conversation <id>] [--json]
+
+列出并处理 AI 工具调用审批（与旧 approvals 命令分开）。适用于 OpenCode Go
+与自定义 HTTP 模型真实调用工具时产生的待审批请求。
+
+REST 路径:
+  GET  /api/v1/studio/tool-approvals
+  POST /api/v1/studio/tool-approvals/:callId/decision
+  POST /api/v1/studio/conversations/:conversationId/tool-calls/:callId/decision
+
+说明:
+  - decision 由 approve/deny 子命令决定；决策接口需 Idempotency-Key，且仅 operator 可调用。
+  - --reason 会去除首尾空白，最长 500 字符；空白内容不发送。
+  - 未提供 --conversation 时走全局路由，由服务端按 callId 自动定位会话；
+    提供 --conversation 时走会话级路由。
+  - list 输出中的参数预览会单行截断与脱敏；错误、404/409 返回真实 API 消息与非 0 退出码。`,
 }
 
 export function helpFor(topic) {

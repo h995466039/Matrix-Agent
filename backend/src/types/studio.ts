@@ -34,6 +34,31 @@ export interface StudioSessionPermissionState {
   /** True while an active generation keeps an older frozen permission. */
   appliesToNextTurn: boolean
 }
+export interface StudioDefaultSessionPermissionState {
+  /** Permission copied to newly created Studio conversations. Existing chats keep their own mode. */
+  mode: StudioSessionPermissionMode
+  updatedAt: string | null
+}
+/** One pending AI tool call requiring an operator approval decision. */
+export interface StudioToolApprovalItem {
+  callId: string
+  conversationId: string
+  conversationTitle: string
+  /** Exposed tool name, e.g. studio_create_space. */
+  tool: string
+  /** MCP server-local tool name, e.g. create_space. */
+  name: string
+  title: string
+  category: StudioToolCallCategory
+  state: StudioToolCallState
+  permissionMode: StudioSessionPermissionMode
+  approvalRequired: boolean
+  summary: string
+  argsPreview: string
+  generationId: string
+  createdAt: string
+  expiresAt: string | null
+}
 export interface StudioToolCallPayload {
   callId: string
   name: string

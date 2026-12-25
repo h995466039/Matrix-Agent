@@ -33,12 +33,14 @@ export default function StatusBar() {
   const online = useStudio((state) => state.online)
   const theme = useStudio((state) => state.theme)
   const fontScale = useStudio((state) => state.fontScale)
+  const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const actions = useStudioActions()
   const modelCatalog = useModelCatalog()
 
   const pendingCount = useMemo(
-    () => pendingTotal(collectPending(projections, conversations)),
-    [projections, conversations],
+    () =>
+      pendingTotal(collectPending(projections, conversations), pendingToolCalls.length),
+    [projections, conversations, pendingToolCalls],
   )
 
   const projection = activeTab && !isDraftKey(activeTab) ? projections[activeTab] ?? null : null
@@ -341,7 +343,8 @@ export default function StatusBar() {
         </span>
         <button
           type="button"
-          title={`待处理事项 · ${modLabel('I')}`}
+          title={`待处理事项 · ${pendingCount} · ${modLabel('I')}`}
+          aria-label={`待处理事项 · ${pendingCount}`}
           onClick={() => actions.setPendingOpen(true)}
         >
           <Inbox size={13} aria-hidden="true" />
