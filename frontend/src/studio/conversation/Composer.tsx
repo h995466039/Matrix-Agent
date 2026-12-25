@@ -61,7 +61,6 @@ import type {
   StudioTargetKind,
 } from '../../types'
 import type { SkillItem } from '../../features/studio/p2/p2Api'
-import { fetchAttachmentContent } from '../../api'
 import { useModelCatalog, useStudio, useStudioActions, useStudioStore } from '../store'
 import {
   errorText,
@@ -75,7 +74,6 @@ import {
 } from '../types'
 import {
   attachmentCloudNotice,
-  attachmentPreviewUrl,
   attachmentStateLabel,
   forgetDraftAttachment,
   MAX_ATTACHMENT_COUNT,
@@ -83,6 +81,12 @@ import {
   uploadDraftAttachments,
   type StudioDraftAttachment,
 } from '../attachments'
+import { AttachmentImage } from './AttachmentImage'
+import { pendingImageAriaLabel } from './attachmentDisplay'
+import ImageViewerDialog, {
+  type ImageAnnotationCommit,
+  type ImageViewerSource,
+} from './ImageViewerDialog'
 import {
   imageSupportForModel,
   isImageAttachment,
@@ -463,36 +467,14 @@ function AttachmentChip({
   attachment,
   readOnly,
   onRemove,
+  onPreview,
 }: {
   attachment: StudioDraftAttachment
   readOnly: boolean
   onRemove: (id: string) => void
+  onPreview: (attachment: StudioDraftAttachment) => void
 }) {
   const image = isImageAttachment(attachment)
-  const localUrl = image ? attachmentPreviewUrl(attachment.id) : null
-  const [fetchedUrl, setFetchedUrl] = useState<string | null>(null)
-  useEffect(() => {
-    if (!image || localUrl || !attachment.serverId) {
-      setFetchedUrl(null)
-      return
-    }
-    let cancelled = false
-    let created: string | null = null
-    void fetchAttachmentContent(attachment.serverId)
-      .then((blob) => {
-        if (cancelled) return
-        created = URL.createObjectURL(blob)
-        setFetchedUrl(created)
-      })
-      .catch(() => {
-        // Keep the filename/error chip when the authenticated thumbnail fetch fails.
-      })
-    return () => {
-      cancelled = true
-      if (created) URL.revokeObjectURL(created)
-    }
-  }, [attachment.serverId, image, localUrl])
-  const preview = localUrl ?? fetchedUrl
   const stateLabel = attachmentStateLabel(attachment)
   const title = `${attachment.name} · ${stateLabel}${attachment.error ? ` · ${attachment.error}` : ''}`
   return (
@@ -505,9 +487,20 @@ function AttachmentChip({
       data-attachment-state={attachment.state ?? 'local'}
     >
       {image ? (
-        <span className="conv-ref-thumb" aria-hidden="true">
-          {preview ? <img src={preview} alt="" /> : <Paperclip size={12} />}
-        </span>
+        <button
+          type="button"
+          className="conv-ref-thumb conv-ref-thumb--button"
+          aria-label={pendingImageAriaLabel(attachment.name)}
+          title={`预览并标注 ${attachment.name}`}
+          onClick={() => onPreview(attachment)}
+        >
+          <AttachmentImage
+            localPreviewId={attachment.id}
+            attachmentId={attachment.serverId ?? null}
+            alt=""
+            fallback={<Paperclip size={12} aria-hidden="true" />}
+          />
+        </button>
       ) : (
         <Paperclip size={12} aria-hidden="true" />
       )}
@@ -599,6 +592,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [permissionBusy, setPermissionBusy] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
   const [dragActive, setDragActive] = useState(false)
+  const [imageViewer, setImageViewer] = useState<ImageViewerSource | null>(null)
   const [skills, setSkills] = useState<SkillItem[]>([])
   const [skillsLoading, setSkillsLoading] = useState(false)
   const [skillsError, setSkillsError] = useState('')
@@ -2046,6 +2040,36 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     if (next.length === 0) setAttachmentError('')
   }
 
+  const openPendingImageViewer = useCallback((attachment: StudioDraftAttachment) => {
+    setImageViewer({
+      key: `pending:${attachment.id}`,
+      filename: attachment.name,
+      localPreviewId: attachment.id,
+      attachmentId: attachment.serverId ?? null,
+    })
+  }, [])
+
+  const closeImageViewer = useCallback(() => setImageViewer(null), [])
+
+  const addAnnotatedImageToDraft = useCallback(
+    (commit: ImageAnnotationCommit) => {
+      const added = actions.addDraftFiles(activeTab, [commit.file], {
+        appendBody: commit.notes || undefined,
+      })
+      if (!added.length) {
+        throw new Error('未能加入草稿，请检查附件数量或大小限制。')
+      }
+      actions.showToast(
+        '已加入草稿',
+        commit.notes
+          ? '标注图片与说明已追加到输入框草稿，尚未发送。'
+          : '标注图片已追加到输入框草稿，尚未发送。',
+        'ok',
+      )
+    },
+    [actions, activeTab],
+  )
+
   const removeSkillPill = (bindingId: string) => {
     const current = store.getState().drafts[activeTab] ?? draft
     const next = removeSkillBinding(current.skillBindings, bindingId, current.body)
@@ -2669,6 +2693,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                 attachment={attachment}
                 readOnly={readOnly}
                 onRemove={removeAttachment}
+                onPreview={openPendingImageViewer}
               />
             ))}
           </div>
@@ -3437,6 +3462,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           <small>Enter 发送 · Ctrl/⌘ Enter 插话 · Shift Enter 换行</small>
         </div>
       </div>
+      {imageViewer ? (
+        <ImageViewerDialog
+          source={imageViewer}
+          onClose={closeImageViewer}
+          onAddToDraft={addAnnotatedImageToDraft}
+        />
+      ) : null}
     </div>
   )
 })

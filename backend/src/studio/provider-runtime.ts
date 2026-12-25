@@ -453,7 +453,92 @@ function readBoolean(record: Record<string, unknown>, keys: string[]): boolean |
   return null
 }
 
-function capabilitiesFrom(record: Record<string, unknown>): ProviderModelCapabilities {
+function readImageCapability(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value
+  if (!isRecord(value)) return null
+  return readBoolean(value, ['supported', 'enabled', 'vision'])
+}
+
+function detectVisionMetadata(record: Record<string, unknown>): boolean | null {
+  const direct = readBoolean(record, [
+    'vision',
+    'supports_vision',
+    'supportsVision',
+    'supports_images',
+    'supportsImages',
+  ])
+  if (direct !== null) return direct
+  const nested = isRecord(record.capabilities) ? record.capabilities : {}
+  const nestedDirect = readBoolean(nested, [
+    'vision',
+    'supports_vision',
+    'supportsVision',
+    'supports_images',
+    'supportsImages',
+  ])
+  if (nestedDirect !== null) return nestedDirect
+  if (isRecord(nested.input)) {
+    const nestedImage = readImageCapability(nested.input.image)
+    if (nestedImage !== null) return nestedImage
+  }
+  if (isRecord(record.input)) {
+    const inputImage = readImageCapability(record.input.image)
+    if (inputImage !== null) return inputImage
+  }
+  const modalityLists: unknown[][] = []
+  const collectModalities = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      modalityLists.push(value)
+      return
+    }
+    if (!isRecord(value)) return
+    if (Array.isArray(value.input)) modalityLists.push(value.input)
+    else if (Array.isArray(value.input_modalities)) modalityLists.push(value.input_modalities)
+  }
+  collectModalities(record.input_modalities)
+  if (isRecord(record.architecture)) collectModalities(record.architecture.input_modalities)
+  collectModalities(record.modalities)
+  collectModalities(nested.input_modalities)
+  collectModalities(nested.modalities)
+  if (modalityLists.length === 0) return null
+  return modalityLists.some((list) =>
+    list.some((item) => typeof item === 'string' && /image|vision/i.test(item)),
+  )
+}
+
+/**
+ * Conservative fallback for sparse `/models` metadata: only clearly
+ * multimodal model families are treated as vision-capable. Explicit metadata
+ * (including explicit false) always wins over this heuristic.
+ */
+function matchesVisionFamilyHeuristic(code: string, name: string): boolean {
+  for (const raw of [code, name]) {
+    if (typeof raw !== 'string' || !raw) continue
+    const value = raw.toLowerCase()
+    if (/(?:^|[^a-z0-9])gemini(?:$|[-_.\s])/.test(value)) return true
+    if (
+      /(?:^|[^a-z0-9])gpt[-_.\s]+(?:4o(?=$|[^a-z0-9])|4[.-]1(?=$|[^0-9])|4[.-]5(?=$|[^0-9])|5(?=$|[^0-9])|6(?=$|[^0-9]))/.test(
+        value,
+      )
+    ) {
+      return true
+    }
+    if (
+      /(?:^|[^a-z0-9])claude(?:[-_.\s]+(?:haiku|sonnet|opus|instant))*[-_.\s]+[345](?=$|[^0-9])/.test(
+        value,
+      )
+    ) {
+      return true
+    }
+    if (/(?:^|[^a-z0-9])grok[-_.\s]+[4-9](?=$|[^0-9])/.test(value)) return true
+  }
+  return false
+}
+
+function capabilitiesFrom(
+  record: Record<string, unknown>,
+  identity: { code: string; name: string },
+): ProviderModelCapabilities {
   const nested = isRecord(record.capabilities) ? record.capabilities : {}
   const contextWindow =
     readPositiveInt(record, [
@@ -468,11 +553,8 @@ function capabilitiesFrom(record: Record<string, unknown>): ProviderModelCapabil
     ]) ??
     readPositiveInt(nested, ['context_window', 'contextWindow', 'context_length', 'max_input_tokens']) ??
     0
-  const modalities = Array.isArray(record.input_modalities) ? record.input_modalities : []
   const vision =
-    readBoolean(record, ['vision', 'supports_vision', 'supportsVision']) ??
-    readBoolean(nested, ['vision', 'supports_vision']) ??
-    modalities.some((item) => typeof item === 'string' && /image|vision/i.test(item))
+    detectVisionMetadata(record) ?? matchesVisionFamilyHeuristic(identity.code, identity.name)
   const reasoning =
     readBoolean(record, ['reasoning', 'supports_reasoning', 'supportsReasoning']) ??
     readBoolean(nested, ['reasoning', 'supports_reasoning']) ??
@@ -513,7 +595,7 @@ function normalizeModelEntries(parsed: unknown): ProviderModelInfo[] {
     seen.add(code)
     const name =
       typeof rawName === 'string' && rawName.trim() ? rawName.trim().slice(0, 120) : code
-    models.push({ code, name, capabilities: capabilitiesFrom(record) })
+    models.push({ code, name, capabilities: capabilitiesFrom(record, { code, name }) })
     if (models.length >= MAX_PROVIDER_MODELS) break
   }
   return models

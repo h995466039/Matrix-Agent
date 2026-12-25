@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { RelayDatabase } from '../db.js'
 import { parseJson } from '../util.js'
 import type { StudioReasoningEffort } from '../types/studio.js'
-import type { ReplyAdapterAttachment } from './reply-adapter.js'
+import type { ReplyAdapterAttachment, ReplyAdapterHistoryEntry } from './reply-adapter.js'
 import { OPENCODE_GO_MODEL_ID, OPENCODE_GO_REASONING_OPTIONS } from './opencode-go-adapter.js'
 import {
   buildBodyWithInlineTextAttachments,
@@ -18,6 +18,9 @@ import type { GenerationRow, TurnRow } from './rows.js'
 
 const REASONING_OPTIONS: StudioReasoningEffort[] = ['auto', 'low', 'medium', 'high']
 const VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+const MAX_HISTORY_IMAGES_PER_TURN = 4
+const MAX_HISTORY_IMAGES_TOTAL = 8
+const HISTORY_IMAGE_TOKENS = 1024
 const COMPLETED_ITEM_STATES = new Set([
   'completed',
   'complete',
@@ -114,7 +117,7 @@ export interface GenerationModelInfo {
 export interface PreparedGenerationInput {
   model: GenerationModelInfo
   body: string
-  history: Array<{ role: 'user' | 'assistant'; text: string }>
+  history: ReplyAdapterHistoryEntry[]
   attachments: ReplyAdapterAttachment[]
   reasoningEffort: StudioReasoningEffort | null
 }
@@ -150,6 +153,22 @@ interface EligibleTurn {
   replyRow: RawItemRow
   userText: string
   replyText: string
+}
+
+interface AttachmentRow {
+  id: string
+  filename: string
+  mime: string
+  size_bytes: number
+  storage_key: string
+  state: string
+  expires_at: string | null
+}
+
+interface AttachmentReadContext {
+  baseDir: string
+  realBaseDir: string
+  now: string
 }
 
 function stringArray(value: unknown): string[] {
@@ -291,17 +310,18 @@ export function prepareGenerationInput(args: {
   const context = parseJson<Record<string, unknown>>(turn.context_json, {})
   const mode = typeof context.mode === 'string' ? context.mode : 'thread'
   const reasoningEffort = resolveReasoningEffort(snapshot, model)
+  const attachmentContext = createAttachmentReadContext(db, args.dataDir)
   const loadedAttachments = loadAttachments(
     db,
     generation.cid,
     snapshot,
     userItem,
     model,
-    args.dataDir,
+    attachmentContext,
   )
-  // Text/code attachments for the text-only OpenCode Go path are annotated
-  // into the current user body only. They never enter history or adapter
-  // attachment payloads, so later turns cannot re-send prior attachment data.
+  // Inline text/code attachments for every model path are annotated into the
+  // current user body only. They never enter history or adapter attachment
+  // payloads, so later turns cannot re-send prior attachment data.
   const promptBody = buildBodyWithInlineTextAttachments(body, loadedAttachments.inlineText)
   const history = loadHistory({
     db,
@@ -313,6 +333,7 @@ export function prepareGenerationInput(args: {
     model,
     body: promptBody,
     attachmentCount: loadedAttachments.adapter.length,
+    attachmentContext,
   })
   return {
     model,
@@ -343,25 +364,30 @@ function resolveReasoningEffort(
   return raw
 }
 
-function loadAttachments(
-  db: RelayDatabase,
-  conversationId: string,
-  snapshot: TurnTargetSnapshot,
-  userItem: { payload_json: string },
-  model: GenerationModelInfo,
-  dataDir?: string,
-): { adapter: ReplyAdapterAttachment[]; inlineText: InlineTextAttachment[] } {
-  const payload = parseJson<Record<string, unknown>>(userItem.payload_json, {})
-  const sourceIds = Array.isArray(snapshot.attachmentIds)
-    ? snapshot.attachmentIds
-    : Array.isArray(payload.attachmentIds)
-      ? payload.attachmentIds
-      : []
-  const ids = Array.from(
+function uniqueAttachmentIds(sourceIds: unknown): string[] {
+  if (!Array.isArray(sourceIds)) return []
+  return Array.from(
     new Set(sourceIds.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)),
   )
-  if (ids.length === 0) return { adapter: [], inlineText: [] }
-  const textOnlyGo = model.id === OPENCODE_GO_MODEL_ID
+}
+
+function findAttachmentRow(
+  db: RelayDatabase,
+  attachmentId: string,
+  conversationId: string,
+): AttachmentRow | undefined {
+  return db
+    .prepare(
+      `SELECT id, filename, mime, size_bytes, storage_key, state, expires_at
+       FROM attachments WHERE id = ? AND work_conversation_id = ?`,
+    )
+    .get(attachmentId, conversationId) as AttachmentRow | undefined
+}
+
+function createAttachmentReadContext(
+  db: RelayDatabase,
+  dataDir?: string,
+): AttachmentReadContext {
   const baseDir = resolveDataDir(db, dataDir)
   let realBaseDir = baseDir
   try {
@@ -369,69 +395,209 @@ function loadAttachments(
   } catch {
     // Keep the resolved path; the read below reports missing files.
   }
-  const now = new Date().toISOString()
+  return { baseDir, realBaseDir, now: new Date().toISOString() }
+}
+
+function readSafeAttachmentBytes(
+  context: AttachmentReadContext,
+  attachmentId: string,
+  storageKey: string,
+): Buffer {
+  // Only relative keys under dataDir/attachments (created by the attachment
+  // service) are readable. Arbitrary absolute or traversal paths are refused.
+  const normalizedKey = storageKey.replaceAll('\\', '/')
+  if (
+    !normalizedKey ||
+    path.isAbsolute(storageKey) ||
+    !normalizedKey.startsWith('attachments/') ||
+    normalizedKey.split('/').some((part) => !part || part === '..' || part === '.')
+  ) {
+    throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 存储位置无效。`, false)
+  }
+  const fullPath = path.resolve(context.baseDir, storageKey)
+  const relative = path.relative(context.baseDir, fullPath)
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 存储位置无效。`, false)
+  }
+  let realFile: string
+  try {
+    realFile = fs.realpathSync(fullPath)
+  } catch {
+    throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容不可读取。`, false)
+  }
+  const realRelative = path.relative(context.realBaseDir, realFile)
+  if (!realRelative || realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
+    throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 存储位置无效。`, false)
+  }
+  try {
+    return fs.readFileSync(realFile)
+  } catch {
+    throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容不可读取。`, false)
+  }
+}
+
+function isVisionCapableModel(model: GenerationModelInfo): boolean {
+  return Array.isArray(model.mimeTypes)
+    ? model.mimeTypes.some(
+        (mime) => typeof mime === 'string' && mime.trim().toLowerCase().startsWith('image/'),
+      )
+    : false
+}
+
+function historyAttachmentIds(
+  userRow: RawItemRow,
+  turnSnapshot: Record<string, unknown>,
+): string[] {
+  const payload = parseJson<Record<string, unknown>>(userRow.payload_json, {})
+  const fromPayload = Array.isArray(payload.attachmentIds)
+    ? uniqueAttachmentIds(payload.attachmentIds)
+    : []
+  if (fromPayload.length > 0) return fromPayload
+  return Array.isArray(turnSnapshot.attachmentIds)
+    ? uniqueAttachmentIds(turnSnapshot.attachmentIds)
+    : []
+}
+
+function loadHistoryImagesForTurn(args: {
+  db: RelayDatabase
+  conversationId: string
+  userRow: RawItemRow
+  turnSnapshot: Record<string, unknown>
+  model: GenerationModelInfo
+  attachmentContext: AttachmentReadContext
+  limit: number
+}): ReplyAdapterAttachment[] {
+  const { db, conversationId, userRow, turnSnapshot, model, attachmentContext } = args
+  if (args.limit <= 0 || !isVisionCapableModel(model)) return []
+  const ids = historyAttachmentIds(userRow, turnSnapshot)
+  if (ids.length === 0) return []
+  const acceptedMimes = new Set(
+    model.mimeTypes.map((mime) => mime.trim().toLowerCase()).filter((mime) => mime.length > 0),
+  )
+  const images: ReplyAdapterAttachment[] = []
+  for (const attachmentId of ids) {
+    if (images.length >= args.limit) break
+    const row = findAttachmentRow(db, attachmentId, conversationId)
+    if (!row) continue
+    if (row.state !== 'attached' && row.state !== 'ready') continue
+    if (row.expires_at && row.expires_at < attachmentContext.now) continue
+    const mime = typeof row.mime === 'string' ? row.mime.trim().toLowerCase() : ''
+    if (!mime.startsWith('image/') || !acceptedMimes.has(mime)) continue
+    if (model.maxBytes > 0 && Number(row.size_bytes) > model.maxBytes) continue
+    let bytes: Buffer
+    try {
+      bytes = readSafeAttachmentBytes(
+        attachmentContext,
+        attachmentId,
+        typeof row.storage_key === 'string' ? row.storage_key : '',
+      )
+    } catch {
+      // Historical images are best-effort: missing, unreadable or unsafe old
+      // files are skipped without failing the new generation or leaking paths.
+      continue
+    }
+    if (bytes.length === 0) continue
+    if (model.maxBytes > 0 && bytes.length > model.maxBytes) continue
+    images.push({
+      id: row.id,
+      mime,
+      ...(row.filename ? { filename: row.filename } : {}),
+      bytes: new Uint8Array(bytes),
+    })
+  }
+  return images
+}
+
+function loadAttachments(
+  db: RelayDatabase,
+  conversationId: string,
+  snapshot: TurnTargetSnapshot,
+  userItem: { payload_json: string },
+  model: GenerationModelInfo,
+  attachmentContext: AttachmentReadContext,
+): { adapter: ReplyAdapterAttachment[]; inlineText: InlineTextAttachment[] } {
+  const payload = parseJson<Record<string, unknown>>(userItem.payload_json, {})
+  const sourceIds = Array.isArray(snapshot.attachmentIds)
+    ? snapshot.attachmentIds
+    : Array.isArray(payload.attachmentIds)
+      ? payload.attachmentIds
+      : []
+  const ids = uniqueAttachmentIds(sourceIds)
+  if (ids.length === 0) return { adapter: [], inlineText: [] }
+  const textOnlyGo = model.id === OPENCODE_GO_MODEL_ID
   const adapter: ReplyAdapterAttachment[] = []
   const inlineText: InlineTextAttachment[] = []
   let totalInlineBytes = 0
 
-  const readSafeBytes = (attachmentId: string, storageKey: string): Buffer => {
-    // Only relative keys under dataDir/attachments (created by the attachment
-    // service) are readable. Arbitrary absolute or traversal paths are refused.
-    const normalizedKey = storageKey.replaceAll('\\', '/')
-    if (
-      !normalizedKey ||
-      path.isAbsolute(storageKey) ||
-      !normalizedKey.startsWith('attachments/') ||
-      normalizedKey.split('/').some((part) => !part || part === '..' || part === '.')
-    ) {
-      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 存储位置无效。`, false)
+  const loadInlineText = (
+    row: AttachmentRow,
+    attachmentId: string,
+    mime: string,
+    filename: string,
+  ): void => {
+    if (isExecutableFilename(filename)) {
+      throw new StudioGenerationFailure(
+        'ATTACHMENT_INVALID',
+        `附件 ${filename} 是可执行文件，不能发送给文本模型。`,
+        false,
+      )
     }
-    const fullPath = path.resolve(baseDir, storageKey)
-    const relative = path.relative(baseDir, fullPath)
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 存储位置无效。`, false)
+    if (Number(row.size_bytes) > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+      throw new StudioGenerationFailure(
+        'CAPABILITY_UNSUPPORTED',
+        `文本附件 ${filename} 超过单文件 ${MAX_INLINE_TEXT_ATTACHMENT_BYTES} 字节上限。`,
+        false,
+      )
     }
-    let realFile: string
-    try {
-      realFile = fs.realpathSync(fullPath)
-    } catch {
-      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容不可读取。`, false)
+    const bytes = readSafeAttachmentBytes(
+      attachmentContext,
+      attachmentId,
+      typeof row.storage_key === 'string' ? row.storage_key : '',
+    )
+    if (bytes.length === 0) {
+      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容为空。`, false)
     }
-    const realRelative = path.relative(realBaseDir, realFile)
-    if (!realRelative || realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
-      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 存储位置无效。`, false)
+    if (bytes.length > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+      throw new StudioGenerationFailure(
+        'CAPABILITY_UNSUPPORTED',
+        `文本附件 ${filename} 超过单文件 ${MAX_INLINE_TEXT_ATTACHMENT_BYTES} 字节上限。`,
+        false,
+      )
     }
-    try {
-      return fs.readFileSync(realFile)
-    } catch {
-      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容不可读取。`, false)
+    totalInlineBytes += bytes.length
+    if (totalInlineBytes > MAX_INLINE_TEXT_TOTAL_BYTES) {
+      throw new StudioGenerationFailure(
+        'CAPABILITY_UNSUPPORTED',
+        `文本附件总大小超过 ${MAX_INLINE_TEXT_TOTAL_BYTES} 字节上限。`,
+        false,
+      )
     }
+    const checked = validateTextAttachmentContent(new Uint8Array(bytes))
+    if (!checked.ok || typeof checked.text !== 'string') {
+      throw new StudioGenerationFailure(
+        'ATTACHMENT_INVALID',
+        `附件 ${filename} 不能作为文本发送：${checked.reason ?? '内容不是有效文本。'}`,
+        false,
+      )
+    }
+    inlineText.push({
+      id: row.id,
+      filename,
+      mime,
+      sizeBytes: bytes.length,
+      text: checked.text,
+    })
   }
 
   for (const attachmentId of ids) {
-    const row = db
-      .prepare(
-        `SELECT id, filename, mime, size_bytes, storage_key, state, expires_at
-         FROM attachments WHERE id = ? AND work_conversation_id = ?`,
-      )
-      .get(attachmentId, conversationId) as
-      | {
-          id: string
-          filename: string
-          mime: string
-          size_bytes: number
-          storage_key: string
-          state: string
-          expires_at: string | null
-        }
-      | undefined
+    const row = findAttachmentRow(db, attachmentId, conversationId)
     if (!row) {
       throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 不存在或不属于当前会话。`, false)
     }
     if (row.state !== 'attached' && row.state !== 'ready') {
       throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 尚未就绪或已失效。`, false)
     }
-    if (row.expires_at && row.expires_at < now) {
+    if (row.expires_at && row.expires_at < attachmentContext.now) {
       throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 已过期。`, false)
     }
     const mime = typeof row.mime === 'string' ? row.mime.trim().toLowerCase() : ''
@@ -452,91 +618,55 @@ function loadAttachments(
           false,
         )
       }
-      if (isExecutableFilename(filename)) {
-        throw new StudioGenerationFailure(
-          'ATTACHMENT_INVALID',
-          `附件 ${filename} 是可执行文件，不能发送给文本模型。`,
-          false,
-        )
-      }
-      if (Number(row.size_bytes) > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+      loadInlineText(row, attachmentId, mime, filename)
+      continue
+    }
+
+    if (mime.startsWith('image/')) {
+      if (model.mimeTypes.length === 0 || !model.mimeTypes.includes(mime)) {
         throw new StudioGenerationFailure(
           'CAPABILITY_UNSUPPORTED',
-          `文本附件 ${filename} 超过单文件 ${MAX_INLINE_TEXT_ATTACHMENT_BYTES} 字节上限。`,
+          `模型 ${model.name} 不支持 ${mime} 图片输入。`,
           false,
         )
       }
-      const bytes = readSafeBytes(attachmentId, typeof row.storage_key === 'string' ? row.storage_key : '')
+      if (model.maxBytes > 0 && Number(row.size_bytes) > model.maxBytes) {
+        throw new StudioGenerationFailure(
+          'CAPABILITY_UNSUPPORTED',
+          `图片附件超过模型允许的大小上限。`,
+          false,
+        )
+      }
+      const bytes = readSafeAttachmentBytes(
+        attachmentContext,
+        attachmentId,
+        typeof row.storage_key === 'string' ? row.storage_key : '',
+      )
       if (bytes.length === 0) {
         throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容为空。`, false)
       }
-      if (bytes.length > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
-        throw new StudioGenerationFailure(
-          'CAPABILITY_UNSUPPORTED',
-          `文本附件 ${filename} 超过单文件 ${MAX_INLINE_TEXT_ATTACHMENT_BYTES} 字节上限。`,
-          false,
-        )
+      if (model.maxBytes > 0 && bytes.length > model.maxBytes) {
+        throw new StudioGenerationFailure('CAPABILITY_UNSUPPORTED', '图片附件超过模型允许的大小上限。', false)
       }
-      totalInlineBytes += bytes.length
-      if (totalInlineBytes > MAX_INLINE_TEXT_TOTAL_BYTES) {
-        throw new StudioGenerationFailure(
-          'CAPABILITY_UNSUPPORTED',
-          `文本附件总大小超过 ${MAX_INLINE_TEXT_TOTAL_BYTES} 字节上限。`,
-          false,
-        )
-      }
-      const checked = validateTextAttachmentContent(new Uint8Array(bytes))
-      if (!checked.ok || typeof checked.text !== 'string') {
-        throw new StudioGenerationFailure(
-          'ATTACHMENT_INVALID',
-          `附件 ${filename} 不能作为文本发送：${checked.reason ?? '内容不是有效文本。'}`,
-          false,
-        )
-      }
-      inlineText.push({
+      adapter.push({
         id: row.id,
-        filename,
         mime,
-        sizeBytes: bytes.length,
-        text: checked.text,
+        ...(row.filename ? { filename: row.filename } : {}),
+        bytes: new Uint8Array(bytes),
       })
       continue
     }
 
-    if (!mime.startsWith('image/')) {
-      throw new StudioGenerationFailure(
-        'CAPABILITY_UNSUPPORTED',
-        `当前模型不支持 ${mime || 'unknown'} 附件；仅支持图片附件。`,
-        false,
-      )
+    if (isTextAttachmentMime(mime)) {
+      loadInlineText(row, attachmentId, mime, filename)
+      continue
     }
-    if (model.mimeTypes.length === 0 || !model.mimeTypes.includes(mime)) {
-      throw new StudioGenerationFailure(
-        'CAPABILITY_UNSUPPORTED',
-        `模型 ${model.name} 不支持 ${mime} 图片输入。`,
-        false,
-      )
-    }
-    if (model.maxBytes > 0 && Number(row.size_bytes) > model.maxBytes) {
-      throw new StudioGenerationFailure(
-        'CAPABILITY_UNSUPPORTED',
-        `图片附件超过模型允许的大小上限。`,
-        false,
-      )
-    }
-    const bytes = readSafeBytes(attachmentId, typeof row.storage_key === 'string' ? row.storage_key : '')
-    if (bytes.length === 0) {
-      throw new StudioGenerationFailure('ATTACHMENT_INVALID', `附件 ${attachmentId} 内容为空。`, false)
-    }
-    if (model.maxBytes > 0 && bytes.length > model.maxBytes) {
-      throw new StudioGenerationFailure('CAPABILITY_UNSUPPORTED', '图片附件超过模型允许的大小上限。', false)
-    }
-    adapter.push({
-      id: row.id,
-      mime,
-      ...(row.filename ? { filename: row.filename } : {}),
-      bytes: new Uint8Array(bytes),
-    })
+
+    throw new StudioGenerationFailure(
+      'CAPABILITY_UNSUPPORTED',
+      `当前模型不支持 ${mime || 'unknown'} 附件；仅支持受支持的文本/代码附件或图片附件。`,
+      false,
+    )
   }
   return { adapter, inlineText }
 }
@@ -562,8 +692,10 @@ function loadHistory(args: {
   model: GenerationModelInfo
   body: string
   attachmentCount: number
-}): Array<{ role: 'user' | 'assistant'; text: string }> {
-  const { db, generation, turn, context, mode, userItem, model, body, attachmentCount } = args
+  attachmentContext: AttachmentReadContext
+}): ReplyAdapterHistoryEntry[] {
+  const { db, generation, turn, context, mode, userItem, model, body, attachmentCount, attachmentContext } =
+    args
   const cache: HistoryCache = { fixtureByModel: new Map() }
   const currentSeq = Number(userItem.seq)
   if (mode === 'fresh') return []
@@ -574,6 +706,8 @@ function loadHistory(args: {
       context,
       userItemSeq: currentSeq,
       cache,
+      model,
+      attachmentContext,
     })
     return trimHistory(anchored, model, body, attachmentCount)
   }
@@ -603,21 +737,53 @@ function loadHistory(args: {
       break
     }
   }
-  const timeline: Array<{
-    seq: number
-    entries: Array<{ role: 'user' | 'assistant'; text: string }>
-  }> = []
+  const candidates: Array<{ seq: number; prior: PriorTurnRow }> = []
   for (const prior of priorTurns) {
     if (prior.route !== 'reply') continue
     if (prior.user_seq === null || prior.user_seq === undefined) continue
     const seq = Number(prior.user_seq)
     if (!Number.isFinite(seq) || seq < minSeq || seq >= currentSeq) continue
-    const eligible = loadEligibleTurn(db, prior, cache)
+    candidates.push({ seq, prior })
+  }
+  candidates.sort((left, right) => left.seq - right.seq)
+  const vision = isVisionCapableModel(model)
+  let remainingHistoryImages = MAX_HISTORY_IMAGES_TOTAL
+  const timeline: Array<{ seq: number; entries: ReplyAdapterHistoryEntry[] }> = []
+  // Walk newest to oldest so the global history image cap keeps the most recent
+  // usable images while the text history retains all eligible prior turns.
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const candidate = candidates[index]
+    if (!candidate) continue
+    const eligible = loadEligibleTurn(db, candidate.prior, cache, {
+      allowEmptyUserText: vision,
+    })
     if (!eligible) continue
+    const turnSnapshot = parseJson<Record<string, unknown>>(
+      candidate.prior.target_snapshot_json,
+      {},
+    )
+    const images =
+      vision && remainingHistoryImages > 0
+        ? loadHistoryImagesForTurn({
+            db,
+            conversationId: generation.cid,
+            userRow: eligible.userRow,
+            turnSnapshot,
+            model,
+            attachmentContext,
+            limit: Math.min(MAX_HISTORY_IMAGES_PER_TURN, remainingHistoryImages),
+          })
+        : []
+    remainingHistoryImages -= images.length
+    if (!eligible.userText && images.length === 0) continue
     timeline.push({
-      seq,
+      seq: candidate.seq,
       entries: [
-        { role: 'user', text: eligible.userText },
+        {
+          role: 'user',
+          text: eligible.userText,
+          ...(images.length > 0 ? { attachments: images } : {}),
+        },
         { role: 'assistant', text: eligible.replyText },
       ],
     })
@@ -633,8 +799,11 @@ function loadAnchorHistory(args: {
   context: Record<string, unknown>
   userItemSeq: number
   cache: HistoryCache
-}): Array<{ role: 'user' | 'assistant'; text: string }> {
-  const { db, generation, context, userItemSeq, cache } = args
+  model: GenerationModelInfo
+  attachmentContext: AttachmentReadContext
+}): ReplyAdapterHistoryEntry[] {
+  const { db, generation, context, userItemSeq, cache, model, attachmentContext } = args
+  const vision = isVisionCapableModel(model)
   const itemId = context.itemId
   const itemRevision = context.itemRevision
   if (typeof itemId !== 'string' || !itemId.trim() || typeof itemRevision !== 'number') {
@@ -676,19 +845,39 @@ function loadAnchorHistory(args: {
       throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '不能引用演示回复或未完成回复。', false)
     }
     const userRow = getItemById(db, turn.user_item_id, generation.cid)
+    const replyText = bodyTextOf(row)
     if (
       !userRow ||
       userRow.source_type !== 'studio_user' ||
       !isPublicItem(userRow) ||
       isDemoItemPayload(userRow) ||
-      !bodyTextOf(userRow) ||
-      !bodyTextOf(row)
+      !replyText
     ) {
       throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的记录上下文不完整或不可发送。', false)
     }
+    const userText = bodyTextOf(userRow)
+    const turnSnapshot = parseJson<Record<string, unknown>>(turn.target_snapshot_json, {})
+    const images = vision
+      ? loadHistoryImagesForTurn({
+          db,
+          conversationId: generation.cid,
+          userRow,
+          turnSnapshot,
+          model,
+          attachmentContext,
+          limit: MAX_HISTORY_IMAGES_PER_TURN,
+        })
+      : []
+    if (!userText && images.length === 0) {
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的记录上下文不完整或不可发送。', false)
+    }
     return [
-      { role: 'user', text: bodyTextOf(userRow) },
-      { role: 'assistant', text: bodyTextOf(row) },
+      {
+        role: 'user',
+        text: userText,
+        ...(images.length > 0 ? { attachments: images } : {}),
+      },
+      { role: 'assistant', text: replyText },
     ]
   }
   if (row.source_type === 'studio_user') {
@@ -696,11 +885,32 @@ function loadAnchorHistory(args: {
     if (!turn || turn.route !== 'reply' || isFixtureTurn(db, turn, cache)) {
       throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '不能把演示或非对话记录作为真实模型上下文。', false)
     }
-    const eligible = loadEligibleTurn(db, turn, cache)
+    const eligible = loadEligibleTurn(db, turn, cache, { allowEmptyUserText: vision })
     if (!eligible || eligible.userRow.id !== row.id) {
       throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的提问没有已完成的真实回复。', false)
     }
-    return [{ role: 'user', text: eligible.userText }]
+    const turnSnapshot = parseJson<Record<string, unknown>>(turn.target_snapshot_json, {})
+    const images = vision
+      ? loadHistoryImagesForTurn({
+          db,
+          conversationId: generation.cid,
+          userRow: eligible.userRow,
+          turnSnapshot,
+          model,
+          attachmentContext,
+          limit: MAX_HISTORY_IMAGES_PER_TURN,
+        })
+      : []
+    if (!eligible.userText && images.length === 0) {
+      throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的提问没有已完成的真实回复。', false)
+    }
+    return [
+      {
+        role: 'user',
+        text: eligible.userText,
+        ...(images.length > 0 ? { attachments: images } : {}),
+      },
+    ]
   }
   throw new StudioGenerationFailure('CONTEXT_UNAVAILABLE', '被引用的历史记录不是可发送的对话内容。', false)
 }
@@ -709,6 +919,7 @@ function loadEligibleTurn(
   db: RelayDatabase,
   turn: HistoryTurnRow,
   cache: HistoryCache,
+  options: { allowEmptyUserText?: boolean } = {},
 ): EligibleTurn | null {
   if (turn.route !== 'reply') return null
   if (isFixtureTurn(db, turn, cache)) return null
@@ -724,7 +935,7 @@ function loadEligibleTurn(
     return null
   }
   const userText = bodyTextOf(userRow)
-  if (!userText) return null
+  if (!userText && !options.allowEmptyUserText) return null
   const replyRow = getItemById(db, generation.item_id, turn.cid)
   if (
     !replyRow ||
@@ -901,18 +1112,18 @@ function isDemoReplyRow(
 }
 
 function trimHistory(
-  entries: Array<{ role: 'user' | 'assistant'; text: string }>,
+  entries: ReplyAdapterHistoryEntry[],
   model: GenerationModelInfo,
   currentBody: string,
   attachmentCount: number,
-): Array<{ role: 'user' | 'assistant'; text: string }> {
+): ReplyAdapterHistoryEntry[] {
   const window = model.contextWindow
   if (!window || window <= 0) return entries
   const budget = Math.max(0, window - 1024)
   const currentTokens = estimateTokens(currentBody) + attachmentCount * 85
   let start = 0
   const remainingTokens = () =>
-    entries.slice(start).reduce((total, entry) => total + estimateTokens(entry.text) + 4, 0)
+    entries.slice(start).reduce((total, entry) => total + historyEntryTokens(entry), 0)
   while (start < entries.length && currentTokens + remainingTokens() > budget) {
     start += 1
   }
@@ -920,6 +1131,11 @@ function trimHistory(
     start += 1
   }
   return entries.slice(start)
+}
+
+function historyEntryTokens(entry: ReplyAdapterHistoryEntry): number {
+  const images = Array.isArray(entry.attachments) ? entry.attachments.length : 0
+  return estimateTokens(entry.text) + 4 + images * HISTORY_IMAGE_TOKENS
 }
 
 function estimateTokens(text: string): number {

@@ -88,10 +88,14 @@ import {
   type ModelCatalogEntry,
 } from './conversation/helpers'
 import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
   restoreDraftAttachment,
+  selectAttachmentFiles,
   uploadDraftAttachments,
   type StudioDraftAttachment,
 } from './attachments'
+import { appendAnnotationNotes } from './conversation/imageAnnotation'
 import {
   imageSupportForModel,
   validateAttachmentSend,
@@ -1826,6 +1830,80 @@ export class StudioStore {
     this.setDraft(key, { ...current, body: '', attachments: [], skillBindings: [] })
   }
 
+  /**
+   * Add locally-created files (for example annotated PNGs) to the draft for
+   * `key`. Images are accepted regardless of the selected model's vision
+   * capability so the composer's normal validation explains why they cannot
+   * be sent; existing conversation drafts upload immediately through the same
+   * idempotent attachment pipeline used by composer attachments.
+   */
+  addDraftFiles = (
+    key: string,
+    files: File[],
+    options: { appendBody?: string } = {},
+  ): StudioDraftAttachment[] => {
+    if (!key || files.length === 0) return []
+    const stored = this.state.drafts[key] as DraftRecord | undefined
+    const current =
+      stored ?? (isDraftKey(key) ? this.makeDraftRecord() : this.makeConversationDraft(key))
+    const existing = (current.attachments ?? []) as StudioDraftAttachment[]
+    const result = selectAttachmentFiles({
+      files,
+      existing,
+      textOnly: false,
+      maxCount: Math.max(
+        1,
+        this.state.capabilities?.limits?.attachments ?? MAX_ATTACHMENT_COUNT,
+      ),
+      imagePolicy: {
+        allowed: true,
+        maxBytes: MAX_ATTACHMENT_BYTES,
+      },
+    })
+    if (result.issues.length) {
+      this.pushToast(
+        '附件未添加',
+        result.issues.map((issue) => `${issue.name}：${issue.reason}`).join('；'),
+        'warn',
+      )
+    }
+    if (result.acceptedCount === 0) return []
+    const accepted = result.attachments.slice(existing.length)
+    const append = (options.appendBody ?? '').trim()
+    const nextBody = append ? appendAnnotationNotes(current.body ?? '', append) : current.body
+    this.updateDraft(key, {
+      attachments: result.attachments,
+      ...(append ? { body: nextBody } : {}),
+    })
+    if (!isDraftKey(key)) {
+      void this.uploadAddedAttachments(key, accepted)
+    }
+    return accepted
+  }
+
+  private uploadAddedAttachments = async (
+    conversationId: string,
+    attachments: StudioDraftAttachment[],
+  ): Promise<void> => {
+    try {
+      await uploadDraftAttachments({
+        conversationId,
+        attachments: attachments.map((attachment) => ({ ...attachment })),
+        onProgress: (next) => {
+          const latest = this.state.drafts[conversationId] as DraftRecord | undefined
+          if (!latest) return
+          const byId = new Map(next.map((attachment) => [attachment.id, attachment]))
+          const merged = ((latest.attachments ?? []) as StudioDraftAttachment[]).map(
+            (attachment) => byId.get(attachment.id) ?? attachment,
+          )
+          this.updateDraft(conversationId, { attachments: merged })
+        },
+      })
+    } catch (error) {
+      this.pushToast('附件上传失败', errorText(error), 'error')
+    }
+  }
+
   private markGenerationStopping(cid: string, generationId: string): void {
     this.projectionEventEpoch.set(
       cid,
@@ -2798,6 +2876,7 @@ export class StudioStore {
     setConversationView: this.setConversationView,
     setLens: this.setLens,
     updateDraft: this.updateDraft,
+    addDraftFiles: this.addDraftFiles,
     clearDraft: this.clearDraft,
     send: this.send,
     branchConversation: this.branchConversation,

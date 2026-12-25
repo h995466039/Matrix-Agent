@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
   Ban,
@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type {
+  AttachmentRecord,
   ConversationProjection,
   StudioGenerationState,
   StudioTarget,
@@ -45,6 +46,17 @@ import {
 import RichText from './RichText'
 import StatusCards from './StatusCards'
 import { FailureNote, presentFailure } from '../failurePresentation'
+import { AttachmentImage } from './AttachmentImage'
+import ImageViewerDialog, {
+  type ImageAnnotationCommit,
+  type ImageViewerSource,
+} from './ImageViewerDialog'
+import {
+  missingAttachmentsLabel,
+  normalizeAttachmentIds,
+  resolveMessageAttachments,
+  sentImageAriaLabel,
+} from './attachmentDisplay'
 import {
   ACTION_LABEL,
   INTENT_LABEL,
@@ -317,13 +329,17 @@ function UsageRow({ usage }: { usage: StudioUsage }) {
 function UserMessageRow({
   item,
   targets,
+  attachments,
   canBranch,
   branchDisabledReason,
+  onOpenImage,
 }: {
   item: WorkConversationItem
   targets: StudioTarget[]
+  attachments: ConversationProjection['attachments']
   canBranch: boolean
   branchDisabledReason?: string
+  onOpenImage: (source: ImageViewerSource) => void
 }) {
   const actions = useStudioActions()
   const [branching, setBranching] = useState<'branch' | 'edit' | null>(null)
@@ -344,7 +360,15 @@ function UserMessageRow({
     : Array.isArray(p.contextRefs)
       ? p.contextRefs
       : []
-  const attachments = Array.isArray(p.attachmentIds) ? p.attachmentIds : []
+  const attachmentIds = normalizeAttachmentIds(p.attachmentIds)
+  const imageAttachments: AttachmentRecord[] = []
+  const textAttachments: AttachmentRecord[] = []
+  let missingAttachmentCount = 0
+  for (const entry of resolveMessageAttachments(attachmentIds, attachments)) {
+    if (!entry.record) missingAttachmentCount += 1
+    else if (entry.kind === 'image') imageAttachments.push(entry.record)
+    else textAttachments.push(entry.record)
+  }
   const chips: ReactNode[] = []
   refs.slice(0, 4).forEach((ref, index) => {
     const label = refLabel(ref, index)
@@ -362,14 +386,28 @@ function UserMessageRow({
       </span>,
     )
   }
-  if (attachments.length) {
+  for (const record of textAttachments) {
     chips.push(
-      <span className="quoted" key="attachments">
+      <span
+        className="quoted conv-user-attachment-pill"
+        key={`att-text-${record.id}`}
+        title={`${record.filename} · ${record.mime}`}
+      >
         <Paperclip size={12} aria-hidden="true" />
-        {attachments.length} 个附件
+        <span className="ellipsis">{record.filename}</span>
       </span>,
     )
   }
+  if (missingAttachmentCount > 0) {
+    chips.push(
+      <span className="quoted" key="attachments" title="附件信息不可用">
+        <Paperclip size={12} aria-hidden="true" />
+        {missingAttachmentsLabel(missingAttachmentCount)}
+      </span>,
+    )
+  }
+  const hasBody = body.trim().length > 0
+  const hasAttachmentContent = attachmentIds.length > 0
   const detail = [
     targetName ? `发给 ${targetName}` : '',
     modelName,
@@ -396,7 +434,42 @@ function UserMessageRow({
       <div className="question cat-question">
         <div>
           {chips.length ? <span className="conv-user-chips">{chips}</span> : null}
-          <RichText text={body || '（空消息）'} />
+          {hasBody ? <RichText text={body} /> : null}
+          {imageAttachments.length ? (
+            <div
+              className={`conv-user-images${
+                imageAttachments.length === 1 ? ' conv-user-images--single' : ''
+              }`}
+              role="group"
+              aria-label="图片附件"
+            >
+              {imageAttachments.map((record) => (
+                <button
+                  key={record.id}
+                  type="button"
+                  className="conv-user-image"
+                  data-attachment-kind="image"
+                  data-attachment-id={record.id}
+                  aria-label={sentImageAriaLabel(record.filename)}
+                  title={record.filename}
+                  onClick={() =>
+                    onOpenImage({
+                      key: `sent:${item.id}:${record.id}`,
+                      filename: record.filename,
+                      attachmentId: record.id,
+                    })
+                  }
+                >
+                  <AttachmentImage
+                    attachmentId={record.id}
+                    alt={`图片 ${record.filename}`}
+                    fallback={<Paperclip size={16} aria-hidden="true" />}
+                  />
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {!hasBody && !hasAttachmentContent ? <RichText text="（空消息）" /> : null}
         </div>
         <small className="conv-user-meta" title={detail || undefined}>
           {sender}
@@ -1293,6 +1366,8 @@ const ToolItemRow = memo(
 interface MessageRowProps {
   item: WorkConversationItem
   targets: StudioTarget[]
+  attachments: ConversationProjection['attachments']
+  onOpenImage: (source: ImageViewerSource) => void
   activeGenId: string | null
   activeGenState: StudioGenerationState | null
   activeGenError: string | null
@@ -1314,6 +1389,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       <UserMessageRow
         item={item}
         targets={targets}
+        attachments={props.attachments}
+        onOpenImage={props.onOpenImage}
         canBranch={props.canBranch && !props.readOnly}
         branchDisabledReason={props.branchDisabledReason}
       />
@@ -1324,6 +1401,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       <UserMessageRow
         item={item}
         targets={targets}
+        attachments={props.attachments}
+        onOpenImage={props.onOpenImage}
         canBranch={props.canBranch && !props.readOnly}
         branchDisabledReason={props.branchDisabledReason}
       />
@@ -1359,6 +1438,8 @@ function areMessagePropsEqual(prev: MessageRowProps, next: MessageRowProps): boo
         prev.item.sourceType === next.item.sourceType &&
         prev.item.kind === next.item.kind)) &&
     prev.targets === next.targets &&
+    prev.attachments === next.attachments &&
+    prev.onOpenImage === next.onOpenImage &&
     prev.activeGenId === next.activeGenId &&
     prev.activeGenState === next.activeGenState &&
     prev.activeGenError === next.activeGenError &&
@@ -1374,12 +1455,41 @@ function areMessagePropsEqual(prev: MessageRowProps, next: MessageRowProps): boo
   )
 }
 
+const EMPTY_ATTACHMENTS: ConversationProjection['attachments'] = []
+
 export default function Timeline({ projection, tabKey, targets }: TimelineProps) {
+  const actions = useStudioActions()
+  const [imageViewer, setImageViewer] = useState<ImageViewerSource | null>(null)
+  const openImageViewer = useCallback((source: ImageViewerSource) => {
+    setImageViewer(source)
+  }, [])
+  const closeImageViewer = useCallback(() => {
+    setImageViewer(null)
+  }, [])
+  const addAnnotatedImageToDraft = useCallback(
+    (commit: ImageAnnotationCommit) => {
+      const added = actions.addDraftFiles(tabKey, [commit.file], {
+        appendBody: commit.notes || undefined,
+      })
+      if (!added.length) {
+        throw new Error('未能加入草稿，请检查附件数量或大小限制。')
+      }
+      actions.showToast(
+        '已加入草稿',
+        commit.notes
+          ? '标注图片与说明已追加到输入框草稿，尚未发送。'
+          : '标注图片已追加到输入框草稿，尚未发送。',
+        'ok',
+      )
+    },
+    [actions, tabKey],
+  )
   const items = projection.items
   const sorted = useMemo(
     () => items.toSorted((left, right) => left.seq - right.seq),
     [items],
   )
+  const attachments = projection.attachments ?? EMPTY_ATTACHMENTS
   const activeGen = projection.studio?.activeGeneration ?? null
   const latestGen = projection.studio?.latestGeneration ?? null
   const readOnly =
@@ -1448,6 +1558,8 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
             key={item.id}
             item={item}
             targets={targets}
+            attachments={attachments}
+            onOpenImage={openImageViewer}
             activeGenId={activeGenId}
             activeGenState={activeGenState}
             activeGenError={activeGenError}
@@ -1472,6 +1584,8 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
   }, [
     sorted,
     targets,
+    attachments,
+    openImageViewer,
     activeGenId,
     activeGenState,
     activeGenError,
@@ -1498,10 +1612,17 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
           </span>
           <h2>还没有消息</h2>
           <p>
-            在下方输入消息开始对话；也可以切换顶部的 计划 / 星图 / 蜂群 / 评审，查看工程进度与交付。
+            在下方输入消息开始对话，也可粘贴或拖入图片；也可以切换顶部的 计划 / 星图 / 蜂群 / 评审，查看工程进度与交付。
           </p>
         </div>
       )}
+      {imageViewer ? (
+        <ImageViewerDialog
+          source={imageViewer}
+          onClose={closeImageViewer}
+          onAddToDraft={addAnnotatedImageToDraft}
+        />
+      ) : null}
     </>
   )
 }

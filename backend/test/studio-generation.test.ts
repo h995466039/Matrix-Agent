@@ -736,7 +736,7 @@ test('default worker routes non-fixture turns to local HTTP with history, fresh 
   assert.ok(freshReceipt.generationId)
 })
 
-test('default worker sends vision input with reasoning, and excludes fixture demo replies and rejects non-image attachments', async (context) => {
+test('default worker sends vision input with reasoning, inlines supported text attachments and excludes fixture demo replies', async (context) => {
   const server = await startServer(context, async (_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' })
     response.write('data: {"choices":[{"delta":{"content":"已收到"}}]}\n\n')
@@ -818,9 +818,9 @@ test('default worker sends vision input with reasoning, and excludes fixture dem
     demoConversationId,
     'note.txt',
     'text/plain',
-    Buffer.from('unsupported attachment'),
+    Buffer.from('INLINE_NOTE_CONTENT_42'),
   )
-  const badReceipt = await submitInput(app, demoConversationId, {
+  const textReceipt = await submitInput(app, demoConversationId, {
     expectedConversationRevision: 2,
     input: {
       clientId: 'demo-3',
@@ -831,14 +831,24 @@ test('default worker sends vision input with reasoning, and excludes fixture dem
       attachmentIds: [textFile.id],
     },
   })
-  const failed = await waitReceiptState(app, demoConversationId, 'demo-3', ['failed'])
-  assert.equal(failed.generation.state, 'failed')
-  assert.equal(failed.generation.error.code, 'CAPABILITY_UNSUPPORTED')
-  assert.equal(failed.generation.error.retryable, false)
-  assert.match(failed.generation.error.message, /仅支持图片附件/)
-  assert.ok(!JSON.stringify(failed).includes('演示问题'))
-  assert.equal(server.requests.length, 2, 'unsupported attachments fail before calling upstream')
-  assert.ok(badReceipt.generationId)
+  const textCompleted = await waitReceiptState(app, demoConversationId, 'demo-3', ['completed'])
+  assert.equal(textCompleted.generation.state, 'completed')
+  assert.equal(server.requests.length, 3, 'supported text attachment reaches upstream inline')
+  const textMessages = server.requests[2]?.body.messages as any[]
+  const textCurrent = textMessages.at(-1)
+  assert.equal(textCurrent.role, 'user')
+  assert.equal(typeof textCurrent.content, 'string')
+  assert.match(textCurrent.content, /带文本附件/)
+  assert.match(textCurrent.content, /INLINE_NOTE_CONTENT_42/)
+  assert.match(textCurrent.content, /用户选择的文本\/代码附件/)
+  assert.ok(!JSON.stringify(textMessages).includes('演示问题'))
+  assert.ok(!JSON.stringify(textMessages).includes('通用对话 的回复'))
+  const storedTextUser = (await getProjection(app, demoConversationId)).items.find(
+    (item: any) => item.sourceType === 'studio_user' && item.body === '带文本附件',
+  )
+  assert.ok(storedTextUser)
+  assert.ok(!String(storedTextUser.body).includes('INLINE_NOTE_CONTENT_42'))
+  assert.ok(textReceipt.generationId)
 })
 
 test('mixed conversation history excludes fixture, task, failed/stopped turns and regenerated duplicates; anchor rejects demo records', async (context) => {

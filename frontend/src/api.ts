@@ -1522,13 +1522,17 @@ export function deleteAttachment(attachmentId: string, idempotencyKey?: string) 
   })
 }
 
-export async function fetchAttachmentContent(attachmentId: string): Promise<Blob> {
+export async function fetchAttachmentContent(
+  attachmentId: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
   const token = getAuthToken()
   const response = await fetch(`${API_BASE}/attachments/${encodeURIComponent(attachmentId)}/content`, {
     headers: {
       Accept: '*/*',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
+    ...(signal ? { signal } : {}),
   })
   if (!response.ok) {
     let failure: ApiFailure['error'] = {

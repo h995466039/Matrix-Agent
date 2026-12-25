@@ -1715,30 +1715,74 @@ export class StudioService {
           { totalBytes, maxTotalBytes: MAX_INLINE_TEXT_TOTAL_BYTES },
         )
       }
-    } else if (images.length) {
-      if (!STUDIO_FEATURES.visionInput || !model || !model.mimeTypes.length) {
+    } else {
+      if (images.length) {
+        if (!STUDIO_FEATURES.visionInput || !model || !model.mimeTypes.length) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            `目标 ${target.name} 不支持图片输入。`,
+            `Target ${target.name} does not support image input.`,
+            { target: targetKeyOf(target), mimeTypes: model?.mimeTypes ?? [] },
+          )
+        }
+        for (const image of images) {
+          if (!model.mimeTypes.includes(image.mime.toLowerCase())) {
+            throw new ApiError(422, 'CAPABILITY_UNSUPPORTED', `模型 ${model.name} 不支持 ${image.mime} 图片。`, `Model ${model.name} does not support ${image.mime}.`, {
+              mime: image.mime,
+              supportedMimeTypes: model.mimeTypes,
+            })
+          }
+          if (model.maxBytes > 0 && Number(image.size_bytes) > model.maxBytes) {
+            throw new ApiError(422, 'CAPABILITY_UNSUPPORTED', `图片超过 ${model.maxBytes} 字节上限。`, `Image exceeds ${model.maxBytes} bytes.`, {
+              attachmentId: image.id,
+              sizeBytes: Number(image.size_bytes),
+              maxBytes: model.maxBytes,
+            })
+          }
+        }
+      }
+      let totalTextBytes = 0
+      for (const row of rows) {
+        const mime = row.mime.toLowerCase()
+        if (mime.startsWith('image/')) continue
+        if (isExecutableFilename(row.filename)) {
+          throw new ApiError(
+            422,
+            'ATTACHMENT_INVALID',
+            `附件 ${row.filename} 是可执行文件，不能发送给文本模型。`,
+            `Executable attachment ${row.filename} cannot be sent as text.`,
+            { attachmentId: row.id, filename: row.filename },
+          )
+        }
+        if (!isTextAttachmentMime(mime)) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            `当前模型不支持 ${mime || 'unknown'} 附件；仅支持受支持的文本/代码附件或图片附件。`,
+            `Unsupported attachment MIME type ${mime || 'unknown'}; only supported text/code or image attachments are accepted.`,
+            { attachmentId: row.id, mime },
+          )
+        }
+        if (Number(row.size_bytes) > MAX_INLINE_TEXT_ATTACHMENT_BYTES) {
+          throw new ApiError(
+            422,
+            'CAPABILITY_UNSUPPORTED',
+            `文本附件 ${row.filename} 超过单文件 ${MAX_INLINE_TEXT_ATTACHMENT_BYTES} 字节上限。`,
+            `Text attachment ${row.filename} exceeds the ${MAX_INLINE_TEXT_ATTACHMENT_BYTES}-byte inline limit.`,
+            { attachmentId: row.id, sizeBytes: Number(row.size_bytes), maxBytes: MAX_INLINE_TEXT_ATTACHMENT_BYTES },
+          )
+        }
+        totalTextBytes += Number(row.size_bytes)
+      }
+      if (totalTextBytes > MAX_INLINE_TEXT_TOTAL_BYTES) {
         throw new ApiError(
           422,
           'CAPABILITY_UNSUPPORTED',
-          `目标 ${target.name} 不支持图片输入。`,
-          `Target ${target.name} does not support image input.`,
-          { target: targetKeyOf(target), mimeTypes: model?.mimeTypes ?? [] },
+          `文本附件总大小超过 ${MAX_INLINE_TEXT_TOTAL_BYTES} 字节上限。`,
+          `Text attachments exceed the ${MAX_INLINE_TEXT_TOTAL_BYTES}-byte total inline limit.`,
+          { totalBytes: totalTextBytes, maxTotalBytes: MAX_INLINE_TEXT_TOTAL_BYTES },
         )
-      }
-      for (const image of images) {
-        if (!model.mimeTypes.includes(image.mime.toLowerCase())) {
-          throw new ApiError(422, 'CAPABILITY_UNSUPPORTED', `模型 ${model.name} 不支持 ${image.mime} 图片。`, `Model ${model.name} does not support ${image.mime}.`, {
-            mime: image.mime,
-            supportedMimeTypes: model.mimeTypes,
-          })
-        }
-        if (model.maxBytes > 0 && Number(image.size_bytes) > model.maxBytes) {
-          throw new ApiError(422, 'CAPABILITY_UNSUPPORTED', `图片超过 ${model.maxBytes} 字节上限。`, `Image exceeds ${model.maxBytes} bytes.`, {
-            attachmentId: image.id,
-            sizeBytes: Number(image.size_bytes),
-            maxBytes: model.maxBytes,
-          })
-        }
       }
     }
     const textAttachments = rows.filter((row) => isTextAttachmentMime(row.mime))

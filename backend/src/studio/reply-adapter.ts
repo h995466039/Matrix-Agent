@@ -14,6 +14,13 @@ export interface ReplyAdapterAttachment {
   bytes: Uint8Array
 }
 
+export interface ReplyAdapterHistoryEntry {
+  role: 'user' | 'assistant'
+  text: string
+  /** Historical image attachments, only populated for user entries. */
+  attachments?: ReplyAdapterAttachment[]
+}
+
 /**
  * Ephemeral MCP bridge session for one Studio generation. The endpoint embeds
  * an opaque per-generation token and must never be logged or persisted.
@@ -34,7 +41,7 @@ export interface ReplyAdapterRequest {
     reasoningOptions?: StudioReasoningEffort[]
   }
   body: string
-  history: Array<{ role: 'user' | 'assistant'; text: string }>
+  history: ReplyAdapterHistoryEntry[]
   /**
    * Optional role instructions from the selected Bot's versioned target
    * snapshot. This is user-configured role guidance only; it is never sourced
@@ -111,14 +118,18 @@ export class ReplyAdapterError extends Error {
   }
 }
 
-function validateAttachments(request: ReplyAdapterRequest): ReplyAdapterAttachment[] {
-  const raw = Array.isArray(request.attachments) ? request.attachments : []
+function validateAttachmentList(
+  request: ReplyAdapterRequest,
+  rawInput: unknown,
+): ReplyAdapterAttachment[] {
+  const raw = Array.isArray(rawInput) ? rawInput : []
   if (raw.length === 0) return []
   const supported = Array.isArray(request.model.mimeTypes)
     ? request.model.mimeTypes.map((item) => item.toLowerCase())
     : null
   const validated: ReplyAdapterAttachment[] = []
-  for (const attachment of raw) {
+  for (const rawAttachment of raw) {
+    const attachment = rawAttachment as Partial<ReplyAdapterAttachment> | null | undefined
     const mime = typeof attachment?.mime === 'string' ? attachment.mime.trim().toLowerCase() : ''
     if (!mime.startsWith('image/')) {
       throw new ReplyAdapterError(
@@ -146,13 +157,30 @@ function validateAttachments(request: ReplyAdapterRequest): ReplyAdapterAttachme
       throw new ReplyAdapterError('CAPABILITY_UNSUPPORTED', '图片附件超过模型允许的大小上限。', false)
     }
     validated.push({
-      id: attachment.id,
+      id: typeof attachment?.id === 'string' ? attachment.id : '',
       mime,
-      ...(attachment.filename ? { filename: attachment.filename } : {}),
+      ...(attachment?.filename ? { filename: attachment.filename } : {}),
       bytes,
     })
   }
   return validated
+}
+
+function validateAttachments(request: ReplyAdapterRequest): ReplyAdapterAttachment[] {
+  return validateAttachmentList(request, request.attachments)
+}
+
+function validateHistoryAttachments(
+  request: ReplyAdapterRequest,
+  entry: ReplyAdapterHistoryEntry,
+): ReplyAdapterAttachment[] {
+  if (entry.role === 'assistant') return []
+  if (!Array.isArray(entry.attachments) || entry.attachments.length === 0) return []
+  return validateAttachmentList(request, entry.attachments)
+}
+
+function imageDataUrl(attachment: ReplyAdapterAttachment): string {
+  return `data:${attachment.mime};base64,${Buffer.from(attachment.bytes).toString('base64')}`
 }
 
 function normalizeReasoningEffort(request: ReplyAdapterRequest): StudioReasoningEffort | null {
@@ -2183,22 +2211,36 @@ function buildResponsesInput(
 ): Array<Record<string, unknown>> {
   const input: Array<Record<string, unknown>> = []
   for (const entry of request.history ?? []) {
-    if (!entry || typeof entry.text !== 'string' || entry.text.length === 0) continue
+    if (!entry || typeof entry.text !== 'string') continue
     const role = entry.role === 'assistant' ? 'assistant' : 'user'
-    input.push({
-      role,
-      content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text: entry.text }],
-    })
+    if (role === 'assistant') {
+      if (entry.text.length === 0) continue
+      input.push({
+        role: 'assistant',
+        content: [{ type: 'output_text', text: entry.text }],
+      })
+      continue
+    }
+    const historyAttachments = validateHistoryAttachments(request, entry)
+    if (entry.text.length === 0 && historyAttachments.length === 0) continue
+    const parts: Array<Record<string, unknown>> = []
+    if (entry.text.length > 0) parts.push({ type: 'input_text', text: entry.text })
+    for (const attachment of historyAttachments) {
+      parts.push({
+        type: 'input_image',
+        image_url: imageDataUrl(attachment),
+      })
+    }
+    input.push({ role: 'user', content: parts })
   }
   const bodyText = typeof request.body === 'string' ? request.body : ''
   const parts: Array<Record<string, unknown>> = []
   if (attachments.length > 0) {
     if (bodyText.trim().length > 0) parts.push({ type: 'input_text', text: bodyText })
     for (const attachment of attachments) {
-      const encoded = Buffer.from(attachment.bytes).toString('base64')
       parts.push({
         type: 'input_image',
-        image_url: `data:${attachment.mime};base64,${encoded}`,
+        image_url: imageDataUrl(attachment),
       })
     }
     if (parts.length === 0) {
@@ -2381,6 +2423,37 @@ function hasErrorField(record: Record<string, unknown>): boolean {
   return record.error !== undefined && record.error !== null
 }
 
+function buildOpenAiHistoryMessages(
+  request: ReplyAdapterRequest,
+): Array<Record<string, unknown>> {
+  const messages: Array<Record<string, unknown>> = []
+  for (const entry of request.history ?? []) {
+    if (!entry || typeof entry.text !== 'string') continue
+    const role = entry.role === 'assistant' ? 'assistant' : 'user'
+    if (role === 'assistant') {
+      if (entry.text.length === 0) continue
+      messages.push({ role: 'assistant', content: entry.text })
+      continue
+    }
+    const historyAttachments = validateHistoryAttachments(request, entry)
+    if (entry.text.length === 0 && historyAttachments.length === 0) continue
+    if (historyAttachments.length === 0) {
+      messages.push({ role: 'user', content: entry.text })
+      continue
+    }
+    const parts: Array<Record<string, unknown>> = []
+    if (entry.text.length > 0) parts.push({ type: 'text', text: entry.text })
+    for (const attachment of historyAttachments) {
+      parts.push({
+        type: 'image_url',
+        image_url: { url: imageDataUrl(attachment) },
+      })
+    }
+    messages.push({ role: 'user', content: parts })
+  }
+  return messages
+}
+
 function buildRequestBody(
   request: ReplyAdapterRequest,
   attachments: ReplyAdapterAttachment[],
@@ -2392,23 +2465,16 @@ function buildRequestBody(
   if (roleInstructions) {
     messages.push({ role: 'system', content: buildRoleSystemMessage(roleInstructions) })
   }
-  for (const entry of request.history ?? []) {
-    if (!entry || typeof entry.text !== 'string' || entry.text.length === 0) continue
-    messages.push({
-      role: entry.role === 'assistant' ? 'assistant' : 'user',
-      content: entry.text,
-    })
-  }
+  messages.push(...buildOpenAiHistoryMessages(request))
   const bodyText = typeof request.body === 'string' ? request.body : ''
   let content: unknown
   if (attachments.length > 0) {
     const parts: Array<Record<string, unknown>> = []
     if (bodyText.trim().length > 0) parts.push({ type: 'text', text: bodyText })
     for (const attachment of attachments) {
-      const encoded = Buffer.from(attachment.bytes).toString('base64')
       parts.push({
         type: 'image_url',
-        image_url: { url: `data:${attachment.mime};base64,${encoded}` },
+        image_url: { url: imageDataUrl(attachment) },
       })
     }
     if (parts.length === 0) {
@@ -2451,23 +2517,16 @@ function buildToolInitialMessages(
   const messages: Array<Record<string, unknown>> = [
     { role: 'system', content: buildToolSystemMessage(roleInstructions) },
   ]
-  for (const entry of request.history ?? []) {
-    if (!entry || typeof entry.text !== 'string' || entry.text.length === 0) continue
-    messages.push({
-      role: entry.role === 'assistant' ? 'assistant' : 'user',
-      content: entry.text,
-    })
-  }
+  messages.push(...buildOpenAiHistoryMessages(request))
   const bodyText = typeof request.body === 'string' ? request.body : ''
   let content: unknown
   if (attachments.length > 0) {
     const parts: Array<Record<string, unknown>> = []
     if (bodyText.trim().length > 0) parts.push({ type: 'text', text: bodyText })
     for (const attachment of attachments) {
-      const encoded = Buffer.from(attachment.bytes).toString('base64')
       parts.push({
         type: 'image_url',
-        image_url: { url: `data:${attachment.mime};base64,${encoded}` },
+        image_url: { url: imageDataUrl(attachment) },
       })
     }
     if (parts.length === 0) {

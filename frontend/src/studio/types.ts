@@ -153,6 +153,11 @@ export interface StudioActions {
   setConversationView: (view: StudioConversationView, tabKey?: string) => void
   setLens: (lens: StudioLens) => void
   updateDraft: (key: string, patch: Partial<DraftState>) => void
+  addDraftFiles: (
+    key: string,
+    files: File[],
+    options?: { appendBody?: string },
+  ) => DraftAttachment[]
   clearDraft: (key: string) => void
   send: (key: string, body?: string, overrides?: SendOverrides) => Promise<boolean>
   branchConversation: (
