@@ -31,6 +31,8 @@ import type {
   StudioRef,
   StudioReplyReceipt,
   StudioSelectedTarget,
+  StudioSessionPermissionMode,
+  StudioSessionPermissionState,
   StudioTarget,
   StudioTargetKey,
   StudioTargetKind,
@@ -48,6 +50,14 @@ import {
 } from './catalog.js'
 import { mapGenerationRow, type GenerationRow, type TurnRow } from './rows.js'
 import { validateSkillBindings } from './skills.js'
+import {
+  ensureStudioSessionPermissionSchema,
+  getStudioSessionPermission,
+  isStudioSessionPermissionMode,
+  setStudioSessionPermission,
+  STUDIO_SESSION_PERMISSION_MODES,
+} from './session-permission.js'
+import type { StudioToolRuntimePort } from './session-tools/contract.js'
 import { StudioGenerationWorker } from './worker.js'
 import { isOpencodeCliInstalled, OPENCODE_GO_MODEL_ID } from './opencode-go.js'
 import {
@@ -133,6 +143,7 @@ export class StudioService {
 
   constructor(private readonly deps: StudioServiceDeps) {
     this.logger = deps.logger ?? { info: () => {}, warn: () => {}, error: () => {} }
+    ensureStudioSessionPermissionSchema(deps.db)
     this.journal = new ConversationJournal(deps.db, deps.events)
     this.worker = new StudioGenerationWorker({
       db: deps.db,
@@ -153,8 +164,13 @@ export class StudioService {
   }
 
   start(): void {
+    ensureStudioSessionPermissionSchema(this.db)
     seedStudioCatalog(this.db)
     this.worker.start()
+  }
+
+  setToolRuntime(runtime?: StudioToolRuntimePort): void {
+    this.worker.setToolRuntime(runtime)
   }
 
   async close(): Promise<void> {
@@ -192,6 +208,58 @@ export class StudioService {
       'This conversation uses the Studio protocol; use the /studio endpoints.',
       { conversationId, operation, protocol: 1 },
     )
+  }
+
+  updateSessionPermission(
+    conversationId: string,
+    mode: StudioSessionPermissionMode,
+  ): { sessionPermission: StudioSessionPermissionState } {
+    const row = this.requireStudioConversation(conversationId)
+    this.requireWritable(row)
+    if (!isStudioSessionPermissionMode(mode)) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        '无效的会话权限模式。',
+        'Invalid session permission mode.',
+        { mode, allowedModes: [...STUDIO_SESSION_PERMISSION_MODES] },
+      )
+    }
+    setStudioSessionPermission(this.db, conversationId, mode)
+    this.emitConversationUpdated(conversationId)
+    return { sessionPermission: this.sessionPermissionState(conversationId) }
+  }
+
+  sessionPermissionState(conversationId: string): StudioSessionPermissionState {
+    const stored = getStudioSessionPermission(this.db, conversationId)
+    const active = this.activeGenerationFor(conversationId)
+    if (!active) {
+      return {
+        mode: stored.mode,
+        updatedAt: stored.updatedAt,
+        activeMode: null,
+        appliesToNextTurn: false,
+      }
+    }
+    const turn = this.db
+      .prepare('SELECT target_snapshot_json FROM studio_turns WHERE id = ? AND cid = ?')
+      .get(active.turn_id, conversationId) as { target_snapshot_json?: string | null } | undefined
+    const parsed = parseJson<unknown>(turn?.target_snapshot_json, {})
+    const snapshot =
+      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {}
+    const activeMode: StudioSessionPermissionMode = isStudioSessionPermissionMode(
+      snapshot.sessionPermission,
+    )
+      ? snapshot.sessionPermission
+      : 'ask'
+    return {
+      mode: stored.mode,
+      updatedAt: stored.updatedAt,
+      activeMode,
+      appliesToNextTurn: activeMode !== stored.mode,
+    }
   }
 
   async createConversation(payload: {
@@ -1464,6 +1532,7 @@ export class StudioService {
         isTerminalGeneration(latestGeneration.state) &&
         !active,
       canStopGeneration: STUDIO_FEATURES.stop && !!active,
+      sessionPermission: this.sessionPermissionState(conversationId),
       pendingReasons: this.studioPendingReasons(conversationId, activeMission, planContext),
       permissions: this.studioPermissions(members, planContext),
       planScope: this.studioPlanScope(planContext),
@@ -1813,6 +1882,9 @@ export class StudioService {
       projectIds,
       body: cleanInput.body,
       attachmentIds: attachments.map((attachment) => attachment.id),
+      sessionPermission: conversationId
+        ? getStudioSessionPermission(this.db, conversationId).mode
+        : 'ask',
     }
     return {
       input: cleanInput,
@@ -2327,6 +2399,9 @@ export class StudioService {
       body,
       intent,
       context,
+      sessionPermission: conversationId
+        ? getStudioSessionPermission(this.db, conversationId).mode
+        : 'ask',
     }
     const cleanInput: StudioInput = { ...input, body, projectIds, intent, context: context as unknown as StudioInput['context'] }
     return {

@@ -88,6 +88,17 @@ export async function createRelayApp(
     if (!request.url.startsWith('/api/') && !request.url.startsWith('/mcp')) return
     if (request.method === 'OPTIONS') return
     if (request.url.startsWith('/api/v1/health')) return
+    // The local MCP stdio bridge authenticates with an ephemeral, per-generation
+    // session token in the path (validated by the session tool gateway). It never
+    // receives the operator token and cannot reach any other API route.
+    const bridgePathname = request.url.split('?')[0] ?? request.url
+    if (
+      (request.method === 'GET' || request.method === 'POST') &&
+      /^\/api\/v1\/studio\/tool-bridge\/[A-Za-z0-9_-]{16,}\/(tools|call)$/.test(bridgePathname)
+    ) {
+      request.relayAuth = { role: 'agent', token: '' }
+      return
+    }
     const authorization = request.headers.authorization
     const headerToken =
       typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')

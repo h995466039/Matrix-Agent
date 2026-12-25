@@ -13,6 +13,8 @@ import type {
   StudioGenerationState,
   StudioInput,
   StudioSelectedTarget,
+  StudioSessionPermissionMode,
+  StudioSessionPermissionState,
   StudioTarget,
   StudioUsage,
   WorkConversationItem,
@@ -22,6 +24,7 @@ import {
   attachStudioProjects,
   branchStudioConversation,
   createStudioConversation,
+  decideStudioToolCall,
   getBootstrap,
   getConversationCollaboration,
   getConversationProjection,
@@ -35,6 +38,7 @@ import {
   stopStudioGeneration,
   submitStudioInput,
   subscribeToEvents,
+  updateStudioSessionPermission,
 } from '../api'
 import {
   errorText,
@@ -89,6 +93,12 @@ import {
   imageSupportForModel,
   validateAttachmentSend,
 } from './conversation/attachmentPolicy'
+import {
+  isStudioToolCallState,
+  normalizeSessionPermissionState,
+  permissionChangeNotice,
+  sessionPermissionMeta,
+} from './conversation/permissionModel'
 const PREFS_KEY = 'relay.studio.ui.prefs.v2'
 const DRAFTS_KEY = 'relay.studio.ui.drafts.v2'
 
@@ -364,6 +374,22 @@ function mergeItemsPreservingRecent(
   return Array.from(byId.values()).sort((left, right) => left.seq - right.seq)
 }
 
+function mergeSessionPermission(
+  current: StudioSessionPermissionState | null | undefined,
+  incoming: StudioSessionPermissionState | null | undefined,
+): StudioSessionPermissionState | undefined {
+  if (!current) return incoming ?? undefined
+  if (!incoming) return current
+  const currentAt = current.updatedAt ? Date.parse(current.updatedAt) : Number.NaN
+  const incomingAt = incoming.updatedAt ? Date.parse(incoming.updatedAt) : Number.NaN
+  // An in-flight refresh started before a local permission update may finish
+  // afterwards with an older snapshot; keep the newer server-returned state.
+  if (Number.isFinite(currentAt) && Number.isFinite(incomingAt) && currentAt > incomingAt) {
+    return current
+  }
+  return incoming
+}
+
 function mergeProjectionPreservingRecent(
   current: ConversationProjection,
   incoming: ConversationProjection,
@@ -371,6 +397,10 @@ function mergeProjectionPreservingRecent(
   const items = mergeItemsPreservingRecent(current.items ?? [], incoming.items ?? [])
   const currentStudio = current.studio
   const incomingStudio = incoming.studio
+  const mergedPermission = mergeSessionPermission(
+    currentStudio?.sessionPermission,
+    incomingStudio?.sessionPermission,
+  )
   const studio =
     currentStudio && incomingStudio
       ? {
@@ -383,6 +413,7 @@ function mergeProjectionPreservingRecent(
             currentStudio.latestGeneration,
             incomingStudio.latestGeneration,
           ),
+          ...(mergedPermission ? { sessionPermission: mergedPermission } : {}),
         }
       : incomingStudio ?? currentStudio
   const conversation =
@@ -2288,6 +2319,153 @@ export class StudioStore {
     }
   }
 
+  setSessionPermission = async (mode: StudioSessionPermissionMode): Promise<boolean> => {
+    const cid = this.activeConversationId()
+    if (!cid) {
+      this.pushToast('无法更新会话权限', '请先打开一个已有会话。', 'warn')
+      return false
+    }
+    const meta = sessionPermissionMeta(mode)
+    try {
+      const result = await updateStudioSessionPermission(
+        cid,
+        { mode },
+        newClientKey('studio-permission'),
+      )
+      const rawState = result?.sessionPermission
+      let notice: string | null = null
+      if (rawState) {
+        const normalized = normalizeSessionPermissionState(rawState)
+        notice = permissionChangeNotice(normalized)
+        if (this.state.projections[cid]?.studio) {
+          this.projectionEventEpoch.set(cid, (this.projectionEventEpoch.get(cid) ?? 0) + 1)
+          this.set((state) => {
+            const current = state.projections[cid]
+            if (!current?.studio) return {}
+            return {
+              projections: {
+                ...state.projections,
+                [cid]: {
+                  ...current,
+                  studio: {
+                    ...current.studio,
+                    sessionPermission: normalized,
+                  },
+                },
+              },
+            }
+          })
+        } else {
+          await this.refreshProjection(cid)
+        }
+      } else {
+        const fresh = await this.refreshProjection(cid)
+        notice = permissionChangeNotice(fresh?.studio?.sessionPermission)
+      }
+      const detail =
+        notice ?? (meta.warning ? '所有会话工具将自动执行，不再逐次确认。' : undefined)
+      this.pushToast(
+        `会话权限已更新为 ${meta.label}`,
+        detail,
+        meta.warning ? 'warn' : 'ok',
+      )
+      return true
+    } catch (error) {
+      const message = errorText(error)
+      this.pushToast('会话权限更新失败', message, 'error')
+      return false
+    }
+  }
+
+  private applyToolCallDecision(
+    conversationId: string,
+    callId: string,
+    decision: 'approve' | 'deny',
+    rawToolCall: unknown,
+  ): void {
+    const record = payloadRecord(rawToolCall)
+    if (typeof record.id === 'string' && record.id && record.id !== callId) return
+    const nextState = isStudioToolCallState(record.state) ? record.state : null
+    if (!nextState || nextState === 'awaiting_approval') return
+    const rawDecision = typeof record.decision === 'string' ? record.decision : ''
+    const resolvedDecision: 'approved' | 'denied' | 'auto' =
+      rawDecision === 'approved' || rawDecision === 'denied' || rawDecision === 'auto'
+        ? rawDecision
+        : decision === 'approve'
+          ? 'approved'
+          : 'denied'
+    const decidedAt = new Date().toISOString()
+    this.set((state) => {
+      const current = state.projections[conversationId]
+      if (!current) return {}
+      let changed = false
+      const items = (current.items ?? []).map((item) => {
+        if (item.sourceType !== 'studio_tool') return item
+        const payload = payloadRecord(item.payload)
+        if (payload.callId !== callId) return item
+        changed = true
+        return {
+          ...item,
+          updatedAt: decidedAt,
+          payload: {
+            ...payload,
+            state: nextState,
+            decision: resolvedDecision,
+            decidedAt,
+          },
+        }
+      })
+      if (!changed) return {}
+      return {
+        projections: {
+          ...state.projections,
+          [conversationId]: { ...current, items },
+        },
+      }
+    })
+  }
+
+  decideToolCall = async (
+    callId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ): Promise<boolean> => {
+    const cid = this.activeConversationId()
+    if (!cid || !callId) {
+      this.pushToast('无法处理工具调用', '当前没有可审批的会话或工具调用。', 'warn')
+      return false
+    }
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+    try {
+      const result = await decideStudioToolCall(
+        cid,
+        callId,
+        { decision, ...(trimmedReason ? { reason: trimmedReason } : {}) },
+        newClientKey('studio-tool-decision'),
+      )
+      this.applyToolCallDecision(cid, callId, decision, result?.toolCall)
+      await this.refreshProjection(cid)
+      this.pushToast(
+        decision === 'approve' ? '已批准工具调用' : '已拒绝工具调用',
+        decision === 'approve'
+          ? '工具将继续执行，状态与结果会实时更新。'
+          : '已拒绝本次工具调用，不会执行该操作。',
+        decision === 'approve' ? 'ok' : 'info',
+      )
+      return true
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        await this.refreshProjection(cid)
+      }
+      this.pushToast(
+        decision === 'approve' ? '批准失败' : '拒绝失败',
+        errorText(error),
+        'error',
+      )
+      return false
+    }
+  }
+
   attachProjectsChecked = async (
     projectIds: string[],
     purpose = '用户在会话中明确选择加入项目',
@@ -2477,6 +2655,8 @@ export class StudioStore {
     branchConversation: this.branchConversation,
     stopGeneration: this.stopGeneration,
     regenerate: this.regenerate,
+    setSessionPermission: this.setSessionPermission,
+    decideToolCall: this.decideToolCall,
     attachProjects: this.attachProjects,
     setBenchTab: this.setBenchTab,
     toggleBench: this.toggleBench,

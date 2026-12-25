@@ -68,7 +68,10 @@ import type {
   StudioReasoningEffort,
   StudioReceipt,
   StudioSelectedTarget,
+  StudioSessionPermissionMode,
+  StudioSessionPermissionState,
   StudioTarget,
+  StudioToolCallState,
   StudioUsage,
 } from './types'
 
@@ -1724,6 +1727,39 @@ export function reconcileStudioGeneration(
 ): Promise<{ generation: StudioGeneration }> {
   return request(
     `/studio/conversations/${encodeURIComponent(conversationId)}/generations/${encodeURIComponent(generationId)}/reconcile`,
+    {
+      method: 'POST',
+      headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export function updateStudioSessionPermission(
+  conversationId: string,
+  payload: { mode: StudioSessionPermissionMode },
+  idempotencyKey?: string,
+): Promise<{ sessionPermission: StudioSessionPermissionState }> {
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/session-permission`,
+    {
+      method: 'PATCH',
+      headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
+export function decideStudioToolCall(
+  conversationId: string,
+  callId: string,
+  payload: { decision: 'approve' | 'deny'; reason?: string },
+  idempotencyKey?: string,
+): Promise<{
+  toolCall: { id: string; state: StudioToolCallState; decision: 'approved' | 'denied' | null }
+}> {
+  return request(
+    `/studio/conversations/${encodeURIComponent(conversationId)}/tool-calls/${encodeURIComponent(callId)}/decision`,
     {
       method: 'POST',
       headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },

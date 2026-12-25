@@ -3,6 +3,8 @@
 `matrix` 是 Agent IDE 当前阶段的最小 CLI 对齐实现：零新增依赖、Node 24+ ESM，只通过现有 Matrix 控制面 REST API 工作，不绕过鉴权、不伪造数据、不调用真实云模型。用于供给脚本、Agent 与 CI 快速查询状态、管理项目、发起 Studio 对话/任务、处理审批与只读检查 Git/工作树/自动化。
 
 > **第六阶段 CLI 范围**：未新增 CLI 命令或选项。Forge（系统 `gh`/`glab` 检测、只读 Issue/Checks、显式确认后创建 PR/MR 及回退链接）、本地并行工作树列表/创建/受控删除与终端选定工作树、QuickSwitch 全局搜索/导航、SSH 远程项目/工作树任务运行（`pi`/`dsh`/`opencode`/`git`/`shell` 白名单、流式输出、取消、退出状态）均为桌面工作台/现有 HTTP API 能力，不在 `matrix` 子命令范围。
+>
+> **第七阶段 CLI 范围**：同样未新增任何 CLI 命令或选项。会话级权限（`PATCH /api/v1/studio/conversations/:id/session-permission`）、AI 会话工具调用时间线与审批决定（`POST /api/v1/studio/conversations/:id/tool-calls/:callId/decision`）以及本地工具网关桥（`/api/v1/studio/tool-bridge/:token/tools|call`）仅通过桌面工作台/现有 REST API 提供，不在 `matrix` 子命令范围；`matrix` 不能修改会话权限，也不能批准或拒绝 AI 工具调用。只有 OpenCode Go 会话实际调用这些工具，演示/HTTP 文本模型与 PI/DSH 工程任务流程不变。
 
 ## 安装与运行
 
@@ -33,7 +35,7 @@ matrix --help
 - 也可以直接运行 `relay\node\node.exe relay\cli\bin\matrix.mjs --help`。
 - 随包 CLI 文件位于 `relay\cli\bin\matrix.mjs`、`relay\cli\cli\`、`relay\cli\package.json` 与 `relay\cli\docs\STUDIO_CLI.zh-CN.md`，不包含仓库 `node_modules`、根 `package.json` 或测试。
 - 启动便携桌面应用后，CLI 默认连接 `http://127.0.0.1:4080`；可用 `--base-url` 或 `MATRIX_API_BASE` 指向其它地址。鉴权使用 `--token` 或环境变量 `MATRIX_API_TOKEN`（其次 `RELAY_AUTH_TOKEN`）；Token 不会打印或写入包内文件，请勿保存在共享脚本或日志中。
-- `matrix.cmd` 与内置 Node 只运行下述现有子命令；第六阶段新增的 Forge、本地工作树写入、QuickSwitch 全局搜索/导航与 SSH 远程任务运行没有对应 CLI 命令。
+- `matrix.cmd` 与内置 Node 只运行下述现有子命令；第六阶段新增的 Forge、本地工作树写入、QuickSwitch 全局搜索/导航与 SSH 远程任务运行，以及第七阶段新增的会话权限与 AI 会话工具调用/审批都没有对应 CLI 命令。
 
 ## 全局选项与环境变量
 
@@ -152,6 +154,8 @@ node bin/matrix.mjs chat --target engine:eng-pi@1 --body "你好" --json
 ```
 
 > 测试使用本地 HTTP mock 覆盖提交、轮询、流式、失败与超时，不调用真实云模型。真实回答取决于本机 Studio 目录中已配置且可用的目标/引擎与凭据。
+>
+> 第七阶段说明：通过 CLI 新建的会话首条输入固定按 `ask` 执行；`chat` 不提供修改会话权限或处理 AI 工具调用审批的选项，需在桌面工作台或调用对应 REST API 完成（仅 operator 可操作，OpenCode Go 会话才会实际调用工具）。
 
 ### `task`
 
@@ -226,7 +230,7 @@ node bin/matrix.mjs project-actions read --conversation CNV... --action ACT... -
 
 ## 能力边界与未实现能力
 
-- **只读/最小对齐范围**：`automations` 与 `project-actions` 仅实现只读；`worktrees` 仅读取会话绑定/尝试或 SSH 主机工作树列表；`git` 仅只读 `status/diff/history`。不提供本地工作树创建/删除、Git 写操作、自动化写入或审批代批伪造。第六阶段能力均不在 CLI 子命令范围：Forge（`gh`/`glab` 检测、Issue/Checks 只读、显式确认后创建 PR/MR 与回退链接）、QuickSwitch 全局搜索与导航、SSH 远程项目/工作树任务运行（含流式输出、取消与退出状态）以及桌面端 remote 项目登记/校验/修改/删除、只读 Git 远端卡与交接包 compare/PR 链接仅在桌面工作台提供；CLI 也不执行本地任务调度、push、合并或创建 PR/MR、联网探测。
+- **只读/最小对齐范围**：`automations` 与 `project-actions` 仅实现只读；`worktrees` 仅读取会话绑定/尝试或 SSH 主机工作树列表；`git` 仅只读 `status/diff/history`。不提供本地工作树创建/删除、Git 写操作、自动化写入或审批代批伪造。第六阶段能力均不在 CLI 子命令范围：Forge（`gh`/`glab` 检测、Issue/Checks 只读、显式确认后创建 PR/MR 与回退链接）、QuickSwitch 全局搜索与导航、SSH 远程项目/工作树任务运行（含流式输出、取消与退出状态）以及桌面端 remote 项目登记/校验/修改/删除、只读 Git 远端卡与交接包 compare/PR 链接仅在桌面工作台提供；CLI 也不执行本地任务调度、push、合并或创建 PR/MR、联网探测。第七阶段同样没有新增 CLI 命令：会话级权限切换、AI 会话工具调用与“等待批准”决定仅在桌面工作台/REST API 提供，CLI 不暴露会话权限或工具审批入口，也不提供 `full_access` 开关。
 - **审批**：`approvals decide` 只能处理服务端存在的审批；`approvals authorize` 必须拿到会话投影中的真实方案摘要，或由调用方显式提供 `--digest`；不会绕过计划依赖/契约校验。
 - **流式**：不使用直连 SSE，而是轮询会话投影（默认 250ms）并按回答正文增量打印；`--timeout` 防止无限等待。会话生成失败会显示服务端真实错误并返回非 0。
 - **目标解析**：默认 `chat` 目标为目录中的 `model:mdl-chat`（若不存在则取首个支持 reply 的目标）；`task` 必须提供 `--engine` 或 `--target`。目录中没有的目标会明确报错，不会伪造目标或回退到云模型。
@@ -244,4 +248,4 @@ npm run test:cli
 node --test "tests/cli/*.test.mjs"
 ```
 
-打包时的暂存与便携包生成由 `scripts/prepare-desktop.mjs` 与 `scripts/package-portable-desktop.mjs` 完成（共享布局与 `matrix.cmd` 生成逻辑在 `scripts/portable-cli-layout.mjs`）；关联测试见 `tests/cli/portable-cli.test.mjs`。已存在的旧构建产物（如 `release-0.2.0-rc2`）未包含内置 CLI 或第六阶段桌面能力，需重新执行准备与打包。
+打包时的暂存与便携包生成由 `scripts/prepare-desktop.mjs` 与 `scripts/package-portable-desktop.mjs` 完成（共享布局与 `matrix.cmd` 生成逻辑在 `scripts/portable-cli-layout.mjs`）；关联测试见 `tests/cli/portable-cli.test.mjs`。已存在的旧构建产物（如 `release-0.2.0-rc2`）未包含内置 CLI、第六阶段桌面能力或第七阶段会话权限/AI 会话工具调用，需重新执行准备与打包；当前源码的第七阶段能力不会自动进入历史 `RC2`/`agent-ide-09` 等便携包。

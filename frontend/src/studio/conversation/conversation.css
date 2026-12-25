@@ -3425,3 +3425,746 @@ button.conv-under-chip[aria-expanded='true'] {
 :root[data-reduce-motion] .conv-activity[open] > .conv-log {
   animation: none !important;
 }
+
+/* ---------- Session permission picker & Studio tool-call cards ---------- */
+
+.conv-perm-dd {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+button.conv-under-chip.conv-perm-chip {
+  flex: 0 1 auto;
+  max-width: 156px;
+  padding: 4px 6px;
+  border: 1px solid color-mix(in srgb, var(--line) 86%, transparent);
+  background: light-dark(#f2f5f8, #181c20);
+  color: var(--text);
+  font-weight: 500;
+  transition:
+    background-color 0.16s var(--ease),
+    border-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+button.conv-under-chip.conv-perm-chip:hover:not(:disabled),
+button.conv-under-chip.conv-perm-chip[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+button.conv-under-chip.conv-perm-chip.is-accept-edits svg:first-child {
+  color: var(--blue);
+}
+
+button.conv-under-chip.conv-perm-chip.is-approve-for-me svg:first-child {
+  color: var(--accent);
+}
+
+button.conv-under-chip.conv-perm-chip.is-full {
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--line));
+  background: color-mix(in srgb, var(--warn) 11%, light-dark(#f2f5f8, #181c20));
+  color: var(--warn);
+}
+
+button.conv-under-chip.conv-perm-chip.is-full svg {
+  color: var(--warn);
+}
+
+button.conv-under-chip.conv-perm-chip.is-full:hover:not(:disabled),
+button.conv-under-chip.conv-perm-chip.is-full[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--warn) 66%, var(--line));
+  background: color-mix(in srgb, var(--warn) 17%, light-dark(#f2f5f8, #181c20));
+  color: var(--warn);
+}
+
+.conv-perm-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-perm-chip .conv-perm-short {
+  display: none;
+}
+
+.conv-under-dd > .conv-pop.conv-pop--permission {
+  width: min(332px, calc(100vw - 24px));
+  min-width: min(276px, calc(100vw - 24px));
+  max-width: min(340px, calc(100vw - 24px));
+  max-height: min(440px, 72vh);
+}
+
+.conv-pop--permission .conv-pop-title {
+  padding: 4px 8px 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.conv-pop .conv-pop-item--permission {
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 0;
+  padding: 7px 8px;
+  white-space: normal;
+}
+
+.conv-pop .conv-pop-item--permission .conv-pop-item-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.conv-perm-option-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.conv-pop .conv-pop-item--permission.is-accept-edits .conv-perm-option-icon {
+  color: var(--blue);
+}
+
+.conv-pop .conv-pop-item--permission.is-approve-for-me .conv-perm-option-icon {
+  color: var(--accent);
+}
+
+.conv-pop .conv-pop-item--permission.is-full {
+  background: color-mix(in srgb, var(--warn) 5%, transparent);
+}
+
+.conv-pop .conv-pop-item--permission.is-full .conv-pop-item-name,
+.conv-pop .conv-pop-item--permission.is-full .conv-perm-option-icon {
+  color: var(--warn);
+}
+
+.conv-pop .conv-pop-item--permission.is-full:hover:not(:disabled),
+.conv-pop .conv-pop-item--permission.is-full:focus-visible {
+  background: color-mix(in srgb, var(--warn) 11%, var(--panel));
+  color: var(--fg);
+}
+
+.conv-pop .conv-pop-item--permission.is-full[aria-checked='true'] {
+  background: color-mix(in srgb, var(--warn) 11%, transparent);
+}
+
+.conv-pop .conv-pop-item--permission.is-full[aria-checked='true'] .conv-check {
+  color: var(--warn);
+}
+
+.conv-pop .conv-pop-item--permission:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.conv-perm-warn-tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--warn) 44%, var(--line));
+  border-radius: 999px;
+  color: var(--warn);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.conv-pop-perm-note {
+  flex: none;
+  margin: 5px 4px 2px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--blue) 30%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  padding: 0 0 8px;
+}
+
+.conv-toolcall-node {
+  flex: none;
+  margin-top: calc((var(--step, 38px) - var(--node, 26px)) / 2);
+  transition:
+    color 0.16s var(--ease),
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease);
+}
+
+.conv-toolcall-node.is-read {
+  color: var(--muted);
+}
+
+.conv-toolcall-node.is-edit {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 40%, var(--line));
+}
+
+.conv-toolcall-node.is-create {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--line));
+}
+
+.conv-toolcall-node.is-execute {
+  color: var(--lilac);
+  border-color: color-mix(in srgb, var(--lilac) 40%, var(--line));
+}
+
+.conv-toolcall-node.is-destructive {
+  color: var(--danger, #e06c75);
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 48%, var(--line));
+}
+
+.conv-toolcall[data-tool-state='awaiting_approval'] .conv-toolcall-node {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 52%, var(--line));
+  background: color-mix(in srgb, var(--warn) 12%, light-dark(#fff, #1a1e22));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 10%, transparent);
+}
+
+.conv-toolcall[data-tool-state='running'] .conv-toolcall-node {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: light-dark(#eef8df, #232c1c);
+}
+
+.conv-toolcall[data-tool-state='completed'] .conv-toolcall-node {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
+}
+
+.conv-toolcall[data-tool-state='failed'] .conv-toolcall-node {
+  color: var(--danger, #e06c75);
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 48%, var(--line));
+}
+
+.conv-toolcall[data-tool-state='denied'] .conv-toolcall-node {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+
+.conv-toolcall[data-tool-state='canceled'] .conv-toolcall-node {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.conv-toolcall-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 11px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: light-dark(#f5f7f9, #171b1f);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall[data-tool-state='awaiting_approval'] .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+  background: color-mix(in srgb, var(--warn) 6%, light-dark(#f5f7f9, #171b1f));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 10%, transparent);
+}
+
+.conv-toolcall[data-tool-state='completed'] .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--ok) 26%, var(--line));
+}
+
+.conv-toolcall[data-tool-state='failed'] .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 38%, var(--line));
+}
+
+.conv-toolcall[data-tool-state='denied'] .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--line));
+}
+
+.conv-toolcall.is-pending .conv-toolcall-card {
+  cursor: progress;
+}
+
+.conv-toolcall-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.conv-toolcall-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: 1 1 190px;
+  gap: 5px 7px;
+  min-width: 0;
+}
+
+.conv-toolcall-title {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.conv-toolcall-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.conv-toolcall-badge--state[data-state='awaiting_approval'] {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+  color: var(--warn);
+}
+
+.conv-toolcall-badge--state[data-state='running'] {
+  border-color: color-mix(in srgb, var(--blue) 38%, var(--line));
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+  color: var(--blue);
+}
+
+.conv-toolcall-badge--state[data-state='completed'] {
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--line));
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  color: var(--ok);
+}
+
+.conv-toolcall-badge--state[data-state='failed'] {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 40%, var(--line));
+  background: color-mix(in srgb, var(--danger, #e06c75) 9%, transparent);
+  color: var(--danger, #e06c75);
+}
+
+.conv-toolcall-badge--state[data-state='denied'] {
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn);
+}
+
+.conv-toolcall-badge--state[data-state='canceled'] {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.conv-toolcall-badge--category[data-category='read'] {
+  color: var(--muted);
+}
+
+.conv-toolcall-badge--category[data-category='edit'] {
+  border-color: color-mix(in srgb, var(--blue) 34%, var(--line));
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+  color: var(--blue);
+}
+
+.conv-toolcall-badge--category[data-category='create'] {
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--line));
+  background: color-mix(in srgb, var(--ok) 7%, transparent);
+  color: var(--ok);
+}
+
+.conv-toolcall-badge--category[data-category='execute'] {
+  border-color: color-mix(in srgb, var(--lilac) 34%, var(--line));
+  background: color-mix(in srgb, var(--lilac) 7%, transparent);
+  color: var(--lilac);
+}
+
+.conv-toolcall-badge--category[data-category='destructive'] {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 42%, var(--line));
+  background: color-mix(in srgb, var(--danger, #e06c75) 9%, transparent);
+  color: var(--danger, #e06c75);
+}
+
+.conv-toolcall-badge--decision {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.conv-toolcall-spinner {
+  width: 9px;
+  height: 9px;
+  border-width: 1.2px;
+}
+
+.conv-toolcall-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex: none;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.conv-toolcall-meta time {
+  font-family: var(--mono);
+}
+
+.conv-toolcall-tool {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.conv-toolcall-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--danger, #e06c75);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall-reason svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.conv-toolcall-reason[data-tone='warn'] {
+  color: var(--warn);
+}
+
+.conv-toolcall-reason[data-tone='muted'] {
+  color: var(--muted);
+}
+
+.conv-toolcall-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.conv-toolcall-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+
+.conv-toolcall-notice svg {
+  flex: none;
+}
+
+.conv-toolcall-section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.conv-toolcall-section-label {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.conv-toolcall-pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-width: 100%;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--base);
+  color: var(--text);
+  font: 11.5px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+.conv-toolcall-pre:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.conv-toolcall-muted {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.conv-toolcall-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.conv-toolcall-actions .btn {
+  gap: 5px;
+  min-height: 28px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.conv-toolcall-actions .btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.conv-toolcall-actions .btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.conv-toolcall-approve .spinner {
+  border-color: color-mix(in srgb, var(--action-fg) 35%, transparent);
+  border-top-color: var(--action-fg);
+  border-right-color: var(--action-fg);
+}
+
+.conv-toolcall-actions .conv-toolcall-deny {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 36%, var(--line));
+  background: transparent;
+  color: var(--danger, #e06c75);
+}
+
+.conv-toolcall-actions .conv-toolcall-deny:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 56%, var(--line));
+  background: color-mix(in srgb, var(--danger, #e06c75) 10%, transparent);
+  color: var(--danger, #e06c75);
+}
+
+.conv-toolcall-deny .spinner {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 35%, transparent);
+  border-top-color: var(--danger, #e06c75);
+  border-right-color: var(--danger, #e06c75);
+}
+
+.conv-toolcall-details {
+  min-width: 0;
+}
+
+.conv-toolcall-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  min-height: 0;
+  padding: 2px 4px 2px 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.conv-toolcall-details > summary:hover {
+  background: none;
+  color: var(--fg);
+}
+
+.conv-toolcall-details > summary svg {
+  transition: transform 0.18s var(--ease);
+}
+
+.conv-toolcall-details[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.conv-toolcall-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 5px;
+}
+
+.conv-toolcall-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger, #e06c75) 36%, var(--line));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger, #e06c75) 7%, transparent);
+  color: var(--danger, #e06c75);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall-error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.conv-toolcall-kv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.conv-toolcall-kv > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.conv-toolcall-kv dt {
+  color: var(--muted);
+}
+
+.conv-toolcall-kv dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.conv-toolcall-kv code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+@container (max-width: 560px) {
+  .conv-toolcall {
+    gap: 9px;
+  }
+
+  .conv-toolcall-actions .btn {
+    min-height: 30px;
+  }
+}
+
+@container (max-width: 420px) {
+  button.conv-under-chip.conv-perm-chip {
+    max-width: 108px;
+    padding-inline: 5px;
+  }
+
+  .conv-perm-chip .conv-perm-full {
+    display: none;
+  }
+
+  .conv-perm-chip .conv-perm-short {
+    display: inline;
+  }
+
+  .conv-under-dd > .conv-pop.conv-pop--permission {
+    left: 0;
+    width: min(324px, calc(100vw - 20px));
+    min-width: min(260px, calc(100vw - 20px));
+    max-width: min(324px, calc(100vw - 20px));
+  }
+
+  .conv-toolcall {
+    gap: 8px;
+  }
+
+  .conv-toolcall-card {
+    padding: 8px 9px 9px;
+  }
+
+  .conv-toolcall-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+  }
+
+  .conv-toolcall-heading {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .conv-toolcall-meta {
+    justify-content: flex-start;
+  }
+
+  .conv-toolcall-actions .btn {
+    flex: 1 1 0;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .conv-toolcall-pre {
+    max-height: 180px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.conv-under-chip.conv-perm-chip,
+  .conv-toolcall-node,
+  .conv-toolcall-details > summary svg,
+  .conv-toolcall-actions .btn {
+    transition: none !important;
+  }
+
+  .conv-toolcall .spinner {
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] button.conv-under-chip.conv-perm-chip,
+:root[data-reduce-motion] .conv-toolcall-node,
+:root[data-reduce-motion] .conv-toolcall-details > summary svg,
+:root[data-reduce-motion] .conv-toolcall-actions .btn {
+  transition: none !important;
+}
+
+:root[data-reduce-motion] .conv-toolcall .spinner {
+  animation: none !important;
+}

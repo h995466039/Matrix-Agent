@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { ApiError } from '../errors.js'
+import { ApiError, type ErrorCode } from '../errors.js'
 import { nowIso, sha256 } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { StudioRef } from '../types/studio.js'
@@ -85,6 +85,12 @@ const attachProjectsSchema = z
     expectedConversationRevision: z.coerce.number().int().nonnegative(),
     projectIds: z.array(z.string().trim().min(1).max(128)).min(1).max(20),
     purpose: z.string().trim().min(1).max(2000),
+  })
+  .strict()
+
+const sessionPermissionSchema = z
+  .object({
+    mode: z.enum(['ask', 'accept_edits', 'approve_for_me', 'full_access']),
   })
   .strict()
 
@@ -273,6 +279,22 @@ export function registerStudioRoutes(
     return withStudioIdempotency(request, reply, services, 200, () => {
       const body = parseWith(attachProjectsSchema, request.body)
       return studio.attachProjects(id, body)
+    })
+  })
+
+  app.patch(`${prefix}/studio/conversations/:id/session-permission`, async (request, reply) => {
+    if (request.relayAuth?.role === 'agent') {
+      throw new ApiError(
+        403,
+        'FORBIDDEN' as ErrorCode,
+        '受限的 Agent Token 不能修改会话权限。',
+        'A restricted agent token cannot change session permissions.',
+      )
+    }
+    const { id } = request.params as { id: string }
+    return withStudioIdempotency(request, reply, services, 200, () => {
+      const body = parseWith(sessionPermissionSchema, request.body)
+      return studio.updateSessionPermission(id, body.mode)
     })
   })
 

@@ -3,6 +3,7 @@ import type {
   StudioModelDescriptor,
   StudioReasoningEffort,
   StudioSelectedTarget,
+  StudioSessionPermissionMode,
   StudioUsage,
 } from '../types/studio.js'
 
@@ -11,6 +12,15 @@ export interface ReplyAdapterAttachment {
   mime: string
   filename?: string
   bytes: Uint8Array
+}
+
+/**
+ * Ephemeral MCP bridge session for one Studio generation. The endpoint embeds
+ * an opaque per-generation token and must never be logged or persisted.
+ */
+export interface ReplyAdapterToolSession {
+  endpoint: string
+  permissionMode: StudioSessionPermissionMode
 }
 
 export interface ReplyAdapterRequest {
@@ -33,6 +43,8 @@ export interface ReplyAdapterRequest {
   roleInstructions?: string
   reasoningEffort?: StudioReasoningEffort | null
   attachments?: ReplyAdapterAttachment[]
+  /** Present only for engines that expose the Studio session MCP tools. */
+  toolSession?: ReplyAdapterToolSession
 }
 
 export const MAX_ROLE_INSTRUCTIONS_CHARS = 4000

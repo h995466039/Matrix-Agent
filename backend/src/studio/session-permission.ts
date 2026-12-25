@@ -1,0 +1,67 @@
+import type { RelayDatabase } from '../db.js'
+import type { StudioSessionPermissionMode } from '../types/studio.js'
+import { nowIso } from '../util.js'
+
+export const STUDIO_SESSION_PERMISSION_MODES: readonly StudioSessionPermissionMode[] = [
+  'ask',
+  'accept_edits',
+  'approve_for_me',
+  'full_access',
+]
+
+export interface StudioSessionPermissionRecord {
+  mode: StudioSessionPermissionMode
+  updatedAt: string | null
+}
+
+export function ensureStudioSessionPermissionSchema(db: RelayDatabase): void {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS studio_session_permissions (
+  cid TEXT PRIMARY KEY REFERENCES work_conversations(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK(mode IN ('ask','accept_edits','approve_for_me','full_access')),
+  updated_at TEXT NOT NULL
+);
+`)
+}
+
+export function isStudioSessionPermissionMode(value: unknown): value is StudioSessionPermissionMode {
+  return (
+    typeof value === 'string' &&
+    (STUDIO_SESSION_PERMISSION_MODES as readonly string[]).includes(value)
+  )
+}
+
+export function getStudioSessionPermission(
+  db: RelayDatabase,
+  cid: string,
+): StudioSessionPermissionRecord {
+  const row = db
+    .prepare('SELECT mode, updated_at FROM studio_session_permissions WHERE cid = ?')
+    .get(cid) as { mode?: unknown; updated_at?: unknown } | undefined
+  if (!row || !isStudioSessionPermissionMode(row.mode)) {
+    return { mode: 'ask', updatedAt: null }
+  }
+  return {
+    mode: row.mode,
+    updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
+  }
+}
+
+export function setStudioSessionPermission(
+  db: RelayDatabase,
+  cid: string,
+  mode: StudioSessionPermissionMode,
+): StudioSessionPermissionRecord {
+  if (!isStudioSessionPermissionMode(mode)) {
+    throw new Error(`Invalid Studio session permission mode: ${String(mode)}`)
+  }
+  const updatedAt = nowIso()
+  db.prepare(
+    `INSERT INTO studio_session_permissions(cid, mode, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(cid) DO UPDATE SET
+       mode = excluded.mode,
+       updated_at = excluded.updated_at`,
+  ).run(cid, mode, updatedAt)
+  return { mode, updatedAt }
+}

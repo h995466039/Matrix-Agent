@@ -7,6 +7,7 @@ import type {
   StudioContextMode,
   StudioIntent,
   StudioReasoningEffort,
+  StudioSessionPermissionMode,
   StudioTarget,
   StudioTiming,
   WorkConversationListItem,
@@ -150,6 +151,12 @@ export interface StudioActions {
   ) => Promise<string | null>
   stopGeneration: () => Promise<void>
   regenerate: (generationId?: string) => Promise<void>
+  setSessionPermission: (mode: StudioSessionPermissionMode) => Promise<boolean>
+  decideToolCall: (
+    callId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ) => Promise<boolean>
   attachProjects: (projectIds: string[], purpose?: string) => Promise<void>
   setBenchTab: (tab: BenchTab) => void
   toggleBench: (force?: boolean) => void

@@ -8,6 +8,50 @@
 export type StudioTargetKind = 'model' | 'engine' | 'agent' | 'bot' | 'team'
 export type StudioRoute = 'reply' | 'task'
 export type StudioAgentPermission = 'read' | 'ask' | 'workspace'
+/**
+ * Per-conversation tool permission, aligned with Orca chat permission modes.
+ * Distinct from StudioAgentPermission (the Agent profile's task policy).
+ */
+export type StudioSessionPermissionMode =
+  | 'ask'
+  | 'accept_edits'
+  | 'approve_for_me'
+  | 'full_access'
+export type StudioToolCallCategory = 'read' | 'edit' | 'create' | 'execute' | 'destructive'
+export type StudioToolCallState =
+  | 'awaiting_approval'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'denied'
+  | 'canceled'
+export interface StudioSessionPermissionState {
+  /** Effective permission for the next turn. A change applies before the next message. */
+  mode: StudioSessionPermissionMode
+  updatedAt: string | null
+  /** Permission frozen on the currently running generation, when one exists. */
+  activeMode: StudioSessionPermissionMode | null
+  /** True while an active generation keeps an older frozen permission. */
+  appliesToNextTurn: boolean
+}
+export interface StudioToolCallPayload {
+  callId: string
+  name: string
+  tool: string
+  title: string
+  category: StudioToolCallCategory
+  state: StudioToolCallState
+  permissionMode: StudioSessionPermissionMode
+  approvalRequired: boolean
+  decision: 'approved' | 'denied' | 'auto' | null
+  summary: string
+  argsPreview: string
+  resultPreview?: string
+  error?: { code: string; message: string }
+  durationMs?: number
+  decidedAt?: string | null
+  finishedAt?: string | null
+}
 export type StudioIntent = 'auto' | 'ask' | 'inspect' | 'plan'
 export type StudioReplyIntent = 'ask' | 'plan'
 export type StudioReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
@@ -278,6 +322,7 @@ export interface StudioView {
   canAttachProjects: boolean
   canRegenerate: boolean
   canStopGeneration: boolean
+  sessionPermission: StudioSessionPermissionState
   pendingReasons: Array<'authorize' | 'decision' | 'failure' | 'recovery' | 'delivery'>
   permissions: Array<{
     projectId: string

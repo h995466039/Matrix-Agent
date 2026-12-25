@@ -4,7 +4,12 @@ import type { EventBus } from '../events.js'
 import type { ConversationJournal } from '../work-conversation/store.js'
 import { mapConversation, type ConversationRow } from '../work-conversation/store.js'
 import { makeId, nowIso, parseJson } from '../util.js'
-import type { StudioSelectedTarget, StudioTargetKind, StudioUsage } from '../types/studio.js'
+import type {
+  StudioSelectedTarget,
+  StudioSessionPermissionMode,
+  StudioTargetKind,
+  StudioUsage,
+} from '../types/studio.js'
 import {
   FixtureReplyAdapter,
   OpenAICompatibleReplyAdapter,
@@ -26,6 +31,7 @@ import {
   OpenCodeGoReplyAdapter,
 } from './opencode-go-adapter.js'
 import type { GenerationRow, TurnRow } from './rows.js'
+import type { StudioToolRuntimePort } from './session-tools/contract.js'
 import { redactRuntimeText } from '../logs.js'
 
 interface StudioLogger {
@@ -45,6 +51,7 @@ export interface WorkerDeps {
   dataDir?: string
   providerTimeoutMs?: number
   providerMaxRetries?: number
+  toolRuntime?: StudioToolRuntimePort
 }
 
 const LEASE_MS = 60_000
@@ -66,6 +73,7 @@ export class StudioGenerationWorker {
   private readonly dataDir: string | undefined
   private readonly providerTimeoutMs: number | undefined
   private readonly providerMaxRetries: number | undefined
+  private toolRuntime: StudioToolRuntimePort | undefined
   private readonly active = new Map<string, Promise<void>>()
   private readonly controllers = new Map<string, AbortController>()
   private readonly launched = new Set<string>()
@@ -81,6 +89,11 @@ export class StudioGenerationWorker {
     this.dataDir = deps.dataDir
     this.providerTimeoutMs = deps.providerTimeoutMs
     this.providerMaxRetries = deps.providerMaxRetries
+    this.toolRuntime = deps.toolRuntime
+  }
+
+  setToolRuntime(runtime: StudioToolRuntimePort | undefined): void {
+    this.toolRuntime = runtime
   }
 
   get db(): RelayDatabase {
@@ -207,6 +220,8 @@ export class StudioGenerationWorker {
     const controller = new AbortController()
     this.controllers.set(generationId, controller)
     let accumulated = ''
+    let toolSessionToken: string | undefined
+    let toolSessionRuntime: StudioToolRuntimePort | undefined
     const updateFromDelta = async (chunk: string): Promise<void> => {
       const current = this.generationRow(generationId)
       if (!current) throw abortError()
@@ -280,6 +295,47 @@ export class StudioGenerationWorker {
         ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       }
+      const runtime = this.toolRuntime
+      if (input.model.id === OPENCODE_GO_MODEL_ID && runtime) {
+        const permissionMode = resolveSessionPermissionMode(snapshot)
+        const projectIds = resolveTurnProjectIds(this.db, turn.id, snapshot)
+        try {
+          const session = runtime.createSession({
+            generationId,
+            conversationId: generation.cid,
+            turnId: turn.id,
+            projectIds,
+            permissionMode,
+          })
+          if (
+            !session ||
+            typeof session.token !== 'string' ||
+            !session.token ||
+            typeof session.endpoint !== 'string' ||
+            !session.endpoint
+          ) {
+            throw new Error('工具运行时会话信息无效。')
+          }
+          toolSessionToken = session.token
+          toolSessionRuntime = runtime
+          request.toolSession = { endpoint: session.endpoint, permissionMode }
+        } catch (error) {
+          if (toolSessionToken && toolSessionRuntime) {
+            try {
+              toolSessionRuntime.closeSession(toolSessionToken, 'generation_finished')
+            } catch {
+              // Best-effort cleanup of a partially created tool session.
+            }
+            toolSessionToken = undefined
+            toolSessionRuntime = undefined
+          }
+          const message =
+            error instanceof Error && error.message
+              ? sanitizeMessage(error.message)
+              : '无法初始化会话工具运行时。'
+          throw new StudioGenerationFailure('TOOL_SESSION_FAILED', message, false)
+        }
+      }
       const result = await adapter.generate(request, controller.signal, updateFromDelta)
       const current = this.generationRow(generationId)
       if (!current) return
@@ -329,6 +385,14 @@ export class StudioGenerationWorker {
       }
       this.finalizeFailure(current, classifyGenerationError(error))
     } finally {
+      if (toolSessionToken && toolSessionRuntime) {
+        try {
+          toolSessionRuntime.closeSession(toolSessionToken, 'generation_finished')
+        } catch {
+          // Closing a finished generation's tool session is idempotent and
+          // must never mask the generation outcome.
+        }
+      }
       this.controllers.delete(generationId)
     }
   }
@@ -524,6 +588,48 @@ function resolveBotRoleInstructions(
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
   return trimmed ? trimmed : undefined
+}
+
+function resolveSessionPermissionMode(snapshot: TurnTargetSnapshot): StudioSessionPermissionMode {
+  const value = snapshot.sessionPermission
+  if (
+    value === 'ask' ||
+    value === 'accept_edits' ||
+    value === 'approve_for_me' ||
+    value === 'full_access'
+  ) {
+    return value
+  }
+  return 'ask'
+}
+
+function resolveTurnProjectIds(
+  db: RelayDatabase,
+  turnId: string,
+  snapshot: TurnTargetSnapshot,
+): string[] {
+  const normalized = (value: unknown): string[] => {
+    if (!Array.isArray(value)) return []
+    const ids: string[] = []
+    for (const entry of value) {
+      if (typeof entry !== 'string') continue
+      const trimmed = entry.trim()
+      if (trimmed && !ids.includes(trimmed)) ids.push(trimmed)
+    }
+    return ids
+  }
+  try {
+    const rows = db
+      .prepare(
+        'SELECT project_id FROM studio_turn_projects WHERE turn_id = ? ORDER BY position ASC',
+      )
+      .all(turnId) as Array<{ project_id?: unknown }>
+    const fromTurn = normalized(rows.map((row) => row.project_id))
+    if (fromTurn.length > 0) return fromTurn
+  } catch {
+    // Older test fixtures may not create the turn-project table.
+  }
+  return normalized(snapshot.projectIds)
 }
 
 function normalizeUsage(usage: StudioUsage | undefined, contextWindow: number | null): StudioUsage {

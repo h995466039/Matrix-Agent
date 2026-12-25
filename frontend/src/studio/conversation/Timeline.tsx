@@ -1,10 +1,13 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
+  Ban,
   Check,
   ChevronRight,
   Copy,
+  Eye,
   FileCode,
+  FilePlus2,
   FlaskConical,
   GitFork,
   History,
@@ -16,14 +19,20 @@ import {
   Paperclip,
   PencilLine,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
+  Terminal,
   Wrench,
+  X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type {
   ConversationProjection,
   StudioGenerationState,
   StudioTarget,
+  StudioToolCallCategory,
+  StudioToolCallPayload,
+  StudioToolCallState,
   StudioUsage,
   WorkConversationItem,
 } from '../../types'
@@ -45,12 +54,20 @@ import {
   asString,
   describeTargetSource,
   firstLine,
+  formatDuration,
   formatTokens,
   openCodeFailureGuide,
   OPENCODE_GO_SOURCE_LABEL,
   parseTargetAuthorRef,
   targetKindClass,
 } from './helpers'
+import {
+  parseStudioToolCallPayload,
+  sessionPermissionMeta,
+  toolCallCategoryMeta,
+  toolCallStateMeta,
+  toolDecisionLabel,
+} from './permissionModel'
 
 export interface TimelineProps {
   projection: ConversationProjection
@@ -98,10 +115,14 @@ function describeStep(item: WorkConversationItem): StepDescription {
       const tool = asString(p.tool)
       const running = p.state === 'running' || p.state === 'queued'
       const failed = p.state === 'failed' || p.state === 'error'
+      const blocked =
+        p.state === 'awaiting_approval' ||
+        p.state === 'denied' ||
+        p.state === 'canceled'
       return {
         label: tool ? `工具 · ${tool}` : '工具调用',
         icon: Wrench,
-        state: running ? 'running' : failed ? 'warn' : 'done',
+        state: running ? 'running' : failed || blocked ? 'warn' : 'done',
         summary: firstLine(asString(p.summary) || item.body || tool, 110) || '工具执行',
       }
     }
@@ -971,6 +992,304 @@ function areToolPropsEqual(
   )
 }
 
+const TOOL_CATEGORY_ICON: Record<StudioToolCallCategory, LucideIcon> = {
+  read: Eye,
+  edit: PencilLine,
+  create: FilePlus2,
+  execute: Terminal,
+  destructive: AlertTriangle,
+}
+
+const TOOL_STATE_ICON: Record<StudioToolCallState, LucideIcon | null> = {
+  awaiting_approval: ShieldAlert,
+  running: null,
+  completed: Check,
+  failed: AlertTriangle,
+  denied: Ban,
+  canceled: X,
+}
+
+function StudioToolCallCard({
+  item,
+  payload,
+  readOnly,
+}: {
+  item: WorkConversationItem
+  payload: StudioToolCallPayload
+  readOnly: boolean
+}) {
+  const actions = useStudioActions()
+  const [pending, setPending] = useState<'approve' | 'deny' | null>(null)
+  const awaiting = payload.state === 'awaiting_approval'
+  const stateMeta = toolCallStateMeta(payload.state)
+  const categoryMeta = toolCallCategoryMeta(payload.category)
+  const permissionMeta = sessionPermissionMeta(payload.permissionMode)
+  const CategoryIcon = TOOL_CATEGORY_ICON[payload.category] ?? Wrench
+  const StateIcon = TOOL_STATE_ICON[payload.state]
+  const decisionLabel = toolDecisionLabel(payload.decision)
+  const time = item.createdAt ? formatShortTime(item.createdAt) : ''
+  const duration =
+    payload.durationMs != null && Number.isFinite(payload.durationMs)
+      ? formatDuration(payload.durationMs)
+      : ''
+  const errorMessage = payload.error?.message?.trim() ?? ''
+  const errorCode = payload.error?.code?.trim() ?? ''
+  const terminalReason =
+    payload.state === 'failed'
+      ? errorMessage || '工具执行失败，未返回错误详情。'
+      : payload.state === 'denied'
+        ? errorMessage || '你拒绝了此操作，工具未执行。'
+        : payload.state === 'canceled'
+          ? errorMessage || '工具调用已取消，未完成执行。'
+          : ''
+  const reasonTone =
+    payload.state === 'failed' ? 'danger' : payload.state === 'denied' ? 'warn' : 'muted'
+  const reasonPrefix =
+    payload.state === 'failed' ? '失败原因：' : payload.state === 'denied' ? '拒绝原因：' : '取消原因：'
+  const title = payload.title || payload.name || payload.tool || '工具调用'
+  const toolName = payload.tool && payload.tool !== title ? payload.tool : ''
+
+  const decide = async (decision: 'approve' | 'deny') => {
+    if (pending !== null || readOnly) return
+    setPending(decision)
+    try {
+      await actions.decideToolCall(payload.callId, decision)
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return (
+    <div
+      className={`activity conv-toolcall${awaiting ? ' conv-toolcall--awaiting' : ''}${
+        pending ? ' is-pending' : ''
+      }`}
+      data-tool-state={payload.state}
+      data-tool-category={payload.category}
+      data-permission-mode={payload.permissionMode}
+      role="group"
+      aria-label={`工具调用：${title}，${stateMeta.label}`}
+      aria-busy={payload.state === 'running' || pending !== null}
+    >
+      <span
+        className={`tool-node conv-toolcall-node ${categoryMeta.className}`}
+        data-category={payload.category}
+        aria-hidden="true"
+      >
+        <CategoryIcon size={14} />
+      </span>
+      <div className="conv-toolcall-card">
+        <div className="conv-toolcall-head">
+          <div className="conv-toolcall-heading">
+            <strong className="conv-toolcall-title">{title}</strong>
+            <span className="conv-toolcall-badges">
+              <span
+                className={`conv-toolcall-badge conv-toolcall-badge--state ${stateMeta.className}`}
+                data-state={payload.state}
+                data-tone={stateMeta.tone}
+              >
+                {payload.state === 'running' ? (
+                  <span className="spinner conv-toolcall-spinner" aria-hidden="true" />
+                ) : StateIcon ? (
+                  <StateIcon size={11} aria-hidden="true" />
+                ) : null}
+                {stateMeta.label}
+              </span>
+              <span
+                className={`conv-toolcall-badge conv-toolcall-badge--category ${categoryMeta.className}`}
+                data-category={payload.category}
+                title={categoryMeta.description || categoryMeta.label}
+              >
+                {categoryMeta.label}
+              </span>
+              {decisionLabel ? (
+                <span
+                  className="conv-toolcall-badge conv-toolcall-badge--decision"
+                  data-decision={payload.decision ?? undefined}
+                >
+                  {decisionLabel}
+                </span>
+              ) : null}
+            </span>
+          </div>
+          <div className="conv-toolcall-meta">
+            {toolName ? <span className="conv-toolcall-tool">{toolName}</span> : null}
+            <span title={permissionMeta.description}>权限 · {permissionMeta.label}</span>
+            {duration ? <span>耗时 {duration}</span> : null}
+            {time ? <time dateTime={item.createdAt}>{time}</time> : null}
+          </div>
+        </div>
+
+        <p className="conv-toolcall-summary">{payload.summary || title}</p>
+
+        {terminalReason ? (
+          <div className="conv-toolcall-reason" data-tone={reasonTone} role="status">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>
+              {reasonPrefix}
+              {errorCode && payload.state === 'failed' ? `[${errorCode}] ` : ''}
+              {terminalReason}
+            </span>
+          </div>
+        ) : null}
+
+        {awaiting ? (
+          <div className="conv-toolcall-approval">
+            <div className="conv-toolcall-notice" role="status">
+              <ShieldAlert size={14} aria-hidden="true" />
+              <span>此操作需要你的批准</span>
+            </div>
+            {payload.argsPreview ? (
+              <div className="conv-toolcall-section">
+                <span className="conv-toolcall-section-label">参数预览</span>
+                <pre className="conv-toolcall-pre" tabIndex={0}>
+                  {payload.argsPreview}
+                </pre>
+              </div>
+            ) : (
+              <p className="conv-toolcall-muted">此工具调用没有可预览的参数。</p>
+            )}
+            <div className="conv-toolcall-actions">
+              <button
+                type="button"
+                className="btn primary conv-toolcall-approve"
+                disabled={pending !== null || readOnly}
+                aria-busy={pending === 'approve'}
+                title={
+                  readOnly
+                    ? '当前会话只读，无法审批工具调用'
+                    : '仅批准这一次工具调用，不会修改会话权限'
+                }
+                onClick={() => void decide('approve')}
+              >
+                {pending === 'approve' ? (
+                  <span className="spinner conv-toolcall-approve-spinner" aria-hidden="true" />
+                ) : (
+                  <Check size={14} aria-hidden="true" />
+                )}
+                {pending === 'approve' ? '正在批准…' : '批准一次'}
+              </button>
+              <button
+                type="button"
+                className="btn conv-toolcall-deny"
+                disabled={pending !== null || readOnly}
+                aria-busy={pending === 'deny'}
+                title={readOnly ? '当前会话只读，无法审批工具调用' : '拒绝本次工具调用'}
+                onClick={() => void decide('deny')}
+              >
+                {pending === 'deny' ? (
+                  <span className="spinner conv-toolcall-deny-spinner" aria-hidden="true" />
+                ) : (
+                  <X size={14} aria-hidden="true" />
+                )}
+                {pending === 'deny' ? '正在拒绝…' : '拒绝'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <details className="conv-toolcall-details">
+            <summary>
+              <ChevronRight size={12} aria-hidden="true" />
+              查看参数与结果
+            </summary>
+            <div className="conv-toolcall-detail-body">
+              {payload.argsPreview ? (
+                <div className="conv-toolcall-section">
+                  <span className="conv-toolcall-section-label">参数</span>
+                  <pre className="conv-toolcall-pre" tabIndex={0}>
+                    {payload.argsPreview}
+                  </pre>
+                </div>
+              ) : (
+                <span className="conv-toolcall-muted">没有参数预览。</span>
+              )}
+              {payload.resultPreview ? (
+                <div className="conv-toolcall-section">
+                  <span className="conv-toolcall-section-label">结果预览</span>
+                  <pre className="conv-toolcall-pre conv-toolcall-pre--result" tabIndex={0}>
+                    {payload.resultPreview}
+                  </pre>
+                </div>
+              ) : null}
+              {errorMessage ? (
+                <div className="conv-toolcall-error" role="status">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  <span>
+                    {errorCode ? `${errorCode}：` : ''}
+                    {errorMessage}
+                  </span>
+                </div>
+              ) : null}
+              <dl className="conv-toolcall-kv">
+                <div>
+                  <dt>工具</dt>
+                  <dd>{payload.tool || payload.name}</dd>
+                </div>
+                <div>
+                  <dt>权限</dt>
+                  <dd>{permissionMeta.label}</dd>
+                </div>
+                {duration ? (
+                  <div>
+                    <dt>耗时</dt>
+                    <dd>{duration}</dd>
+                  </div>
+                ) : null}
+                {payload.decidedAt ? (
+                  <div>
+                    <dt>决定时间</dt>
+                    <dd>{formatShortTime(payload.decidedAt)}</dd>
+                  </div>
+                ) : null}
+                {payload.finishedAt ? (
+                  <div>
+                    <dt>完成时间</dt>
+                    <dd>{formatShortTime(payload.finishedAt)}</dd>
+                  </div>
+                ) : null}
+                <div>
+                  <dt>调用 ID</dt>
+                  <dd>
+                    <code>{payload.callId}</code>
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </details>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const ToolItemRow = memo(
+  function ToolItemRow({
+    item,
+    readOnly,
+  }: {
+    item: WorkConversationItem
+    readOnly: boolean
+  }) {
+    if (item.sourceType === 'studio_tool') {
+      const payload = parseStudioToolCallPayload(item.payload)
+      if (payload) {
+        return <StudioToolCallCard item={item} payload={payload} readOnly={readOnly} />
+      }
+    }
+    return <ToolStepRow item={item} />
+  },
+  (prev, next) =>
+    prev.readOnly === next.readOnly &&
+    (prev.item === next.item ||
+      (prev.item.id === next.item.id &&
+        prev.item.itemRevision === next.item.itemRevision &&
+        prev.item.updatedAt === next.item.updatedAt &&
+        prev.item.body === next.item.body &&
+        prev.item.kind === next.item.kind &&
+        prev.item.sourceType === next.item.sourceType &&
+        prev.item.payload === next.item.payload)),
+)
+
 interface MessageRowProps {
   item: WorkConversationItem
   targets: StudioTarget[]
@@ -1145,7 +1464,7 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
         )
       } else {
         if (!toolGroup.length) toolGroupKey = `tools-${item.id}`
-        toolGroup.push(<ToolStepRow key={item.id} item={item} />)
+        toolGroup.push(<ToolItemRow key={item.id} item={item} readOnly={readOnly} />)
       }
     }
     flushTools()

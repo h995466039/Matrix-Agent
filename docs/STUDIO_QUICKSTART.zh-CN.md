@@ -4,9 +4,9 @@
 
 > 说明：本指南按当前最终实现编写。当前只支持 `openai-compatible` 协议；`anthropic`、`gemini`、`ollama` 等协议尚未接入，测试、探测、导入和解析会明确失败。下文的 `<NAME>`、`<YOUR_KEY_PLACEHOLDER>` 都是占位符，不要粘贴真实密钥到文档、仓库或设置页。HTTP 供应商主验收只验证本机回环受控兼容上游，**不是其他云厂商或第三方网关的验收/兼容承诺**；OpenCode Go 固定模型路径另有本机登录下的真实浏览器与桌面 `--app` 验收（仅 `DeepSeek V4.1 Flash`，不代表其他厂商或其他模型通过）。
 >
-> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node，不依赖系统 Node、不改 PATH）。**第六阶段未新增 CLI 命令**：Forge、工作树创建/删除、QuickSwitch 全局搜索与 SSH 远程任务运行仅桌面工作台提供；边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
+> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node，不依赖系统 Node、不改 PATH）。**第六阶段未新增 CLI 命令**：Forge、工作树创建/删除、QuickSwitch 全局搜索与 SSH 远程任务运行仅桌面工作台提供；**第七阶段同样未新增 CLI 命令**，会话权限与 AI 会话工具调用仅桌面工作台与 REST API 提供；旧 RC2 / agent-ide-09 等历史便携包不含第七阶段能力，需重新打包当前源码。边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
 
-## OpenCode Go 本机已登录路径（可选，文本普通回复，可选小文本/代码附件）
+## OpenCode Go 本机已登录路径（可选，文本普通回复 + 第七阶段会话工具）
 
 如果你本机已经登录 OpenCode Go，可以不创建 HTTP 供应商、也不在 Studio 重填 API Key，直接通过本机 OpenCode CLI 使用固定云模型：
 
@@ -17,10 +17,25 @@
 
 使用边界：
 
-- 该目标只支持**纯文本普通回复**（`reply` 路由）：可选附带**小文本/代码附件**（如 `.txt`/`.ts`/`.py`），发送时先上传到本机 Relay，附件正文会作为带标注的用户数据随**当前轮**请求发送给云端模型，后续轮次历史不包含上一轮附件正文。发送前请按云端数据边界处理代码内容；**Go 文本模型明确拒绝图片**，也不支持二进制/可执行文件、PDF/音频、超大附件，不提供工具、MCP 或技能执行能力；它不是 PI/DSH 本地工程引擎。已支持推理强度 `low`/`medium`/`high`（经 OpenCode Go 模型变体参数传递；不传则使用默认强度）。调用 OpenCode CLI 时使用受控临时工作目录，并覆盖 CLI 的 `TEMP`/`TMP`/`TMPDIR`，避免继承父进程损坏的临时路径。
-- 与 **PI/DSH 工程任务**不同：PI/DSH 走本地编码引擎的只读规划、授权与独立工作树执行，而 OpenCode Go 目标只用于普通文本对话；它也不支持工程任务路由。OpenCode CLI 不作为 Studio 工程引擎或 Agent harness 开放：只读隔离未验证，目录不提供 `eng-opencode`，设置页不提供 OPENCODE 选项，旧档案目标标记为不可用并在提交前拒绝。
-- 与 **HTTP 供应商**不同：HTTP 供应商需要你填写 OpenAI 兼容 base URL 并按第 2 节使用 `env:MATRIX_STUDIO_KEY_<NAME>` / `MATRIX_STUDIO_URL_<NAME>`，并由 Studio 直接请求 `/models` 与 `/chat/completions`；OpenCode Go 目标复用本机已登录的 OpenCode CLI，不经过这些 HTTP 配置与探测流程，也不需要 `MATRIX_STUDIO_KEY_*` 环境变量。
-- 验收边界：该固定路径已在本机既有 OpenCode Go 登录下完成真实浏览器与桌面便携版 `--app` 验证（两轮可核验回复 `1159`、`258761`，provider tokens 输入/输出为 `259/3`、`362/4`，刷新恢复真实会话且无 fixture 模板；`studio-go-03` 便携 ZIP SHA256 `c2040f901e42a17ec39e4ec9d3703e8c46885c45eb1615f63a84772f8f3f2768`）。这只证明 `DeepSeek V4.1 Flash` 固定模型在本机登录环境下的路径，**不代表其他 OpenCode Go 模型、其他厂商、其他账号/额度或全部平台通过**；实际可用性仍取决于你的 OpenCode v2 安装、登录与额度。相关回归：前端 54 项、Studio 后端 96 项通过。
+- 该目标用于 **OpenCode Go 固定模型 `DeepSeek V4.1 Flash` 的普通回复**（`reply` 路由）：可选附带**小文本/代码附件**（如 `.txt`/`.ts`/`.py`），发送时先上传到本机 Relay，附件正文会作为带标注的用户数据随**当前轮**请求发送给云端模型，后续轮次历史不包含上一轮附件正文。发送前请按云端数据边界处理代码内容；**Go 文本模型明确拒绝图片**，也不支持二进制/可执行文件、PDF/音频、超大附件。当前源码（第七阶段，需重新打包才进入便携 ZIP）已为该会话启用**会话级权限与 `studio_*` 会话工具调用**：默认「询问批准」，可真实操作当前工作台并在需要时于时间线请求批准；演示 fixture 模型与自定义 OpenAI 兼容 HTTP 文本模型仍为纯文本回复，不调用工具。它不是 PI/DSH 本地工程引擎。已支持推理强度 `low`/`medium`/`high`（经 OpenCode Go 模型变体参数传递；不传则使用默认强度）。调用 OpenCode CLI 时使用受控临时工作目录，并覆盖 CLI 的 `TEMP`/`TMP`/`TMPDIR`，避免继承父进程损坏的临时路径。
+- 与 **PI/DSH 工程任务**不同：PI/DSH 走本地编码引擎的只读规划、授权与独立工作树执行，而 OpenCode Go 目标只用于普通 reply 会话（可选会话工具调用，受本会话权限约束），不支持工程任务路由；PI/DSH 工程任务不使用该会话工具网关。OpenCode CLI 不作为 Studio 工程引擎或 Agent harness 开放：只读隔离未验证，目录不提供 `eng-opencode`，设置页不提供 OPENCODE 选项，旧档案目标标记为不可用并在提交前拒绝。
+- 与 **HTTP 供应商**不同：HTTP 供应商需要你填写 OpenAI 兼容 base URL 并按第 2 节使用 `env:MATRIX_STUDIO_KEY_<NAME>` / `MATRIX_STUDIO_URL_<NAME>`，并由 Studio 直接请求 `/models` 与 `/chat/completions`；OpenCode Go 目标复用本机已登录的 OpenCode CLI，不经过这些 HTTP 配置与探测流程，也不需要 `MATRIX_STUDIO_KEY_*` 环境变量；HTTP 供应商会话仍为纯文本回复，不调用会话工具。
+- 验收边界：该固定路径已在本机既有 OpenCode Go 登录下完成真实浏览器与桌面便携版 `--app` 验证（两轮可核验回复 `1159`、`258761`，provider tokens 输入/输出为 `259/3`、`362/4`，刷新恢复真实会话且无 fixture 模板；`studio-go-03` 便携 ZIP SHA256 `c2040f901e42a17ec39e4ec9d3703e8c46885c45eb1615f63a84772f8f3f2768`）。这只证明 `DeepSeek V4.1 Flash` 固定模型在本机登录环境下的路径，**不代表其他 OpenCode Go 模型、其他厂商、其他账号/额度或全部平台通过**；实际可用性仍取决于你的 OpenCode v2 安装、登录与额度。上述为早期固定模型路径记录（相关回归：前端 54 项、Studio 后端 96 项通过）；第七阶段会话权限与工具调用的验证见下文专节。
+
+## 会话权限与 AI 会话工具调用（第七阶段，当前源码）
+
+> 仅当本机已有 OpenCode Go（固定 `DeepSeek V4.1 Flash`）时才会实际调用工具；权限选择器对已有会话都会显示，但演示 fixture 模型、自定义 OpenAI 兼容 HTTP 文本模型以及 PI/DSH 工程任务不会调用这些会话工具。相关能力仅在桌面工作台与 REST API 提供，`matrix` CLI 未新增对应命令。
+
+- **四种会话权限**（每个 Studio 会话单独保存，默认 `ask`，新会话首条输入固定按 `ask` 执行；与 Agent 档案 `permission=read/ask/workspace` 不同，也不替代既有工程任务计划授权/只读隔离）：
+  - 询问批准 `ask`：只读工具自动执行；编辑/创建/执行/破坏性工具需人工批准。
+  - 接受编辑 `accept_edits`：只读与工作区文件编辑（edit 类）自动；创建/执行/破坏性需批准。
+  - 替我批准 `approve_for_me`：只读/编辑/创建/执行自动；破坏性（删除空间、删除文件、删除工作树、删除自动化）需批准。
+  - 完全访问 `full_access`：全部 62 个会话工具自动执行，不再逐次确认；UI 使用警示色和高风险标签，**不默认开启**。
+- **在哪里调整**：已有会话底部输入区的权限 chip 可打开菜单（新建草稿页不显示）。生成中可修改，但仅对下一条消息生效；当前运行中的生成按提交该回合时冻结的权限执行，菜单会提示“当前运行中的回复继续使用「…」，新权限将在下一条消息生效”。已取消、归档、回放或只读会话禁用。
+- **批准与审计**：需要批准的调用在时间线显示“等待批准”卡片（工具标题、类别/风险徽标、摘要、参数预览、批准一次/拒绝）；批准后真实执行并更新为运行中→完成/失败，拒绝返回 `TOOL_DENIED` 且不执行；审批默认 10 分钟超时；停止生成或关闭会话会取消未决审批（`TOOL_SESSION_CLOSED`），服务重启会把遗留等待/运行中调用标为已取消并记录 `INTERRUPTED`；重复决定返回 `409 TOOL_CALL_NOT_PENDING`。调用实时写入会话时间线（`sourceType=studio_tool`）并记录 `studio_tool_calls` 脱敏审计（不存原始敏感参数）。
+- **工具与边界**：62 个会话工具覆盖当前工作台（概览/搜索/项目/空间/会话、工作区文件、Git 与 worktree、本地命令与终端、Workflow/Automation、Browser、SSH、Forge）。所有真实操作走 Studio 既有 REST 路由/SQLite/子进程/CLI，失败如实返回，不存在假成功。工作区/Git/工作树/终端/本地命令/Forge 等按当前会话成员项目校验（非成员 `TOOL_SCOPE_DENIED`），SSH 受审批门保护。`run_command`/终端/SSH/浏览器/Forge 不是 OS 沙箱；`full_access` 仅跳过本会话工具审批，不扩大工具范围或 operator 管理接口；浏览器沿用既有 URL 策略且不把截图 base64 输入模型；SSH 远程任务仍未并入本地任务调度器。外部 MCP 服务器仍仅支持配置，不等同于本会话工具网关。旧 RC2 / agent-ide-09 等历史便携包不含本能力，当前源码需重新打包后才进入便携 ZIP。
+- **接口（REST API）**：`PATCH /api/v1/studio/conversations/:id/session-permission`（`{mode}`，需 `Idempotency-Key`，仅 operator 可改，agent token 403，不推进 conversation revision）；`POST /api/v1/studio/conversations/:id/tool-calls/:callId/decision`（`{decision:'approve'|'deny', reason?}`，需 `Idempotency-Key`）；网关桥 `/api/v1/studio/tool-bridge/:token/tools` 与 `/call` 仅接受每代临时 token，无效/关闭 token 返回 404。
+- **验证**：后端 `npm --prefix backend test`、前端 `npm --prefix frontend test`（135 项）；构建后执行 `node tests/e2e/studio-session-tools.mjs` 运行真实后端/网关/桥与浏览器 E2E（确定性 fake OpenCode CLI，覆盖权限选择器、审批冻结下一轮生效、创建协作空间、完全访问自动执行命令与创建并关联项目、拒绝无副作用、暗/浅/1440/390、重载待批准恢复、焦点与减少动效）；另有真实 OpenCode Go CLI 调用 `studio_get_overview` 的端到端验证。
 
 ---
 
@@ -324,7 +339,7 @@ npm start
 - Git 远端只读卡与 Review 交接包：读取本地 `git remote`/上游并脱敏，仅为 GitHub/GitLab/Gitea 安全地址生成 compare 与新建 PR 链接，点击时复制/打开，不自动 fetch、push、合并或创建 PR（Forge 创建 PR/MR 是独立的显式确认动作）；
 - 编辑器 Markdown 安全预览/分栏（原始 HTML 作为文本、仅允许 http(s)/mailto 链接）与 CSV/TSV 表格视图（最多 500 行 × 32 列并提示截断）；
 - 主题浅色/深色/跟随系统持久化并实时响应系统切换；桌面恢复窗口位置、大小与最大化（越界自动收敛）；
-- `matrix` CLI 入口 `node bin/matrix.mjs --help`，详见 [STUDIO_CLI.zh-CN.md](STUDIO_CLI.zh-CN.md)；重新打包后的便携包提供根 `matrix.cmd` 与内置 Node。第六阶段未新增 CLI 命令，Forge/工作树写入/QuickSwitch/SSH 远程任务仅桌面工作台可用；当前构建未签名；SSH 远程任务尚未并入本地任务调度，外部 LSP/调试器均未实现。
+- `matrix` CLI 入口 `node bin/matrix.mjs --help`，详见 [STUDIO_CLI.zh-CN.md](STUDIO_CLI.zh-CN.md)；重新打包后的便携包提供根 `matrix.cmd` 与内置 Node。第六阶段与第七阶段均未新增 CLI 命令，Forge/工作树写入/QuickSwitch/SSH 远程任务以及会话权限/AI 会话工具调用仅桌面工作台与 REST API 可用；当前构建未签名；SSH 远程任务尚未并入本地任务调度，外部 LSP/调试器均未实现。
 
 本次已接入真实请求并通过主验收的范围：
 
@@ -341,5 +356,5 @@ npm start
 - 主验收使用 **本机回环受控兼容上游**，不是任何外部厂商、云服务、代理或第三方网关的验收；不对其兼容性、配额、计费、数据合规与模型质量做保证或背书。请以实际配置后“测试连接/探测/模型探测”和真实联调结果为准。
 - 测试/探测只验证 `GET /models` 与模型 ID 存在；真实对话还依赖上游正确实现第 3.2 节的 `/chat/completions` SSE 契约。上下文窗口、视觉、推理能力字段仅作配置/展示与请求参数依据，上游真实能力与生成质量需自行确认。
 - HTTP 供应商附件只支持图片（默认 PNG/JPEG/WebP、单张 8 MiB 上限且模型启用视觉，可粘贴/拖拽上传并纯图发送），不支持任意文件、音频或 PDF；OpenCode Go 文本模型仅支持小文本/代码附件并明确拒绝图片；多模态图片理解能力取决于上游实现。
-- 对话解析只处理文本内容与 usage，不支持工具调用/函数调用等扩展协议；`reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。
-- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、Forge、MCP、工作流、自动化、QuickSwitch 等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm（可选定受控工作树），Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，以及独立的 SSH 远程任务面板：引擎白名单 `pi`/`dsh`/`opencode`/`git`（只读）/`shell`，流式输出/取消/真实退出状态；该远程任务尚未合并进本地 Studio 任务调度器，本地任务调度不会调度 SSH 远程项目/工作树）。本地并行工作树支持列表/创建/受控删除，终端可选择受控工作树；交付页 Forge 集成仅本地操作员可用，检测系统 `gh`/`glab`、只读读取 Issue/Checks、显式确认后创建 PR/MR，不保存 Token、不自动 push/merge；QuickSwitch 搜索真实会话/项目/角色/技能/编排/自动化/空间但不执行动作。`matrix` CLI 未新增第六阶段命令。当前构建未签名；外部 LSP/调试器未接入；MCP 调用、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。
+- 对话解析只处理文本内容与 usage，不支持工具调用/函数调用等扩展协议；`reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。该限制针对 HTTP 供应商的 `/chat/completions` 文本适配器；OpenCode Go 的会话工具（`studio_*`）走独立本机 MCP 桥与权限审批，不经过该 HTTP 协议。
+- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、Forge、MCP、工作流、自动化、QuickSwitch 等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm（可选定受控工作树），Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，以及独立的 SSH 远程任务面板：引擎白名单 `pi`/`dsh`/`opencode`/`git`（只读）/`shell`，流式输出/取消/真实退出状态；该远程任务尚未合并进本地 Studio 任务调度器，本地任务调度不会调度 SSH 远程项目/工作树）。本地并行工作树支持列表/创建/受控删除，终端可选择受控工作树；交付页 Forge 集成仅本地操作员可用，检测系统 `gh`/`glab`、只读读取 Issue/Checks、显式确认后创建 PR/MR，不保存 Token、不自动 push/merge；QuickSwitch 搜索真实会话/项目/角色/技能/编排/自动化/空间但不执行动作。第七阶段的会话权限与 AI 会话工具调用仅 OpenCode Go 会话真实调用（默认询问批准），演示/HTTP 文本模型仍纯文本，PI/DSH 工程任务流程不变；相关工具不是 OS 沙箱，`full_access` 不扩大工具范围或管理接口。`matrix` CLI 未新增第六阶段或第七阶段命令。当前构建未签名；外部 LSP/调试器未接入；外部 MCP 服务器调用/同步、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。旧 RC2 / agent-ide-09 等历史便携包不含第七阶段能力，需重新打包当前源码。

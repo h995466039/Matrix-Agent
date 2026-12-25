@@ -37,9 +37,11 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Paperclip,
+  PencilLine,
   Play,
   Plus,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Slash,
   Sparkles,
@@ -48,9 +50,16 @@ import {
   Workflow,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { ConversationProjection, Project, StudioTarget, StudioTargetKind } from '../../types'
+import type {
+  ConversationProjection,
+  Project,
+  StudioSessionPermissionMode,
+  StudioTarget,
+  StudioTargetKind,
+} from '../../types'
 import type { SkillItem } from '../../features/studio/p2/p2Api'
 import { fetchAttachmentContent } from '../../api'
 import { useModelCatalog, useStudio, useStudioActions, useStudioStore } from '../store'
@@ -107,6 +116,12 @@ import {
 } from './FollowUpQueue'
 import { GenerationBar, QueueStrip } from './StatusBars'
 import {
+  SESSION_PERMISSION_MODES,
+  normalizeSessionPermissionState,
+  permissionChangeNotice,
+  sessionPermissionMeta,
+} from './permissionModel'
+import {
   CONTEXT_HINT,
   CONTEXT_LABEL,
   EMPTY_DRAFT,
@@ -148,7 +163,7 @@ export interface ComposerHandle {
 
 export type InputMode = 'auto' | 'ask' | 'inspect' | 'plan'
 
-type MenuKey = 'target' | 'project' | 'model' | 'reasoning' | 'intent' | 'help'
+type MenuKey = 'target' | 'project' | 'model' | 'reasoning' | 'intent' | 'permission' | 'help'
 type TriggerType = 'slash' | 'mention'
 type CommandName =
   | '/new'
@@ -358,6 +373,13 @@ const REASONING_HINT: Record<string, string> = {
   low: '简短问答',
   medium: '常规分析',
   high: '多步推演',
+}
+
+const PERMISSION_ICON: Record<StudioSessionPermissionMode, LucideIcon> = {
+  ask: ShieldCheck,
+  accept_edits: PencilLine,
+  approve_for_me: Zap,
+  full_access: ShieldAlert,
 }
 
 const EMPTY_OPTIONS: SuggestOption[] = []
@@ -574,6 +596,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [projectStaged, setProjectStaged] = useState<string[]>([])
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
+  const [permissionBusy, setPermissionBusy] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
   const [dragActive, setDragActive] = useState(false)
   const [skills, setSkills] = useState<SkillItem[]>([])
@@ -591,6 +614,16 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : loading
       ? '正在载入会话，暂不能发送…'
       : readOnlyReasonFor(projection) || (projectionReadOnly ? '当前会话为只读。' : '')
+  const rawSessionPermission = !isDraft ? projection?.studio?.sessionPermission : null
+  const permissionState = rawSessionPermission
+    ? normalizeSessionPermissionState(rawSessionPermission)
+    : null
+  const permissionMeta = permissionState ? sessionPermissionMeta(permissionState.mode) : null
+  const permissionNotice = permissionState ? permissionChangeNotice(permissionState) : null
+  const permissionActiveDiff =
+    permissionState?.activeMode && permissionState.activeMode !== permissionState.mode
+      ? sessionPermissionMeta(permissionState.activeMode)
+      : null
 
   const targetResolution = useMemo(
     () =>
@@ -2062,6 +2095,25 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     focusTextarea()
   }
 
+  const selectSessionPermission = async (mode: StudioSessionPermissionMode) => {
+    if (permissionBusy || readOnly) return
+    if (mode === permissionState?.mode) {
+      setOpenMenu(null)
+      focusTextarea()
+      return
+    }
+    setPermissionBusy(true)
+    try {
+      const ok = await actions.setSessionPermission(mode)
+      if (ok && store.getState().activeTab === activeTab) {
+        setOpenMenu(null)
+        focusTextarea()
+      }
+    } finally {
+      setPermissionBusy(false)
+    }
+  }
+
   const selectMode = (mode: InputMode) => {
     if (routeTaskBlocked) {
       actions.showToast(
@@ -3050,6 +3102,112 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
       <div className="underbar between conv-underbar">
         <div className="row conv-under-main">
+          {!isDraft && permissionState && permissionMeta ? (
+            <div
+              className="conv-dd conv-under-dd conv-perm-dd"
+              ref={(node) => {
+                popRootsRef.current.permission = node
+              }}
+            >
+              <button
+                ref={(node) => {
+                  popTriggersRef.current.permission = node
+                }}
+                type="button"
+                className={`conv-under-chip conv-perm-chip ${permissionMeta.className}`}
+                data-permission-mode={permissionMeta.mode}
+                data-permission-tone={permissionMeta.tone}
+                data-active-diff={permissionActiveDiff ? 'true' : undefined}
+                disabled={readOnly || permissionBusy}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'permission' && !readOnly}
+                aria-label={`会话权限：${permissionMeta.label}${
+                  permissionActiveDiff ? `（当前运行使用${permissionActiveDiff.label}）` : ''
+                }，点击修改`}
+                title={
+                  readOnly
+                    ? readOnlyReason || '当前会话只读'
+                    : `会话权限 · ${permissionMeta.label} — ${permissionMeta.description}${
+                        permissionActiveDiff
+                          ? `（当前运行中的回复继续使用「${permissionActiveDiff.label}」）`
+                          : ''
+                      }`
+                }
+                onClick={() => toggleMenu('permission')}
+              >
+                {(() => {
+                  const PermissionIcon = PERMISSION_ICON[permissionMeta.mode]
+                  return <PermissionIcon size={14} aria-hidden="true" />
+                })()}
+                <span className="conv-perm-chip-label conv-perm-full ellipsis">
+                  {permissionMeta.label}
+                </span>
+                <span className="conv-perm-chip-label conv-perm-short ellipsis">
+                  {permissionMeta.shortLabel}
+                </span>
+                <ChevronDown size={11} aria-hidden="true" />
+              </button>
+              {openMenu === 'permission' && !readOnly ? (
+                <div
+                  className="conv-pop conv-pop--permission"
+                  ref={(node) => {
+                    popRootsRef.current.permission = node
+                  }}
+                  role="menu"
+                  aria-label="会话权限"
+                  aria-busy={permissionBusy}
+                  onKeyDown={handlePopKeys}
+                >
+                  <div className="conv-pop-title">会话权限 · 后续消息生效</div>
+                  <div className="conv-pop-scroll">
+                    {SESSION_PERMISSION_MODES.map((item) => {
+                      const checked = permissionMeta.mode === item.mode
+                      const OptionIcon = PERMISSION_ICON[item.mode]
+                      return (
+                        <button
+                          key={item.mode}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={checked}
+                          disabled={permissionBusy}
+                          data-pop-item
+                          data-permission-mode={item.mode}
+                          data-permission-tone={item.tone}
+                          className={`conv-pop-item conv-pop-item--permission ${item.className}`}
+                          title={item.description}
+                          onClick={() => void selectSessionPermission(item.mode)}
+                        >
+                          <span className="conv-pop-item-text">
+                            <span className="conv-pop-item-name">
+                              <OptionIcon
+                                size={13}
+                                className="conv-perm-option-icon"
+                                aria-hidden="true"
+                              />
+                              {item.label}
+                              {item.warning ? (
+                                <span className="conv-perm-warn-tag">高风险</span>
+                              ) : null}
+                            </span>
+                            <small>{item.description}</small>
+                          </span>
+                          {checked ? (
+                            <Check size={14} className="conv-check" aria-hidden="true" />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {permissionNotice ? (
+                    <div className="conv-pop-perm-note" role="status">
+                      {permissionNotice}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {showMode ? (
             <div
               className="conv-dd conv-under-dd"

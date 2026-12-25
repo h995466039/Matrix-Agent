@@ -363,6 +363,20 @@ data: {"conversationId":"CNV-A1","activeHoldId":null}
 
 **入站 MCP**　根路径 `POST /mcp` 接收 JSON-RPC 2.0 单条或批量，可带 `Mcp-Session-Id`，响应回传会话头，纯通知可为 202 空响应。初始化后可列出和调用工具、资源或提示。`GET /mcp` 仅发 SSE 心跳，`DELETE /mcp` 回 `{ok:true}`。控制技能资源为 `relay://skill/relay-control`。外部服务器接入见 [第 15 节提案](#studio-library)。[运行路由](../../backend/src/routes/runs.ts) · [产物](../../backend/src/routes/artifacts.ts) · [审批](../../backend/src/routes/approvals.ts) · [MCP](../../backend/src/mcp/http.ts)
 
+### Studio 会话权限与 AI 工具调用（第七阶段，现有）
+
+> 本节记录当前源码已实现的第七阶段契约；仅 OpenCode Go 普通回复会话实际调用 `studio_*` 工具，演示 fixture 与自定义 OpenAI 兼容 HTTP 文本模型仍为纯文本，PI/DSH 工程任务继续原有只读规划→人工授权→隔离 worktree 流程。以下写操作均走 `/api/v1`，需 `Idempotency-Key`；实际实现以 [Studio 路由](../../backend/src/studio/routes.ts)、[会话工具路由](../../backend/src/studio/session-tool-routes.ts) 与 [工具网关](../../backend/src/studio/session-tools/gateway.ts) 为准。
+
+- **会话权限**：每个 Studio 会话在 `studio_session_permissions` 单独保存 `ask / accept_edits / approve_for_me / full_access`，默认 `ask`；新会话首条输入固定按 `ask` 执行；与 Agent 档案 `permission=read/ask/workspace` 及工程任务计划授权/只读隔离无关。权限在提交回合时冻结到回合快照 `turn snapshot.sessionPermission`，生成中修改只对下一条消息生效。审批分类：`ask` 仅只读自动；`accept_edits` 只读+edit 自动；`approve_for_me` 除 destructive 外自动；`full_access` 全部自动（不默认开启）。已取消/归档会话更新被拒绝，回放/只读会话 UI 禁用。
+
+| 方法与路径 | 请求与条件 | 返回与边界 |
+| --- | --- | --- |
+| `PATCH /studio/conversations/:id/session-permission` | 严格 JSON `{mode}`，`mode=ask / accept_edits / approve_for_me / full_access`；必须带 `Idempotency-Key`；仅 operator 可改，agent token 返回 `403 FORBIDDEN`；不推进 `conversation.revision` | `{sessionPermission:{mode,updatedAt,activeMode,appliesToNextTurn}}`；会话投影 `studio.sessionPermission` 同形。生成中 `activeMode` 为冻结的运行权限，`appliesToNextTurn=activeMode!==mode` |
+| `POST /studio/conversations/:id/tool-calls/:callId/decision` | 严格 JSON `{decision:'approve'|'deny', reason?}`（`reason` ≤500），必须带 `Idempotency-Key`；仅 operator，agent token 被拒 | `{toolCall:{id,state,decision}}`；批准后 `state=running,decision=approved`，拒绝后 `state=denied,decision=denied` 且不执行；调用不存在或不属于该会话 404，非等待状态 `409 TOOL_CALL_NOT_PENDING` |
+
+- **会话工具网关**（OpenCode Go 会话）：隔离临时 OpenCode 配置启用本地 MCP stdio 桥（server 名 `studio`，对模型暴露 `studio_*`），仅允许 `studio_*`、禁用内置 shell/edit/read 等工具；临时配置仅含环境变量占位符，每代一次性随机 loopback token 经受控环境变量注入，不传 operator token。62 个会话工具覆盖概览/搜索/项目/空间/会话、工作区文件、Git 与 worktree、本地命令与终端、Workflow/Automation、Browser、SSH 与 Forge；所有真实操作调用既有 REST/SQLite/子进程/CLI，失败如实返回。工具分类为 `read / edit / create / execute / destructive`；状态为 `awaiting_approval / running / completed / failed / denied / canceled`，时间线记录为 activity（`sourceType=studio_tool`），审计写入 `studio_tool_calls`（工具、分类、状态、权限模式、决定、脱敏参数摘要、`args_sha256`、结果预览、错误、耗时等），不保存原始敏感参数。审批默认 10 分钟超时；停止生成/关闭会话取消未决调用（`TOOL_SESSION_CLOSED`），服务重启将遗留等待/运行中调用标为 `canceled` 并记 `INTERRUPTED`；执行错误返回如 `TOOL_DENIED`、`TOOL_APPROVAL_TIMEOUT`、`TOOL_SCOPE_DENIED`（非成员项目）等明确错误码。
+- **本地工具桥路径**：`GET /studio/tool-bridge/:token/tools` 与 `POST /studio/tool-bridge/:token/call`（call 正文 `{name, arguments}`）仅供本机 MCP stdio 桥使用，路径中的每代临时 token 单独放行，不暴露 operator token，也不允许访问其它 API 路由；无效、过期或会话关闭的 token 统一 404。作用域：工作区/Git/工作树/终端/本地命令/Forge 等按当前会话成员项目校验，SSH 受审批门保护；`create_project` 默认关联当前会话，`create_space` 可用任意已注册项目（`treeMode` 目前仅 `base`）。工具目录不包含审批裁决、config/auth、解锁/删除项目或原始 `api_request` 管理面；`run_command`/终端/SSH/浏览器/Forge 不是 OS 沙箱，`full_access` 仅跳过本会话工具审批，不扩大工具范围或 operator 管理接口；浏览器截图不输入模型，SSH 远程任务仍未并入本地任务调度器。
+
 <a id="studio"></a>
 
 ## 8. Studio 能力、对象和版本 · 提案
