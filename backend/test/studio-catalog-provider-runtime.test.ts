@@ -610,7 +610,11 @@ test('resolveStudioModel resolves non-fixture providers, supports /v1 bases and 
     }),
   ).item
   const resolvedLocal = resolveStudioModel(services.db, localModel.id)
-  assert.deepEqual(resolvedLocal, { endpoint: localEndpoint, remoteModel: 'local-chat' })
+  assert.deepEqual(resolvedLocal, {
+    endpoint: localEndpoint,
+    remoteModel: 'local-chat',
+    protocol: 'openai-compatible',
+  })
   assert.equal('apiKey' in resolvedLocal, false)
 
   const env = installEnvCredential(context, 'RESOLVE_LOCAL', {
@@ -639,6 +643,7 @@ test('resolveStudioModel resolves non-fixture providers, supports /v1 bases and 
     endpoint: localEndpoint,
     apiKey: 'resolve-local-key',
     remoteModel: 'env-chat',
+    protocol: 'openai-compatible',
   })
 
   const disabledModel = dataOf(
@@ -758,6 +763,7 @@ test('resolveStudioModel resolves non-fixture providers, supports /v1 bases and 
     endpoint: 'https://api.example.com/v1',
     apiKey: 'external-key',
     remoteModel: 'external-ready',
+    protocol: 'openai-compatible',
   })
 
   // A model row pointing at a missing provider fails explicitly.
@@ -781,4 +787,268 @@ test('resolveStudioModel resolves non-fixture providers, supports /v1 bases and 
     await write(app, 'POST', '/api/v1/studio/models/mdl-chat/probe', { version: 1 }),
   )
   assert.equal(fixtureProbe.model.probe.state, 'ok')
+})
+
+test('openai-responses providers support CRUD, loopback keyless and env credentials, /models test/probe/import and protocol-aware runtime access', async (context) => {
+  const root = makeTempDir('relay-studio-provider-responses-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const server = await startServer(context, (request, response) => {
+    if (request.url !== '/v1/models') {
+      response.writeHead(404, { 'Content-Type': 'application/json' })
+      response.end('{"error":"not found"}')
+      return
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.end(
+      JSON.stringify({
+        object: 'list',
+        data: [
+          {
+            id: 'responses-model',
+            name: 'Responses Model',
+            context_window: 32_768,
+            reasoning: true,
+          },
+        ],
+      }),
+    )
+  })
+
+  // Loopback openai-responses without credential is keyless and accepted by CRUD.
+  const keylessResponse = await write(app, 'POST', '/api/v1/studio/providers', {
+    name: 'Responses Loopback',
+    protocol: 'openai-responses',
+    endpoint: server.endpoint,
+  })
+  assert.equal(keylessResponse.statusCode, 201, keylessResponse.body)
+  const keyless = dataOf(keylessResponse).item
+  assert.equal(keyless.protocol, 'openai-responses')
+  assert.equal(keyless.credentialState, 'unneeded')
+  assert.equal(keyless.credentialReason, null)
+  assert.equal(dataOf(await read(app, `/api/v1/studio/providers/${keyless.id}`)).item.protocol, 'openai-responses')
+  assert.ok(
+    dataOf(await read(app, '/api/v1/studio/providers')).items.some(
+      (item: any) => item.id === keyless.id && item.protocol === 'openai-responses',
+    ),
+  )
+
+  // PATCH accepts protocol and switches loopback to env credentials; secrets stay hidden.
+  const credential = installEnvCredential(context, 'RESPONSES_PROVIDER', {
+    endpointUrl: `${server.endpoint}/`,
+    keyValue: 'responses-secret',
+  })
+  const patchedResponse = await write(app, 'PATCH', `/api/v1/studio/providers/${keyless.id}`, {
+    expectedVersion: 1,
+    name: 'Responses Patched',
+    protocol: 'openai-responses',
+    credentialRef: credential.ref,
+  })
+  assert.equal(patchedResponse.statusCode, 200, patchedResponse.body)
+  const patched = dataOf(patchedResponse).item
+  assert.equal(patched.protocol, 'openai-responses')
+  assert.equal(patched.name, 'Responses Patched')
+  assert.equal(patched.credentialState, 'ready')
+  assert.equal(patched.credentialReason, null)
+  assert.ok(!JSON.stringify(patchedResponse.body).includes('responses-secret'))
+  assert.ok(!JSON.stringify(patchedResponse.body).includes(credential.ref))
+
+  // /test, /probe, /import and model probe all use GET <base>/models.
+  const tested = dataOf(
+    await write(app, 'POST', `/api/v1/studio/providers/${patched.id}/test`, undefined),
+  )
+  assert.equal(tested.state, 'ok')
+  assert.equal(server.requests.at(-1)?.method, 'GET')
+  assert.equal(server.requests.at(-1)?.path, '/v1/models')
+  assert.equal(server.requests.at(-1)?.authorization, 'Bearer responses-secret')
+
+  const probe = dataOf(
+    await write(app, 'POST', `/api/v1/studio/providers/${patched.id}/probe`, {
+      expectedVersion: 2,
+    }),
+  )
+  assert.equal(probe.state, 'ok')
+  assert.equal(probe.reason, null)
+  assert.deepEqual(
+    probe.items.map((item: any) => item.code),
+    ['responses-model'],
+  )
+  assert.deepEqual(probe.items[0].capabilities, {
+    vision: false,
+    reasoning: true,
+    contextWindow: 32_768,
+  })
+  assert.ok(!JSON.stringify(probe).includes('responses-secret'))
+
+  const imported = dataOf(
+    await write(app, 'POST', `/api/v1/studio/providers/${patched.id}/import`, {
+      expectedVersion: 2,
+      probeId: probe.probeId,
+      codes: ['responses-model'],
+    }),
+  )
+  assert.equal(imported.items.length, 1)
+  const importedModel = imported.items[0]
+  assert.equal(importedModel.providerId, patched.id)
+  assert.equal(importedModel.code, 'responses-model')
+  assert.equal(importedModel.contextWindow, 32_768)
+  assert.equal(importedModel.credentialState, 'ready')
+
+  const modelProbe = dataOf(
+    await write(app, 'POST', `/api/v1/studio/models/${importedModel.id}/probe`, {
+      version: 1,
+    }),
+  )
+  assert.equal(modelProbe.model.probe.state, 'ok')
+  assert.equal(server.requests.at(-1)?.path, '/v1/models')
+  assert.equal(server.requests.at(-1)?.authorization, 'Bearer responses-secret')
+  assert.ok(!JSON.stringify(modelProbe).includes('responses-secret'))
+
+  assert.deepEqual(resolveStudioModel(services.db, importedModel.id), {
+    endpoint: server.endpoint,
+    apiKey: 'responses-secret',
+    remoteModel: 'responses-model',
+    protocol: 'openai-responses',
+  })
+
+  // Keyless loopback responses model resolves without apiKey.
+  const loopbackKeyless = dataOf(
+    await write(app, 'POST', '/api/v1/studio/providers', {
+      name: 'Loopback Keyless Responses',
+      protocol: 'openai-responses',
+      endpoint: server.endpoint,
+    }),
+  ).item
+  assert.equal(loopbackKeyless.credentialState, 'unneeded')
+  const loopbackKeylessModel = dataOf(
+    await write(app, 'POST', '/api/v1/studio/models', {
+      providerId: loopbackKeyless.id,
+      code: 'responses-keyless',
+      name: 'Responses Keyless',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: false,
+    }),
+  ).item
+  const resolvedKeyless = resolveStudioModel(services.db, loopbackKeylessModel.id)
+  assert.deepEqual(resolvedKeyless, {
+    endpoint: server.endpoint,
+    remoteModel: 'responses-keyless',
+    protocol: 'openai-responses',
+  })
+  assert.equal('apiKey' in resolvedKeyless, false)
+
+  // External HTTPS responses provider requires an explicit env credential reference.
+  const externalNoCred = dataOf(
+    await write(app, 'POST', '/api/v1/studio/providers', {
+      name: 'External Responses',
+      protocol: 'openai-responses',
+      endpoint: 'https://api.example.com/v1',
+    }),
+  ).item
+  assert.equal(externalNoCred.credentialState, 'missing')
+  const externalNoCredModel = dataOf(
+    await write(app, 'POST', '/api/v1/studio/models', {
+      providerId: externalNoCred.id,
+      code: 'responses-external',
+      name: 'Responses External',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: false,
+    }),
+  ).item
+  assertApiError(
+    () => resolveStudioModel(services.db, externalNoCredModel.id),
+    'INVALID_STATE_TRANSITION',
+    'MATRIX_STUDIO_URL_',
+  )
+  const externalEnv = installEnvCredential(context, 'RESPONSES_EXTERNAL', {
+    endpointUrl: 'https://api.example.com/v1/',
+    keyValue: 'external-responses-key',
+  })
+  const externalReady = dataOf(
+    await write(app, 'POST', '/api/v1/studio/providers', {
+      name: 'External Responses Ready',
+      protocol: 'openai-responses',
+      endpoint: 'https://api.example.com/v1',
+      credentialRef: externalEnv.ref,
+    }),
+  ).item
+  assert.equal(externalReady.credentialState, 'ready')
+  const externalReadyModel = dataOf(
+    await write(app, 'POST', '/api/v1/studio/models', {
+      providerId: externalReady.id,
+      code: 'responses-external-ready',
+      name: 'Responses External Ready',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: false,
+    }),
+  ).item
+  assert.deepEqual(resolveStudioModel(services.db, externalReadyModel.id), {
+    endpoint: 'https://api.example.com/v1',
+    apiKey: 'external-responses-key',
+    remoteModel: 'responses-external-ready',
+    protocol: 'openai-responses',
+  })
+
+  // Unsupported legacy protocols remain rejected with CAPABILITY_UNSUPPORTED.
+  for (const protocol of ['anthropic', 'gemini', 'ollama'] as const) {
+    const endpoint =
+      protocol === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.example.com/v1'
+    const unsupported = dataOf(
+      await write(app, 'POST', '/api/v1/studio/providers', {
+        name: `Unsupported ${protocol}`,
+        protocol,
+        endpoint,
+      }),
+    ).item
+    const unsupportedTest = await write(
+      app,
+      'POST',
+      `/api/v1/studio/providers/${unsupported.id}/test`,
+      undefined,
+    )
+    assert.equal(unsupportedTest.statusCode, 422)
+    assert.equal(errorCode(unsupportedTest), 'CAPABILITY_UNSUPPORTED')
+    assert.match(unsupportedTest.json().error.message ?? '', /暂不支持协议/)
+    assert.deepEqual(unsupportedTest.json().error.details.supported, [
+      'openai-compatible',
+      'openai-responses',
+    ])
+    const unsupportedProbe = await write(
+      app,
+      'POST',
+      `/api/v1/studio/providers/${unsupported.id}/probe`,
+      { expectedVersion: 1 },
+    )
+    assert.equal(unsupportedProbe.statusCode, 422)
+    assert.equal(errorCode(unsupportedProbe), 'CAPABILITY_UNSUPPORTED')
+    assert.match(unsupportedProbe.json().error.message ?? '', /暂不支持协议/)
+    const unsupportedModel = dataOf(
+      await write(app, 'POST', '/api/v1/studio/models', {
+        providerId: unsupported.id,
+        code: `model-${protocol}`,
+        name: `Unsupported ${protocol}`,
+        contextWindow: 8192,
+        vision: false,
+        reasoning: false,
+      }),
+    ).item
+    assertApiError(
+      () => resolveStudioModel(services.db, unsupportedModel.id),
+      'CAPABILITY_UNSUPPORTED',
+      '暂不支持协议',
+    )
+    const unsupportedImport = await write(
+      app,
+      'POST',
+      `/api/v1/studio/providers/${unsupported.id}/import`,
+      { expectedVersion: 1, probeId: probe.probeId, codes: ['responses-model'] },
+    )
+    assert.equal(unsupportedImport.statusCode, 422)
+    assert.equal(errorCode(unsupportedImport), 'CAPABILITY_UNSUPPORTED')
+    assert.match(unsupportedImport.json().error.message ?? '', /暂不支持协议/)
+  }
 })

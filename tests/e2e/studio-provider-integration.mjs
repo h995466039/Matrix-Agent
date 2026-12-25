@@ -276,6 +276,12 @@ async function startUpstream() {
       model: typeof parsed.model === 'string' ? parsed.model : null,
       stream: parsed.stream === true,
       messages,
+      toolChoice: typeof parsed.tool_choice === 'string' ? parsed.tool_choice : null,
+      toolNames: Array.isArray(parsed.tools)
+        ? parsed.tools
+            .map((entry) => (typeof entry?.function?.name === 'string' ? entry.function.name : null))
+            .filter(Boolean)
+        : [],
       receivedAt,
       mode,
       reply: null,
@@ -1298,10 +1304,21 @@ async function main() {
     assert.equal(req1.headers.authorization, undefined, 'keyless loopback must not send Authorization')
     assert.equal(req1.model, REMOTE_MODEL_ID, 'upstream must receive the imported real model code')
     assert.equal(req1.stream, true, 'upstream must be asked for SSE streaming')
+    assert.equal(req1.toolChoice, 'auto', 'real model tool mode must advertise automatic tool choice')
+    assert.equal(req1.toolNames.length, 62, 'real model tool mode must expose the 62 studio_* tools')
+    assert.ok(
+      req1.toolNames.includes('studio_create_space'),
+      'real model tool mode must expose studio_* tools from the session gateway',
+    )
+    assert.equal(req1.messages[0]?.role, 'system', 'tool mode must carry the platform system prompt first')
+    assert.ok(
+      req1.messages[0]?.content.includes('studio_*'),
+      'tool-mode system prompt must describe the studio_* tool boundary',
+    )
     assert.deepEqual(
-      req1.messages.map((entry) => ({ role: entry.role, content: entry.content })),
+      req1.messages.slice(1).map((entry) => ({ role: entry.role, content: entry.content })),
       [{ role: 'user', content: q1 }],
-      'first turn must contain only the real user content',
+      'first turn must contain the real user content after the tool-mode system prompt',
     )
     await waitFor(
       () => upstream.state.currentGate?.sent === true,

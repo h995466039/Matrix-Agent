@@ -1,10 +1,10 @@
 # Matrix Studio 供应商试用指南（中文）
 
-本指南面向首次试用者，覆盖 **OpenAI 兼容供应商** 的登记、连接测试、模型探测与导入、模型探测、真实会话回复，以及如何在会话中明确选中导入的模型、辨认演示模式。
+本指南面向首次试用者，覆盖 **OpenAI 协议供应商**（`openai-compatible` Chat Completions 与 `openai-responses` Responses）的登记、连接测试、模型探测与导入、模型探测、真实会话回复，以及如何在会话中明确选中导入的模型、辨认演示模式。
 
-> 说明：本指南按当前最终实现编写。当前只支持 `openai-compatible` 协议；`anthropic`、`gemini`、`ollama` 等协议尚未接入，测试、探测、导入和解析会明确失败。下文的 `<NAME>`、`<YOUR_KEY_PLACEHOLDER>` 都是占位符，不要粘贴真实密钥到文档、仓库或设置页。HTTP 供应商主验收只验证本机回环受控兼容上游，**不是其他云厂商或第三方网关的验收/兼容承诺**；OpenCode Go 固定模型路径另有本机登录下的真实浏览器与桌面 `--app` 验收（仅 `DeepSeek V4.1 Flash`，不代表其他厂商或其他模型通过）。自定义 OpenAI 兼容 HTTP 真实模型的会话工具调用要求上游支持 Chat Completions `tools` / `tool_calls` / `role:tool` 与流式响应；该路径已用 OpenCode Go 的 `DeepSeek V4.1 Flash` 经本机自定义 OpenAI 兼容代理/baseURL 与 `env:` 注入密钥完成真实模型验证，不是对所有云厂商或第三方网关的兼容承诺。
+> 说明：本指南按当前最终实现编写。当前支持两种 OpenAI 协议：`openai-compatible`（OpenAI Chat Completions）与 `openai-responses`（OpenAI Responses）；`anthropic`、`gemini`、`ollama` 尚未接入，测试、探测、导入和解析会返回 `422 CAPABILITY_UNSUPPORTED`（“暂不支持协议”）。两种协议都使用 `GET <base>/models` 做连接测试、模型探测与导入，实际会话回复分别调用 `POST <base>/chat/completions` 或 `POST <base>/responses`。下文的 `<NAME>`、`<YOUR_KEY_PLACEHOLDER>` 都是占位符，不要粘贴真实密钥到文档、仓库或设置页。HTTP 供应商确定性主验收（`npm run test:e2e:studio-provider`）只验证本机回环受控 Chat Completions 兼容上游，**不是其他云厂商或第三方网关的验收/兼容承诺**；OpenCode Go 固定模型路径另有本机登录下的真实浏览器与桌面 `--app` 验收（仅 `DeepSeek V4.1 Flash`，不代表其他厂商或其他模型通过）。自定义 HTTP 真实模型的会话工具调用分别要求上游支持 Chat Completions `tools` / `tool_calls` / `role:tool` 或 Responses 扁平 `tools` / `function_call` / `function_call_output` 与对应流式响应；该路径已用 OpenCode Go 的 `DeepSeek V4.1 Flash` 经本机自定义供应商 baseURL `http://127.0.0.1:3425/v1`、模型 `opencode-go/deepseek-v4.1-flash` 与本机环境变量注入密钥，对两种协议分别完成真实模型验证，不是对所有云厂商或第三方网关的兼容承诺。
 >
-> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理、`session-permission`（会话权限与全局默认）、`tool-approvals`（列出/批准/拒绝 AI 工具审批）及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node，不依赖系统 Node、不改 PATH）。**第六阶段未新增 CLI 命令**：Forge、工作树创建/删除、QuickSwitch 全局搜索与 SSH 远程任务运行仅桌面工作台提供；**第七阶段已新增 `session-permission` 与 `tool-approvals` CLI 命令**（仅 operator 写入，受限 agent token 返回 403）。旧 RC2 / agent-ide-09 等历史便携包不含第七阶段能力，`agent-ide-10` 含第七阶段初版但不含本轮全局默认设置、全局待审批面板、自定义 HTTP 工具调用与新增 CLI 命令；当前源码需重新打包为下一便携包 `agent-ide-11` 后才包含。边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
+> 命令行：仓库根目录提供零新增依赖的 `matrix` CLI（`bin/matrix.mjs`），可直接执行 `node bin/matrix.mjs --help`（或 `npm run matrix -- --help`）查看用法；支持查询状态、项目/会话、发起 `chat`/`task`、审批处理、`session-permission`（会话权限与全局默认）、`tool-approvals`（列出/批准/拒绝 AI 工具审批）及只读 Git/工作树/自动化。重新打包后的 Windows 便携包内置 `relay/cli` 与根 `matrix.cmd`（使用随包 Node，不依赖系统 Node、不改 PATH）。**第六阶段未新增 CLI 命令**：Forge、工作树创建/删除、QuickSwitch 全局搜索与 SSH 远程任务运行仅桌面工作台提供；**第七阶段已新增 `session-permission` 与 `tool-approvals` CLI 命令**（仅 operator 写入，受限 agent token 返回 403）。旧 RC2 / agent-ide-09 等历史便携包不含第七阶段能力，`agent-ide-10` 含第七阶段初版但不含全局默认设置、全局待审批面板、自定义 Chat Completions 工具调用与 CLI 新增命令；`agent-ide-11` 为上一轮已构建的历史便携包，已包含上述第七阶段能力，但不含本轮 `openai-responses` 双协议支持；当前源码需重新打包为下一便携包 `agent-ide-12` 后才包含双协议。边界详见 [Matrix Studio CLI 中文说明](STUDIO_CLI.zh-CN.md)。
 
 ## OpenCode Go 本机已登录路径（可选，文本普通回复 + 第七阶段会话工具）
 
@@ -19,12 +19,12 @@
 
 - 该目标用于 **OpenCode Go 固定模型 `DeepSeek V4.1 Flash` 的普通回复**（`reply` 路由）：可选附带**小文本/代码附件**（如 `.txt`/`.ts`/`.py`），发送时先上传到本机 Relay，附件正文会作为带标注的用户数据随**当前轮**请求发送给云端模型，后续轮次历史不包含上一轮附件正文。发送前请按云端数据边界处理代码内容；**Go 文本模型明确拒绝图片**，也不支持二进制/可执行文件、PDF/音频、超大附件。当前源码（第七阶段 + 本轮改造，需重新打包才进入便携 ZIP）已为该会话启用**会话级权限与 `studio_*` 会话工具调用**：新会话初始默认「询问批准」（可在设置 → 会话权限 调整全局默认，仅影响新会话），可真实操作当前工作台并在需要时于时间线或待处理侧栏（`Ctrl+I`）请求批准；演示 fixture 模型仍为纯文本回复，不创建工具会话。它不是 PI/DSH 本地工程引擎。已支持推理强度 `low`/`medium`/`high`（经 OpenCode Go 模型变体参数传递；不传则使用默认强度）。调用 OpenCode CLI 时使用受控临时工作目录，并覆盖 CLI 的 `TEMP`/`TMP`/`TMPDIR`，避免继承父进程损坏的临时路径。
 - 与 **PI/DSH 工程任务**不同：PI/DSH 走本地编码引擎的只读规划、授权与独立工作树执行，而 OpenCode Go 目标只用于普通 reply 会话（可选会话工具调用，受本会话权限约束），不支持工程任务路由；PI/DSH 工程任务不使用该会话工具网关。OpenCode CLI 不作为 Studio 工程引擎或 Agent harness 开放：只读隔离未验证，目录不提供 `eng-opencode`，设置页不提供 OPENCODE 选项，旧档案目标标记为不可用并在提交前拒绝。
-- 与 **HTTP 供应商**不同：HTTP 供应商需要你填写 OpenAI 兼容 base URL 并按第 2 节使用 `env:MATRIX_STUDIO_KEY_<NAME>` / `MATRIX_STUDIO_URL_<NAME>`，并由 Studio 直接请求 `/models` 与 `/chat/completions`；OpenCode Go 目标复用本机已登录的 OpenCode CLI，不经过这些 HTTP 配置与探测流程，也不需要 `MATRIX_STUDIO_KEY_*` 环境变量；自定义 OpenAI 兼容 HTTP 供应商的真实（非 fixture）模型在支持 Chat Completions `tools` / `tool_calls` / `role:tool` 与流式响应时，也会经同一工具网关调用 `studio_*` 会话工具（仍受会话权限与审批约束，详见下文与第 3 节）；不支持该协议的上游按纯文本处理，演示 fixture 模型不创建工具会话。
+- 与 **HTTP 供应商**不同：HTTP 供应商需要你填写 OpenAI 兼容 base URL 并按第 2 节使用 `env:MATRIX_STUDIO_KEY_<NAME>` / `MATRIX_STUDIO_URL_<NAME>`，并由 Studio 直接请求 `/models` 与所选协议的回复端点（`openai-compatible` 为 `/chat/completions`，`openai-responses` 为 `/responses`）；OpenCode Go 目标复用本机已登录的 OpenCode CLI，不经过这些 HTTP 配置与探测流程，也不需要 `MATRIX_STUDIO_KEY_*` 环境变量；自定义 HTTP 供应商的真实（非 fixture）模型在支持对应协议的工具调用与流式响应时，也会经同一工具网关调用 `studio_*` 会话工具（仍受会话权限与审批约束，详见下文与第 3 节）；演示 fixture 模型不创建工具会话、保持纯文本。
 - 验收边界：该固定路径已在本机既有 OpenCode Go 登录下完成真实浏览器与桌面便携版 `--app` 验证（两轮可核验回复 `1159`、`258761`，provider tokens 输入/输出为 `259/3`、`362/4`，刷新恢复真实会话且无 fixture 模板；`studio-go-03` 便携 ZIP SHA256 `c2040f901e42a17ec39e4ec9d3703e8c46885c45eb1615f63a84772f8f3f2768`）。这只证明 `DeepSeek V4.1 Flash` 固定模型在本机登录环境下的路径，**不代表其他 OpenCode Go 模型、其他厂商、其他账号/额度或全部平台通过**；实际可用性仍取决于你的 OpenCode v2 安装、登录与额度。上述为早期固定模型路径记录（相关回归：前端 54 项、Studio 后端 96 项通过）；第七阶段会话权限与工具调用的验证见下文专节。
 
 ## 会话权限与 AI 会话工具调用（第七阶段 + 当前源码）
 
-> OpenCode Go 固定 `DeepSeek V4.1 Flash` 与支持 Chat Completions 工具协议的自定义 OpenAI 兼容 HTTP 真实模型会实际调用 `studio_*` 工具；演示 fixture 模型以及 PI/DSH 工程任务不会调用这些会话工具。权限选择器对已有会话都会显示。相关能力在桌面工作台与 REST API 提供，并新增 `matrix session-permission` 与 `matrix tool-approvals` CLI 命令（详见 [CLI 文档](STUDIO_CLI.zh-CN.md)）。
+> OpenCode Go 固定 `DeepSeek V4.1 Flash` 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` Chat Completions 或 `openai-responses` Responses）会实际调用 `studio_*` 工具；演示 fixture 模型以及 PI/DSH 工程任务不会调用这些会话工具。权限选择器对已有会话都会显示。相关能力在桌面工作台与 REST API 提供，并新增 `matrix session-permission` 与 `matrix tool-approvals` CLI 命令（详见 [CLI 文档](STUDIO_CLI.zh-CN.md)）。
 
 - **四种会话权限**（每个 Studio 会话单独保存，初始默认 `ask`；与 Agent 档案 `permission=read/ask/workspace` 不同，也不替代既有工程任务计划授权/只读隔离）：
   - 询问批准 `ask`：只读工具自动执行；编辑/创建/执行/破坏性工具需人工批准。
@@ -35,25 +35,25 @@
 - **在哪里调整**：已有会话底部输入区的权限 chip 可打开菜单（新建草稿页不显示）。生成中可修改，但仅对下一条消息生效；当前运行中的生成按提交该回合时冻结的权限执行，菜单会提示“当前运行中的回复继续使用「…」，新权限将在下一条消息生效”。已取消、归档、回放或只读会话禁用。
 - **批准与审计**：需要批准的调用在时间线显示“等待批准”卡片（工具标题、类别/风险徽标、摘要、参数预览、批准一次/拒绝）；批准后真实执行并更新为运行中→完成/失败，拒绝返回 `TOOL_DENIED` 且不执行；审批默认 10 分钟超时；停止生成或关闭会话会取消未决审批（`TOOL_SESSION_CLOSED`），服务重启会把遗留等待/运行中调用标为已取消并记录 `INTERRUPTED`；重复决定返回 `409 TOOL_CALL_NOT_PENDING`。调用实时写入会话时间线（`sourceType=studio_tool`）并记录 `studio_tool_calls` 脱敏审计（不存原始敏感参数）。
 - **待处理面板、计数与通知**：待处理侧栏（`待处理 / Ctrl+I`）新增「AI 工具审批」区，跨会话显示等待批准卡片（会话标题、工具标题、类别/权限徽标、摘要、可展开参数预览、创建/过期时间、批准一次/拒绝），无需打开对应会话即可批准或拒绝；列表在启动与打开面板时加载，SSE `studio_tool` 更新触发刷新，失败显示错误并可重试，过期显示“已过期”。左侧导航待处理按钮与状态栏待处理计数包含待审批 AI 工具调用。新出现的等待工具审批会触发桌面后台通知（会话标题、工具标题/类别与参数摘要），首次快照建立基线去重以避免启动时对已有待审批刷屏；通知送达后 `document.title` 加未读圆点 ●。设置页仍为对话框；390px 窄屏下可先关闭设置，再用 `Ctrl+I` 打开或关闭待处理面板。
-- **自定义 OpenAI 兼容 HTTP 模型工具调用**：Worker 对任意非 fixture 文本模型在存在工具运行时创建每代工具会话（fixture/演示模型不创建会话、保持纯文本）；生产默认 HTTP 网关会探测 loopback `/tools` 可达性，不可达则跳过工具会话；PI/DSH 工程任务仍不使用该网关。工具模式下适配器先 `GET ${toolSession.endpoint}/tools`（最多 62 个 `studio_*` function 工具，不带 Authorization），向 `<base>/chat/completions` 发送带 `tools`、`tool_choice:'auto'` 与流式 `stream_options.include_usage:true` 的标准请求；解析流式分片（index/id/name/arguments）与非流式 `tool_calls`，回填 assistant `tool_calls` 与 `role:'tool'` 消息；多个调用顺序经 `POST ${endpoint}/call`（去除 `studio_` 前缀）执行；每代最多 12 轮 LLM / 32 次工具调用（超限抛不可重试 `PROVIDER_TOOL_LOOP_LIMIT`）；默认工具循环总超时 15 分钟（显式配置的请求超时则沿用），停止/超时中止上游并取消未决审批；跨轮累计 usage；工具结果文本截断至 48000 字符；未知工具返回 `[TOOL_NOT_AVAILABLE]`、非法参数返回 `[TOOL_ARGUMENT_INVALID]`；桥错误脱敏为 `TOOL_BRIDGE_UNAVAILABLE` / `TOOL_BRIDGE_ERROR`，不泄露 endpoint/token/参数/上游响应体。上游必须支持 Chat Completions `tools` / `tool_calls` / `role:tool` 与流式响应；仍按第 2 节配置 `env:MATRIX_STUDIO_KEY_<NAME>` + `MATRIX_STUDIO_URL_<NAME>` 凭据注入；真实模型验证使用 OpenCode Go 的 `DeepSeek V4.1 Flash` 经本机 OpenAI 兼容代理/baseURL 与环境变量注入密钥，不是对所有云厂商的通用兼容承诺。
-- **工具与边界**：62 个会话工具覆盖当前工作台（概览/搜索/项目/空间/会话、工作区文件、Git 与 worktree、本地命令与终端、Workflow/Automation、Browser、SSH、Forge）。所有真实操作走 Studio 既有 REST 路由/SQLite/子进程/CLI，失败如实返回，不存在假成功。工作区/Git/工作树/终端/本地命令/Forge 等按当前会话成员项目校验（非成员 `TOOL_SCOPE_DENIED`），SSH 受审批门保护。`run_command`/终端/SSH/浏览器/Forge 不是 OS 沙箱；`full_access` 仅跳过本会话工具审批，不扩大工具范围或 operator 管理接口；浏览器沿用既有 URL 策略且不把截图 base64 输入模型；SSH 远程任务仍未并入本地任务调度器。外部 MCP 服务器仍仅支持配置，不等同于本会话工具网关。旧 RC2 / agent-ide-09 / agent-ide-10 等历史便携包不含本轮能力（`agent-ide-10` 含第七阶段初版但不含全局默认设置、全局待审批面板、自定义 HTTP 工具调用与 CLI 新命令），当前源码需重新打包为下一便携包 `agent-ide-11` 后才进入便携 ZIP。
+- **自定义 HTTP 模型工具调用（双协议）**：Worker 对任意非 fixture 文本模型在存在工具运行时创建每代工具会话（fixture/演示模型不创建会话、保持纯文本）；生产默认 HTTP 网关会探测 loopback `/tools` 可达性，不可达则跳过工具会话；PI/DSH 工程任务仍不使用该网关。工具模式下适配器先 `GET ${toolSession.endpoint}/tools`（最多 62 个 `studio_*` function 工具，不带 Authorization）。`openai-compatible` 路径保持不变：向 `<base>/chat/completions` 发送带嵌套 `tools`（`{type:'function',function:{...}}`）、`tool_choice:'auto'` 与流式 `stream_options.include_usage:true` 的标准请求；解析流式分片（index/id/name/arguments）与非流式 `tool_calls`，回填 assistant `tool_calls` 与 `role:'tool'` 消息。`openai-responses` 路径向 `<base>/responses` 发送：角色/工具系统说明放入 `instructions`，消息放入 `input` 数组（`input_text` / `output_text` / `input_image`），配置推理强度时附带 `reasoning:{effort:'low'|'medium'|'high'}`；工具模式使用扁平 `tools`（`{type:'function',name:'studio_*',description,parameters}`）与 `tool_choice:'auto'`，解析 `function_call` 项（含流式分片 `response.function_call_arguments.delta/done`），下一轮回放 `{type:'function_call',call_id,name,arguments}` 与 `{type:'function_call_output',call_id,output}`。两种协议的多个调用都顺序经 `POST ${endpoint}/call`（去除 `studio_` 前缀）执行；每代最多 12 轮 LLM / 32 次工具调用（超限抛不可重试 `PROVIDER_TOOL_LOOP_LIMIT`）；默认工具循环总超时 15 分钟（显式配置的请求超时则沿用），停止/超时中止上游并取消未决审批；跨轮累计 usage（Responses 从 `response.completed` 读取 `input_tokens`/`output_tokens`/`input_tokens_details.cached_tokens`）；工具结果文本截断至 48000 字符，累计回复文本上限 4 MiB；未知工具返回 `[TOOL_NOT_AVAILABLE]`、非法参数返回 `[TOOL_ARGUMENT_INVALID]`；桥错误脱敏为 `TOOL_BRIDGE_UNAVAILABLE` / `TOOL_BRIDGE_ERROR`，Responses 流内 `response.failed`/错误脱敏为 `PROVIDER_STREAM_ERROR`（均不泄露 endpoint/token/参数/上游响应体）。上游必须支持所选协议的工具调用与流式响应；仍按第 2 节配置 `env:MATRIX_STUDIO_KEY_<NAME>` + `MATRIX_STUDIO_URL_<NAME>` 凭据注入；真实模型验证使用 OpenCode Go 的 `DeepSeek V4.1 Flash`（模型 `opencode-go/deepseek-v4.1-flash`）经本机自定义供应商 baseURL `http://127.0.0.1:3425/v1` 与环境变量注入密钥，对两种协议分别完成真实适配器流式文本+usage 与 Studio API 全流程验证，不是对所有云厂商的通用兼容承诺。
+- **工具与边界**：62 个会话工具覆盖当前工作台（概览/搜索/项目/空间/会话、工作区文件、Git 与 worktree、本地命令与终端、Workflow/Automation、Browser、SSH、Forge）。所有真实操作走 Studio 既有 REST 路由/SQLite/子进程/CLI，失败如实返回，不存在假成功。工作区/Git/工作树/终端/本地命令/Forge 等按当前会话成员项目校验（非成员 `TOOL_SCOPE_DENIED`），SSH 受审批门保护。`run_command`/终端/SSH/浏览器/Forge 不是 OS 沙箱；`full_access` 仅跳过本会话工具审批，不扩大工具范围或 operator 管理接口；浏览器沿用既有 URL 策略且不把截图 base64 输入模型；SSH 远程任务仍未并入本地任务调度器。外部 MCP 服务器仍仅支持配置，不等同于本会话工具网关。历史 RC2 / agent-ide-09 / agent-ide-10 不含第七阶段完整能力（`agent-ide-10` 含第七阶段初版但不含全局默认设置、全局待审批面板、自定义 Chat Completions 工具调用与 CLI 新命令）；`agent-ide-11` 已包含第七阶段完整能力，但不含本轮 `openai-responses` 双协议支持；当前源码需重新打包为下一便携包 `agent-ide-12` 后才进入便携 ZIP。
 - **接口（REST API）**：`GET/PATCH /api/v1/studio/settings/session-permission`（PATCH `{mode}`，需 `Idempotency-Key`，仅 operator，受限 agent token 读写均 `403 FORBIDDEN`，返回 `{defaultSessionPermission:{mode,updatedAt}}`）；`PATCH /api/v1/studio/conversations/:id/session-permission`（`{mode}`，需 `Idempotency-Key`，仅 operator 可改，agent token 403，不推进 conversation revision）；`GET /api/v1/studio/tool-approvals`（返回 `{items,total}`，仅 operator，agent token 403）；`POST /api/v1/studio/tool-approvals/:callId/decision`（`{decision:'approve'|'deny', reason?}`，需 `Idempotency-Key`，仅 operator，自动定位会话）；会话级 `POST /api/v1/studio/conversations/:id/tool-calls/:callId/decision` 保留；网关桥 `/api/v1/studio/tool-bridge/:token/tools` 与 `/call` 仅接受每代临时 token，无效/关闭 token 返回 404。
-- **验证**：后端 `npm --prefix backend test`（定向与完整后端套件按验证命令执行）、前端 `npm --prefix frontend test`（138 项）、CLI `npm run test:cli`（18 项）；构建后执行 `node tests/e2e/studio-session-tools.mjs` 与 `node tests/e2e/studio-permission-settings.mjs`（或 `npm run test:e2e:studio-permission-settings`）运行真实后端/网关/桥与浏览器 E2E：前者使用确定性 fake OpenCode CLI，覆盖权限选择器、审批冻结下一轮生效、创建协作空间、完全访问自动执行命令与创建并关联项目、拒绝无副作用、暗/浅/1440/390、重载待批准恢复、焦点与减少动效；后者覆盖全局默认权限设置 UI/持久化、新会话继承 `full_access` 自动执行工具、已有会话保持原模式、全局待审批计数/桌面通知/跨页批准拒绝、390 浅/深色截图、键盘焦点可见与减少动效。另有真实 OpenCode Go CLI 调用 `studio_get_overview`、真实 OpenCode Go 写入端到端与自定义 HTTP 供应商工具调用端到端的本机验证。
+- **验证**：后端 `npm --prefix backend test`（546 项，含 Responses 流式/非流式/工具/错误/限额与供应商运行时/目录确定性测试）、前端 `npm --prefix frontend test`（143 项，含协议选项与辅助函数测试）、CLI `npm run test:cli`（18 项）；构建后执行 `node tests/e2e/studio-session-tools.mjs` 与 `node tests/e2e/studio-permission-settings.mjs`（或 `npm run test:e2e:studio-permission-settings`）运行真实后端/网关/桥与浏览器 E2E：前者使用确定性 fake OpenCode CLI，覆盖权限选择器、审批冻结下一轮生效、创建协作空间、完全访问自动执行命令与创建并关联项目、拒绝无副作用、暗/浅/1440/390、重载待批准恢复、焦点与减少动效；后者覆盖全局默认权限设置 UI/持久化、新会话继承 `full_access` 自动执行工具、已有会话保持原模式、全局待审批计数/桌面通知/跨页批准拒绝、390 浅/深色截图、键盘焦点可见与减少动效。供应商双协议浏览器验收：`npm run test:e2e:studio-provider`（`node tests/e2e/studio-provider-integration.mjs`）覆盖 Chat Completions 回环受控上游的完整会话流程，`npm run test:e2e:studio-provider-responses`（`node tests/e2e/studio-provider-responses.mjs`）覆盖 Responses 协议选择、keyless 回环供应商、`/models` 测试/探测/导入、门控流式 `POST /v1/responses`、usage 与错误脱敏；另有真实 OpenCode Go CLI 调用 `studio_get_overview`、真实 OpenCode Go 写入端到端，以及本机自定义供应商（`http://127.0.0.1:3425/v1`、模型 `opencode-go/deepseek-v4.1-flash`、本机环境变量注入密钥）对 `openai-compatible` 与 `openai-responses` 两种协议的真实适配器流式文本+usage 与 Studio API 全流程验证（创建供应商、`/models` 测试、探测、导入模型、需审批的 `create_space` 批准后真实创建并在回复中引用结果、`full_access` 自动执行 `run_command` 并核验真实 stdout 标记）；真实验证脚本保留在仓库外，且仅为该本机环境与模型的验证，不是对所有云厂商或第三方网关的兼容承诺。
 
 ---
 
 ## 最短步骤（普通用户先看这里）
 
 1. 启动服务：在项目根目录执行 `npm install`、`npm run setup`、`npm start`，打开 <http://127.0.0.1:4080/>。
-2. 准备本机 OpenAI 兼容服务，例如 base URL `http://127.0.0.1:8000/v1`（需实现 `GET /models` 与流式 `POST /chat/completions`，详见第 3 节）。
-3. 打开 **设置 → 智能与模型 → 供应商** → **添加供应商**：协议选 **OpenAI 兼容**，填服务地址，本机无密钥时凭据引用留空，保存。
+2. 准备本机 OpenAI 服务，例如 base URL `http://127.0.0.1:8000/v1`（需实现 `GET /models` 与所选协议的回复端点：`POST /chat/completions` 或 `POST /responses`，详见第 3 节）。
+3. 打开 **设置 → 智能与模型 → 供应商** → **添加供应商**：协议选择 **OpenAI 兼容（Chat Completions）**（`openai-compatible`，默认）或 **OpenAI Responses**（`openai-responses`），填服务地址，本机无密钥时凭据引用留空，保存。
 4. 依次点击 **测试连接** → **探测模型** → 勾选模型 → **导入所选**；再到 **模型** 页确认已启用并可通过 **探测**。
 5. 新建会话，在底部收件对象选择器中明确选中刚导入的模型（徽标显示真实供应商而非“演示”），发送消息验证流式回复；失败会显示失败状态，不会回退为演示文本。
 6. 需要快速导航时按 `Ctrl+K` 打开 QuickSwitch，可搜索真实会话、项目、角色/模型、技能、编排、自动化与协作空间；条目只用于打开对应会话/页面/设置，不执行动作。
 
 外部 HTTPS 或有鉴权的本机服务：先按第 2 节配置 Windows 环境变量专有 `key/url` 配对并重启进程，再在供应商页填写 `env:MATRIX_STUDIO_KEY_<NAME>`。
 
-主验收命令（需先 `npm run build`）：`npm run test:e2e:studio-provider`。它使用本机回环受控兼容上游，不访问真实外部厂商。
+确定性主验收命令（需先 `npm run build`）：`npm run test:e2e:studio-provider`（Chat Completions）与 `npm run test:e2e:studio-provider-responses`（Responses）。它们分别使用本机回环受控 Chat Completions / Responses 兼容上游，不访问真实外部厂商；两种协议的详细说明见上文与第 3、7 节。
 
 ---
 
@@ -82,7 +82,7 @@ http://127.0.0.1:8000/v1
 ```
 
 - 只允许回环主机使用 HTTP：`127.0.0.1`、`localhost`、`::1`（含 `127.x.x.x`）；外部地址必须使用 HTTPS。
-- 地址需写完整端口与 base 路径，通常以 `/v1` 结尾；后端会去掉末尾多余的 `/`，请求时直接拼接 `/models` 与 `/chat/completions`。
+- 地址需写完整端口与 base 路径，通常以 `/v1` 结尾；后端会去掉末尾多余的 `/`，请求时直接拼接 `/models` 与所选协议的回复端点（`/chat/completions` 或 `/responses`）。
 - 地址不能包含用户名、密码、查询串（`?`）或片段（`#`）。
 - 本机无密钥服务不需要填写凭据引用；供应商凭据状态显示 **无需凭据**，请求不带 `Authorization`。如果本机服务也校验 Bearer Token，可按第 2 节配置专用环境变量引用。
 - 本地上游本身不在 Matrix Studio 内，需自行准备；Matrix Studio 只按上面的 base URL 访问它。
@@ -92,7 +92,7 @@ http://127.0.0.1:8000/v1
 进入 **设置 → 智能与模型 → 供应商**：
 
 1. 点击 **添加供应商**。
-2. 协议选择 **OpenAI 兼容**。
+2. 协议选择 **OpenAI 兼容（Chat Completions）**（默认）或 **OpenAI Responses**（编辑已有 `openai-compatible` 供应商会保留原协议；历史 `anthropic`/`gemini`/`ollama` 记录保存时会迁移为默认协议）。
 3. 名称填写任意可识别名称，例如 `本机测试服务`（避免使用 `demo`、`mock`、`fixture` 等字样，以免被界面按演示来源标记）。
 4. 服务地址填写完整 base URL，例如 `http://127.0.0.1:8000/v1`。
 5. 凭据引用留空（本机无密钥）；点击 **添加供应商**。
@@ -117,7 +117,7 @@ http://127.0.0.1:8000/v1
 4. 若一个目标下挂有多个模型，使用输入区下方的 **底层模型** 芯片切换具体模型。
 5. 新空草稿在存在已启用的真实模型时默认优先使用真实模型；已有内容或旧会话保留原选择，需要按上面步骤显式切换。
 
-非 fixture 模型的回复由 `StudioGenerationWorker` 通过 `resolveStudioModel` 解析供应商连接，并交给 `OpenAICompatibleReplyAdapter` 请求真实 `POST <base>/chat/completions`。上游失败时会话进入失败状态并显示脱敏错误，**不会回退到 fixture 演示回复**；停止生成会中止上游请求并保留已收到的部分文本。当会话存在可用工具会话（真实模型 + 本机工具网关）且上游支持工具协议时，适配器进入工具模式，会先读取本地 loopback `GET ${toolSession.endpoint}/tools` 并在 `/chat/completions` 中携带 `tools` / `tool_choice:'auto'`，解析 `tool_calls` 并顺序经 `POST ${endpoint}/call` 调用 `studio_*` 工具（详见上文专节与第 3.2 节）；fixture 模型不创建工具会话。
+非 fixture 模型的回复由 `StudioGenerationWorker` 通过 `resolveStudioModel` 解析供应商连接，并按供应商协议交给回复适配器：`openai-compatible` 请求真实 `POST <base>/chat/completions`（`OpenAICompatibleReplyAdapter`），`openai-responses` 请求真实 `POST <base>/responses`。上游失败时会话进入失败状态并显示脱敏错误，**不会回退到 fixture 演示回复**；停止生成会中止上游请求并保留已收到的部分文本。当会话存在可用工具会话（真实模型 + 本机工具网关）且上游支持对应协议的工具调用时，适配器进入工具模式，会先读取本地 loopback `GET ${toolSession.endpoint}/tools`，再按所选协议在 `/chat/completions` 或 `/responses` 中携带对应 `tools` / `tool_choice:'auto'`，解析工具调用并顺序经 `POST ${endpoint}/call` 调用 `studio_*` 工具（详见上文专节与第 3.2、3.3 节）；fixture 模型不创建工具会话。
 
 ---
 
@@ -198,9 +198,9 @@ npm start
 
 ---
 
-## 3. 上游接口要求（`/models` 与 `/chat/completions`）
+## 3. 上游接口要求（`/models` 与 `/chat/completions` 或 `/responses`）
 
-供应商的 base URL 应指向同时满足以下接口的服务；**测试连接/探测/模型探测只调用 `/models`，不会验证 `/chat/completions`**。会话真实回复由 `OpenAICompatibleReplyAdapter` 调用 `/chat/completions`，主验收通过本地受控上游覆盖该链路。不同厂商/代理可能对字段、鉴权或流格式有差异，不能仅凭自称“OpenAI 兼容”就假定已兼容，必须以实际联调结果为准。
+供应商的 base URL 应指向满足以下接口的服务：两种协议都要求 `GET <base>/models`；会话真实回复按供应商协议调用 `POST <base>/chat/completions`（`openai-compatible`）或 `POST <base>/responses`（`openai-responses`）。**测试连接/探测/模型探测只调用 `/models`，不会调用或验证 `/chat/completions` 或 `/responses`**。确定性的浏览器主验收通过 `npm run test:e2e:studio-provider`（Chat Completions 回环受控上游）与 `npm run test:e2e:studio-provider-responses`（Responses 回环受控上游，门控流式 `POST /v1/responses` 与 usage）覆盖两条链路；另有后端/前端确定性测试与本机真实模型验证。不同厂商/代理可能对字段、鉴权或流格式有差异，不能仅凭自称“OpenAI 兼容”就假定已兼容，必须以实际联调结果为准，且本文只承诺已实测的本机环境与模型路径。
 
 ### 3.1 `GET <base>/models`
 
@@ -216,7 +216,7 @@ npm start
   - 推理：`reasoning`、`supports_reasoning`、`supportsReasoning`，或 `capabilities.reasoning`；默认 `false`。
 - 行为限制：不跟随 HTTP 重定向（3xx 直接失败）；默认超时 5 秒，可用后端环境变量 `MATRIX_STUDIO_HTTP_TIMEOUT_MS` 调整（本探测链路限制在 50–60000 ms，需重启）；响应体超过 1 MiB、无效 JSON、缺少模型列表字段都会明确失败。失败原因不包含响应体和密钥。
 
-### 3.2 `POST <base>/chat/completions`（真实会话回复）
+### 3.2 `POST <base>/chat/completions`（`openai-compatible`，真实会话回复）
 
 - 请求：`POST <base>/chat/completions`，`Content-Type: application/json`，`Accept: text/event-stream`，请求体示例：
 
@@ -233,7 +233,7 @@ npm start
 }
 ```
 
-**工具模式（真实模型 + 会话工具可用时）**　当 Worker 为该代创建了工具会话且本机网关可达时，适配器先 `GET ${toolSession.endpoint}/tools`（本地 loopback 桥，不带 Authorization，最多 62 个 `studio_*` function 工具），随后每个 `/chat/completions` 请求体除上述字段外附带 `tools` 与 `tool_choice:"auto"`；助手返回的 `tool_calls`（流式分片 index/id/name/arguments 或非流式完整 `tool_calls`）会以 assistant `tool_calls` + `role:"tool"` 消息回填，多个调用经 `POST ${toolSession.endpoint}/call` 顺序执行。每代最多 12 轮 LLM / 32 次工具调用（超限抛不可重试 `PROVIDER_TOOL_LOOP_LIMIT`），默认总超时 15 分钟（或显式配置的请求超时），错误脱敏为 `TOOL_BRIDGE_UNAVAILABLE` / `TOOL_BRIDGE_ERROR`，未知工具/非法参数分别返回 `[TOOL_NOT_AVAILABLE]` / `[TOOL_ARGUMENT_INVALID]`，工具结果文本截断至 48000 字符。上游必须支持 Chat Completions `tools` / `tool_calls` / `role:tool` 与流式响应（非流式 JSON 响应仅在工具模式下按标准 `tool_calls` 解析）；不支持的 HTTP 上游或演示 fixture 模型按纯文本处理且不会创建工具会话。
+**工具模式（真实模型 + 会话工具可用时）**　当 Worker 为该代创建了工具会话且本机网关可达时，适配器先 `GET ${toolSession.endpoint}/tools`（本地 loopback 桥，不带 Authorization，最多 62 个 `studio_*` function 工具），随后每个 `/chat/completions` 请求体除上述字段外附带嵌套 `tools`（`{type:'function', function:{name:'studio_*', description, parameters}}`）与 `tool_choice:"auto"`；助手返回的 `tool_calls`（流式分片 index/id/name/arguments 或非流式完整 `tool_calls`）会以 assistant `tool_calls` + `role:"tool"` 消息回填，多个调用经 `POST ${toolSession.endpoint}/call` 顺序执行。每代最多 12 轮 LLM / 32 次工具调用（超限抛不可重试 `PROVIDER_TOOL_LOOP_LIMIT`），默认总超时 15 分钟（或显式配置的请求超时），停止/超时中止上游并取消未决审批，跨轮累计 usage，错误脱敏为 `TOOL_BRIDGE_UNAVAILABLE` / `TOOL_BRIDGE_ERROR`，未知工具/非法参数分别返回 `[TOOL_NOT_AVAILABLE]` / `[TOOL_ARGUMENT_INVALID]`，工具结果文本截断至 48000 字符、累计回复文本上限 4 MiB。上游必须支持 Chat Completions `tools` / `tool_calls` / `role:tool` 与流式响应；演示 fixture 模型不创建工具会话、保持纯文本。
 
 - 有可用凭据时带 `Authorization: Bearer <密钥>`；无凭据本地服务不带该头。
 - 历史与上下文：
@@ -253,9 +253,37 @@ npm start
   - 自动重试：最多 2 次，仅针对可安全重试的建连类网络错误（如 `ECONNREFUSED`、`ENOTFOUND`、`EAI_AGAIN`、`EHOSTUNREACH`、`ENETUNREACH`、`UND_ERR_CONNECT_TIMEOUT`）与 HTTP 429（尊重 `Retry-After`，最长等待 10 秒）。HTTP 500/503 等不会自动重放，也不回退 fixture；失败后由用户在界面重试/重新生成。
 - 行为限制：不跟随重定向；错误信息只保留脱敏摘要，不写入上游响应体、重定向目标、Authorization 或密钥到 UI/API/日志/错误；非 2xx 状态分类为 `PROVIDER_AUTH_ERROR`(401/403)、`PROVIDER_NOT_FOUND`(404)、`PROVIDER_RATE_LIMITED`(429)、`PROVIDER_UNAVAILABLE`(408/503)、`PROVIDER_HTTP_ERROR`(其他 5xx)、`PROVIDER_REJECTED`(其他 4xx)、`PROVIDER_REDIRECT_BLOCKED`、`PROVIDER_TIMEOUT` 等。
 
-### 3.3 主验收结果（本机回环受控上游，非外部厂商验收）
+### 3.3 `POST <base>/responses`（`openai-responses`，真实会话回复）
 
-`npm run test:e2e:studio-provider` 已通过（运行前需 `npm run build`）。它启动真实构建的 Studio 页面、真实后端与临时 SQLite，以及临时回环 OpenAI 兼容上游（实现 `GET /v1/models` 与流式 `POST /v1/chat/completions`），不使用页面请求拦截，也不需要真实密钥：
+- 请求：`POST <base>/responses`，`Content-Type: application/json`，`Accept: text/event-stream`；有可用凭据时带 `Authorization: Bearer <密钥>`，无凭据回环服务不带该头。请求体示例：
+
+```json
+{
+  "model": "<远端模型 ID，即导入时的 code>",
+  "stream": true,
+  "instructions": "<角色/工具系统说明>",
+  "input": [
+    { "role": "user", "content": [{ "type": "input_text", "text": "<历史用户输入>" }] },
+    { "role": "assistant", "content": [{ "type": "output_text", "text": "<历史助手回复>" }] },
+    { "role": "user", "content": [{ "type": "input_text", "text": "<当前用户输入>" }] }
+  ]
+}
+```
+
+- 历史与上下文：与 Chat Completions 相同的 `thread` / `fresh` / `anchor` / `latest` 规则、最多 500 条历史、按模型 `contextWindow` 估算裁剪、图片附件限制与权限校验；角色/工具系统说明放入 `instructions`；多轮消息放入 `input` 数组（文本 `input_text` / `output_text`，图片 `input_image`）。用户选择推理强度 `low`/`medium`/`high` 且模型允许时附带 `reasoning: { "effort": "low" | "medium" | "high" }`（`auto` 不发送）。
+- 响应解析：兼容 SSE 流式与 `application/json` 非流式完整响应。流式事件（逐行 `data:` 解析，沿用 Chat Completions 的 LF/CRLF/CR、跨分块拆分、注释与多行 `data:` 规则）包括：
+  - `response.created`；
+  - `response.output_text.delta`：增量文本；
+  - `response.output_item.added` / `response.output_item.done`：记录 `function_call` 等输出项及其 `call_id` / `name` / `arguments`；
+  - `response.function_call_arguments.delta` / `response.function_call_arguments.done`：流式 `function_call` 参数分片与完成片段；
+  - `response.completed`：完成状态与 usage，读取 `input_tokens`、`output_tokens`、`input_tokens_details.cached_tokens`；
+  - `response.failed` 或流内错误：脱敏为 `PROVIDER_STREAM_ERROR`（不泄露上游响应体/密钥/请求头）。
+- **工具模式（真实模型 + 会话工具可用时）**　与 Chat Completions 使用同一本地工具网关（先 `GET ${toolSession.endpoint}/tools`，最多 62 个 `studio_*` function 工具，不带 Authorization）。请求体附带扁平 `tools`（`{ "type": "function", "name": "studio_*", "description": "...", "parameters": {...} }`）与 `tool_choice: "auto"`；解析 `function_call` 项（`call_id` / `name` / `arguments`，支持流式分片参数 `response.function_call_arguments.delta` 与 `done`），顺序经 `POST ${toolSession.endpoint}/call`（去除 `studio_` 前缀）执行，下一轮请求回放 `{ "type": "function_call", "call_id": "...", "name": "studio_*", "arguments": "..." }` 与 `{ "type": "function_call_output", "call_id": "...", "output": "..." }`。同样受每代 12 轮 LLM / 32 次工具调用（超限不可重试 `PROVIDER_TOOL_LOOP_LIMIT`）、默认工具循环总超时 15 分钟（显式配置请求超时则沿用）、停止/超时中止上游并取消未决审批、跨轮累计 usage、48000 字符工具结果截断与 4 MiB 累计回复文本上限约束；审批/权限、未知工具 `[TOOL_NOT_AVAILABLE]`、非法参数 `[TOOL_ARGUMENT_INVALID]`、桥错误 `TOOL_BRIDGE_UNAVAILABLE` / `TOOL_BRIDGE_ERROR` 与 Chat Completions 一致，均不泄露 endpoint/token/参数/上游响应体。
+- 行为限制：不跟随重定向，错误脱敏，状态码分类为 `PROVIDER_AUTH_ERROR` / `PROVIDER_NOT_FOUND` / `PROVIDER_RATE_LIMITED` / `PROVIDER_UNAVAILABLE` / `PROVIDER_HTTP_ERROR` / `PROVIDER_REJECTED` / `PROVIDER_REDIRECT_BLOCKED` / `PROVIDER_TIMEOUT` 等；空回复、非法 JSON、流内错误、流中断都会失败。上游必须支持 Responses 协议的输入/事件与（启用工具时的）函数调用；演示 fixture 模型不创建工具会话、保持纯文本。
+
+### 3.4 主验收结果（本机回环受控上游，非外部厂商验收）
+
+`npm run test:e2e:studio-provider` 作为 Chat Completions 的确定性浏览器验收（运行前需 `npm run build`）。它启动真实构建的 Studio 页面、真实后端与临时 SQLite，以及临时回环 Chat Completions 兼容上游（实现 `GET /v1/models` 与流式 `POST /v1/chat/completions`），不使用页面请求拦截，也不需要真实密钥；`npm run test:e2e:studio-provider-responses` 则以同样方式启动 Responses 回环上游（`GET /v1/models` + 门控流式 `POST /v1/responses`），覆盖协议下拉选择 `OpenAI Responses`、keyless 回环供应商创建、测试/探测/UI 导入、流式增量与 `usage` 持久化（29/7/3）。Chat Completions 验收内容：
 
 - 通过界面完成供应商创建（无密钥回环）、真实 `GET /v1/models` 测试连接、探测、勾选导入、在会话中显式选择导入模型；
 - 受控上游真实收到 **5 次 `POST /v1/chat/completions`**：
@@ -265,7 +293,7 @@ npm start
   4. 上游返回 HTTP 503：生成进入失败状态并显示脱敏错误，无 fixture 兜底回复；
   5. 重试恢复：对失败轮重新生成，沿用同一真实模型并收到成功流式回复。
 - 同时验证：刷新页面从临时数据库恢复会话且不重发上游请求；虚构环境变量密钥不出现在上游请求头、浏览器 UI/存储、API 投影、后端日志或数据库文件中。
-- 该结果只证明本机回环受控兼容上游路径通过，**不代表任何外部厂商、云服务或第三方网关已验收兼容**。
+- 该结果只证明本机回环受控 Chat Completions 路径通过，**不代表任何外部厂商、云服务或第三方网关已验收兼容**；Responses 协议的确定性浏览器验收（`npm run test:e2e:studio-provider-responses`）、后端/前端确定性测试与真实模型验证见上文专节及第 7 节。
 
 ---
 
@@ -301,9 +329,9 @@ npm start
 | `PROVIDER_RATE_LIMITED`（429） | 适配器会自动重试最多 2 次并遵守 `Retry-After`（上限 10 秒）；仍失败则停止并显示错误。 |
 | `PROVIDER_REDIRECT_BLOCKED` | 上游返回 3xx 重定向被拒绝且目标不会收到请求；请把供应商地址改成最终 base URL，不要依赖重定向。 |
 | `PROVIDER_TIMEOUT` / `PROVIDER_NETWORK_ERROR` / `PROVIDER_STREAM_INTERRUPTED` | 检查本机/上游服务可用性、DNS/端口与网络；确认 `MATRIX_STUDIO_HTTP_TIMEOUT_MS` 配置适合当前响应速度；流中断会保留已有错误信息但不会产生完成回复。 |
-| 会话生成失败空回复 / SSE 协议错误 / 内容过大 | 确认 `POST /chat/completions` 返回标准 SSE，`choices[0].delta.content` 为非空文本，不能发送 `error` 事件；单行不超过 1 MiB、累计回复不超过 4 MiB。 |
+| 会话生成失败空回复 / SSE 协议错误 / 内容过大 | `openai-compatible` 确认 `POST /chat/completions` 返回标准 SSE，`choices[0].delta.content` 为非空文本，不能发送 `error` 事件；`openai-responses` 确认 `POST /responses` 返回标准 Responses 事件（`response.output_text.delta`、`response.completed` 等），`response.failed`/错误会被脱敏为 `PROVIDER_STREAM_ERROR`；两种协议均为单行不超过 1 MiB、累计回复不超过 4 MiB。 |
 | 图片输入失败 `CAPABILITY_UNSUPPORTED` / `ATTACHMENT_INVALID` | 仅支持图片（默认 `image/png`/`image/jpeg`/`image/webp`，单张不超过 8 MiB），且模型必须启用“支持图片输入”；普通文本/PDF/音频等附件会在请求上游前失败。检查附件属于当前会话、状态正常且未过期；如上游 `/models` 未声明视觉能力，可在模型页编辑启用后重试。 |
-| `CAPABILITY_UNSUPPORTED` / “暂不支持协议” | 当前仅支持 `openai-compatible`；Anthropic/Gemini/Ollama 尚未接入。若上游实际提供 OpenAI 兼容接口，请编辑供应商把协议改为 OpenAI 兼容后重新探测，不要用不支持协议进行对话。 |
+| `CAPABILITY_UNSUPPORTED` / “暂不支持协议” | 当前支持 `openai-compatible`（OpenAI Chat Completions）与 `openai-responses`（OpenAI Responses）；Anthropic/Gemini/Ollama 尚未接入，后端对其测试/探测/导入/解析返回 `422 CAPABILITY_UNSUPPORTED`。若上游实际提供 OpenAI Chat Completions 或 Responses 接口，请新建供应商或编辑历史记录选择对应协议后重新探测；历史 `anthropic`/`gemini`/`ollama` 供应商保存时会迁移为默认协议 `openai-compatible`。 |
 | 测试连接 HTTP 404 | 检查 base URL 是否填了完整路径（通常 `.../v1`）；测试请求的是 `GET <base>/models`，不要填到 `/chat/completions` 或包含查询串。 |
 | 测试/探测超时 | `/models` 探测默认 5 秒超时；确认本地上游已启动且端口正确，或临时提高 `MATRIX_STUDIO_HTTP_TIMEOUT_MS`（探测上限 60000 ms，重启生效）。不要依赖重定向。 |
 | 响应无效 JSON / 缺少模型列表 / 超过大小限制 | 确认 `GET /models` 返回 2xx 与合法 JSON（`data`/`models` 数组或数组），且响应体小于 1 MiB；模型 ID 只允许字母、数字及 `_ . : / -`，且首字符为字母或数字。 |
@@ -348,18 +376,18 @@ npm start
 
 本次已接入真实请求并通过主验收的范围：
 
-- OpenAI 兼容供应商的新增/编辑/启停，地址规范化与本地/外部策略校验；
+- OpenAI 协议供应商（`openai-compatible` Chat Completions 与 `openai-responses` Responses）的新增/编辑/启停、协议选择/保留与历史协议迁移，地址规范化与本地/外部策略校验；
 - 本地无密钥回环 HTTP base URL（`127.0.0.1`/`localhost`/`::1`，通常以 `/v1` 结尾）；
 - Windows 环境变量凭据引用 `env:MATRIX_STUDIO_KEY_<NAME>` 与 `MATRIX_STUDIO_URL_<NAME>` 的配对、状态显示与迁移提示；
 - `GET /models` 连接测试、供应商模型探测、导入所选模型、模型探测；
 - 导入模型后在模型目录和会话对象选择器中显式选择目标，以及演示模式与真实来源的区分；
-- 真实模型会话回复：`StudioGenerationWorker` 对非 fixture 模型解析供应商连接并调用 `POST /chat/completions`，流式增量显示、历史上下文、图片附件、停止取消保留部分文本、上游失败无 fixture 兜底、失败后重试恢复、刷新恢复持久化、错误与凭据脱敏已由 `npm run test:e2e:studio-provider` 在本机回环受控兼容上游验收通过（上游真实收到 5 次 POST）；启用会话工具的真实模型另由后端定向测试与本地真实模型端到端验证覆盖本地工具桥调用。
+- 真实模型会话回复：`StudioGenerationWorker` 对非 fixture 模型解析供应商连接并按协议调用 `POST <base>/chat/completions` 或 `POST <base>/responses`，支持流式增量显示、历史上下文、图片附件、推理强度、停止取消保留部分文本、上游失败无 fixture 兜底、失败后重试恢复、刷新恢复持久化、错误与凭据脱敏。`npm run test:e2e:studio-provider` 在本机回环受控 Chat Completions 上游验收 `/chat/completions` 路径通过（上游真实收到 5 次 POST），`npm run test:e2e:studio-provider-responses` 在本机回环受控 Responses 上游验收 `/responses` 路径通过（门控流式事件、增量渲染、usage 29/7/3、62 个扁平工具与凭证/错误脱敏），后端确定性测试另覆盖 Responses 流式/非流式/工具/错误/限额与供应商运行时/目录，前端测试覆盖协议选项/辅助函数，并有本机真实模型双协议端到端验证：baseURL `http://127.0.0.1:3425/v1`、模型 `opencode-go/deepseek-v4.1-flash`、本机环境变量注入密钥，两种协议分别验证适配器流式文本+usage，以及 Studio API 全流程（创建供应商、`/models` 测试、探测、导入模型、需审批的 `create_space` 批准后真实创建并在回复中引用结果、`full_access` 自动执行 `run_command` 并核验真实 stdout 标记）。该验证只针对此本机环境与模型，不是对所有云厂商的兼容承诺；验证脚本保留在仓库外。启用会话工具的真实模型另由后端定向测试与本地真实模型端到端验证覆盖双协议本地工具桥调用。
 
 明确不在本次“真实供应商验收”承诺内或存在边界：
 
-- Anthropic Messages、Gemini、Ollama 等其它协议未接入，会明确失败；不要把未支持的协议当作可用供应商。
+- Anthropic Messages、Gemini、Ollama 等其它协议未接入，会明确返回 `422 CAPABILITY_UNSUPPORTED`（“暂不支持协议”）；当前可用协议为 `openai-compatible` 与 `openai-responses`，不要把未支持的协议当作可用供应商。
 - 主验收使用 **本机回环受控兼容上游**，不是任何外部厂商、云服务、代理或第三方网关的验收；不对其兼容性、配额、计费、数据合规与模型质量做保证或背书。请以实际配置后“测试连接/探测/模型探测”和真实联调结果为准。
-- 测试/探测只验证 `GET /models` 与模型 ID 存在；真实对话还依赖上游正确实现第 3.2 节的 `/chat/completions` SSE 契约。上下文窗口、视觉、推理能力字段仅作配置/展示与请求参数依据，上游真实能力与生成质量需自行确认。
+- 测试/探测只验证 `GET <base>/models` 与模型 ID 存在，不会调用 `/chat/completions` 或 `/responses`；真实对话还依赖上游正确实现第 3.2 节的 `/chat/completions` 契约或第 3.3 节的 `/responses` 契约（含对应流式事件/工具协议）。上下文窗口、视觉、推理能力字段仅作配置/展示与请求参数依据，上游真实能力与生成质量需自行确认。
 - HTTP 供应商附件只支持图片（默认 PNG/JPEG/WebP、单张 8 MiB 上限且模型启用视觉，可粘贴/拖拽上传并纯图发送），不支持任意文件、音频或 PDF；OpenCode Go 文本模型仅支持小文本/代码附件并明确拒绝图片；多模态图片理解能力取决于上游实现。
-- 无工具会话时，HTTP 对话解析仅处理文本内容与 usage；`reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。真实模型启用会话工具后，HTTP 适配器按标准 Chat Completions `tools` / `tool_calls` / `role:tool` 协议处理工具调用（详情见上文专节与第 3.2 节）；上游必须实现标准工具协议与流式响应，非标准扩展、其他工具协议或未实测云厂商不在兼容承诺内。OpenCode Go 的会话工具（`studio_*`）走独立本机 MCP 桥与权限审批，不经过该 HTTP 协议。
-- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、Forge、MCP、工作流、自动化、QuickSwitch 等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm（可选定受控工作树），Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，以及独立的 SSH 远程任务面板：引擎白名单 `pi`/`dsh`/`opencode`/`git`（只读）/`shell`，流式输出/取消/真实退出状态；该远程任务尚未合并进本地 Studio 任务调度器，本地任务调度不会调度 SSH 远程项目/工作树）。本地并行工作树支持列表/创建/受控删除，终端可选择受控工作树；交付页 Forge 集成仅本地操作员可用，检测系统 `gh`/`glab`、只读读取 Issue/Checks、显式确认后创建 PR/MR，不保存 Token、不自动 push/merge；QuickSwitch 搜索真实会话/项目/角色/技能/编排/自动化/空间但不执行动作。第七阶段的会话权限与 AI 会话工具调用对 OpenCode Go 与支持 Chat Completions 工具协议的自定义 OpenAI 兼容 HTTP 真实模型生效（默认询问批准，新会话默认权限可在设置 → 会话权限 调整），演示 fixture 模型仍纯文本，PI/DSH 工程任务流程不变；相关工具不是 OS 沙箱，`full_access` 不扩大工具范围或管理接口。`matrix` CLI 已新增第七阶段 `session-permission` 与 `tool-approvals` 命令，第六阶段 Forge/工作树写入/QuickSwitch/SSH 远程任务仍无 CLI 命令。当前构建未签名；外部 LSP/调试器未接入；外部 MCP 服务器调用/同步、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。旧 RC2 / agent-ide-09 / agent-ide-10 等历史便携包不含本轮能力（`agent-ide-10` 含第七阶段初版），需重新打包当前源码到下一便携包 `agent-ide-11`。
+- 无工具会话时，HTTP 对话解析仅处理文本内容与 usage；Chat Completions 的 `reasoning_content` 不展示不落库；非标准 SSE/非流式响应可能无法兼容。真实模型启用会话工具后，`openai-compatible` 按标准 Chat Completions 嵌套 `tools` / `tool_calls` / `role:tool` 协议处理工具调用（详情见上文专节与第 3.2 节），`openai-responses` 按 Responses 扁平 `tools` / `function_call` / `function_call_output` 协议处理工具调用（详情见第 3.3 节）；上游必须实现所选协议的工具协议与流式响应，非标准扩展、其他工具协议或未实测云厂商不在兼容承诺内。OpenCode Go 的会话工具（`studio_*`）走独立本机 MCP 桥与权限审批，不经过该 HTTP 协议。
+- 工作区中其它 Studio 模块（项目动作、终端、编辑器、浏览器、SSH、Forge、MCP、工作流、自动化、QuickSwitch 等）有各自独立的实现边界，不属于本指南的供应商试用验收范围；其中终端为真实 ConPTY/POSIX PTY + xterm（可选定受控工作树），Monaco 工作区编辑器支持文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化及 Markdown 安全预览/分栏、CSV/TSV 表格视图，内嵌浏览器是系统 Edge/Chrome 的 CDP 画布（非原生嵌入式），SSH 使用系统 OpenSSH 并严格校验 `known_hosts`（不支持保存密码，支持远程项目登记/校验并按项目根运行文件/Git/worktree/终端，以及独立的 SSH 远程任务面板：引擎白名单 `pi`/`dsh`/`opencode`/`git`（只读）/`shell`，流式输出/取消/真实退出状态；该远程任务尚未合并进本地 Studio 任务调度器，本地任务调度不会调度 SSH 远程项目/工作树）。本地并行工作树支持列表/创建/受控删除，终端可选择受控工作树；交付页 Forge 集成仅本地操作员可用，检测系统 `gh`/`glab`、只读读取 Issue/Checks、显式确认后创建 PR/MR，不保存 Token、不自动 push/merge；QuickSwitch 搜索真实会话/项目/角色/技能/编排/自动化/空间但不执行动作。第七阶段的会话权限与 AI 会话工具调用对 OpenCode Go 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` Chat Completions 或 `openai-responses` Responses）生效（默认询问批准，新会话默认权限可在设置 → 会话权限 调整），演示 fixture 模型仍纯文本，PI/DSH 工程任务流程不变；相关工具不是 OS 沙箱，`full_access` 不扩大工具范围或管理接口。`matrix` CLI 已新增第七阶段 `session-permission` 与 `tool-approvals` 命令，第六阶段 Forge/工作树写入/QuickSwitch/SSH 远程任务仍无 CLI 命令。当前构建未签名；外部 LSP/调试器未接入；外部 MCP 服务器调用/同步、项目测试执行、空间独立 worktree/fork 与受管预检仍未开放。历史 RC2 / agent-ide-09 / agent-ide-10 不含第七阶段完整能力（`agent-ide-10` 含第七阶段初版），`agent-ide-11` 已包含第七阶段完整能力但不含本轮 `openai-responses` 双协议支持，当前源码需重新打包为下一便携包 `agent-ide-12`。

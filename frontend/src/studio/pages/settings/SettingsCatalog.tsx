@@ -81,6 +81,12 @@ import {
   profileRequestBlockReason,
   profileRequestSemanticsNote,
 } from './profileRequestPolicy'
+import {
+  DEFAULT_PROVIDER_PROTOCOL,
+  SUPPORTED_PROVIDER_PROTOCOLS,
+  isSupportedProviderProtocol,
+  providerProtocolLabel,
+} from '../../providerProtocol'
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
@@ -109,17 +115,13 @@ const TOOL_OPTIONS: Array<{ value: StudioBotTool; label: string; hint: string }>
   { value: 'write', label: '写入', hint: '需同时启用读取文件' },
 ]
 
-const SUPPORTED_PROTOCOL: StudioProviderProtocol = 'openai-compatible'
-// Only OpenAI-compatible endpoints are implemented today. Other protocols stay labelled as unsupported
-// so existing rows are readable without presenting them as usable choices.
-const PROTOCOL_OPTIONS: Array<{ value: StudioProviderProtocol; label: string }> = [
-  { value: SUPPORTED_PROTOCOL, label: 'OpenAI 兼容' },
-]
-const LEGACY_PROTOCOL_LABELS: Record<string, string> = {
-  anthropic: 'Anthropic Messages',
-  gemini: 'Google Gemini',
-  ollama: 'Ollama',
-}
+// OpenAI Chat Completions and OpenAI Responses are supported; legacy protocols stay labelled as
+// unsupported so existing rows are readable without presenting them as usable choices.
+const PROTOCOL_OPTIONS: Array<{ value: StudioProviderProtocol; label: string }> =
+  SUPPORTED_PROVIDER_PROTOCOLS.map((value) => ({
+    value,
+    label: providerProtocolLabel(value),
+  }))
 const CREDENTIAL_REF_RE = /^env:MATRIX_STUDIO_KEY_([A-Z0-9_]+)$/
 const KEY_ENV_PREFIX = 'env:MATRIX_STUDIO_KEY_'
 const KEY_ENV_VAR_PREFIX = 'MATRIX_STUDIO_KEY_'
@@ -139,14 +141,11 @@ function permissionLabel(permission?: string | null): string {
   return PERMISSION_OPTIONS.find((item) => item.value === permission)?.label ?? permission ?? '按需审批'
 }
 
-function protocolSupported(protocol?: string | null): boolean {
-  return !protocol || protocol === SUPPORTED_PROTOCOL
-}
-
-function protocolLabel(protocol: string): string {
-  if (protocol === SUPPORTED_PROTOCOL) return 'OpenAI 兼容'
-  const legacy = LEGACY_PROTOCOL_LABELS[protocol]
-  return legacy ? `${legacy}（暂不支持）` : `${protocol}（暂不支持）`
+function editableProviderProtocol(protocol?: string | null): StudioProviderProtocol {
+  if (protocol && isSupportedProviderProtocol(protocol)) {
+    return protocol as StudioProviderProtocol
+  }
+  return DEFAULT_PROVIDER_PROTOCOL
 }
 
 function credentialLabel(state?: string | null): string {
@@ -1854,7 +1853,7 @@ export function ModelsSettings() {
   }, [items, query, filter, providerMap])
 
   const supportedProviders = useMemo(
-    () => providers.filter((provider) => protocolSupported(provider.protocol) && provider.supported !== false),
+    () => providers.filter((provider) => isSupportedProviderProtocol(provider.protocol) && provider.supported !== false),
     [providers],
   )
 
@@ -1900,8 +1899,8 @@ export function ModelsSettings() {
       return
     }
     const targetProvider = providerMap.get(providerId)
-    if (targetProvider && !protocolSupported(targetProvider.protocol)) {
-      setFormError('该供应商的协议尚未支持，请先在「供应商」中改用 OpenAI 兼容协议。')
+    if (targetProvider && !isSupportedProviderProtocol(targetProvider.protocol)) {
+      setFormError('该供应商的协议尚未支持，请先在「供应商」中改用 OpenAI 兼容（Chat Completions）或 OpenAI Responses 协议。')
       return
     }
     if (!name || name.length > 48) {
@@ -2052,7 +2051,7 @@ export function ModelsSettings() {
   const selectedModelProbeBlocked = (model: StudioCatalogModelItem): boolean => {
     const provider = providerMap.get(model.providerId)
     if (isOpenCodeGoModelItem(model, provider)) return false
-    return !!provider && (!protocolSupported(provider.protocol) || !provider.enabled)
+    return !!provider && (!isSupportedProviderProtocol(provider.protocol) || !provider.enabled)
   }
   const goModelVisible = items.some((model) =>
     isOpenCodeGoModelItem(model, providerMap.get(model.providerId)),
@@ -2061,7 +2060,7 @@ export function ModelsSettings() {
     loading && items.length === 0 ? null : loadError ? null : goModelVisible
   const formProviderOptions = providers.filter(
     (provider) =>
-      protocolSupported(provider.protocol) || provider.id === fProviderId,
+      isSupportedProviderProtocol(provider.protocol) || provider.id === fProviderId,
   )
 
   return (
@@ -2099,7 +2098,7 @@ export function ModelsSettings() {
               className="btn"
               onClick={openCreate}
               disabled={!canCreate || editing !== null || !!busy}
-              title={canCreate ? '登记新模型' : '请先在「供应商」中添加 OpenAI 兼容供应商'}
+              title={canCreate ? '登记新模型' : '请先在「供应商」中添加 OpenAI 兼容（Chat Completions）或 OpenAI Responses 供应商'}
             >
               <Plus size={14} />
               添加模型
@@ -2157,7 +2156,7 @@ export function ModelsSettings() {
                     ) : (
                       <small>云端生成</small>
                     )
-                  ) : provider && !protocolSupported(provider.protocol) ? (
+                  ) : provider && !isSupportedProviderProtocol(provider.protocol) ? (
                     <small className="warn">协议未支持</small>
                   ) : model.probe?.state === 'ok' ? (
                     <small className="ok">可用</small>
@@ -2171,7 +2170,7 @@ export function ModelsSettings() {
                     className="icon pp-quick"
                     title={
                       blocked
-                        ? provider && !protocolSupported(provider.protocol)
+                        ? provider && !isSupportedProviderProtocol(provider.protocol)
                           ? '供应商协议暂不支持'
                           : '供应商已停用，无法探测'
                         : '探测模型'
@@ -2213,7 +2212,7 @@ export function ModelsSettings() {
           ) : null}
           {!canCreate ? (
             <p className="cat-notice warn">
-              尚未添加可用的 OpenAI 兼容供应商。请先在「供应商」分类中添加并启用一个供应商，再登记或探测模型。
+              尚未添加可用的 OpenAI 兼容（Chat Completions）或 OpenAI Responses 供应商。请先在「供应商」分类中添加并启用一个供应商，再登记或探测模型。
             </p>
           ) : null}
           {actionError && editing === null ? (
@@ -2261,13 +2260,13 @@ export function ModelsSettings() {
                       <option
                         key={provider.id}
                         value={provider.id}
-                        disabled={!protocolSupported(provider.protocol)}
+                        disabled={!isSupportedProviderProtocol(provider.protocol)}
                       >
-                        {provider.name} · {protocolLabel(provider.protocol)}
+                        {provider.name} · {providerProtocolLabel(provider.protocol)}
                       </option>
                     ))}
                   </select>
-                  <small>仅显示支持 OpenAI 兼容协议的供应商；其他协议尚未接入。</small>
+                  <small>仅显示支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 协议的供应商；其他协议尚未接入。</small>
                 </label>
                 <label className="cat-field">
                   <span>模型 ID（code）</span>
@@ -2388,7 +2387,7 @@ export function ModelsSettings() {
                     {selectedModelOpenCodeGo ? <Pill tone="info">云端生成</Pill> : null}
                     {selectedProvider &&
                     !selectedProviderOpenCodeGo &&
-                    !protocolSupported(selectedProvider.protocol) ? (
+                    !isSupportedProviderProtocol(selectedProvider.protocol) ? (
                       <Pill tone="warn">协议未支持</Pill>
                     ) : null}
                     {selectedModelOpenCodeGo ? (
@@ -2430,7 +2429,7 @@ export function ModelsSettings() {
                       selectedModelOpenCodeGo
                         ? 'OpenCode Go 依赖本机 CLI 登录；模型目录不做在线探测，实际发送时再调用本机 OpenCode CLI'
                         : selectedModelProbeBlocked(selectedModel)
-                          ? selectedProvider && !protocolSupported(selectedProvider.protocol)
+                          ? selectedProvider && !isSupportedProviderProtocol(selectedProvider.protocol)
                             ? '供应商协议暂不支持，无法探测'
                             : '供应商已停用，无法探测'
                           : '检测模型连通性与实际能力'
@@ -2459,9 +2458,9 @@ export function ModelsSettings() {
                 ) : null}
                 {selectedProvider &&
                 !selectedProviderOpenCodeGo &&
-                !protocolSupported(selectedProvider.protocol) ? (
+                !isSupportedProviderProtocol(selectedProvider.protocol) ? (
                   <p className="cat-notice warn" role="status">
-                    当前供应商协议（{protocolLabel(selectedProvider.protocol)}）尚未接入，无法用于对话或探测。
+                    当前供应商协议（{providerProtocolLabel(selectedProvider.protocol)}）尚未接入，无法用于对话或探测。
                   </p>
                 ) : null}
                 <h3>能力与状态</h3>
@@ -2478,7 +2477,7 @@ export function ModelsSettings() {
                       {selectedModelOpenCodeGo
                         ? OPENCODE_GO_SOURCE_LABEL
                         : `${selectedProvider?.name ?? selectedModel.provider ?? selectedModel.providerId}${
-                            selectedProvider ? ` · ${protocolLabel(selectedProvider.protocol)}` : ''
+                            selectedProvider ? ` · ${providerProtocolLabel(selectedProvider.protocol)}` : ''
                           }`}
                     </div>
                   </div>
@@ -2611,7 +2610,7 @@ export function ProvidersSettings() {
   const [actionError, setActionError] = useState<{ providerId: string; message: string } | null>(null)
 
   const [fName, setFName] = useState('')
-  const [fProtocol, setFProtocol] = useState<StudioProviderProtocol>(SUPPORTED_PROTOCOL)
+  const [fProtocol, setFProtocol] = useState<StudioProviderProtocol>(DEFAULT_PROVIDER_PROTOCOL)
   const [fEndpoint, setFEndpoint] = useState('')
   const [fCredentialRef, setFCredentialRef] = useState('')
   const [fEnabled, setFEnabled] = useState(true)
@@ -2653,7 +2652,7 @@ export function ProvidersSettings() {
       if (!term) return true
       return [
         provider.name,
-        protocolLabel(provider.protocol),
+        providerProtocolLabel(provider.protocol),
         provider.endpoint,
         provider.endpointRedacted ?? '',
         provider.id,
@@ -2680,7 +2679,7 @@ export function ProvidersSettings() {
     setFormError('')
     setActionError(null)
     setFName('')
-    setFProtocol(SUPPORTED_PROTOCOL)
+    setFProtocol(DEFAULT_PROVIDER_PROTOCOL)
     setFEndpoint('')
     setFCredentialRef('')
     setFEnabled(true)
@@ -2691,8 +2690,8 @@ export function ProvidersSettings() {
     setFormError('')
     setActionError(null)
     setFName(provider.name)
-    // Unsupported legacy protocols are migrated to OpenAI compatible when the form is saved.
-    setFProtocol(SUPPORTED_PROTOCOL)
+    // Supported protocols are preserved; unsupported legacy protocols migrate to the default when saved.
+    setFProtocol(editableProviderProtocol(provider.protocol))
     // Leave the address empty so a redacted display value can never overwrite the real stored endpoint.
     setFEndpoint('')
     setFCredentialRef('')
@@ -2715,8 +2714,8 @@ export function ProvidersSettings() {
       setFormError('供应商名称中疑似包含明文密钥，请移除密钥；设置页不接收或保存任何明文密钥。')
       return
     }
-    if (fProtocol !== SUPPORTED_PROTOCOL) {
-      setFormError('当前仅支持 OpenAI 兼容协议，请将协议改为 OpenAI 兼容后保存。')
+    if (!isSupportedProviderProtocol(fProtocol)) {
+      setFormError('当前仅支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 协议，请改选受支持的协议后保存。')
       return
     }
     if (credentialRef.length > 200) {
@@ -2788,7 +2787,7 @@ export function ProvidersSettings() {
     }
     const payloadBase = {
       name,
-      protocol: SUPPORTED_PROTOCOL,
+      protocol: fProtocol,
       enabled: fEnabled,
     }
     setBusy('save')
@@ -2809,7 +2808,7 @@ export function ProvidersSettings() {
           credentialMissing ? '供应商已添加，但凭据不可用' : '供应商已添加',
           credentialMissing
             ? result.item.credentialReason || '请按提示补齐环境变量与凭据引用，再测试连接。'
-            : `${result.item.name} · ${protocolLabel(result.item.protocol)} · 下一步：测试连接`,
+            : `${result.item.name} · ${providerProtocolLabel(result.item.protocol)} · 下一步：测试连接`,
           credentialMissing ? 'warn' : 'ok',
         )
       } else {
@@ -2894,10 +2893,10 @@ export function ProvidersSettings() {
 
   async function testProvider(provider: StudioProviderItem) {
     if (busy) return
-    if (!protocolSupported(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
+    if (!isSupportedProviderProtocol(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
       setActionError({
         providerId: provider.id,
-        message: `当前协议（${protocolLabel(provider.protocol)}）尚未接入，无法测试。请先编辑并改为 OpenAI 兼容。`,
+        message: `当前协议（${providerProtocolLabel(provider.protocol)}）尚未接入，无法测试。请先编辑并改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses。`,
       })
       return
     }
@@ -2928,10 +2927,10 @@ export function ProvidersSettings() {
 
   async function probeProvider(provider: StudioProviderItem) {
     if (busy) return
-    if (!protocolSupported(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
+    if (!isSupportedProviderProtocol(provider.protocol) && !isOpenCodeGoProviderItem(provider)) {
       setActionError({
         providerId: provider.id,
-        message: `当前协议（${protocolLabel(provider.protocol)}）尚未接入，无法探测。请先编辑并改为 OpenAI 兼容。`,
+        message: `当前协议（${providerProtocolLabel(provider.protocol)}）尚未接入，无法探测。请先编辑并改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses。`,
       })
       return
     }
@@ -2955,7 +2954,7 @@ export function ProvidersSettings() {
         selected: items.filter((item) => !item.imported).map((item) => item.code),
       })
       const emptyMessage =
-        '供应商未返回任何模型。请确认服务地址指向 OpenAI 兼容 base URL（通常以 /v1 结尾），且服务已加载模型。'
+        '供应商未返回任何模型。请确认服务地址指向 OpenAI 兼容（Chat Completions）或 OpenAI Responses 的 base URL（通常以 /v1 结尾），且服务已加载模型。'
       const message = result.reason
         ? result.reason
         : result.hint
@@ -3203,7 +3202,7 @@ export function ProvidersSettings() {
   const selectedProviderSupported =
     !!selectedProvider &&
     (selectedProviderOpenCodeGo ||
-      (protocolSupported(selectedProvider.protocol) && selectedProvider.supported !== false))
+      (isSupportedProviderProtocol(selectedProvider.protocol) && selectedProvider.supported !== false))
   const selectedProviderDemo = isDemoProvider(selectedProvider)
   const selectedTestResult = selectedProvider ? testResults[selectedProvider.id] : undefined
   const goCliDetected: boolean | null = modelsKnown
@@ -3271,7 +3270,7 @@ export function ProvidersSettings() {
             const testResult = testResults[provider.id]
             const openCodeGo = isOpenCodeGoProviderItem(provider)
             const supported =
-              openCodeGo || (protocolSupported(provider.protocol) && provider.supported !== false)
+              openCodeGo || (isSupportedProviderProtocol(provider.protocol) && provider.supported !== false)
             const demo = isDemoProvider(provider)
             const testDemo = !!testResult && isDemoTestResult(testResult)
             const probeBlocked = openCodeGo
@@ -3287,7 +3286,7 @@ export function ProvidersSettings() {
                   title={
                     openCodeGo
                       ? `${provider.name} · ${OPENCODE_GO_SOURCE_LABEL}`
-                      : `${provider.name} · ${protocolLabel(provider.protocol)} · ${displayEndpoint}${demo ? ' · 演示数据' : ''}`
+                      : `${provider.name} · ${providerProtocolLabel(provider.protocol)} · ${displayEndpoint}${demo ? ' · 演示数据' : ''}`
                   }
                   onClick={() => {
                     setSelectedId(provider.id)
@@ -3306,7 +3305,7 @@ export function ProvidersSettings() {
                     <small className="ellipsis">
                       {openCodeGo
                         ? OPENCODE_GO_SOURCE_LABEL
-                        : `${protocolLabel(provider.protocol)} · ${displayEndpoint.replace(/^https?:\/\//, '')}`}
+                        : `${providerProtocolLabel(provider.protocol)} · ${displayEndpoint.replace(/^https?:\/\//, '')}`}
                     </small>
                   </span>
                   {!provider.enabled ? (
@@ -3446,9 +3445,9 @@ export function ProvidersSettings() {
                     ))}
                   </select>
                   <small>
-                    当前仅支持 OpenAI 兼容协议；Anthropic、Gemini、Ollama 尚未接入，不可用于测试、探测或对话。
-                    {editingProvider && !protocolSupported(editingProvider.protocol)
-                      ? ` 原协议 ${protocolLabel(editingProvider.protocol)} 将在保存时改为 OpenAI 兼容。`
+                    当前支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 协议；Anthropic、Gemini、Ollama 尚未接入，不可用于测试、探测或对话。
+                    {editingProvider && !isSupportedProviderProtocol(editingProvider.protocol)
+                      ? ` 原协议 ${providerProtocolLabel(editingProvider.protocol)} 将在保存时改为 ${providerProtocolLabel(fProtocol)}。`
                       : ''}
                   </small>
                 </label>
@@ -3602,7 +3601,7 @@ export function ProvidersSettings() {
                   <small>
                     {selectedProviderOpenCodeGo
                       ? OPENCODE_GO_SOURCE_LABEL
-                      : `${protocolLabel(selectedProvider.protocol)} · ${providerDisplayEndpoint(selectedProvider)}`}
+                      : `${providerProtocolLabel(selectedProvider.protocol)} · ${providerDisplayEndpoint(selectedProvider)}`}
                   </small>
                 </div>
                 <div className="row">
@@ -3670,7 +3669,7 @@ export function ProvidersSettings() {
               <div className="pp-content">
                 {!selectedProviderSupported && !selectedProviderOpenCodeGo ? (
                   <p className="cat-notice warn" role="alert">
-                    当前协议（{protocolLabel(selectedProvider.protocol)}）尚未接入，不能测试、探测或用于对话。请点击「编辑」改为 OpenAI 兼容协议并保存。
+                    当前协议（{providerProtocolLabel(selectedProvider.protocol)}）尚未接入，不能测试、探测或用于对话。请点击「编辑」改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 协议并保存。
                   </p>
                 ) : null}
                 {selectedProviderOpenCodeGo ? (
@@ -3750,7 +3749,7 @@ export function ProvidersSettings() {
                   <div className="pp-box">
                     <div className="pp-line">
                       <span className="pp-key">协议</span>
-                      <div className="flex">{protocolLabel(selectedProvider.protocol)}</div>
+                      <div className="flex">{providerProtocolLabel(selectedProvider.protocol)}</div>
                     </div>
                     <div className="pp-line">
                       <span className="pp-key">服务地址</span>
@@ -3860,7 +3859,7 @@ export function ProvidersSettings() {
                   disabled={!!busy || (!selectedProvider.enabled && !selectedProviderSupported)}
                   title={
                     !selectedProvider.enabled && !selectedProviderSupported
-                      ? '协议未支持，请先编辑改为 OpenAI 兼容后再启用'
+                      ? '协议未支持，请先编辑改为 OpenAI 兼容（Chat Completions）或 OpenAI Responses 后再启用'
                       : undefined
                   }
                 >
@@ -3913,7 +3912,7 @@ export function ProvidersSettings() {
               <span>
                 {providers.length
                   ? '调整搜索词或筛选条件。'
-                  : '这里仅列出可配置的 OpenAI 兼容 HTTP 供应商：可接入本机无密钥服务（http://127.0.0.1:<端口>/v1），或通过后端环境变量凭据引用接入外部 HTTPS 服务；保存后测试连接、探测并导入模型。OpenCode Go 为内置本机登录来源，不出现在供应商列表中，安装/登录与 PATH 指引见上方说明。'}
+                  : '这里仅列出可配置的 OpenAI 兼容（Chat Completions）与 OpenAI Responses HTTP 供应商：可接入本机无密钥服务（http://127.0.0.1:<端口>/v1），或通过后端环境变量凭据引用接入外部 HTTPS 服务；保存后测试连接、探测并导入模型。OpenCode Go 为内置本机登录来源，不出现在供应商列表中，安装/登录与 PATH 指引见上方说明。'}
               </span>
               {!providers.length ? (
                 <button type="button" className="btn primary" onClick={openCreate}>

@@ -45,10 +45,17 @@ export interface ProviderModelInfo {
   capabilities: ProviderModelCapabilities
 }
 
+export type SupportedOpenAIProtocol = 'openai-compatible' | 'openai-responses'
+
 export interface ResolvedStudioModel {
   endpoint: string
   apiKey?: string
   remoteModel: string
+  protocol: string
+}
+
+export function isSupportedOpenAIProtocol(protocol: unknown): protocol is SupportedOpenAIProtocol {
+  return protocol === 'openai-compatible' || protocol === 'openai-responses'
 }
 
 export type ProviderRequestErrorCode =
@@ -132,7 +139,7 @@ function inspectCredentialEnvironment(
         loopback: true,
       }
     }
-    if (protocol === 'openai-compatible' && endpointCheck.loopback) {
+    if (isSupportedOpenAIProtocol(protocol) && endpointCheck.loopback) {
       return {
         state: 'unneeded',
         reason: null,
@@ -250,13 +257,13 @@ export function resolveProviderAccess(input: {
   endpoint: string
   credentialRef?: string | null
 }): { endpoint: string; apiKey?: string } {
-  if (input.protocol !== 'openai-compatible') {
+  if (!isSupportedOpenAIProtocol(input.protocol)) {
     throw new ApiError(
       422,
       'CAPABILITY_UNSUPPORTED',
-      `暂不支持协议 ${input.protocol}；当前仅支持 OpenAI 兼容接口。`,
-      `Provider protocol ${input.protocol} is not supported; only openai-compatible is supported.`,
-      { protocol: input.protocol, supported: ['openai-compatible'] },
+      `暂不支持协议 ${input.protocol}；当前仅支持 OpenAI Chat Completions 兼容接口与 OpenAI Responses 接口。`,
+      `Provider protocol ${input.protocol} is not supported; only OpenAI Chat Completions compatible (openai-compatible) and OpenAI Responses (openai-responses) are supported.`,
+      { protocol: input.protocol, supported: ['openai-compatible', 'openai-responses'] },
     )
   }
   const inspection = inspectCredentialEnvironment(
@@ -368,6 +375,7 @@ export function resolveStudioModel(db: RelayDatabase, modelId: string): Resolved
     endpoint: access.endpoint,
     ...(access.apiKey ? { apiKey: access.apiKey } : {}),
     remoteModel: model.remote_model,
+    protocol: provider.protocol,
   }
 }
 

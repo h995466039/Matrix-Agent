@@ -21,6 +21,7 @@ import {
 import {
   fetchProviderModels,
   inspectProviderCredential,
+  isSupportedOpenAIProtocol,
   isValidStudioCredentialRef,
   ProviderRequestError,
   resolveProviderAccess,
@@ -38,7 +39,13 @@ import {
 } from './opencode-go.js'
 import type { StudioService } from './service.js'
 
-const PROVIDER_PROTOCOLS = ['openai-compatible', 'anthropic', 'gemini', 'ollama'] as const
+const PROVIDER_PROTOCOLS = [
+  'openai-compatible',
+  'openai-responses',
+  'anthropic',
+  'gemini',
+  'ollama',
+] as const
 type ProviderProtocol = (typeof PROVIDER_PROTOCOLS)[number]
 
 const OPENCODE_ENGINE_UNAVAILABLE_MESSAGE =
@@ -798,13 +805,13 @@ export class StudioCatalogAdminService {
         { providerId, enabled: false },
       )
     }
-    if (row.protocol !== 'openai-compatible') {
+    if (!isSupportedOpenAIProtocol(row.protocol)) {
       throw new ApiError(
         422,
         'CAPABILITY_UNSUPPORTED',
-        `暂不支持协议 ${row.protocol} 的测试连接；当前仅支持 OpenAI 兼容接口。`,
-        `Connection testing is not supported for protocol ${row.protocol}; only openai-compatible is supported.`,
-        { providerId, protocol: row.protocol, supported: ['openai-compatible'] },
+        `暂不支持协议 ${row.protocol} 的测试连接；当前仅支持 OpenAI Chat Completions 兼容接口与 OpenAI Responses 接口。`,
+        `Connection testing is not supported for protocol ${row.protocol}; only OpenAI Chat Completions compatible (openai-compatible) and OpenAI Responses (openai-responses) are supported.`,
+        { providerId, protocol: row.protocol, supported: ['openai-compatible', 'openai-responses'] },
       )
     }
     const access = resolveProviderAccess({
@@ -861,13 +868,13 @@ export class StudioCatalogAdminService {
         { providerId, enabled: false },
       )
     }
-    if (row.protocol !== 'openai-compatible') {
+    if (!isSupportedOpenAIProtocol(row.protocol)) {
       throw new ApiError(
         422,
         'CAPABILITY_UNSUPPORTED',
-        `暂不支持协议 ${row.protocol} 的模型探测；当前仅支持 OpenAI 兼容接口。`,
-        `Probing is not supported for protocol ${row.protocol}; only openai-compatible is supported.`,
-        { providerId, protocol: row.protocol, supported: ['openai-compatible'] },
+        `暂不支持协议 ${row.protocol} 的模型探测；当前仅支持 OpenAI Chat Completions 兼容接口与 OpenAI Responses 接口。`,
+        `Probing is not supported for protocol ${row.protocol}; only OpenAI Chat Completions compatible (openai-compatible) and OpenAI Responses (openai-responses) are supported.`,
+        { providerId, protocol: row.protocol, supported: ['openai-compatible', 'openai-responses'] },
       )
     }
     const access = resolveProviderAccess({
@@ -939,13 +946,13 @@ export class StudioCatalogAdminService {
     }
     const provider = this.requireProviderRow(providerId)
     if (expectedVersion !== Number(provider.version)) versionConflict(Number(provider.version))
-    if (provider.protocol !== 'openai-compatible') {
+    if (!isSupportedOpenAIProtocol(provider.protocol)) {
       throw new ApiError(
         422,
         'CAPABILITY_UNSUPPORTED',
-        `暂不支持协议 ${provider.protocol} 的模型导入；当前仅支持 OpenAI 兼容接口。`,
-        `Importing models is not supported for protocol ${provider.protocol}; only openai-compatible is supported.`,
-        { providerId, protocol: provider.protocol, supported: ['openai-compatible'] },
+        `暂不支持协议 ${provider.protocol} 的模型导入；当前仅支持 OpenAI Chat Completions 兼容接口与 OpenAI Responses 接口。`,
+        `Importing models is not supported for protocol ${provider.protocol}; only OpenAI Chat Completions compatible (openai-compatible) and OpenAI Responses (openai-responses) are supported.`,
+        { providerId, protocol: provider.protocol, supported: ['openai-compatible', 'openai-responses'] },
       )
     }
     const probe = this.db

@@ -1810,7 +1810,12 @@ export function decideStudioToolCall(
 
 // -------------------------------------------------- Studio catalog settings
 
-export type StudioProviderProtocol = 'openai-compatible' | 'anthropic' | 'gemini' | 'ollama'
+export type StudioProviderProtocol =
+  | 'openai-compatible'
+  | 'openai-responses'
+  | 'anthropic'
+  | 'gemini'
+  | 'ollama'
 export type StudioCredentialState = 'ready' | 'missing' | 'unneeded'
 export type StudioProbeState = 'ok' | 'failed' | 'stale'
 export type StudioProfileKind = 'agent' | 'bot'

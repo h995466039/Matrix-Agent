@@ -4,7 +4,7 @@
 
 > **第六阶段 CLI 范围**：未新增 CLI 命令或选项。Forge（系统 `gh`/`glab` 检测、只读 Issue/Checks、显式确认后创建 PR/MR 及回退链接）、本地并行工作树列表/创建/受控删除与终端选定工作树、QuickSwitch 全局搜索/导航、SSH 远程项目/工作树任务运行（`pi`/`dsh`/`opencode`/`git`/`shell` 白名单、流式输出、取消、退出状态）均为桌面工作台/现有 HTTP API 能力，不在 `matrix` 子命令范围。
 >
-> **第七阶段 CLI 范围**：新增 `session-permission` 与 `tool-approvals` 子命令（见下文），用于查看/修改会话权限、查看/修改全局默认会话权限，以及列出、批准或拒绝 AI 工具调用审批；写操作均需 operator token，受限 agent token 返回 403。本地工具网关桥（`/api/v1/studio/tool-bridge/:token/tools|call`）仍仅供每代临时 token 的模型工具调用使用，不暴露给 CLI；`chat` 也不内联权限/审批选项。OpenCode Go 与支持 Chat Completions 工具协议的自定义 OpenAI 兼容 HTTP 真实模型会实际调用工具；演示 fixture 模型与 PI/DSH 工程任务流程不变。旧 RC2 / agent-ide-09 / agent-ide-10 等历史便携包不含本轮新增命令（`agent-ide-10` 含第七阶段初版但不含本轮 CLI 命令），需重新打包当前源码到下一便携包 `agent-ide-11`。
+> **第七阶段 CLI 范围**：新增 `session-permission` 与 `tool-approvals` 子命令（见下文），用于查看/修改会话权限、查看/修改全局默认会话权限，以及列出、批准或拒绝 AI 工具调用审批；写操作均需 operator token，受限 agent token 返回 403。本地工具网关桥（`/api/v1/studio/tool-bridge/:token/tools|call`）仍仅供每代临时 token 的模型工具调用使用，不暴露给 CLI；`chat` 也不内联权限/审批选项。OpenCode Go 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` Chat Completions 或 `openai-responses` Responses）会实际调用工具；演示 fixture 模型与 PI/DSH 工程任务流程不变。旧 RC2 / agent-ide-09 / agent-ide-10 等历史便携包不含完整的第七阶段 CLI 命令（`agent-ide-10` 含第七阶段初版但不含 `session-permission`/`tool-approvals` 等命令）；`agent-ide-11` 为上一轮已构建的历史便携包，已包含第七阶段能力（全局默认权限设置、全局待审批面板与通知、自定义 Chat Completions 工具调用与 CLI 新增命令），但不含本轮 `openai-responses` 双协议支持；当前源码变更将进入下一便携包 `agent-ide-12`。
 
 ## 安装与运行
 
@@ -155,7 +155,7 @@ node bin/matrix.mjs chat --target engine:eng-pi@1 --body "你好" --json
 
 > 测试使用本地 HTTP mock 覆盖提交、轮询、流式、失败与超时，不调用真实云模型。真实回答取决于本机 Studio 目录中已配置且可用的目标/引擎与凭据。
 >
-> 第七阶段说明：通过 CLI 新建的会话会复制当前全局默认会话权限（初始默认 `ask`，可用 `matrix session-permission default set --mode <mode>` 修改；仅影响新会话，已有会话保持各自模式）并用于首条输入；`chat` 本身不提供修改会话权限或处理 AI 工具调用审批的选项，可分别使用 `session-permission` 与 `tool-approvals` 子命令（或桌面工作台/REST API，仅 operator 可写，受限 agent token 返回 403）。OpenCode Go 与支持工具协议的自定义 OpenAI 兼容 HTTP 真实模型会实际调用工具。
+> 第七阶段说明：通过 CLI 新建的会话会复制当前全局默认会话权限（初始默认 `ask`，可用 `matrix session-permission default set --mode <mode>` 修改；仅影响新会话，已有会话保持各自模式）并用于首条输入；`chat` 本身不提供修改会话权限或处理 AI 工具调用审批的选项，可分别使用 `session-permission` 与 `tool-approvals` 子命令（或桌面工作台/REST API，仅 operator 可写，受限 agent token 返回 403）。OpenCode Go 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` Chat Completions 或 `openai-responses` Responses）会实际调用工具。
 
 ### `task`
 
@@ -285,4 +285,4 @@ npm run test:cli
 node --test "tests/cli/*.test.mjs"
 ```
 
-打包时的暂存与便携包生成由 `scripts/prepare-desktop.mjs` 与 `scripts/package-portable-desktop.mjs` 完成（共享布局与 `matrix.cmd` 生成逻辑在 `scripts/portable-cli-layout.mjs`）；关联测试见 `tests/cli/portable-cli.test.mjs`。已存在的旧构建产物（如 `release-0.2.0-rc2`）未包含内置 CLI、第六阶段桌面能力或第七阶段能力；历史包 `agent-ide-09` 不含第七阶段，`agent-ide-10` 含第七阶段初版但不含本轮新增的 `session-permission`/`tool-approvals` 命令、全局默认设置、全局待审批面板与自定义 HTTP 工具调用；需重新执行准备与打包，当前源码能力将进入下一便携包 `agent-ide-11`，不会自动进入历史 `RC2`/`agent-ide-09`/`agent-ide-10` 等便携包。
+打包时的暂存与便携包生成由 `scripts/prepare-desktop.mjs` 与 `scripts/package-portable-desktop.mjs` 完成（共享布局与 `matrix.cmd` 生成逻辑在 `scripts/portable-cli-layout.mjs`）；关联测试见 `tests/cli/portable-cli.test.mjs`。已存在的旧构建产物（如 `release-0.2.0-rc2`）未包含内置 CLI、第六阶段桌面能力或第七阶段能力；历史包 `agent-ide-09` 不含第七阶段，`agent-ide-10` 含第七阶段初版但不含 `session-permission`/`tool-approvals` 命令、全局默认设置、全局待审批面板与自定义 HTTP 工具调用；`agent-ide-11` 已包含上述第七阶段能力与自定义 Chat Completions 工具调用，但不含本轮 `openai-responses` 双协议支持；需重新执行准备与打包，当前源码能力将进入下一便携包 `agent-ide-12`，不会自动进入历史 `RC2`/`agent-ide-09`/`agent-ide-10`/`agent-ide-11` 等便携包。

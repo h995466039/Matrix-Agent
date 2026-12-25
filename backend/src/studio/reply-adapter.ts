@@ -219,10 +219,14 @@ export class FixtureReplyAdapter implements ReplyAdapter {
   }
 }
 
+export type OpenAIProviderProtocol = 'openai-compatible' | 'openai-responses'
+
 export interface OpenAICompatibleAdapterOptions {
   endpoint: string
   apiKey?: string
   remoteModel: string
+  /** Defaults to `openai-compatible` (Chat Completions). */
+  protocol?: OpenAIProviderProtocol
   requestTimeoutMs?: number
   /** Total timeout for a tool-enabled generation (all LLM and tool rounds). */
   toolTimeoutMs?: number
@@ -242,6 +246,21 @@ interface OpenAiToolRoundResult {
   toolCalls: Array<{ id: string; name: string; arguments: string }>
   usage: StreamUsageState
   finishReason: string | null
+}
+
+interface ResponsesRoundResult {
+  text: string
+  toolCalls: Array<{ id: string; name: string; arguments: string }>
+  usage: StreamUsageState
+}
+
+interface ResponsesFunctionCallState {
+  outputIndex: number | null
+  itemId: string
+  callId: string
+  name: string
+  arguments: string
+  hasStreamedArguments: boolean
 }
 
 interface OpenAiToolCatalog {
@@ -297,7 +316,8 @@ const SAFE_NETWORK_RETRY_CODES = new Set([
  * persisted errors or logs.
  */
 export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
-  readonly name = 'openai-compatible'
+  readonly name: string
+  private readonly protocol: OpenAIProviderProtocol
   private readonly baseUrl: string
   private readonly apiKey: string
   private readonly remoteModel: string
@@ -307,6 +327,12 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
   private readonly retryDelayMs: number
 
   constructor(options: OpenAICompatibleAdapterOptions) {
+    const rawProtocol: unknown = options.protocol ?? 'openai-compatible'
+    if (rawProtocol !== 'openai-compatible' && rawProtocol !== 'openai-responses') {
+      throw new ReplyAdapterError('INVALID_REQUEST', '模型服务协议无效。', false)
+    }
+    this.protocol = rawProtocol
+    this.name = rawProtocol
     const rawEndpoint = typeof options.endpoint === 'string' ? options.endpoint.trim() : ''
     let parsed: URL
     try {
@@ -346,6 +372,12 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     signal: AbortSignal,
     onDelta: (text: string) => void | Promise<void>,
   ): Promise<ReplyAdapterResult> {
+    if (this.protocol === 'openai-responses') {
+      if (request.toolSession !== undefined && request.toolSession !== null) {
+        return this.generateResponsesWithTools(request, signal, onDelta)
+      }
+      return this.generateResponsesText(request, signal, onDelta)
+    }
     if (request.toolSession !== undefined && request.toolSession !== null) {
       return this.generateWithTools(request, signal, onDelta)
     }
@@ -1332,6 +1364,1021 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
       },
     }
   }
+
+  private async generateResponsesText(
+    request: ReplyAdapterRequest,
+    signal: AbortSignal,
+    onDelta: (text: string) => void | Promise<void>,
+  ): Promise<ReplyAdapterResult> {
+    if (signal.aborted) throw abortError()
+    const attachments = validateAttachments(request)
+    const reasoningEffort = normalizeReasoningEffort(request)
+    const roleInstructions = normalizeRoleInstructions(request)
+    const input = buildResponsesInput(request, attachments)
+    const requestBody = JSON.stringify({
+      model: this.remoteModel,
+      stream: true,
+      input,
+      ...(roleInstructions ? { instructions: buildRoleSystemMessage(roleInstructions) } : {}),
+      ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+    })
+    const url = `${this.baseUrl}/responses`
+    const startedAt = Date.now()
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, this.timeoutMs)
+    timer.unref?.()
+    const onAbort = () => controller.abort()
+    signal.addEventListener('abort', onAbort, { once: true })
+    const isTimedOut = () => timedOut
+    try {
+      let attempt = 0
+      for (;;) {
+        attempt += 1
+        const headers = responseRequestHeaders(this.apiKey)
+        let response: Response
+        try {
+          response = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: requestBody,
+            redirect: 'manual',
+            signal: controller.signal,
+          })
+        } catch (error) {
+          if (signal.aborted) throw abortError()
+          if (timedOut) {
+            throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+          }
+          if (attempt <= this.maxRetries && isRetryableNetworkError(error)) {
+            await this.waitBeforeRetry(this.retryDelayMs * attempt, controller, signal, isTimedOut)
+            continue
+          }
+          const code = networkErrorCode(error)
+          throw new ReplyAdapterError(
+            'PROVIDER_NETWORK_ERROR',
+            `无法连接模型服务${code ? `（${code}）` : ''}。`,
+            true,
+          )
+        }
+        if (
+          response.redirected ||
+          response.type === 'opaqueredirect' ||
+          (response.status >= 300 && response.status < 400)
+        ) {
+          await cancelBody(response)
+          throw new ReplyAdapterError('PROVIDER_REDIRECT_BLOCKED', '模型服务返回重定向，已拒绝跟随。', false)
+        }
+        if (!response.ok) {
+          const status = response.status
+          const retryable = status === 429
+          const retryAfter = retryable ? parseRetryAfter(response.headers.get('retry-after')) : null
+          await cancelBody(response)
+          if (retryable && attempt <= this.maxRetries) {
+            const waitMs = Math.min(
+              MAX_RETRY_DELAY_MS,
+              retryAfter ?? this.retryDelayMs * attempt,
+            )
+            await this.waitBeforeRetry(waitMs, controller, signal, isTimedOut)
+            continue
+          }
+          throw httpStatusError(status)
+        }
+        return await this.consumeResponsesTextResponse(
+          response,
+          request,
+          signal,
+          isTimedOut,
+          startedAt,
+          onDelta,
+        )
+      }
+    } catch (error) {
+      if (error instanceof ReplyAdapterError) throw error
+      if (signal.aborted) throw abortError()
+      if (timedOut) {
+        throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+      }
+      if (isAbortError(error)) throw error
+      throw new ReplyAdapterError('PROVIDER_ERROR', '模型服务请求失败。', true)
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  private async consumeResponsesTextResponse(
+    response: Response,
+    request: ReplyAdapterRequest,
+    signal: AbortSignal,
+    isTimedOut: () => boolean,
+    startedAt: number,
+    onDelta: (text: string) => void | Promise<void>,
+  ): Promise<ReplyAdapterResult> {
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    if (contentType.includes('application/json')) {
+      return await this.consumeResponsesJsonResponse(
+        response,
+        request,
+        signal,
+        isTimedOut,
+        startedAt,
+        onDelta,
+      )
+    }
+    let requestId = ''
+    let length = 0
+    const appendText = async (delta: string): Promise<void> => {
+      if (!delta) return
+      if (length + delta.length > MAX_RESPONSE_TEXT_CHARS) {
+        throw new ReplyAdapterError('PROVIDER_RESPONSE_TOO_LARGE', '模型服务响应内容超过大小限制。', false)
+      }
+      length += delta.length
+      await onDelta(delta)
+    }
+    const result = await this.consumeResponsesStream(
+      response,
+      signal,
+      isTimedOut,
+      appendText,
+      (id) => {
+        if (!requestId) requestId = id
+      },
+    )
+    if (!result.text) {
+      throw new ReplyAdapterError('PROVIDER_EMPTY_RESPONSE', '模型服务返回了空响应。', true)
+    }
+    return {
+      text: result.text,
+      requestId: requestId || undefined,
+      usage: {
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+        cachedInputTokens: result.usage.cachedInputTokens,
+        generationMs: Math.max(1, Date.now() - startedAt),
+        contextWindow: request.model.contextWindow ?? null,
+        source: 'provider',
+      },
+    }
+  }
+
+  private async consumeResponsesJsonResponse(
+    response: Response,
+    request: ReplyAdapterRequest,
+    signal: AbortSignal,
+    isTimedOut: () => boolean,
+    startedAt: number,
+    onDelta: (text: string) => void | Promise<void>,
+  ): Promise<ReplyAdapterResult> {
+    const { parsed, requestId } = await this.readResponsesJsonBody(response, signal, isTimedOut)
+    const snapshot = isRecord(parsed.response) ? parsed.response : parsed
+    if (typeof snapshot.status === 'string' && snapshot.status === 'failed') {
+      throw new ReplyAdapterError('PROVIDER_STREAM_ERROR', '模型服务返回错误。', true)
+    }
+    const usageState: StreamUsageState = {
+      inputTokens: null,
+      outputTokens: null,
+      cachedInputTokens: null,
+      seen: false,
+    }
+    if (isRecord(snapshot.usage)) applyUsage(usageState, snapshot.usage)
+    else if (isRecord(parsed.usage)) applyUsage(usageState, parsed.usage)
+    const output = Array.isArray(snapshot.output)
+      ? snapshot.output
+      : Array.isArray(parsed.output)
+        ? parsed.output
+        : null
+    let text = output ? extractResponsesOutputText(output) : ''
+    if (!text && typeof snapshot.output_text === 'string') text = snapshot.output_text
+    if (!text && typeof parsed.output_text === 'string') text = parsed.output_text
+    if (!text) {
+      throw new ReplyAdapterError('PROVIDER_EMPTY_RESPONSE', '模型服务返回了空响应。', true)
+    }
+    if (text.length > MAX_RESPONSE_TEXT_CHARS) {
+      throw new ReplyAdapterError('PROVIDER_RESPONSE_TOO_LARGE', '模型服务响应内容超过大小限制。', false)
+    }
+    await onDelta(text)
+    return {
+      text,
+      requestId: requestId || undefined,
+      usage: {
+        inputTokens: usageState.inputTokens,
+        outputTokens: usageState.outputTokens,
+        cachedInputTokens: usageState.cachedInputTokens,
+        generationMs: Math.max(1, Date.now() - startedAt),
+        contextWindow: request.model.contextWindow ?? null,
+        source: 'provider',
+      },
+    }
+  }
+
+  private async consumeResponsesStream(
+    response: Response,
+    signal: AbortSignal,
+    isTimedOut: () => boolean,
+    appendText: (delta: string) => Promise<void>,
+    onRequestId: (id: string) => void,
+  ): Promise<ResponsesRoundResult> {
+    const headerRequestId = requestIdFromHeaders(response)
+    if (headerRequestId) onRequestId(headerRequestId)
+    const body = response.body
+    if (!body) {
+      throw new ReplyAdapterError('PROVIDER_EMPTY_RESPONSE', '模型服务返回了空响应。', true)
+    }
+    const usage: StreamUsageState = {
+      inputTokens: null,
+      outputTokens: null,
+      cachedInputTokens: null,
+      seen: false,
+    }
+    const calls: ResponsesFunctionCallState[] = []
+    const doneOutputItems: Array<Record<string, unknown>> = []
+    let roundText = ''
+    let sawTextDelta = false
+    let terminal: 'completed' | 'incomplete' | null = null
+    let sawDoneSignal = false
+    let sawEvent = false
+    let completedFallbackText = ''
+    const decoder = new TextDecoder()
+    const dataLines: string[] = []
+    let eventName = ''
+    let buffer = ''
+
+    const appendRoundDelta = async (delta: string): Promise<void> => {
+      if (!delta) return
+      roundText += delta
+      await appendText(delta)
+    }
+
+    const dispatchEvent = async (): Promise<boolean> => {
+      if (dataLines.length === 0) {
+        eventName = ''
+        return false
+      }
+      const data = dataLines.join('\n').trim()
+      dataLines.length = 0
+      const currentEventName = eventName
+      eventName = ''
+      if (!data) return false
+      if (data === '[DONE]') {
+        sawDoneSignal = true
+        return true
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(data) as unknown
+      } catch {
+        throw new ReplyAdapterError('PROVIDER_PROTOCOL_ERROR', '模型服务返回了无效的流式数据。', true)
+      }
+      if (!isRecord(parsed)) return false
+      sawEvent = true
+      const type =
+        typeof parsed.type === 'string' && parsed.type ? parsed.type : currentEventName
+      if (
+        type === 'error' ||
+        hasErrorField(parsed) ||
+        (isRecord(parsed.response) && hasErrorField(parsed.response))
+      ) {
+        throw new ReplyAdapterError('PROVIDER_STREAM_ERROR', '模型服务返回错误。', true)
+      }
+      if (type === 'response.failed') {
+        throw new ReplyAdapterError('PROVIDER_STREAM_ERROR', '模型服务返回错误。', true)
+      }
+      if (type === 'response.created' || type === 'response.in_progress') {
+        const snapshot = isRecord(parsed.response) ? parsed.response : parsed
+        if (isRecord(snapshot.usage)) applyUsage(usage, snapshot.usage)
+        if (typeof snapshot.id === 'string' && snapshot.id.trim()) {
+          onRequestId(snapshot.id.trim().slice(0, 256))
+        }
+        return false
+      }
+      if (type === 'response.output_text.delta') {
+        const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
+        if (delta) {
+          sawTextDelta = true
+          await appendRoundDelta(delta)
+        }
+        return false
+      }
+      if (type === 'response.output_item.added') {
+        const item = isRecord(parsed.item) ? parsed.item : null
+        if (item && item.type === 'function_call') {
+          const call = getOrCreateResponsesCall(calls, parsed, item)
+          applyResponsesCallItem(call, item, false)
+        }
+        return false
+      }
+      if (type === 'response.function_call_arguments.delta') {
+        const call = getOrCreateResponsesCall(calls, parsed)
+        const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
+        if (delta) {
+          call.arguments += delta
+          call.hasStreamedArguments = true
+        }
+        return false
+      }
+      if (type === 'response.function_call_arguments.done') {
+        const call = getOrCreateResponsesCall(calls, parsed)
+        if (typeof parsed.arguments === 'string') {
+          call.arguments = parsed.arguments
+          call.hasStreamedArguments = true
+        }
+        if (typeof parsed.name === 'string' && parsed.name.trim()) {
+          call.name = parsed.name.trim()
+        }
+        if (typeof parsed.call_id === 'string' && parsed.call_id.trim()) {
+          call.callId = parsed.call_id.trim().slice(0, 256)
+        }
+        return false
+      }
+      if (type === 'response.output_item.done') {
+        const item = isRecord(parsed.item) ? parsed.item : null
+        if (item) {
+          if (item.type === 'function_call') {
+            const call = getOrCreateResponsesCall(calls, parsed, item)
+            applyResponsesCallItem(call, item, true)
+          } else if (isResponsesMessageItem(item)) {
+            doneOutputItems.push(item)
+          }
+        }
+        return false
+      }
+      if (type === 'response.completed' || type === 'response.incomplete') {
+        const snapshot = isRecord(parsed.response) ? parsed.response : parsed
+        if (isRecord(snapshot.usage)) applyUsage(usage, snapshot.usage)
+        else if (isRecord(parsed.usage)) applyUsage(usage, parsed.usage)
+        if (typeof snapshot.id === 'string' && snapshot.id.trim()) {
+          onRequestId(snapshot.id.trim().slice(0, 256))
+        }
+        if (typeof snapshot.status === 'string' && snapshot.status === 'failed') {
+          throw new ReplyAdapterError('PROVIDER_STREAM_ERROR', '模型服务返回错误。', true)
+        }
+        const output = Array.isArray(snapshot.output)
+          ? snapshot.output
+          : Array.isArray(parsed.output)
+            ? parsed.output
+            : null
+        let fallback = ''
+        if (output) {
+          reconcileResponsesOutput(calls, output)
+          fallback = extractResponsesOutputText(output)
+        }
+        if (!fallback && typeof snapshot.output_text === 'string') fallback = snapshot.output_text
+        if (!fallback && typeof parsed.output_text === 'string') fallback = parsed.output_text
+        if (fallback) completedFallbackText = fallback
+        terminal = type === 'response.completed' ? 'completed' : 'incomplete'
+        return true
+      }
+      return false
+    }
+
+    const handleLine = async (line: string): Promise<boolean> => {
+      if (line.length === 0) return await dispatchEvent()
+      if (line.length > MAX_SSE_LINE_CHARS) {
+        throw new ReplyAdapterError('PROVIDER_RESPONSE_TOO_LARGE', '模型服务流式数据行超过大小限制。', false)
+      }
+      if (line.startsWith(':')) return false
+      const separator = line.indexOf(':')
+      const field = separator === -1 ? line : line.slice(0, separator)
+      let value = separator === -1 ? '' : line.slice(separator + 1)
+      if (value.startsWith(' ')) value = value.slice(1)
+      if (field === 'data') {
+        dataLines.push(value)
+      } else if (field === 'event') {
+        eventName = value.trim()
+      }
+      return false
+    }
+
+    const iterator = (body as unknown as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]()
+    let sawDone = false
+    try {
+      loop: for (;;) {
+        let next: IteratorResult<Uint8Array>
+        try {
+          next = await iterator.next()
+        } catch (error) {
+          if (signal.aborted) throw abortError()
+          if (isTimedOut()) {
+            throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+          }
+          throw new ReplyAdapterError('PROVIDER_STREAM_INTERRUPTED', '模型服务连接中断。', true)
+        }
+        if (next.done) break
+        buffer += decoder.decode(next.value, { stream: true })
+        const extracted = extractLines(buffer, false)
+        buffer = extracted.rest
+        for (const line of extracted.lines) {
+          if (await handleLine(line)) {
+            sawDone = true
+            break loop
+          }
+        }
+      }
+      if (!sawDone) {
+        buffer += decoder.decode()
+        const extracted = extractLines(buffer, true)
+        buffer = extracted.rest
+        for (const line of extracted.lines) {
+          if (await handleLine(line)) {
+            sawDone = true
+            break
+          }
+        }
+        if (!sawDone && dataLines.length > 0) {
+          if (await dispatchEvent()) sawDone = true
+        }
+        if (sawDone) await dispatchEvent()
+      }
+    } finally {
+      await iterator.return?.().catch(() => {})
+    }
+
+    if (signal.aborted) throw abortError()
+    if (terminal === null && !sawDoneSignal) {
+      if (sawEvent) {
+        throw new ReplyAdapterError('PROVIDER_STREAM_INTERRUPTED', '模型服务连接中断。', true)
+      }
+      throw new ReplyAdapterError('PROVIDER_EMPTY_RESPONSE', '模型服务返回了空响应。', true)
+    }
+    if (!sawTextDelta) {
+      const fallback =
+        completedFallbackText ||
+        (doneOutputItems.length > 0 ? extractResponsesOutputText(doneOutputItems) : '')
+      if (fallback) await appendRoundDelta(fallback)
+    }
+    return {
+      text: roundText,
+      toolCalls: orderedResponsesCalls(calls),
+      usage,
+    }
+  }
+
+  private async readResponsesJsonBody(
+    response: Response,
+    signal: AbortSignal,
+    isTimedOut: () => boolean,
+  ): Promise<{ parsed: Record<string, unknown>; requestId: string }> {
+    let rawText: string
+    try {
+      rawText = await response.text()
+    } catch (error) {
+      if (signal.aborted) throw abortError()
+      if (isTimedOut()) {
+        throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+      }
+      throw new ReplyAdapterError('PROVIDER_STREAM_INTERRUPTED', '模型服务连接中断。', true)
+    }
+    if (rawText.length > MAX_RESPONSE_TEXT_CHARS) {
+      throw new ReplyAdapterError('PROVIDER_RESPONSE_TOO_LARGE', '模型服务响应内容超过大小限制。', false)
+    }
+    let parsedUnknown: unknown
+    try {
+      parsedUnknown = JSON.parse(rawText) as unknown
+    } catch {
+      throw new ReplyAdapterError('PROVIDER_PROTOCOL_ERROR', '模型服务返回了无效的 JSON 响应。', true)
+    }
+    if (!isRecord(parsedUnknown)) {
+      throw new ReplyAdapterError('PROVIDER_PROTOCOL_ERROR', '模型服务返回了无效的响应。', true)
+    }
+    const parsed = parsedUnknown
+    if (hasErrorField(parsed) || (isRecord(parsed.response) && hasErrorField(parsed.response))) {
+      throw new ReplyAdapterError('PROVIDER_STREAM_ERROR', '模型服务返回错误。', true)
+    }
+    let requestId = requestIdFromHeaders(response)
+    if (!requestId) {
+      const snapshot = isRecord(parsed.response) ? parsed.response : parsed
+      if (typeof snapshot.id === 'string' && snapshot.id.trim()) {
+        requestId = snapshot.id.trim().slice(0, 256)
+      } else if (typeof parsed.id === 'string' && parsed.id.trim()) {
+        requestId = parsed.id.trim().slice(0, 256)
+      }
+    }
+    return { parsed, requestId }
+  }
+
+  private async consumeResponsesToolJsonResponse(
+    response: Response,
+    signal: AbortSignal,
+    isTimedOut: () => boolean,
+    appendText: (delta: string) => Promise<void>,
+    onRequestId: (id: string) => void,
+  ): Promise<ResponsesRoundResult> {
+    const { parsed, requestId } = await this.readResponsesJsonBody(response, signal, isTimedOut)
+    if (requestId) onRequestId(requestId)
+    const snapshot = isRecord(parsed.response) ? parsed.response : parsed
+    if (typeof snapshot.status === 'string' && snapshot.status === 'failed') {
+      throw new ReplyAdapterError('PROVIDER_STREAM_ERROR', '模型服务返回错误。', true)
+    }
+    const usage: StreamUsageState = {
+      inputTokens: null,
+      outputTokens: null,
+      cachedInputTokens: null,
+      seen: false,
+    }
+    if (isRecord(snapshot.usage)) applyUsage(usage, snapshot.usage)
+    else if (isRecord(parsed.usage)) applyUsage(usage, parsed.usage)
+    const output = Array.isArray(snapshot.output)
+      ? snapshot.output
+      : Array.isArray(parsed.output)
+        ? parsed.output
+        : null
+    let text = output ? extractResponsesOutputText(output) : ''
+    if (!text && typeof snapshot.output_text === 'string') text = snapshot.output_text
+    if (!text && typeof parsed.output_text === 'string') text = parsed.output_text
+    const toolCalls: Array<{ id: string; name: string; arguments: string }> = []
+    if (output) {
+      for (const raw of output) {
+        if (!isRecord(raw) || raw.type !== 'function_call') continue
+        const callId = typeof raw.call_id === 'string' ? raw.call_id.trim().slice(0, 256) : ''
+        const itemId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 256) : ''
+        const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+        let args = ''
+        if (typeof raw.arguments === 'string') {
+          args = raw.arguments
+        } else if (raw.arguments !== undefined && raw.arguments !== null) {
+          try {
+            args = JSON.stringify(raw.arguments) ?? ''
+          } catch {
+            args = ''
+          }
+        }
+        toolCalls.push({ id: callId || itemId, name, arguments: args })
+      }
+    }
+    if (text) await appendText(text)
+    return { text, toolCalls, usage }
+  }
+
+  private async generateResponsesWithTools(
+    request: ReplyAdapterRequest,
+    signal: AbortSignal,
+    onDelta: (text: string) => void | Promise<void>,
+  ): Promise<ReplyAdapterResult> {
+    if (signal.aborted) throw abortError()
+    const attachments = validateAttachments(request)
+    const reasoningEffort = normalizeReasoningEffort(request)
+    const roleInstructions = normalizeRoleInstructions(request)
+    const toolSession = normalizeOpenAiToolSession(request.toolSession)
+    const input = buildResponsesInput(request, attachments)
+    const startedAt = Date.now()
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, this.toolTimeoutMs)
+    timer.unref?.()
+    const onAbort = () => controller.abort()
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) controller.abort()
+    const isTimedOut = () => timedOut
+    const ensureActive = () => {
+      if (signal.aborted) throw abortError()
+      if (timedOut) {
+        throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+      }
+    }
+    try {
+      ensureActive()
+      const catalog = await this.fetchToolCatalog(
+        toolSession.endpoint,
+        controller,
+        signal,
+        isTimedOut,
+      )
+      const tools = responsesToolsFromCatalog(catalog.openaiTools)
+      let totalText = ''
+      const appendText = async (delta: string): Promise<void> => {
+        if (!delta) return
+        if (totalText.length + delta.length > MAX_RESPONSE_TEXT_CHARS) {
+          throw new ReplyAdapterError(
+            'PROVIDER_RESPONSE_TOO_LARGE',
+            '模型服务响应内容超过大小限制。',
+            false,
+          )
+        }
+        totalText += delta
+        await onDelta(delta)
+      }
+      const usageTotals: OpenAiUsageTotals = {
+        inputTokens: null,
+        outputTokens: null,
+        cachedInputTokens: null,
+      }
+      let requestId = ''
+      let totalToolCalls = 0
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+        ensureActive()
+        const result = await this.requestResponsesToolRound(
+          input,
+          tools,
+          roleInstructions,
+          reasoningEffort,
+          controller,
+          signal,
+          isTimedOut,
+          appendText,
+          (id) => {
+            if (!requestId) requestId = id
+          },
+        )
+        accumulateUsageTotals(usageTotals, result.usage)
+        if (result.toolCalls.length === 0) {
+          if (totalText.length > 0) {
+            return {
+              text: totalText,
+              requestId: requestId || undefined,
+              usage: {
+                inputTokens: usageTotals.inputTokens,
+                outputTokens: usageTotals.outputTokens,
+                cachedInputTokens: usageTotals.cachedInputTokens,
+                generationMs: Math.max(1, Date.now() - startedAt),
+                contextWindow: request.model.contextWindow ?? null,
+                source: 'provider',
+              },
+            }
+          }
+          throw new ReplyAdapterError('PROVIDER_EMPTY_RESPONSE', '模型服务返回了空响应。', true)
+        }
+        if (
+          round === MAX_TOOL_ROUNDS - 1 ||
+          totalToolCalls + result.toolCalls.length > MAX_TOOL_CALLS
+        ) {
+          throw new ReplyAdapterError(
+            'PROVIDER_TOOL_LOOP_LIMIT',
+            '工具调用轮次或次数超过上限。',
+            false,
+          )
+        }
+        const calls = result.toolCalls.map((call, index) => ({
+          id: call.id || `call_${round}_${index}`,
+          name: call.name,
+          arguments: call.arguments,
+        }))
+        if (result.text) {
+          input.push({
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: result.text }],
+          })
+        }
+        for (const call of calls) {
+          input.push({
+            type: 'function_call',
+            call_id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          })
+        }
+        for (const call of calls) {
+          ensureActive()
+          totalToolCalls += 1
+          const toolResult = await this.executeToolCall(
+            catalog,
+            call,
+            toolSession.endpoint,
+            controller,
+            signal,
+            isTimedOut,
+          )
+          input.push({
+            type: 'function_call_output',
+            call_id: call.id,
+            output: toolResult,
+          })
+        }
+      }
+      throw new ReplyAdapterError(
+        'PROVIDER_TOOL_LOOP_LIMIT',
+        '工具调用轮次或次数超过上限。',
+        false,
+      )
+    } catch (error) {
+      if (error instanceof ReplyAdapterError) throw error
+      if (signal.aborted) throw abortError()
+      if (timedOut) {
+        throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+      }
+      if (isAbortError(error)) throw error
+      throw new ReplyAdapterError('PROVIDER_ERROR', '模型服务请求失败。', true)
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  private async requestResponsesToolRound(
+    input: Array<Record<string, unknown>>,
+    tools: Array<Record<string, unknown>>,
+    roleInstructions: string | null,
+    reasoningEffort: StudioReasoningEffort | null,
+    controller: AbortController,
+    signal: AbortSignal,
+    isTimedOut: () => boolean,
+    appendText: (delta: string) => Promise<void>,
+    onRequestId: (id: string) => void,
+  ): Promise<ResponsesRoundResult> {
+    const url = `${this.baseUrl}/responses`
+    const requestBody = JSON.stringify({
+      model: this.remoteModel,
+      stream: true,
+      instructions: buildToolSystemMessage(roleInstructions),
+      input,
+      tools,
+      tool_choice: 'auto',
+      ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+    })
+    const headers = responseRequestHeaders(this.apiKey)
+    let attempt = 0
+    for (;;) {
+      if (signal.aborted) throw abortError()
+      if (isTimedOut()) {
+        throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+      }
+      attempt += 1
+      let response: Response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: requestBody,
+          redirect: 'manual',
+          signal: controller.signal,
+        })
+      } catch (error) {
+        if (signal.aborted) throw abortError()
+        if (isTimedOut()) {
+          throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+        }
+        if (attempt <= this.maxRetries && isRetryableNetworkError(error)) {
+          await this.waitBeforeRetry(this.retryDelayMs * attempt, controller, signal, isTimedOut)
+          continue
+        }
+        const code = networkErrorCode(error)
+        throw new ReplyAdapterError(
+          'PROVIDER_NETWORK_ERROR',
+          `无法连接模型服务${code ? `（${code}）` : ''}。`,
+          true,
+        )
+      }
+      if (
+        response.redirected ||
+        response.type === 'opaqueredirect' ||
+        (response.status >= 300 && response.status < 400)
+      ) {
+        await cancelBody(response)
+        throw new ReplyAdapterError('PROVIDER_REDIRECT_BLOCKED', '模型服务返回重定向，已拒绝跟随。', false)
+      }
+      if (!response.ok) {
+        const status = response.status
+        const retryable = status === 429
+        const retryAfter = retryable ? parseRetryAfter(response.headers.get('retry-after')) : null
+        await cancelBody(response)
+        if (retryable && attempt <= this.maxRetries) {
+          const waitMs = Math.min(
+            MAX_RETRY_DELAY_MS,
+            retryAfter ?? this.retryDelayMs * attempt,
+          )
+          await this.waitBeforeRetry(waitMs, controller, signal, isTimedOut)
+          continue
+        }
+        throw httpStatusError(status)
+      }
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+      if (contentType.includes('application/json')) {
+        return await this.consumeResponsesToolJsonResponse(
+          response,
+          signal,
+          isTimedOut,
+          appendText,
+          onRequestId,
+        )
+      }
+      return await this.consumeResponsesStream(
+        response,
+        signal,
+        isTimedOut,
+        appendText,
+        onRequestId,
+      )
+    }
+  }
+}
+
+function responseRequestHeaders(apiKey: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  }
+}
+
+function buildResponsesInput(
+  request: ReplyAdapterRequest,
+  attachments: ReplyAdapterAttachment[],
+): Array<Record<string, unknown>> {
+  const input: Array<Record<string, unknown>> = []
+  for (const entry of request.history ?? []) {
+    if (!entry || typeof entry.text !== 'string' || entry.text.length === 0) continue
+    const role = entry.role === 'assistant' ? 'assistant' : 'user'
+    input.push({
+      role,
+      content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text: entry.text }],
+    })
+  }
+  const bodyText = typeof request.body === 'string' ? request.body : ''
+  const parts: Array<Record<string, unknown>> = []
+  if (attachments.length > 0) {
+    if (bodyText.trim().length > 0) parts.push({ type: 'input_text', text: bodyText })
+    for (const attachment of attachments) {
+      const encoded = Buffer.from(attachment.bytes).toString('base64')
+      parts.push({
+        type: 'input_image',
+        image_url: `data:${attachment.mime};base64,${encoded}`,
+      })
+    }
+    if (parts.length === 0) {
+      throw new ReplyAdapterError('INVALID_REQUEST', '消息内容不能为空。', false)
+    }
+  } else {
+    if (!bodyText.trim()) {
+      throw new ReplyAdapterError('INVALID_REQUEST', '消息内容不能为空。', false)
+    }
+    parts.push({ type: 'input_text', text: bodyText })
+  }
+  input.push({ role: 'user', content: parts })
+  return input
+}
+
+function responsesToolsFromCatalog(
+  openaiTools: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const result: Array<Record<string, unknown>> = []
+  for (const tool of openaiTools) {
+    const fn = isRecord(tool.function) ? tool.function : null
+    if (!fn) continue
+    const name = typeof fn.name === 'string' ? fn.name : ''
+    if (!name) continue
+    const description = typeof fn.description === 'string' ? fn.description : ''
+    const parameters = isRecord(fn.parameters)
+      ? fn.parameters
+      : { type: 'object', properties: {} }
+    result.push({ type: 'function', name, description, parameters })
+  }
+  return result
+}
+
+function readOutputIndex(record: Record<string, unknown>): number | null {
+  const value = record.output_index
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+function getOrCreateResponsesCall(
+  calls: ResponsesFunctionCallState[],
+  event: Record<string, unknown>,
+  item?: Record<string, unknown> | null,
+): ResponsesFunctionCallState {
+  const outputIndex = readOutputIndex(event)
+  const itemIdFromItem = item && typeof item.id === 'string' ? item.id.trim() : ''
+  const itemIdFromEvent = typeof event.item_id === 'string' ? event.item_id.trim() : ''
+  const itemId = (itemIdFromItem || itemIdFromEvent).slice(0, 256)
+  const callIdFromItem = item && typeof item.call_id === 'string' ? item.call_id.trim() : ''
+  const callIdFromEvent = typeof event.call_id === 'string' ? event.call_id.trim() : ''
+  const callId = (callIdFromItem || callIdFromEvent).slice(0, 256)
+  let state: ResponsesFunctionCallState | undefined
+  if (itemId) state = calls.find((entry) => entry.itemId === itemId)
+  if (!state && callId) state = calls.find((entry) => entry.callId === callId)
+  if (!state && outputIndex !== null) state = calls.find((entry) => entry.outputIndex === outputIndex)
+  if (!state) {
+    state = {
+      outputIndex,
+      itemId: '',
+      callId: '',
+      name: '',
+      arguments: '',
+      hasStreamedArguments: false,
+    }
+    calls.push(state)
+  }
+  if (itemId && !state.itemId) state.itemId = itemId
+  if (callId && !state.callId) state.callId = callId
+  if (outputIndex !== null && state.outputIndex === null) state.outputIndex = outputIndex
+  return state
+}
+
+function applyResponsesCallItem(
+  call: ResponsesFunctionCallState,
+  item: Record<string, unknown>,
+  complete: boolean,
+): void {
+  if (typeof item.id === 'string' && item.id.trim()) call.itemId = item.id.trim().slice(0, 256)
+  if (typeof item.call_id === 'string' && item.call_id.trim()) {
+    call.callId = item.call_id.trim().slice(0, 256)
+  }
+  if (typeof item.name === 'string' && item.name.trim()) call.name = item.name.trim()
+  if (typeof item.arguments === 'string') {
+    if (complete) {
+      if (item.arguments.length > 0 || !call.hasStreamedArguments) {
+        call.arguments = item.arguments
+        call.hasStreamedArguments = true
+      }
+    } else if (!call.hasStreamedArguments && item.arguments.length > 0) {
+      call.arguments = item.arguments
+      call.hasStreamedArguments = true
+    }
+  }
+}
+
+function reconcileResponsesOutput(
+  calls: ResponsesFunctionCallState[],
+  output: unknown[],
+): void {
+  output.forEach((raw, index) => {
+    if (!isRecord(raw) || raw.type !== 'function_call') return
+    const itemId = typeof raw.id === 'string' ? raw.id.trim().slice(0, 256) : ''
+    const callId = typeof raw.call_id === 'string' ? raw.call_id.trim().slice(0, 256) : ''
+    const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+    let state =
+      (itemId ? calls.find((entry) => entry.itemId === itemId) : undefined) ??
+      (callId ? calls.find((entry) => entry.callId === callId) : undefined) ??
+      calls.find((entry) => entry.outputIndex === index)
+    if (!state) {
+      state = {
+        outputIndex: index,
+        itemId: '',
+        callId: '',
+        name: '',
+        arguments: '',
+        hasStreamedArguments: false,
+      }
+      calls.push(state)
+    }
+    state.outputIndex = index
+    if (itemId) state.itemId = itemId
+    if (callId) state.callId = callId
+    if (name) state.name = name
+    if (typeof raw.arguments === 'string' && (raw.arguments.length > 0 || !state.hasStreamedArguments)) {
+      state.arguments = raw.arguments
+      state.hasStreamedArguments = true
+    }
+  })
+}
+
+function orderedResponsesCalls(
+  calls: ResponsesFunctionCallState[],
+): Array<{ id: string; name: string; arguments: string }> {
+  return calls
+    .map((call, insertionIndex) => ({ call, insertionIndex }))
+    .filter(({ call }) => Boolean(call.callId || call.itemId || call.name || call.arguments))
+    .sort((a, b) => {
+      const aIndex = a.call.outputIndex ?? Number.MAX_SAFE_INTEGER
+      const bIndex = b.call.outputIndex ?? Number.MAX_SAFE_INTEGER
+      if (aIndex !== bIndex) return aIndex - bIndex
+      return a.insertionIndex - b.insertionIndex
+    })
+    .map(({ call }) => ({
+      id: call.callId || call.itemId || '',
+      name: call.name,
+      arguments: call.arguments,
+    }))
+}
+
+function isResponsesMessageItem(item: Record<string, unknown>): boolean {
+  const type = typeof item.type === 'string' ? item.type : ''
+  if (type === 'message') return true
+  return type === '' && Array.isArray(item.content)
+}
+
+function extractResponsesOutputText(output: unknown[]): string {
+  let text = ''
+  for (const item of output) {
+    if (!isRecord(item)) continue
+    if (item.type === 'output_text' && typeof item.text === 'string') {
+      text += item.text
+      continue
+    }
+    if (!isResponsesMessageItem(item)) continue
+    const content = Array.isArray(item.content) ? item.content : []
+    for (const part of content) {
+      if (!isRecord(part)) continue
+      const partType = typeof part.type === 'string' ? part.type : ''
+      if (
+        (partType === 'output_text' || partType === 'text' || partType === '') &&
+        typeof part.text === 'string'
+      ) {
+        text += part.text
+      }
+    }
+  }
+  return text
+}
+
+function hasErrorField(record: Record<string, unknown>): boolean {
+  return record.error !== undefined && record.error !== null
 }
 
 function buildRequestBody(

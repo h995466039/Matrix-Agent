@@ -440,11 +440,19 @@ export class StudioGenerationWorker {
     ) {
       throw new StudioGenerationFailure('MODEL_CONFIG_INVALID', '模型供应商配置不完整。', false)
     }
+    if (resolved.protocol !== 'openai-compatible' && resolved.protocol !== 'openai-responses') {
+      throw new StudioGenerationFailure(
+        'CAPABILITY_UNSUPPORTED',
+        `暂不支持协议 ${resolved.protocol}。`,
+        false,
+      )
+    }
     const timeoutMs = this.providerTimeoutMs ?? environmentTimeoutMs()
     const options: ConstructorParameters<typeof OpenAICompatibleReplyAdapter>[0] = {
       endpoint: resolved.endpoint,
       ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
       remoteModel: resolved.remoteModel,
+      protocol: resolved.protocol,
       ...(timeoutMs !== undefined ? { requestTimeoutMs: timeoutMs } : {}),
       ...(this.providerMaxRetries !== undefined ? { maxRetries: this.providerMaxRetries } : {}),
     }

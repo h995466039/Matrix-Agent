@@ -49,10 +49,17 @@ powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artif
 
 - **RC1** 桌面单实例 9 项：同目录重复启动唤醒并恢复最小化窗口、关闭后重开草稿恢复、端口 `4080` 被占用或另一目录副本运行时中文提示并正常退出、不同目录副本独立数据隔离、退出清理与端口释放。
 - **RC1** 桌面便携窗口冒烟：内置 Node 与便携 `data/logs/webview`、窗口控制、正常关闭退出码 0 与端口/后端清理。
-- **RC1** 受控回环 OpenAI 兼容上游集成：真实收到 5 次 `POST /v1/chat/completions`（仅本机回环受控上游，不是外部云厂商验收）。
+- **RC1** 受控回环 OpenAI 兼容上游集成：真实收到 5 次 `POST /v1/chat/completions`（仅本机回环受控上游的 Chat Completions 路径，不是外部云厂商验收；当前源码的双协议验证见文末，不属于 RC1/RC2）。
 - **RC1** 真实 OpenCode Go 固定模型 `DeepSeek V4.1 Flash`：两轮回复 `675`、`85509`，provider tokens 输入/输出 `259/3`、`361/4`，刷新后直接续问。
 - **RC1** 包内 Node + 浏览器跨仓恢复会话：暂停提交仅发往 A 仓（`TRIALA`，不含 `TRIALB`）、队列撤回与恢复调度成功，未新增 attempt 或触发引擎调用。
 
 ## RC2 独立复验
 
 逐项比对 RC1 与 RC2 的 3,788 个 ZIP 条目，仅 `Matrix Agent.exe` 内容不同。RC2 全新解压后，`desktop-portable-single-instance.mjs` 9 项通过，`desktop-portable-smoke.mjs` 通过。本次未重跑云端对话或早期版本的八组全部场景。
+
+## 当前源码能力与下一便携包（不属于 RC2 / 历史便携包）
+
+- 当前源码的自定义 HTTP 供应商支持两种 OpenAI 协议：`openai-compatible`（OpenAI Chat Completions，`POST <base>/chat/completions`）与 `openai-responses`（OpenAI Responses，`POST <base>/responses`）；两者连接测试、模型探测与导入只调用 `GET <base>/models`，不调用 `/responses` 或 `/chat/completions`。凭据规则相同：回环 HTTP 可无密钥或可选 `env:` 注入；外部 HTTPS 必须使用 `env:MATRIX_STUDIO_KEY_<NAME>` 且 `MATRIX_STUDIO_URL_<NAME>` 匹配。历史 `anthropic`/`gemini`/`ollama` 仍不支持（测试/探测/导入/解析返回 `422 CAPABILITY_UNSUPPORTED`，编辑保存时迁移为默认协议）；已有 `openai-compatible` 供应商记录保持原有行为不变。
+- 历史便携包 `agent-ide-11`（上一轮构建）包含全局默认会话权限设置、全局待审批面板与通知、自定义 Chat Completions HTTP 工具调用与 `matrix session-permission`/`tool-approvals` 命令，**不包含**本轮 `openai-responses` 双协议支持；RC2 / agent-ide-09 / agent-ide-10 同样不含本轮双协议能力。当前源码变更需重新打包进入下一便携包 `agent-ide-12`，不会自动进入任何历史包。RC2 的校验哈希与独立复验记录保持为历史事实，见上文。
+- 确定性验证：后端测试（546 项）覆盖 Responses 流式/非流式/工具/错误/限额与供应商运行时/目录，前端测试（143 项）覆盖协议选项/辅助函数；`npm run test:e2e:studio-provider`（`node tests/e2e/studio-provider-integration.mjs`）是本机回环 Chat Completions 确定性浏览器验收，`npm run test:e2e:studio-provider-responses`（`node tests/e2e/studio-provider-responses.mjs`）是本机回环 Responses 确定性浏览器验收（协议选择、keyless 回环、`/models` 测试/探测/导入、门控流式 `POST /v1/responses`、usage 与错误脱敏）。
+- 本轮真实模型验证（本机环境，不属于 RC2/agent-ide-09/agent-ide-10/agent-ide-11 包验证）：使用本机自定义供应商 baseURL `http://127.0.0.1:3425/v1`、模型 `opencode-go/deepseek-v4.1-flash`（OpenCode Go DeepSeek V4.1 Flash 经本地代理）与用户本机配置经环境变量注入的密钥（密钥不存入仓库），对 `openai-compatible` 与 `openai-responses` 分别完成真实适配器流式文本+usage 校验，以及 Studio API 全流程：创建供应商、测试 `/models`、探测、导入模型、创建需审批的 `create_space`（批准后真实创建并在回复中引用真实结果）、`full_access` 下自动执行 `run_command` 并核对真实 stdout 标记。该验证仅代表该本机环境与模型，不是对所有云厂商或第三方网关的兼容承诺；真实验证脚本保留在仓库外。

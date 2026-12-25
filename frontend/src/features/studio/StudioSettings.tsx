@@ -40,7 +40,13 @@ function t(locale: Locale, zh: string, en: string): string {
 }
 
 const BUILTIN_PROFILE_IDS = new Set(['ag-qh', 'ag-zy', 'bot-release', 'bot-review', 'matrix'])
-const PROVIDER_PROTOCOLS: StudioProviderProtocol[] = ['openai-compatible', 'anthropic', 'gemini', 'ollama']
+const PROVIDER_PROTOCOLS: StudioProviderProtocol[] = [
+  'openai-compatible',
+  'openai-responses',
+  'anthropic',
+  'gemini',
+  'ollama',
+]
 // OpenCode engineering isolation is unverified; it is not offered as an Agent harness.
 const HARNESSES: StudioProfileHarness[] = ['PI', 'DSH']
 const BOT_TEMPLATES: StudioBotTemplate[] = ['blank', 'review', 'release', 'daily']
@@ -54,7 +60,8 @@ const BOT_TOOLS: Array<{ id: StudioBotTool; zh: string; en: string }> = [
 const REASONING_EFFORTS: StudioReasoningEffort[] = ['auto', 'low', 'medium', 'high']
 
 function protocolLabel(protocol: string): string {
-  if (protocol === 'openai-compatible') return 'OpenAI compatible'
+  if (protocol === 'openai-compatible') return 'OpenAI compatible (Chat Completions)'
+  if (protocol === 'openai-responses') return 'OpenAI Responses'
   if (protocol === 'anthropic') return 'Anthropic Messages'
   if (protocol === 'gemini') return 'Google Gemini'
   if (protocol === 'ollama') return 'Ollama'

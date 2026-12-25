@@ -25,6 +25,7 @@
     "test:e2e:studio-session-tools": "node tests/e2e/studio-session-tools.mjs",
     "test:e2e:studio-permission-settings": "node tests/e2e/studio-permission-settings.mjs",
     "test:e2e:studio-provider": "node tests/e2e/studio-provider-integration.mjs",
+    "test:e2e:studio-provider-responses": "node tests/e2e/studio-provider-responses.mjs",
     "test:e2e:studio-legacy": "node tests/e2e/studio-p0-smoke.mjs",
     "test:v5-ui": "node tests/e2e/v5-conversation-ui.mjs",
     "test:v5-collab-ui": "node tests/e2e/v5-collaboration-ui.mjs",
