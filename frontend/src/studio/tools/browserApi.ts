@@ -339,6 +339,11 @@ function parseOptionalNumber(value: string | null): number | null {
 }
 
 export const browserApi = {
+  list(conversationId: string): Promise<{ items: BrowserView[] }> {
+    return request<{ items: BrowserView[] }>(
+      `/studio/conversations/${encodeURIComponent(conversationId)}/browsers`,
+    )
+  },
   create(conversationId: string, url: string, options: BrowserCreateOptions = {}): Promise<BrowserView> {
     const payload: Record<string, unknown> = { url }
     if (options.profileMode) payload.profileMode = options.profileMode

@@ -42,6 +42,79 @@ async function waitRunCompleted(app: FastifyInstance, automationId: string, runI
   throw new Error('automation run did not complete in time')
 }
 
+test('automation scheduler can be enabled and disabled from the UI setting without env var', async (context) => {
+  const previous = process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+  context.after(() => {
+    if (previous === undefined) delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
+    else process.env.RELAY_STUDIO_RUNTIME_TICK_MS = previous
+  })
+  const root = makeTempDir('relay-automation-runtime-toggle-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const repo = createTempGitRepo(root, 'orders')
+  const projectResponse = await app.inject({
+    method: 'POST',
+    url: '/api/v1/projects',
+    payload: { code: 'ORDERS', name: 'Orders', path: repo, allowedHarnesses: ['PI', 'DSH'] },
+  })
+  assert.equal(projectResponse.statusCode, 201, projectResponse.body)
+  const project = projectResponse.json().data.project
+
+  const initial = await app.inject({ method: 'GET', url: '/api/v1/studio/automations/runtime' })
+  assert.equal(initial.statusCode, 200, initial.body)
+  assert.equal(initial.json().data.runtime.scheduleEnabled, false)
+  assert.equal(initial.json().data.runtime.activation, 'disabled')
+  assert.equal(initial.json().data.runtime.settingControllable, true)
+  assert.equal(initial.json().data.runtime.settingEnabled, false)
+
+  const enable = await patch(app, '/api/v1/studio/automations/runtime', { scheduleEnabled: true })
+  assert.equal(enable.statusCode, 200, enable.body)
+  const enabledRuntime = enable.json().data.runtime
+  assert.equal(enabledRuntime.scheduleEnabled, true)
+  assert.equal(enabledRuntime.activation, 'setting')
+  assert.equal(enabledRuntime.settingEnabled, true)
+  assert.equal(enabledRuntime.schedulerRunning, true)
+  assert.equal(enabledRuntime.scheduleIntervalMs, 5000)
+
+  const created = await post(app, '/api/v1/studio/automations', {
+    name: 'UI 开关定时巡检',
+    owner: { kind: 'engine', id: 'eng-pi', version: 1 },
+    projectIds: [project.id],
+    instruction: '只读检查',
+    schedule: 'daily',
+    at: '09:30',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const automation = created.json().data.item
+  const dueAt = new Date(Date.now() - 60_000).toISOString()
+  services.db
+    .prepare('UPDATE studio_automations SET next_run_at = ? WHERE id = ?')
+    .run(dueAt, automation.id)
+
+  const deadline = Date.now() + 12_000
+  let rows: Array<{ trigger: string }> = []
+  while (Date.now() < deadline) {
+    rows = services.db
+      .prepare('SELECT trigger FROM studio_automation_runs WHERE automation_id = ?')
+      .all(automation.id) as Array<{ trigger: string }>
+    if (rows.length > 0) break
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  assert.ok(rows.length >= 1, 'UI-enabled scheduler should trigger the due automation')
+  assert.equal(rows[0]!.trigger, 'scheduled')
+
+  const disable = await patch(app, '/api/v1/studio/automations/runtime', { scheduleEnabled: false })
+  assert.equal(disable.statusCode, 200, disable.body)
+  assert.equal(disable.json().data.runtime.scheduleEnabled, false)
+  assert.equal(disable.json().data.runtime.activation, 'disabled')
+  assert.equal(disable.json().data.runtime.schedulerRunning, false)
+  assert.equal(disable.json().data.runtime.settingEnabled, false)
+})
+
 test('automation sessionPermission is persisted and applied to created/reused conversations', async (context) => {
   const root = makeTempDir('relay-automation-permission-')
   const instance = await createTestApp(root)

@@ -217,7 +217,7 @@ export default function BrowserWorkbench({ conversationId }: { conversationId: s
 
 function BrowserWorkbenchSession({ conversationId }: { conversationId: string }) {
   const [session, setSession] = useState<BrowserView | null>(null)
-  const [restoring, setRestoring] = useState<boolean>(() => Boolean(readStoredId(conversationId)))
+  const [restoring, setRestoring] = useState<boolean>(true)
   const [starting, setStarting] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [address, setAddress] = useState('about:blank')
@@ -803,38 +803,74 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     mountedRef.current = true
     let cancelled = false
     const stored = readStoredId(conversationId)
-    if (!stored) {
-      setRestoring(false)
-      return () => {
-        cancelled = true
-        mountedRef.current = false
-      }
-    }
     setRestoring(true)
-    browserApi
-      .get(conversationId, stored)
-      .then((view) => {
-        if (cancelled || !mountedRef.current) return
-        if (view.state === 'open') {
-          applyView(view)
-          syncAddress(view, true)
-          setKeepOnClose(view.profile.persistent ? view.profile.keepOnClose : true)
-          void loadScreenshot()
-          void loadRecords(true)
-        } else {
+    const adopt = (view: BrowserView) => {
+      if (cancelled || !mountedRef.current) return
+      storeId(conversationId, view.browserId)
+      applyView(view)
+      syncAddress(view, true)
+      setKeepOnClose(view.profile.persistent ? view.profile.keepOnClose : true)
+      void loadScreenshot()
+      void loadRecords(true)
+    }
+    const restore = async () => {
+      let view: BrowserView | null = null
+      if (stored) {
+        try {
+          const candidate = await browserApi.get(conversationId, stored)
+          if (candidate.state === 'open') view = candidate
+          else clearStoredId(conversationId)
+        } catch {
           clearStoredId(conversationId)
         }
-      })
-      .catch(() => {
-        if (!cancelled) clearStoredId(conversationId)
-      })
-      .finally(() => {
-        if (!cancelled && mountedRef.current) setRestoring(false)
-      })
+      }
+      if (!view) {
+        try {
+          const data = await browserApi.list(conversationId)
+          const open = (data.items ?? []).find((item) => item.state === 'open') ?? null
+          if (open) view = open
+        } catch {
+          // Listing is best-effort; the manual start controls stay available.
+        }
+      }
+      if (view?.state === 'open') adopt(view)
+    }
+    void restore().finally(() => {
+      if (!cancelled && mountedRef.current) setRestoring(false)
+    })
     return () => {
       cancelled = true
     }
   }, [conversationId, applyView, loadRecords, loadScreenshot, syncAddress])
+
+  // ----- adopt an AI-opened browser while this workbench stays mounted -------
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setInterval(() => {
+      if (cancelled || !mountedRef.current || startingRef.current) return
+      if (sessionRef.current?.state === 'open') return
+      void browserApi
+        .list(conversationId)
+        .then((data) => {
+          if (cancelled || !mountedRef.current || sessionRef.current?.state === 'open') return
+          const open = (data.items ?? []).find((item) => item.state === 'open')
+          if (!open) return
+          storeId(conversationId, open.browserId)
+          applyView(open)
+          syncAddress(open, true)
+          setKeepOnClose(open.profile.persistent ? open.profile.keepOnClose : true)
+          void loadScreenshot()
+          void loadRecords(true)
+        })
+        .catch(() => {
+          // Ignore transient listing failures; the next poll retries.
+        })
+    }, 1500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [conversationId, session?.state, applyView, loadRecords, loadScreenshot, syncAddress])
 
   // ----- timers, object URLs and screenshot requests on unmount -------------
   useEffect(() => {

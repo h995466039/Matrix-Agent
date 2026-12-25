@@ -4517,6 +4517,14 @@ export class BrowserRuntime {
     return rowToView(row)
   }
 
+  /** Open live browser sessions for a conversation, newest first. */
+  listOpen(conversationId: string): BrowserView[] {
+    return [...this.sessions.values()]
+      .filter((session) => session.conversationId === conversationId && session.isOpen)
+      .sort((left, right) => right.publicView().createdAt.localeCompare(left.publicView().createdAt))
+      .map((session) => session.publicView())
+  }
+
   async act(conversationId: string, browserId: string, input: BrowserActionInput): Promise<BrowserView> {
     if (input.action === 'close') {
       return this.closeSession(conversationId, browserId, { keepProfile: input.keepProfile })

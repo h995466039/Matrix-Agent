@@ -1285,6 +1285,12 @@ const updateAutomationSchema = z
   })
   .strict()
 
+const automationRuntimeUpdateSchema = z
+  .object({
+    scheduleEnabled: z.boolean(),
+  })
+  .strict()
+
 const automationRunSchema = z
   .object({
     expectedVersion: z.coerce.number().int().positive(),
@@ -1312,12 +1318,16 @@ type ServiceDeps = {
 }
 
 export const STUDIO_RUNTIME_TICK_ENV = 'RELAY_STUDIO_RUNTIME_TICK_MS'
+export const STUDIO_AUTOMATION_SCHEDULER_SETTING = 'automation_scheduler_enabled'
 const RUNTIME_ADVANCE_INTERVAL_MS = 500
+const RUNTIME_SETTING_INTERVAL_MS = 5_000
 
 export interface WorkflowRuntimeStatus {
   scheduleEnabled: boolean
   scheduleIntervalMs: number | null
-  activation: 'env-opt-in' | 'server-option' | 'disabled'
+  activation: 'env-opt-in' | 'server-option' | 'setting' | 'disabled'
+  settingEnabled: boolean
+  settingControllable: boolean
   envVar: typeof STUDIO_RUNTIME_TICK_ENV
   configuredValue: string | null
   invalidValue: boolean
@@ -1328,8 +1338,19 @@ export interface WorkflowRuntimeStatus {
   note: string
 }
 
+function readAutomationSchedulerSetting(db: RelayDatabase): boolean {
+  try {
+    const row = db
+      .prepare('SELECT value FROM studio_settings WHERE key = ?')
+      .get(STUDIO_AUTOMATION_SCHEDULER_SETTING) as { value?: unknown } | undefined
+    return row?.value === '1' || row?.value === 'true'
+  } catch {
+    return false
+  }
+}
+
 function resolveRuntimeScheduleConfig(
-  options: { tickIntervalMs?: number } = {},
+  options: { tickIntervalMs?: number; settingEnabled?: boolean } = {},
 ): Pick<
   WorkflowRuntimeStatus,
   'scheduleEnabled' | 'scheduleIntervalMs' | 'activation' | 'configuredValue' | 'invalidValue'
@@ -1348,6 +1369,15 @@ function resolveRuntimeScheduleConfig(
   }
   const raw = process.env[envVar]
   if (raw === undefined || raw.trim() === '') {
+    if (options.settingEnabled === true) {
+      return {
+        scheduleEnabled: true,
+        scheduleIntervalMs: RUNTIME_SETTING_INTERVAL_MS,
+        activation: 'setting',
+        configuredValue: String(RUNTIME_SETTING_INTERVAL_MS),
+        invalidValue: false,
+      }
+    }
     return {
       scheduleEnabled: false,
       scheduleIntervalMs: null,
@@ -1389,6 +1419,8 @@ export class StudioWorkflowService {
     scheduleEnabled: false,
     scheduleIntervalMs: null,
     activation: 'disabled',
+    settingEnabled: false,
+    settingControllable: true,
     envVar: STUDIO_RUNTIME_TICK_ENV,
     configuredValue: null,
     invalidValue: false,
@@ -1405,6 +1437,27 @@ export class StudioWorkflowService {
 
   updateRuntimeStatus(patch: Partial<WorkflowRuntimeStatus>): void {
     this.runtime = { ...this.runtime, ...patch }
+  }
+
+  setAutomationSchedulerSetting(enabled: boolean): boolean {
+    this.db.exec(`
+CREATE TABLE IF NOT EXISTS studio_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`)
+    this.db
+      .prepare(
+        `INSERT INTO studio_settings(key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(STUDIO_AUTOMATION_SCHEDULER_SETTING, enabled ? '1' : '0', nowIso())
+    return enabled
+  }
+
+  automationSchedulerSetting(): boolean {
+    return readAutomationSchedulerSetting(this.db)
   }
 
   constructor(deps: ServiceDeps | RelayDatabase, events?: EventBus) {
@@ -4662,36 +4715,23 @@ export function registerStudioWorkflowRoutes(
     studio: services.studio,
     conversations: services.conversations,
   })
-  const scheduleConfig = resolveRuntimeScheduleConfig(options)
+  const envControlsSchedule =
+    options.tickIntervalMs !== undefined ||
+    Boolean((process.env[STUDIO_RUNTIME_TICK_ENV] ?? '').trim())
   const advanceIntervalMs =
     options.advanceIntervalMs !== undefined &&
     Number.isFinite(options.advanceIntervalMs) &&
     options.advanceIntervalMs > 0
       ? Math.max(50, Math.floor(options.advanceIntervalMs))
       : RUNTIME_ADVANCE_INTERVAL_MS
-  const runtimeNote = scheduleConfig.scheduleEnabled
-    ? `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：仅在应用运行时按周期触发，停止服务后停止；手动提交的运行由应用内推进循环同步。`
-    : scheduleConfig.invalidValue
-      ? `环境变量 ${STUDIO_RUNTIME_TICK_ENV}=${scheduleConfig.configuredValue} 无效，定时自动触发保持关闭；请设为正整数毫秒并重启。手动提交的运行仍由应用内推进循环同步。`
-      : `定时规则默认不自动触发；手动提交的运行由应用内推进循环同步。设置环境变量 ${STUDIO_RUNTIME_TICK_ENV} 为正整数毫秒并重启后端后，仅在应用运行期间按周期触发。`
-  service.updateRuntimeStatus({
-    ...scheduleConfig,
-    advanceIntervalMs,
-    manualAdvanceEnabled: true,
-    note: runtimeNote,
-  })
-
-  const advanceTimer = setInterval(() => {
-    void service.advanceRuntime(new Date()).catch(() => {
-      // Runtime advancement failures must never crash the control plane.
-    })
-  }, advanceIntervalMs)
-  advanceTimer.unref?.()
-  service.updateRuntimeStatus({ advanceTimerRunning: true })
-
   let scheduleTimer: NodeJS.Timeout | undefined
-  if (scheduleConfig.scheduleEnabled && scheduleConfig.scheduleIntervalMs) {
-    const intervalMs = scheduleConfig.scheduleIntervalMs
+  const stopScheduleTimer = () => {
+    if (scheduleTimer) clearInterval(scheduleTimer)
+    scheduleTimer = undefined
+    service.updateRuntimeStatus({ schedulerRunning: false })
+  }
+  const startScheduleTimer = (intervalMs: number) => {
+    if (scheduleTimer) clearInterval(scheduleTimer)
     scheduleTimer = setInterval(() => {
       void service.tick(new Date()).catch(() => {
         // Ticker failures must never crash the control plane.
@@ -4700,6 +4740,39 @@ export function registerStudioWorkflowRoutes(
     scheduleTimer.unref?.()
     service.updateRuntimeStatus({ schedulerRunning: true })
   }
+  const applyRuntimeSchedule = () => {
+    const settingEnabled = service.automationSchedulerSetting()
+    const scheduleConfig = resolveRuntimeScheduleConfig({ ...options, settingEnabled })
+    const runtimeNote = scheduleConfig.scheduleEnabled
+      ? scheduleConfig.activation === 'setting'
+        ? `定时自动调度已在自动化页面开启（每 ${scheduleConfig.scheduleIntervalMs} ms 检查）：仅在应用运行时按周期触发，停止服务后停止；手动提交的运行由应用内推进循环同步。`
+        : `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：仅在应用运行时按周期触发，停止服务后停止；手动提交的运行由应用内推进循环同步。`
+      : scheduleConfig.invalidValue
+        ? `环境变量 ${STUDIO_RUNTIME_TICK_ENV}=${scheduleConfig.configuredValue} 无效，定时自动触发保持关闭；请设为正整数毫秒并重启。手动提交的运行仍由应用内推进循环同步。`
+        : `定时规则默认不自动触发；手动提交的运行由应用内推进循环同步。可在自动化页面开启定时自动调度，或设置环境变量 ${STUDIO_RUNTIME_TICK_ENV} 为正整数毫秒并重启后端（仅在应用运行期间按周期触发）。`
+    service.updateRuntimeStatus({
+      ...scheduleConfig,
+      settingEnabled,
+      settingControllable: !envControlsSchedule,
+      advanceIntervalMs,
+      manualAdvanceEnabled: true,
+      note: runtimeNote,
+    })
+    if (scheduleConfig.scheduleEnabled && scheduleConfig.scheduleIntervalMs) {
+      startScheduleTimer(scheduleConfig.scheduleIntervalMs)
+    } else {
+      stopScheduleTimer()
+    }
+  }
+  applyRuntimeSchedule()
+
+  const advanceTimer = setInterval(() => {
+    void service.advanceRuntime(new Date()).catch(() => {
+      // Runtime advancement failures must never crash the control plane.
+    })
+  }, advanceIntervalMs)
+  advanceTimer.unref?.()
+  service.updateRuntimeStatus({ advanceTimerRunning: true })
 
   app.addHook('onClose', async () => {
     clearInterval(advanceTimer)
@@ -4792,6 +4865,23 @@ export function registerStudioWorkflowRoutes(
   // 6. Automations CRUD and runtime status.
   app.get(`${prefix}/studio/automations/runtime`, async () => {
     return ok({ runtime: service.runtimeStatus() })
+  })
+
+  app.patch(`${prefix}/studio/automations/runtime`, async (request, reply) => {
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const body = parseWith(automationRuntimeUpdateSchema, request.body)
+      if (!service.runtimeStatus().settingControllable) {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `定时自动调度当前由 ${STUDIO_RUNTIME_TICK_ENV} 或服务启动参数控制，不能在页面切换；请移除该环境变量/参数后重启。`,
+          `Automation scheduling is controlled by ${STUDIO_RUNTIME_TICK_ENV} or server options and cannot be toggled in the UI; remove it and restart.`,
+        )
+      }
+      service.setAutomationSchedulerSetting(body.scheduleEnabled)
+      applyRuntimeSchedule()
+      return { runtime: service.runtimeStatus() }
+    })
   })
 
   app.get(`${prefix}/studio/automations`, async (request) => {

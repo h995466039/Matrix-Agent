@@ -373,6 +373,13 @@ export function registerStudioBrowserRoutes(
     })
   })
 
+  app.get(`${prefix}/studio/conversations/:id/browsers`, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    reply.header('Cache-Control', 'no-store')
+    requireStudioConversationRow(services.db, id)
+    return ok({ items: runtime.listOpen(id) })
+  })
+
   app.get(`${prefix}/studio/conversations/:id/browsers/:bid`, async (request, reply) => {
     const { id, bid } = request.params as { id: string; bid: string }
     reply.header('Cache-Control', 'no-store')

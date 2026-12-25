@@ -279,6 +279,32 @@ try {
   assert.match(trace, /"tool":"studio_browser_read"/)
   assert.match(trace, /"tool":"studio_browser_close"/)
 
+  // Open-browser listing lets the embedded BrowserWorkbench adopt AI-opened sessions.
+  const listedBrowser = ok(
+    await backend.api('POST', `/studio/conversations/${cid}/browsers`, {
+      url: targetPage.url,
+      allowLocalPreview: true,
+    }),
+    'create browser for listing',
+  )
+  const openBrowsers = ok(
+    await backend.api('GET', `/studio/conversations/${cid}/browsers`),
+    'list open browsers',
+  )
+  assert.ok(
+    openBrowsers.items.some((item) => item.browserId === listedBrowser.browserId && item.state === 'open'),
+    'open browser list must include the live session',
+  )
+  ok(
+    await backend.api('DELETE', `/studio/conversations/${cid}/browsers/${listedBrowser.browserId}`),
+    'close listed browser',
+  )
+  const afterClose = ok(
+    await backend.api('GET', `/studio/conversations/${cid}/browsers`),
+    'list browsers after close',
+  )
+  assert.equal(afterClose.items.length, 0)
+
   console.log(
     'STUDIO HARNESS BROWSER E2E PASS',
     JSON.stringify({

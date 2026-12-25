@@ -65,7 +65,9 @@ const AT_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 interface StudioAutomationRuntime {
   scheduleEnabled: boolean
   scheduleIntervalMs: number | null
-  activation: 'env-opt-in' | 'server-option' | 'disabled'
+  activation: 'env-opt-in' | 'server-option' | 'setting' | 'disabled'
+  settingEnabled: boolean
+  settingControllable: boolean
   envVar: string
   configuredValue: string | null
   invalidValue: boolean
@@ -176,6 +178,7 @@ export default function AutomationsPage() {
   const [removeConfirm, setRemoveConfirm] = useState(false)
   const [runtime, setRuntime] = useState<StudioAutomationRuntime | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
+  const [runtimeBusy, setRuntimeBusy] = useState(false)
 
   const load = useCallback(
     async (quiet = false) => {
@@ -602,6 +605,33 @@ export default function AutomationsPage() {
     }
   }
 
+  async function toggleScheduler(next: boolean) {
+    if (runtimeBusy || !runtime) return
+    setRuntimeBusy(true)
+    setRuntimeError('')
+    try {
+      const result = await pageWrite<{ runtime: StudioAutomationRuntime }>(
+        'PATCH',
+        '/studio/automations/runtime',
+        { scheduleEnabled: next },
+      )
+      setRuntime(result.runtime)
+      actions.showToast(
+        next ? '定时自动调度已开启' : '定时自动调度已关闭',
+        next
+          ? `运行期间每 ${result.runtime.scheduleIntervalMs ?? 5000} ms 检查一次到期任务；停止应用后停止。`
+          : '定时规则不会自动触发，手动提交的运行仍由应用内推进循环同步。',
+        next ? 'ok' : 'info',
+      )
+    } catch (caught) {
+      const message = errorText(caught)
+      setRuntimeError(message)
+      actions.showToast('切换定时自动调度失败', message, 'error')
+    } finally {
+      setRuntimeBusy(false)
+    }
+  }
+
   async function runAutomation(item: P1AutomationItem, dryRun: boolean) {
     if (runBusy) return
     if (!dryRun) {
@@ -783,16 +813,29 @@ export default function AutomationsPage() {
                 </small>
 
                 {runtime ? (
-                  <p
-                    className={`page-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'}`}
+                  <div
+                    className={`page-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'} between`}
                     role="status"
                   >
-                    {runtime.scheduleEnabled
-                      ? `定时自动触发已开启：${runtime.activation === 'env-opt-in' ? `环境变量 ${runtime.envVar}=${runtime.configuredValue}` : '服务端显式配置'} · 每 ${runtime.scheduleIntervalMs} ms 检查一次 · 仅在应用运行时触发，停止服务即停止；手动提交的运行由应用内推进循环同步（每 ${runtime.advanceIntervalMs} ms）。`
-                      : runtime.invalidValue
-                        ? `定时自动触发未开启：环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效。请改为正整数毫秒（例如 5000）并重启后端；未开启时定时规则不会自动执行，仅手动提交的运行会由应用内推进循环同步。`
-                        : `定时自动触发默认未开启：定时规则只保存定义，不会自动执行，也不会显示为已自动运行。要启用真实定时，请设置环境变量 ${runtime.envVar} 为正整数毫秒（例如 5000）并重启后端；仅在应用运行时按周期触发，关闭服务即停止。手动提交的运行仍由应用内推进循环同步。`}
-                  </p>
+                    <span>
+                      {runtime.scheduleEnabled
+                        ? `定时自动触发已开启：${runtime.activation === 'env-opt-in' ? `环境变量 ${runtime.envVar}=${runtime.configuredValue}` : runtime.activation === 'setting' ? '自动化页面开关' : '服务端显式配置'} · 每 ${runtime.scheduleIntervalMs} ms 检查一次 · 仅在应用运行时触发，停止服务即停止；手动提交的运行由应用内推进循环同步（每 ${runtime.advanceIntervalMs} ms）。`
+                        : runtime.invalidValue
+                          ? `定时自动触发未开启：环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效。请改为正整数毫秒（例如 5000）并重启后端；未开启时定时规则不会自动执行，仅手动提交的运行会由应用内推进循环同步。`
+                          : `定时自动触发未开启：定时规则只保存定义，不会自动执行。${runtime.settingControllable ? '可在右侧开启定时自动调度，' : `请设置环境变量 ${runtime.envVar} 为正整数毫秒（例如 5000）并重启后端，`}仅在应用运行时按周期触发，关闭服务即停止；手动提交的运行仍由应用内推进循环同步。`}
+                    </span>
+                    {runtime.settingControllable ? (
+                      <label className="cat-check ow-scheduler-toggle">
+                        <input
+                          type="checkbox"
+                          checked={runtime.settingEnabled && runtime.scheduleEnabled}
+                          disabled={runtimeBusy}
+                          onChange={(event) => void toggleScheduler(event.target.checked)}
+                        />
+                        定时自动调度
+                      </label>
+                    ) : null}
+                  </div>
                 ) : runtimeError ? (
                   <p className="page-notice page-notice--warn" role="status">
                     读取运行时调度状态失败（{runtimeError}），默认按未开启处理：定时规则不会自动触发。设置环境变量 RELAY_STUDIO_RUNTIME_TICK_MS 后重启后端可显式开启（仅应用运行时触发）。
@@ -979,7 +1022,9 @@ export default function AutomationsPage() {
                       {fTimeZone || '—'} ·{' '}
                       {runtime?.scheduleEnabled
                         ? `保存后由运行时定时调度在应用运行期间触发（每 ${runtime.scheduleIntervalMs} ms 检查）`
-                        : '保存后仅保存定义；当前未开启运行时自动触发，需手动运行'}
+                        : runtime?.settingControllable
+                          ? '保存后仅保存定义；可在自动化页开启定时自动调度或手动运行'
+                          : '保存后仅保存定义；当前未开启运行时自动触发，需手动运行'}
                       ，试运行不等待计划时间。
                     </small>
                     <label className="cat-field">
