@@ -1,7 +1,12 @@
 import './pages.css'
+import '../styles/collab.css'
 
 export { default as SpacesPage } from './SpacesPage'
 export { default as OrchestrationPage } from './OrchestrationPage'
 export { default as AutomationsPage } from './AutomationsPage'
 export { default as LibraryPage } from './LibraryPage'
 export { default as SettingsPage } from './SettingsPage'
+export { default as FleetPage } from '../fleet/FleetPage'
+export { default as WorkspacesPage } from '../fleet/WorkspacesPage'
+export { default as AgentsPage } from '../agents/AgentsPage'
+export { default as CollabPage } from '../collab/CollabPage'

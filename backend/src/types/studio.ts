@@ -176,6 +176,14 @@ export interface StudioFeatures {
   ssh: boolean
   git: boolean
   browser: boolean
+  agentCatalog: boolean
+  agentSessions: boolean
+  fleet: boolean
+  workspaces: boolean
+  collab: boolean
+  chromiumBrowser: boolean
+  browserSnapshots: boolean
+  pluginToolchain: boolean
 }
 
 export interface StudioLimits {

@@ -22,6 +22,8 @@ export interface RuntimeEnvironment {
   attachmentMimeTypes: string[]
   attachmentRetentionDays: number
   attachmentMaxCount: number
+  /** Retention window for unified studio events and finished agent transcripts. */
+  studioRetentionDays: number
   webDir: string
   requestBodyLimitBytes: number
   artifactPreviewBytes: number
@@ -147,6 +149,12 @@ export function loadEnvironment(
       20,
       1,
       500,
+    ),
+    studioRetentionDays: clampInt(
+      overrides.studioRetentionDays ?? source.MATRIX_STUDIO_RETENTION_DAYS,
+      7,
+      1,
+      365,
     ),
     webDir: path.resolve(
       overrides.webDir ??

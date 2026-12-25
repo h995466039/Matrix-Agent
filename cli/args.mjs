@@ -1,6 +1,23 @@
 import { UsageError } from './errors.mjs'
 
-const BOOLEAN_FLAGS = new Set(['--json', '--help', '-h', '--version', '-V'])
+const BOOLEAN_FLAGS = new Set([
+  '--json',
+  '--help',
+  '-h',
+  '--version',
+  '-V',
+  '--no-deliver',
+  '--unread',
+  '--new',
+  '--force',
+  '--refresh',
+  '--include-disabled',
+  '--include-archived',
+  '--default',
+  '--dedicated-worktree',
+  '--needs-attention',
+  '--await-promise',
+])
 const VALUE_FLAGS = new Set([
   '--base-url',
   '--token',
@@ -37,8 +54,53 @@ const VALUE_FLAGS = new Set([
   '--action',
   '--kind',
   '--resolution',
+  '--agent',
+  '--space',
+  '--profile',
+  '--label',
+  '--home-mode',
+  '--home-path',
+  '--env-refs',
+  '--credential-ref',
+  '--effort',
+  '--prompt',
+  '--client-id',
+  '--timing',
+  '--until',
+  '--run',
+  '--goal',
+  '--coordinator',
+  '--to',
+  '--task',
+  '--reply-to',
+  '--description',
+  '--parent',
+  '--priority',
+  '--labels',
+  '--assignee',
+  '--since',
+  '--filter',
+  '--after',
+  '--browser',
+  '--tab',
+  '--ref',
+  '--selector',
+  '--value',
+  '--x',
+  '--y',
+  '--url',
+  '--expression',
+  '--out',
+  '--depth',
+  '--max-nodes',
+  '--worktree-mode',
+  '--branch',
+  '--base-ref',
+  '--role',
 ])
-const ALL_FLAGS = new Set([...BOOLEAN_FLAGS, ...VALUE_FLAGS])
+// --wait is optional-value: boolean for send/wait commands, seconds for `collab inbox --wait <sec>`.
+const OPTIONAL_VALUE_FLAGS = new Set(['--wait'])
+const ALL_FLAGS = new Set([...BOOLEAN_FLAGS, ...VALUE_FLAGS, ...OPTIONAL_VALUE_FLAGS])
 
 export const GLOBAL_FLAGS = new Set([
   '--base-url',
@@ -79,6 +141,21 @@ export function parseArgv(argv) {
         inline = token.slice(eq + 1)
       }
       if (!ALL_FLAGS.has(name)) throw new UsageError(`未知选项 ${name}`)
+      if (OPTIONAL_VALUE_FLAGS.has(name)) {
+        if (inline !== undefined) {
+          if (inline === '') throw new UsageError(`选项 ${name} 缺少参数值`)
+          push(name, inline)
+          continue
+        }
+        const next = argv[index + 1]
+        if (next !== undefined && !next.startsWith('-') && /^\d+(?:\.\d+)?$/.test(next)) {
+          push(name, next)
+          index += 1
+        } else {
+          push(name, 'true')
+        }
+        continue
+      }
       if (BOOLEAN_FLAGS.has(name)) {
         if (inline !== undefined && inline !== 'true' && inline !== 'false') {
           throw new UsageError(`选项 ${name} 不接受参数值`)

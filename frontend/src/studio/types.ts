@@ -21,6 +21,10 @@ export type StudioPage =
   | 'automations'
   | 'library'
   | 'settings'
+  | 'fleet'
+  | 'workspaces'
+  | 'agents'
+  | 'collab'
 
 export type StudioConversationView = 'chat' | 'plan' | 'team' | 'swarm' | 'review'
 
@@ -121,6 +125,12 @@ export interface StudioState {
   pendingToolCallsLoading: boolean
   pendingToolCallsError: string | null
   settingsSection: string
+  /** Deep-link selection for `#/workspaces/:workspaceId`. */
+  fleetWorkspaceId: string | null
+  /** Deep-link selection for `#/agents/sessions/:sessionId`. */
+  agentSessionId: string | null
+  /** Deep-link selection for `#/collab/:runId`. */
+  collabRunId: string | null
   activeProjectFilter: string | null
   toast: StudioToast | null
   sending: boolean
@@ -150,6 +160,9 @@ export interface StudioActions {
   closeTab: (key: string) => void
   setPage: (page: StudioPage) => void
   openPage: (page: StudioPage, hash?: string) => void
+  openWorkspace: (workspaceId: string | null) => void
+  openAgentSession: (sessionId: string | null) => void
+  openCollabRun: (runId: string | null) => void
   closePage: () => void
   setConversationView: (view: StudioConversationView, tabKey?: string) => void
   setLens: (lens: StudioLens) => void

@@ -1,0 +1,643 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  Bot,
+  CircleStop,
+  Loader2,
+  MessageSquare,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Terminal,
+} from 'lucide-react'
+import { PageDialog } from '../pages/ui'
+import { useStudio, useStudioActions } from '../store'
+import { formatRelativeTime } from '../types'
+import { studioErrorText } from '../apiCore'
+import { studioEventSource } from '../events'
+import {
+  CfEmpty,
+  CfError,
+  CfLoading,
+  CfPill,
+  CfSpinner,
+  type CfTone,
+} from '../components/ui'
+import { listWorkspaces } from '../fleet/fleetApi'
+import AgentLaunchDialog from './AgentLaunchDialog'
+import AgentSessionView from './AgentSessionView'
+import {
+  AGENT_SESSION_STATES,
+  DEFAULT_AGENT_SESSION_FILTERS,
+  agentCapabilitySummary,
+  agentDisplayName,
+  agentModeLabel,
+  agentSessionTitle,
+  agentStateLabel,
+  agentStateTone,
+  authStateLabel,
+  canStopAgentSession,
+  filterAgentSessions,
+  runtimeStatus,
+  sessionNeedsAttention,
+  type AgentSession,
+  type AgentSessionFilters,
+} from './agentModel'
+import { agentStore, useAgentStore } from './agentStore'
+
+function toneOf(state: string): CfTone {
+  return agentStateTone(state)
+}
+
+function sourceLabel(source: string): string {
+  if (source === 'builtin') return '内置'
+  if (source === 'custom') return '自定义'
+  return source || '内置'
+}
+
+function refreshAllData(): void {
+  void agentStore.loadRuntimes({ refresh: true }).catch(() => undefined)
+  void agentStore.loadSessions(undefined, { quiet: true }).catch(() => undefined)
+}
+
+function probeAllData(): void {
+  void agentStore.probeRuntimes().catch(() => undefined)
+}
+
+export default function AgentsPage() {
+  const actions = useStudioActions()
+  const studioSpaces = useStudio((state) => state.spaces)
+  const agentSessionId = useStudio((state) => state.agentSessionId)
+  const store = useAgentStore((state) => state)
+  const [workspaceOptions, setWorkspaceOptions] = useState<Array<{ id: string; name: string }>>([])
+  const [launchOpen, setLaunchOpen] = useState(false)
+  const [launchAgentId, setLaunchAgentId] = useState<string | undefined>(undefined)
+  const [filters, setFilters] = useState<AgentSessionFilters>(() => ({
+    ...DEFAULT_AGENT_SESSION_FILTERS,
+    ...agentStore.getState().sessionFilters,
+  }))
+  const [stopBusy, setStopBusy] = useState<string | null>(null)
+  const [stopError, setStopError] = useState<string | null>(null)
+  const initializedRef = useRef(false)
+  const refreshTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!initializedRef.current) {
+      initializedRef.current = true
+      void agentStore.loadRuntimes().catch(() => undefined)
+      void agentStore.loadSessions(filters).catch(() => undefined)
+    } else {
+      void agentStore.loadSessions().catch(() => undefined)
+    }
+    void listWorkspaces(false)
+      .then((items) => {
+        const map = new Map(items.map((item) => [item.id, item.name]))
+        for (const space of studioSpaces) {
+          if (!map.has(space.id)) map.set(space.id, space.name)
+        }
+        setWorkspaceOptions([...map.entries()].map(([id, name]) => ({ id, name })))
+      })
+      .catch(() => {
+        setWorkspaceOptions(studioSpaces.map((space) => ({ id: space.id, name: space.name })))
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once on mount; filters applied below
+  }, [])
+
+  useEffect(() => {
+    if (!initializedRef.current) return
+    const timer = window.setTimeout(() => {
+      void agentStore.loadSessions(filters).catch(() => undefined)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [filters])
+
+  const scheduleListRefresh = useCallback(() => {
+    if (refreshTimerRef.current != null) window.clearTimeout(refreshTimerRef.current)
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null
+      void agentStore.loadSessions(undefined, { quiet: true }).catch(() => undefined)
+    }, 350)
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = studioEventSource.subscribe(
+      (frame) => {
+        agentStore.handleStreamEvent(frame)
+        if (frame.type === 'studio.agent.session' || frame.type === 'studio.agent.message') {
+          scheduleListRefresh()
+        }
+      },
+      {
+        types: ['studio.agent.session', 'studio.agent.message'],
+        onOpen: (reconnected) => {
+          if (reconnected) scheduleListRefresh()
+        },
+        onResync: () => {
+          scheduleListRefresh()
+          void agentStore.loadRuntimes({ quiet: true }).catch(() => undefined)
+        },
+      },
+    )
+    return () => {
+      unsubscribe()
+      if (refreshTimerRef.current != null) {
+        window.clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
+    }
+  }, [scheduleListRefresh])
+
+  // Fallback polling for the list when the page is visible.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (agentSessionId) return
+      void agentStore.loadSessions(undefined, { quiet: true }).catch(() => undefined)
+    }, 7000)
+    return () => window.clearInterval(timer)
+  }, [agentSessionId])
+
+  const filteredSessions = useMemo(
+    () => filterAgentSessions(store.sessions, filters),
+    [store.sessions, filters],
+  )
+
+  const agentFilterOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const runtime of store.runtimes) map.set(runtime.agentId, runtime.displayName)
+    for (const session of store.sessions) {
+      if (session.agentId && !map.has(session.agentId)) map.set(session.agentId, session.agentId)
+    }
+    return [...map.entries()].map(([agentId, name]) => ({ agentId, name }))
+  }, [store.runtimes, store.sessions])
+
+  const refreshAll = refreshAllData
+  const probeAll = probeAllData
+
+  const openLaunch = (agentId?: string) => {
+    setLaunchAgentId(agentId)
+    setLaunchOpen(true)
+  }
+
+  const stopSession = async (session: AgentSession) => {
+    if (stopBusy) return
+    setStopBusy(session.id)
+    setStopError(null)
+    try {
+      await agentStore.stop(session.id)
+      actions.showToast('已请求停止', agentSessionTitle(session), 'ok')
+      scheduleListRefresh()
+    } catch (caught) {
+      const message = studioErrorText(caught)
+      setStopError(message)
+      actions.showToast('停止会话失败', message, 'error')
+    } finally {
+      setStopBusy(null)
+    }
+  }
+
+  if (agentSessionId) {
+    return (
+      <PageDialog className="preferences cf-preferences" title="Agent 会话">
+        <div className="modal-body">
+          <div className="cf-page">
+            <AgentSessionView sessionId={agentSessionId} />
+          </div>
+        </div>
+      </PageDialog>
+    )
+  }
+
+  return (
+    <>
+      <PageDialog className="preferences cf-preferences" title="Agents">
+        <div className="modal-body">
+          <div className="cf-page">
+            <header className="cf-topbar">
+              <button
+                type="button"
+                className="btn cf-back"
+                onClick={actions.closePage}
+                title="返回会话"
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                返回
+              </button>
+              <div className="cf-topbar-title">
+                <h2>Agents</h2>
+                <span className="cf-muted">
+                  本机 Agent CLI 目录 · 一等会话 · Chat / 终端双形态
+                </span>
+              </div>
+              <div className="cf-topbar-actions">
+                {store.sessionsLoading || store.runtimesLoading ? (
+                  <CfSpinner label="加载中" />
+                ) : null}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={probeAll}
+                  disabled={store.runtimesLoading}
+                  title="强制重新探测本机 Agent CLI"
+                >
+                  <RefreshCw
+                    size={14}
+                    className={store.runtimesLoading ? 'page-spin' : undefined}
+                    aria-hidden="true"
+                  />
+                  重新探测
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => openLaunch()}
+                  title="启动一个新的 Agent 会话"
+                >
+                  <Play size={14} aria-hidden="true" />
+                  启动 Agent
+                </button>
+              </div>
+            </header>
+
+            <div className="cf-scroll cf-content" data-page="agents">
+              <section className="cf-section" aria-label="Agent 运行时目录">
+                <div className="between cf-section-head">
+                  <div>
+                    <h3>本机 Agent 目录</h3>
+                    <p className="cf-muted">
+                      自动探测已安装的 CLI、版本、认证状态与能力；缺失的运行时显示安装提示，不会自动安装或执行仓库内文件。
+                      {store.runtimesRefreshedAt
+                        ? ` 最近探测：${formatRelativeTime(store.runtimesRefreshedAt)}。`
+                        : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn cf-btn-sm"
+                    onClick={refreshAll}
+                    disabled={store.runtimesLoading}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={store.runtimesLoading ? 'page-spin' : undefined}
+                      aria-hidden="true"
+                    />
+                    刷新目录
+                  </button>
+                </div>
+                {store.runtimesError ? (
+                  <CfError message={`加载 Agent 目录失败：${store.runtimesError}`} />
+                ) : null}
+                {store.runtimesLoading && store.runtimes.length === 0 ? (
+                  <CfLoading label="正在探测本机 Agent CLI…" />
+                ) : null}
+                {!store.runtimesLoading && store.runtimes.length === 0 && !store.runtimesError ? (
+                  <CfEmpty
+                    icon={<Bot size={26} aria-hidden="true" />}
+                    title="未发现可用的 Agent 运行时"
+                    description="请确认已安装任一受支持的 CLI（Pi / DeepSeek Harness / OpenCode / Claude Code / Codex / Gemini CLI）并位于 PATH，然后点击“重新探测”。"
+                    action={
+                      <button type="button" className="btn" onClick={probeAll}>
+                        <RefreshCw size={14} aria-hidden="true" />
+                        重新探测
+                      </button>
+                    }
+                  />
+                ) : null}
+                {store.runtimes.length > 0 ? (
+                  <div className="cf-runtime-grid">
+                    {store.runtimes.map((runtime) => {
+                      const status = runtimeStatus(runtime)
+                      return (
+                        <article
+                          key={runtime.agentId}
+                          className={`cf-runtime-card ${status.available ? '' : 'is-unavailable'}`}
+                        >
+                          <header className="between">
+                            <div className="cf-row-wrap">
+                              <span className="cf-avatar" aria-hidden="true">
+                                <Bot size={15} />
+                              </span>
+                              <b>{runtime.displayName}</b>
+                              <small className="cf-mono cf-muted">{runtime.agentId}</small>
+                            </div>
+                            <CfPill tone={status.available ? 'ok' : 'warn'}>
+                              {status.label}
+                            </CfPill>
+                          </header>
+                          <div className="cf-row-wrap">
+                            <CfPill tone="muted">{sourceLabel(runtime.source)}</CfPill>
+                            {runtime.version ? (
+                              <CfPill tone="muted">v{runtime.version}</CfPill>
+                            ) : null}
+                            <CfPill
+                              tone={
+                                runtime.authState === 'ready'
+                                  ? 'ok'
+                                  : runtime.authState === 'needs_login'
+                                    ? 'warn'
+                                    : 'muted'
+                              }
+                            >
+                              认证：{authStateLabel(runtime.authState)}
+                            </CfPill>
+                            {!runtime.enabled ? <CfPill tone="muted">已停用</CfPill> : null}
+                          </div>
+                          <div className="cf-row-wrap">
+                            {agentCapabilitySummary(runtime).map((item) => (
+                              <CfPill key={item} tone="info">
+                                {item}
+                              </CfPill>
+                            ))}
+                            {runtime.models.length > 0 ? (
+                              <small className="cf-muted" title={runtime.models.map((m) => m.id).join(', ')}>
+                                {runtime.models.length} 个模型
+                                {runtime.defaultModel ? ` · 默认 ${runtime.defaultModel}` : ''}
+                              </small>
+                            ) : (
+                              <small className="cf-muted">模型列表不可用时可手动输入模型 ID</small>
+                            )}
+                          </div>
+                          {runtime.executablePath ? (
+                            <code className="cf-break cf-muted cf-runtime-path">
+                              {runtime.executablePath}
+                            </code>
+                          ) : null}
+                          {!status.available ? (
+                            <p className="cf-notice cf-notice--warn">
+                              {runtime.remediation || status.detail}
+                            </p>
+                          ) : null}
+                          {runtime.error && status.available ? (
+                            <p className="cf-notice cf-notice--warn">探测信息：{runtime.error}</p>
+                          ) : null}
+                          <div className="cf-row-wrap cf-runtime-actions">
+                            <button
+                              type="button"
+                              className="btn cf-btn-sm primary"
+                              onClick={() => openLaunch(runtime.agentId)}
+                              disabled={!status.available}
+                              title={
+                                status.available
+                                  ? `使用 ${runtime.displayName} 启动会话`
+                                  : '该运行时当前不可用'
+                              }
+                            >
+                              <Play size={13} aria-hidden="true" />
+                              启动
+                            </button>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </section>
+
+              <section className="cf-section" aria-label="Agent 会话列表">
+                <div className="between cf-section-head">
+                  <div>
+                    <h3>Agent 会话（{filteredSessions.length}）</h3>
+                    <p className="cf-muted">
+                      同一个会话可在 Chat 与终端视图之间切换；结束后的会话仍保留 transcript 只读查看。
+                    </p>
+                  </div>
+                  <div className="cf-row-wrap">
+                    <button
+                      type="button"
+                      className="btn cf-btn-sm"
+                      onClick={() => void agentStore.loadSessions(undefined, { quiet: true })}
+                      disabled={store.sessionsLoading}
+                    >
+                      <RefreshCw
+                        size={13}
+                        className={store.sessionsLoading ? 'page-spin' : undefined}
+                        aria-hidden="true"
+                      />
+                      刷新会话
+                    </button>
+                  </div>
+                </div>
+
+                <div className="cf-filters cf-session-filters" role="search" aria-label="会话筛选">
+                  <label className="cf-search">
+                    <Search size={14} aria-hidden="true" />
+                    <span className="cf-sr-only">搜索会话标题或 ID</span>
+                    <input
+                      value={filters.q}
+                      onChange={(event) =>
+                        setFilters((current) => ({ ...current, q: event.target.value }))
+                      }
+                      placeholder="搜索标题 / 会话 ID / 工作树…"
+                      aria-label="搜索会话"
+                    />
+                  </label>
+                  <label className="cf-filter">
+                    <span>Agent</span>
+                    <select
+                      className="cf-select"
+                      value={filters.agentId}
+                      onChange={(event) =>
+                        setFilters((current) => ({ ...current, agentId: event.target.value }))
+                      }
+                    >
+                      <option value="">全部 Agent</option>
+                      {agentFilterOptions.map((agent) => (
+                        <option key={agent.agentId} value={agent.agentId}>
+                          {agent.name} · {agent.agentId}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="cf-filter">
+                    <span>状态</span>
+                    <select
+                      className="cf-select"
+                      value={filters.state}
+                      onChange={(event) =>
+                        setFilters((current) => ({ ...current, state: event.target.value }))
+                      }
+                    >
+                      <option value="">全部状态</option>
+                      {AGENT_SESSION_STATES.map((state) => (
+                        <option key={state} value={state}>
+                          {agentStateLabel(state)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="cf-filter">
+                    <span>工作区</span>
+                    <select
+                      className="cf-select"
+                      value={filters.spaceId}
+                      onChange={(event) =>
+                        setFilters((current) => ({ ...current, spaceId: event.target.value }))
+                      }
+                    >
+                      <option value="">全部工作区</option>
+                      {workspaceOptions.map((workspace) => (
+                        <option key={workspace.id} value={workspace.id}>
+                          {workspace.name} · {workspace.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {Object.values(filters).some((value) => value.trim() !== '') ? (
+                    <button
+                      type="button"
+                      className="btn cf-btn-sm"
+                      onClick={() => setFilters({ ...DEFAULT_AGENT_SESSION_FILTERS })}
+                    >
+                      重置筛选
+                    </button>
+                  ) : null}
+                </div>
+
+                {stopError ? <CfError message={stopError} /> : null}
+                {store.sessionsError && store.sessions.length === 0 ? (
+                  <CfError message={`加载 Agent 会话失败：${store.sessionsError}`} />
+                ) : null}
+                {store.sessionsLoading && store.sessions.length === 0 ? (
+                  <CfLoading label="加载 Agent 会话…" />
+                ) : null}
+                {store.sessionsLoaded && filteredSessions.length === 0 && !store.sessionsLoading ? (
+                  <CfEmpty
+                    icon={<Bot size={26} aria-hidden="true" />}
+                    title={
+                      store.sessions.length === 0 ? '还没有 Agent 会话' : '没有符合筛选条件的会话'
+                    }
+                    description={
+                      store.sessions.length === 0
+                        ? '从上方运行时目录或右上角“启动 Agent”创建一个会话；可选择 Chat 或终端形态，并为 Agent 分配独立工作树。'
+                        : '尝试清除搜索词或放宽 Agent/状态/工作区筛选。'
+                    }
+                    action={
+                      store.sessions.length === 0 ? (
+                        <button
+                          type="button"
+                          className="btn primary"
+                          onClick={() => openLaunch()}
+                        >
+                          <Plus size={14} aria-hidden="true" />
+                          启动 Agent
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setFilters({ ...DEFAULT_AGENT_SESSION_FILTERS })}
+                        >
+                          重置筛选
+                        </button>
+                      )
+                    }
+                  />
+                ) : null}
+
+                {filteredSessions.length > 0 ? (
+                  <div className="cf-session-list">
+                    {filteredSessions.map((session) => {
+                      const attention = sessionNeedsAttention(session)
+                      const stoppable = canStopAgentSession(session.state)
+                      return (
+                        <article
+                          key={session.id}
+                          className={`cf-session-card ${attention ? 'needs-attention' : ''}`}
+                        >
+                          <div className="cf-session-card-main">
+                            <div className="cf-row-wrap">
+                              <span className="cf-avatar" aria-hidden="true">
+                                {session.mode === 'terminal' ? (
+                                  <Terminal size={14} />
+                                ) : (
+                                  <MessageSquare size={14} />
+                                )}
+                              </span>
+                              <b className="cf-session-card-title">
+                                {agentSessionTitle(session)}
+                              </b>
+                              <CfPill tone={toneOf(session.state)}>
+                                {agentStateLabel(session.state)}
+                              </CfPill>
+                              <CfPill tone="muted">{agentModeLabel(session.mode)}</CfPill>
+                              {attention ? <CfPill tone="warn">需要关注</CfPill> : null}
+                              {session.unread ? <CfPill tone="warn">未读</CfPill> : null}
+                            </div>
+                            <div className="cf-row-wrap cf-session-card-meta">
+                              <span className="cf-meta-item">
+                                {agentDisplayName(session, store.runtimes)}{' '}
+                                <small className="cf-mono cf-muted">{session.agentId}</small>
+                              </span>
+                              {session.model ? (
+                                <span className="cf-meta-item">
+                                  模型 <code>{session.model}</code>
+                                </span>
+                              ) : null}
+                              {session.worktreePath ? (
+                                <span
+                                  className="cf-meta-item cf-mono"
+                                  title={session.worktreePath}
+                                >
+                                  {session.worktreePath}
+                                </span>
+                              ) : null}
+                              {session.spaceId ? (
+                                <span className="cf-meta-item">
+                                  工作区 <code>{session.spaceId}</code>
+                                </span>
+                              ) : null}
+                              <span className="cf-meta-item">
+                                最后活动{' '}
+                                {formatRelativeTime(session.lastActivityAt ?? session.updatedAt)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="cf-row-wrap cf-session-card-actions">
+                            <button
+                              type="button"
+                              className="btn cf-btn-sm primary"
+                              onClick={() => actions.openAgentSession(session.id)}
+                            >
+                              <MessageSquare size={13} aria-hidden="true" />
+                              打开
+                            </button>
+                            <button
+                              type="button"
+                              className="btn cf-btn-sm"
+                              onClick={() => void stopSession(session)}
+                              disabled={!stoppable || stopBusy === session.id}
+                              title={stoppable ? '停止 Agent 进程' : '当前状态不可停止'}
+                            >
+                              {stopBusy === session.id ? (
+                                <Loader2 size={13} className="page-spin" aria-hidden="true" />
+                              ) : (
+                                <CircleStop size={13} aria-hidden="true" />
+                              )}
+                              停止
+                            </button>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </section>
+            </div>
+          </div>
+        </div>
+      </PageDialog>
+
+      {launchOpen ? (
+        <AgentLaunchDialog
+          initialAgentId={launchAgentId}
+          onClose={() => setLaunchOpen(false)}
+          onLaunched={(session) => {
+            actions.openAgentSession(session.id)
+          }}
+        />
+      ) : null}
+    </>
+  )
+}

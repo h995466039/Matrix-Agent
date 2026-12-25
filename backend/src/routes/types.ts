@@ -19,6 +19,12 @@ import type {
 import { nativeDefaults } from '../engine-config.js'
 import type { WorkConversationService } from '../work-conversation/service.js'
 import type { StudioService } from '../studio/service.js'
+import type { StudioEventStore } from '../studio/events.js'
+import type { AgentRuntimeService } from '../studio/agent-runtime.js'
+import type { AgentSessionRuntime } from '../studio/agent-session.js'
+import type { WorkspaceFleetService } from '../studio/workspace-fleet.js'
+import type { CollabService } from '../studio/collab.js'
+import type { StudioBrowserService } from '../studio/browser-service.js'
 
 export interface RelayServices {
   db: RelayDatabase
@@ -38,6 +44,12 @@ export interface RelayServices {
   coordinator: CoordinatorService
   conversations: WorkConversationService
   studio: StudioService
+  studioEvents: StudioEventStore
+  studioAgentRuntime: AgentRuntimeService
+  studioAgentSessions: AgentSessionRuntime
+  studioWorkspaces: WorkspaceFleetService
+  studioCollab: CollabService
+  studioBrowser: StudioBrowserService
   startedAtMs: number
 }
 

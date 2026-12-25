@@ -23,11 +23,15 @@ import { useDesktopActivity } from './useDesktopActivity'
 import ConversationArea from '../conversation/ConversationArea'
 import WorkbenchPanel from '../bench/WorkbenchPanel'
 import {
+  AgentsPage,
   AutomationsPage,
+  CollabPage,
+  FleetPage,
   LibraryPage,
   OrchestrationPage,
   SettingsPage,
   SpacesPage,
+  WorkspacesPage,
 } from '../pages'
 import './shell.css'
 
@@ -460,6 +464,10 @@ export default function StudioShell() {
   else if (page === 'orchestration') pageNode = <OrchestrationPage />
   else if (page === 'automations') pageNode = <AutomationsPage />
   else if (page === 'library') pageNode = <LibraryPage />
+  else if (page === 'fleet') pageNode = <FleetPage />
+  else if (page === 'workspaces') pageNode = <WorkspacesPage />
+  else if (page === 'agents') pageNode = <AgentsPage />
+  else if (page === 'collab') pageNode = <CollabPage />
 
   const appStyle = {
     '--studio-bench-width': benchDocked ? `${Math.round(effBench)}px` : undefined,

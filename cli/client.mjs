@@ -139,4 +139,89 @@ export class MatrixClient {
   delete(path, body, options = {}) {
     return this.request('DELETE', path, { ...options, body })
   }
+
+  async getBinary(path, options = {}) {
+    const url = this.buildUrl(path, options.query)
+    const timeoutMs = options.timeoutMs ?? this.timeoutMs
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, Math.max(1, timeoutMs))
+    timer.unref?.()
+    const onAbort = () => controller.abort()
+    if (this.signal) {
+      if (this.signal.aborted) controller.abort()
+      else this.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    try {
+      const headers = { Accept: options.accept ?? '*/*' }
+      if (this.token) headers.Authorization = `Bearer ${this.token}`
+      let response
+      try {
+        response = await this.fetchImpl(url, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        })
+      } catch (error) {
+        if (this.signal?.aborted) {
+          throw new CliError('已取消', { exitCode: 130, code: 'CANCELLED' })
+        }
+        if (timedOut) {
+          throw new CliError(`请求超时（${Math.round(timeoutMs)}ms）：GET ${path}`, {
+            exitCode: 3,
+            code: 'REQUEST_TIMEOUT',
+          })
+        }
+        const cause =
+          error?.cause?.code ?? error?.code ?? error?.cause?.name ?? error?.name ?? 'UNKNOWN'
+        throw new CliError(
+          `无法连接控制面 ${redactUrlForDisplay(this.baseUrl)}（${cause}）`,
+          { exitCode: 3, code: 'CONNECTION_FAILED' },
+        )
+      }
+
+      if (!response.ok) {
+        const text = await response.text()
+        let payload = null
+        if (text) {
+          try {
+            payload = JSON.parse(text)
+          } catch {
+            payload = null
+          }
+        }
+        const apiError =
+          payload && typeof payload === 'object' && payload.error && typeof payload.error === 'object'
+            ? payload.error
+            : null
+        const message =
+          (apiError && typeof apiError.message === 'string' && apiError.message) ||
+          (text && text.trim().slice(0, 300)) ||
+          `HTTP ${response.status} ${response.statusText}`.trim()
+        throw new CliError(message, {
+          exitCode: 1,
+          code:
+            (apiError && typeof apiError.code === 'string' && apiError.code) ||
+            `HTTP_${response.status}`,
+          status: response.status,
+          details: apiError && 'details' in apiError ? apiError.details : undefined,
+        })
+      }
+
+      const buffer = Buffer.from(await response.arrayBuffer())
+      return {
+        buffer,
+        bytes: buffer.length,
+        contentType: response.headers?.get?.('content-type') ?? '',
+        status: response.status,
+      }
+    } finally {
+      clearTimeout(timer)
+      this.signal?.removeEventListener('abort', onAbort)
+    }
+  }
 }

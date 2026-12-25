@@ -6,6 +6,11 @@
 >
 > **禁令（不做）**：**不做移动端，不做移动端校验**。不开发移动端 App、移动端专用页面或专门适配，不把真机、模拟器或移动端视口/响应式专项验收纳入实现与校验范围；仅维护桌面端（Windows 优先）与本地控制面。桌面窗口窄宽度布局不等同于移动端支持。
 
+**多项目多 Agent 协作（P0，SQLite schema v31）**
+
+在保留 V5 会话/Studio 既有能力的前提下，新增本地优先的多项目、多仓库、多 Agent 协作工作台闭环：Agent Runtime 目录（PI/DSH/OpenCode/Claude/Codex/Gemini 与自定义 CLI 探测、模型、Profile）、一等 Agent Session（chat/terminal 双形态、消息幂等/排队/steer、等待/停止/重启、独立 Session Control Token 与 `/studio/agent-control/*` 隔离；pi/claude/opencode/dsh/gemini 支持非交互 turn 模式与会话恢复，terminal 与 PTY 回退保留）、Workspace 1:N 受控工作树与 Fleet 舰队总览、Collab Run/Task/Message/Dispatch（session/spawn）/Worker/Gate 与长轮询收件箱（agent-control 消息支持 `wait` 等待目标会话处理完成；dispatch `autoSettle` 持久化）、工作区作用域内嵌 Chromium 运行时（固定版本 manifest 含真实 SHA-256/size、缓存/内置/镜像/本地 archive 校验安装、显式系统降级、可访问性快照与 `@eN` 引用、P0 动作集 + P1 设备/离线/请求头/媒体/storage/dialog/upload/download 动作、Profile/标注、Agent 共用、工作区浏览器工作台 UI）以及统一 `studio_events` + `GET /api/v1/studio/stream` SSE。Agent 事件与已结束会话转录按可配置保留期（`MATRIX_STUDIO_RETENTION_DAYS`，默认 7 天）在启动与维护周期清理。前端新增 `#/fleet`、`#/workspaces`、`#/agents`、`#/collab` 入口；CLI 新增 `matrix agents`、`matrix fleet`、`matrix collab`、`matrix browser`（agent 模式下自动使用 `MATRIX_AGENT_SESSION_ID`/`MATRIX_AGENT_TOKEN` 访问 agent-control 端点，不接触 operator token）。完整规格与验收见 [docs/SPEC.md](docs/SPEC.md)，CLI 用法见 [CLI 文档](docs/STUDIO_CLI.zh-CN.md)。
+托管 Chromium 可通过 `node scripts/fetch-chromium.mjs` 下载校验到缓存目录（默认官方 GCS，也可 `--mirror <base>` 使用镜像或 `--archive <zip>` 校验本地包；所有入口都校验 manifest 的 size/SHA-256），便携打包时若存在 `resources/chromium` 会一并复制并写入校验清单；也支持显式设置 `MATRIX_BROWSER_EXECUTABLE`；默认不会静默回退系统浏览器。真实模型端到端冒烟脚本：`npm run test:e2e:real-ai`（本地无 OpenAI 兼容代理时自动跳过），以及确定性 E2E：`npm run test:e2e:studio-agents-fleet`、`npm run test:e2e:studio-collab`、`npm run test:e2e:studio-chromium-browser`。
+
 **3 步启动**
 
 1. 将 Windows x64 便携 ZIP 解压到可写目录，双击 `Matrix Agent.exe`（需 WebView2 Runtime 与本机 Git，Node 与 `matrix` CLI 已内置；根目录 `matrix.cmd` 通过随包 Node 运行 CLI，未签名提示请按系统流程处理，不要绕过验证）。
@@ -102,6 +107,7 @@ node bin/matrix.mjs --help # `matrix` CLI 用法（零新增依赖，走现有 R
 **设计与联调规格**
 
 - [Matrix Studio 前后端联调规格](spec.md)
+- [多项目多 Agent 协作规格（P0，v31）](docs/SPEC.md)
 - [Matrix Studio 离线原型](docs/design/matrix-studio.html)
 - [Matrix Studio 风格设计](docs/design/MATRIX_STUDIO_STYLE.md)
 - [Matrix Studio 产品设计](docs/design/MATRIX_STUDIO_PRODUCT.md)

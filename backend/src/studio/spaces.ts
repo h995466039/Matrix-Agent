@@ -313,7 +313,7 @@ function canonicalizeLenient(value: string): string {
   }
 }
 
-function validateExchangeParentDir(raw: string): string {
+export function validateExchangeParentDir(raw: string): string {
   const value = raw.trim()
   if (!value || /[\x00-\x1f\x7f]/.test(value)) throw pathNotAllowed()
   if (!path.isAbsolute(value)) throw pathNotAllowed()
@@ -346,7 +346,7 @@ function validateExchangeParentDir(raw: string): string {
   return resolved
 }
 
-function assertExchangeDirAllowed(db: RelayDatabase, exchangeDir: string): void {
+export function assertExchangeDirAllowed(db: RelayDatabase, exchangeDir: string): void {
   const target = path.resolve(exchangeDir)
   const projects = db
     .prepare('SELECT path, worktree_root FROM projects')
@@ -369,7 +369,7 @@ function assertExchangeDirAllowed(db: RelayDatabase, exchangeDir: string): void 
   }
 }
 
-function ensureDirectorySafe(dir: string): void {
+export function ensureDirectorySafe(dir: string): void {
   const resolved = path.resolve(dir)
   const root = path.parse(resolved).root
   const segments = resolved.slice(root.length).split(path.sep).filter(Boolean)
@@ -817,6 +817,150 @@ async function createIndependentWorktree(input: {
   }
 }
 
+export interface ControlledWorktreeProject {
+  id: string
+  code: string
+  path: string
+  worktree_root: string | null
+  last_commit?: string | null
+}
+
+export interface ControlledWorktreeResult {
+  worktreePath: string
+  branch: string
+  baseCommit: string
+}
+
+/**
+ * Safe linked-worktree creation entry point shared by legacy spaces, workspace
+ * members, agent sessions and fork flows. All validation (worktree_root,
+ * allowed roots, symlink checks, branch check-ref-format, rollback on failure)
+ * stays inside this module.
+ */
+export async function createControlledWorktree(input: {
+  project: ControlledWorktreeProject
+  env?: RuntimeEnvironment
+  branch: string
+  runSegment: string
+  baseRef?: string
+}): Promise<ControlledWorktreeResult> {
+  return createIndependentWorktree({
+    project: {
+      id: input.project.id,
+      code: input.project.code,
+      name: input.project.code,
+      path: input.project.path,
+      worktree_root: input.project.worktree_root,
+      last_commit: input.project.last_commit ?? '',
+    },
+    env: input.env,
+    branch: input.branch,
+    runSegment: input.runSegment,
+    baseCommit: input.baseRef,
+  })
+}
+
+/**
+ * Safe removal of a linked worktree. Refuses dirty trees unless force=true,
+ * never removes the repository root checkout, and optionally deletes the
+ * branch after a clean removal.
+ */
+export async function removeControlledWorktree(input: {
+  projectPath: string
+  worktreePath: string
+  branch?: string | null
+  force?: boolean
+  deleteBranch?: boolean
+}): Promise<{ removed: boolean; branchDeleted: boolean }> {
+  const projectPath = canonicalizeLenient(input.projectPath)
+  const worktreePath = path.resolve(input.worktreePath)
+  if (sameComparablePath(projectPath, worktreePath)) {
+    throw worktreeError(
+      'RESOURCE_IN_USE',
+      '不能删除项目主仓库工作树。',
+      'The project main worktree cannot be removed.',
+      { path: worktreePath, reason: 'MAIN_WORKTREE' },
+    )
+  }
+  const force = input.force === true
+  const existing = fs.lstatSync(worktreePath, { throwIfNoEntry: false })
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new ApiError(
+        400,
+        'PATH_NOT_ALLOWED',
+        '工作树路径不是受控目录，拒绝删除。',
+        'The worktree path is not a controlled directory; refusing to remove.',
+        { path: worktreePath },
+      )
+    }
+    if (!force) {
+      const status = await gitCapture(worktreePath, ['status', '--porcelain=v1', '-z'], 15_000)
+      if (status.exitCode !== 0) {
+        throw worktreeError(
+          'INVALID_STATE_TRANSITION',
+          '无法读取工作树状态，拒绝删除。',
+          'Unable to read worktree status; refusing to remove.',
+          { path: worktreePath, stderr: status.stderr.trim().slice(0, 800) },
+        )
+      }
+      if (status.stdout.length > 0) {
+        throw worktreeError(
+          'RESOURCE_IN_USE',
+          '工作树包含未提交的更改，拒绝删除。',
+          'The worktree has uncommitted changes; refusing to remove.',
+          { path: worktreePath, dirty: true },
+        )
+      }
+    }
+    const remove = await gitCapture(
+      projectPath,
+      ['worktree', 'remove', ...(force ? ['--force'] : []), '--', worktreePath],
+      60_000,
+    )
+    if (remove.exitCode !== 0) {
+      throw worktreeError(
+        'INVALID_STATE_TRANSITION',
+        '无法移除 Git 工作树。',
+        'Unable to remove the Git worktree.',
+        {
+          path: worktreePath,
+          exitCode: remove.exitCode,
+          timedOut: remove.timedOut,
+          stderr: remove.stderr.trim().slice(0, 1200),
+        },
+      )
+    }
+    await gitCapture(projectPath, ['worktree', 'prune'], 15_000).catch(() => undefined)
+    if (fs.existsSync(worktreePath)) {
+      if (!force) {
+        return { removed: false, branchDeleted: false }
+      }
+      const after = fs.lstatSync(worktreePath, { throwIfNoEntry: false })
+      if (after && after.isDirectory() && !after.isSymbolicLink()) {
+        fs.rmSync(worktreePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    }
+  } else {
+    await gitCapture(projectPath, ['worktree', 'prune'], 15_000).catch(() => undefined)
+  }
+  let branchDeleted = false
+  const branch = input.branch?.trim()
+  if (input.deleteBranch && branch) {
+    const branchCheck = await gitCapture(projectPath, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ])
+    if (branchCheck.exitCode === 0) {
+      const deleted = await gitCapture(projectPath, ['branch', '-D', '--', branch], 15_000)
+      branchDeleted = deleted.exitCode === 0
+    }
+  }
+  return { removed: true, branchDeleted }
+}
+
 function isRelayDatabase(value: StudioSpaceServiceDeps | RelayDatabase): value is RelayDatabase {
   return typeof (value as RelayDatabase).prepare === 'function'
 }
@@ -842,6 +986,7 @@ export class StudioSpaceService {
     const rows = this.db
       .prepare(
         `SELECT * FROM studio_spaces WHERE archived_at IS NULL
+           AND COALESCE(kind, 'space') = 'space'
          ORDER BY updated_at DESC, rowid DESC`,
       )
       .all() as unknown as SpaceRow[]
@@ -985,6 +1130,14 @@ export class StudioSpaceService {
         this.db
           .prepare('DELETE FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?')
           .run(spaceId, row.project_id)
+        // Keep the v31 workspace worktree mirror in sync on legacy deletes.
+        this.db
+          .prepare(
+            `UPDATE studio_workspace_worktrees
+             SET removed_at = ?
+             WHERE id = ? AND removed_at IS NULL`,
+          )
+          .run(nowIso(), `legacy:${spaceId}:${row.project_id}`)
       }
     }
   }
@@ -1497,6 +1650,33 @@ export class StudioSpaceService {
            created_at = excluded.created_at`,
       )
       .run(
+        spaceId,
+        worktree.projectId,
+        worktree.worktreePath,
+        worktree.branch,
+        worktree.baseCommit,
+        now,
+      )
+    // Mirror legacy space worktrees into v31 studio_workspace_worktrees so the
+    // new workspace/fleet read model sees them without losing old API behavior.
+    this.db
+      .prepare(
+        `INSERT INTO studio_workspace_worktrees(
+           id, space_id, project_id, path, branch, base_commit, kind, owner_session_id,
+           parent_worktree_id, display_name, labels_json, comment, created_at, removed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 'member', NULL, NULL, NULL, '[]', '', ?, NULL)
+         ON CONFLICT(id) DO UPDATE SET
+           space_id = excluded.space_id,
+           project_id = excluded.project_id,
+           path = excluded.path,
+           branch = excluded.branch,
+           base_commit = excluded.base_commit,
+           kind = 'member',
+           removed_at = NULL,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        `legacy:${spaceId}:${worktree.projectId}`,
         spaceId,
         worktree.projectId,
         worktree.worktreePath,

@@ -11,6 +11,7 @@ import { ApiError, type ErrorCode } from '../errors.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
+import { requireOperatorRole } from './agent-control-auth.js'
 import {
   BROWSER_CONTROL_PLANE_PORT,
   BrowserRuntime,
@@ -310,20 +311,30 @@ export function registerStudioBrowserRoutes(
   // Production profiles live under the data directory, never the OS user's
   // browser profile. Tests may inject an isolated temp root explicitly.
   const profileRoot = options.profileRoot ?? path.join(services.env.dataDir, 'browser-profiles')
+  const hasCustomRuntimeOptions =
+    options.env !== undefined ||
+    options.profileRoot !== undefined ||
+    options.maxSessions !== undefined ||
+    options.executable !== undefined ||
+    options.allowLocalOrigins !== undefined ||
+    options.maxProfileBytes !== undefined ||
+    options.controlPlanePort !== undefined
   const runtime =
     options.runtime ??
-    new BrowserRuntime({
-      db: services.db,
-      env: options.env ?? process.env,
-      profileRoot,
-      ...(options.maxSessions !== undefined ? { maxSessions: options.maxSessions } : {}),
-      ...(options.executable !== undefined ? { executable: options.executable } : {}),
-      ...(options.allowLocalOrigins !== undefined ? { allowLocalOrigins: options.allowLocalOrigins } : {}),
-      ...(options.maxProfileBytes !== undefined ? { maxProfileBytes: options.maxProfileBytes } : {}),
-      controlPlanePort:
-        options.controlPlanePort ??
-        (services.env.port > 0 ? services.env.port : BROWSER_CONTROL_PLANE_PORT),
-    })
+    (services.studioBrowser && !hasCustomRuntimeOptions
+      ? services.studioBrowser.getOrCreateRuntime()
+      : new BrowserRuntime({
+          db: services.db,
+          env: options.env ?? process.env,
+          profileRoot,
+          ...(options.maxSessions !== undefined ? { maxSessions: options.maxSessions } : {}),
+          ...(options.executable !== undefined ? { executable: options.executable } : {}),
+          ...(options.allowLocalOrigins !== undefined ? { allowLocalOrigins: options.allowLocalOrigins } : {}),
+          ...(options.maxProfileBytes !== undefined ? { maxProfileBytes: options.maxProfileBytes } : {}),
+          controlPlanePort:
+            options.controlPlanePort ??
+            (services.env.port > 0 ? services.env.port : BROWSER_CONTROL_PLANE_PORT),
+        }))
 
   // Registered before routes; Fastify runs onClose hooks while the database is
   // still open, so closed sessions are flushed and browser trees are killed.
@@ -346,6 +357,7 @@ export function registerStudioBrowserRoutes(
   }
 
   app.post(`${prefix}/studio/conversations/:id/browsers`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id } = request.params as { id: string }
     return withStudioIdempotency(request, reply, services.db, 201, async () => {
       writableConversation(id)
@@ -374,6 +386,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.get(`${prefix}/studio/conversations/:id/browsers`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id } = request.params as { id: string }
     reply.header('Cache-Control', 'no-store')
     requireStudioConversationRow(services.db, id)
@@ -381,6 +394,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.get(`${prefix}/studio/conversations/:id/browsers/:bid`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     reply.header('Cache-Control', 'no-store')
     requireStudioConversationRow(services.db, id)
@@ -388,6 +402,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.delete(`${prefix}/studio/conversations/:id/browsers/:bid`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     return withStudioIdempotency(request, reply, services.db, 200, () => {
       writableConversation(id)
@@ -399,6 +414,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.delete(`${prefix}/studio/conversations/:id/browsers/:bid/profile`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     return withStudioIdempotency(request, reply, services.db, 200, () => {
       writableConversation(id)
@@ -407,6 +423,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.post(`${prefix}/studio/conversations/:id/browsers/:bid/actions`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     return withStudioIdempotency(request, reply, services.db, 200, () => {
       writableConversation(id)
@@ -416,6 +433,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.get(`${prefix}/studio/conversations/:id/browsers/:bid/screenshot`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     requireStudioConversationRow(services.db, id)
     const shot = await runBrowser(() => runtime.screenshot(id, bid))
@@ -428,6 +446,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.get(`${prefix}/studio/conversations/:id/browsers/:bid/live`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     requireStudioConversationRow(services.db, id)
     const query = parseWith(browserLiveQuerySchema, request.query) as BrowserLiveQuery
@@ -463,6 +482,7 @@ export function registerStudioBrowserRoutes(
   })
 
   app.get(`${prefix}/studio/conversations/:id/browsers/:bid/records`, async (request, reply) => {
+    requireOperatorRole(request)
     const { id, bid } = request.params as { id: string; bid: string }
     requireStudioConversationRow(services.db, id)
     const query = parseWith(browserRecordsQuerySchema, request.query)

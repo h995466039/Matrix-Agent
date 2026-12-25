@@ -72,6 +72,7 @@ import {
   setStoredThemeChoice,
   subscribeTheme,
 } from './theme'
+import { parseStudioHash, studioHashFor } from './studioRoutes'
 import {
   contentDraftKeys,
   draftHasContent,
@@ -602,6 +603,9 @@ const initialState: StudioInternalState = {
   pendingToolCallsLoading: false,
   pendingToolCallsError: null,
   settingsSection: 'look',
+  fleetWorkspaceId: null,
+  agentSessionId: null,
+  collabRunId: null,
   activeProjectFilter: null,
   toast: null,
   sending: false,
@@ -1085,33 +1089,38 @@ export class StudioStore {
 
   private applyHash(): void {
     const hash = window.location.hash
-    if (!hash || hash === '#' || hash === '#/' || hash === '#/conversations') {
-      if (this.state.page !== 'conversation') this.set({ page: 'conversation' })
-      if (!this.state.activeTab) {
-        const first = this.state.conversations[0]?.conversation.id
-        if (first) void this.openConversation(first, true)
-        else this.newDraft({}, true)
+    const route = parseStudioHash(hash)
+    if (!route.known) return
+    if (route.page === 'conversation') {
+      if (!route.conversationId) {
+        if (this.state.page !== 'conversation') this.set({ page: 'conversation' })
+        if (!this.state.activeTab) {
+          const first = this.state.conversations[0]?.conversation.id
+          if (first) void this.openConversation(first, true)
+          else this.newDraft({}, true)
+        }
+        return
       }
-      return
-    }
-    const conversationMatch = hash.match(/^#\/conversations\/([^/?]+)/)
-    if (conversationMatch) {
-      const id = decodeURIComponent(conversationMatch[1])
-      if (!id) return
+      const id = route.conversationId
       if (this.state.activeTab !== id || this.state.page !== 'conversation') {
         void this.openConversation(id, true)
       }
       return
     }
-    const path = hash.replace(/^#\/?/, '').split('?')[0]
-    if (['spaces', 'orchestration', 'automations', 'library', 'settings'].includes(path)) {
-      if (path === 'settings') {
-        const section = hash.includes('section=') ? new URLSearchParams(hash.split('?')[1]).get('section') ?? 'look' : 'look'
-        this.set({ page: 'settings', settingsSection: section })
-      } else {
-        this.set({ page: path as StudioPage })
-      }
+    if (route.page === 'settings') {
+      this.set({ page: 'settings', settingsSection: route.settingsSection ?? 'look' })
+      return
     }
+    if (route.page === 'fleet' || route.page === 'workspaces' || route.page === 'agents' || route.page === 'collab') {
+      this.set({
+        page: route.page,
+        fleetWorkspaceId: route.workspaceId ?? null,
+        agentSessionId: route.sessionId ?? null,
+        collabRunId: route.runId ?? null,
+      })
+      return
+    }
+    if (this.state.page !== route.page) this.set({ page: route.page })
   }
 
   private makeDraftRecord(
@@ -1392,8 +1401,8 @@ export class StudioStore {
         // settings page, or conversation home). Draft tabs are part of the
         // working set and must stay reachable from the title-bar tab strip.
         const persistedDraftKeys = contentDraftKeys(this.state.drafts)
-        const hashPath = window.location.hash.replace(/^#\/?/, '').split('?')[0]
-        if (['spaces', 'orchestration', 'automations', 'library', 'settings'].includes(hashPath)) {
+        const initialRoute = parseStudioHash(window.location.hash)
+        if (initialRoute.known && initialRoute.page !== 'conversation') {
           if (persistedDraftKeys.length) {
             const active = persistedDraftKeys[persistedDraftKeys.length - 1]!
             this.set({ tabs: persistedDraftKeys, activeTab: active })
@@ -1402,12 +1411,11 @@ export class StudioStore {
           this.set({ booted: true })
           return
         }
-        const match = window.location.hash.match(/^#\/conversations\/([^/?]+)/)
         // Resolve the initial tab before flipping `booted` so the shell mounts
         // once with its final session (and plays `enterSurface()` once).
         let opening: Promise<void> | null = null
-        if (match) {
-          const conversationId = decodeURIComponent(match[1])
+        if (initialRoute.page === 'conversation' && initialRoute.conversationId) {
+          const conversationId = initialRoute.conversationId
           const initialTabs = persistedDraftKeys.length
             ? [conversationId, ...persistedDraftKeys.filter((key) => key !== conversationId)]
             : this.state.tabs
@@ -1755,9 +1763,35 @@ export class StudioStore {
   }
 
   openPage = (page: StudioPage, hash?: string): void => {
-    this.set({ page, quickSwitchOpen: false, pendingOpen: false })
-    const targetHash = hash ?? (page === 'conversation' ? '#/conversations' : `#/${page}`)
+    const targetHash = hash ?? studioHashFor(page)
+    const route = parseStudioHash(targetHash)
+    const nextPage = route.known ? route.page : page
+    this.set({
+      page: nextPage,
+      quickSwitchOpen: false,
+      pendingOpen: false,
+      ...(nextPage === 'fleet' || nextPage === 'workspaces' || nextPage === 'agents' || nextPage === 'collab'
+        ? {
+            fleetWorkspaceId: route.workspaceId ?? null,
+            agentSessionId: route.sessionId ?? null,
+            collabRunId: route.runId ?? null,
+          }
+        : {}),
+      ...(nextPage === 'settings' ? { settingsSection: route.settingsSection ?? 'look' } : {}),
+    })
     this.setHash(targetHash)
+  }
+
+  openWorkspace = (workspaceId: string | null): void => {
+    this.openPage('workspaces', studioHashFor('workspaces', { workspaceId }))
+  }
+
+  openAgentSession = (sessionId: string | null): void => {
+    this.openPage('agents', studioHashFor('agents', { sessionId }))
+  }
+
+  openCollabRun = (runId: string | null): void => {
+    this.openPage('collab', studioHashFor('collab', { runId }))
   }
 
   closePage = (): void => {
@@ -2879,6 +2913,9 @@ export class StudioStore {
     closeTab: this.closeTab,
     setPage: this.setPage,
     openPage: this.openPage,
+    openWorkspace: this.openWorkspace,
+    openAgentSession: this.openAgentSession,
+    openCollabRun: this.openCollabRun,
     closePage: this.closePage,
     setConversationView: this.setConversationView,
     setLens: this.setLens,

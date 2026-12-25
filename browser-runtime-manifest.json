@@ -1,0 +1,56 @@
+{
+  "version": "159.0.8154.112",
+  "channel": "Stable",
+  "source": "Chrome for Testing",
+  "note": "Pinned managed Chromium build metadata. All sha256 values were computed from complete downloads of the official Chrome for Testing archives (verified size-matched mirror of storage.googleapis.com). Run `node scripts/fetch-chromium.mjs` to download, verify and install into the managed cache, or use `--mirror <base>` / `--archive <zip>` with the same checksum verification.",
+  "platforms": {
+    "win32-x64": {
+      "version": "159.0.8154.112",
+      "platform": "win32-x64",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-win64.zip",
+      "sha256": "15213afbf51b58d415731ad42d53fac7e2151b534c4325c2b14c5899e9ca9f31",
+      "size": 218390088,
+      "executable": "chrome-win64/chrome.exe"
+    },
+    "win32-ia32": {
+      "version": "159.0.8154.112",
+      "platform": "win32-ia32",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win32/chrome-win32.zip",
+      "sha256": "4b85a4c0fec21bafff337ccc9dc79d8d1a1daedc6a7c761ffb5d8fe5b5f9d0f1",
+      "size": 188857715,
+      "executable": "chrome-win32/chrome.exe"
+    },
+    "linux-x64": {
+      "version": "159.0.8154.112",
+      "platform": "linux-x64",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip",
+      "sha256": "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb",
+      "size": 209036698,
+      "executable": "chrome-linux64/chrome"
+    },
+    "linux-arm64": {
+      "version": "159.0.8154.112",
+      "platform": "linux-arm64",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux-arm64/chrome-linux-arm64.zip",
+      "sha256": "e843c235a8544e90d5db31d8113d49b3cffc40e57e3701280791a455c2994b5d",
+      "size": 207265436,
+      "executable": "chrome-linux-arm64/chrome"
+    },
+    "darwin-arm64": {
+      "version": "159.0.8154.112",
+      "platform": "darwin-arm64",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip",
+      "sha256": "5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743",
+      "size": 201509367,
+      "executable": "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+    },
+    "darwin-x64": {
+      "version": "159.0.8154.112",
+      "platform": "darwin-x64",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-x64/chrome-mac-x64.zip",
+      "sha256": "01d22a50096e9d46979845ec0b71ae54c2bc13334a474575ef7c7bd3f6c3a2dd",
+      "size": 213195981,
+      "executable": "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+    }
+  }
+}

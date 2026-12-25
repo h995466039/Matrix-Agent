@@ -18,6 +18,10 @@ import {
   cmdToolApprovals,
   cmdWorktrees,
 } from './commands.mjs'
+import { cmdAgents } from './agents.mjs'
+import { cmdBrowser } from './browser.mjs'
+import { cmdCollab } from './collab.mjs'
+import { cmdFleet } from './fleet.mjs'
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:4080'
 const DEFAULT_TIMEOUT_SEC = 60
@@ -134,14 +138,26 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 0
     }
 
-    const baseUrlRaw =
-      singleFlag(flags, '--base-url') ?? (env.MATRIX_API_BASE || DEFAULT_BASE_URL)
-    const baseUrl = normalizeBaseUrl(baseUrlRaw)
     const tokenFlag = singleFlag(flags, '--token')
+    const agentSessionId =
+      typeof env.MATRIX_AGENT_SESSION_ID === 'string'
+        ? env.MATRIX_AGENT_SESSION_ID.trim()
+        : ''
+    const agentToken =
+      typeof env.MATRIX_AGENT_TOKEN === 'string' ? env.MATRIX_AGENT_TOKEN.trim() : ''
+    const agentMode = tokenFlag === undefined && Boolean(agentSessionId && agentToken)
+    const baseUrlRaw =
+      singleFlag(flags, '--base-url') ??
+      (agentMode
+        ? env.MATRIX_STUDIO_URL || env.MATRIX_API_BASE || DEFAULT_BASE_URL
+        : env.MATRIX_API_BASE || DEFAULT_BASE_URL)
+    const baseUrl = normalizeBaseUrl(baseUrlRaw)
     token =
       tokenFlag !== undefined
         ? tokenFlag
-        : env.MATRIX_API_TOKEN || env.RELAY_AUTH_TOKEN || ''
+        : agentMode
+          ? agentToken
+          : env.MATRIX_API_TOKEN || env.RELAY_AUTH_TOKEN || ''
     const timeoutSec = parseTimeout(flags)
     const timeoutMs = Math.round(timeoutSec * 1000)
     const pollMs = parsePollMs(env)
@@ -164,6 +180,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         positionals: positionals.slice(1),
         json,
         token,
+        agentMode,
+        agentSessionId: agentMode ? agentSessionId : '',
         timeoutSec,
         timeoutMs,
         pollMs,
@@ -211,6 +229,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           break
         case 'tool-approvals':
           result = await cmdToolApprovals(ctx)
+          break
+        case 'agents':
+          result = await cmdAgents(ctx)
+          break
+        case 'fleet':
+          result = await cmdFleet(ctx)
+          break
+        case 'collab':
+          result = await cmdCollab(ctx)
+          break
+        case 'browser':
+          result = await cmdBrowser(ctx)
           break
         default:
           throw new UsageError(`未知命令 ${command}；运行 matrix --help 查看用法`)

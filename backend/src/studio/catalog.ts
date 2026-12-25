@@ -58,6 +58,16 @@ export const STUDIO_FEATURES: StudioFeatures = {
   // Git status/diff/history are real read-only operations.
   git: true,
   browser: true,
+  // Multi-project / multi-agent workspace collaboration (SPEC v0.1 P0).
+  agentCatalog: true,
+  agentSessions: true,
+  fleet: true,
+  workspaces: true,
+  collab: true,
+  chromiumBrowser: true,
+  browserSnapshots: true,
+  // Declarative plugin dev toolchain is reserved for P2.
+  pluginToolchain: false,
 }
 
 export const STUDIO_LIMITS: StudioLimits = {

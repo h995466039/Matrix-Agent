@@ -38,6 +38,10 @@ const GENERAL_HELP = `matrix — Matrix Agent 控制面 CLI（Agent IDE 最小�
   session-permission default show|set [--mode <mode>]   （全局默认仅影响新建会话）
   tool-approvals list
   tool-approvals approve|deny <callId> [--reason <文本>] [--conversation <id>]
+  agents installed|models|profiles|launch|list|show|read|send|wait|stop|close|search
+  fleet [--since 7d] [--project <id>] [--state <s>] [--agent <id>] [--filter <文本>]
+  collab run|send|ask|reply|inbox|check|task|dispatch|worker|gate ...
+  browser tabs|snapshot|click|fill|navigate|screenshot|eval|records|annotate ...
 
 退出码:
   0 成功 · 1 API/任务失败 · 2 用法错误 · 3 连接失败 · 130 用户取消
@@ -45,6 +49,10 @@ const GENERAL_HELP = `matrix — Matrix Agent 控制面 CLI（Agent IDE 最小�
 说明:
   - 仅调用现有 REST API，不绕过鉴权，不伪造数据。
   - 输出中的 Token 与绝对敏感路径会被脱敏；--json 错误输出到 stderr。
+  - Agent 会话模式：同时存在 MATRIX_AGENT_SESSION_ID 与 MATRIX_AGENT_TOKEN 且未显式传 --token 时，
+    使用 MATRIX_AGENT_TOKEN 作为 Bearer、MATRIX_STUDIO_URL（若设置）作为控制面地址，
+    collab/browser 自动改走 /studio/agent-control/*；不会打印任何原始 Token。
+  - collab 缺省 Run 优先取 --run，其次环境变量 MATRIX_COLLAB_RUN_ID；Agent 模式缺省取当前会话绑定的 Run。
   - 详细文档见 docs/STUDIO_CLI.zh-CN.md。
 `
 
@@ -167,6 +175,123 @@ REST 路径:
   - 未提供 --conversation 时走全局路由，由服务端按 callId 自动定位会话；
     提供 --conversation 时走会话级路由。
   - list 输出中的参数预览会单行截断与脱敏；错误、404/409 返回真实 API 消息与非 0 退出码。`,
+
+  agents: `matrix agents installed [--refresh] [--include-disabled] [--json]
+matrix agents models --agent <agentId> [--json]
+matrix agents profiles list [--agent <agentId>] [--json]
+matrix agents profiles create --agent <agentId> --label <标签> [--home-mode default|isolated]
+       [--home-path <绝对路径>] [--env-refs A,B] [--credential-ref <引用名>] [--default] [--json]
+matrix agents profiles set-default <profileId> [--json]
+matrix agents profiles rm <profileId> [--json]
+matrix agents launch --agent <agentId> --project <projectId> [--space <spaceId>]
+       [--worktree <路径>] [--mode chat|terminal] [--model <id>] [--effort low|medium|high]
+       [--prompt <文本>] [--title <文本>] [--profile <profileId>]
+       [--worktree-mode reuse|new] [--dedicated-worktree] [--branch <名>] [--base-ref <引用>] [--json]
+matrix agents list [--space <spaceId>] [--worktree <路径>] [--state <s>] [--project <id>]
+       [--agent <agentId>] [--run <runId>] [--q <文本>] [--limit N] [--cursor C] [--json]
+matrix agents show <sessionId> [--json]
+matrix agents read <sessionId> [--after <seq>] [--limit N] [--json]
+matrix agents send <sessionId> --body <文本> [--client-id <id>] [--timing auto|after_turn|steer]
+       [--wait] [--timeout <ms>] [--json]
+matrix agents wait <sessionId> --until idle|exit [--timeout <ms>] [--json]
+matrix agents stop <sessionId> [--json]
+matrix agents close <sessionId> [--json]
+matrix agents search <query> [--json]
+
+REST 路径:
+  GET/POST /studio/agent-runtimes*、/studio/agent-profiles*
+  GET/POST /studio/agent-sessions、GET /:sid、GET /:sid/events、POST /:sid/messages、
+  POST /:sid/actions、DELETE /:sid、GET /studio/agent-sessions/search
+说明:
+  - launch 创建 Agent Session，返回 sessionId/state/worktreePath/agentId/mode 等字段。
+  - send --wait 轮询会话直到 idle 或超时（--timeout 毫秒，默认沿用全局超时）；
+    输出 applied=true 或报 WAIT_TIMEOUT。
+  - wait --until idle 等待 idle；--until exit 等待 exited/failed/stopped/unknown。
+  - 所有写请求携带新生成的 Idempotency-Key；消息正文上限 40000 字符。`,
+
+  fleet: `matrix fleet [--since 30m|12h|7d] [--project <projectId>] [--state <状态>]
+       [--agent <agentId>] [--limit N] [--include-archived]
+       [--filter <文本>] [--needs-attention] [--json]
+
+调用 GET /studio/fleet，返回跨工作区实时摘要：
+  {generatedAt, workspaces:[{id,name,kind,updatedAt,repos,agents,browsers,collabRuns}], totals}
+人类输出为工作区/仓库/Agent 摘要表并优先标记需关注项；--json 输出稳定结构。
+--filter 与 --needs-attention 在本地筛选返回结果。`,
+
+  collab: `matrix collab run create --space <spaceId> --title <文本> [--goal <文本>]
+       [--coordinator <agentId>] [--mode chat|terminal] [--model <id>]
+       [--effort low|medium|high] [--worktree-mode new|dedicated|reuse] [--json]
+matrix collab run current [--run <runId>] [--json]
+matrix collab run list [--space <id>] [--state <s>] [--limit N] [--cursor C] [--json]
+matrix collab run show [<runId>] [--run <runId>] [--json]
+matrix collab run use <runId> [--json]
+matrix collab run close [<runId>] [--run <runId>] [--force] [--json]
+
+matrix collab send --to <sessionId|@coordinator|@broadcast> --kind <ask|handoff|escalate|info|result>
+       --body <文本> [--task <taskId>] [--reply-to <msgId>] [--client-id <id>]
+       [--no-deliver] [--wait] [--timeout <ms>] [--json]
+matrix collab ask --body <文本> [--task <taskId>] [--client-id <id>] [--json]
+matrix collab reply <messageId> --body <文本> [--client-id <id>] [--json]
+matrix collab inbox [--unread] [--after <cursor>] [--wait <sec>] [--json]
+matrix collab check [--json]
+
+matrix collab task create --title <文本> [--description <文本>] [--parent <taskId>]
+       [--priority <n>] [--labels a,b] [--assignee <sessionId>] [--json]
+matrix collab task list [--state <s>] [--assignee <sessionId>] [--json]
+matrix collab task show <taskId> [--json]
+matrix collab task update <taskId> [--state <s>] [--title <文本>] [--description <文本>]
+       [--priority <n>] [--labels a,b] [--assignee <sessionId>] [--json]
+
+matrix collab dispatch <taskId> --to <sessionId> [--prompt <文本>] [--json]
+matrix collab dispatch <taskId> --new --agent <agentId> [--mode chat|terminal]
+       [--model <m>] [--effort low|medium|high] [--project <projectId>]
+       [--profile <profileId>] [--worktree-mode dedicated|new|reuse] [--prompt <文本>] [--json]
+matrix collab dispatch list [--run <runId>] [--json]
+matrix collab dispatch show <dispatchId> [--json]
+matrix collab dispatch stop|abandon|release <dispatchId> [--json]
+
+matrix collab worker list [--run <runId>] [--json]
+matrix collab worker show <sessionId> [--json]
+matrix collab worker read <sessionId> [--after <seq>] [--limit N] [--json]
+matrix collab worker stop <sessionId> [--json]
+matrix collab worker keep-open <sessionId> [--json]
+matrix collab worker release <sessionId> [--json]
+
+matrix collab gate create --title <文本> [--description <文本>] [--task <taskId>]
+       [--options a,b] [--json]
+matrix collab gate list [--state open|resolved|canceled] [--json]
+matrix collab gate resolve <gateId> --resolution <文本> [--note <文本>] [--json]
+
+Run 选择：
+  - 优先 <runId> 位置参数，其次 --run <runId>，再次环境变量 MATRIX_COLLAB_RUN_ID。
+  - 人类输出为简洁表格/摘要；--json 输出稳定结构。
+模式与路由：
+  - Operator 模式（默认）：走 /studio/collab/*（写操作均带 Idempotency-Key）。
+  - Agent 模式：同时设置 MATRIX_AGENT_SESSION_ID 与 MATRIX_AGENT_TOKEN 且未显式传 --token 时，
+    Authorization 使用 MATRIX_AGENT_TOKEN，base URL 使用 MATRIX_STUDIO_URL（若设置），
+    inbox/send/reply/ask/task/dispatch/gate/run current/show/check 走 /studio/agent-control/collab/*；
+    run create/close、dispatch stop/abandon/release、worker stop/keep-open/release/read 仅 operator 可用。
+  - run use 只输出当前 Run 上下文 JSON（含 MATRIX_COLLAB_RUN_ID），不修改全局配置。
+  - send --wait 对定向会话等待其 idle 后返回 applied，并支持 --timeout 毫秒；超时报 WAIT_TIMEOUT。`,
+
+  browser: `matrix browser tabs [--browser <browserId>] [--json]
+matrix browser snapshot [--browser <id>] [--tab <tabId>] [--depth N] [--max-nodes N] [--json]
+matrix browser click [--browser <id>] (--ref <@eN> | --selector <css> | --x <n> --y <n>) [--json]
+matrix browser fill [--browser <id>] (--ref <@eN> | --selector <css>) --value <文本> [--json]
+matrix browser navigate [--browser <id>] --url <url> [--json]
+matrix browser screenshot [--browser <id>] [--tab <tabId>] [--out <文件路径>] [--json]
+matrix browser eval [--browser <id>] --expression <js> [--await-promise] [--json]
+matrix browser records [--browser <id>] [--kind all|console|network] [--after N] [--limit N] [--json]
+matrix browser annotate [--browser <id>] [--tab <tabId>] --body <文本> [--ref <@eN>] [--url <url>] [--json]
+
+浏览器选择：
+  - --browser <browserId>，其次环境变量 MATRIX_BROWSER_ID；Agent 模式缺省取 /studio/agent-control/browser
+    返回的首个 open 浏览器。
+路由：
+  - Operator：GET/POST /studio/browsers/:bid/*（snapshot/records/screenshot/actions/tabs/:tabId/annotations）。
+  - Agent：/studio/agent-control/browser/*（同一工作区校验由服务端执行）。
+  - screenshot 带 --out 时保存二进制到文件（--json 仅输出元数据）；不带 --out 且 --json 时输出 base64，
+    否则直接向 stdout 输出二进制。写操作（actions/annotations）带 Idempotency-Key。`,
 }
 
 export function helpFor(topic) {

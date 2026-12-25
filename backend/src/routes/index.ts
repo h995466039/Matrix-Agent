@@ -36,6 +36,13 @@ import { registerStudioOrcaImportRoutes } from '../studio/orca-import.js'
 import { registerStudioPluginRoutes } from '../studio/plugins.js'
 import { registerStudioIdeRunRoutes } from '../studio/ide-run-routes.js'
 import { registerStudioLspRoutes } from '../studio/lsp-routes.js'
+import { registerStudioEventRoutes } from '../studio/events.js'
+import { registerStudioAgentRuntimeRoutes } from '../studio/agent-runtime-routes.js'
+import { registerStudioAgentRoutes } from '../studio/agent-routes.js'
+import { registerStudioAgentControlRoutes } from '../studio/agent-control-routes.js'
+import { registerStudioWorkspaceFleetRoutes } from '../studio/workspace-fleet-routes.js'
+import { registerStudioCollabRoutes } from '../studio/collab-routes.js'
+import { registerStudioBrowserV2Routes } from '../studio/browser-v2-routes.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -80,4 +87,11 @@ export async function registerRoutes(
   registerStudioPluginRoutes(app, services, API_PREFIX)
   registerStudioIdeRunRoutes(app, services, API_PREFIX)
   registerStudioLspRoutes(app, services, API_PREFIX)
+  registerStudioEventRoutes(app, services, API_PREFIX)
+  registerStudioAgentRuntimeRoutes(app, services, API_PREFIX)
+  registerStudioAgentRoutes(app, services, API_PREFIX)
+  registerStudioAgentControlRoutes(app, services, API_PREFIX)
+  registerStudioWorkspaceFleetRoutes(app, services, API_PREFIX)
+  registerStudioCollabRoutes(app, services, API_PREFIX)
+  registerStudioBrowserV2Routes(app, services, API_PREFIX)
 }

@@ -265,6 +265,152 @@ node bin/matrix.mjs automations list --limit 20 --json
 node bin/matrix.mjs project-actions read --conversation CNV... --action ACT... --json
 ```
 
+## P0 多 Agent 协作 CLI（`agents` / `fleet` / `collab` / `browser`）
+
+新增命令组对应本机 Agent 会话、工作区舰队、多 Agent 协作与内嵌浏览器。所有写请求自动生成并携带新的 `Idempotency-Key`；所有输出沿用脱敏规则（Token、`Bearer`、绝对路径与敏感字段不原样输出）。
+
+### Agent 模式与 Operator 模式
+
+- **Operator 模式（默认）**：使用 `--token`，其次 `MATRIX_API_TOKEN`，其次 `RELAY_AUTH_TOKEN`；base URL 取 `--base-url`，其次 `MATRIX_API_BASE`，默认 `http://127.0.0.1:4080`；调用 `/api/v1/studio/...` operator 接口。
+- **Agent 会话模式**：当环境变量 `MATRIX_AGENT_SESSION_ID` 与 `MATRIX_AGENT_TOKEN` 都存在，且未显式传 `--token` 时自动启用：
+  - Bearer 使用 `MATRIX_AGENT_TOKEN`；base URL 取 `--base-url`，其次 `MATRIX_STUDIO_URL`（若设置），再退至 `MATRIX_API_BASE`/默认地址；
+  - `collab`（inbox/send/reply/ask/task/dispatch/gate/run current/show/check）与 `browser` 自动改走 `/api/v1/studio/agent-control/*` 端点；
+  - 不会把 `MATRIX_API_TOKEN` / `RELAY_AUTH_TOKEN` 当作 agent token，也不会打印任何 Token；
+  - 显式传 `--token` 会强制回到 Operator 模式。
+- **Run 选择**：`--run <runId>` 位置（用于 `collab run show/close`）优先，其次 `--run <runId>`，再次环境变量 `MATRIX_COLLAB_RUN_ID`；Agent 模式缺省取当前会话绑定的 Run。`matrix collab run use <runId>` 仅输出当前 Run 上下文 JSON（含 `MATRIX_COLLAB_RUN_ID`），不修改全局配置。
+- **超时**：全局 `--timeout <秒>` 仍为单次请求/默认等待超时；`agents send --wait`、`agents wait --timeout <ms>` 与 `collab send --wait --timeout <ms>` 的 `--timeout` 按毫秒解释。`collab inbox --wait <sec>` 按秒解释（上限 25 秒）。
+
+### `matrix agents`
+
+- `agents installed [--refresh] [--include-disabled]`：`GET /api/v1/studio/agent-runtimes`，展示已安装/未安装、版本、认证状态与修复提示。
+- `agents models --agent <id>`：`GET /api/v1/studio/agent-runtimes/:agentId/models`。
+- `agents profiles list [--agent <id>]`：`GET /api/v1/studio/agent-profiles?agentId=`。
+- `agents profiles create --agent <id> --label <标签> [--home-mode default|isolated] [--home-path <路径>] [--env-refs A,B] [--credential-ref <引用名>] [--default]`：`POST /api/v1/studio/agent-profiles`。
+- `agents profiles set-default <profileId>`：`PATCH /api/v1/studio/agent-profiles/:pid`，正文 `{isDefault:true}`。
+- `agents profiles rm <profileId>`：`DELETE /api/v1/studio/agent-profiles/:pid`。
+- `agents launch --agent <id> (--project <id> | --space <id>) [--worktree <路径>] [--mode chat|terminal] [--model <m>] [--effort low|medium|high] [--prompt <文本>] [--title <文本>] [--profile <profileId>] [--worktree-mode reuse|new] [--dedicated-worktree] [--branch <名>] [--base-ref <引用>]`：`POST /api/v1/studio/agent-sessions`；`--json` 数据包含 `sessionId`、`state`、`worktreePath`、`agentId`、`mode`（并附 `session` 原始对象与 `worktreeCreated`）。
+- `agents list [--space <id>] [--worktree <路径>] [--state <状态>] [--project <id>] [--agent <id>] [--run <id>] [--q <文本>] [--limit N] [--cursor C]`：`GET /api/v1/studio/agent-sessions`。
+- `agents show <sessionId>`：`GET /api/v1/studio/agent-sessions/:sid`。
+- `agents read <sessionId> [--after <seq>] [--limit N]`：`GET /api/v1/studio/agent-sessions/:sid/events`。
+- `agents send <sessionId> --body <文本> [--client-id <id>] [--timing auto|after_turn|steer] [--wait] [--timeout <ms>]`：`POST /api/v1/studio/agent-sessions/:sid/messages`；`--wait` 轮询会话直至 idle 并输出 `applied`，超时返回 `WAIT_TIMEOUT`，会话提前结束返回 `SESSION_ENDED`。
+- `agents wait <sessionId> --until idle|exit [--timeout <ms>]`：`GET /api/v1/studio/agent-sessions/:sid` 轮询；`exit` 等待 `exited/failed/stopped/unknown`；超时返回 `WAIT_TIMEOUT`。
+- `agents stop <sessionId>`：`POST /api/v1/studio/agent-sessions/:sid/actions`，正文 `{action:"stop"}`。
+- `agents close <sessionId>`：`DELETE /api/v1/studio/agent-sessions/:sid`。
+- `agents search <query>`：`GET /api/v1/studio/agent-sessions/search?q=`。
+
+```bash
+node bin/matrix.mjs agents installed --json
+node bin/matrix.mjs agents launch --agent codex --project PRJ... --mode chat --title "修复回调" --prompt "检查重试逻辑" --json
+node bin/matrix.mjs agents list --space SPC... --json
+node bin/matrix.mjs agents read AGS... --after 0 --limit 50 --json
+node bin/matrix.mjs agents send AGS... --body "继续" --client-id req-1 --wait --json
+node bin/matrix.mjs agents wait AGS... --until idle --timeout 30000 --json
+node bin/matrix.mjs agents stop AGS...
+node bin/matrix.mjs agents close AGS...
+```
+
+### `matrix fleet`
+
+`matrix fleet [--since 30m|12h|7d] [--project <projectId>] [--state <状态>] [--agent <agentId>] [--limit N] [--include-archived] [--filter <文本>] [--needs-attention] [--json]`
+
+- 调用 `GET /api/v1/studio/fleet`，参数映射 `since/projectId/state/agentId/limit/includeArchived=1`。
+- `--json` 输出 `{generatedAt, workspaces:[{id,name,kind,updatedAt,repos,agents,browsers,collabRuns}], totals}`。
+- 人类模式输出统计头 + 工作区/仓库/Agent/状态/需关注/摘要表，并在下方汇总浏览器与 Run；绝对路径与消息摘要经脱敏/截断。
+- `--filter` 与 `--needs-attention` 在本地筛选响应并重算 `totals`。
+
+```bash
+node bin/matrix.mjs fleet --since 7d --json
+node bin/matrix.mjs fleet --project PRJ... --needs-attention
+```
+
+### `matrix collab`
+
+**Run**（写操作在 Agent 模式下仅 operator 可用）：
+
+- `run create --space <spaceId> --title <文本> [--goal <文本>] [--coordinator <agentId>] [--mode chat|terminal] [--model <m>] [--effort low|medium|high] [--worktree-mode new|dedicated|reuse]`：`POST /api/v1/studio/collab/runs`；提供 `--coordinator` 时附带 `coordinator:{agentId,...}` 与 `startCoordinator:true`，返回 `{run, coordinatorSession?}`。
+- `run current [--run <id>]`：Operator 读取当前选定 Run 详情；Agent 模式调用 `GET /studio/agent-control/self`（并尽力附带当前 Run 摘要），输出包含 `mode/sessionId/runId/role/source`。
+- `run list [--space <id>] [--state <s>] [--limit N] [--cursor C]`：`GET /api/v1/studio/collab/runs`。
+- `run show [<runId>] [--run <id>]`：`GET /api/v1/studio/collab/runs/:runId`（Agent 模式使用 inbox 的 run/tasks/dispatches/gates/messages）。
+- `run use <runId>`：仅输出上下文 JSON `{runId, variable:"MATRIX_COLLAB_RUN_ID", env:{MATRIX_COLLAB_RUN_ID}, source:"use"}`。
+- `run close [<runId>] [--run <id>] [--force]`：默认 `PATCH /studio/collab/runs/:runId {state:"completed"}`；`--force` 发送 `{state:"canceled"}` 并调用 `POST /runId/reset {confirm:true}` 取消活动任务/派发。
+
+**消息**：
+
+- `send --to <sessionId|@coordinator|@broadcast> --kind <ask|reply|handoff|escalate|info|result> --body <文本> [--task <taskId>] [--reply-to <msgId>] [--client-id <id>] [--no-deliver] [--wait] [--timeout <ms>]`：
+  - Operator：`POST /studio/collab/runs/:runId/messages`，`to` 转为对象（`@coordinator`→`{kind:"coordinator"}`、`@broadcast`→`{kind:"broadcast"}`、其余→`{kind:"session",sessionId}`），`--no-deliver` 传 `deliver:false`。
+  - Agent：`POST /studio/agent-control/collab/messages`，`to` 保留字符串形式，`--wait` 传 `wait:true`（`--no-deliver` 仅 operator 支持）。
+  - `--wait`：Operator 轮询目标会话直至 idle，输出 `applied:true` 或离线/超时状态；Agent 模式由服务端等待目标会话 idle（默认 30s，`wait:<秒>` 可指定 1–60s），响应附带 `wait:{waited,timedOut,sessions}`。
+- `ask --body <文本> [--task <taskId>] [--client-id <id>]`：等价向 `@coordinator` 发送 `kind:"ask"`。
+- `reply <messageId> --body <文本> [--client-id <id>]`：Agent 走 `POST /studio/agent-control/collab/messages/:msgId/reply`；Operator 读取 Run 消息定位原发送方后发送 `kind:"reply"` 与 `replyTo`。
+- `inbox [--unread] [--after <cursor>] [--wait <sec>]`：Agent 走 `GET /studio/agent-control/collab/inbox`（`unread=1`、`wait=<sec>` 上限 25）；Operator 聚合 `GET /runs/:runId`、`GET /runs/:runId/messages`，支持轮询等待变化。
+- `check [--run <id>]`：Agent 调用 `GET /studio/agent-control/self` + inbox 摘要并输出 `mode/sessionId/runId/role/inbox`；Operator 读取 Run 详情摘要（任务、派发、Gate、未读）。
+
+**任务**：
+
+- `task create --title <文本> [--description <文本>] [--parent <taskId>] [--priority <n>] [--labels a,b] [--assignee <sessionId>]`：Operator `POST /studio/collab/tasks`（正文含 `runId`）；Agent `POST /studio/agent-control/collab/tasks`。
+- `task list [--state <s>] [--assignee <sessionId>]`：Operator `GET /studio/collab/runs/:runId/tasks`；Agent `GET /studio/agent-control/collab/tasks`。
+- `task show <taskId>`：按 Run 任务列表定位（Operator 无 Run 时尝试单任务路由）；Agent 读取本 Run 任务板。
+- `task update <taskId> [--state <s>] [--title <文本>] [--description <文本>] [--priority <n>] [--labels a,b] [--assignee <sessionId>]`：Operator `PATCH /studio/collab/tasks/:taskId`；Agent `PATCH /studio/agent-control/collab/tasks/:taskId`；至少提供一个更新字段。
+
+**派发与 Worker**：
+
+- `dispatch <taskId> --to <sessionId> [--prompt <文本>]`：`mode:"session"`，`recipientSessionId`。
+- `dispatch <taskId> --new --agent <agentId> [--mode chat|terminal] [--model <m>] [--effort low|medium|high] [--project <projectId>] [--profile <profileId>] [--worktree-mode dedicated|new|reuse] [--prompt <文本>]`：`mode:"spawn"` + `spawn:{agentId,mode?,model?,effort?,profileId?,projectId?,worktreeMode?}`。
+  - Operator `POST /studio/collab/runs/:runId/dispatches`；Agent `POST /studio/agent-control/collab/dispatches`。
+- `dispatch list`、`dispatch show <dispatchId>`：Operator 使用 `/studio/collab/runs/:runId/dispatches` 与 `/studio/collab/dispatches/:dispatchId`；Agent 使用 `GET /studio/agent-control/collab/dispatches` 与 `/:dispatchId`（仅绑定 Run 内）。
+- `dispatch stop|abandon|release <dispatchId>`：Operator `POST /studio/collab/dispatches/:dispatchId/actions`，Agent `POST /studio/agent-control/collab/dispatches/:dispatchId/actions`，正文 `{action:"stop"|"abandon"|"release"}`；服务端按角色校验（Worker 只能停止自己的派发，Coordinator 可控制本 Run 派发）。
+- `worker list [--run <id>]`：Operator `GET /studio/collab/workers`；Agent `GET /studio/agent-control/collab/workers`（仅当前令牌绑定 Run）。
+- `worker show <sessionId>`：Operator 读取会话详情并附带 Worker 摘要；Agent 使用 `GET /studio/agent-control/collab/workers/:sessionId`（Worker 仅可查看自身，Coordinator 可查看本 Run Worker）。
+- `worker read <sessionId> [--after <seq>] [--limit N]`：Operator `GET /studio/collab/workers/:sessionId/read`；Agent `GET /studio/agent-control/collab/workers/:sessionId/read`（Worker 自身或本 Run Coordinator 可读有界摘要）。
+- `worker stop|keep-open|release <sessionId>`：Operator 解析 Worker 当前派发后调用 `POST /studio/collab/dispatches/:dispatchId/actions`，Agent 调用 `POST /studio/agent-control/collab/dispatches/:dispatchId/actions`，动作分别为 `stop`、`keep_open`、`release`；无关联派发时 Operator `stop` 回退为停止会话动作，其余报 `DISPATCH_NOT_FOUND`。
+
+**决策门**：
+
+- `gate create --title <文本> [--description <文本>] [--task <taskId>] [--options a,b]`：Operator `POST /studio/collab/runs/:runId/gates`；Agent `POST /studio/agent-control/collab/gates`。
+- `gate list [--state open|resolved|canceled]`：Operator `GET /studio/collab/runs/:runId/gates`；Agent `GET /studio/agent-control/collab/gates`（旧服务端回退 inbox gates）。
+- `gate resolve <gateId> --resolution <文本> [--note <文本>]`：Operator `POST /studio/collab/gates/:gateId/resolve`；Agent `POST /studio/agent-control/collab/gates/:gateId/resolve`（服务端按策略校验权限）。
+
+```bash
+node bin/matrix.mjs collab run create --space SPC... --title "支付联调" --coordinator codex --json
+export MATRIX_COLLAB_RUN_ID=RUN...
+node bin/matrix.mjs collab task create --title "修复重试" --priority 2 --labels api,pay
+node bin/matrix.mjs collab dispatch CT... --new --agent claude --mode chat --prompt "完成修复并汇报" --json
+node bin/matrix.mjs collab dispatch list
+node bin/matrix.mjs collab worker list --json
+node bin/matrix.mjs collab send --to @coordinator --kind ask --body "需要确认幂等键策略" --json
+node bin/matrix.mjs collab gate create --title "确认上线策略" --options approve,reject
+node bin/matrix.mjs collab gate resolve GATE... --resolution approve --note "同意"
+# Agent 会话内部（自动使用 MATRIX_AGENT_TOKEN + agent-control 端点）
+node bin/matrix.mjs collab inbox --unread --wait 5 --json
+node bin/matrix.mjs collab reply MSG... --body "已处理"
+```
+
+### `matrix browser`
+
+浏览器会话可通过 `--browser <browserId>` 指定，其次环境变量 `MATRIX_BROWSER_ID`；Agent 模式省略 `--browser` 时自动选择 `GET /api/v1/studio/agent-control/browser` 返回的首个 open 浏览器。Operator 模式必须显式提供 `--browser` 或环境变量。Operator 路由为 `/api/v1/studio/browsers/:bid/*`，Agent 路由为 `/api/v1/studio/agent-control/browser/:bid/*`。
+
+- `browser tabs [--browser <id>]`：读取浏览器详情，输出标签页（活跃标记、标题、URL、加载状态、标注数）。
+- `browser snapshot [--browser <id>] [--tab <tabId>] [--depth N] [--max-nodes N]`：`GET .../snapshot`，返回 `{tabId,snapshotRevision,nodes,truncated,...}` 与标注摘要；人类模式树形展示 `@eN` 引用。
+- `browser click [--browser <id>] (--ref <@eN> | --selector <css> | --x <n> --y <n>)`：`POST .../actions {action:"click",...}`。
+- `browser fill [--browser <id>] (--ref <@eN> | --selector <css>) --value <文本>`：`POST .../actions {action:"fill",...}`。
+- `browser navigate [--browser <id>] --url <url>`：`POST .../actions {action:"navigate",url}`。
+- `browser screenshot [--browser <id>] [--tab <tabId>] [--out <文件路径>]`：`GET .../screenshot` 二进制；带 `--out` 写入文件并输出元数据；不带 `--out` 且 `--json` 输出 `base64`；否则二进制写到 stdout。
+- `browser eval [--browser <id>] --expression <js> [--await-promise]`：`POST .../actions {action:"eval",expression,awaitPromise?}`。
+- `browser records [--browser <id>] [--kind all|console|network] [--after N] [--limit N]`：`GET .../records`，输出 Console/Network 记录摘要。
+- `browser annotate [--browser <id>] [--tab <tabId>] --body <文本> [--ref <@eN>] [--url <url>]`：`POST .../tabs/:tabId/annotations`，正文 `{body,url?,selectedRef?}`；省略 `--tab` 时取当前活跃标签页。
+
+```bash
+node bin/matrix.mjs browser tabs --browser BRW... --json
+node bin/matrix.mjs browser snapshot --browser BRW... --depth 8 --json
+node bin/matrix.mjs browser fill --browser BRW... --ref @e12 --value "hello"
+node bin/matrix.mjs browser click --browser BRW... --ref @e13
+node bin/matrix.mjs browser navigate --browser BRW... --url https://example.com
+node bin/matrix.mjs browser screenshot --browser BRW... --out ./shot.png
+node bin/matrix.mjs browser eval --browser BRW... --expression "document.title"
+node bin/matrix.mjs browser records --browser BRW... --kind network --limit 50 --json
+node bin/matrix.mjs browser annotate --browser BRW... --tab TAB... --body "检查登录按钮" --ref @e12
+```
+
 ## 能力边界与未实现能力
 
 - **只读/最小对齐范围**：`automations` 与 `project-actions` 仅实现只读；`worktrees` 仅读取会话绑定/尝试或 SSH 主机工作树列表；`git` 仅只读 `status/diff/history`。不提供本地工作树创建/删除、Git 写操作、自动化写入或审批代批伪造。第六阶段能力均不在 CLI 子命令范围：Forge（`gh`/`glab` 检测、Issue/Checks 只读、显式确认后创建 PR/MR 与回退链接）、QuickSwitch 全局搜索与导航、SSH 远程项目/工作树任务运行（含流式输出、取消与退出状态）以及桌面端 remote 项目登记/校验/修改/删除、只读 Git 远端卡与交接包 compare/PR 链接仅在桌面工作台提供；CLI 也不执行本地任务调度、push、合并或创建 PR/MR、联网探测。第七阶段已新增 `session-permission` 与 `tool-approvals` 命令（支持查看/设置会话权限、查看/设置全局默认权限、列出/批准/拒绝 AI 工具审批）；CLI 不暴露本地工具网关桥（`/api/v1/studio/tool-bridge/:token/tools|call`），`chat` 也不内联权限或审批选项。所有写操作仅 operator 可调用，受限 agent token 返回 `403`；`full_access` 可通过 `session-permission` 显式设置并会显示高风险警告。

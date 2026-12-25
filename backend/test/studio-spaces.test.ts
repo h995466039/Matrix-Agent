@@ -234,6 +234,8 @@ test('ensureStudioSpaceSchema creates P1 tables and columns idempotently', () =>
       'archived_at',
       'created_at',
       'updated_at',
+      'kind',
+      'metadata_json',
     ])
     assert.deepEqual(columns('studio_space_members'), [
       'space_id',

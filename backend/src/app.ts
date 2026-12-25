@@ -38,6 +38,13 @@ import {
 import { HarnessHandshake } from './harnesses/probe.js'
 import { WorkConversationService } from './work-conversation/service.js'
 import { StudioService } from './studio/service.js'
+import { StudioEventStore } from './studio/events.js'
+import { AgentRuntimeService } from './studio/agent-runtime.js'
+import { AgentSessionRuntime } from './studio/agent-session.js'
+import { WorkspaceFleetService } from './studio/workspace-fleet.js'
+import { CollabService } from './studio/collab.js'
+import { StudioBrowserService } from './studio/browser-service.js'
+import { isKnownSessionToken } from './studio/agent-token.js'
 
 export interface RelayAppInstance {
   app: FastifyInstance
@@ -78,8 +85,39 @@ export async function createRelayApp(
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   })
 
+  let authDb: RelayDatabase | null = null
   app.addHook('onRequest', async (request, reply) => {
+    const pathname = request.url.split('?')[0] ?? request.url
+    const isAgentControl =
+      pathname === '/api/v1/studio/agent-control' ||
+      pathname.startsWith('/api/v1/studio/agent-control/')
+    const authorization = request.headers.authorization
+    const headerToken =
+      typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
+        ? authorization.slice(7).trim()
+        : typeof request.headers['x-relay-token'] === 'string'
+          ? request.headers['x-relay-token'].trim()
+          : ''
+
     if (!env.authToken) {
+      // Session control tokens are never operator credentials, even in the
+      // default local no-auth mode.
+      if (isAgentControl) {
+        request.relayAuth = { role: 'agent', token: headerToken }
+        return
+      }
+      if (headerToken && authDb && isKnownSessionToken(authDb, headerToken)) {
+        request.relayAuth = { role: 'agent', token: headerToken }
+        return reply.code(403).type('application/json; charset=utf-8').send({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: '会话控制令牌不能调用操作员管理接口。',
+            messageEn: 'Session control tokens cannot call operator management APIs.',
+          },
+          serverTime: new Date().toISOString(),
+        })
+      }
       request.relayAuth = { role: 'operator', token: '' }
       return
     }
@@ -91,7 +129,7 @@ export async function createRelayApp(
     // The local MCP stdio bridge authenticates with an ephemeral, per-generation
     // session token in the path (validated by the session tool gateway). It never
     // receives the operator token and cannot reach any other API route.
-    const bridgePathname = request.url.split('?')[0] ?? request.url
+    const bridgePathname = pathname
     if (
       (request.method === 'GET' || request.method === 'POST') &&
       /^\/api\/v1\/studio\/tool-bridge\/[A-Za-z0-9_-]{16,}\/(tools|call)$/.test(bridgePathname)
@@ -99,13 +137,12 @@ export async function createRelayApp(
       request.relayAuth = { role: 'agent', token: '' }
       return
     }
-    const authorization = request.headers.authorization
-    const headerToken =
-      typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
-        ? authorization.slice(7).trim()
-        : typeof request.headers['x-relay-token'] === 'string'
-          ? request.headers['x-relay-token']
-          : ''
+    if (isAgentControl) {
+      // Agent-control routes validate the per-session token themselves and
+      // always reject operator/agent-HMAC tokens instead of falling back.
+      request.relayAuth = { role: 'agent', token: headerToken }
+      return
+    }
     let queryToken = ''
     try {
       queryToken = new URL(request.url, 'http://relay.local').searchParams.get('token') ?? ''
@@ -120,6 +157,18 @@ export async function createRelayApp(
           : ''
     const role = resolvedToken ? resolveAuthRole(resolvedToken, env.authToken) : null
     if (!role) {
+      const candidate = headerToken || queryToken
+      if (candidate && authDb && isKnownSessionToken(authDb, candidate)) {
+        return reply.code(403).type('application/json; charset=utf-8').send({
+          ok: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: '会话控制令牌不能调用操作员管理接口。',
+            messageEn: 'Session control tokens cannot call operator management APIs.',
+          },
+          serverTime: new Date().toISOString(),
+        })
+      }
       return reply.code(401).type('application/json; charset=utf-8').send({
         ok: false,
         error: {
@@ -133,7 +182,6 @@ export async function createRelayApp(
     const auth: RelayAuthContext = { role, token: resolvedToken }
     request.relayAuth = auth
     if (role === 'agent' && request.url.startsWith('/api/')) {
-      const pathname = request.url.split('?')[0] ?? request.url
       const decision = authorizeAgentRequest(request.method, pathname)
       if (!decision.allowed) {
         return reply.code(403).type('application/json; charset=utf-8').send({
@@ -168,6 +216,7 @@ export async function createRelayApp(
   }
 
   const db = new RelayDatabase(env.databasePath)
+  authDb = db
   const config = new ConfigService(db, env)
   config.initialize()
 
@@ -176,9 +225,25 @@ export async function createRelayApp(
     const sseCutoff = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString()
     const tickerCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
     const idempotencyCutoff = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString()
+    const studioCutoff = new Date(now - env.studioRetentionDays * 24 * 60 * 60 * 1000).toISOString()
     db.prepare('DELETE FROM sse_events WHERE created_at < ?').run(sseCutoff)
     db.prepare('DELETE FROM ticker_events WHERE time < ?').run(tickerCutoff)
     db.prepare('DELETE FROM idempotency_keys WHERE created_at < ?').run(idempotencyCutoff)
+    // v31 unified events and finished agent transcripts share the configurable
+    // retention window (default 7 days). Active sessions keep their history.
+    db.prepare('DELETE FROM studio_events WHERE created_at < ?').run(studioCutoff)
+    const terminalSessionClause =
+      "session_id IN (SELECT id FROM studio_agent_sessions WHERE state IN ('exited','failed','stopped','unknown'))"
+    db.prepare(`DELETE FROM studio_agent_session_events WHERE created_at < ? AND ${terminalSessionClause}`).run(
+      studioCutoff,
+    )
+    db.prepare(`DELETE FROM studio_agent_messages WHERE created_at < ? AND ${terminalSessionClause}`).run(
+      studioCutoff,
+    )
+    db.prepare(
+      `DELETE FROM studio_agent_session_tokens
+       WHERE created_at < ? AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at < ?))`,
+    ).run(studioCutoff, new Date(now).toISOString())
   }
   try {
     pruneOperationalData()
@@ -264,6 +329,24 @@ export async function createRelayApp(
     logger: managerLogger,
     dataDir: env.dataDir,
   })
+  const studioEvents = new StudioEventStore(db)
+  const studioWorkspaces = new WorkspaceFleetService({ db, env, events: studioEvents })
+  const studioAgentRuntime = new AgentRuntimeService({ db, env, events: studioEvents })
+  const studioAgentSessions = new AgentSessionRuntime({
+    db,
+    env,
+    events: studioEvents,
+    runtime: studioAgentRuntime,
+    workspaces: studioWorkspaces,
+    logger: managerLogger,
+  })
+  const studioCollab = new CollabService({
+    db,
+    env,
+    events: studioEvents,
+    sessions: studioAgentSessions,
+  })
+  const studioBrowser = new StudioBrowserService({ db, env, events: studioEvents })
   coordinator.setDependencySync((missionId) =>
     collaboration.syncMissionDependencies(missionId),
   )
@@ -302,10 +385,18 @@ export async function createRelayApp(
     coordinator,
     conversations,
     studio,
+    studioEvents,
+    studioAgentRuntime,
+    studioAgentSessions,
+    studioWorkspaces,
+    studioCollab,
+    studioBrowser,
     startedAtMs: Date.now(),
   }
   conversations.start()
   studio.start()
+  studioAgentSessions.start()
+  studioEvents.prune(7)
 
   // Once a legacy Mission is explicitly claimed by a V5 conversation it has a
   // single owner. Legacy write endpoints reject changes instead of writing a
@@ -521,6 +612,8 @@ export async function createRelayApp(
     clearInterval(maintenanceTimer)
     probes.stop()
     await Promise.all([stopCoordinator(), stopSpaceSession()])
+    studioCollab.close()
+    await Promise.allSettled([studioAgentSessions.close(), studioBrowser.close()])
     await studio.close()
     await conversations.close()
     await runs.shutdown()

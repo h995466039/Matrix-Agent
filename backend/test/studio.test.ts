@@ -105,11 +105,11 @@ async function getConversationProjection(app: TestApp, conversationId: string): 
   return response.json().data
 }
 
-test('schema v30: user_version is 30 and Studio tables exist', () => {
+test('schema v31: user_version is 31 and Studio tables exist', () => {
   const db = new RelayDatabase(':memory:')
   try {
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    assert.equal(Number(version.user_version), 30)
+    assert.equal(Number(version.user_version), 31)
     for (const table of [
       'studio_conversations',
       'studio_targets',

@@ -11,10 +11,12 @@ import {
   MoreHorizontal,
   PenLine,
   Plus,
+  Radar,
   Search,
   Settings,
   Sparkles,
   SquarePen,
+  Users,
   Workflow,
   X,
 } from 'lucide-react'
@@ -199,6 +201,11 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const page = useStudio((state) => state.page)
   const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const settingsSection = useStudio((state) => state.settingsSection)
+  const capabilities = useStudio((state) => state.capabilities)
+  const features = capabilities?.features
+  const showFleet = features?.fleet === true
+  const showAgents = features?.agentCatalog === true && features?.agentSessions === true
+  const showCollab = features?.collab === true
   const actions = useStudioActions()
 
   const [botsOpen, setBotsOpen] = useState(true)
@@ -468,6 +475,48 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
         >
           <Workflow size={18} aria-hidden="true" />
         </button>
+        {showFleet ? (
+          <button
+            type="button"
+            className="icon"
+            data-action="studio"
+            data-name="fleet"
+            aria-label="Agent 舰队"
+            title="Fleet · Agent 舰队"
+            aria-pressed={page === 'fleet'}
+            onClick={() => runAndDismiss(() => actions.openPage('fleet'))}
+          >
+            <Radar size={18} aria-hidden="true" />
+          </button>
+        ) : null}
+        {showAgents ? (
+          <button
+            type="button"
+            className="icon"
+            data-action="studio"
+            data-name="agents"
+            aria-label="Agents"
+            title="Agents · 会话管理"
+            aria-pressed={page === 'agents'}
+            onClick={() => runAndDismiss(() => actions.openPage('agents'))}
+          >
+            <Bot size={18} aria-hidden="true" />
+          </button>
+        ) : null}
+        {showCollab ? (
+          <button
+            type="button"
+            className="icon"
+            data-action="studio"
+            data-name="collab"
+            aria-label="Collab 协作"
+            title="Collab · 多 Agent 协作"
+            aria-pressed={page === 'collab'}
+            onClick={() => runAndDismiss(() => actions.openPage('collab'))}
+          >
+            <Users size={18} aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           className="icon"
@@ -654,6 +703,49 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             自动化
           </button>
         </div>
+        {showFleet || showAgents || showCollab ? (
+          <div className="row cf-nav-feature-row" aria-label="多 Agent 协作入口">
+            {showFleet ? (
+              <button
+                type="button"
+                data-action="studio"
+                data-name="fleet"
+                title="Fleet · Agent 舰队"
+                aria-current={page === 'fleet'}
+                onClick={() => runAndDismiss(() => actions.openPage('fleet'))}
+              >
+                <Radar size={16} aria-hidden="true" />
+                Fleet
+              </button>
+            ) : null}
+            {showAgents ? (
+              <button
+                type="button"
+                data-action="studio"
+                data-name="agents"
+                title="Agents · 会话管理"
+                aria-current={page === 'agents'}
+                onClick={() => runAndDismiss(() => actions.openPage('agents'))}
+              >
+                <Bot size={16} aria-hidden="true" />
+                Agents
+              </button>
+            ) : null}
+            {showCollab ? (
+              <button
+                type="button"
+                data-action="studio"
+                data-name="collab"
+                title="Collab · 多 Agent 协作"
+                aria-current={page === 'collab'}
+                onClick={() => runAndDismiss(() => actions.openPage('collab'))}
+              >
+                <Users size={16} aria-hidden="true" />
+                Collab
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div id="navTree" ref={treeRef}>

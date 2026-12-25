@@ -302,6 +302,55 @@ mkdirSync(relayOut, { recursive: true })
 for (const name of ['backend', 'frontend', 'node', 'cli']) {
   cpSync(path.join(resourcesDir, name), path.join(relayOut, name), { recursive: true })
 }
+// Optional bundled managed Chromium runtime (prepared under resources/chromium).
+// This is additive: packages without a bundled runtime keep the explicit
+// cache/download/system-fallback workflow, while bundled packages carry a
+// verifiable runtime manifest entry (size + checksums).
+const chromiumSource = path.join(resourcesDir, 'chromium')
+let bundledChromium = null
+if (existsSync(chromiumSource)) {
+  const chromiumOut = path.join(relayOut, 'chromium')
+  cpSync(chromiumSource, chromiumOut, { recursive: true })
+  const runtimeEntries = []
+  for (const platformDir of readdirSync(chromiumOut, { withFileTypes: true })) {
+    if (!platformDir.isDirectory()) continue
+    for (const versionDir of readdirSync(path.join(chromiumOut, platformDir.name), { withFileTypes: true })) {
+      if (!versionDir.isDirectory()) continue
+      const markerPath = path.join(chromiumOut, platformDir.name, versionDir.name, '.ready.json')
+      if (!existsSync(markerPath)) {
+        fail(`bundled Chromium runtime is missing .ready.json: ${path.relative(root, markerPath)}`)
+      }
+      let marker
+      try {
+        marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+      } catch (error) {
+        fail(`invalid bundled Chromium marker ${path.relative(root, markerPath)}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (!marker || typeof marker.archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(marker.archiveSha256)) {
+        fail(`bundled Chromium marker has no verified archive sha256: ${path.relative(root, markerPath)}`)
+      }
+      runtimeEntries.push({
+        platformDir: platformDir.name,
+        version: versionDir.name,
+        versionMarker: marker.version ?? versionDir.name,
+        platform: marker.platform ?? platformDir.name,
+        archiveSha256: marker.archiveSha256,
+        executableSha256: marker.executableSha256 ?? null,
+        executable: marker.executable ?? null,
+        url: marker.url ?? null,
+      })
+    }
+  }
+  if (runtimeEntries.length === 0) {
+    fail('resources/chromium exists but contains no platform/version runtime directories')
+  }
+  const chromiumStats = directoryStats(chromiumOut)
+  bundledChromium = {
+    files: chromiumStats.files,
+    bytes: chromiumStats.bytes,
+    runtimes: runtimeEntries,
+  }
+}
 writeMatrixCmd(stagingDir)
 
 const marker = {
@@ -413,6 +462,16 @@ const manifest = {
   payload: {
     files: relayStats.files,
     bytes: relayStats.bytes,
+    ...(bundledChromium
+      ? {
+          chromium: {
+            bundled: true,
+            files: bundledChromium.files,
+            bytes: bundledChromium.bytes,
+            runtimes: bundledChromium.runtimes,
+          },
+        }
+      : { chromium: { bundled: false } }),
   },
   package: {
     files: packageStats.files,

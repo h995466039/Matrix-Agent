@@ -26,6 +26,21 @@ export const BROWSER_MAX_ELEMENT_HTML = 1_200
 export const BROWSER_MAX_ELEMENT_ATTRIBUTES = 20
 export const BROWSER_CONTROL_PLANE_PORT = 4080
 export const BROWSER_MAX_FRAME_BYTES = 8 * 1024 * 1024
+export const BROWSER_MAX_TABS_DEFAULT = 20
+export const BROWSER_SNAPSHOT_DEFAULT_MAX_NODES = 1_000
+export const BROWSER_SNAPSHOT_DEFAULT_DEPTH = 20
+export const BROWSER_SNAPSHOT_MAX_BYTES = 256 * 1024
+export const BROWSER_EVAL_TIMEOUT_MS = 5_000
+export const BROWSER_EVAL_MAX_RESULT_BYTES = 32 * 1024
+export const BROWSER_EVAL_MAX_EXPRESSION = 16_384
+export const BROWSER_MAX_SELECTOR_LENGTH = 1_000
+export const BROWSER_MAX_STORAGE_KEY = 512
+export const BROWSER_MAX_STORAGE_BYTES = 32 * 1024
+export const BROWSER_MAX_HEADERS = 50
+export const BROWSER_MAX_DIALOG_QUEUE = 20
+export const BROWSER_MAX_UPLOAD_FILES = 10
+export const BROWSER_MAX_UPLOAD_FILE_BYTES = 64 * 1024 * 1024
+const BROWSER_MAX_TRACKED_DOWNLOADS = 50
 const BROWSER_SCREENCAST_FORMAT = 'jpeg'
 const BROWSER_SCREENCAST_QUALITY = 70
 const BROWSER_SCREENCAST_EVERY_NTH_FRAME = 2
@@ -38,6 +53,10 @@ export type BrowserRuntimeErrorCode =
   | 'ACTION_NOT_AVAILABLE'
   | 'RESOURCE_IN_USE'
   | 'REQUEST_TOO_LARGE'
+  | 'ELEMENT_REF_STALE'
+  | 'CAPABILITY_UNSUPPORTED'
+  | 'BROWSER_PROFILE_IN_USE'
+  | 'PATH_NOT_ALLOWED'
   | 'INTERNAL_ERROR'
 
 export class BrowserRuntimeError extends Error {
@@ -673,7 +692,20 @@ export interface BrowserViewport {
 
 export type BrowserSessionState = 'open' | 'closed'
 export type BrowserProfileMode = 'ephemeral' | 'persistent'
-export type BrowserProfileScope = 'conversation' | 'project'
+export type BrowserProfileScope = 'workspace' | 'project' | 'conversation' | 'session'
+
+export const BROWSER_PROFILE_SCOPES: readonly BrowserProfileScope[] = [
+  'workspace',
+  'project',
+  'conversation',
+  'session',
+]
+
+function normalizeProfileScope(value: unknown, fallback: BrowserProfileScope = 'conversation'): BrowserProfileScope {
+  return value === 'workspace' || value === 'project' || value === 'conversation' || value === 'session'
+    ? value
+    : fallback
+}
 
 export interface BrowserProfileView {
   mode: BrowserProfileMode
@@ -693,6 +725,102 @@ export interface BrowserTabView {
   canGoForward: boolean
   active: boolean
   createdAt: string
+  profileId: string | null
+  annotationsCount: number
+}
+
+export interface BrowserDeviceState {
+  name: string | null
+  width: number
+  height: number
+  deviceScaleFactor: number
+  isMobile: boolean
+  hasTouch: boolean
+  userAgent: string | null
+}
+
+export interface BrowserDownloadRecord {
+  id: string
+  browserId: string
+  tabId: string | null
+  url: string
+  suggestedFilename: string | null
+  targetPath: string | null
+  state: 'pending' | 'approved' | 'completed' | 'canceled' | 'failed'
+  bytes: number | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BrowserDownloadEvent {
+  browserId: string
+  guid: string
+  phase: 'begin' | 'progress' | 'completed' | 'canceled' | 'failed'
+  url: string
+  suggestedFilename: string
+  tabId: string | null
+  receivedBytes?: number
+  totalBytes?: number
+  bytes?: number
+  filePath?: string | null
+}
+
+export interface BrowserActionExecutionOptions {
+  /** Canonical/absolute roots allowed for upload actions (computed by StudioBrowserService). */
+  allowedUploadRoots?: readonly string[]
+}
+
+export interface BrowserAnnotationView {
+  id: string
+  browserId: string
+  tabId: string
+  body: string
+  url: string | null
+  selectedRef: string | null
+  createdBy: string
+  createdAt: string
+  resolvedAt: string | null
+}
+
+export interface BrowserSnapshotBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface BrowserSnapshotNode {
+  ref: string
+  role: string
+  name: string
+  value: string | null
+  description: string | null
+  bounds: BrowserSnapshotBounds | null
+  disabled: boolean
+  checked: boolean | 'mixed' | null
+  focused: boolean
+  children: BrowserSnapshotNode[]
+}
+
+export interface BrowserSnapshotView {
+  tabId: string
+  snapshotRevision: number
+  nodes: BrowserSnapshotNode[]
+  truncated: boolean
+  nextDepth: number | null
+  annotations?: BrowserAnnotationView[]
+}
+
+export interface BrowserActionResult {
+  view: BrowserView
+  result?: unknown
+  snapshot?: BrowserSnapshotView
+}
+
+export interface BrowserSnapshotQuery {
+  tabId?: string
+  depth?: number
+  maxNodes?: number
 }
 
 export interface BrowserElementBox {
@@ -760,6 +888,20 @@ export interface BrowserView {
   selectedElement: BrowserElementSnapshot | null
   /** Exact loopback origin approved for this live session only (never persisted). */
   localPreviewOrigin: string | null
+  workspaceId: string | null
+  spaceId: string | null
+  projectId: string | null
+  worktreePath: string | null
+  ownerSessionId: string | null
+  runtime: 'managed' | 'system'
+  runtimeKind: 'managed' | 'system'
+  runtimeVersion: string | null
+  profileId: string | null
+  snapshotRevision: number
+  lastActor: string | null
+  annotations?: BrowserAnnotationView[]
+  annotationsCount?: number
+  device?: BrowserDeviceState | null
 }
 
 export type BrowserConsoleLevel = 'debug' | 'log' | 'info' | 'warning' | 'error'
@@ -813,11 +955,18 @@ export interface BrowserRecordsResult {
 export interface BrowserCreateOptions {
   profileMode?: BrowserProfileMode
   profileScope?: BrowserProfileScope
-  /** Project id when profileScope is 'project'; conversation id is taken from the path. */
+  /** Scope key when profileScope is not 'conversation'. */
   profileKey?: string
   keepProfileOnClose?: boolean
   /** Operator explicitly confirms local preview for the initial exact loopback origin. */
   allowLocalPreview?: boolean
+  /** Explicit executable resolved by managed runtime policy (or null for legacy discovery). */
+  executable?: BrowserExecutable
+  /** Explicit persistent profile directory under the controlled profile root. */
+  persistentProfileDir?: string | null
+  viewport?: BrowserViewport
+  /** Allow downloads into the controlled session download directory (default false/legacy deny). */
+  allowDownloads?: boolean
 }
 
 export type BrowserSessionAction = Exclude<
@@ -825,24 +974,141 @@ export type BrowserSessionAction = Exclude<
   { action: 'close' } | { action: 'clearData' }
 >
 
+export interface BrowserElementActionTarget {
+  elementRef?: string
+  selector?: string
+}
+
 export type BrowserActionInput =
   | { action: 'navigate'; url: string; allowLocalPreview?: boolean; pageRevision?: number }
   | { action: 'back'; pageRevision?: number }
   | { action: 'forward'; pageRevision?: number }
   | { action: 'reload'; pageRevision?: number }
-  | { action: 'click'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
-  | { action: 'dblclick'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
+  | {
+      action: 'click'
+      x?: number
+      y?: number
+      elementRef?: string
+      selector?: string
+      button?: 'left' | 'right' | 'middle'
+      pageRevision?: number
+      snapshotRevision?: number
+    }
+  | {
+      action: 'dblclick'
+      x?: number
+      y?: number
+      elementRef?: string
+      selector?: string
+      button?: 'left' | 'right' | 'middle'
+      pageRevision?: number
+      snapshotRevision?: number
+    }
+  | {
+      action: 'hover'
+      x?: number
+      y?: number
+      elementRef?: string
+      selector?: string
+      button?: 'left' | 'right' | 'middle'
+      pageRevision?: number
+      snapshotRevision?: number
+    }
   | { action: 'drag'; x: number; y: number; toX: number; toY: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
-  | { action: 'type'; text: string; pageRevision?: number }
-  | { action: 'key'; key: string; pageRevision?: number }
-  | { action: 'shortcut'; key: string; pageRevision?: number }
-  | { action: 'scroll'; x?: number; y?: number; deltaX?: number; deltaY?: number; pageRevision?: number }
+  | {
+      action: 'type'
+      text: string
+      elementRef?: string
+      selector?: string
+      pageRevision?: number
+      snapshotRevision?: number
+    }
+  | { action: 'key'; key: string; modifiers?: string[]; pageRevision?: number }
+  | { action: 'shortcut'; key: string; modifiers?: string[]; pageRevision?: number }
+  | {
+      action: 'scroll'
+      x?: number
+      y?: number
+      deltaX?: number
+      deltaY?: number
+      elementRef?: string
+      selector?: string
+      pageRevision?: number
+      snapshotRevision?: number
+    }
   | { action: 'inspect'; x: number; y: number; pageRevision?: number }
   | { action: 'newTab'; url?: string; allowLocalPreview?: boolean; pageRevision?: number }
   | { action: 'switchTab'; tabId: string; pageRevision?: number }
   | { action: 'closeTab'; tabId?: string; pageRevision?: number }
   | { action: 'close'; keepProfile?: boolean; pageRevision?: number }
   | { action: 'clearData'; pageRevision?: number }
+  | { action: 'fill'; elementRef?: string; selector?: string; value: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'select'; elementRef?: string; selector?: string; value: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'check'; elementRef?: string; selector?: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'uncheck'; elementRef?: string; selector?: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'focus'; elementRef?: string; selector?: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'clear'; elementRef?: string; selector?: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'scrollIntoView'; elementRef?: string; selector?: string; pageRevision?: number; snapshotRevision?: number }
+  | { action: 'mouseMove'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
+  | { action: 'mouseDown'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
+  | { action: 'mouseUp'; x: number; y: number; button?: 'left' | 'right' | 'middle'; pageRevision?: number }
+  | { action: 'wheel'; x?: number; y?: number; deltaX?: number; deltaY?: number; pageRevision?: number }
+  | { action: 'snapshot'; tabId?: string; depth?: number; maxNodes?: number; pageRevision?: number }
+  | {
+      action: 'get'
+      what: 'text' | 'html' | 'value' | 'url' | 'title' | 'attr'
+      elementRef?: string
+      selector?: string
+      attr?: string
+      pageRevision?: number
+      snapshotRevision?: number
+    }
+  | {
+      action: 'is'
+      what: 'visible' | 'enabled' | 'checked'
+      elementRef?: string
+      selector?: string
+      pageRevision?: number
+      snapshotRevision?: number
+    }
+  | { action: 'eval'; expression: string; awaitPromise?: boolean; pageRevision?: number }
+  | { action: 'setViewport'; width: number; height: number; deviceScaleFactor?: number; pageRevision?: number }
+  | { action: 'screenshot'; format?: 'png' | 'jpeg'; pageRevision?: number }
+  | {
+      action: 'setDevice'
+      name?: string
+      width?: number
+      height?: number
+      userAgent?: string
+      isMobile?: boolean
+      hasTouch?: boolean
+      deviceScaleFactor?: number
+      pageRevision?: number
+    }
+  | { action: 'setOffline'; offline: boolean; pageRevision?: number }
+  | { action: 'setHeaders'; headers: Record<string, string>; pageRevision?: number }
+  | {
+      action: 'setMedia'
+      colorScheme?: 'light' | 'dark' | 'no-preference'
+      reducedMotion?: 'reduce' | 'no-preference'
+      pageRevision?: number
+    }
+  | { action: 'storageLocalGet'; key: string; pageRevision?: number }
+  | { action: 'storageLocalSet'; key: string; value: unknown; pageRevision?: number }
+  | { action: 'storageLocalClear'; pageRevision?: number }
+  | { action: 'storageSessionGet'; key: string; pageRevision?: number }
+  | { action: 'storageSessionSet'; key: string; value: unknown; pageRevision?: number }
+  | { action: 'storageSessionClear'; pageRevision?: number }
+  | { action: 'dialogRespond'; accept: boolean; promptText?: string; pageRevision?: number }
+  | {
+      action: 'upload'
+      elementRef?: string
+      selector?: string
+      paths: string[]
+      pageRevision?: number
+      snapshotRevision?: number
+    }
+  | { action: 'download'; pageRevision?: number }
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -1076,7 +1342,7 @@ export function resolveBrowserProfileDir(
   key: string,
 ): string {
   const root = assertSafeBrowserProfileRoot(profileRoot)
-  if (scope !== 'conversation' && scope !== 'project') {
+  if (scope !== 'conversation' && scope !== 'project' && scope !== 'workspace' && scope !== 'session') {
     throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '不支持的 profile 作用域。', 'Unsupported profile scope.', {
       field: 'profileScope',
     })
@@ -1686,6 +1952,31 @@ export function parseKeyboardShortcut(expression: string): ParsedShortcut {
   )
 }
 
+function composeKeyExpression(key: string, modifiers?: string[]): string {
+  const trimmed = typeof key === 'string' ? key.trim() : ''
+  if (!modifiers || modifiers.length === 0) return key
+  if (!trimmed) {
+    throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '快捷键不能为空。', 'Shortcut must not be empty.', { field: 'key' })
+  }
+  if (trimmed.includes('+')) {
+    throw new BrowserRuntimeError(
+      400,
+      'VALIDATION_ERROR',
+      'key 已包含修饰键时不能再单独提供 modifiers。',
+      'Do not pass modifiers when key already contains a chord.',
+      { field: 'modifiers' },
+    )
+  }
+  const cleaned = modifiers.map((entry) => (typeof entry === 'string' ? entry.trim() : '')).filter(Boolean)
+  if (cleaned.length === 0) return trimmed
+  if (cleaned.length > 4) {
+    throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'modifiers 最多允许 4 个修饰键。', 'At most 4 modifiers are allowed.', {
+      field: 'modifiers',
+    })
+  }
+  return `${cleaned.join('+')}+${trimmed}`
+}
+
 // ---------------------------------------------------------------------------
 // Browser session
 // ---------------------------------------------------------------------------
@@ -1707,8 +1998,20 @@ export interface BrowserSessionOptions {
   urlPolicy?: BrowserUrlPolicy
   maxProfileBytes?: number
   initialLocalPreviewOrigin?: string | null
+  allowDownloads?: boolean
+  downloadDir?: string | null
+  onDownload?: (event: BrowserDownloadEvent) => void
   onUpdate?: (session: BrowserSession) => void
   onUnexpectedClose?: (session: BrowserSession) => void
+}
+
+interface PendingDialog {
+  tabId: string
+  type: string
+  message: string
+  defaultPrompt: string
+  url: string | null
+  openedAt: string
 }
 
 interface PendingNetwork {
@@ -1750,7 +2053,7 @@ export class BrowserSession {
   readonly id: string
   readonly conversationId: string
   readonly executable: BrowserExecutable
-  readonly viewport: BrowserViewport
+  viewport: BrowserViewport
   readonly createdAt: string
   readonly profileDir: string | null = null
   readonly profileRoot: string
@@ -1764,6 +2067,9 @@ export class BrowserSession {
   private readonly profileScope: BrowserProfileScope
   private readonly profileKey: string | null
   private readonly persistentProfileDir: string | null
+  private readonly allowDownloads: boolean
+  private readonly downloadDir: string | null
+  private readonly onDownload?: (event: BrowserDownloadEvent) => void
   private readonly onUpdate?: (session: BrowserSession) => void
   private readonly onUnexpectedClose?: (session: BrowserSession) => void
 
@@ -1798,6 +2104,22 @@ export class BrowserSession {
   private droppedRecords = 0
   private frameSequence = 0
   private latestFrame: BrowserLiveFrame | null = null
+  private snapshotRevision = 1
+  private nextRefNumber = 1
+  private elementRefs = new Map<string, { backendNodeId: number; tabId: string; revision: number }>()
+  private dialogQueue: PendingDialog[] = []
+  private dialogOpen = false
+  private readonly dialogOpenWaiters = new Set<() => void>()
+  private extraHeaders: Record<string, string> = {}
+  private emulatedMedia: { colorScheme?: 'light' | 'dark' | 'no-preference'; reducedMotion?: 'reduce' | 'no-preference' } = {}
+  private deviceState: BrowserDeviceState | null = null
+  private offlineState = false
+  private readonly downloadsInFlight = new Map<
+    string,
+    { url: string; suggestedFilename: string; tabId: string | null }
+  >()
+  private readonly downloadProgressAt = new Map<string, number>()
+  private downloadAttemptCount = 0
 
   constructor(options: BrowserSessionOptions) {
     this.id = options.id
@@ -1811,9 +2133,12 @@ export class BrowserSession {
     this.urlPolicy = options.urlPolicy ?? {}
     this.maxProfileBytes = options.maxProfileBytes ?? BROWSER_MAX_PROFILE_BYTES
     this.profileMode = options.profileMode === 'persistent' ? 'persistent' : 'ephemeral'
-    this.profileScope = options.profileScope === 'project' ? 'project' : 'conversation'
+    this.profileScope = normalizeProfileScope(options.profileScope, 'conversation')
     this.profileKey = options.profileKey ?? null
     this.persistentProfileDir = options.persistentProfileDir ?? null
+    this.allowDownloads = options.allowDownloads === true && Boolean(options.downloadDir)
+    this.downloadDir = options.downloadDir ? path.resolve(options.downloadDir) : null
+    this.onDownload = options.onDownload
     this.keepProfileFlag =
       this.profileMode === 'persistent' ? Boolean(options.keepProfileOnClose) : false
     this.approvedLocalPreviewOrigin = options.initialLocalPreviewOrigin ?? null
@@ -1838,6 +2163,10 @@ export class BrowserSession {
 
   get activeProfileDirectory(): string | null {
     return this.profileDirectory
+  }
+
+  get configuredPersistentProfileDirectory(): string | null {
+    return this.persistentProfileDir
   }
 
   get debugPort(): number | null {
@@ -2010,11 +2339,13 @@ export class BrowserSession {
     try {
       await browserCdp.send(
         'Browser.setDownloadBehavior',
-        { behavior: 'deny', eventsEnabled: false },
+        this.allowDownloads && this.downloadDir
+          ? { behavior: 'allow', downloadPath: this.downloadDir, eventsEnabled: true }
+          : { behavior: 'deny', eventsEnabled: false },
         this.actionTimeoutMs,
       )
     } catch {
-      // Page-level deny below is the fallback for older Chromium builds.
+      // Page-level download behavior below is the fallback for older Chromium builds.
     }
     const target = await this.findPageTarget(httpBase, debugPort)
     await this.adoptPageTarget(target.id, target.webSocketDebuggerUrl)
@@ -2101,6 +2432,134 @@ export class BrowserSession {
       const targetId = typeof params?.targetId === 'string' ? params.targetId : ''
       if (targetId) this.handleTargetDestroyed(targetId)
     })
+    browserCdp.on('Browser.downloadWillBegin', (params: any) => {
+      this.handleDownloadBegin(params)
+    })
+    browserCdp.on('Browser.downloadProgress', (params: any) => {
+      this.handleDownloadProgress(params)
+    })
+  }
+
+  private notifyDownload(event: BrowserDownloadEvent): void {
+    try {
+      this.onDownload?.(event)
+    } catch {
+      // Download observers must never break the browser session.
+    }
+  }
+
+  private handleDownloadBegin(params: any): void {
+    if (!this.allowDownloads || !this.downloadDir) return
+    const guid = typeof params?.guid === 'string' ? params.guid : ''
+    if (!guid) return
+    if (this.downloadsInFlight.has(guid)) return
+    const rawUrl = typeof params?.url === 'string' ? params.url : ''
+    const rawName = typeof params?.suggestedFilename === 'string' ? params.suggestedFilename : ''
+    const url = capText(redactSensitiveText(rawUrl), BROWSER_MAX_URL_LENGTH)
+    const suggestedFilename = capText(redactSensitiveText(rawName), 255)
+    if (this.downloadsInFlight.size >= BROWSER_MAX_TRACKED_DOWNLOADS) {
+      const oldest = this.downloadsInFlight.keys().next().value as string | undefined
+      if (oldest) {
+        this.downloadsInFlight.delete(oldest)
+        this.downloadProgressAt.delete(oldest)
+      }
+    }
+    this.downloadsInFlight.set(guid, { url, suggestedFilename, tabId: this.activeTabId })
+    this.downloadAttemptCount += 1
+    this.notifyDownload({
+      browserId: this.id,
+      guid,
+      phase: 'begin',
+      url,
+      suggestedFilename,
+      tabId: this.activeTabId,
+    })
+  }
+
+  private handleDownloadProgress(params: any): void {
+    if (!this.allowDownloads || !this.downloadDir) return
+    const guid = typeof params?.guid === 'string' ? params.guid : ''
+    if (!guid) return
+    const info = this.downloadsInFlight.get(guid)
+    if (!info) return
+    const state = typeof params?.state === 'string' ? params.state : ''
+    const receivedBytes =
+      typeof params?.receivedBytes === 'number' && Number.isFinite(params.receivedBytes)
+        ? Math.max(0, Math.trunc(params.receivedBytes))
+        : undefined
+    const totalBytes =
+      typeof params?.totalBytes === 'number' && Number.isFinite(params.totalBytes)
+        ? Math.max(0, Math.trunc(params.totalBytes))
+        : undefined
+    const filePath = typeof params?.filePath === 'string' && params.filePath ? params.filePath : null
+    if (state === 'completed') {
+      this.downloadsInFlight.delete(guid)
+      this.downloadProgressAt.delete(guid)
+      this.notifyDownload({
+        browserId: this.id,
+        guid,
+        phase: 'completed',
+        url: info.url,
+        suggestedFilename: info.suggestedFilename,
+        tabId: info.tabId,
+        ...(receivedBytes === undefined ? {} : { receivedBytes }),
+        ...(totalBytes === undefined ? {} : { totalBytes }),
+        ...(receivedBytes !== undefined || totalBytes !== undefined
+          ? { bytes: receivedBytes ?? totalBytes }
+          : {}),
+        filePath,
+      })
+      return
+    }
+    if (state === 'canceled') {
+      this.downloadsInFlight.delete(guid)
+      this.downloadProgressAt.delete(guid)
+      this.notifyDownload({
+        browserId: this.id,
+        guid,
+        phase: 'canceled',
+        url: info.url,
+        suggestedFilename: info.suggestedFilename,
+        tabId: info.tabId,
+        ...(receivedBytes === undefined ? {} : { receivedBytes }),
+        ...(totalBytes === undefined ? {} : { totalBytes }),
+        filePath,
+      })
+      return
+    }
+    if (state !== 'inProgress') return
+    const now = Date.now()
+    const last = this.downloadProgressAt.get(guid) ?? 0
+    if (now - last < 100) return
+    this.downloadProgressAt.set(guid, now)
+    this.notifyDownload({
+      browserId: this.id,
+      guid,
+      phase: 'progress',
+      url: info.url,
+      suggestedFilename: info.suggestedFilename,
+      tabId: info.tabId,
+      ...(receivedBytes === undefined ? {} : { receivedBytes }),
+      ...(totalBytes === undefined ? {} : { totalBytes }),
+    })
+  }
+
+  private cancelPendingDownloads(): void {
+    if (this.downloadsInFlight.size === 0) return
+    const entries = [...this.downloadsInFlight.entries()]
+    this.downloadsInFlight.clear()
+    this.downloadProgressAt.clear()
+    for (const [guid, info] of entries) {
+      this.notifyDownload({
+        browserId: this.id,
+        guid,
+        phase: 'canceled',
+        url: info.url,
+        suggestedFilename: info.suggestedFilename,
+        tabId: info.tabId,
+        filePath: null,
+      })
+    }
   }
 
   private schedulePopupCheck(targetId: string, url: string, attempt = 0): void {
@@ -2170,6 +2629,7 @@ export class BrowserSession {
       }
     }
     this.pageRevision += 1
+    this.invalidateElementRefs()
     this.touch()
   }
 
@@ -2182,6 +2642,8 @@ export class BrowserSession {
     if (this.latestFrame?.tabId === tab.tabId) this.latestFrame = null
     this.tabs.delete(tab.tabId)
     this.tabOrder = this.tabOrder.filter((id) => id !== tab.tabId)
+    this.dialogQueue = this.dialogQueue.filter((entry) => entry.tabId !== tab.tabId)
+    this.dialogOpen = this.dialogQueue.length > 0
     tab.pendingNetwork.clear()
     try {
       tab.cdp.close()
@@ -2468,17 +2930,79 @@ export class BrowserSession {
       // Network policy is still enforced on API/URL metadata level.
     }
     try {
-      await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' }, 2_000)
+      if (this.allowDownloads && this.downloadDir) {
+        await cdp.send(
+          'Page.setDownloadBehavior',
+          { behavior: 'allow', downloadPath: this.downloadDir },
+          2_000,
+        )
+      } else {
+        await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' }, 2_000)
+      }
     } catch {
-      // Browser-level deny is already configured.
+      // Browser-level download behavior is already configured.
+    }
+    if (Object.keys(this.extraHeaders).length > 0) {
+      try {
+        await cdp.send('Network.setExtraHTTPHeaders', { headers: this.extraHeaders }, 2_000)
+      } catch {
+        // Extra headers are re-applied from session state on next action.
+      }
+    }
+    if (this.emulatedMedia.colorScheme !== undefined || this.emulatedMedia.reducedMotion !== undefined) {
+      try {
+        await cdp.send('Emulation.setEmulatedMedia', { features: this.mediaFeatures() }, 2_000)
+      } catch {
+        // Best effort for new tabs.
+      }
+    }
+    if (this.offlineState) {
+      try {
+        await cdp.send(
+          'Network.emulateNetworkConditions',
+          { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 },
+          2_000,
+        )
+      } catch {
+        // Best effort for new tabs.
+      }
+    }
+    if (this.deviceState) {
+      try {
+        await cdp.send(
+          'Emulation.setDeviceMetricsOverride',
+          {
+            width: this.deviceState.width,
+            height: this.deviceState.height,
+            deviceScaleFactor: this.deviceState.deviceScaleFactor,
+            mobile: this.deviceState.isMobile,
+            screenWidth: this.deviceState.width,
+            screenHeight: this.deviceState.height,
+          },
+          2_000,
+        )
+        await cdp.send(
+          'Emulation.setTouchEmulationEnabled',
+          { enabled: this.deviceState.hasTouch, ...(this.deviceState.hasTouch ? { maxTouchPoints: 1 } : {}) },
+          2_000,
+        )
+        if (this.deviceState.userAgent) {
+          await cdp.send('Emulation.setUserAgentOverride', { userAgent: this.deviceState.userAgent }, 2_000)
+        }
+      } catch {
+        // Best effort for new tabs.
+      }
     }
     await cdp.send(
       'Emulation.setDeviceMetricsOverride',
       {
         width: this.viewport.width,
         height: this.viewport.height,
-        deviceScaleFactor: 1,
-        mobile: false,
+        deviceScaleFactor: this.deviceState?.deviceScaleFactor ?? 1,
+        mobile: this.deviceState?.isMobile ?? false,
+        ...(this.deviceState
+          ? { screenWidth: this.viewport.width, screenHeight: this.viewport.height }
+          : {}),
       },
       this.actionTimeoutMs,
     )
@@ -2575,6 +3099,7 @@ export class BrowserSession {
     cdp.on('Page.frameNavigated', (params: any) => {
       const frame = params?.frame
       if (!frame || frame.parentId) return
+      this.invalidateElementRefs()
       if (typeof frame.url === 'string' && isAllowedRuntimeUrl(frame.url, this.effectiveUrlPolicy())) {
         tab.url = frame.url
         this.syncLocalPreviewApproval(tab.url, tab)
@@ -2583,6 +3108,7 @@ export class BrowserSession {
     })
     cdp.on('Page.navigatedWithinDocument', (params: any) => {
       if (params?.frameId !== tab.mainFrameId) return
+      this.invalidateElementRefs()
       if (typeof params.url === 'string' && isAllowedRuntimeUrl(params.url, this.effectiveUrlPolicy())) {
         tab.url = params.url
         this.syncLocalPreviewApproval(tab.url, tab)
@@ -2590,7 +3116,23 @@ export class BrowserSession {
       if (tab.loading) tab.loading = false
       this.touch(tab)
     })
+    cdp.on('Runtime.executionContextsCleared', () => {
+      this.invalidateElementRefs()
+    })
+    cdp.on('DOM.documentUpdated', () => {
+      this.invalidateElementRefs()
+    })
+    cdp.on('Page.javascriptDialogOpening', (params: any) => {
+      this.handleDialogOpening(tab, params)
+    })
+    cdp.on('Page.javascriptDialogClosed', () => {
+      if (this.activeTabId === tab.tabId) this.dialogOpen = this.dialogQueue.length > 0
+    })
     cdp.on('Page.downloadWillBegin', (params: any) => {
+      if (this.allowDownloads) {
+        this.handleDownloadBegin(params)
+        return
+      }
       const suggested = typeof params?.suggestedFilename === 'string' ? params.suggestedFilename : ''
       const safe = redactSensitiveText(capText(suggested, 160))
       const record: BrowserConsoleRecord = {
@@ -2608,6 +3150,9 @@ export class BrowserSession {
       this.pushRecord(record)
       if (tab.tabId === this.activeTabId) this.error = record.text
       this.touch(tab)
+    })
+    cdp.on('Page.downloadProgress', (params: any) => {
+      this.handleDownloadProgress(params)
     })
     cdp.on('Inspector.targetCrashed', () => {
       if (this.closing || this.closePromise) return
@@ -2891,6 +3436,8 @@ export class BrowserSession {
         canGoForward: tab.canGoForward,
         active: tab.tabId === this.activeTabId,
         createdAt: tab.createdAt,
+        profileId: null,
+        annotationsCount: 0,
       })
     }
     return views
@@ -2898,9 +3445,11 @@ export class BrowserSession {
 
   publicView(): BrowserView {
     const active = this.activeTab()
+    const runtimeKind: 'managed' | 'system' = this.executable.explicit ? 'managed' : 'system'
     return {
       browserId: this.id,
       pageRevision: this.pageRevision,
+      snapshotRevision: this.snapshotRevision,
       title: active?.title ?? '',
       url: active?.url ?? 'about:blank',
       loading: active?.loading ?? false,
@@ -2923,6 +3472,19 @@ export class BrowserSession {
           }
         : null,
       localPreviewOrigin: this.approvedLocalPreviewOrigin,
+      workspaceId: null,
+      spaceId: null,
+      projectId: null,
+      worktreePath: null,
+      ownerSessionId: null,
+      runtime: runtimeKind,
+      runtimeKind,
+      runtimeVersion: null,
+      profileId: null,
+      lastActor: null,
+      annotations: [],
+      annotationsCount: 0,
+      device: this.deviceState ? { ...this.deviceState } : null,
     }
   }
 
@@ -2990,6 +3552,10 @@ export class BrowserSession {
   private async refreshMetadata(tab: BrowserTab | null = this.activeTab()): Promise<void> {
     if (!tab || tab.closing) return
     if (!this.browserCdp || this.closing || this.state !== 'open') return
+    // A pending JS dialog blocks the renderer's runtime; skip metadata probes
+    // until dialogRespond handles the queued dialog.
+    if (this.dialogOpen || this.dialogQueue.length > 0) return
+    const previousUrl = tab.url
     const cdp = tab.cdp
     try {
       const evaluation = await cdp.send<{
@@ -3049,6 +3615,7 @@ export class BrowserSession {
     } catch {
       // Keep previous history affordances if the history call fails transiently.
     }
+    if (tab.url !== previousUrl) this.invalidateElementRefs()
   }
 
   async view(refresh = true): Promise<BrowserView> {
@@ -3077,16 +3644,49 @@ export class BrowserSession {
 
   // ----- actions -----------------------------------------------------------
 
-  async act(input: BrowserSessionAction): Promise<BrowserView> {
+  async act(input: BrowserSessionAction, options: BrowserActionExecutionOptions = {}): Promise<BrowserView> {
+    const outcome = await this.actDetailed(input, options)
+    return outcome.view
+  }
+
+  async actDetailed(
+    input: BrowserSessionAction,
+    options: BrowserActionExecutionOptions = {},
+  ): Promise<BrowserActionResult> {
     const run = this.actionQueue.then(
-      () => this.runAction(input),
-      () => this.runAction(input),
+      () => this.runAction(input, options),
+      () => this.runAction(input, options),
     )
     this.actionQueue = run.then(
       () => undefined,
       () => undefined,
     )
     return run
+  }
+
+  private invalidateElementRefs(bump = true): void {
+    if (bump) this.snapshotRevision += 1
+    this.elementRefs.clear()
+  }
+
+  private throwElementRefStale(details: Record<string, unknown>): BrowserRuntimeError {
+    return new BrowserRuntimeError(
+      409,
+      'ELEMENT_REF_STALE',
+      `元素引用已失效（snapshotRevision=${this.snapshotRevision}），请重新获取页面快照后再试。`,
+      'The element reference is stale; refresh the page snapshot and try again.',
+      { browserId: this.id, snapshotRevision: this.snapshotRevision, ...details },
+    )
+  }
+
+  private checkSnapshotRevision(snapshotRevision: number | undefined): void {
+    if (snapshotRevision === undefined) return
+    if (!Number.isInteger(snapshotRevision) || snapshotRevision !== this.snapshotRevision) {
+      throw this.throwElementRefStale({
+        expectedSnapshotRevision: snapshotRevision,
+        currentSnapshotRevision: this.snapshotRevision,
+      })
+    }
   }
 
   private ensureOpen(): void {
@@ -3170,12 +3770,27 @@ export class BrowserSession {
 
   private async navigateTab(tab: BrowserTab, url: string): Promise<void> {
     const startCounter = tab.loadStartedCounter
+    const downloadsBefore = this.downloadAttemptCount
     const result = await tab.cdp.send<{ errorText?: string }>(
       'Page.navigate',
       { url },
       this.actionTimeoutMs,
     )
     if (typeof result.errorText === 'string' && result.errorText.length > 0) {
+      if (this.allowDownloads) {
+        const deadline = Date.now() + 350
+        while (this.downloadAttemptCount === downloadsBefore && Date.now() < deadline) {
+          await delay(20)
+        }
+        if (this.downloadAttemptCount > downloadsBefore) {
+          // Chromium reports net::ERR_ABORTED when navigation turns into a
+          // download; the Browser.download* events record it honestly.
+          tab.loading = false
+          tab.error = null
+          this.touch(tab)
+          return
+        }
+      }
       tab.loading = false
       const blocked = tab.error?.startsWith('已阻止') || /ERR_BLOCKED_BY_CLIENT/i.test(result.errorText)
       await this.resetTabToBlank(tab)
@@ -3203,11 +3818,22 @@ export class BrowserSession {
     this.touch(tab)
   }
 
-  private async runAction(input: BrowserSessionAction): Promise<BrowserView> {
+  private async runAction(
+    input: BrowserSessionAction,
+    options: BrowserActionExecutionOptions = {},
+  ): Promise<BrowserActionResult> {
     this.ensureOpen()
     this.checkRevision(input.pageRevision)
+    this.checkSnapshotRevision('snapshotRevision' in input ? input.snapshotRevision : undefined)
     const tab = this.requireActiveTab()
     const client = tab.cdp
+    let resultValue: unknown
+    let hasResult = false
+    let snapshotValue: BrowserSnapshotView | undefined
+    const setResult = (value: unknown): void => {
+      resultValue = value
+      hasResult = true
+    }
     try {
       switch (input.action) {
         case 'navigate': {
@@ -3219,6 +3845,7 @@ export class BrowserSession {
           )
           this.applyNavigationLocalPreviewApproval(resolved.previewOrigin, resolved.url)
           this.pageRevision += 1
+          this.invalidateElementRefs()
           this.error = null
           tab.error = null
           this.selectedElement = null
@@ -3254,6 +3881,7 @@ export class BrowserSession {
           }
           const startCounter = tab.loadStartedCounter
           this.pageRevision += 1
+          this.invalidateElementRefs()
           this.error = null
           tab.error = null
           this.selectedElement = null
@@ -3275,6 +3903,7 @@ export class BrowserSession {
         case 'reload': {
           const startCounter = tab.loadStartedCounter
           this.pageRevision += 1
+          this.invalidateElementRefs()
           this.error = null
           tab.error = null
           this.selectedElement = null
@@ -3288,32 +3917,35 @@ export class BrowserSession {
         }
         case 'click':
         case 'dblclick': {
-          this.validatePoint(input.x, input.y)
+          const point = await this.resolveActionPoint(tab, input, { requireTarget: false })
+          this.validatePoint(point.x, point.y)
           const button = input.button ?? 'left'
           const mask = CLICK_BUTTONS[button]
           this.pageRevision += 1
           this.error = null
-          await client.send('Input.dispatchMouseEvent', {
+          await this.sendInputWithDialogRace(tab, 'Input.dispatchMouseEvent', {
             type: 'mouseMoved',
-            x: input.x,
-            y: input.y,
+            x: point.x,
+            y: point.y,
             button: 'none',
             buttons: 0,
           })
           const counts = input.action === 'dblclick' ? [1, 2] : [1]
           for (const count of counts) {
-            await client.send('Input.dispatchMouseEvent', {
+            if (this.dialogOpen) break
+            await this.sendInputWithDialogRace(tab, 'Input.dispatchMouseEvent', {
               type: 'mousePressed',
-              x: input.x,
-              y: input.y,
+              x: point.x,
+              y: point.y,
               button,
               buttons: mask,
               clickCount: count,
             })
-            await client.send('Input.dispatchMouseEvent', {
+            if (this.dialogOpen) break
+            await this.sendInputWithDialogRace(tab, 'Input.dispatchMouseEvent', {
               type: 'mouseReleased',
-              x: input.x,
-              y: input.y,
+              x: point.x,
+              y: point.y,
               button,
               buttons: 0,
               clickCount: count,
@@ -3387,9 +4019,20 @@ export class BrowserSession {
               { field: 'text', maxLength: BROWSER_MAX_TEXT_LENGTH },
             )
           }
+          if (input.elementRef !== undefined || input.selector !== undefined) {
+            await this.callElementFunction(
+              tab,
+              { elementRef: input.elementRef, selector: input.selector },
+              `function() {
+                if (!this || this.nodeType !== 1) throw new Error('target is not an element');
+                if (typeof this.focus === 'function') this.focus();
+                return true;
+              }`,
+            )
+          }
           this.pageRevision += 1
           this.error = null
-          await client.send('Input.insertText', { text }, this.actionTimeoutMs)
+          await this.sendInputWithDialogRace(tab, 'Input.insertText', { text }, this.actionTimeoutMs)
           await delay(60)
           await this.refreshMetadata(tab)
           this.touch(tab)
@@ -3397,7 +4040,7 @@ export class BrowserSession {
         }
         case 'key':
         case 'shortcut': {
-          const parsed = parseKeyboardShortcut(input.key)
+          const parsed = parseKeyboardShortcut(composeKeyExpression(input.key, input.modifiers))
           this.pageRevision += 1
           this.error = null
           const common = {
@@ -3408,16 +4051,33 @@ export class BrowserSession {
             nativeVirtualKeyCode: parsed.vk,
           }
           if (parsed.text !== undefined) {
-            await client.send('Input.dispatchKeyEvent', {
-              type: 'keyDown',
-              ...common,
-              text: parsed.text,
-              unmodifiedText: parsed.text,
-            })
+            await this.sendInputWithDialogRace(
+              tab,
+              'Input.dispatchKeyEvent',
+              {
+                type: 'keyDown',
+                ...common,
+                text: parsed.text,
+                unmodifiedText: parsed.text,
+              },
+              this.actionTimeoutMs,
+            )
           } else {
-            await client.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...common })
+            await this.sendInputWithDialogRace(
+              tab,
+              'Input.dispatchKeyEvent',
+              { type: 'rawKeyDown', ...common },
+              this.actionTimeoutMs,
+            )
           }
-          await client.send('Input.dispatchKeyEvent', { type: 'keyUp', ...common })
+          if (!this.dialogOpen) {
+            await this.sendInputWithDialogRace(
+              tab,
+              'Input.dispatchKeyEvent',
+              { type: 'keyUp', ...common },
+              this.actionTimeoutMs,
+            )
+          }
           await delay(60)
           await this.refreshMetadata(tab)
           this.touch(tab)
@@ -3431,13 +4091,39 @@ export class BrowserSession {
               field: 'deltaX',
             })
           }
+          const hasTarget = input.elementRef !== undefined || input.selector !== undefined
+          if (hasTarget && deltaX === 0 && deltaY === 0) {
+            await this.callElementFunction(
+              tab,
+              { elementRef: input.elementRef, selector: input.selector },
+              `function() {
+                if (!this || this.nodeType !== 1) throw new Error('target is not an element');
+                this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+                return true;
+              }`,
+            )
+            this.pageRevision += 1
+            this.error = null
+            await delay(40)
+            await this.refreshMetadata(tab)
+            this.touch(tab)
+            break
+          }
           if (deltaX === 0 && deltaY === 0) {
             throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '滚动增量不能同时为 0。', 'Scroll deltas must not both be zero.', {
               field: 'deltaY',
             })
           }
-          const x = input.x ?? Math.round(this.viewport.width / 2)
-          const y = input.y ?? Math.round(this.viewport.height / 2)
+          let x: number
+          let y: number
+          if (hasTarget) {
+            const point = await this.resolveActionPoint(tab, input, { requireTarget: true })
+            x = point.x
+            y = point.y
+          } else {
+            x = input.x ?? Math.round(this.viewport.width / 2)
+            y = input.y ?? Math.round(this.viewport.height / 2)
+          }
           this.validatePoint(x, y)
           this.pageRevision += 1
           this.error = null
@@ -3488,6 +4174,7 @@ export class BrowserSession {
           }
           this.applyNavigationLocalPreviewApproval(resolved.previewOrigin, url)
           this.pageRevision += 1
+          this.invalidateElementRefs()
           this.error = null
           this.selectedElement = null
           this.touch(tab)
@@ -3518,6 +4205,7 @@ export class BrowserSession {
             if (previousTab) await this.stopScreencast(previousTab)
             this.activeTabId = target.tabId
             this.pageRevision += 1
+            this.invalidateElementRefs()
             this.error = null
             this.selectedElement = null
             await this.activateTabTarget(target)
@@ -3575,8 +4263,912 @@ export class BrowserSession {
             }
           }
           this.pageRevision += 1
+          this.invalidateElementRefs()
           this.error = null
           this.touch(tab)
+          break
+        }
+        case 'hover': {
+          const point = await this.resolveActionPoint(tab, input, { requireTarget: false })
+          this.validatePoint(point.x, point.y)
+          this.pageRevision += 1
+          this.error = null
+          await client.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: point.x,
+            y: point.y,
+            button: 'none',
+            buttons: 0,
+          })
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'mouseMove': {
+          this.validatePoint(input.x, input.y)
+          this.pageRevision += 1
+          this.error = null
+          await client.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: input.x,
+            y: input.y,
+            button: 'none',
+            buttons: 0,
+          })
+          await delay(20)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'mouseDown':
+        case 'mouseUp': {
+          this.validatePoint(input.x, input.y)
+          const button = input.button ?? 'left'
+          const mask = CLICK_BUTTONS[button]
+          this.pageRevision += 1
+          this.error = null
+          if (input.action === 'mouseDown') {
+            await client.send('Input.dispatchMouseEvent', {
+              type: 'mousePressed',
+              x: input.x,
+              y: input.y,
+              button,
+              buttons: mask,
+              clickCount: 1,
+            })
+          } else {
+            await client.send('Input.dispatchMouseEvent', {
+              type: 'mouseReleased',
+              x: input.x,
+              y: input.y,
+              button,
+              buttons: 0,
+              clickCount: 1,
+            })
+          }
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'wheel': {
+          const deltaX = input.deltaX ?? 0
+          const deltaY = input.deltaY ?? 0
+          if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '滚动增量必须是数字。', 'Wheel deltas must be finite numbers.', {
+              field: 'deltaX',
+            })
+          }
+          if (deltaX === 0 && deltaY === 0) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '滚动增量不能同时为 0。', 'Wheel deltas must not both be zero.', {
+              field: 'deltaY',
+            })
+          }
+          const x = input.x ?? Math.round(this.viewport.width / 2)
+          const y = input.y ?? Math.round(this.viewport.height / 2)
+          this.validatePoint(x, y)
+          this.pageRevision += 1
+          this.error = null
+          await client.send('Input.dispatchMouseEvent', {
+            type: 'mouseWheel',
+            x,
+            y,
+            deltaX,
+            deltaY,
+            modifiers: 0,
+            pointerType: 'mouse',
+          })
+          await delay(60)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'fill': {
+          await this.callElementFunction(
+            tab,
+            { elementRef: input.elementRef, selector: input.selector },
+            `function(value) {
+              var el = this;
+              if (!el || el.nodeType !== 1) throw new Error('target is not an element');
+              if (typeof el.focus === 'function') el.focus();
+              var text = String(value == null ? '' : value);
+              if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+                var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : (el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype);
+                var descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (descriptor && descriptor.set) descriptor.set.call(el, text); else el.value = text;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return { ok: true };
+              }
+              if (el.isContentEditable) {
+                el.textContent = text;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return { ok: true };
+              }
+              throw new Error('element does not accept text input');
+            }`,
+            [input.value],
+          )
+          this.pageRevision += 1
+          this.error = null
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'clear': {
+          await this.callElementFunction(
+            tab,
+            { elementRef: input.elementRef, selector: input.selector },
+            `function() {
+              var el = this;
+              if (!el || el.nodeType !== 1) throw new Error('target is not an element');
+              if (typeof el.focus === 'function') el.focus();
+              if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+                var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : (el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype);
+                var descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (descriptor && descriptor.set) descriptor.set.call(el, ''); else el.value = '';
+                if (el.tagName === 'SELECT') el.selectedIndex = -1;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return { ok: true };
+              }
+              if (el.isContentEditable) {
+                el.textContent = '';
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                return { ok: true };
+              }
+              throw new Error('element cannot be cleared');
+            }`,
+          )
+          this.pageRevision += 1
+          this.error = null
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'select': {
+          await this.callElementFunction(
+            tab,
+            { elementRef: input.elementRef, selector: input.selector },
+            `function(value) {
+              var el = this;
+              if (!el || el.nodeType !== 1 || el.tagName !== 'SELECT') throw new Error('target is not a select element');
+              if (typeof el.focus === 'function') el.focus();
+              var text = String(value == null ? '' : value);
+              var descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+              if (descriptor && descriptor.set) descriptor.set.call(el, text); else el.value = text;
+              if (el.value !== text) {
+                var matched = false;
+                for (var i = 0; i < el.options.length; i += 1) {
+                  var option = el.options[i];
+                  if (String(option.value) === text || String(option.text) === text) {
+                    el.selectedIndex = i;
+                    matched = true;
+                    break;
+                  }
+                }
+                if (!matched) throw new Error('select option not found: ' + text);
+              }
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              return { ok: true, value: el.value };
+            }`,
+            [input.value],
+          )
+          this.pageRevision += 1
+          this.error = null
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'check':
+        case 'uncheck': {
+          const wanted = input.action === 'check'
+          await this.callElementFunction(
+            tab,
+            { elementRef: input.elementRef, selector: input.selector },
+            `function(wanted) {
+              var el = this;
+              if (!el || el.nodeType !== 1) throw new Error('target is not an element');
+              var type = String(el.tagName === 'INPUT' ? el.type : '').toLowerCase();
+              if (type !== 'checkbox' && type !== 'radio') throw new Error('target is not a checkbox or radio input');
+              if (typeof el.focus === 'function') el.focus();
+              if (el.checked !== Boolean(wanted)) {
+                el.checked = Boolean(wanted);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              return { ok: true, checked: Boolean(el.checked) };
+            }`,
+            [wanted],
+          )
+          this.pageRevision += 1
+          this.error = null
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'focus': {
+          await this.callElementFunction(
+            tab,
+            { elementRef: input.elementRef, selector: input.selector },
+            `function() {
+              var el = this;
+              if (!el || el.nodeType !== 1) throw new Error('target is not an element');
+              if (typeof el.focus !== 'function') throw new Error('target cannot be focused');
+              el.focus();
+              return { ok: true, focused: document.activeElement === el };
+            }`,
+          )
+          this.pageRevision += 1
+          this.error = null
+          await delay(20)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'scrollIntoView': {
+          await this.callElementFunction(
+            tab,
+            { elementRef: input.elementRef, selector: input.selector },
+            `function() {
+              var el = this;
+              if (!el || el.nodeType !== 1) throw new Error('target is not an element');
+              el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+              return true;
+            }`,
+          )
+          this.pageRevision += 1
+          this.error = null
+          await delay(40)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'snapshot': {
+          let snapshotTab = tab
+          if (input.tabId !== undefined) {
+            const requested = this.requireTab(input.tabId)
+            snapshotTab = requested
+          }
+          snapshotValue = await this.buildAccessibilitySnapshot(snapshotTab, {
+            ...(input.depth === undefined ? {} : { depth: input.depth }),
+            ...(input.maxNodes === undefined ? {} : { maxNodes: input.maxNodes }),
+          })
+          this.updatedAt = nowIso()
+          break
+        }
+        case 'get': {
+          const what = input.what
+          if (what === 'url' || what === 'title') {
+            await this.refreshMetadata(tab)
+            setResult({ what, value: what === 'url' ? tab.url : tab.title })
+            break
+          }
+          const target = { elementRef: input.elementRef, selector: input.selector }
+          if (input.elementRef === undefined && input.selector === undefined) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', `get(${what}) 需要 elementRef 或 selector。`, `get(${what}) requires elementRef or selector.`, {
+              field: 'elementRef',
+            })
+          }
+          const valueRaw = await this.callElementFunction(
+            tab,
+            target,
+            `function(what, attr) {
+              var el = this;
+              if (!el || el.nodeType !== 1) throw new Error('target is not an element');
+              if (what === 'text') {
+                var text = typeof el.innerText === 'string' && el.innerText.length > 0 ? el.innerText : String(el.textContent || '');
+                return { ok: true, value: String(text) };
+              }
+              if (what === 'html') return { ok: true, value: String(el.outerHTML || '') };
+              if (what === 'value') {
+                var tag = String(el.tagName || '').toUpperCase();
+                var type = String(el.type || '').toLowerCase();
+                var identity = String(el.name || '') + ' ' + String(el.id || '');
+                if ((tag === 'INPUT' && type === 'password') || /pass|secret|token/i.test(identity)) {
+                  return { ok: true, value: '••••••' };
+                }
+                var v = 'value' in el ? el.value : (el.getAttribute('value') || '');
+                return { ok: true, value: String(v == null ? '' : v) };
+              }
+              if (what === 'attr') {
+                var name = String(attr || '');
+                var raw = el.getAttribute(name);
+                if (raw === null) return { ok: true, value: null };
+                if (/(?:pass(?:word|wd)?|pwd|secret|token|auth(?:orization)?|cookie|session|api[_-]?key|access[_-]?key|credential)/i.test(name)) {
+                  return { ok: true, value: '••••••' };
+                }
+                return { ok: true, value: String(raw) };
+              }
+              throw new Error('unsupported get target: ' + String(what));
+            }`,
+            [what, input.attr ?? ''],
+          )
+          if (input.attr !== undefined && input.attr.length > 0) {
+            // no-op: attr name already validated in schema/runtime helper
+          }
+          const record = valueRaw && typeof valueRaw === 'object' ? (valueRaw as { value?: unknown }) : null
+          let value = record && 'value' in record ? record.value : valueRaw
+          if (what === 'value' && input.attr !== undefined) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'get(value) 不接受 attr 参数。', 'get(value) does not accept attr.', {
+              field: 'attr',
+            })
+          }
+          if (what === 'attr' && (!input.attr || !/^[A-Za-z_:][A-Za-z0-9_:.-]{0,99}$/.test(input.attr))) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'get(attr) 需要合法的属性名。', 'get(attr) requires a valid attribute name.', {
+              field: 'attr',
+            })
+          }
+          if (typeof value === 'string') {
+            value = what === 'text' || what === 'value' || what === 'attr' ? redactSensitiveText(value) : redactSensitiveText(value)
+            if (typeof value === 'string') value = capText(value, what === 'html' ? BROWSER_MAX_TEXT_LENGTH * 3 : BROWSER_MAX_TEXT_LENGTH)
+          }
+          setResult({ what, value: value === undefined ? null : value })
+          break
+        }
+        case 'is': {
+          const target = { elementRef: input.elementRef, selector: input.selector }
+          if (input.elementRef === undefined && input.selector === undefined) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'is 动作需要 elementRef 或 selector。', 'is action requires elementRef or selector.', {
+              field: 'elementRef',
+            })
+          }
+          const valueRaw = await this.callElementFunction(
+            tab,
+            target,
+            `function(what) {
+              var el = this;
+              if (!el || el.nodeType !== 1) return false;
+              if (what === 'visible') {
+                if (typeof el.getBoundingClientRect !== 'function') return false;
+                var rect = el.getBoundingClientRect();
+                var style = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+                if (rect.bottom < 0 || rect.right < 0) return false;
+                if (style && (style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none' || style.opacity === '0')) return false;
+                return true;
+              }
+              if (what === 'enabled') {
+                if (el.disabled === true) return false;
+                if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false;
+                var parent = el.parentElement;
+                while (parent) {
+                  if (parent.disabled === true) return false;
+                  parent = parent.parentElement;
+                }
+                return true;
+              }
+              if (what === 'checked') {
+                if (typeof el.checked === 'boolean') return el.checked;
+                if (el.getAttribute) {
+                  var aria = el.getAttribute('aria-checked');
+                  if (aria === 'true') return true;
+                  if (aria === 'false') return false;
+                }
+                return false;
+              }
+              throw new Error('unsupported is target: ' + String(what));
+            }`,
+            [input.what],
+          )
+          let boolValue = Boolean(valueRaw)
+          if (valueRaw && typeof valueRaw === 'object' && 'value' in (valueRaw as Record<string, unknown>)) {
+            boolValue = Boolean((valueRaw as { value?: unknown }).value)
+          }
+          setResult({ what: input.what, value: boolValue })
+          break
+        }
+        case 'eval': {
+          const expression = typeof input.expression === 'string' ? input.expression : ''
+          if (!expression.trim()) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'eval 表达式不能为空。', 'eval expression must not be empty.', {
+              field: 'expression',
+            })
+          }
+          if (expression.length > BROWSER_EVAL_MAX_EXPRESSION) {
+            throw new BrowserRuntimeError(413, 'REQUEST_TOO_LARGE', `eval 表达式过长（最多 ${BROWSER_EVAL_MAX_EXPRESSION} 字符）。`, `eval expression is too long (maximum ${BROWSER_EVAL_MAX_EXPRESSION} characters).`, {
+              field: 'expression',
+              maxLength: BROWSER_EVAL_MAX_EXPRESSION,
+            })
+          }
+          this.assertScriptableTab(tab)
+          let dialogPending = false
+          let evaluation: { result?: Record<string, unknown>; exceptionDetails?: Record<string, unknown> } = {}
+          try {
+            const raced = await this.sendCommandWithDialogRace<{
+              result?: Record<string, unknown>
+              exceptionDetails?: Record<string, unknown>
+            }>(
+              tab,
+              'Runtime.evaluate',
+              {
+                expression,
+                awaitPromise: input.awaitPromise === true,
+                returnByValue: true,
+                userGesture: true,
+                silent: true,
+              },
+              BROWSER_EVAL_TIMEOUT_MS,
+            )
+            if (raced.kind === 'dialog') {
+              dialogPending = true
+            } else {
+              evaluation = raced.value
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            if (/超时|timeout|timed out/i.test(message)) {
+              throw new BrowserRuntimeError(504, 'INTERNAL_ERROR', `eval 执行超时（${BROWSER_EVAL_TIMEOUT_MS}ms）。`, `eval timed out after ${BROWSER_EVAL_TIMEOUT_MS}ms.`, {
+                field: 'expression',
+                timeoutMs: BROWSER_EVAL_TIMEOUT_MS,
+              })
+            }
+            throw this.wrapCdpError(error, '求值')
+          }
+          if (dialogPending) {
+            this.pageRevision += 1
+            this.error = null
+            setResult({ value: null, type: 'undefined', dialogPending: true })
+            this.touch(tab)
+            break
+          }
+          if (evaluation.exceptionDetails) {
+            const exception = evaluation.exceptionDetails.exception as Record<string, unknown> | undefined
+            const description =
+              typeof exception?.description === 'string'
+                ? exception.description
+                : typeof evaluation.exceptionDetails.text === 'string'
+                  ? evaluation.exceptionDetails.text
+                  : 'evaluation exception'
+            throw new BrowserRuntimeError(
+              400,
+              'VALIDATION_ERROR',
+              `页面求值异常：${capText(redactSensitiveText(description), 500)}`,
+              `Page evaluation threw: ${capText(redactSensitiveText(description), 500)}`,
+              { field: 'expression', stage: 'eval' },
+            )
+          }
+          const remote = evaluation.result ?? {}
+          const remoteType = typeof remote.type === 'string' ? remote.type : 'undefined'
+          let value: unknown
+          if ('value' in remote && remote.value !== undefined) value = remote.value
+          else if (typeof remote.unserializableValue === 'string') value = null
+          else if (remoteType === 'undefined') value = null
+          else if (typeof remote.description === 'string') value = null
+          else value = null
+          let serializedBytes = 0
+          try {
+            serializedBytes = Buffer.byteLength(JSON.stringify({ value }), 'utf8')
+          } catch {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'eval 结果无法序列化为 JSON。', 'eval result is not JSON-serializable.', {
+              field: 'expression',
+            })
+          }
+          if (serializedBytes > BROWSER_EVAL_MAX_RESULT_BYTES) {
+            throw new BrowserRuntimeError(
+              413,
+              'REQUEST_TOO_LARGE',
+              `eval 结果超过 ${BROWSER_EVAL_MAX_RESULT_BYTES} 字节上限。`,
+              `eval result exceeds the ${BROWSER_EVAL_MAX_RESULT_BYTES}-byte limit.`,
+              { maxBytes: BROWSER_EVAL_MAX_RESULT_BYTES, observedBytes: serializedBytes },
+            )
+          }
+          this.pageRevision += 1
+          this.error = null
+          setResult({
+            value,
+            type: remoteType,
+            ...(typeof remote.unserializableValue === 'string' ? { unserializableValue: remote.unserializableValue } : {}),
+          })
+          await delay(20)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'setViewport': {
+          const width = input.width
+          const height = input.height
+          const scale = input.deviceScaleFactor ?? 1
+          if (!Number.isInteger(width) || !Number.isInteger(height) || width < 50 || height < 50 || width > 8192 || height > 8192) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '视口尺寸不合法（允许 50–8192 的整数）。', 'Viewport dimensions are invalid (integers 50–8192 are allowed).', {
+              field: 'width',
+            })
+          }
+          if (!Number.isFinite(scale) || scale < 0.1 || scale > 5) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'deviceScaleFactor 必须在 0.1–5 之间。', 'deviceScaleFactor must be between 0.1 and 5.', {
+              field: 'deviceScaleFactor',
+            })
+          }
+          await client.send(
+            'Emulation.setDeviceMetricsOverride',
+            { width, height, deviceScaleFactor: scale, mobile: false },
+            this.actionTimeoutMs,
+          )
+          try {
+            await client.send('Emulation.setTouchEmulationEnabled', { enabled: false }, 2_000)
+          } catch {
+            // ignore touch reset failures on older builds
+          }
+          this.viewport = { width, height }
+          this.deviceState = null
+          this.pageRevision += 1
+          this.error = null
+          await delay(40)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'screenshot': {
+          setResult({
+            mimeType: 'image/png',
+            revision: this.pageRevision,
+            note: 'Use GET /api/v1/studio/browsers/:bid/screenshot for binary PNG bytes; actions never return inline image data.',
+          })
+          break
+        }
+        case 'setDevice': {
+          const width = input.width ?? this.viewport.width
+          const height = input.height ?? this.viewport.height
+          const scale = input.deviceScaleFactor ?? 1
+          if (!Number.isInteger(width) || !Number.isInteger(height) || width < 50 || height < 50 || width > 8192 || height > 8192) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '设备尺寸不合法（允许 50–8192 的整数）。', 'Device dimensions are invalid (integers 50–8192 are allowed).', {
+              field: 'width',
+            })
+          }
+          if (!Number.isFinite(scale) || scale < 0.1 || scale > 5) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'deviceScaleFactor 必须在 0.1–5 之间。', 'deviceScaleFactor must be between 0.1 and 5.', {
+              field: 'deviceScaleFactor',
+            })
+          }
+          if (input.name !== undefined && (input.name.length > 100 || /[\u0000-\u001f\u007f]/.test(input.name))) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '设备名称不合法。', 'Device name is invalid.', { field: 'name' })
+          }
+          if (input.userAgent !== undefined && (input.userAgent.length > 1_000 || /[\u0000-\u001f\u007f]/.test(input.userAgent))) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'userAgent 不合法。', 'userAgent is invalid.', { field: 'userAgent' })
+          }
+          const isMobile = input.isMobile === true
+          const hasTouch = input.hasTouch === true
+          try {
+            for (const targetTab of [...this.tabs.values()]) {
+              if (targetTab.closing) continue
+              await targetTab.cdp.send(
+                'Emulation.setDeviceMetricsOverride',
+                {
+                  width,
+                  height,
+                  deviceScaleFactor: scale,
+                  mobile: isMobile,
+                  screenWidth: width,
+                  screenHeight: height,
+                },
+                this.actionTimeoutMs,
+              )
+              await targetTab.cdp.send(
+                'Emulation.setTouchEmulationEnabled',
+                { enabled: hasTouch, ...(hasTouch ? { maxTouchPoints: 1 } : {}) },
+                this.actionTimeoutMs,
+              )
+              if (input.userAgent !== undefined) {
+                await targetTab.cdp.send(
+                  'Emulation.setUserAgentOverride',
+                  { userAgent: input.userAgent },
+                  this.actionTimeoutMs,
+                )
+              }
+            }
+          } catch (error) {
+            throw this.wrapCdpError(error, '设备模拟')
+          }
+          this.viewport = { width, height }
+          this.deviceState = {
+            name: input.name !== undefined && input.name.trim() ? input.name.trim() : null,
+            width,
+            height,
+            deviceScaleFactor: scale,
+            isMobile,
+            hasTouch,
+            userAgent:
+              input.userAgent !== undefined
+                ? input.userAgent.trim()
+                  ? input.userAgent
+                  : null
+                : this.deviceState?.userAgent ?? null,
+          }
+          this.pageRevision += 1
+          this.error = null
+          await delay(50)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'setOffline': {
+          if (typeof input.offline !== 'boolean') {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'setOffline 需要布尔值 offline。', 'setOffline requires a boolean offline flag.', {
+              field: 'offline',
+            })
+          }
+          const offline = input.offline
+          try {
+            for (const targetTab of [...this.tabs.values()]) {
+              if (targetTab.closing) continue
+              await targetTab.cdp.send(
+                'Network.emulateNetworkConditions',
+                {
+                  offline,
+                  latency: 0,
+                  downloadThroughput: offline ? 0 : -1,
+                  uploadThroughput: offline ? 0 : -1,
+                },
+                this.actionTimeoutMs,
+              )
+            }
+          } catch (error) {
+            throw this.wrapCdpError(error, '网络模拟')
+          }
+          this.offlineState = offline
+          this.pageRevision += 1
+          this.error = null
+          await delay(40)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'setHeaders': {
+          if (!input.headers || typeof input.headers !== 'object' || Array.isArray(input.headers)) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'setHeaders 需要字符串映射 headers。', 'setHeaders requires a string map of headers.', {
+              field: 'headers',
+            })
+          }
+          const entries = Object.entries(input.headers)
+          if (entries.length > BROWSER_MAX_HEADERS) {
+            throw new BrowserRuntimeError(
+              400,
+              'VALIDATION_ERROR',
+              `请求头数量最多 ${BROWSER_MAX_HEADERS} 个。`,
+              `At most ${BROWSER_MAX_HEADERS} request headers are allowed.`,
+              { field: 'headers', maxHeaders: BROWSER_MAX_HEADERS },
+            )
+          }
+          const sanitizedHeaders: Record<string, string> = {}
+          const headerNamePattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+          for (const [name, value] of entries) {
+            if (
+              typeof name !== 'string' ||
+              name.length === 0 ||
+              name.length > 200 ||
+              !headerNamePattern.test(name) ||
+              typeof value !== 'string' ||
+              value.length > 2_000 ||
+              /[\r\n\u0000]/.test(value)
+            ) {
+              throw new BrowserRuntimeError(
+                400,
+                'VALIDATION_ERROR',
+                '请求头名称或值不合法（禁止换行/控制字符）。',
+                'A header name or value is invalid (CR/LF and control characters are forbidden).',
+                { field: 'headers' },
+              )
+            }
+            sanitizedHeaders[name] = value
+          }
+          try {
+            for (const targetTab of [...this.tabs.values()]) {
+              if (targetTab.closing) continue
+              await targetTab.cdp.send(
+                'Network.setExtraHTTPHeaders',
+                { headers: sanitizedHeaders },
+                this.actionTimeoutMs,
+              )
+            }
+          } catch {
+            // Do not echo header values in error details.
+            throw new BrowserRuntimeError(
+              400,
+              'VALIDATION_ERROR',
+              '请求头设置失败：请检查头名称与值是否合法。',
+              'Failed to set extra HTTP headers; check the header names and values.',
+              { browserId: this.id, stage: 'headers' },
+            )
+          }
+          this.extraHeaders = sanitizedHeaders
+          this.pageRevision += 1
+          this.error = null
+          await delay(20)
+          this.touch(tab)
+          break
+        }
+        case 'setMedia': {
+          const colorScheme = input.colorScheme
+          const reducedMotion = input.reducedMotion
+          if (
+            colorScheme !== undefined &&
+            colorScheme !== 'light' &&
+            colorScheme !== 'dark' &&
+            colorScheme !== 'no-preference'
+          ) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'colorScheme 不合法。', 'colorScheme is invalid.', {
+              field: 'colorScheme',
+            })
+          }
+          if (
+            reducedMotion !== undefined &&
+            reducedMotion !== 'reduce' &&
+            reducedMotion !== 'no-preference'
+          ) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'reducedMotion 不合法。', 'reducedMotion is invalid.', {
+              field: 'reducedMotion',
+            })
+          }
+          this.emulatedMedia = {
+            ...(colorScheme === undefined ? {} : { colorScheme }),
+            ...(reducedMotion === undefined ? {} : { reducedMotion }),
+          }
+          try {
+            for (const targetTab of [...this.tabs.values()]) {
+              if (targetTab.closing) continue
+              await targetTab.cdp.send(
+                'Emulation.setEmulatedMedia',
+                { features: this.mediaFeatures() },
+                this.actionTimeoutMs,
+              )
+            }
+          } catch (error) {
+            throw this.wrapCdpError(error, '媒体模拟')
+          }
+          this.pageRevision += 1
+          this.error = null
+          await delay(30)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'storageLocalGet': {
+          setResult(await this.storageAction(tab, 'local', 'get', input.key))
+          break
+        }
+        case 'storageLocalSet': {
+          const stored = await this.storageAction(tab, 'local', 'set', input.key, input.value)
+          this.pageRevision += 1
+          this.error = null
+          setResult(stored)
+          this.touch(tab)
+          break
+        }
+        case 'storageLocalClear': {
+          const cleared = await this.storageAction(tab, 'local', 'clear')
+          this.pageRevision += 1
+          this.error = null
+          setResult(cleared)
+          this.touch(tab)
+          break
+        }
+        case 'storageSessionGet': {
+          setResult(await this.storageAction(tab, 'session', 'get', input.key))
+          break
+        }
+        case 'storageSessionSet': {
+          const stored = await this.storageAction(tab, 'session', 'set', input.key, input.value)
+          this.pageRevision += 1
+          this.error = null
+          setResult(stored)
+          this.touch(tab)
+          break
+        }
+        case 'storageSessionClear': {
+          const cleared = await this.storageAction(tab, 'session', 'clear')
+          this.pageRevision += 1
+          this.error = null
+          setResult(cleared)
+          this.touch(tab)
+          break
+        }
+        case 'dialogRespond': {
+          if (typeof input.accept !== 'boolean') {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'dialogRespond 需要布尔值 accept。', 'dialogRespond requires a boolean accept.', {
+              field: 'accept',
+            })
+          }
+          if (
+            input.promptText !== undefined &&
+            (typeof input.promptText !== 'string' || input.promptText.length > 4_000)
+          ) {
+            throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'promptText 不合法。', 'promptText is invalid.', {
+              field: 'promptText',
+            })
+          }
+          let index = this.dialogQueue.findIndex((entry) => entry.tabId === tab.tabId)
+          if (index < 0) {
+            await delay(60)
+            index = this.dialogQueue.findIndex((entry) => entry.tabId === tab.tabId)
+          }
+          if (index < 0) {
+            setResult({ handled: false, accept: input.accept, reason: 'no-dialog' })
+            break
+          }
+          const entry = this.dialogQueue[index]!
+          try {
+            await client.send(
+              'Page.handleJavaScriptDialog',
+              {
+                accept: input.accept,
+                ...(input.accept && input.promptText !== undefined ? { promptText: input.promptText } : {}),
+              },
+              this.actionTimeoutMs,
+            )
+          } catch {
+            this.dialogQueue.splice(index, 1)
+            this.dialogOpen = this.dialogQueue.length > 0
+            throw new BrowserRuntimeError(
+              409,
+              'INVALID_STATE_TRANSITION',
+              '对话框已关闭或无法响应。',
+              'The dialog was already closed or could not be handled.',
+              { browserId: this.id, tabId: tab.tabId },
+            )
+          }
+          this.dialogQueue.splice(index, 1)
+          this.dialogOpen = this.dialogQueue.length > 0
+          this.pageRevision += 1
+          this.error = null
+          setResult({
+            handled: true,
+            accept: input.accept,
+            dialogType: entry.type,
+            message: entry.message,
+          })
+          await delay(50)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          break
+        }
+        case 'upload': {
+          const target = { elementRef: input.elementRef, selector: input.selector }
+          this.validateElementTarget(target)
+          const validated = this.validateUploadPaths(input.paths, options.allowedUploadRoots)
+          const backendNodeId = await this.resolveElementBackendNodeId(tab, target)
+          try {
+            await client.send(
+              'DOM.setFileInputFiles',
+              { files: validated.paths, backendNodeId },
+              this.actionTimeoutMs,
+            )
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            const notFileInput = /file input|not.*input|Node is not/i.test(message)
+            throw new BrowserRuntimeError(
+              notFileInput ? 400 : 502,
+              notFileInput ? 'VALIDATION_ERROR' : 'INTERNAL_ERROR',
+              notFileInput ? '目标元素不是文件输入框。' : '上传文件设置失败。',
+              notFileInput ? 'The target element is not a file input.' : 'Failed to attach files to the target element.',
+              { browserId: this.id, tabId: tab.tabId, stage: 'upload' },
+            )
+          }
+          this.pageRevision += 1
+          this.error = null
+          await delay(60)
+          await this.refreshMetadata(tab)
+          this.touch(tab)
+          setResult({ uploaded: validated.paths.length, names: validated.names, bytes: validated.totalBytes })
+          break
+        }
+        case 'download': {
+          const enabled = this.allowDownloads && Boolean(this.downloadDir)
+          setResult({
+            enabled,
+            policy: enabled ? 'controlled-directory' : 'deny',
+            ...(enabled
+              ? {
+                  listEndpoint: 'GET /api/v1/studio/browsers/:bid/downloads',
+                  note: 'Downloads are saved to the app-controlled download directory and are never auto-opened.',
+                }
+              : { note: 'Downloads are blocked for this session.' }),
+          })
           break
         }
         default: {
@@ -3589,7 +5181,1065 @@ export class BrowserSession {
       if (error instanceof BrowserRuntimeError) throw error
       throw this.wrapCdpError(error, '操作')
     }
-    return this.publicView()
+    return {
+      view: this.publicView(),
+      ...(hasResult ? { result: resultValue } : {}),
+      ...(snapshotValue ? { snapshot: snapshotValue } : {}),
+    }
+  }
+
+  private validateElementTarget(
+    target: { elementRef?: string; selector?: string },
+  ): { kind: 'ref'; elementRef: string } | { kind: 'selector'; selector: string } {
+    const hasRef = target.elementRef !== undefined
+    const hasSelector = target.selector !== undefined
+    if (hasRef && hasSelector) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        'elementRef 与 selector 不能同时提供。',
+        'elementRef and selector cannot both be provided.',
+        { field: 'selector' },
+      )
+    }
+    if (!hasRef && !hasSelector) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        '该动作需要 elementRef 或 selector。',
+        'This action requires elementRef or selector.',
+        { field: 'elementRef' },
+      )
+    }
+    if (hasRef) {
+      const ref = typeof target.elementRef === 'string' ? target.elementRef.trim() : ''
+      if (!/^@e\d{1,7}$/.test(ref)) {
+        throw this.throwElementRefStale({ elementRef: target.elementRef ?? null, reason: 'malformed-element-ref' })
+      }
+      return { kind: 'ref', elementRef: ref }
+    }
+    const selector = typeof target.selector === 'string' ? target.selector.trim() : ''
+    if (!selector || selector.length > BROWSER_MAX_SELECTOR_LENGTH || /[\u0000-\u001f\u007f]/.test(selector)) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        `selector 必须为 1–${BROWSER_MAX_SELECTOR_LENGTH} 个非控制字符。`,
+        `selector must be 1–${BROWSER_MAX_SELECTOR_LENGTH} characters without control characters.`,
+        { field: 'selector' },
+      )
+    }
+    return { kind: 'selector', selector }
+  }
+
+  private assertScriptableTab(tab: BrowserTab): void {
+    if (tab.closing || this.closing) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '浏览器页面正在关闭，无法执行元素或脚本操作。',
+        'The browser page is closing and cannot run element or script operations.',
+        { browserId: this.id, tabId: tab.tabId },
+      )
+    }
+    const lower = tab.url.trim().toLowerCase()
+    if (lower === 'about:blank') return
+    if (!isAllowedRuntimeUrl(tab.url, this.effectiveUrlPolicy())) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '当前页面来源不允许执行元素操作或脚本求值（仅允许受策略许可的 http/https 页面与 about:blank）。',
+        'The current page origin does not allow element operations or script evaluation (only policy-approved http/https pages and about:blank are allowed).',
+        { browserId: this.id, tabId: tab.tabId, url: capText(tab.url, 300) },
+      )
+    }
+  }
+
+  private async releaseElementObject(tab: BrowserTab, objectId: string): Promise<void> {
+    try {
+      await tab.cdp.send('Runtime.releaseObject', { objectId }, 1_500)
+    } catch {
+      // ignore release failures; the connection closes with the tab
+    }
+  }
+
+  private async resolveElementObjectId(
+    tab: BrowserTab,
+    target: { elementRef?: string; selector?: string },
+  ): Promise<string> {
+    const spec = this.validateElementTarget(target)
+    this.assertScriptableTab(tab)
+    const cdp = tab.cdp
+    if (spec.kind === 'ref') {
+      const info = this.elementRefs.get(spec.elementRef)
+      if (!info || info.revision !== this.snapshotRevision || info.tabId !== tab.tabId) {
+        throw this.throwElementRefStale({
+          elementRef: spec.elementRef,
+          hint: 'Call snapshot / GET /snapshot again, then retry using refs from the new snapshotRevision.',
+        })
+      }
+      let resolved: { object?: { objectId?: string } }
+      try {
+        resolved = await cdp.send<{ object?: { objectId?: string } }>(
+          'DOM.resolveNode',
+          { backendNodeId: info.backendNodeId },
+          this.actionTimeoutMs,
+        )
+      } catch {
+        throw this.throwElementRefStale({
+          elementRef: spec.elementRef,
+          reason: 'backend-node-missing',
+          hint: 'Call snapshot / GET /snapshot again, then retry using refs from the new snapshotRevision.',
+        })
+      }
+      const objectId = resolved.object?.objectId
+      if (!objectId) {
+        throw this.throwElementRefStale({
+          elementRef: spec.elementRef,
+          reason: 'element-not-found',
+          hint: 'Call snapshot / GET /snapshot again, then retry using refs from the new snapshotRevision.',
+        })
+      }
+      return objectId
+    }
+    let doc: { root?: { nodeId?: number } }
+    try {
+      doc = await cdp.send<{ root?: { nodeId?: number } }>(
+        'DOM.getDocument',
+        { depth: 0, pierce: false },
+        this.actionTimeoutMs,
+      )
+    } catch (error) {
+      throw this.wrapCdpError(error, '元素定位')
+    }
+    const rootId = doc.root?.nodeId
+    if (!rootId) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '当前页面文档尚未就绪，无法使用 selector。',
+        'The current page document is not ready for selector queries.',
+        { browserId: this.id, tabId: tab.tabId },
+      )
+    }
+    let found: { nodeId?: number }
+    try {
+      found = await cdp.send<{ nodeId?: number }>(
+        'DOM.querySelector',
+        { nodeId: rootId, selector: spec.selector },
+        this.actionTimeoutMs,
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        `selector 不合法：${capText(message, 300)}`,
+        `Invalid selector: ${capText(message, 300)}`,
+        { field: 'selector', selector: capText(spec.selector, 200) },
+      )
+    }
+    const nodeId = found.nodeId
+    if (!nodeId) {
+      throw new BrowserRuntimeError(
+        404,
+        'RESOURCE_NOT_FOUND',
+        `selector 未匹配到任何元素：${capText(spec.selector, 200)}`,
+        'The selector did not match any element.',
+        { field: 'selector', selector: capText(spec.selector, 200) },
+      )
+    }
+    const resolved = await cdp.send<{ object?: { objectId?: string } }>(
+      'DOM.resolveNode',
+      { nodeId },
+      this.actionTimeoutMs,
+    )
+    const objectId = resolved.object?.objectId
+    if (!objectId) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '无法解析 selector 匹配到的元素。',
+        'The selector matched an element that could not be resolved.',
+        { field: 'selector' },
+      )
+    }
+    return objectId
+  }
+
+  private async callElementFunction(
+    tab: BrowserTab,
+    target: { elementRef?: string; selector?: string },
+    functionDeclaration: string,
+    args: unknown[] = [],
+  ): Promise<unknown> {
+    const objectId = await this.resolveElementObjectId(tab, target)
+    try {
+      let response: {
+        result?: { value?: unknown }
+        exceptionDetails?: { text?: string; exception?: { description?: string } }
+      }
+      try {
+        response = await tab.cdp.send<{
+          result?: { value?: unknown }
+          exceptionDetails?: { text?: string; exception?: { description?: string } }
+        }>(
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            functionDeclaration,
+            arguments: args.map((value) => ({ value: value === undefined ? null : value })),
+            returnByValue: true,
+            userGesture: true,
+            silent: true,
+          },
+          this.actionTimeoutMs,
+        )
+      } catch (error) {
+        throw this.wrapCdpError(error, '元素操作')
+      }
+      if (response.exceptionDetails) {
+        const rawDescription =
+          typeof response.exceptionDetails.exception?.description === 'string'
+            ? response.exceptionDetails.exception.description
+            : typeof response.exceptionDetails.text === 'string'
+              ? response.exceptionDetails.text
+              : 'element operation failed'
+        const description = capText(redactSensitiveText(rawDescription), 400)
+        throw new BrowserRuntimeError(
+          400,
+          'VALIDATION_ERROR',
+          `元素操作失败：${description}`,
+          `Element operation failed: ${description}`,
+          { browserId: this.id, tabId: tab.tabId, stage: 'element' },
+        )
+      }
+      return response.result?.value
+    } finally {
+      await this.releaseElementObject(tab, objectId)
+    }
+  }
+
+  private async resolveElementBackendNodeId(
+    tab: BrowserTab,
+    target: { elementRef?: string; selector?: string },
+  ): Promise<number> {
+    const spec = this.validateElementTarget(target)
+    this.assertScriptableTab(tab)
+    if (spec.kind === 'ref') {
+      const info = this.elementRefs.get(spec.elementRef)
+      if (!info || info.revision !== this.snapshotRevision || info.tabId !== tab.tabId) {
+        throw this.throwElementRefStale({
+          elementRef: spec.elementRef,
+          hint: 'Call snapshot / GET /snapshot again, then retry using refs from the new snapshotRevision.',
+        })
+      }
+      return info.backendNodeId
+    }
+    const objectId = await this.resolveElementObjectId(tab, target)
+    try {
+      const described = await tab.cdp.send<{ node?: { backendNodeId?: number } }>(
+        'DOM.describeNode',
+        { objectId, depth: 0 },
+        this.actionTimeoutMs,
+      )
+      const backendNodeId = described.node?.backendNodeId
+      if (typeof backendNodeId !== 'number' || backendNodeId <= 0) {
+        throw new BrowserRuntimeError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '无法解析 selector 匹配元素的节点标识。',
+          'Unable to resolve a backend node id for the selector target.',
+          { field: 'selector' },
+        )
+      }
+      return backendNodeId
+    } catch (error) {
+      if (error instanceof BrowserRuntimeError) throw error
+      throw this.wrapCdpError(error, '元素定位')
+    } finally {
+      await this.releaseElementObject(tab, objectId)
+    }
+  }
+
+  private async backendNodeCenter(tab: BrowserTab, backendNodeId: number): Promise<{ x: number; y: number }> {
+    const cdp = tab.cdp
+    try {
+      await cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }, Math.min(this.actionTimeoutMs, 2_000))
+    } catch {
+      // best effort; some nodes may already be visible
+    }
+    await delay(25)
+    let box: { x: number; y: number; width: number; height: number } | null = null
+    try {
+      const model = await cdp.send<{ model?: { border?: number[]; content?: number[]; padding?: number[] } }>(
+        'DOM.getBoxModel',
+        { backendNodeId },
+        Math.min(this.actionTimeoutMs, 3_000),
+      )
+      const quad = model.model?.border ?? model.model?.content ?? model.model?.padding
+      if (Array.isArray(quad) && quad.length >= 8) {
+        const xs = [quad[0], quad[2], quad[4], quad[6]].map((value) => Number(value)).filter((value) => Number.isFinite(value))
+        const ys = [quad[1], quad[3], quad[5], quad[7]].map((value) => Number(value)).filter((value) => Number.isFinite(value))
+        if (xs.length >= 4 && ys.length >= 4) {
+          const minX = Math.min(...xs)
+          const maxX = Math.max(...xs)
+          const minY = Math.min(...ys)
+          const maxY = Math.max(...ys)
+          box = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+        }
+      }
+    } catch {
+      // fall back to Runtime.callFunctionOn rect measurement below
+    }
+    if (!box) {
+      try {
+        const resolved = await cdp.send<{ object?: { objectId?: string } }>(
+          'DOM.resolveNode',
+          { backendNodeId },
+          this.actionTimeoutMs,
+        )
+        const objectId = resolved.object?.objectId
+        if (objectId) {
+          try {
+            const measured = await cdp.send<{ result?: { value?: unknown } }>(
+              'Runtime.callFunctionOn',
+              {
+                objectId,
+                returnByValue: true,
+                silent: true,
+                functionDeclaration: `function() {
+                  if (!this || this.nodeType !== 1) return null;
+                  this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+                  var rect = this.getBoundingClientRect();
+                  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+                }`,
+              },
+              this.actionTimeoutMs,
+            )
+            const value = measured.result?.value as Record<string, unknown> | null
+            if (value && typeof value === 'object') {
+              const x = Number(value.x)
+              const y = Number(value.y)
+              const width = Number(value.width)
+              const height = Number(value.height)
+              if ([x, y, width, height].every((entry) => Number.isFinite(entry))) {
+                box = { x, y, width, height }
+              }
+            }
+          } finally {
+            await this.releaseElementObject(tab, objectId)
+          }
+        }
+      } catch {
+        // box remains null and surfaces as not interactable
+      }
+    }
+    if (
+      box &&
+      (box.x >= this.viewport.width ||
+        box.y >= this.viewport.height ||
+        box.x + box.width <= 0 ||
+        box.y + box.height <= 0)
+    ) {
+      // The box model says the element is fully outside the current viewport;
+      // try an in-page scrollIntoView to bring it into view, then remeasure.
+      try {
+        const resolved = await cdp.send<{ object?: { objectId?: string } }>(
+          'DOM.resolveNode',
+          { backendNodeId },
+          this.actionTimeoutMs,
+        )
+        const objectId = resolved.object?.objectId
+        if (objectId) {
+          try {
+            const measured = await cdp.send<{ result?: { value?: unknown } }>(
+              'Runtime.callFunctionOn',
+              {
+                objectId,
+                returnByValue: true,
+                silent: true,
+                functionDeclaration: `function() {
+                  if (!this || this.nodeType !== 1) return null;
+                  this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+                  var rect = this.getBoundingClientRect();
+                  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+                }`,
+              },
+              this.actionTimeoutMs,
+            )
+            const value = measured.result?.value as Record<string, unknown> | null
+            if (value && typeof value === 'object') {
+              const x = Number(value.x)
+              const y = Number(value.y)
+              const width = Number(value.width)
+              const height = Number(value.height)
+              if ([x, y, width, height].every((entry) => Number.isFinite(entry))) {
+                box = { x, y, width, height }
+              }
+            }
+          } finally {
+            await this.releaseElementObject(tab, objectId)
+          }
+        }
+      } catch {
+        // keep the original box; it will surface as outside the viewport
+      }
+      await delay(25)
+    }
+    if (!box || !(box.width > 0) || !(box.height > 0)) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '元素不可见或尺寸为 0，无法计算交互坐标。',
+        'The element is not visible or has zero size, so no interaction point can be computed.',
+        { browserId: this.id, tabId: tab.tabId },
+      )
+    }
+    const left = Math.max(0, box.x)
+    const right = Math.min(this.viewport.width, box.x + box.width)
+    const top = Math.max(0, box.y)
+    const bottom = Math.min(this.viewport.height, box.y + box.height)
+    if (right <= left || bottom <= top) {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '元素不在当前视口内，无法计算交互坐标。',
+        'The element is outside the current viewport.',
+        { browserId: this.id, tabId: tab.tabId, bounds: box, viewport: this.viewport },
+      )
+    }
+    const center = {
+      x: Math.round(((left + right) / 2) * 100) / 100,
+      y: Math.round(((top + bottom) / 2) * 100) / 100,
+    }
+    try {
+      this.validatePoint(center.x, center.y)
+    } catch {
+      throw new BrowserRuntimeError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '元素不在当前视口内，无法计算交互坐标。',
+        'The element is outside the current viewport.',
+        { browserId: this.id, tabId: tab.tabId, bounds: box, viewport: this.viewport },
+      )
+    }
+    return center
+  }
+
+  private async resolveActionPoint(
+    tab: BrowserTab,
+    input: { x?: number; y?: number; elementRef?: string; selector?: string },
+    options: { requireTarget?: boolean } = {},
+  ): Promise<{ x: number; y: number }> {
+    const hasTarget = input.elementRef !== undefined || input.selector !== undefined
+    if (hasTarget) {
+      if (input.x !== undefined || input.y !== undefined) {
+        throw new BrowserRuntimeError(
+          400,
+          'VALIDATION_ERROR',
+          'elementRef/selector 不能与 x,y 坐标同时提供。',
+          'elementRef/selector cannot be combined with x/y coordinates.',
+          { field: 'elementRef' },
+        )
+      }
+      const backendNodeId = await this.resolveElementBackendNodeId(tab, {
+        elementRef: input.elementRef,
+        selector: input.selector,
+      })
+      return this.backendNodeCenter(tab, backendNodeId)
+    }
+    if (input.x === undefined || input.y === undefined) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        options.requireTarget ? '需要提供 elementRef/selector 或 x,y 坐标。' : '需要提供 x 与 y 坐标。',
+        options.requireTarget ? 'Provide elementRef/selector or x/y coordinates.' : 'Both x and y coordinates are required.',
+        { field: 'x' },
+      )
+    }
+    if (typeof input.x !== 'number' || typeof input.y !== 'number' || !Number.isFinite(input.x) || !Number.isFinite(input.y)) {
+      throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '坐标必须是有限数字。', 'Coordinates must be finite numbers.', {
+        field: 'x',
+      })
+    }
+    return { x: input.x, y: input.y }
+  }
+
+  private collectTreeRefs(nodes: BrowserSnapshotNode[], out: Set<string>): void {
+    for (const node of nodes) {
+      out.add(node.ref)
+      this.collectTreeRefs(node.children, out)
+    }
+  }
+
+  private trimLastSnapshotNode(nodes: BrowserSnapshotNode[]): boolean {
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const node = nodes[index]!
+      if (node.children.length > 0 && this.trimLastSnapshotNode(node.children)) return true
+      nodes.splice(index, 1)
+      return true
+    }
+    return false
+  }
+
+  private async buildAccessibilitySnapshot(
+    tab: BrowserTab,
+    options: { depth?: number; maxNodes?: number } = {},
+  ): Promise<BrowserSnapshotView> {
+    this.assertScriptableTab(tab)
+    const depthLimit =
+      typeof options.depth === 'number' && Number.isFinite(options.depth)
+        ? Math.max(1, Math.min(BROWSER_SNAPSHOT_DEFAULT_DEPTH, Math.trunc(options.depth)))
+        : BROWSER_SNAPSHOT_DEFAULT_DEPTH
+    const maxNodes =
+      typeof options.maxNodes === 'number' && Number.isFinite(options.maxNodes)
+        ? Math.max(1, Math.min(BROWSER_SNAPSHOT_DEFAULT_MAX_NODES, Math.trunc(options.maxNodes)))
+        : BROWSER_SNAPSHOT_DEFAULT_MAX_NODES
+    const cdp = tab.cdp
+    try {
+      await cdp.send('Accessibility.enable', {}, Math.min(this.actionTimeoutMs, 2_000))
+    } catch {
+      // getFullAXTree works without explicit enable in many Chromium builds.
+    }
+    let response: { nodes?: unknown[] }
+    try {
+      response = await cdp.send<{ nodes?: unknown[] }>('Accessibility.getFullAXTree', {}, this.actionTimeoutMs)
+    } catch (error) {
+      throw this.wrapCdpError(error, '获取可访问性树')
+    }
+    const rawNodes = Array.isArray(response.nodes) ? response.nodes : []
+    const byId = new Map<string, any>()
+    const hasParent = new Set<string>()
+    for (const raw of rawNodes) {
+      if (!raw || typeof raw !== 'object') continue
+      const node = raw as Record<string, any>
+      if (typeof node.nodeId !== 'string') continue
+      byId.set(node.nodeId, node)
+      if (Array.isArray(node.childIds)) {
+        for (const childId of node.childIds) {
+          if (typeof childId === 'string') hasParent.add(childId)
+        }
+      }
+    }
+    const roots = rawNodes
+      .filter((raw): raw is Record<string, any> => Boolean(raw) && typeof raw === 'object')
+      .filter((node) => typeof node.nodeId === 'string' && !hasParent.has(node.nodeId))
+
+    const newRevision = this.snapshotRevision + 1
+    let nodeCount = 0
+    // Refs are monotonic across snapshots within a session, so a ref from an
+    // older snapshot can never accidentally alias a new element after DOM
+    // changes (even when the caller did not pass snapshotRevision).
+    let refCounter = this.nextRefNumber - 1
+    let truncated = false
+    let depthTruncated = false
+    const includedRefInfo = new Map<string, { backendNodeId: number }>()
+
+    const buildChildrenOf = (rawNode: Record<string, any>, childDepth: number, out: BrowserSnapshotNode[]): void => {
+      const childIds: unknown[] = Array.isArray(rawNode.childIds) ? rawNode.childIds : []
+      for (const childId of childIds) {
+        if (nodeCount >= maxNodes) {
+          truncated = true
+          return
+        }
+        if (typeof childId !== 'string') continue
+        const child = byId.get(childId)
+        if (!child) continue
+        if (child.ignored === true) {
+          buildChildrenOf(child, childDepth, out)
+          continue
+        }
+        if (childDepth > depthLimit) {
+          depthTruncated = true
+          truncated = true
+          continue
+        }
+        const built = buildNode(child, childDepth)
+        if (built) out.push(built)
+      }
+    }
+
+    const buildNode = (raw: Record<string, any>, depth: number): BrowserSnapshotNode | null => {
+      if (nodeCount >= maxNodes) {
+        truncated = true
+        return null
+      }
+      const roleValue = typeof raw.role?.value === 'string' ? raw.role.value.trim() : ''
+      const role = roleValue ? roleValue.slice(0, 64) : 'generic'
+      nodeCount += 1
+      refCounter += 1
+      const ref = `@e${refCounter}`
+      const props = new Map<string, unknown>()
+      if (Array.isArray(raw.properties)) {
+        for (const property of raw.properties) {
+          if (property && typeof property.name === 'string') {
+            props.set(property.name, property.value?.value)
+          }
+        }
+      }
+      const nameValue = typeof raw.name?.value === 'string' ? raw.name.value : ''
+      const descriptionValue = typeof raw.description?.value === 'string' ? raw.description.value : ''
+      const rawValue = raw.value?.value
+      let checked: boolean | 'mixed' | null = null
+      const checkedProp = props.get('checked')
+      if (checkedProp === true || checkedProp === 'true') checked = true
+      else if (checkedProp === 'mixed') checked = 'mixed'
+      else if (checkedProp === false || checkedProp === 'false') checked = false
+      const backendNodeId =
+        typeof raw.backendDOMNodeId === 'number' && Number.isInteger(raw.backendDOMNodeId) && raw.backendDOMNodeId > 0
+          ? raw.backendDOMNodeId
+          : null
+      const node: BrowserSnapshotNode = {
+        ref,
+        role,
+        name: capText(nameValue, 500),
+        value: rawValue === undefined || rawValue === null ? null : capText(String(rawValue), 500),
+        description: descriptionValue ? capText(descriptionValue, 500) : null,
+        bounds: null,
+        disabled: props.get('disabled') === true,
+        checked,
+        focused: props.get('focused') === true,
+        children: [],
+      }
+      if (backendNodeId) includedRefInfo.set(ref, { backendNodeId })
+      buildChildrenOf(raw, depth + 1, node.children)
+      return node
+    }
+
+    const rootNodes: BrowserSnapshotNode[] = []
+    for (const raw of roots) {
+      if (nodeCount >= maxNodes) {
+        truncated = true
+        break
+      }
+      if (raw.ignored === true) {
+        buildChildrenOf(raw, 0, rootNodes)
+        continue
+      }
+      const built = buildNode(raw, 0)
+      if (built) rootNodes.push(built)
+    }
+
+    // Resolve viewport bounds for included DOM-backed nodes (bounded lookup).
+    if (rootNodes.length > 0) {
+      const boundsByBackend = new Map<number, BrowserSnapshotBounds>()
+      const backendIds = [...new Set([...includedRefInfo.values()].map((entry) => entry.backendNodeId))].slice(0, 300)
+      const fetchBounds = async (backendNodeId: number): Promise<void> => {
+        try {
+          const model = await cdp.send<{ model?: { border?: number[]; content?: number[]; padding?: number[] } }>(
+            'DOM.getBoxModel',
+            { backendNodeId },
+            Math.min(this.actionTimeoutMs, 1_200),
+          )
+          const quad = model.model?.border ?? model.model?.content ?? model.model?.padding
+          if (!Array.isArray(quad) || quad.length < 8) return
+          const xs = [quad[0], quad[2], quad[4], quad[6]].map((value) => Number(value)).filter((value) => Number.isFinite(value))
+          const ys = [quad[1], quad[3], quad[5], quad[7]].map((value) => Number(value)).filter((value) => Number.isFinite(value))
+          if (xs.length < 4 || ys.length < 4) return
+          const minX = Math.min(...xs)
+          const maxX = Math.max(...xs)
+          const minY = Math.min(...ys)
+          const maxY = Math.max(...ys)
+          boundsByBackend.set(backendNodeId, {
+            x: Math.round(minX * 100) / 100,
+            y: Math.round(minY * 100) / 100,
+            width: Math.max(0, Math.round((maxX - minX) * 100) / 100),
+            height: Math.max(0, Math.round((maxY - minY) * 100) / 100),
+          })
+        } catch {
+          // Nodes without layout boxes (detached / display:none) keep null bounds.
+        }
+      }
+      for (let offset = 0; offset < backendIds.length; offset += 12) {
+        await Promise.all(backendIds.slice(offset, offset + 12).map((id) => fetchBounds(id)))
+      }
+      const applyBounds = (nodes: BrowserSnapshotNode[]): void => {
+        for (const node of nodes) {
+          const refInfo = includedRefInfo.get(node.ref)
+          if (refInfo) node.bounds = boundsByBackend.get(refInfo.backendNodeId) ?? null
+          applyBounds(node.children)
+        }
+      }
+      applyBounds(rootNodes)
+    }
+
+    // Enforce the 256 KiB response cap by trimming nodes from the end.
+    while (
+      rootNodes.length > 0 &&
+      Buffer.byteLength(JSON.stringify({ nodes: rootNodes }), 'utf8') > BROWSER_SNAPSHOT_MAX_BYTES
+    ) {
+      if (!this.trimLastSnapshotNode(rootNodes)) break
+      truncated = true
+    }
+
+    const finalRefs = new Set<string>()
+    this.collectTreeRefs(rootNodes, finalRefs)
+    const nextRefs = new Map<string, { backendNodeId: number; tabId: string; revision: number }>()
+    for (const [ref, info] of includedRefInfo) {
+      if (!finalRefs.has(ref)) continue
+      nextRefs.set(ref, { backendNodeId: info.backendNodeId, tabId: tab.tabId, revision: newRevision })
+    }
+    this.snapshotRevision = newRevision
+    this.nextRefNumber = refCounter + 1
+    this.elementRefs = nextRefs
+    return {
+      tabId: tab.tabId,
+      snapshotRevision: newRevision,
+      nodes: rootNodes,
+      truncated,
+      nextDepth: depthTruncated ? depthLimit + 1 : null,
+    }
+  }
+
+  private async sendCommandWithDialogRace<T>(
+    tab: BrowserTab,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = this.actionTimeoutMs,
+  ): Promise<{ kind: 'sent'; value: T } | { kind: 'dialog' }> {
+    const send = tab.cdp.send<T>(method, params, timeoutMs)
+    // The command may stay pending while a JS dialog blocks the renderer; the
+    // dialogRespond action will unblock it, so swallow its eventual result.
+    send.catch(() => undefined)
+    let waiter: (() => void) | null = null
+    const dialog = new Promise<{ kind: 'dialog' }>((resolve) => {
+      waiter = () => resolve({ kind: 'dialog' })
+      this.dialogOpenWaiters.add(waiter)
+    })
+    try {
+      return await Promise.race([send.then((value) => ({ kind: 'sent' as const, value })), dialog])
+    } finally {
+      if (waiter) this.dialogOpenWaiters.delete(waiter)
+    }
+  }
+
+  private async sendInputWithDialogRace(
+    tab: BrowserTab,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = this.actionTimeoutMs,
+  ): Promise<'sent' | 'dialog'> {
+    const outcome = await this.sendCommandWithDialogRace<unknown>(tab, method, params, timeoutMs)
+    return outcome.kind
+  }
+
+  private mediaFeatures(): Array<{ name: string; value: string }> {
+    const features: Array<{ name: string; value: string }> = []
+    if (this.emulatedMedia.colorScheme !== undefined) {
+      features.push({ name: 'prefers-color-scheme', value: this.emulatedMedia.colorScheme })
+    }
+    if (this.emulatedMedia.reducedMotion !== undefined) {
+      features.push({ name: 'prefers-reduced-motion', value: this.emulatedMedia.reducedMotion })
+    }
+    return features
+  }
+
+  private handleDialogOpening(tab: BrowserTab, params: any): void {
+    if (this.closing) return
+    const type = typeof params?.type === 'string' && params.type ? params.type : 'alert'
+    const rawMessage = typeof params?.message === 'string' ? params.message : ''
+    const rawDefaultPrompt = typeof params?.defaultPrompt === 'string' ? params.defaultPrompt : ''
+    const url = typeof params?.url === 'string' ? capText(redactSensitiveText(params.url), 300) : null
+    this.dialogOpen = true
+    for (const waiter of [...this.dialogOpenWaiters]) {
+      try {
+        waiter()
+      } catch {
+        // ignore waiter failures
+      }
+    }
+    if (type === 'beforeunload') {
+      // Safe auto-accept for beforeunload so navigation/close is not blocked.
+      void tab.cdp
+        .send('Page.handleJavaScriptDialog', { accept: true }, 2_000)
+        .catch(() => undefined)
+        .finally(() => {
+          this.dialogOpen = this.dialogQueue.length > 0
+        })
+      return
+    }
+    if (this.dialogQueue.length >= BROWSER_MAX_DIALOG_QUEUE) {
+      this.dialogQueue.shift()
+    }
+    this.dialogQueue.push({
+      tabId: tab.tabId,
+      type: capText(type, 64),
+      message: capText(redactSensitiveText(rawMessage), 500),
+      defaultPrompt: capText(redactSensitiveText(rawDefaultPrompt), 500),
+      url,
+      openedAt: nowIso(),
+    })
+  }
+
+  private async runtimeEvaluateValue(
+    tab: BrowserTab,
+    expression: string,
+    timeoutMs: number,
+    stage: string,
+  ): Promise<unknown> {
+    let evaluation: {
+      result?: { value?: unknown }
+      exceptionDetails?: { text?: string; exception?: { description?: string } }
+    }
+    try {
+      evaluation = await tab.cdp.send<{
+        result?: { value?: unknown }
+        exceptionDetails?: { text?: string; exception?: { description?: string } }
+      }>(
+        'Runtime.evaluate',
+        {
+          expression,
+          returnByValue: true,
+          silent: true,
+          userGesture: true,
+        },
+        timeoutMs,
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (/超时|timed out|timeout/i.test(message)) {
+        throw new BrowserRuntimeError(504, 'INTERNAL_ERROR', `${stage} 执行超时。`, `${stage} timed out.`, {
+          browserId: this.id,
+          tabId: tab.tabId,
+          stage,
+        })
+      }
+      throw this.wrapCdpError(error, stage)
+    }
+    if (evaluation.exceptionDetails) {
+      const description =
+        typeof evaluation.exceptionDetails.exception?.description === 'string'
+          ? evaluation.exceptionDetails.exception.description
+          : typeof evaluation.exceptionDetails.text === 'string'
+            ? evaluation.exceptionDetails.text
+            : `${stage} failed`
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        `${stage} 失败：${capText(redactSensitiveText(description), 300)}`,
+        `${stage} failed: ${capText(redactSensitiveText(description), 300)}`,
+        { browserId: this.id, tabId: tab.tabId, stage },
+      )
+    }
+    return evaluation.result?.value
+  }
+
+  private validateStorageKey(key: unknown): string {
+    if (
+      typeof key !== 'string' ||
+      key.length === 0 ||
+      key.length > BROWSER_MAX_STORAGE_KEY ||
+      /[\u0000-\u001f\u007f]/.test(key)
+    ) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        `存储键必须为 1–${BROWSER_MAX_STORAGE_KEY} 个非控制字符。`,
+        `Storage key must be 1–${BROWSER_MAX_STORAGE_KEY} characters without control characters.`,
+        { field: 'key' },
+      )
+    }
+    return key
+  }
+
+  private async storageAction(
+    tab: BrowserTab,
+    area: 'local' | 'session',
+    operation: 'get' | 'set' | 'clear',
+    key?: unknown,
+    value?: unknown,
+  ): Promise<Record<string, unknown>> {
+    this.assertScriptableTab(tab)
+    const storageName = area === 'local' ? 'localStorage' : 'sessionStorage'
+    const safeKey = operation === 'clear' ? undefined : this.validateStorageKey(key)
+    let serialized: string | undefined
+    if (operation === 'set') {
+      if (value === undefined) {
+        throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '存储值不能为 undefined。', 'Storage value must not be undefined.', {
+          field: 'value',
+        })
+      }
+      if (typeof value === 'string') {
+        serialized = value
+      } else {
+        try {
+          const json = JSON.stringify(value)
+          if (typeof json !== 'string') throw new Error('not serializable')
+          serialized = json
+        } catch {
+          throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '存储值必须可 JSON 序列化。', 'Storage value must be JSON-serializable.', {
+            field: 'value',
+          })
+        }
+      }
+      if (Buffer.byteLength(serialized, 'utf8') > BROWSER_MAX_STORAGE_BYTES) {
+        throw new BrowserRuntimeError(
+          413,
+          'REQUEST_TOO_LARGE',
+          `存储值超过 ${BROWSER_MAX_STORAGE_BYTES} 字节上限。`,
+          `Storage value exceeds the ${BROWSER_MAX_STORAGE_BYTES}-byte limit.`,
+          { field: 'value', maxBytes: BROWSER_MAX_STORAGE_BYTES },
+        )
+      }
+    }
+    let expression: string
+    if (operation === 'set') {
+      expression = `(() => { try { ${storageName}.setItem(${JSON.stringify(safeKey)}, ${JSON.stringify(serialized)}); return { ok: true }; } catch (e) { return { ok: false }; } })()`
+    } else if (operation === 'get') {
+      expression = `(() => { try { const raw = ${storageName}.getItem(${JSON.stringify(safeKey)}); if (raw === null) return { ok: true, found: false, value: null, clipped: false }; const clipped = raw.length > 32768; const value = clipped ? raw.slice(0, 32768) : raw; return { ok: true, found: true, value, clipped }; } catch (e) { return { ok: false }; } })()`
+    } else {
+      expression = `(() => { try { ${storageName}.clear(); return { ok: true }; } catch (e) { return { ok: false }; } })()`
+    }
+    const raw = await this.runtimeEvaluateValue(tab, expression, this.actionTimeoutMs, 'storage')
+    const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
+    if (!parsed || parsed.ok !== true) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        '当前页面来源无法访问浏览器存储（localStorage/sessionStorage）。',
+        'Browser storage is not accessible on the current page origin.',
+        { browserId: this.id, tabId: tab.tabId, area, operation },
+      )
+    }
+    if (operation === 'clear') return { area, cleared: true }
+    if (operation === 'set') {
+      return {
+        area,
+        key: safeKey,
+        stored: true,
+        bytes: Buffer.byteLength(serialized ?? '', 'utf8'),
+      }
+    }
+    const found = parsed.found === true
+    let text = typeof parsed.value === 'string' ? parsed.value : null
+    let truncated = parsed.clipped === true
+    if (text !== null) {
+      const buffer = Buffer.from(text, 'utf8')
+      if (buffer.length > BROWSER_MAX_STORAGE_BYTES) {
+        text = buffer.subarray(0, BROWSER_MAX_STORAGE_BYTES).toString('utf8')
+        while (Buffer.byteLength(text, 'utf8') > BROWSER_MAX_STORAGE_BYTES) text = text.slice(0, -1)
+        truncated = true
+      }
+    }
+    return {
+      area,
+      key: safeKey,
+      found,
+      value: found ? text : null,
+      truncated,
+    }
+  }
+
+  private validateUploadPaths(
+    paths: readonly string[] | undefined,
+    allowedRoots: readonly string[] | undefined,
+  ): { paths: string[]; names: string[]; totalBytes: number } {
+    if (!Array.isArray(paths) || paths.length === 0) {
+      throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', 'upload 需要至少一个文件路径。', 'upload requires at least one file path.', {
+        field: 'paths',
+      })
+    }
+    if (paths.length > BROWSER_MAX_UPLOAD_FILES) {
+      throw new BrowserRuntimeError(
+        400,
+        'VALIDATION_ERROR',
+        `upload 最多允许 ${BROWSER_MAX_UPLOAD_FILES} 个文件。`,
+        `upload allows at most ${BROWSER_MAX_UPLOAD_FILES} files.`,
+        { field: 'paths', maxFiles: BROWSER_MAX_UPLOAD_FILES },
+      )
+    }
+    const roots: string[] = []
+    for (const root of allowedRoots ?? []) {
+      if (typeof root !== 'string' || !root.trim()) continue
+      try {
+        const real = fs.realpathSync.native(path.resolve(root))
+        if (fs.statSync(real).isDirectory()) roots.push(real)
+      } catch {
+        // Skip roots that do not exist.
+      }
+    }
+    if (roots.length === 0) {
+      throw new BrowserRuntimeError(
+        403,
+        'PATH_NOT_ALLOWED',
+        '当前工作区未配置允许上传的受控目录。',
+        'No controlled upload roots are configured for this workspace browser.',
+        { field: 'paths', allowedRoots: 0 },
+      )
+    }
+    const resolvedPaths: string[] = []
+    const names: string[] = []
+    let totalBytes = 0
+    for (const raw of paths) {
+      if (
+        typeof raw !== 'string' ||
+        !raw.trim() ||
+        raw.length > 2048 ||
+        /[\u0000-\u001f\u007f]/.test(raw)
+      ) {
+        throw new BrowserRuntimeError(400, 'VALIDATION_ERROR', '上传文件路径不合法。', 'Upload path is invalid.', {
+          field: 'paths',
+        })
+      }
+      if (!path.isAbsolute(raw)) {
+        throw new BrowserRuntimeError(403, 'PATH_NOT_ALLOWED', '上传文件必须使用绝对路径。', 'Upload paths must be absolute.', {
+          field: 'paths',
+        })
+      }
+      let real: string
+      try {
+        real = fs.realpathSync.native(path.resolve(raw))
+      } catch {
+        throw new BrowserRuntimeError(403, 'PATH_NOT_ALLOWED', '上传文件不存在或不可读取。', 'The upload file does not exist or is not readable.', {
+          field: 'paths',
+        })
+      }
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(real)
+      } catch {
+        throw new BrowserRuntimeError(403, 'PATH_NOT_ALLOWED', '上传文件不存在或不可读取。', 'The upload file does not exist or is not readable.', {
+          field: 'paths',
+        })
+      }
+      if (!stat.isFile()) {
+        throw new BrowserRuntimeError(403, 'PATH_NOT_ALLOWED', '上传路径必须是普通文件。', 'Upload paths must point to regular files.', {
+          field: 'paths',
+        })
+      }
+      const allowed = roots.some((root) => real !== root && isInside(root, real))
+      if (!allowed) {
+        throw new BrowserRuntimeError(
+          403,
+          'PATH_NOT_ALLOWED',
+          '上传文件不在工作区允许的目录内。',
+          'The upload file is outside the workspace-controlled allowed roots.',
+          { field: 'paths' },
+        )
+      }
+      if (stat.size > BROWSER_MAX_UPLOAD_FILE_BYTES) {
+        throw new BrowserRuntimeError(
+          413,
+          'REQUEST_TOO_LARGE',
+          `单个上传文件不能超过 ${BROWSER_MAX_UPLOAD_FILE_BYTES} 字节。`,
+          `Each upload file is limited to ${BROWSER_MAX_UPLOAD_FILE_BYTES} bytes.`,
+          { field: 'paths', maxBytes: BROWSER_MAX_UPLOAD_FILE_BYTES },
+        )
+      }
+      totalBytes += stat.size
+      if (totalBytes > BROWSER_MAX_UPLOAD_FILE_BYTES) {
+        throw new BrowserRuntimeError(
+          413,
+          'REQUEST_TOO_LARGE',
+          `上传文件总大小不能超过 ${BROWSER_MAX_UPLOAD_FILE_BYTES} 字节。`,
+          `Total upload size is limited to ${BROWSER_MAX_UPLOAD_FILE_BYTES} bytes.`,
+          { field: 'paths', maxBytes: BROWSER_MAX_UPLOAD_FILE_BYTES },
+        )
+      }
+      resolvedPaths.push(real)
+      names.push(path.basename(real))
+    }
+    return { paths: resolvedPaths, names, totalBytes }
   }
 
   private validatePoint(x: unknown, y: unknown): void {
@@ -3849,6 +6499,9 @@ export class BrowserSession {
     this.closing = true
     if (errorMessage) this.error = errorMessage
     this.approvedLocalPreviewOrigin = null
+    this.dialogQueue = []
+    this.dialogOpen = false
+    this.cancelPendingDownloads()
     for (const timer of this.popupTimers) clearTimeout(timer)
     this.popupTimers.clear()
     for (const timer of this.screencastTimers) clearTimeout(timer)
@@ -3930,6 +6583,10 @@ export class BrowserSession {
   }
 
   private async disposeResources(): Promise<void> {
+    this.dialogQueue = []
+    this.dialogOpen = false
+    this.dialogOpenWaiters.clear()
+    this.cancelPendingDownloads()
     for (const timer of this.popupTimers) clearTimeout(timer)
     this.popupTimers.clear()
     for (const timer of this.screencastTimers) clearTimeout(timer)
@@ -4001,6 +6658,14 @@ interface BrowserSessionRow {
   profile_scope?: string | null
   profile_key?: string | null
   keep_profile?: number | null
+  space_id?: string | null
+  project_id?: string | null
+  worktree_path?: string | null
+  owner_session_id?: string | null
+  runtime_kind?: string | null
+  runtime_version?: string | null
+  profile_id?: string | null
+  last_actor?: string | null
 }
 
 export function ensureStudioBrowserSchema(db: RelayDatabase): void {
@@ -4047,6 +6712,9 @@ CREATE INDEX IF NOT EXISTS idx_studio_browser_sessions_cid
     ['profile_scope', "TEXT NOT NULL DEFAULT 'conversation'"],
     ['profile_key', 'TEXT'],
     ['keep_profile', 'INTEGER NOT NULL DEFAULT 0'],
+    // Service-level metadata (workspace scope is created by schema v31; the
+    // actor is additive so legacy/workspace sessions can both record it).
+    ['last_actor', 'TEXT'],
   ]
   for (const [name, ddl] of additions) {
     if (!existing.has(name)) {
@@ -4071,6 +6739,8 @@ function parseStoredTabs(raw: string | null | undefined): BrowserTabView[] {
         canGoForward: Boolean(item.canGoForward),
         active: Boolean(item.active),
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : nowIso(),
+        profileId: null,
+        annotationsCount: 0,
       }))
       .filter((tab) => tab.tabId.length > 0)
   } catch {
@@ -4117,14 +6787,16 @@ function parseStoredSelection(raw: string | null | undefined): BrowserElementSna
 
 function rowToView(row: BrowserSessionRow): BrowserView {
   const profileMode: BrowserProfileMode = row.profile_mode === 'persistent' ? 'persistent' : 'ephemeral'
-  const profileScope: BrowserProfileScope = row.profile_scope === 'project' ? 'project' : 'conversation'
+  const profileScope: BrowserProfileScope = normalizeProfileScope(row.profile_scope, 'conversation')
   const state: BrowserSessionState = row.state === 'open' ? 'open' : 'closed'
   const tabs = parseStoredTabs(row.tabs_json)
   const activeTabId = row.active_tab_id ?? null
   const keepOnClose = Boolean(row.keep_profile) && profileMode === 'persistent'
+  const runtimeKind: 'managed' | 'system' = row.runtime_kind === 'managed' ? 'managed' : 'system'
   return {
     browserId: row.id,
     pageRevision: Number(row.page_revision),
+    snapshotRevision: 1,
     title: row.title ?? '',
     url: row.url,
     loading: Boolean(row.loading),
@@ -4148,6 +6820,19 @@ function rowToView(row: BrowserSessionRow): BrowserView {
     },
     selectedElement: parseStoredSelection(row.selected_element_json),
     localPreviewOrigin: null,
+    workspaceId: row.space_id ?? null,
+    spaceId: row.space_id ?? null,
+    projectId: row.project_id ?? null,
+    worktreePath: row.worktree_path ?? null,
+    ownerSessionId: row.owner_session_id ?? null,
+    runtime: runtimeKind,
+    runtimeKind,
+    runtimeVersion: row.runtime_version ?? null,
+    profileId: row.profile_id ?? null,
+    lastActor: row.last_actor ?? null,
+    annotations: [],
+    annotationsCount: 0,
+    device: null,
   }
 }
 
@@ -4178,6 +6863,9 @@ export interface BrowserRuntimeOptions {
   allowLocalOrigins?: readonly string[]
   maxProfileBytes?: number
   controlPlanePort?: number
+  /** Root directory for controlled download folders (<downloadRoot>/<browserId>/). */
+  downloadRoot?: string
+  onDownload?: (event: BrowserDownloadEvent) => void
 }
 
 export class BrowserRuntime {
@@ -4192,6 +6880,8 @@ export class BrowserRuntime {
   private readonly persistDelayMs: number
   private readonly urlPolicy: BrowserUrlPolicy
   private readonly maxProfileBytes: number
+  private readonly downloadRoot: string | null
+  private readonly onDownload?: (event: BrowserDownloadEvent) => void
   private readonly sessions = new Map<string, BrowserSession>()
   private readonly persistTimers = new Map<string, NodeJS.Timeout>()
   private readonly reservedProfiles = new Set<string>()
@@ -4226,6 +6916,8 @@ export class BrowserRuntime {
     this.loadWaitTimeoutMs = options.loadWaitTimeoutMs ?? 12_000
     this.persistDelayMs = options.persistDelayMs ?? 300
     this.maxProfileBytes = options.maxProfileBytes ?? BROWSER_MAX_PROFILE_BYTES
+    this.downloadRoot = options.downloadRoot ? path.resolve(options.downloadRoot) : null
+    this.onDownload = options.onDownload
     const sourceEnv = options.env ?? process.env
     const envOrigins = (sourceEnv.MATRIX_BROWSER_ALLOW_LOCAL_ORIGINS ?? '')
       .split(',')
@@ -4340,21 +7032,44 @@ export class BrowserRuntime {
     )
     const initialUrl = initialResolution.url
     const profileMode: BrowserProfileMode = options.profileMode === 'persistent' ? 'persistent' : 'ephemeral'
-    const profileScope: BrowserProfileScope = options.profileScope === 'project' ? 'project' : 'conversation'
+    const profileScope: BrowserProfileScope = normalizeProfileScope(options.profileScope, 'conversation')
     const profileKey =
-      profileScope === 'project' ? (options.profileKey ?? '').trim() : conversationId
+      profileScope === 'conversation'
+        ? (options.profileKey ?? conversationId).trim()
+        : (options.profileKey ?? '').trim()
     if (!profileKey || profileKey.length > BROWSER_MAX_PROFILE_KEY_LENGTH) {
       throw new BrowserRuntimeError(
         400,
         'VALIDATION_ERROR',
-        profileScope === 'project' ? '项目 profile 需要有效的 projectId。' : 'profile 标识不合法。',
+        profileScope === 'project'
+          ? '项目 profile 需要有效的 projectId。'
+          : `profile 作用域 ${profileScope} 需要有效的 profileKey。`,
         profileScope === 'project'
           ? 'A valid projectId is required for project-scoped profiles.'
-          : 'The profile key is invalid.',
+          : `A valid profileKey is required for ${profileScope}-scoped profiles.`,
         { field: 'profileKey', maxLength: BROWSER_MAX_PROFILE_KEY_LENGTH },
       )
     }
-    const executable = this.requireExecutable()
+    let executable: BrowserExecutable
+    if (options.executable) {
+      const configuredPath = path.resolve(options.executable.path)
+      if (!isFile(configuredPath)) {
+        throw new BrowserRuntimeError(
+          409,
+          'ACTION_NOT_AVAILABLE',
+          `指定的浏览器可执行文件不存在：${configuredPath}`,
+          'The configured browser executable does not exist.',
+          { capability: 'browser', executor: 'unavailable', reason: 'executable-not-found' },
+        )
+      }
+      executable = {
+        path: configuredPath,
+        name: options.executable.name,
+        explicit: options.executable.explicit !== false,
+      }
+    } else {
+      executable = this.requireExecutable()
+    }
     if (this.activeCount >= this.maxSessions) {
       throw new BrowserRuntimeError(
         409,
@@ -4365,9 +7080,59 @@ export class BrowserRuntime {
       )
     }
     const id = makeId('BRW')
+    let downloadDir: string | null = null
+    if (options.allowDownloads === true) {
+      if (!this.downloadRoot) {
+        throw new BrowserRuntimeError(
+          400,
+          'VALIDATION_ERROR',
+          '未配置受控下载目录，无法启用浏览器下载。',
+          'No controlled download root is configured, so browser downloads cannot be enabled.',
+          { field: 'downloadRoot' },
+        )
+      }
+      const resolvedRoot = path.resolve(this.downloadRoot)
+      const candidate = path.resolve(resolvedRoot, id)
+      if (!isInside(resolvedRoot, candidate) || candidate === resolvedRoot) {
+        throw new BrowserRuntimeError(
+          400,
+          'VALIDATION_ERROR',
+          '下载目录不在受控根目录内。',
+          'The download directory escapes the controlled root.',
+          { field: 'downloadRoot' },
+        )
+      }
+      try {
+        fs.mkdirSync(candidate, { recursive: true })
+      } catch {
+        throw new BrowserRuntimeError(
+          500,
+          'INTERNAL_ERROR',
+          '无法创建受控下载目录。',
+          'Unable to create the controlled download directory.',
+          { field: 'downloadRoot' },
+        )
+      }
+      downloadDir = candidate
+    }
     let persistentProfileDir: string | null = null
     if (profileMode === 'persistent') {
-      persistentProfileDir = resolveBrowserProfileDir(this.profileRoot, profileScope, profileKey)
+      if (options.persistentProfileDir) {
+        const resolvedRoot = assertSafeBrowserProfileRoot(this.profileRoot)
+        const resolvedDir = path.resolve(options.persistentProfileDir)
+        if (resolvedDir === resolvedRoot || !isInside(resolvedRoot, resolvedDir)) {
+          throw new BrowserRuntimeError(
+            400,
+            'VALIDATION_ERROR',
+            '持久 profile 目录必须位于受控 profile 根目录内。',
+            'The persistent profile directory must stay inside the controlled profile root.',
+            { field: 'persistentProfileDir' },
+          )
+        }
+        persistentProfileDir = resolvedDir
+      } else {
+        persistentProfileDir = resolveBrowserProfileDir(this.profileRoot, profileScope, profileKey)
+      }
       if (this.reservedProfiles.has(persistentProfileDir)) {
         throw new BrowserRuntimeError(
           409,
@@ -4385,7 +7150,7 @@ export class BrowserRuntime {
       conversationId,
       executable,
       profileRoot: this.profileRoot,
-      viewport: this.viewport,
+      viewport: options.viewport ?? this.viewport,
       launchTimeoutMs: this.launchTimeoutMs,
       actionTimeoutMs: this.actionTimeoutMs,
       loadWaitTimeoutMs: this.loadWaitTimeoutMs,
@@ -4397,6 +7162,9 @@ export class BrowserRuntime {
       urlPolicy: this.urlPolicy,
       maxProfileBytes: this.maxProfileBytes,
       initialLocalPreviewOrigin: initialResolution.previewOrigin,
+      allowDownloads: options.allowDownloads === true,
+      downloadDir,
+      ...(this.onDownload ? { onDownload: this.onDownload } : {}),
       onUpdate: (changed) => {
         // Only persisted sessions enter the map; ignore callbacks fired while a
         // brand-new session is still starting or rolling back.
@@ -4441,6 +7209,13 @@ export class BrowserRuntime {
     } catch (error) {
       if (!session.isClosed) await session.close(null, { keepProfile: false })
       this.releaseReservation(session)
+      if (downloadDir) {
+        try {
+          fs.rmSync(downloadDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 })
+        } catch {
+          // controlled download directory cleanup is best effort
+        }
+      }
       if (error instanceof BrowserRuntimeError) throw error
       throw new BrowserRuntimeError(
         500,
@@ -4525,12 +7300,27 @@ export class BrowserRuntime {
       .map((session) => session.publicView())
   }
 
-  async act(conversationId: string, browserId: string, input: BrowserActionInput): Promise<BrowserView> {
+  async act(
+    conversationId: string,
+    browserId: string,
+    input: BrowserActionInput,
+    options: BrowserActionExecutionOptions = {},
+  ): Promise<BrowserView> {
+    const outcome = await this.actDetailed(conversationId, browserId, input, options)
+    return outcome.view
+  }
+
+  async actDetailed(
+    conversationId: string,
+    browserId: string,
+    input: BrowserActionInput,
+    options: BrowserActionExecutionOptions = {},
+  ): Promise<BrowserActionResult> {
     if (input.action === 'close') {
-      return this.closeSession(conversationId, browserId, { keepProfile: input.keepProfile })
+      return { view: await this.closeSession(conversationId, browserId, { keepProfile: input.keepProfile }) }
     }
     if (input.action === 'clearData') {
-      return this.clearProfileData(conversationId, browserId)
+      return { view: await this.clearProfileData(conversationId, browserId) }
     }
     const session = this.findSession(conversationId, browserId)
     if (!session) {
@@ -4545,13 +7335,36 @@ export class BrowserRuntime {
       )
     }
     try {
-      const view = await session.act(input)
+      const outcome = await session.actDetailed(input, options)
       this.flushPersist(session)
-      return view
+      return outcome
     } catch (error) {
       this.flushPersist(session)
       throw error
     }
+  }
+
+  async snapshotDetail(
+    conversationId: string,
+    browserId: string,
+    query: BrowserSnapshotQuery = {},
+  ): Promise<BrowserSnapshotView> {
+    const outcome = await this.actDetailed(conversationId, browserId, {
+      action: 'snapshot',
+      ...(query.tabId === undefined ? {} : { tabId: query.tabId }),
+      ...(query.depth === undefined ? {} : { depth: query.depth }),
+      ...(query.maxNodes === undefined ? {} : { maxNodes: query.maxNodes }),
+    })
+    if (!outcome.snapshot) {
+      throw new BrowserRuntimeError(
+        502,
+        'INTERNAL_ERROR',
+        '浏览器没有返回可访问性快照。',
+        'The browser did not return an accessibility snapshot.',
+        { browserId },
+      )
+    }
+    return outcome.snapshot
   }
 
   async screenshot(conversationId: string, browserId: string): Promise<{ data: Buffer; revision: number }> {
@@ -4643,12 +7456,13 @@ export class BrowserRuntime {
     const session = this.findSession(conversationId, browserId)
     if (session) {
       const profileBefore = session.publicView().profile
+      const configuredDir = session.configuredPersistentProfileDirectory
       if (session.isOpen) {
         await session.close(null, { keepProfile: false })
       }
-      const dir = this.ensureControlledProfileDataDir(session)
+      const dir = configuredDir ?? this.ensureControlledProfileDataDir(session)
       if (dir) await removeControlledProfileDirectory(this.profileRoot, dir)
-      if (profileBefore.persistent && profileBefore.key) {
+      if (profileBefore.persistent && profileBefore.key && !configuredDir) {
         try {
           const computed = resolveBrowserProfileDir(this.profileRoot, profileBefore.scope, profileBefore.key)
           await removeControlledProfileDirectory(this.profileRoot, computed)
@@ -4663,7 +7477,7 @@ export class BrowserRuntime {
     }
     const row = this.requireRowForConversation(conversationId, browserId)
     if (row.profile_mode === 'persistent' && typeof row.profile_key === 'string' && row.profile_key.length > 0) {
-      const scope: BrowserProfileScope = row.profile_scope === 'project' ? 'project' : 'conversation'
+      const scope: BrowserProfileScope = normalizeProfileScope(row.profile_scope, 'conversation')
       try {
         const dir = resolveBrowserProfileDir(this.profileRoot, scope, row.profile_key)
         await removeControlledProfileDirectory(this.profileRoot, dir)
@@ -4720,6 +7534,7 @@ export class BrowserRuntime {
              state = excluded.state, url = excluded.url, title = excluded.title,
              loading = excluded.loading, page_revision = excluded.page_revision,
              can_go_back = excluded.can_go_back, can_go_forward = excluded.can_go_forward,
+             width = excluded.width, height = excluded.height,
              error = excluded.error, records_json = excluded.records_json,
              next_seq = excluded.next_seq, dropped_records = excluded.dropped_records,
              updated_at = excluded.updated_at, closed_at = excluded.closed_at,
