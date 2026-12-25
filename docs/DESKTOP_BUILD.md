@@ -319,7 +319,7 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 | 修改后端依赖后安装版缺包 | `resources/backend/node_modules` 默认只暂存一次，执行 `node scripts/prepare-desktop.mjs --force` 或删除 `src-tauri/resources` 后重打 |
 | 升级了 Node 但安装包仍用旧运行时 | 同上，`resources/node/node.exe` 仅在缺失或大小变化时更新，使用 `--force` 或删除该文件 |
 | 开发态 `npm run desktop:dev` 源码改了界面没变 | 当前未接 Vite HMR，需重新执行 `npm run desktop:dev` |
-| 安装/运行被 SmartScreen 拦截 | 安装包与 exe 尚未代码签名；正式分发前需配置签名与时间戳（当前未配置） |
+| 安装/运行被 SmartScreen 拦截 | 默认便携构建仍未签名；正式分发前配置 Authenticode 签名环境变量后重打：`MATRIX_SIGN_CERT_THUMBPRINT`（当前用户证书存储中的代码签名证书）或 `MATRIX_SIGN_PFX_PATH` + `MATRIX_SIGN_PFX_PASSWORD`，可选 `MATRIX_SIGN_TIMESTAMP_URL`（默认 DigiCert 时间戳）与 `SIGNTOOL_PATH`。`scripts/package-portable-desktop.mjs` 会在打包 ZIP 前对 `Matrix Agent.exe` 签名，并在 manifest 记录 `authenticode`；`verify-studio-release.ps1 -RequireSignature` 可校验签名。未提供证书时仍生成未签名包并明确提示 |
 | 目标机器无 WebView2（老 Windows 10） | 安装 WebView2 Evergreen Runtime，或后续在 `bundle.windows.webviewInstallMode` 配置离线/嵌入安装模式 |
 | `npx tauri build` 报缺前端产物 | 先执行 `npm run build && npm run desktop:prepare`，或直接用 `npm run desktop:build` |
 
@@ -335,12 +335,12 @@ Remove-Item "$env:APPDATA\com.matrixrelay.agent" -Recurse -Force -ErrorAction Si
 - [ ] `npm run desktop:portable` 成功，记录 ZIP 大小与 SHA-256，并按 §7.2 做全新解压验收
 - [ ] 在干净的 Windows 机器/虚拟机上执行 §7.2 安装、启动、关闭、卸载流程
 - [ ] 覆盖安装旧版本验证升级路径与 `%APPDATA%\com.matrixrelay.agent\data` 数据保留
-- [ ] 安全软件扫描与（若配置）代码签名校验
+- [ ] 安全软件扫描与代码签名校验（配置签名环境变量后执行 `scripts/verify-studio-release.ps1 -RequireSignature`）
 
 当前已知边界与可选优化：
 
 - 暂存资源约 116 MB 的主因是打包了完整 `node.exe`（约 91 MB）；后续可用 esbuild 把后端打成单文件、或仅在目标机无 Node 时安装运行时来减小体积。
-- 未接代码签名、自动更新与崩溃上报；接入 Tauri updater 前需固定签名密钥管理流程。
+- 已提供可选 Authenticode 签名管线，但本机当前未安装代码签名证书，因此本次构建仍为未签名；接入自动更新与崩溃上报前仍需固定签名密钥管理流程。
 - 便携版数据、日志与 WebView2 缓存存放在解压目录旁；移动或删除前先退出应用。Worktree 默认仍在 `%USERPROFILE%\.relay-worktrees`，不会随便携目录一起移除。
 - 便携 ZIP 由 Windows 自带 PowerShell `Compress-Archive` 生成，使用 Windows 资源管理器或 `Expand-Archive` 解压；文件名含空格，建议用引号处理路径。
 - 端口固定 `4080`、远程页面权限白名单固定为 `127.0.0.1:4080` / `localhost:4080`；如需动态端口，应改为 Tauri 自定义协议加载前端并把 API 基址指向本地后端。

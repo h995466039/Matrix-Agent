@@ -614,10 +614,18 @@ export interface P1TargetKey {
 
 export type P1SpaceTreeMode = 'base' | 'space'
 
+export interface P1SpaceMemberWorktree {
+  worktreePath: string
+  branch: string
+  baseCommit: string
+  exists: boolean
+}
+
 export interface P1SpaceMember {
   projectId: string
   target: P1TargetKey
   treeMode: P1SpaceTreeMode
+  worktree?: P1SpaceMemberWorktree
 }
 
 export interface P1StudioSpace {
@@ -647,6 +655,7 @@ export interface P1ForkWorktree {
 
 export interface P1ForkResult {
   conversation: { id: string; title?: string; titleEn?: string; revision: number; [key: string]: unknown }
+  members?: P1ProjectionMember[]
   parentId: string
   throughSeq: number
   worktrees: P1ForkWorktree[]

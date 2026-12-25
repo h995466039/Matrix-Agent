@@ -389,6 +389,161 @@ async function run() {
       'SSH password must not appear after import',
     )
 
+    // 5. Post-import follow-up checklist: enable the imported Bot, rescan, import
+    // the newly eligible automation, then enable that automation.
+    const followUpPanel = importRoot.locator('[data-orca-followup-panel]')
+    await followUpPanel.waitFor({ state: 'visible' })
+    const followUpTitleText = await followUpPanel.innerText()
+    assert.ok(followUpTitleText.includes('导入后操作'), followUpTitleText)
+    assert.ok(followUpTitleText.includes('重新扫描'), followUpTitleText)
+    const followUpMcp = followUpPanel
+      .locator('[data-orca-followup-kind="mcp"]')
+      .filter({ hasText: 'e2e-mcp' })
+    const followUpBot = followUpPanel
+      .locator('[data-orca-followup-kind="bot"]')
+      .filter({ hasText: BOT_NAME })
+    const followUpSsh = followUpPanel
+      .locator('[data-orca-followup-kind="ssh"]')
+      .filter({ hasText: SSH_NAME })
+    await followUpMcp.waitFor({ state: 'visible' })
+    await followUpBot.waitFor({ state: 'visible' })
+    await followUpSsh.waitFor({ state: 'visible' })
+    assert.equal(await followUpMcp.getAttribute('data-followup-state'), 'idle')
+    assert.equal(await followUpBot.getAttribute('data-followup-state'), 'idle')
+    assert.equal(await followUpSsh.getAttribute('data-followup-state'), 'idle')
+    assert.ok(
+      (await followUpSsh.innerText()).includes('测试 SSH 连接'),
+      await followUpSsh.innerText(),
+    )
+    assert.equal(
+      await followUpMcp.locator('[data-orca-followup-action="probe-mcp"]').isDisabled(),
+      true,
+      'probe must wait for explicit MCP enable',
+    )
+    assert.equal(
+      await followUpMcp.locator('[data-orca-followup-action="sync-mcp"]').isDisabled(),
+      true,
+      'sync must wait for explicit MCP enable',
+    )
+
+    await followUpMcp.locator('[data-orca-followup-action="enable-mcp"]').click()
+    await page.waitForFunction(() => {
+      const row = document.querySelector('[data-orca-followup-kind="mcp"]')
+      return row?.getAttribute('data-followup-state') === 'ok'
+    })
+    const mcpAfterEnable = ok(
+      await api('GET', '/studio/mcp-servers'),
+      'list mcp servers after enable',
+    ).items.find((item) => item.id === importedMcp.id)
+    assert.ok(mcpAfterEnable, `missing enabled MCP server ${importedMcp.id}`)
+    assert.equal(mcpAfterEnable.enabled, true)
+    assert.equal(
+      await followUpMcp.locator('[data-orca-followup-action="probe-mcp"]').isDisabled(),
+      false,
+      'probe should unlock after explicit MCP enable',
+    )
+    assert.equal(
+      await followUpMcp.locator('[data-orca-followup-action="sync-mcp"]').isDisabled(),
+      false,
+      'sync should unlock after explicit MCP enable',
+    )
+
+    const followUpBotText = await followUpBot.innerText()
+    assert.ok(followUpBotText.includes(AUTOMATION_NAME), followUpBotText)
+    assert.ok(followUpBotText.includes('停用'), followUpBotText)
+
+    await followUpBot.locator('[data-orca-followup-action="enable-bot"]').click()
+    await page.waitForFunction(
+      (name) => {
+        const row = Array.from(
+          document.querySelectorAll('[data-orca-followup-kind="bot"]'),
+        ).find((node) => node.textContent?.includes(name))
+        return row?.getAttribute('data-followup-state') === 'ok'
+      },
+      BOT_NAME,
+    )
+    const profilesAfterBotEnable = ok(
+      await api('GET', '/studio/profiles'),
+      'list profiles after bot enable',
+    ).items
+    const enabledBot = profilesAfterBotEnable.find(
+      (item) => item.kind === 'bot' && item.name === BOT_NAME,
+    )
+    assert.ok(enabledBot, `missing enabled bot ${BOT_NAME}`)
+    assert.equal(enabledBot.enabled, true)
+
+    await page.waitForFunction(() => {
+      const summary = document.querySelector('.studio-orca-import__summary')?.textContent ?? ''
+      return summary.includes('1 个自动化')
+    })
+    await page.waitForFunction(
+      (name) => {
+        const row = Array.from(document.querySelectorAll('[data-orca-automation]')).find((node) =>
+          node.textContent?.includes(name),
+        )
+        const checkbox = row?.querySelector('input[type="checkbox"]')
+        return Boolean(checkbox && !checkbox.disabled && checkbox.checked)
+      },
+      AUTOMATION_NAME,
+    )
+    await page.screenshot({
+      path: join(shotsDir, '02-orca-followup-bot-enabled-dark-1440.png'),
+    })
+
+    await importRoot.getByRole('button', { name: '导入所选配置' }).click()
+    await page.waitForFunction(
+      (name) => {
+        const rows = Array.from(
+          document.querySelectorAll('.studio-orca-import__result-row[data-import-status="imported"]'),
+        )
+        return rows.length === 1 && (rows[0].textContent ?? '').includes(name)
+      },
+      AUTOMATION_NAME,
+    )
+    const automationResultText = await importRoot.locator('.studio-orca-import__results').innerText()
+    assert.ok(automationResultText.includes(AUTOMATION_NAME), automationResultText)
+    assert.ok(automationResultText.includes('自动化'), automationResultText)
+
+    const followUpAutomation = importRoot
+      .locator('[data-orca-followup-kind="automation"]')
+      .filter({ hasText: AUTOMATION_NAME })
+    await followUpAutomation.waitFor({ state: 'visible' })
+    assert.equal(
+      await importRoot.locator('[data-orca-followup-kind="bot"]').count(),
+      0,
+      'follow-up checklist must refresh with the latest import results',
+    )
+    await followUpAutomation.locator('[data-orca-followup-action="enable-automation"]').click()
+    await page.waitForFunction(
+      (name) => {
+        const row = Array.from(
+          document.querySelectorAll('[data-orca-followup-kind="automation"]'),
+        ).find((node) => node.textContent?.includes(name))
+        return row?.getAttribute('data-followup-state') === 'ok'
+      },
+      AUTOMATION_NAME,
+    )
+    const automationsAfterEnable = ok(
+      await api('GET', '/studio/automations'),
+      'list automations after enable',
+    ).items
+    const enabledAutomation = automationsAfterEnable.find((item) => item.name === AUTOMATION_NAME)
+    assert.ok(enabledAutomation, `missing imported automation ${AUTOMATION_NAME}`)
+    assert.equal(enabledAutomation.enabled, true)
+    assert.equal(enabledAutomation.schedule, 'daily')
+    assert.equal(enabledAutomation.at, '10:15')
+    assert.equal(enabledAutomation.instruction, 'E2E automation prompt')
+
+    await importRoot.locator('[data-orca-followup-panel] [data-orca-followup-action="rescan"]').click()
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-orca-followup-panel]')?.textContent ?? '').includes(
+        '已重新扫描 Orca 配置',
+      ),
+    )
+    await page.screenshot({
+      path: join(shotsDir, '03-orca-automation-enabled-dark-1440.png'),
+    })
+
     assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('\n')}`)
     assert.deepEqual(consoleErrors, [], `console errors: ${consoleErrors.join('\n')}`)
     assert.deepEqual(httpErrors, [], `unexpected HTTP errors: ${httpErrors.join('\n')}`)
@@ -404,7 +559,12 @@ async function run() {
         sshHostId: importedSsh.id,
         skillId: importedSkill.id,
         botId: importedBot.id,
-        screenshots: [join(shotsDir, '01-orca-import-detected-dark-1440.png')],
+        automationId: enabledAutomation.id,
+        screenshots: [
+          join(shotsDir, '01-orca-import-detected-dark-1440.png'),
+          join(shotsDir, '02-orca-followup-bot-enabled-dark-1440.png'),
+          join(shotsDir, '03-orca-automation-enabled-dark-1440.png'),
+        ],
         fixtureSources: { profilePath, configPath, skillPath, badSkillDir },
         root,
       }),

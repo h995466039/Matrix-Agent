@@ -9752,6 +9752,23 @@ export class WorkConversationService {
     }
     if (this.activeTakeoverForProject(conversationId, member.project_id)) return false
     const project = this.projectRow(member.project_id)
+    let scopedWorktree: {
+      origin: 'fork' | 'space'
+      worktreePath: string
+      branch: string
+      baseCommit: string
+    } | null = null
+    try {
+      scopedWorktree = this.scopedWorktreeFor(conversation, project)
+      if (scopedWorktree) this.assertScopedWorktreeUsable(conversationId, project, scopedWorktree)
+    } catch (error) {
+      this.failPlanStep(
+        conversationId,
+        pendingStep,
+        error instanceof Error ? error.message : String(error),
+      )
+      return false
+    }
     const sourceInput = sourceInputId
       ? (this.db
           .prepare('SELECT * FROM user_input_queue WHERE id = ? AND work_conversation_id = ?')
@@ -9798,6 +9815,18 @@ export class WorkConversationService {
         `SELECT * FROM harness_bindings WHERE work_conversation_id = ? AND member_id = ? AND project_id = ? AND state = 'active'`,
       )
       .get(conversationId, member.id, project.id) as unknown as BindingRow | undefined
+    if (bindingRow && scopedWorktree) {
+      const matches =
+        !!bindingRow.worktree_path &&
+        this.sameFsPath(bindingRow.worktree_path, scopedWorktree.worktreePath)
+      if (!matches) {
+        // The conversation is bound to an independent space/fork worktree.
+        // Retire bindings that point at a different tree so a native session
+        // is never carried across worktrees.
+        this.db.prepare("UPDATE harness_bindings SET state = 'incompatible' WHERE id = ?").run(bindingRow.id)
+        bindingRow = undefined
+      }
+    }
     let rebuilt = true
     let nativeSessionIdForRun: string | undefined
     let sessionRotated = false
@@ -9885,7 +9914,30 @@ export class WorkConversationService {
     }
     let binding = bindingRow
     let baseCommit = binding.base_commit ?? project.last_commit
-    if (!binding.worktree_path || !fs.existsSync(path.join(binding.worktree_path, '.git'))) {
+    if (scopedWorktree) {
+      if (
+        !binding.worktree_path ||
+        !this.sameFsPath(binding.worktree_path, scopedWorktree.worktreePath) ||
+        binding.branch !== scopedWorktree.branch ||
+        binding.base_commit !== scopedWorktree.baseCommit
+      ) {
+        this.db
+          .prepare(
+            'UPDATE harness_bindings SET worktree_path = ?, branch = ?, base_commit = ?, last_used_at = ? WHERE id = ?',
+          )
+          .run(
+            scopedWorktree.worktreePath,
+            scopedWorktree.branch,
+            scopedWorktree.baseCommit,
+            nowIso(),
+            binding.id,
+          )
+        binding = this.db
+          .prepare('SELECT * FROM harness_bindings WHERE id = ?')
+          .get(binding.id) as unknown as BindingRow
+      }
+      baseCommit = binding.base_commit ?? scopedWorktree.baseCommit
+    } else if (!binding.worktree_path || !fs.existsSync(path.join(binding.worktree_path, '.git'))) {
       baseCommit = await this.liveHeadCommit(project)
       const branch =
         binding.branch ||
@@ -10640,6 +10692,167 @@ export class WorkConversationService {
     return project.last_commit
   }
 
+  private tableExists(table: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table) as { ok: number } | undefined
+    return !!row
+  }
+
+  private sameFsPath(left: string, right: string): boolean {
+    const a = path.resolve(left)
+    const b = path.resolve(right)
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  }
+
+  private scopedWorktreeFor(
+    conversation: Pick<ConversationRow, 'id' | 'space_id'>,
+    project: ProjectRow,
+  ): {
+    origin: 'fork' | 'space'
+    worktreePath: string
+    branch: string
+    baseCommit: string
+  } | null {
+    if (this.tableExists('studio_forks')) {
+      const fork = this.db
+        .prepare('SELECT worktrees_json FROM studio_forks WHERE conversation_id = ?')
+        .get(conversation.id) as { worktrees_json: string } | undefined
+      if (fork) {
+        const entries = parseJson<
+          Array<{
+            projectId?: unknown
+            worktreePath?: unknown
+            branch?: unknown
+            baseCommit?: unknown
+          }>
+        >(fork.worktrees_json, [])
+        if (Array.isArray(entries) && entries.length > 0) {
+          const entry = entries.find((item) => item && item.projectId === project.id)
+          const worktreePath =
+            typeof entry?.worktreePath === 'string' ? entry.worktreePath.trim() : ''
+          const branch = typeof entry?.branch === 'string' ? entry.branch.trim() : ''
+          const baseCommit = typeof entry?.baseCommit === 'string' ? entry.baseCommit.trim() : ''
+          if (!entry || !worktreePath || !branch) {
+            throw new ApiError(
+              409,
+              'INVALID_STATE_TRANSITION',
+              `派生会话 ${conversation.id} 缺少项目 ${project.code} 的独立工作树记录；不能回退到主工作树执行。`,
+              `Forked conversation ${conversation.id} is missing its independent worktree for project ${project.code}; refusing to fall back to the main worktree.`,
+              {
+                reason: 'STUDIO_FORK_WORKTREE_MISSING',
+                conversationId: conversation.id,
+                projectId: project.id,
+                worktrees: entries.length,
+              },
+            )
+          }
+          return {
+            origin: 'fork',
+            worktreePath,
+            branch,
+            baseCommit: baseCommit || project.last_commit,
+          }
+        }
+      }
+    }
+    if (
+      conversation.space_id &&
+      this.tableExists('studio_space_members') &&
+      this.tableExists('studio_space_worktrees')
+    ) {
+      const spaceMember = this.db
+        .prepare('SELECT tree_mode FROM studio_space_members WHERE space_id = ? AND project_id = ?')
+        .get(conversation.space_id, project.id) as { tree_mode: string } | undefined
+      if (spaceMember?.tree_mode === 'space') {
+        const row = this.db
+          .prepare(
+            `SELECT worktree_path, branch, base_commit FROM studio_space_worktrees
+             WHERE space_id = ? AND project_id = ?`,
+          )
+          .get(conversation.space_id, project.id) as
+          | { worktree_path: string; branch: string; base_commit: string }
+          | undefined
+        if (!row || !row.worktree_path || !row.branch) {
+          throw new ApiError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            `空间 ${conversation.space_id} 的项目 ${project.code} 配置为独立工作树，但工作树记录缺失；请编辑空间以重建工作树。`,
+            `Space ${conversation.space_id} configures project ${project.code} as treeMode="space" but its worktree record is missing; edit the space to recreate it.`,
+            {
+              reason: 'STUDIO_SPACE_WORKTREE_MISSING',
+              conversationId: conversation.id,
+              spaceId: conversation.space_id,
+              projectId: project.id,
+            },
+          )
+        }
+        return {
+          origin: 'space',
+          worktreePath: row.worktree_path,
+          branch: row.branch,
+          baseCommit: row.base_commit || project.last_commit,
+        }
+      }
+    }
+    return null
+  }
+
+  private assertScopedWorktreeUsable(
+    conversationId: string,
+    project: ProjectRow,
+    scoped: { origin: 'fork' | 'space'; worktreePath: string; branch: string; baseCommit: string },
+  ): void {
+    const isFork = scoped.origin === 'fork'
+    const reason = isFork ? 'STUDIO_FORK_WORKTREE_MISSING' : 'STUDIO_SPACE_WORKTREE_MISSING'
+    const missingMessage = isFork
+      ? `派生会话 ${conversationId} 的独立工作树缺失或无效：${scoped.worktreePath}`
+      : `空间独立工作树缺失或无效：${scoped.worktreePath}`
+    const missingMessageEn = isFork
+      ? `The independent fork worktree for conversation ${conversationId} is missing or invalid: ${scoped.worktreePath}`
+      : `The independent space worktree is missing or invalid: ${scoped.worktreePath}`
+    const fail = (extra: Record<string, unknown> = {}): never => {
+      throw new ApiError(409, 'INVALID_STATE_TRANSITION', missingMessage, missingMessageEn, {
+        reason,
+        conversationId,
+        projectId: project.id,
+        worktreePath: scoped.worktreePath,
+        branch: scoped.branch,
+        ...extra,
+      })
+    }
+    let stat: fs.Stats
+    try {
+      stat = fs.lstatSync(scoped.worktreePath)
+    } catch {
+      fail({ reason: 'missing' })
+    }
+    if (stat!.isSymbolicLink() || !stat!.isDirectory()) fail({ reason: 'not_directory' })
+    if (!fs.existsSync(path.join(scoped.worktreePath, '.git'))) fail({ reason: 'not_git_worktree' })
+    let real: string
+    let projectReal: string
+    try {
+      real = fs.realpathSync.native(path.resolve(scoped.worktreePath))
+      projectReal = fs.realpathSync.native(path.resolve(project.path))
+    } catch {
+      fail({ reason: 'unresolvable' })
+      return
+    }
+    if (this.sameFsPath(real, projectReal) || isInside(projectReal, real)) {
+      fail({ reason: 'project_root_overlap' })
+    }
+    const rootRaw = project.worktree_root?.trim() || this.env.worktreesRoot
+    let rootReal = path.resolve(rootRaw)
+    try {
+      rootReal = fs.realpathSync.native(rootReal)
+    } catch {
+      // Keep resolved root when it does not exist yet.
+    }
+    if (!isInside(rootReal, real) || this.sameFsPath(rootReal, real)) {
+      fail({ reason: 'outside_worktree_root', worktreeRoot: rootReal })
+    }
+  }
+
   private collectPublicContext(
     conversationId: string,
     excludeInputId: string,
@@ -10872,6 +11085,20 @@ export class WorkConversationService {
     const token = claimResult.leaseToken
     try {
       const project = this.projectRow(memberRow.project_id)
+      let scopedWorktree: {
+        origin: 'fork' | 'space'
+        worktreePath: string
+        branch: string
+        baseCommit: string
+      } | null = null
+      try {
+        scopedWorktree = this.scopedWorktreeFor(conversation, project)
+        if (scopedWorktree) this.assertScopedWorktreeUsable(conversationId, project, scopedWorktree)
+      } catch (error) {
+        this.releaseClaim(inputId, token)
+        this.rejectInputWithReceipt(inputId, error instanceof Error ? error.message : String(error))
+        return true
+      }
       const explicitHarness = this.parseExplicitHarness(
         parseJson<Record<string, unknown>>(claimedInput.expected_revision_json, {}),
       )
@@ -10954,6 +11181,15 @@ export class WorkConversationService {
           `SELECT * FROM harness_bindings WHERE work_conversation_id = ? AND member_id = ? AND project_id = ? AND state = 'active'`,
         )
         .get(conversationId, memberRow.id, project.id) as unknown as BindingRow | undefined
+      if (bindingRow && scopedWorktree) {
+        const matches =
+          !!bindingRow.worktree_path &&
+          this.sameFsPath(bindingRow.worktree_path, scopedWorktree.worktreePath)
+        if (!matches) {
+          this.db.prepare("UPDATE harness_bindings SET state = 'incompatible' WHERE id = ?").run(bindingRow.id)
+          bindingRow = undefined
+        }
+      }
       let bindingNotice: string | null = null
       let sessionRotated = false
       if (bindingRow) {
@@ -11061,7 +11297,28 @@ export class WorkConversationService {
         nativeSessionIdForRun = nativeSessionId ?? undefined
       }
       let binding = bindingRow
-      if (!binding.worktree_path || !fs.existsSync(path.join(binding.worktree_path, '.git'))) {
+      if (scopedWorktree) {
+        if (
+          !binding.worktree_path ||
+          !this.sameFsPath(binding.worktree_path, scopedWorktree.worktreePath) ||
+          binding.branch !== scopedWorktree.branch ||
+          binding.base_commit !== scopedWorktree.baseCommit
+        ) {
+          const now = nowIso()
+          this.db
+            .prepare(
+              `UPDATE harness_bindings SET worktree_path = ?, branch = ?, base_commit = ?, last_used_at = ? WHERE id = ?`,
+            )
+            .run(
+              scopedWorktree.worktreePath,
+              scopedWorktree.branch,
+              scopedWorktree.baseCommit,
+              now,
+              binding.id,
+            )
+          binding = this.db.prepare('SELECT * FROM harness_bindings WHERE id = ?').get(binding.id) as unknown as BindingRow
+        }
+      } else if (!binding.worktree_path || !fs.existsSync(path.join(binding.worktree_path, '.git'))) {
         const baseCommit = await this.liveHeadCommit(project)
         const branch =
           binding.branch ||

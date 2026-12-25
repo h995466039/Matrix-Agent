@@ -8,10 +8,20 @@ import type { RelayServices } from '../routes/types.js'
 import type { StudioTargetKey, StudioTargetKind } from '../types/studio.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
 import {
+  closeMcpSessionPool,
   fetchMcpTools,
+  getMcpPrompt as fetchMcpPromptMessages,
+  invalidateMcpSessions,
   invokeMcpTool,
+  listMcpPrompts as fetchMcpPromptList,
+  listMcpResources as fetchMcpResourceList,
   McpClientError,
+  readMcpResource as readMcpResourceContent,
   resolveMcpCredential,
+  type McpPromptGetResult,
+  type McpPromptListResult,
+  type McpResourceListResult,
+  type McpResourceReadResult,
   type McpToolCallResult,
   type McpToolDescriptor,
   type McpTransportConfig,
@@ -1002,6 +1012,39 @@ const expectedVersionSchema = z
   })
   .strict()
 
+const mcpResourceReadSchema = z
+  .object({
+    expectedVersion: z.coerce.number().int().positive(),
+    uri: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2048)
+      .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
+        message: 'uri must not contain control characters',
+      }),
+  })
+  .strict()
+
+const mcpPromptArgumentsSchema = z
+  .record(z.string().max(4000))
+  .refine((value) => Object.keys(value).length <= 50, {
+    message: 'Too many prompt arguments.',
+  })
+  .refine(
+    (value) =>
+      Object.keys(value).every((key) => key.trim().length > 0 && key.length <= 128),
+    { message: 'Prompt argument names must be 1-128 characters.' },
+  )
+
+const mcpPromptGetSchema = z
+  .object({
+    expectedVersion: z.coerce.number().int().positive(),
+    name: z.string().trim().min(1).max(128),
+    arguments: mcpPromptArgumentsSchema.optional(),
+  })
+  .strict()
+
 const createMcpCallSchema = z
   .object({
     serverId: z.string().trim().min(1).max(128),
@@ -1736,7 +1779,7 @@ export class StudioSkillsService {
     return { item: this.mapServer(row, context, true) }
   }
 
-  updateMcpServer(serverId: string, body: UpdateMcpServerInput) {
+  async updateMcpServer(serverId: string, body: UpdateMcpServerInput) {
     const row = this.requireServerRow(serverId)
     if (Number(body.expectedVersion) !== Number(row.version)) {
       throw versionConflict('MCP 服务器', serverId, Number(body.expectedVersion), Number(row.version))
@@ -1863,16 +1906,22 @@ export class StudioSkillsService {
         serverId,
         Number(row.version),
       )
+    if (identityChanged || !enabled) {
+      // Config/credential changes and disabling must not leave a live pooled
+      // stdio process or HTTP session bound to the previous server identity.
+      await invalidateMcpSessions(serverId)
+    }
     const updated = this.requireServerRow(serverId)
     return { item: this.mapServer(updated, this.emptyScope(), true) }
   }
 
-  deleteMcpServer(serverId: string, expectedVersion?: number) {
+  async deleteMcpServer(serverId: string, expectedVersion?: number) {
     const row = this.requireServerRow(serverId)
     if (expectedVersion !== undefined && Number(expectedVersion) !== Number(row.version)) {
       versionConflict('MCP 服务器', serverId, Number(expectedVersion), Number(row.version))
     }
     this.database.prepare('DELETE FROM studio_mcp_servers WHERE id = ? AND version = ?').run(serverId, Number(row.version))
+    await invalidateMcpSessions(serverId)
     return { removed: true }
   }
 
@@ -1947,7 +1996,10 @@ export class StudioSkillsService {
     const config = this.mcpTransportConfig(row, token)
     let remoteTools: McpToolDescriptor[]
     try {
-      remoteTools = await fetchMcpTools(config, { timeoutMs: mcpTimeoutMs() })
+      remoteTools = await fetchMcpTools(config, {
+        timeoutMs: mcpTimeoutMs(),
+        poolScope: serverId,
+      })
     } catch (error) {
       throw this.mcpUnreachableError(row, error)
     }
@@ -1993,6 +2045,212 @@ export class StudioSkillsService {
       connectionRevision: Number(updated.connection_revision),
       toolsRevision: Number(updated.tools_revision),
       tools: parseTools(updated.tools_json),
+    }
+  }
+
+  /* --------------------------- MCP resources/prompts ---------------------- */
+  /*
+   * Read-only server capabilities exposed to the local operator. These routes
+   * use the same operator-only POST gate, server existence/version/enabled and
+   * credential checks as probe/sync, but intentionally do not require per-tool
+   * authorization because resources/list, resources/read, prompts/list and
+   * prompts/get are not tool invocations and never execute a tool.
+   */
+
+  private prepareMcpRead(serverId: string, expectedVersion: number) {
+    const row = this.requireServerRow(serverId)
+    if (Number(expectedVersion) !== Number(row.version)) {
+      throw versionConflict('MCP 服务器', serverId, Number(expectedVersion), Number(row.version))
+    }
+    if (Number(row.enabled) !== 1) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `MCP 服务器 ${serverId} 已停用，不能读取资源或提示词。`,
+        `MCP server ${serverId} is disabled and cannot read resources or prompts.`,
+        { serverId, state: 'disabled' },
+      )
+    }
+    const token = this.assertCredentialUsable(row)
+    const config = this.mcpTransportConfig(row, token)
+    return { row, config, secrets: token ? [token] : [] }
+  }
+
+  private mcpReadError(
+    row: StudioMcpServerRow,
+    capability: 'resources' | 'prompts',
+    error: unknown,
+    secrets: string[],
+  ): ApiError {
+    if (error instanceof McpClientError) {
+      if (error.code === 'MCP_METHOD_NOT_FOUND') {
+        return new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `MCP 服务器 ${row.id} 不支持 ${capability}。`,
+          `MCP server ${row.id} does not support ${capability}.`,
+          { serverId: row.id, capability, reason: 'MCP_METHOD_NOT_FOUND' },
+        )
+      }
+      if (error.code === 'MCP_RPC_ERROR') {
+        const rpcMessage = truncateMcpText(
+          sanitizeMcpText(error.rpcMessage ?? error.message, secrets),
+          MCP_ERROR_MAX_CHARS,
+        )
+        const suffixZh = typeof error.rpcCode === 'number' ? `（${error.rpcCode}）` : ''
+        const suffixEn = typeof error.rpcCode === 'number' ? ` (${error.rpcCode})` : ''
+        return new ApiError(
+          422,
+          'ACTION_NOT_AVAILABLE',
+          `MCP 服务器 ${row.id} 返回 JSON-RPC 错误${suffixZh}。`,
+          `MCP server ${row.id} returned a JSON-RPC error${suffixEn}.`,
+          {
+            serverId: row.id,
+            capability,
+            reason: 'MCP_RPC_ERROR',
+            ...(typeof error.rpcCode === 'number' ? { rpcCode: error.rpcCode } : {}),
+            rpcMessage,
+          },
+        )
+      }
+    }
+    return this.mcpUnreachableError(row, error)
+  }
+
+  async listMcpResources(serverId: string, expectedVersion: number) {
+    const { row, config, secrets } = this.prepareMcpRead(serverId, expectedVersion)
+    let result: McpResourceListResult
+    try {
+      result = await fetchMcpResourceList(config, {
+        timeoutMs: mcpTimeoutMs(),
+        poolScope: serverId,
+      })
+    } catch (error) {
+      throw this.mcpReadError(row, 'resources', error, secrets)
+    }
+    return {
+      protocolVersion: result.protocolVersion,
+      truncated: result.truncated,
+      resources: result.resources.map((resource) => ({
+        uri: truncateMcpText(sanitizeMcpText(resource.uri, secrets), 2048),
+        name: truncateMcpText(sanitizeMcpText(resource.name, secrets), 128),
+        description: truncateMcpText(sanitizeMcpText(resource.description, secrets), 1000),
+        ...(resource.mimeType
+          ? { mimeType: truncateMcpText(sanitizeMcpText(resource.mimeType, secrets), 128) }
+          : {}),
+      })),
+    }
+  }
+
+  async readMcpResource(serverId: string, body: { expectedVersion: number; uri: string }) {
+    const { row, config, secrets } = this.prepareMcpRead(serverId, body.expectedVersion)
+    let result: McpResourceReadResult
+    try {
+      result = await readMcpResourceContent(config, body.uri, {
+        timeoutMs: mcpTimeoutMs(),
+        poolScope: serverId,
+      })
+    } catch (error) {
+      throw this.mcpReadError(row, 'resources', error, secrets)
+    }
+    return {
+      protocolVersion: result.protocolVersion,
+      truncated: result.truncated,
+      contents: result.contents.map((item) => ({
+        uri: truncateMcpText(sanitizeMcpText(item.uri, secrets), 2048),
+        kind: item.kind,
+        truncated: item.truncated,
+        ...(item.mimeType
+          ? { mimeType: truncateMcpText(sanitizeMcpText(item.mimeType, secrets), 128) }
+          : {}),
+        ...(item.text !== undefined
+          ? {
+              text: truncateMcpText(
+                sanitizeMcpText(item.text, secrets),
+                MCP_PREVIEW_MAX_CHARS,
+              ),
+            }
+          : {}),
+        ...(item.blobPreview !== undefined
+          ? {
+              blobPreview: truncateMcpText(
+                sanitizeMcpText(item.blobPreview, secrets),
+                512,
+              ),
+            }
+          : {}),
+        ...(item.blobBytes !== undefined ? { blobBytes: item.blobBytes } : {}),
+      })),
+    }
+  }
+
+  async listMcpPrompts(serverId: string, expectedVersion: number) {
+    const { row, config, secrets } = this.prepareMcpRead(serverId, expectedVersion)
+    let result: McpPromptListResult
+    try {
+      result = await fetchMcpPromptList(config, {
+        timeoutMs: mcpTimeoutMs(),
+        poolScope: serverId,
+      })
+    } catch (error) {
+      throw this.mcpReadError(row, 'prompts', error, secrets)
+    }
+    return {
+      protocolVersion: result.protocolVersion,
+      truncated: result.truncated,
+      prompts: result.prompts.map((prompt) => ({
+        name: truncateMcpText(sanitizeMcpText(prompt.name, secrets), 128),
+        description: truncateMcpText(sanitizeMcpText(prompt.description, secrets), 1000),
+        arguments: prompt.arguments.map((arg) => ({
+          name: truncateMcpText(sanitizeMcpText(arg.name, secrets), 128),
+          description: truncateMcpText(sanitizeMcpText(arg.description, secrets), 1000),
+          required: arg.required,
+        })),
+      })),
+    }
+  }
+
+  async getMcpPrompt(
+    serverId: string,
+    body: { expectedVersion: number; name: string; arguments?: Record<string, string> },
+  ) {
+    const { row, config, secrets } = this.prepareMcpRead(serverId, body.expectedVersion)
+    let result: McpPromptGetResult
+    try {
+      result = await fetchMcpPromptMessages(config, body.name, body.arguments ?? {}, {
+        timeoutMs: mcpTimeoutMs(),
+        poolScope: serverId,
+      })
+    } catch (error) {
+      throw this.mcpReadError(row, 'prompts', error, secrets)
+    }
+    return {
+      protocolVersion: result.protocolVersion,
+      description: truncateMcpText(sanitizeMcpText(result.description, secrets), 2000),
+      truncated: result.truncated,
+      messages: result.messages.map((message) => ({
+        role: truncateMcpText(sanitizeMcpText(message.role, secrets), 32),
+        truncated: message.truncated,
+        content: message.content.map((part) => ({
+          type: part.type,
+          truncated: part.truncated,
+          ...(part.omitted ? { omitted: true } : {}),
+          ...(part.uri
+            ? { uri: truncateMcpText(sanitizeMcpText(part.uri, secrets), 2048) }
+            : {}),
+          ...(part.mimeType
+            ? { mimeType: truncateMcpText(sanitizeMcpText(part.mimeType, secrets), 128) }
+            : {}),
+          ...(part.text !== undefined
+            ? {
+                text: truncateMcpText(
+                  sanitizeMcpText(part.text, secrets),
+                  MCP_PREVIEW_MAX_CHARS,
+                ),
+              }
+            : {}),
+        })),
+      })),
     }
   }
 
@@ -2171,6 +2429,7 @@ export class StudioSkillsService {
     try {
       const result = await invokeMcpTool(config, body.tool, body.arguments, {
         timeoutMs: mcpTimeoutMs(),
+        poolScope: server.id,
       })
       const safeText = truncateMcpText(
         sanitizeMcpText(formatMcpToolResult(result), secrets),
@@ -2423,6 +2682,11 @@ export function registerStudioSkillsRoutes(
 ): void {
   const service = new StudioSkillsService(services.db)
 
+  // Close pooled MCP sessions (including stdio process trees) on app shutdown.
+  app.addHook('onClose', async () => {
+    await closeMcpSessionPool()
+  })
+
   /* --------------------------------- skills -------------------------------- */
 
   app.get(`${prefix}/studio/skills`, async (request) => {
@@ -2526,6 +2790,41 @@ export function registerStudioSkillsRoutes(
     return withStudioIdempotency(request, reply, services.db, 200, () => {
       const body = parseStrict(expectedVersionSchema, request.body)
       return service.refreshMcpServer(sid, body.expectedVersion)
+    })
+  })
+
+  // Read-only server capabilities, operator-only like probe/sync (POST routes
+  // are rejected for agent tokens by the global auth hook). Tool authorization
+  // is not required because these routes never invoke a tool.
+  app.post(`${prefix}/studio/mcp-servers/:sid/resources/list`, async (request, reply) => {
+    const { sid } = request.params as { sid: string }
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const body = parseStrict(expectedVersionSchema, request.body)
+      return service.listMcpResources(sid, body.expectedVersion)
+    })
+  })
+
+  app.post(`${prefix}/studio/mcp-servers/:sid/resources/read`, async (request, reply) => {
+    const { sid } = request.params as { sid: string }
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const body = parseStrict(mcpResourceReadSchema, request.body)
+      return service.readMcpResource(sid, body)
+    })
+  })
+
+  app.post(`${prefix}/studio/mcp-servers/:sid/prompts/list`, async (request, reply) => {
+    const { sid } = request.params as { sid: string }
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const body = parseStrict(expectedVersionSchema, request.body)
+      return service.listMcpPrompts(sid, body.expectedVersion)
+    })
+  })
+
+  app.post(`${prefix}/studio/mcp-servers/:sid/prompts/get`, async (request, reply) => {
+    const { sid } = request.params as { sid: string }
+    return withStudioIdempotency(request, reply, services.db, 200, () => {
+      const body = parseStrict(mcpPromptGetSchema, request.body)
+      return service.getMcpPrompt(sid, body)
     })
   })
 

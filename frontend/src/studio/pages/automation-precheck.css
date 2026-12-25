@@ -5,6 +5,31 @@
   color: light-dark(#b52d3f, #ff8d8d);
 }
 
+.ow-record [data-dt-state='已计划重试'] {
+  color: var(--blue);
+}
+
+.auto-retry-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.auto-failure-banner {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .auto-precheck {
   display: grid;
   gap: 6px;

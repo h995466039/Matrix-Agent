@@ -103,6 +103,134 @@ export interface WorkspaceErrorInfo {
   reason: string | null
 }
 
+export type WorkspaceLspLanguage = 'python' | 'go' | 'rust' | 'typescript' | 'javascript'
+
+export interface WorkspaceLspSessionInfo {
+  language: string
+  serverLanguage: string
+  projectId: string
+  pid: number | null
+  server: string
+  version: string | null
+  documents: number
+  startedAt: string
+  lastUsedAt: string
+  idleTtlMs: number
+}
+
+export interface WorkspaceLspLanguageStatus {
+  language: WorkspaceLspLanguage
+  serverLanguage: string
+  available: boolean
+  reason: 'not_installed' | 'invalid_override' | null
+  command: string | null
+  args: string[]
+  override: boolean
+  serverName: string | null
+  version: string | null
+  session: WorkspaceLspSessionInfo | null
+}
+
+export interface WorkspaceLspStatus {
+  conversationId: string
+  projectId: string
+  workspace: WorkspaceInfo
+  languages: Record<WorkspaceLspLanguage, WorkspaceLspLanguageStatus>
+  sessions: {
+    active: number
+    total: number
+    max: number
+    idleTtlMs: number
+    items: WorkspaceLspSessionInfo[]
+  }
+}
+
+export interface WorkspaceLspDiagnostic {
+  line: number
+  column: number
+  endLine: number
+  endColumn: number
+  severity: 'error' | 'warning' | 'info' | 'hint'
+  message: string
+  source: string | null
+  code: string | number | null
+}
+
+export interface WorkspaceLspDiagnosticsResult {
+  language: WorkspaceLspLanguage
+  server: string
+  diagnostics: WorkspaceLspDiagnostic[]
+  timedOut: boolean
+  documentVersion: number
+  count: number
+}
+
+export interface WorkspaceLspPosition {
+  /** Zero-based line, LSP document position. */
+  line: number
+  /** Zero-based UTF-16 character offset, LSP document position. */
+  character: number
+}
+
+export interface WorkspaceLspCompletionItem {
+  label: string
+  kind: string | null
+  kindNumber: number | null
+  detail: string | null
+  documentation: string | null
+  insertText: string | null
+}
+
+export interface WorkspaceLspCompletionResult {
+  language: WorkspaceLspLanguage
+  server: string
+  method: 'completion'
+  items: WorkspaceLspCompletionItem[]
+  isIncomplete: boolean
+  truncated: boolean
+}
+
+export interface WorkspaceLspHoverResult {
+  language: WorkspaceLspLanguage
+  server: string
+  method: 'hover'
+  hover: {
+    contents: string
+    range: { startLine: number; startColumn: number; endLine: number; endColumn: number } | null
+  } | null
+}
+
+export interface WorkspaceLspDefinitionLocation {
+  uri: string
+  path: string | null
+  line: number
+  column: number
+  endLine: number
+  endColumn: number
+}
+
+export interface WorkspaceLspDefinitionResult {
+  language: WorkspaceLspLanguage
+  server: string
+  method: 'definition'
+  locations: WorkspaceLspDefinitionLocation[]
+  truncated: boolean
+}
+
+export type WorkspaceLspRequestResult =
+  | WorkspaceLspCompletionResult
+  | WorkspaceLspHoverResult
+  | WorkspaceLspDefinitionResult
+
+export type WorkspaceLspRequestMethod = 'completion' | 'hover' | 'definition'
+
+export interface WorkspaceLspDocumentInput {
+  projectId: string
+  path: string
+  content: string
+  language?: WorkspaceLspLanguage
+}
+
 /** Keep in sync with backend WORKSPACE_LIMITS.maxFileBytes for hints only. */
 export const WORKSPACE_SOFT_FILE_LIMIT = 512 * 1024
 
@@ -206,6 +334,45 @@ export function searchWorkspaceFiles(
   )
 }
 
+export function getWorkspaceLspStatus(
+  conversationId: string,
+  projectId: string,
+): Promise<WorkspaceLspStatus> {
+  const search = new URLSearchParams({ projectId })
+  return request<WorkspaceLspStatus>(
+    `${conversationBase(conversationId)}/lsp/status?${search.toString()}`,
+  )
+}
+
+export function syncWorkspaceLspDiagnostics(
+  conversationId: string,
+  input: WorkspaceLspDocumentInput,
+): Promise<WorkspaceLspDiagnosticsResult> {
+  return request<WorkspaceLspDiagnosticsResult>(
+    `${conversationBase(conversationId)}/lsp/diagnostics`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  )
+}
+
+export function requestWorkspaceLsp(
+  conversationId: string,
+  input: WorkspaceLspDocumentInput & {
+    method: WorkspaceLspRequestMethod
+    position: WorkspaceLspPosition
+  },
+): Promise<WorkspaceLspRequestResult> {
+  return request<WorkspaceLspRequestResult>(
+    `${conversationBase(conversationId)}/lsp/request`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  )
+}
+
 const REASON_TITLES: Record<string, string> = {
   extension_not_allowed: '不支持的文件类型',
   binary_file: '无法作为文本打开',
@@ -225,6 +392,9 @@ const REASON_TITLES: Record<string, string> = {
   unresolvable_path: '路径无效',
   unresolvable_root: '工作树无效',
   not_a_file: '不是普通文件',
+  not_installed: '语言服务器未安装',
+  invalid_override: '语言服务器配置无效',
+  content_too_large: '内容过大',
 }
 
 const CODE_TITLES: Record<string, string> = {
@@ -236,6 +406,12 @@ const CODE_TITLES: Record<string, string> = {
   REQUEST_TOO_LARGE: '请求或文件过大',
   PATH_NOT_ALLOWED: '路径不被允许',
   IDEMPOTENCY_KEY_REUSED: '请求重复冲突',
+  LSP_UNAVAILABLE: '语言服务器不可用',
+  LSP_UNSUPPORTED_LANGUAGE: '不支持该语言的 LSP',
+  LSP_TIMEOUT: '语言服务器超时',
+  LSP_REQUEST_FAILED: '语言服务器请求失败',
+  LSP_START_FAILED: '语言服务器启动失败',
+  SERVICE_SHUTTING_DOWN: '服务正在关闭',
   NETWORK_ERROR: '无法连接本机服务',
   REQUEST_TIMEOUT: '请求超时',
 }

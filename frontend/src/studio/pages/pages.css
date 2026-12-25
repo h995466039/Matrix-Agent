@@ -423,6 +423,19 @@
 .page-space-binding .row {
   margin-left: auto;
 }
+.studio-worktree-line {
+  gap: 2px;
+  min-width: 0;
+}
+.studio-worktree-line code,
+.studio-fork-result code {
+  overflow-wrap: anywhere;
+}
+.studio-fork-result .stack {
+  flex-basis: 100%;
+  gap: 3px;
+  min-width: 0;
+}
 .page-legacy {
   margin-top: 28px;
 }

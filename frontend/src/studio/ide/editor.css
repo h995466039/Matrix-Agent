@@ -891,6 +891,10 @@
     display: none;
   }
 
+  .ide .ide-lsp-pill {
+    max-width: 156px;
+  }
+
   .ide .ide-crumbs {
     padding: 0 7px;
   }
@@ -1131,6 +1135,108 @@
 
 .ide .ide-markers__item.is-warning {
   color: var(--warn);
+}
+
+.ide .ide-lsp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 240px;
+  padding: 1px 3px 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--muted);
+  font: 10.5px/1.4 var(--mono);
+}
+
+.ide .ide-lsp-pill__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.ide .ide-lsp-pill__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide .ide-lsp-pill.is-available {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+}
+
+.ide .ide-lsp-pill.is-available .ide-lsp-pill__dot {
+  background: var(--ok);
+}
+
+.ide .ide-lsp-pill.is-warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
+}
+
+.ide .ide-lsp-pill.is-warn .ide-lsp-pill__dot {
+  background: var(--warn);
+}
+
+.ide .ide-lsp-pill.is-unavailable {
+  color: var(--muted);
+  border-color: color-mix(in srgb, var(--warn) 30%, var(--line));
+}
+
+.ide .ide-lsp-pill.is-unavailable .ide-lsp-pill__dot {
+  background: var(--warn);
+}
+
+.ide .ide-lsp-pill.is-builtin {
+  color: color-mix(in srgb, var(--accent) 70%, var(--muted));
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
+.ide .ide-lsp-pill.is-builtin .ide-lsp-pill__dot {
+  background: var(--accent);
+}
+
+.ide .ide-lsp-pill.is-pending .ide-lsp-pill__dot {
+  background: var(--muted);
+}
+
+.ide .ide-lsp-pill__refresh {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.72;
+  transition:
+    background-color 0.14s var(--ease),
+    opacity 0.14s var(--ease);
+}
+
+.ide .ide-lsp-pill__refresh:hover:not(:disabled) {
+  background: var(--hover);
+  opacity: 1;
+}
+
+.ide .ide-lsp-pill__refresh:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ide .ide-lsp-pill__refresh:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  opacity: 1;
 }
 
 .ide .ide-modal-backdrop {

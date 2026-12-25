@@ -2442,6 +2442,126 @@ export function getHarnessDescriptors(force = false) {
   return request<{ items: HarnessDescriptor[] }>(`/harnesses${force ? '?force=1' : ''}`)
 }
 
+// ---------------------------------------------------- Studio MCP resources & prompts
+// Operator-only POST endpoints on the MCP server detail. They reuse the pooled
+// MCP session, require expectedVersion, and never execute a tool.
+
+export interface StudioMcpResourceItem {
+  uri: string
+  name: string
+  description: string
+  mimeType?: string
+}
+
+export interface StudioMcpResourceList {
+  protocolVersion: string
+  truncated: boolean
+  resources: StudioMcpResourceItem[]
+}
+
+export interface StudioMcpResourceContentItem {
+  uri: string
+  kind: 'text' | 'blob'
+  mimeType?: string
+  text?: string
+  blobPreview?: string
+  blobBytes?: number
+  truncated: boolean
+}
+
+export interface StudioMcpResourceRead {
+  protocolVersion: string
+  truncated: boolean
+  contents: StudioMcpResourceContentItem[]
+}
+
+export interface StudioMcpPromptArgument {
+  name: string
+  description: string
+  required: boolean
+}
+
+export interface StudioMcpPromptItem {
+  name: string
+  description: string
+  arguments: StudioMcpPromptArgument[]
+}
+
+export interface StudioMcpPromptList {
+  protocolVersion: string
+  truncated: boolean
+  prompts: StudioMcpPromptItem[]
+}
+
+export interface StudioMcpPromptContentPart {
+  type: string
+  truncated: boolean
+  omitted?: boolean
+  uri?: string
+  mimeType?: string
+  text?: string
+}
+
+export interface StudioMcpPromptMessage {
+  role: string
+  truncated: boolean
+  content: StudioMcpPromptContentPart[]
+}
+
+export interface StudioMcpPromptGet {
+  protocolVersion: string
+  description: string
+  truncated: boolean
+  messages: StudioMcpPromptMessage[]
+}
+
+function studioMcpRead<T>(
+  serverId: string,
+  action: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  return request<T>(`/studio/mcp-servers/${encodeURIComponent(serverId)}/${action}`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey() },
+    body: JSON.stringify(body),
+  })
+}
+
+export function listStudioMcpResources(
+  serverId: string,
+  expectedVersion: number,
+): Promise<StudioMcpResourceList> {
+  return studioMcpRead(serverId, 'resources/list', { expectedVersion })
+}
+
+export function readStudioMcpResource(
+  serverId: string,
+  expectedVersion: number,
+  uri: string,
+): Promise<StudioMcpResourceRead> {
+  return studioMcpRead(serverId, 'resources/read', { expectedVersion, uri })
+}
+
+export function listStudioMcpPrompts(
+  serverId: string,
+  expectedVersion: number,
+): Promise<StudioMcpPromptList> {
+  return studioMcpRead(serverId, 'prompts/list', { expectedVersion })
+}
+
+export function getStudioMcpPrompt(
+  serverId: string,
+  expectedVersion: number,
+  name: string,
+  promptArguments: Record<string, string> = {},
+): Promise<StudioMcpPromptGet> {
+  return studioMcpRead(serverId, 'prompts/get', {
+    expectedVersion,
+    name,
+    arguments: promptArguments,
+  })
+}
+
 export function apiErrorMessage(error: unknown, locale: 'zh' | 'en'): string {
   if (error instanceof ApiClientError) {
     return locale === 'en' ? error.messageEn ?? error.message : error.message

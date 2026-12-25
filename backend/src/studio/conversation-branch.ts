@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { RelayDatabase } from '../db.js'
@@ -16,7 +18,7 @@ import {
 } from '../work-conversation/store.js'
 import type { GenerationRow, TurnRow } from './rows.js'
 import { withStudioIdempotency } from './http.js'
-import { ensureStudioSpaceSchema } from './spaces.js'
+import { ensureStudioSpaceSchema, type StudioForkWorktree } from './spaces.js'
 
 /**
  * Conversation branch/fork for ordinary Studio reply conversations.
@@ -52,6 +54,24 @@ const PRIVATE_LOG_TABLES: Array<{ table: string; column: string; label: string }
 interface BranchRequest {
   itemId?: string
   title?: string
+  /** Fork API cuts at an explicit timeline sequence instead of an item anchor. */
+  throughSeq?: number
+}
+
+export interface BranchForkWorktreeInput {
+  projectId: string
+  memberId: string
+  worktreePath: string
+  branch: string | null
+  baseCommit: string | null
+  headCommit: string | null
+}
+
+export interface BranchStudioConversationOptions {
+  /** Preallocated ID so callers can create worktree branches before DB commit. */
+  newConversationId?: string
+  throughSeq?: number
+  worktrees?: BranchForkWorktreeInput[]
 }
 
 interface BranchContext {
@@ -75,6 +95,7 @@ export interface BranchStudioConversationResult {
   throughSeq: number
   throughItemId: string | null
   receipt: null
+  worktrees: StudioForkWorktree[]
   branch: {
     parentId: string
     throughSeq: number
@@ -202,9 +223,14 @@ function validateCopyableReplyConversation(db: RelayDatabase, sourceId: string, 
     .get(sourceId) as { id: string; route: string } | undefined
   if (nonReplyTurn) {
     throw unsupported(
-      '该会话包含工程任务（task）轮次，仅普通 reply 对话可以分支。',
-      'This conversation contains task-route turns; only ordinary reply conversations can be branched.',
-      { conversationId: sourceId, turnId: nonReplyTurn.id, route: nonReplyTurn.route },
+      '该会话包含工程任务（task）轮次，仅普通 reply 对话可以分支或派生；任务对话的工程状态暂不支持安全复制。',
+      'This conversation contains task-route turns; only ordinary reply conversations can be branched or forked. Task conversation engineering state is not copied safely yet.',
+      {
+        conversationId: sourceId,
+        reason: 'task_conversation_unsupported',
+        turnId: nonReplyTurn.id,
+        route: nonReplyTurn.route,
+      },
     )
   }
 
@@ -420,13 +446,28 @@ function validateSpaceMembersForBranch(
     'SELECT kind, id, version, enabled, config_json FROM studio_targets WHERE kind = ? AND id = ? AND version = ?',
   )
   const customAgentQuery = db.prepare('SELECT enabled FROM custom_agents WHERE id = ?')
+  const spaceWorktreeQuery = db.prepare(
+    'SELECT worktree_path, branch FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?',
+  )
   for (const row of rows) {
-    if (row.tree_mode !== 'base') {
+    if (row.tree_mode !== 'base' && row.tree_mode !== 'space') {
       throw unsupported(
-        `空间成员 ${row.project_id} 使用旧版 treeMode=space，不能安全复制空间绑定。`,
-        `Space member ${row.project_id} uses legacy treeMode=space and cannot be copied safely.`,
+        `空间成员 ${row.project_id} 使用了未知的 treeMode=${row.tree_mode}，不能安全复制空间绑定。`,
+        `Space member ${row.project_id} uses unknown treeMode=${row.tree_mode} and cannot be copied safely.`,
         { spaceId, projectId: row.project_id },
       )
+    }
+    if (row.tree_mode === 'space') {
+      const worktree = spaceWorktreeQuery.get(spaceId, row.project_id) as
+        | { worktree_path: string; branch: string }
+        | undefined
+      if (!worktree || !fs.existsSync(path.join(worktree.worktree_path, '.git'))) {
+        throw unsupported(
+          `空间成员 ${row.project_id} 的独立工作树缺失，不能安全复制空间绑定。`,
+          `Space member ${row.project_id} is missing its independent worktree; the space binding cannot be copied safely.`,
+          { spaceId, projectId: row.project_id },
+        )
+      }
     }
     if (!memberProjectIds.has(row.project_id)) {
       throw unsupported(
@@ -690,12 +731,16 @@ function cloneMission(
   )
 }
 
-export function branchStudioConversation(
-  services: Pick<RelayServices, 'db' | 'events'>,
-  conversationId: string,
-  body: BranchRequest,
-): BranchStudioConversationResult {
-  const db = services.db
+interface PreparedBranchSource {
+  source: ConversationRow
+  items: ItemRow[]
+  members: MemberRow[]
+  spaceBinding: BranchSpaceBinding | null
+  turns: TurnRow[]
+  generations: GenerationRow[]
+}
+
+function prepareBranchSource(db: RelayDatabase, conversationId: string): PreparedBranchSource {
   const source = sourceConversationRow(db, conversationId)
   if (source.state !== 'active' && source.state !== 'paused') {
     throw new ApiError(
@@ -729,28 +774,6 @@ export function branchStudioConversation(
     .all(conversationId) as unknown as ItemRow[]
   validateCopyableReplyConversation(db, conversationId, items)
 
-  let anchorItem: ItemRow | undefined
-  if (body.itemId) {
-    anchorItem = items.find((item) => item.id === body.itemId)
-    if (!anchorItem) throw notFound('时间线条目', body.itemId)
-    if (
-      anchorItem.kind !== 'message' ||
-      (anchorItem.source_type !== 'studio_user' && anchorItem.source_type !== 'studio_reply')
-    ) {
-      throw new ApiError(
-        422,
-        'VALIDATION_ERROR',
-        '只能从用户消息或助手回复处分支。',
-        'A branch can only be cut at a user message or an assistant reply.',
-        { conversationId, itemId: anchorItem.id, kind: anchorItem.kind, sourceType: anchorItem.source_type },
-      )
-    }
-  }
-  const throughSeq = anchorItem ? Number(anchorItem.seq) : items.reduce((max, item) => Math.max(max, Number(item.seq)), 0)
-  const throughItemId = anchorItem?.id ?? null
-  const copiedItems = items.filter((item) => Number(item.seq) <= throughSeq)
-  const copiedItemIds = new Set(copiedItems.map((item) => item.id))
-
   const members = db
     .prepare(
       `SELECT member.*, project.code AS project_code, project.name AS project_name
@@ -774,6 +797,92 @@ export function branchStudioConversation(
   const generations = db
     .prepare('SELECT * FROM studio_generations WHERE cid = ? ORDER BY rowid ASC')
     .all(conversationId) as unknown as GenerationRow[]
+  return { source, items, members, spaceBinding, turns, generations }
+}
+
+function assertForkThroughSeq(
+  conversationId: string,
+  items: ItemRow[],
+  throughSeq: number,
+): number {
+  const maxSeq = items.reduce((max, item) => Math.max(max, Number(item.seq)), 0)
+  if (!Number.isInteger(throughSeq) || throughSeq <= 0 || throughSeq > maxSeq) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      maxSeq > 0
+        ? `throughSeq 必须在 1–${maxSeq} 之间。`
+        : '该会话没有可派生的时间线条目。',
+      maxSeq > 0
+        ? `throughSeq must be between 1 and ${maxSeq}.`
+        : 'The conversation has no timeline items to fork.',
+      { conversationId, throughSeq, maxSeq },
+    )
+  }
+  return throughSeq
+}
+
+/**
+ * Validate that a Studio conversation is safe to fork (reply-only, no active
+ * work, no private logs/attachments, valid space binding) without mutating any
+ * row or creating any worktree. Callers create the independent worktrees after
+ * this succeeds and before committing the forked conversation.
+ */
+export function preflightStudioFork(
+  db: RelayDatabase,
+  conversationId: string,
+  throughSeq: number,
+): { items: ItemRow[]; members: MemberRow[]; spaceBinding: BranchSpaceBinding | null } {
+  const prepared = prepareBranchSource(db, conversationId)
+  assertForkThroughSeq(conversationId, prepared.items, throughSeq)
+  return {
+    items: prepared.items,
+    members: prepared.members,
+    spaceBinding: prepared.spaceBinding,
+  }
+}
+
+export function branchStudioConversation(
+  services: Pick<RelayServices, 'db' | 'events'>,
+  conversationId: string,
+  body: BranchRequest,
+  options: BranchStudioConversationOptions = {},
+): BranchStudioConversationResult {
+  const db = services.db
+  const { source, items, members, spaceBinding, turns, generations } = prepareBranchSource(db, conversationId)
+  const memberProjectIds = new Set(members.map((member) => member.project_id))
+
+  let anchorItem: ItemRow | undefined
+  if (body.itemId && options.throughSeq === undefined && body.throughSeq === undefined) {
+    anchorItem = items.find((item) => item.id === body.itemId)
+    if (!anchorItem) throw notFound('时间线条目', body.itemId)
+    if (
+      anchorItem.kind !== 'message' ||
+      (anchorItem.source_type !== 'studio_user' && anchorItem.source_type !== 'studio_reply')
+    ) {
+      throw new ApiError(
+        422,
+        'VALIDATION_ERROR',
+        '只能从用户消息或助手回复处分支。',
+        'A branch can only be cut at a user message or an assistant reply.',
+        { conversationId, itemId: anchorItem.id, kind: anchorItem.kind, sourceType: anchorItem.source_type },
+      )
+    }
+  }
+  const requestedThroughSeq = options.throughSeq ?? body.throughSeq
+  const throughSeq =
+    requestedThroughSeq !== undefined
+      ? assertForkThroughSeq(conversationId, items, requestedThroughSeq)
+      : anchorItem
+        ? Number(anchorItem.seq)
+        : items.reduce((max, item) => Math.max(max, Number(item.seq)), 0)
+  const throughItemId =
+    requestedThroughSeq !== undefined
+      ? items.find((item) => Number(item.seq) === throughSeq)?.id ?? null
+      : anchorItem?.id ?? null
+  const copiedItems = items.filter((item) => Number(item.seq) <= throughSeq)
+  const copiedItemIds = new Set(copiedItems.map((item) => item.id))
+
   const itemSeqById = new Map(items.map((item) => [item.id, Number(item.seq)]))
   const copiedTurns = turns.filter((turn) => {
     const seq = itemSeqById.get(turn.user_item_id)
@@ -788,7 +897,7 @@ export function branchStudioConversation(
   )
 
   const now = nowIso()
-  const newId = makeId('CNV')
+  const newId = options.newConversationId ?? makeId('CNV')
   const title = branchTitle(source.title, body.title)
   const itemIdMap = new Map<string, string>()
   const turnIdMap = new Map<string, string>()
@@ -798,6 +907,14 @@ export function branchStudioConversation(
   for (const turn of copiedTurns) turnIdMap.set(turn.id, makeId('TURN'))
   for (const generation of copiedGenerations) generationIdMap.set(generation.id, makeId('GEN'))
   for (const member of members) memberIdMap.set(member.id, makeId('MEM'))
+  const mappedWorktrees: StudioForkWorktree[] = (options.worktrees ?? []).map((entry) => ({
+    projectId: entry.projectId,
+    memberId: memberIdMap.get(entry.memberId) ?? entry.memberId,
+    worktreePath: entry.worktreePath,
+    branch: entry.branch,
+    baseCommit: entry.baseCommit,
+    headCommit: entry.headCommit,
+  }))
   const ctx: BranchContext = {
     sourceId: conversationId,
     newId,
@@ -1011,8 +1128,8 @@ export function branchStudioConversation(
     if (tableExists(db, 'studio_forks')) {
       db.prepare(
         `INSERT INTO studio_forks(conversation_id, parent_id, through_seq, worktrees_json, created_at)
-         VALUES (?, ?, ?, '[]', ?)`,
-      ).run(newId, conversationId, throughSeq, now)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).run(newId, conversationId, throughSeq, JSON.stringify(mappedWorktrees), now)
     }
 
     return {
@@ -1058,6 +1175,7 @@ export function branchStudioConversation(
     throughSeq,
     throughItemId,
     receipt: null,
+    worktrees: mappedWorktrees,
     branch: {
       parentId: conversationId,
       throughSeq,

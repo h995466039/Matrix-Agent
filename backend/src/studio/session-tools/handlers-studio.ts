@@ -803,7 +803,7 @@ export const studioTools: StudioToolSpec[] = [
     name: 'create_space',
     title: '创建协作空间',
     description:
-      '创建协作空间（POST /studio/spaces）。name 必填。projectIds 可选（默认当前会话成员项目；也可使用任意已注册项目；无项目时报错）。members 可选：显式指定每个项目的 target（agent/engine）与 treeMode（默认 base；当前后端仅支持 base，显式 space 会被拒绝）。未提供 members 时自动为每个项目解析目标：优先 project.default_agent_id 对应的启用 agent 目标，其次启用的 agent/engine 目标（需允许 task 路线、引擎 harness 在项目允许列表内）。exchangeParentDir 可选，默认 <dataDir>/space-exchange（必须为绝对路径且不能与仓库/工作树/其他空间重叠）。',
+      '创建协作空间（POST /studio/spaces）。name 必填。projectIds 可选（默认当前会话成员项目；也可使用任意已注册项目；无项目时报错）。members 可选：显式指定每个项目的 target（agent/engine）与 treeMode（默认 base；默认 base；space 会创建真实独立 linked worktree 并在成员 worktree 字段返回路径与分支）。未提供 members 时自动为每个项目解析目标：优先 project.default_agent_id 对应的启用 agent 目标，其次启用的 agent/engine 目标（需允许 task 路线、引擎 harness 在项目允许列表内）。exchangeParentDir 可选，默认 <dataDir>/space-exchange（必须为绝对路径且不能与仓库/工作树/其他空间重叠）。',
     category: 'create',
     properties: {
       name: S('协作空间名称（1–120 字符）。', { minLength: 1, maxLength: 120 }),
@@ -898,7 +898,7 @@ export const studioTools: StudioToolSpec[] = [
     name: 'update_space',
     title: '更新协作空间',
     description:
-      '更新协作空间名称或成员（PATCH /studio/spaces/:id）。可修改 name 和/或 members；至少提供其一。expectedVersion 可选：省略时先读取当前空间 version 再提交，若版本冲突会返回真实 VERSION_CONFLICT。members 的 treeMode 默认 base（space 当前不受支持）。',
+      '更新协作空间名称或成员（PATCH /studio/spaces/:id）。可修改 name 和/或 members；至少提供其一。expectedVersion 可选：省略时先读取当前空间 version 再提交，若版本冲突会返回真实 VERSION_CONFLICT。members 的 treeMode 默认 base；space 会创建/复用真实独立 linked worktree（切换回 base 或移除成员时会清理未被会话绑定且干净的 worktree）。',
     category: 'edit',
     properties: {
       spaceId: S('协作空间 ID。', { minLength: 1, maxLength: 128 }),

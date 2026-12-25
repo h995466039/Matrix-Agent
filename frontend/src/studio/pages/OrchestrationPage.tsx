@@ -46,6 +46,7 @@ import {
   type P1TargetKey,
   type P1WorkflowDefinition,
   type P1WorkflowPlanBody,
+  type P1WorkflowPlanResult,
   type P1WorkflowRun,
   type P1WorkflowRunActionBody,
   type P1WorkflowRunEvent,
@@ -501,6 +502,7 @@ export default function OrchestrationPage() {
   const [workersMode, setWorkersMode] = useState<P1WorkflowPlanBody['workers']['mode']>('auto')
   const [workerTargetKey, setWorkerTargetKey] = useState('')
   const [approval, setApproval] = useState<P1WorkflowPlanBody['approval']>('auto')
+  const [planExecute, setPlanExecute] = useState(false)
   const [planBusy, setPlanBusy] = useState<'' | 'plan'>('')
   const [formError, setFormError] = useState('')
   const planKeys = useIdempotencyKey('workflow-plan')
@@ -778,6 +780,10 @@ export default function OrchestrationPage() {
       setFormError('项目范围为「指定项目」时，至少勾选一个项目。')
       return
     }
+    if (planExecute && !conversationId) {
+      setFormError('真实执行需要先打开或新建一个会话，并确保会话已关联所选项目。')
+      return
+    }
     let workers: P1WorkflowPlanBody['workers'] = { mode: workersMode }
     if (workersMode === 'target') {
       const target = targets.find((item) => targetKeyOf(item) === workerTargetKey)
@@ -803,18 +809,33 @@ export default function OrchestrationPage() {
       scope,
       workers,
       approval,
-      execute: false,
+      execute: planExecute,
     }
     setPlanBusy('plan')
     setFormError('')
     try {
       const result = await createStudioWorkflowPlan(body, planKeys.keyFor(JSON.stringify(body)))
       planKeys.reset()
-      actions.showToast(
-        '已生成规则预演计划（未执行）',
-        `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}`,
-        'ok',
-      )
+      const resultView = result as P1WorkflowPlanResult & {
+        preview?: boolean
+        dispatched?: boolean
+      }
+      if (planExecute) {
+        const failed = result.state === 'failed'
+        actions.showToast(
+          failed ? '运行已创建但未能派发' : '已创建并派发真实运行',
+          `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}${
+            resultView.dispatched ? ' · 已派发' : ' · 未派发'
+          }`,
+          failed ? 'warn' : 'ok',
+        )
+      } else {
+        actions.showToast(
+          '已生成规则预演计划（未执行）',
+          `${result.runId} · ${runStateLabel(result.state)} · 修订 ${result.revision}`,
+          'ok',
+        )
+      }
       setTab('runs')
       await openRun(result.runId)
     } catch (caught) {
@@ -1546,10 +1567,15 @@ export default function OrchestrationPage() {
                 <div className="af-compose">
                   <div className="dt-wrap af-top">
                     <Sparkles size={19} />
-                    <strong>规则规划（预演）</strong>
+                    <strong>目标驱动编排</strong>
                     <small className="dt-grow">
-                      仅生成计划，不派发、不执行 ·{' '}
-                      {conversationId ? '绑定到当前会话' : '未打开会话时由后端新建空会话'}
+                      {planExecute
+                        ? `真实执行：通过受控任务调度器派发并遵守审批门 · ${
+                            conversationId ? '绑定当前会话' : '需要先打开会话'
+                          }`
+                        : `预演：只生成计划，不派发、不执行 · ${
+                            conversationId ? '绑定到当前会话' : '未打开会话时由后端新建空会话'
+                          }`}
                     </small>
                     {PLAN_SAMPLES.map(([label, text]) => (
                       <button
@@ -1658,6 +1684,20 @@ export default function OrchestrationPage() {
                           <option value="none">全程自动</option>
                         </select>
                       </label>
+                      <label className="af-gate">
+                        <Play size={15} />
+                        <select
+                          aria-label="执行方式"
+                          value={planExecute ? 'execute' : 'preview'}
+                          onChange={(event) => {
+                            setPlanExecute(event.target.value === 'execute')
+                            if (formError) setFormError('')
+                          }}
+                        >
+                          <option value="preview">预演计划（不执行）</option>
+                          <option value="execute">真实执行（受控调度器）</option>
+                        </select>
+                      </label>
                       <button
                         type="button"
                         className="btn primary"
@@ -1667,7 +1707,15 @@ export default function OrchestrationPage() {
                           spaceOptions.length === 0 ||
                           !planProjectsAvailable ||
                           !!planBusy ||
-                          !workflowsEnabled
+                          !workflowsEnabled ||
+                          (planExecute && !conversationId)
+                        }
+                        title={
+                          planExecute && !conversationId
+                            ? '真实执行需要先打开或新建会话，并在会话中关联所选项目'
+                            : planExecute
+                              ? '创建真实工作流运行并提交受控任务调度器（不会自动放权）'
+                              : '生成规则预演计划，不派发也不执行'
                         }
                         onClick={() => void submitPlan()}
                       >
@@ -1676,11 +1724,16 @@ export default function OrchestrationPage() {
                         ) : (
                           <Play size={14} />
                         )}
-                        生成规则预演计划（不执行）
+                        {planExecute ? '创建并派发真实运行' : '生成规则预演计划（不执行）'}
                       </button>
                     </div>
+                    {planExecute && !conversationId ? (
+                      <div className="af-notice" role="status">
+                        真实执行需要先打开或新建一个会话，并确保会话已关联所选项目；受控调度器不会自动扩展项目范围。
+                      </div>
+                    ) : null}
                     <small className="page-inline-note">
-                      目标驱动编排只做「规则规划」：生成预演步骤、执行者与依赖，不派发、不执行、不产生真实运行记录。实际执行请使用「手动工作流（实际执行）」：将预演计划一键导入步骤编辑器，核对目标、项目与执行者并保存定义后，在已打开的会话中运行，由受控任务调度器走真实审批流程（不会自动放权或自动扩展项目范围）。
+                      预演只生成步骤、执行者与依赖，不派发、不执行、不产生真实执行结果，可一键导入手动工作流编辑器。真实执行会创建真实运行并由受控任务调度器派发步骤：需要已打开且关联所选项目的会话，审批门仍需人工批准（不会自动放权或扩展项目范围）；fixture 演示模型、不可用目标、范围不符或缺少会话会明确失败，不会伪造成功或完成。
                     </small>
                     {scopeMode === 'selected' ? (
                       <div className="page-project-picker">
@@ -1738,7 +1791,7 @@ export default function OrchestrationPage() {
                 <div className="af-pane">
                   <div className="dt-head dt-wrap dt-menu">
                     <span className="af-type">
-                      {tab === 'runs' ? '规则规划 · 预演（不执行）' : '实际执行 · 手动工作流'}
+                      {tab === 'runs' ? '目标驱动运行（预演 / 真实执行）' : '实际执行 · 手动工作流'}
                     </span>
                     <div className="page-tabs" role="tablist" aria-label="编排视图">
                       <button
@@ -1749,7 +1802,7 @@ export default function OrchestrationPage() {
                         onClick={() => setTab('runs')}
                       >
                         <Workflow size={14} />
-                        规则规划（预演）
+                        运行记录
                       </button>
                       <button
                         type="button"
@@ -1831,7 +1884,7 @@ export default function OrchestrationPage() {
                         <div className="dt-blank">
                           <Workflow size={24} />
                           <span>
-                            还没有选中的运行。填写上方目标后选择「生成规则预演计划（不执行）」，或从右侧选择最近运行。
+                            还没有选中的运行。填写上方目标后选择「生成规则预演计划（不执行）」或「创建并派发真实运行」，或从右侧选择最近运行。
                           </span>
                         </div>
                       ) : null}
@@ -1868,7 +1921,9 @@ export default function OrchestrationPage() {
                                   ? runPreview
                                     ? ' · 规则规划预演（未执行、未派发）'
                                     : ' · 仅计划'
-                                  : ''}
+                                  : !run.workflowId && run.execute === true
+                                    ? ' · 目标驱动真实执行（受控调度器）'
+                                    : ''}
                               </small>
                             </div>
                             <div className="dt-head dt-wrap">
@@ -2632,7 +2687,7 @@ export default function OrchestrationPage() {
                         </p>
                       ) : null}
                       <p className="page-inline-note">
-                        手动工作流（实际执行）通过受控任务调度器只读执行并回写真实结果；提交后由应用内推进循环自动同步状态（无需保持页面打开，服务关闭后停止）。运行前会话必须已关联步骤所属项目（不会自动扩展范围或放权），审批门仍需人工批准。fixture 演示模型、不可用执行对象或范围不符会明确失败且不会伪造完成。从「规则规划（预演）」导入后，请先核对目标、项目、负责人与步骤，点击「创建定义」保存后再运行。
+                        手动工作流（实际执行）通过受控任务调度器只读执行并回写真实结果；提交后由应用内推进循环自动同步状态（无需保持页面打开，服务关闭后停止）。运行前会话必须已关联步骤所属项目（不会自动扩展范围或放权），审批门仍需人工批准。fixture 演示模型、不可用执行对象或范围不符会明确失败且不会伪造完成。从预演计划导入后，请先核对目标、项目、负责人与步骤，点击「创建定义」保存后再运行。
                       </p>
 
                       {defsLoading && definitions.length === 0 ? (
@@ -2641,7 +2696,7 @@ export default function OrchestrationPage() {
                         <div className="dt-blank">
                           <ListTree size={24} />
                           <span>
-                            还没有手动工作流定义。点击「新建定义」编写步骤依赖，或从「规则规划（预演）」生成计划后一键导入。
+                            还没有手动工作流定义。点击「新建定义」编写步骤依赖，或从预演计划生成后一键导入。
                           </span>
                           <button
                             type="button"

@@ -16,16 +16,39 @@ import {
 import {
   detectOrcaImport,
   importFromOrca,
+  listStudioProfiles,
   newClientKey,
+  updateStudioProfile,
   type OrcaImportAutomationCandidate,
   type OrcaImportDetection,
   type OrcaImportMcpServerCandidate,
   type OrcaImportResultItem,
 } from '../../../api'
+import { listStudioAutomations, type P1AutomationItem } from '../../../features/studio/p1/p1Api'
+import { p2Api } from '../../../features/studio/p2/p2Api'
 import { providerProtocolLabel } from '../../providerProtocol'
 import { useStudioActions } from '../../store'
+import { sshApi } from '../../tools/sshApi'
 import { errorText } from '../../types'
-import { ErrorLine, LoadingLine, Pill, PrefSection, type PillTone } from '../ui'
+import { ErrorLine, LoadingLine, Pill, PrefSection, pageWrite, type PillTone } from '../ui'
+
+interface FollowUpActionState {
+  busy?: '' | 'enable' | 'probe' | 'sync' | 'test'
+  error?: string
+  success?: string
+}
+
+function pendingAutomationsForBot(
+  detection: OrcaImportDetection | null,
+  botName: string,
+): OrcaImportAutomationCandidate[] {
+  const candidates = detection?.automations ?? []
+  return candidates.filter((item) => {
+    if (item.eligible || item.existingAutomationId) return false
+    const reason = item.reason ?? ''
+    return item.ownerName === botName || reason.includes(`「${botName}」`)
+  })
+}
 
 function credentialHint(provider: OrcaImportDetection['providers'][number]): string {
   const { credential } = provider
@@ -136,46 +159,60 @@ export function OrcaImportSettings() {
   const [importError, setImportError] = useState('')
   const [results, setResults] = useState<OrcaImportResultItem[]>([])
   const [reloadToken, setReloadToken] = useState(0)
+  const [followUp, setFollowUp] = useState<Record<string, FollowUpActionState>>({})
+  const [mcpEnabled, setMcpEnabled] = useState<Record<string, boolean>>({})
+  const [botEnabled, setBotEnabled] = useState<Record<string, boolean>>({})
+  const [automationEnabled, setAutomationEnabled] = useState<Record<string, boolean>>({})
+  const [rescanBusy, setRescanBusy] = useState(false)
+  const [rescanMessage, setRescanMessage] = useState<{
+    tone: 'ok' | 'error'
+    text: string
+  } | null>(null)
 
-  const load = useCallback(async (preserveResults = false) => {
-    setLoading(true)
-    setLoadError('')
-    try {
-      const next = await detectOrcaImport()
-      setDetection(next)
-      setSelectedProjects(
-        new Set(next.projects.filter((item) => item.eligible).map((item) => item.id)),
-      )
-      setSelectedProviders(
-        new Set(next.providers.filter((item) => item.eligible).map((item) => item.id)),
-      )
-      setSelectedMcpServers(
-        new Set((next.mcpServers ?? []).filter((item) => item.eligible).map((item) => item.id)),
-      )
-      setSelectedSshHosts(
-        new Set((next.sshHosts ?? []).filter((item) => item.eligible).map((item) => item.id)),
-      )
-      setSelectedSkills(
-        new Set((next.skills ?? []).filter((item) => item.eligible).map((item) => item.id)),
-      )
-      setSelectedBots(
-        new Set((next.bots ?? []).filter((item) => item.eligible).map((item) => item.id)),
-      )
-      setSelectedAutomations(
-        new Set(
-          (next.automations ?? []).filter((item) => item.eligible).map((item) => item.id),
-        ),
-      )
-      const nextCodes: Record<string, string> = {}
-      for (const item of next.projects) nextCodes[item.id] = item.suggestedCode
-      setProjectCodes(nextCodes)
-      if (!preserveResults) setResults([])
-    } catch (error) {
-      setLoadError(errorText(error))
-    } finally {
-      setLoading(false)
-    }
+  const applyDetection = useCallback((next: OrcaImportDetection) => {
+    setDetection(next)
+    setSelectedProjects(
+      new Set(next.projects.filter((item) => item.eligible).map((item) => item.id)),
+    )
+    setSelectedProviders(
+      new Set(next.providers.filter((item) => item.eligible).map((item) => item.id)),
+    )
+    setSelectedMcpServers(
+      new Set((next.mcpServers ?? []).filter((item) => item.eligible).map((item) => item.id)),
+    )
+    setSelectedSshHosts(
+      new Set((next.sshHosts ?? []).filter((item) => item.eligible).map((item) => item.id)),
+    )
+    setSelectedSkills(
+      new Set((next.skills ?? []).filter((item) => item.eligible).map((item) => item.id)),
+    )
+    setSelectedBots(
+      new Set((next.bots ?? []).filter((item) => item.eligible).map((item) => item.id)),
+    )
+    setSelectedAutomations(
+      new Set((next.automations ?? []).filter((item) => item.eligible).map((item) => item.id)),
+    )
+    const nextCodes: Record<string, string> = {}
+    for (const item of next.projects) nextCodes[item.id] = item.suggestedCode
+    setProjectCodes(nextCodes)
   }, [])
+
+  const load = useCallback(
+    async (preserveResults = false) => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const next = await detectOrcaImport()
+        applyDetection(next)
+        if (!preserveResults) setResults([])
+      } catch (error) {
+        setLoadError(errorText(error))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [applyDetection],
+  )
 
   useEffect(() => {
     void load()
@@ -249,6 +286,11 @@ export function OrcaImportSettings() {
     setBusy(true)
     setImportError('')
     setResults([])
+    setFollowUp({})
+    setMcpEnabled({})
+    setBotEnabled({})
+    setAutomationEnabled({})
+    setRescanMessage(null)
     try {
       const response = await importFromOrca(
         { projects, providers, mcpServers, sshHosts, skills, bots, automations },
@@ -273,6 +315,240 @@ export function OrcaImportSettings() {
       actions.showToast('Orca 配置导入失败', message, 'error')
     } finally {
       setBusy(false)
+    }
+  }
+
+  const updateFollowUp = (key: string, patch: Partial<FollowUpActionState>) => {
+    setFollowUp((previous) => ({
+      ...previous,
+      [key]: { ...previous[key], ...patch },
+    }))
+  }
+
+  const refreshDetection = async (): Promise<OrcaImportDetection | null> => {
+    try {
+      const next = await detectOrcaImport()
+      applyDetection(next)
+      setLoadError('')
+      return next
+    } catch (error) {
+      actions.showToast('重新扫描 Orca 配置失败', errorText(error), 'error')
+      return null
+    }
+  }
+
+  const rescanFollowUp = async () => {
+    if (rescanBusy) return
+    setRescanBusy(true)
+    setRescanMessage(null)
+    try {
+      const next = await detectOrcaImport()
+      applyDetection(next)
+      setLoadError('')
+      const eligibleCount =
+        next.projects.filter((item) => item.eligible).length +
+        next.providers.filter((item) => item.eligible).length +
+        (next.mcpServers ?? []).filter((item) => item.eligible).length +
+        (next.sshHosts ?? []).filter((item) => item.eligible).length +
+        (next.skills ?? []).filter((item) => item.eligible).length +
+        (next.bots ?? []).filter((item) => item.eligible).length +
+        (next.automations ?? []).filter((item) => item.eligible).length
+      setRescanMessage({
+        tone: 'ok',
+        text: `已重新扫描 Orca 配置：当前有 ${eligibleCount} 项可导入候选。`,
+      })
+      actions.showToast('Orca 配置已重新扫描', `当前有 ${eligibleCount} 项可导入候选。`, 'ok')
+    } catch (error) {
+      const message = errorText(error)
+      setRescanMessage({ tone: 'error', text: `重新扫描失败：${message}` })
+      actions.showToast('重新扫描 Orca 配置失败', message, 'error')
+    } finally {
+      setRescanBusy(false)
+    }
+  }
+
+  const enableMcpServer = async (result: OrcaImportResultItem) => {
+    const serverId = result.mcpServerId
+    if (!serverId) return
+    const key = `mcp:${serverId}`
+    if (followUp[key]?.busy) return
+    updateFollowUp(key, { busy: 'enable', error: '', success: '' })
+    try {
+      const listed = await p2Api.listMcpServers('')
+      const server = (listed.items ?? []).find((item) => item.id === serverId)
+      if (!server) throw new Error('未找到已导入的 MCP 服务，可能已被删除。')
+      let updated = server
+      if (!server.enabled) {
+        const patched = await p2Api.patchMcpServer(server.id, {
+          expectedVersion: server.version,
+          enabled: true,
+        })
+        updated = patched.item
+      }
+      await refreshDetection()
+      setMcpEnabled((previous) => ({ ...previous, [serverId]: true }))
+      updateFollowUp(key, {
+        busy: '',
+        error: '',
+        success: `已启用 MCP 服务（v${updated.version}）；请继续探测或同步工具，并核对工具授权。`,
+      })
+      actions.showToast('MCP 服务已启用', result.name, 'ok')
+    } catch (error) {
+      const message = errorText(error)
+      updateFollowUp(key, { busy: '', error: message, success: '' })
+      actions.showToast('启用 MCP 服务失败', message, 'error')
+      await refreshDetection()
+    }
+  }
+
+  const refreshMcpTools = async (result: OrcaImportResultItem, mode: 'probe' | 'sync') => {
+    const serverId = result.mcpServerId
+    if (!serverId) return
+    const key = `mcp:${serverId}`
+    if (followUp[key]?.busy) return
+    updateFollowUp(key, { busy: mode, error: '', success: '' })
+    try {
+      const listed = await p2Api.listMcpServers('')
+      const server = (listed.items ?? []).find((item) => item.id === serverId)
+      if (!server) throw new Error('未找到已导入的 MCP 服务，可能已被删除。')
+      if (!server.enabled) throw new Error('请先启用 MCP 服务，再探测或同步工具。')
+      const data =
+        mode === 'probe'
+          ? await p2Api.probeMcpServer(server.id, server.version)
+          : await p2Api.syncMcpServer(server.id, server.version)
+      const toolCount = Array.isArray(data.tools) ? data.tools.length : 0
+      await refreshDetection()
+      updateFollowUp(key, {
+        busy: '',
+        error: '',
+        success: `${mode === 'probe' ? '探测' : '同步'}完成（${data.state}）：${toolCount} 个工具，工具修订 ${data.toolsRevision}${data.reason ? ` · ${data.reason}` : ''}。`,
+      })
+      actions.showToast(
+        mode === 'probe' ? 'MCP 工具探测完成' : 'MCP 工具同步完成',
+        `${result.name} · ${toolCount} 个工具`,
+        data.state === 'ok' ? 'ok' : 'warn',
+      )
+    } catch (error) {
+      const message = errorText(error)
+      updateFollowUp(key, { busy: '', error: message, success: '' })
+      actions.showToast(mode === 'probe' ? 'MCP 工具探测失败' : 'MCP 工具同步失败', message, 'error')
+      await refreshDetection()
+    }
+  }
+
+  const enableBot = async (result: OrcaImportResultItem) => {
+    const botId = result.botId
+    if (!botId) return
+    const key = `bot:${botId}`
+    if (followUp[key]?.busy) return
+    updateFollowUp(key, { busy: 'enable', error: '', success: '' })
+    try {
+      const listed = await listStudioProfiles({ kind: 'bot' })
+      const profile = (listed.items ?? []).find((item) => item.id === botId)
+      if (!profile) throw new Error('未找到已导入的 Bot 档案，可能已被删除。')
+      let updated = profile
+      if (!profile.enabled) {
+        const response = await updateStudioProfile(profile.id, {
+          expectedVersion: profile.version,
+          enabled: true,
+        })
+        updated = response.item
+      }
+      await actions.refreshTargets()
+      const next = await refreshDetection()
+      let successMessage = `已启用 Bot（v${updated.version}）；已自动重新扫描 Orca 配置。`
+      if (next) {
+        const eligibleAutomationsForBot = (next.automations ?? []).filter(
+          (item) =>
+            item.eligible &&
+            (item.ownerId === botId || item.ownerName === result.name),
+        )
+        if (eligibleAutomationsForBot.length > 0) {
+          successMessage = `已启用 Bot（v${updated.version}）；已自动重新扫描，${eligibleAutomationsForBot.length} 个关联自动化现可导入并已勾选，请点击“导入所选配置”。`
+        }
+      }
+      setBotEnabled((previous) => ({ ...previous, [botId]: true }))
+      updateFollowUp(key, { busy: '', error: '', success: successMessage })
+      actions.showToast('Bot 已启用', result.name, 'ok')
+    } catch (error) {
+      const message = errorText(error)
+      updateFollowUp(key, { busy: '', error: message, success: '' })
+      actions.showToast('启用 Bot 失败', message, 'error')
+      await refreshDetection()
+    }
+  }
+
+  const enableAutomation = async (result: OrcaImportResultItem) => {
+    const automationId = result.automationId
+    if (!automationId) return
+    const key = `automation:${automationId}`
+    if (followUp[key]?.busy) return
+    updateFollowUp(key, { busy: 'enable', error: '', success: '' })
+    try {
+      const listed = await listStudioAutomations()
+      const current = (listed.items ?? []).find((item) => item.id === automationId)
+      if (!current) throw new Error('未找到已导入的自动化，可能已被删除。')
+      let updated = current
+      if (!current.enabled) {
+        const response = await pageWrite<{ item: P1AutomationItem }>(
+          'PATCH',
+          `/studio/automations/${encodeURIComponent(current.id)}`,
+          { expectedVersion: current.version, enabled: true },
+        )
+        updated = response.item
+      }
+      await refreshDetection()
+      setAutomationEnabled((previous) => ({ ...previous, [automationId]: true }))
+      updateFollowUp(key, {
+        busy: '',
+        error: '',
+        success: `已启用自动化（v${updated.version}）；请核对关联 Bot、项目与触发时间。`,
+      })
+      actions.showToast('自动化已启用', result.name, 'ok')
+    } catch (error) {
+      const message = errorText(error)
+      updateFollowUp(key, { busy: '', error: message, success: '' })
+      actions.showToast('启用自动化失败', message, 'error')
+      await refreshDetection()
+    }
+  }
+
+  const testSshHost = async (result: OrcaImportResultItem) => {
+    const hostId = result.sshHostId
+    if (!hostId) return
+    const key = `ssh:${hostId}`
+    if (followUp[key]?.busy) return
+    updateFollowUp(key, { busy: 'test', error: '', success: '' })
+    try {
+      const listed = await sshApi.listSshHosts()
+      const host = (listed.items ?? []).find(
+        (item) => item.id === hostId || item.hostId === hostId,
+      )
+      if (!host) throw new Error('未找到已导入的 SSH 主机，可能已被删除。')
+      const tested = await sshApi.testSshHost(host.hostId ?? host.id, host.version)
+      await refreshDetection()
+      if (tested.state === 'ok') {
+        const fingerprint = tested.fingerprint
+          ? `，指纹 ${tested.fingerprint.slice(0, 24)}${tested.fingerprint.length > 24 ? '…' : ''}`
+          : ''
+        const latency =
+          typeof tested.latencyMs === 'number' ? `，耗时 ${tested.latencyMs} ms` : ''
+        updateFollowUp(key, {
+          busy: '',
+          error: '',
+          success: `连接测试通过${fingerprint}${latency}。`,
+        })
+        actions.showToast('SSH 主机连接测试通过', result.name, 'ok')
+      } else {
+        const message = tested.reason ?? `连接测试未通过（${tested.state}）。`
+        updateFollowUp(key, { busy: '', error: message, success: '' })
+        actions.showToast('SSH 主机连接测试未通过', message, 'warn')
+      }
+    } catch (error) {
+      const message = errorText(error)
+      updateFollowUp(key, { busy: '', error: message, success: '' })
+      actions.showToast('SSH 主机连接测试失败', message, 'error')
+      await refreshDetection()
     }
   }
 
@@ -301,6 +577,25 @@ export function OrcaImportSettings() {
   const profileSources = detection?.sources.orcaProfiles ?? []
   const configSources = detection?.sources.opencodeConfigs ?? []
   const skillSources = detection?.skillSources ?? []
+  const hasImportedResults = results.some((item) => item.status === 'imported')
+  const importedMcpResults = results.filter(
+    (item) => item.status === 'imported' && item.kind === 'mcp_server' && Boolean(item.mcpServerId),
+  )
+  const importedSshResults = results.filter(
+    (item) => item.status === 'imported' && item.kind === 'ssh_host' && Boolean(item.sshHostId),
+  )
+  const importedBotResults = results.filter(
+    (item) => item.status === 'imported' && item.kind === 'bot' && Boolean(item.botId),
+  )
+  const importedAutomationResults = results.filter(
+    (item) =>
+      item.status === 'imported' && item.kind === 'automation' && Boolean(item.automationId),
+  )
+  const followUpItemCount =
+    importedMcpResults.length +
+    importedSshResults.length +
+    importedBotResults.length +
+    importedAutomationResults.length
 
   return (
     <PrefSection title="从 Orca 导入">
@@ -831,6 +1126,371 @@ export function OrcaImportSettings() {
                     </div>
                   ))}
                 </div>
+              </div>
+            ) : null}
+
+            {hasImportedResults ? (
+              <div
+                className="studio-orca-import__section"
+                role="region"
+                aria-label="导入后操作"
+                data-orca-followup-panel="true"
+              >
+                <div className="between">
+                  <h4>导入后操作</h4>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void rescanFollowUp()}
+                    disabled={rescanBusy}
+                    data-orca-followup-action="rescan"
+                  >
+                    {rescanBusy ? (
+                      <Loader2 size={13} className="page-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw size={13} aria-hidden="true" />
+                    )}
+                    {rescanBusy ? '正在重新扫描…' : '重新扫描'}
+                  </button>
+                </div>
+                <small className="studio-orca-import__hint">
+                  导入的 MCP 服务、Bot、自动化与 SSH
+                  主机需要逐项核对后手动启用或测试；每项操作完成会自动重新扫描并刷新候选状态。
+                </small>
+                {rescanMessage ? (
+                  <p
+                    className={`page-notice ${rescanMessage.tone === 'error' ? 'page-notice--error' : 'page-notice--ok'}`}
+                    role={rescanMessage.tone === 'error' ? 'alert' : 'status'}
+                  >
+                    {rescanMessage.text}
+                  </p>
+                ) : null}
+                {followUpItemCount === 0 ? (
+                  <small>
+                    本次导入没有需要后续启用的 MCP 服务、Bot、自动化或需要测试的 SSH
+                    主机；可重新扫描确认最新状态。
+                  </small>
+                ) : (
+                  <div className="studio-orca-import__list">
+                    {importedMcpResults.map((result) => {
+                      const serverId = result.mcpServerId!
+                      const key = `mcp:${serverId}`
+                      const state = followUp[key] ?? {}
+                      const enabled = Boolean(mcpEnabled[serverId])
+                      const rowState = state.busy
+                        ? 'busy'
+                        : state.error
+                          ? 'error'
+                          : state.success
+                            ? 'ok'
+                            : 'idle'
+                      return (
+                        <div
+                          key={key}
+                          className="studio-orca-import__item"
+                          data-orca-followup={key}
+                          data-orca-followup-kind="mcp"
+                          data-followup-state={rowState}
+                        >
+                          <Server
+                            size={15}
+                            aria-hidden="true"
+                            className="studio-orca-import__icon"
+                          />
+                          <div className="stack flex">
+                            <b>
+                              MCP 服务 · {result.name}
+                              <Pill tone={enabled ? 'ok' : 'muted'}>
+                                {enabled ? '已启用' : '待启用'}
+                              </Pill>
+                            </b>
+                            <small>
+                              启用后可探测或同步工具；探测与同步会连接真实 MCP
+                              服务并刷新工具列表，不会自动授权工具。
+                            </small>
+                            <div className="row" style={{ flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void enableMcpServer(result)}
+                                disabled={Boolean(state.busy) || enabled}
+                                data-orca-followup-action="enable-mcp"
+                              >
+                                {state.busy === 'enable' ? (
+                                  <Loader2
+                                    size={13}
+                                    className="page-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Check size={13} aria-hidden="true" />
+                                )}
+                                {state.busy === 'enable'
+                                  ? '启用中…'
+                                  : enabled
+                                    ? '已启用 MCP 服务'
+                                    : '启用 MCP 服务'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void refreshMcpTools(result, 'probe')}
+                                disabled={Boolean(state.busy) || !enabled}
+                                data-orca-followup-action="probe-mcp"
+                              >
+                                {state.busy === 'probe' ? (
+                                  <Loader2
+                                    size={13}
+                                    className="page-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                {state.busy === 'probe' ? '探测中…' : '探测工具'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void refreshMcpTools(result, 'sync')}
+                                disabled={Boolean(state.busy) || !enabled}
+                                data-orca-followup-action="sync-mcp"
+                              >
+                                {state.busy === 'sync' ? (
+                                  <Loader2
+                                    size={13}
+                                    className="page-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                {state.busy === 'sync' ? '同步中…' : '同步工具'}
+                              </button>
+                            </div>
+                            {!enabled && !state.busy ? (
+                              <small>请先启用 MCP 服务，再探测或同步工具。</small>
+                            ) : null}
+                            {state.error ? (
+                              <small className="warn" role="alert">
+                                {state.error}
+                              </small>
+                            ) : null}
+                            {state.success ? <small role="status">{state.success}</small> : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+
+                    {importedBotResults.map((result) => {
+                      const botId = result.botId!
+                      const key = `bot:${botId}`
+                      const state = followUp[key] ?? {}
+                      const enabled = Boolean(botEnabled[botId])
+                      const pendingAutomations = pendingAutomationsForBot(detection, result.name)
+                      const rowState = state.busy
+                        ? 'busy'
+                        : state.error
+                          ? 'error'
+                          : state.success
+                            ? 'ok'
+                            : 'idle'
+                      return (
+                        <div
+                          key={key}
+                          className="studio-orca-import__item"
+                          data-orca-followup={key}
+                          data-orca-followup-kind="bot"
+                          data-followup-state={rowState}
+                        >
+                          <Bot
+                            size={15}
+                            aria-hidden="true"
+                            className="studio-orca-import__icon"
+                          />
+                          <div className="stack flex">
+                            <b>
+                              Bot · {result.name}
+                              <Pill tone={enabled ? 'ok' : 'muted'}>
+                                {enabled ? '已启用' : '待启用'}
+                              </Pill>
+                            </b>
+                            <small>
+                              默认停用；请核对模型、工具与项目范围后手动启用。启用后会自动重新扫描，关联自动化会变为可导入候选。
+                            </small>
+                            {pendingAutomations.length > 0 && !enabled ? (
+                              <small className="warn">
+                                有 {pendingAutomations.length} 个自动化等待此 Bot
+                                启用：{pendingAutomations.map((item) => item.name).join('、')}
+                                ；启用后会自动重新扫描并勾选可导入项。
+                              </small>
+                            ) : null}
+                            <div className="row" style={{ flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void enableBot(result)}
+                                disabled={Boolean(state.busy) || enabled}
+                                data-orca-followup-action="enable-bot"
+                              >
+                                {state.busy === 'enable' ? (
+                                  <Loader2
+                                    size={13}
+                                    className="page-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Check size={13} aria-hidden="true" />
+                                )}
+                                {state.busy === 'enable'
+                                  ? '启用中…'
+                                  : enabled
+                                    ? '已启用 Bot'
+                                    : '启用 Bot'}
+                              </button>
+                            </div>
+                            {state.error ? (
+                              <small className="warn" role="alert">
+                                {state.error}
+                              </small>
+                            ) : null}
+                            {state.success ? <small role="status">{state.success}</small> : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+
+                    {importedAutomationResults.map((result) => {
+                      const automationId = result.automationId!
+                      const key = `automation:${automationId}`
+                      const state = followUp[key] ?? {}
+                      const enabled = Boolean(automationEnabled[automationId])
+                      const rowState = state.busy
+                        ? 'busy'
+                        : state.error
+                          ? 'error'
+                          : state.success
+                            ? 'ok'
+                            : 'idle'
+                      return (
+                        <div
+                          key={key}
+                          className="studio-orca-import__item"
+                          data-orca-followup={key}
+                          data-orca-followup-kind="automation"
+                          data-followup-state={rowState}
+                        >
+                          <CalendarClock
+                            size={15}
+                            aria-hidden="true"
+                            className="studio-orca-import__icon"
+                          />
+                          <div className="stack flex">
+                            <b>
+                              自动化 · {result.name}
+                              <Pill tone={enabled ? 'ok' : 'muted'}>
+                                {enabled ? '已启用' : '待启用'}
+                              </Pill>
+                            </b>
+                            <small>
+                              默认停用；请核对关联 Bot、项目与触发时间后手动启用。启用后调度才会生效。
+                            </small>
+                            <div className="row" style={{ flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void enableAutomation(result)}
+                                disabled={Boolean(state.busy) || enabled}
+                                data-orca-followup-action="enable-automation"
+                              >
+                                {state.busy === 'enable' ? (
+                                  <Loader2
+                                    size={13}
+                                    className="page-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Check size={13} aria-hidden="true" />
+                                )}
+                                {state.busy === 'enable'
+                                  ? '启用中…'
+                                  : enabled
+                                    ? '已启用自动化'
+                                    : '启用自动化'}
+                              </button>
+                            </div>
+                            {state.error ? (
+                              <small className="warn" role="alert">
+                                {state.error}
+                              </small>
+                            ) : null}
+                            {state.success ? <small role="status">{state.success}</small> : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+
+                    {importedSshResults.map((result) => {
+                      const sshHostId = result.sshHostId!
+                      const key = `ssh:${sshHostId}`
+                      const state = followUp[key] ?? {}
+                      const tested = Boolean(state.success)
+                      const rowState = state.busy
+                        ? 'busy'
+                        : state.error
+                          ? 'error'
+                          : state.success
+                            ? 'ok'
+                            : 'idle'
+                      return (
+                        <div
+                          key={key}
+                          className="studio-orca-import__item"
+                          data-orca-followup={key}
+                          data-orca-followup-kind="ssh"
+                          data-followup-state={rowState}
+                        >
+                          <Terminal
+                            size={15}
+                            aria-hidden="true"
+                            className="studio-orca-import__icon"
+                          />
+                          <div className="stack flex">
+                            <b>
+                              SSH 主机 · {result.name}
+                              <Pill tone={tested ? 'ok' : 'muted'}>
+                                {tested ? '连接测试通过' : '待测试'}
+                              </Pill>
+                            </b>
+                            <small>请手动测试 SSH 连接并核对主机指纹；测试会真实连接远端主机。</small>
+                            <div className="row" style={{ flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => void testSshHost(result)}
+                                disabled={Boolean(state.busy)}
+                                data-orca-followup-action="test-ssh"
+                              >
+                                {state.busy === 'test' ? (
+                                  <Loader2
+                                    size={13}
+                                    className="page-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Terminal size={13} aria-hidden="true" />
+                                )}
+                                {state.busy === 'test' ? '测试中…' : '测试 SSH 连接'}
+                              </button>
+                            </div>
+                            {state.error ? (
+                              <small className="warn" role="alert">
+                                {state.error}
+                              </small>
+                            ) : null}
+                            {state.success ? <small role="status">{state.success}</small> : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             ) : null}
 

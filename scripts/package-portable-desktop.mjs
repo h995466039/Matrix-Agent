@@ -234,6 +234,69 @@ mkdirSync(stagingDir, { recursive: true })
 const stagedExe = path.join(stagingDir, exeName)
 cpSync(sourceExe, stagedExe)
 
+function findSignTool() {
+  const explicit = process.env.SIGNTOOL_PATH?.trim()
+  if (explicit) {
+    if (!existsSync(explicit)) fail(`SIGNTOOL_PATH does not exist: ${explicit}`)
+    return explicit
+  }
+  const probe = spawnSync('where.exe', ['signtool.exe'], { encoding: 'utf8', windowsHide: true })
+  if (probe.status === 0) {
+    const first = probe.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
+    if (first) return first
+  }
+  const kitsRoot = 'C:\\Program Files (x86)\\Windows Kits\\10\\bin'
+  if (existsSync(kitsRoot)) {
+    const versions = readdirSync(kitsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort()
+      .reverse()
+    for (const version of versions) {
+      const candidate = path.join(kitsRoot, version, 'x64', 'signtool.exe')
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return null
+}
+
+/**
+ * Optional Authenticode signing. Without MATRIX_SIGN_CERT_THUMBPRINT or
+ * MATRIX_SIGN_PFX_PATH the build stays unsigned (and docs/README say so).
+ */
+function signStagedExecutable(file) {
+  const thumbprint = process.env.MATRIX_SIGN_CERT_THUMBPRINT?.trim() || ''
+  const pfxPath = process.env.MATRIX_SIGN_PFX_PATH?.trim() || ''
+  if (!thumbprint && !pfxPath) return { signed: false, method: null, sha256: null }
+  const signTool = findSignTool()
+  if (!signTool) fail('Authenticode signing requested but signtool.exe was not found; set SIGNTOOL_PATH')
+  const timestampUrl = process.env.MATRIX_SIGN_TIMESTAMP_URL?.trim() || 'http://timestamp.digicert.com'
+  const args = ['sign', '/fd', 'SHA256', '/tr', timestampUrl, '/td', 'SHA256']
+  if (pfxPath) {
+    if (!existsSync(pfxPath)) fail(`MATRIX_SIGN_PFX_PATH does not exist: ${pfxPath}`)
+    args.push('/f', pfxPath)
+    const password = process.env.MATRIX_SIGN_PFX_PASSWORD ?? ''
+    if (password) args.push('/p', password)
+  } else {
+    args.push('/sha1', thumbprint)
+  }
+  args.push(file)
+  const result = spawnSync(signTool, args, { encoding: 'utf8', windowsHide: true })
+  if (result.status !== 0) {
+    fail(
+      `Authenticode signing failed (${result.error?.message || result.stderr?.trim() || result.stdout?.trim() || result.status})`,
+    )
+  }
+  return { signed: true, method: pfxPath ? 'pfx' : 'cert-store', sha256: null }
+}
+
+const signing = signStagedExecutable(stagedExe)
+if (signing.signed) {
+  console.log(`[portable] Authenticode signed ${exeName} (${signing.method})`)
+} else {
+  console.log('[portable] Authenticode signing skipped (no MATRIX_SIGN_CERT_THUMBPRINT/MATRIX_SIGN_PFX_PATH)')
+}
+
 const relayOut = path.join(stagingDir, 'relay')
 mkdirSync(relayOut, { recursive: true })
 for (const name of ['backend', 'frontend', 'node', 'cli']) {
@@ -282,7 +345,9 @@ const readme = [
   '',
   '网络与限制',
   '- 仅监听本机 127.0.0.1:4080。同一解压目录和版本的 Matrix Agent 再次启动时，会还原并激活已运行的主窗口后正常退出，不会创建第二个后端或 WebView；不同目录或不同版本的副本互不复用窗口和数据。若 4080 已被其它程序或其它副本占用，会显示中文提示并正常退出，不会复用其数据。',
-  '- 当前构建未做代码签名，Windows SmartScreen 可能提示。请仅从可信来源获取本包，并在运行前向发布方核对 SHA-256；无法确认来源可信时请勿运行。',
+  signing.signed
+    ? '- 当前构建已执行 Authenticode 签名（时间戳由发布环境配置）。请仅从可信来源获取本包，并在运行前向发布方核对 SHA-256；无法确认来源可信时请勿运行。'
+    : '- 当前构建未做代码签名，Windows SmartScreen 可能提示。请仅从可信来源获取本包，并在运行前向发布方核对 SHA-256；无法确认来源可信时请勿运行。',
   '- 本版本不含自动更新；升级时退出应用，用新版目录替换旧版程序，并保留需要的数据。',
   '',
 ].join('\r\n')
@@ -341,6 +406,9 @@ const manifest = {
     file: exeName,
     bytes: exeStats.size,
     sha256: exeSha256,
+    ...(signing.signed
+      ? { authenticode: { signed: true, method: signing.method } }
+      : { authenticode: { signed: false, method: null } }),
   },
   payload: {
     files: relayStats.files,

@@ -43,16 +43,15 @@ export const STUDIO_FEATURES: StudioFeatures = {
   turnReasoning: true,
   visionInput: true,
   spaceBinding: true,
-  // Ordinary reply conversations can branch into an independent copy.
+  // Ordinary reply conversations can branch into an independent copy; forks
+  // create real independent Git worktrees/branches per member repository.
   branch: true,
-  // No real fork/worktree executor is wired for Studio conversations yet.
-  fork: false,
+  fork: true,
   workflows: true,
   automations: true,
   skills: true,
   // Real local executors are wired for terminal, browser, SSH, workspace
   // editing, Git, tool excerpts and controlled stdio/HTTP MCP clients.
-  // Conversation fork/worktree executors are still unavailable.
   mcpClient: true,
   terminal: true,
   ssh: true,

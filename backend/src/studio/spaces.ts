@@ -3,11 +3,15 @@ import path from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { RelayDatabase } from '../db.js'
-import type { EventBus } from '../events.js'
+import type { RuntimeEnvironment } from '../env.js'
+import { EventBus } from '../events.js'
 import { ApiError, notFound } from '../errors.js'
-import { makeId, nowIso, parseJson } from '../util.js'
+import { sanitizeBranchToken } from '../git.js'
+import { runCommandCapture } from '../process.js'
+import { canonicalizeExisting, makeId, nowIso, parseJson } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
+import { validateAndCreateWorktreeRoot } from '../safety.js'
 import type {
   StudioTargetKey,
   StudioTargetKind,
@@ -26,14 +30,28 @@ import {
   type MemberRow,
 } from '../work-conversation/store.js'
 import { seedStudioCatalog, STUDIO_FEATURES } from './catalog.js'
+import {
+  branchStudioConversation,
+  preflightStudioFork,
+  type BranchForkWorktreeInput,
+} from './conversation-branch.js'
 import { requireStudioConversationRow, withStudioIdempotency } from './http.js'
 
 export type StudioSpaceTreeMode = 'base' | 'space'
+
+export interface StudioSpaceMemberWorktree {
+  worktreePath: string
+  branch: string
+  baseCommit: string
+  exists: boolean
+}
 
 export interface StudioSpaceMemberItem {
   projectId: string
   target: StudioTargetKey
   treeMode: StudioSpaceTreeMode
+  /** Present only for real treeMode="space" members with a persisted worktree. */
+  worktree?: StudioSpaceMemberWorktree
 }
 
 export interface StudioSpaceItem {
@@ -58,6 +76,7 @@ export interface StudioForkWorktree {
 export interface StudioSpaceServiceDeps {
   db: RelayDatabase
   events?: EventBus
+  env?: RuntimeEnvironment
 }
 
 interface SpaceRow {
@@ -76,6 +95,38 @@ interface SpaceMemberRow {
   project_id: string
   target_json: string
   tree_mode: string
+}
+
+interface SpaceWorktreeRow {
+  space_id: string
+  project_id: string
+  worktree_path: string
+  branch: string
+  base_commit: string
+  created_at: string
+}
+
+interface StudioProjectRow {
+  id: string
+  code: string
+  name: string
+  path: string
+  worktree_root: string | null
+  last_commit: string
+}
+
+interface CreatedWorktreeCleanup {
+  projectPath: string
+  worktreePath: string
+  branch: string
+}
+
+interface PreparedSpaceWorktree {
+  projectId: string
+  worktreePath: string
+  branch: string
+  baseCommit: string
+  created: boolean
 }
 
 interface ValidatedSpaceMember {
@@ -133,6 +184,18 @@ CREATE TABLE IF NOT EXISTS studio_conversation_spaces (
 );
 CREATE INDEX IF NOT EXISTS idx_studio_conversation_spaces_space
   ON studio_conversation_spaces(space_id);
+
+CREATE TABLE IF NOT EXISTS studio_space_worktrees (
+  space_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  worktree_path TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base_commit TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, project_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_space_worktrees_path
+  ON studio_space_worktrees(worktree_path);
 
 CREATE TABLE IF NOT EXISTS studio_forks (
   conversation_id TEXT PRIMARY KEY,
@@ -336,55 +399,422 @@ function ensureDirectorySafe(dir: string): void {
   }
 }
 
-/**
- * Forking is only truthful once every member repository gets its own Git
- * worktree/branch. Until that exists, never copy the source conversation's
- * worktree paths into a new conversation: reject explicitly so callers cannot
- * mistake metadata copying for an isolated fork.
- */
-const FORK_WORKTREE_IMPLEMENTED = false
-// Space independent worktrees are also not implemented yet. Until they are,
-// treeMode="space" must be rejected on create/update/bind so API callers
-// cannot mistake persisted configuration for real isolation.
-const SPACE_WORKTREE_IMPLEMENTED = false
+const WORKTREE_GIT_ENV: NodeJS.ProcessEnv = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_OPTIONAL_LOCKS: '0',
+  LC_ALL: 'C',
+}
 
-function forkUnavailableError(): ApiError {
-  return new ApiError(
-    422,
-    'STUDIO_FEATURE_DISABLED',
-    '独立工作树派生尚未实现，当前禁止派生会话，以免复用原工作树路径造成隔离假象。',
-    'Forking is disabled until independent worktrees per repository are implemented; the source worktrees are never reused.',
-    {
-      feature: 'fork',
-      operation: 'forkConversation',
-      capabilityEnabled: STUDIO_FEATURES.fork,
-      worktreeImplemented: FORK_WORKTREE_IMPLEMENTED,
-    },
+function comparablePath(value: string): string {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function sameComparablePath(left: string, right: string): boolean {
+  return comparablePath(left) === comparablePath(right)
+}
+
+async function gitCapture(
+  cwd: string,
+  args: string[],
+  timeoutMs = 30_000,
+): Promise<Awaited<ReturnType<typeof runCommandCapture>>> {
+  return runCommandCapture('git', ['-C', cwd, ...args], {
+    timeoutMs,
+    maxOutputBytes: 4 * 1024 * 1024,
+    env: WORKTREE_GIT_ENV,
+  })
+}
+
+function worktreeError(
+  code: string,
+  message: string,
+  messageEn: string,
+  details?: Record<string, unknown>,
+): ApiError {
+  const normalized =
+    code === 'RESOURCE_IN_USE' || code === 'VERSION_CONFLICT' || code === 'PATH_NOT_ALLOWED'
+      ? code
+      : 'INVALID_STATE_TRANSITION'
+  const reason = code === normalized ? undefined : code
+  return new ApiError(409, normalized, message, messageEn, reason ? { ...(details ?? {}), reason } : details)
+}
+
+function worktreeRootForProject(project: StudioProjectRow, env?: RuntimeEnvironment): string {
+  const raw = (project.worktree_root ?? '').trim() || env?.worktreesRoot || ''
+  if (!raw) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      `项目 ${project.code} 未配置工作树根目录。`,
+      `Project ${project.code} has no worktree root configured.`,
+      { projectId: project.id, reason: 'WORKTREE_ROOT_MISSING' },
+    )
+  }
+  return raw
+}
+
+function analyzeWorktreePath(
+  projectPath: string,
+  worktreeRoot: string | null | undefined,
+  candidate: string,
+): { usable: boolean; exists: boolean } {
+  if (!candidate || !path.isAbsolute(candidate)) return { usable: false, exists: false }
+  let stat: fs.Stats
+  try {
+    stat = fs.lstatSync(candidate)
+  } catch {
+    return { usable: false, exists: false }
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return { usable: false, exists: true }
+  try {
+    if (!fs.existsSync(path.join(candidate, '.git'))) return { usable: false, exists: true }
+    const real = fs.realpathSync.native(path.resolve(candidate))
+    const realProject = fs.realpathSync.native(path.resolve(projectPath))
+    if (sameComparablePath(real, realProject) || insidePath(realProject, real)) {
+      return { usable: false, exists: true }
+    }
+    if (worktreeRoot) {
+      const rootReal = canonicalizeLenient(worktreeRoot)
+      if (!insidePath(rootReal, real) || sameComparablePath(rootReal, real)) {
+        return { usable: false, exists: true }
+      }
+    }
+    return { usable: true, exists: true }
+  } catch {
+    return { usable: false, exists: true }
+  }
+}
+
+function assertNoUnsafeWorktreeTarget(root: string, target: string): void {
+  const rootReal = canonicalizeLenient(root)
+  if (!insidePath(rootReal, target) || sameComparablePath(rootReal, target)) {
+    throw new ApiError(
+      400,
+      'PATH_NOT_ALLOWED',
+      '目标工作树路径越出了 worktree_root。',
+      'The target worktree path escapes worktree_root.',
+      { root: rootReal, target },
+    )
+  }
+  const relative = path.relative(rootReal, target)
+  const segments = relative.split(path.sep).filter(Boolean)
+  let cursor = rootReal
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment)
+    const stat = fs.lstatSync(cursor, { throwIfNoEntry: false })
+    if (!stat) continue
+    if (stat.isSymbolicLink()) {
+      throw new ApiError(
+        400,
+        'PATH_NOT_ALLOWED',
+        '目标工作树路径包含符号链接，拒绝创建。',
+        'The target worktree path contains a symbolic link; refusing to create.',
+        { path: cursor },
+      )
+    }
+    if (!stat.isDirectory()) {
+      throw worktreeError(
+        'RESOURCE_IN_USE',
+        '目标工作树路径已存在且不是目录。',
+        'The target worktree path exists and is not a directory.',
+        { path: cursor },
+      )
+    }
+  }
+  const existing = fs.lstatSync(target, { throwIfNoEntry: false })
+  if (existing) {
+    throw worktreeError(
+      'RESOURCE_IN_USE',
+      '目标工作树路径已存在，不会覆盖或复用已有路径。',
+      'The target worktree path already exists; refusing to overwrite or reuse it.',
+      { path: target },
+    )
+  }
+}
+
+async function resolveProjectHeadCommit(project: StudioProjectRow): Promise<string> {
+  const projectPath = canonicalizeLenient(project.path)
+  const head = await gitCapture(projectPath, ['rev-parse', 'HEAD'])
+  if (head.exitCode === 0 && head.stdout.trim()) return head.stdout.trim()
+  if (project.last_commit?.trim()) return project.last_commit.trim()
+  throw worktreeError(
+    'INVALID_STATE_TRANSITION',
+    `无法读取项目 ${project.code} 的 HEAD 提交。`,
+    `Unable to read the HEAD commit for project ${project.code}.`,
+    { projectId: project.id, path: project.path, stderr: head.stderr.trim().slice(0, 800) },
   )
 }
 
-function spaceWorktreeUnavailableError(
-  operation: 'createSpace' | 'updateSpace' | 'bindConversationSpace',
-  extra: { projectId?: string; spaceId?: string } = {},
-): ApiError {
-  const legacyBinding = operation === 'bindConversationSpace'
-  return new ApiError(
-    422,
-    'STUDIO_FEATURE_DISABLED',
-    legacyBinding
-      ? `空间 ${extra.spaceId ?? ''} 含有旧版 treeMode=space 配置，独立工作树尚未实现，不能绑定为已隔离空间；请先将所有成员改回 base。`
-      : '空间独立工作树尚未实现，当前禁止创建或变更为 treeMode=space；请使用 base（主工作树）。',
-    legacyBinding
-      ? `Space ${extra.spaceId ?? ''} contains legacy treeMode="space" members while independent worktrees are not implemented; change all members to "base" before binding.`
-      : 'Independent space worktrees are not implemented; treeMode "space" is rejected until real per-repository worktrees exist. Use "base".',
-    {
-      feature: 'spaceWorktree',
-      operation,
-      capabilityEnabled: false,
-      worktreeImplemented: SPACE_WORKTREE_IMPLEMENTED,
-      ...extra,
-    },
-  )
+async function resolveWorktreeHeadCommit(worktreePath: string): Promise<string | null> {
+  try {
+    const result = await gitCapture(worktreePath, ['rev-parse', 'HEAD'], 10_000)
+    return result.exitCode === 0 && result.stdout.trim() ? result.stdout.trim() : null
+  } catch {
+    return null
+  }
+}
+
+async function removeCreatedWorktree(target: CreatedWorktreeCleanup): Promise<void> {
+  const { projectPath, worktreePath, branch } = target
+  try {
+    if (fs.existsSync(worktreePath)) {
+      await gitCapture(projectPath, ['worktree', 'remove', '--force', '--', worktreePath], 30_000).catch(
+        () => undefined,
+      )
+      await gitCapture(projectPath, ['worktree', 'prune'], 15_000).catch(() => undefined)
+      const after = fs.lstatSync(worktreePath, { throwIfNoEntry: false })
+      if (after && after.isDirectory() && !after.isSymbolicLink()) {
+        fs.rmSync(worktreePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+      try {
+        const parent = path.dirname(worktreePath)
+        if (path.basename(parent) !== path.sep && fs.existsSync(parent) && fs.readdirSync(parent).length === 0) {
+          fs.rmdirSync(parent)
+        }
+      } catch {
+        // Parent directory may hold other worktrees; leave it alone.
+      }
+    } else {
+      await gitCapture(projectPath, ['worktree', 'prune'], 15_000).catch(() => undefined)
+    }
+  } catch {
+    // Best-effort cleanup after a failed create.
+  }
+  try {
+    const branchCheck = await gitCapture(projectPath, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ])
+    if (branchCheck.exitCode === 0) {
+      await gitCapture(projectPath, ['branch', '-D', '--', branch], 15_000).catch(() => undefined)
+    }
+  } catch {
+    // Branch cleanup is best effort; the original error is returned.
+  }
+}
+
+async function cleanupCreatedWorktrees(created: CreatedWorktreeCleanup[]): Promise<void> {
+  for (const target of created) await removeCreatedWorktree(target)
+}
+
+async function removeStaleWorktreeIfClean(
+  projectPath: string,
+  worktreePath: string,
+  branch: string,
+): Promise<boolean> {
+  if (!fs.existsSync(worktreePath)) {
+    await gitCapture(projectPath, ['worktree', 'prune'], 15_000).catch(() => undefined)
+    const branchCheck = await gitCapture(projectPath, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ])
+    if (branchCheck.exitCode === 0) {
+      await gitCapture(projectPath, ['branch', '-D', '--', branch], 15_000).catch(() => undefined)
+    }
+    return true
+  }
+  try {
+    const status = await gitCapture(worktreePath, ['status', '--porcelain=v1', '-z'], 15_000)
+    if (status.exitCode !== 0) return false
+    if (status.stdout.length > 0) return false
+    const removed = await gitCapture(
+      projectPath,
+      ['worktree', 'remove', '--', worktreePath],
+      30_000,
+    )
+    if (removed.exitCode !== 0) return false
+    await gitCapture(projectPath, ['worktree', 'prune'], 15_000).catch(() => undefined)
+    const branchCheck = await gitCapture(projectPath, [
+      'show-ref',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ])
+    if (branchCheck.exitCode === 0) {
+      await gitCapture(projectPath, ['branch', '-D', '--', branch], 15_000).catch(() => undefined)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function createIndependentWorktree(input: {
+  project: StudioProjectRow
+  env?: RuntimeEnvironment
+  branch: string
+  runSegment: string
+  baseCommit?: string
+}): Promise<{ worktreePath: string; branch: string; baseCommit: string }> {
+  let projectPath: string
+  try {
+    projectPath = canonicalizeExisting(path.resolve(input.project.path))
+    if (!fs.statSync(projectPath).isDirectory()) throw new Error('not a directory')
+  } catch {
+    throw worktreeError(
+      'INVALID_STATE_TRANSITION',
+      `项目 ${input.project.code} 的仓库路径不存在或不可用。`,
+      `The repository path for project ${input.project.code} is missing or unavailable.`,
+      { projectId: input.project.id, path: input.project.path },
+    )
+  }
+  const rootRaw = worktreeRootForProject(input.project, input.env)
+  const allowedRoots =
+    input.env && input.env.allowedWorktreeRoots.length > 0
+      ? [...input.env.allowedWorktreeRoots]
+      : [path.resolve(rootRaw)]
+  const root = validateAndCreateWorktreeRoot(rootRaw, allowedRoots, projectPath)
+  const projectSegment = sanitizeBranchToken(input.project.code, 'project', 40)
+  const runSegment = sanitizeBranchToken(input.runSegment, 'wt', 64)
+  const target = path.resolve(root, projectSegment, runSegment)
+  if (
+    !insidePath(root, target) ||
+    sameComparablePath(root, target) ||
+    insidePath(projectPath, target) ||
+    sameComparablePath(projectPath, target)
+  ) {
+    throw new ApiError(
+      400,
+      'PATH_NOT_ALLOWED',
+      '工作树路径不安全。',
+      'The worktree path is unsafe.',
+      { target, root, projectPath },
+    )
+  }
+  assertNoUnsafeWorktreeTarget(root, target)
+  const branchFormat = await gitCapture(projectPath, ['check-ref-format', '--branch', input.branch])
+  if (branchFormat.exitCode !== 0) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      `分支名 ${input.branch} 不是有效的 Git 分支名称。`,
+      `Branch name ${input.branch} is not a valid Git branch name.`,
+      { branch: input.branch },
+    )
+  }
+  const branchCheck = await gitCapture(projectPath, [
+    'show-ref',
+    '--verify',
+    '--quiet',
+    `refs/heads/${input.branch}`,
+  ])
+  if (branchCheck.exitCode === 0) {
+    throw worktreeError(
+      'RESOURCE_IN_USE',
+      `分支 ${input.branch} 已存在，独立工作树不会复用已有分支。`,
+      `Branch ${input.branch} already exists; independent worktrees never reuse existing branches.`,
+      { branch: input.branch },
+    )
+  }
+  const list = await gitCapture(projectPath, ['worktree', 'list', '--porcelain'], 20_000)
+  if (list.exitCode !== 0) {
+    throw worktreeError(
+      'INVALID_STATE_TRANSITION',
+      '无法读取 Git 工作树列表。',
+      'Unable to read the Git worktree list.',
+      { stderr: list.stderr.trim().slice(0, 800) },
+    )
+  }
+  for (const line of list.stdout.replace(/\r\n/g, '\n').split('\n')) {
+    if (!line.startsWith('worktree ')) continue
+    const listed = line.slice('worktree '.length).trim()
+    if (!listed) continue
+    if (sameComparablePath(canonicalizeLenient(listed), canonicalizeLenient(target))) {
+      throw worktreeError(
+        'RESOURCE_IN_USE',
+        '目标路径已被现有 Git 工作树占用。',
+        'The target path is already occupied by an existing Git worktree.',
+        { target, listed },
+      )
+    }
+  }
+  let baseCommit = input.baseCommit?.trim() ?? ''
+  if (baseCommit) {
+    const verified = await gitCapture(projectPath, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      `${baseCommit}^{commit}`,
+    ])
+    if (verified.exitCode !== 0 || !verified.stdout.trim()) {
+      throw worktreeError(
+        'INVALID_STATE_TRANSITION',
+        `基准提交 ${baseCommit} 不存在。`,
+        `Base commit ${baseCommit} does not exist.`,
+        { projectId: input.project.id, baseCommit },
+      )
+    }
+    baseCommit = verified.stdout.trim()
+  } else {
+    baseCommit = await resolveProjectHeadCommit(input.project)
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+  const parentReal = canonicalizeExisting(path.dirname(target))
+  if (!insidePath(root, parentReal)) {
+    throw new ApiError(
+      400,
+      'PATH_NOT_ALLOWED',
+      '工作树父目录越出了 worktree_root。',
+      'The worktree parent directory escapes worktree_root.',
+      { parent: parentReal, root },
+    )
+  }
+  let attempted = false
+  try {
+    attempted = true
+    const add = await gitCapture(
+      projectPath,
+      ['worktree', 'add', '-b', input.branch, target, baseCommit],
+      60_000,
+    )
+    if (add.exitCode !== 0) {
+      throw worktreeError(
+        'INVALID_STATE_TRANSITION',
+        '无法创建 Git Worktree。',
+        'Unable to create the Git worktree.',
+        {
+          exitCode: add.exitCode,
+          timedOut: add.timedOut,
+          stderr: add.stderr.trim().slice(0, 1200),
+          branch: input.branch,
+          target,
+        },
+      )
+    }
+    const realWorktree = canonicalizeExisting(target)
+    if (
+      !insidePath(root, realWorktree) ||
+      sameComparablePath(root, realWorktree) ||
+      insidePath(projectPath, realWorktree) ||
+      sameComparablePath(projectPath, realWorktree)
+    ) {
+      throw new ApiError(
+        403,
+        'PATH_NOT_ALLOWED',
+        '工作树的 realpath 越出了允许的 worktree_root。',
+        'The worktree realpath escapes its allowed worktree_root.',
+        { worktree: realWorktree, root },
+      )
+    }
+    if (!fs.existsSync(path.join(realWorktree, '.git'))) {
+      throw worktreeError(
+        'INVALID_STATE_TRANSITION',
+        '工作树创建后缺少 .git 标记。',
+        'The created worktree is missing its .git marker.',
+        { worktree: realWorktree, branch: input.branch },
+      )
+    }
+    return { worktreePath: realWorktree, branch: input.branch, baseCommit }
+  } catch (error) {
+    if (attempted) await removeCreatedWorktree({ projectPath, worktreePath: target, branch: input.branch })
+    throw error
+  }
 }
 
 function isRelayDatabase(value: StudioSpaceServiceDeps | RelayDatabase): value is RelayDatabase {
@@ -394,6 +824,7 @@ function isRelayDatabase(value: StudioSpaceServiceDeps | RelayDatabase): value i
 export class StudioSpaceService {
   private readonly db: RelayDatabase
   private readonly events?: EventBus
+  private readonly env?: RuntimeEnvironment
 
   constructor(deps: StudioSpaceServiceDeps | RelayDatabase, events?: EventBus) {
     if (isRelayDatabase(deps)) {
@@ -402,6 +833,7 @@ export class StudioSpaceService {
     } else {
       this.db = deps.db
       this.events = deps.events
+      this.env = deps.env
     }
     ensureStudioSpaceSchema(this.db)
   }
@@ -420,12 +852,11 @@ export class StudioSpaceService {
     return { item: this.hydrate(this.requireSpaceRow(spaceId)) }
   }
 
-  createSpace(input: {
+  async createSpace(input: {
     name: string
     exchangeParentDir: string
     members: Array<{ projectId: string; target: StudioTargetKey; treeMode: StudioSpaceTreeMode }>
-  }): { item: StudioSpaceItem } {
-    this.assertSpaceTreeModesSupported(input.members, 'createSpace')
+  }): Promise<{ item: StudioSpaceItem }> {
     const validated = this.validateMembers(input.members)
     const exchangeParentDir = validateExchangeParentDir(input.exchangeParentDir)
     const id = makeId('SPC')
@@ -434,31 +865,38 @@ export class StudioSpaceService {
       throw pathNotAllowed()
     }
     assertExchangeDirAllowed(this.db, exchangeDir)
-    const now = nowIso()
-    const item = this.db.transaction(() => {
-      this.db
-        .prepare(
-          `INSERT INTO studio_spaces(
-             id, name, exchange_parent_dir, exchange_dir, version, archived_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, 1, NULL, ?, ?)`,
-        )
-        .run(id, input.name, exchangeParentDir, exchangeDir, now, now)
-      for (const member of validated) this.insertSpaceMember(id, member)
-      ensureDirectorySafe(exchangeDir)
-      return this.hydrate(this.requireSpaceRow(id))
-    })
-    this.events?.emit('space.updated', { space: item }, {})
-    return { item }
+    const prepared = await this.prepareSpaceWorktrees(id, validated)
+    try {
+      const now = nowIso()
+      const item = this.db.transaction(() => {
+        this.db
+          .prepare(
+            `INSERT INTO studio_spaces(
+               id, name, exchange_parent_dir, exchange_dir, version, archived_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, 1, NULL, ?, ?)`,
+          )
+          .run(id, input.name, exchangeParentDir, exchangeDir, now, now)
+        for (const member of validated) this.insertSpaceMember(id, member)
+        for (const worktree of prepared.upserts) this.upsertSpaceWorktree(id, worktree, now)
+        ensureDirectorySafe(exchangeDir)
+        return this.hydrate(this.requireSpaceRow(id))
+      })
+      this.events?.emit('space.updated', { space: item }, {})
+      return { item }
+    } catch (error) {
+      await cleanupCreatedWorktrees(prepared.created)
+      throw error
+    }
   }
 
-  updateSpace(
+  async updateSpace(
     spaceId: string,
     input: {
       expectedVersion: number
       name?: string
       members?: Array<{ projectId: string; target: StudioTargetKey; treeMode: StudioSpaceTreeMode }>
     },
-  ): { item: StudioSpaceItem } {
+  ): Promise<{ item: StudioSpaceItem }> {
     if (input.name === undefined && input.members === undefined) {
       throw new ApiError(
         400,
@@ -467,26 +905,88 @@ export class StudioSpaceService {
         'Updating a space requires name or members.',
       )
     }
-    if (input.members) this.assertSpaceTreeModesSupported(input.members, 'updateSpace')
+    const initialCurrent = this.requireSpaceRow(spaceId)
+    this.requireActiveSpace(initialCurrent)
+    this.requireSpaceVersion(initialCurrent, input.expectedVersion)
     const validated = input.members ? this.validateMembers(input.members) : null
-    const now = nowIso()
-    const item = this.db.transaction(() => {
-      const current = this.requireSpaceRow(spaceId)
-      this.requireActiveSpace(current)
-      this.requireSpaceVersion(current, input.expectedVersion)
-      if (validated) {
-        this.db.prepare('DELETE FROM studio_space_members WHERE space_id = ?').run(spaceId)
-        for (const member of validated) this.insertSpaceMember(spaceId, member)
+    const previousWorktrees = validated
+      ? (this.db
+          .prepare('SELECT * FROM studio_space_worktrees WHERE space_id = ?')
+          .all(spaceId) as unknown as SpaceWorktreeRow[])
+      : []
+    const prepared = validated
+      ? await this.prepareSpaceWorktrees(spaceId, validated)
+      : { upserts: [] as PreparedSpaceWorktree[], created: [] as CreatedWorktreeCleanup[] }
+    let item: StudioSpaceItem
+    try {
+      const now = nowIso()
+      item = this.db.transaction(() => {
+        const current = this.requireSpaceRow(spaceId)
+        this.requireActiveSpace(current)
+        this.requireSpaceVersion(current, input.expectedVersion)
+        if (validated) {
+          this.db.prepare('DELETE FROM studio_space_members WHERE space_id = ?').run(spaceId)
+          for (const member of validated) this.insertSpaceMember(spaceId, member)
+          for (const worktree of prepared.upserts) this.upsertSpaceWorktree(spaceId, worktree, now)
+        }
+        this.db
+          .prepare(
+            'UPDATE studio_spaces SET name = ?, version = version + 1, updated_at = ? WHERE id = ?',
+          )
+          .run(input.name ?? current.name, now, spaceId)
+        return this.hydrate(this.requireSpaceRow(spaceId))
+      })
+    } catch (error) {
+      await cleanupCreatedWorktrees(prepared.created)
+      throw error
+    }
+    if (validated) {
+      try {
+        await this.cleanupStaleSpaceWorktrees(spaceId, validated, previousWorktrees)
+      } catch {
+        // Stale worktree cleanup is best-effort; dirty trees are retained.
       }
-      this.db
-        .prepare(
-          'UPDATE studio_spaces SET name = ?, version = version + 1, updated_at = ? WHERE id = ?',
-        )
-        .run(input.name ?? current.name, now, spaceId)
-      return this.hydrate(this.requireSpaceRow(spaceId))
-    })
+    }
     this.events?.emit('space.updated', { space: item }, {})
     return { item }
+  }
+
+  private async cleanupStaleSpaceWorktrees(
+    spaceId: string,
+    validated: ValidatedSpaceMember[],
+    previousWorktrees: SpaceWorktreeRow[],
+  ): Promise<void> {
+    const desired = new Set(
+      validated.filter((member) => member.treeMode === 'space').map((member) => member.projectId),
+    )
+    const stale = previousWorktrees.filter((row) => !desired.has(row.project_id))
+    if (stale.length === 0) return
+    const bound = this.db
+      .prepare('SELECT COUNT(*) AS count FROM studio_conversation_spaces WHERE space_id = ?')
+      .get(spaceId) as { count: number | bigint }
+    // Bound conversations keep their frozen space tree references; never remove
+    // a space worktree while a conversation still points at the space.
+    if (Number(bound.count) > 0) return
+    for (const row of stale) {
+      const project = this.db
+        .prepare('SELECT id, code, name, path, worktree_root, last_commit FROM projects WHERE id = ?')
+        .get(row.project_id) as StudioProjectRow | undefined
+      let removed = false
+      if (!project) {
+        removed = true
+      } else {
+        try {
+          removed = await removeStaleWorktreeIfClean(project.path, row.worktree_path, row.branch)
+        } catch {
+          removed = false
+        }
+      }
+      if (removed) {
+        this.db
+          .prepare('DELETE FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?')
+          .run(spaceId, row.project_id)
+      }
+    }
   }
 
   deleteSpace(
@@ -528,17 +1028,17 @@ export class StudioSpaceService {
     return { removed: true, item }
   }
 
-  bindConversationSpace(
+  async bindConversationSpace(
     conversationId: string,
     input: {
       expectedConversationRevision: number
       space: { id: string; version: number } | null
     },
-  ): {
+  ): Promise<{
     conversation: WorkConversation
     members: ConversationMember[]
     space: StudioSpaceItem | null
-  } {
+  }> {
     requireStudioConversationRow(this.db, conversationId)
     const initial = this.conversationRow(conversationId)
     this.requireWritableConversation(initial)
@@ -588,13 +1088,6 @@ export class StudioSpaceService {
       throw this.spaceVersionConflict(requestedSpace.id, requestedSpace.version, Number(initialSpace.version))
     }
     const hydratedSpace = this.hydrate(initialSpace)
-    const legacySpaceMember = hydratedSpace.members.find((member) => member.treeMode === 'space')
-    if (legacySpaceMember && !SPACE_WORKTREE_IMPLEMENTED) {
-      throw spaceWorktreeUnavailableError('bindConversationSpace', {
-        spaceId: requestedSpace.id,
-        projectId: legacySpaceMember.projectId,
-      })
-    }
     const validated = this.validateMembers(hydratedSpace.members)
     if (this.hasInFlightWork(conversationId)) {
       throw new ApiError(
@@ -605,8 +1098,14 @@ export class StudioSpaceService {
         { conversationId },
       )
     }
-
-    const result = this.db.transaction(() => {
+    const prepared = await this.prepareSpaceWorktrees(requestedSpace.id, validated)
+    let result: {
+      row: ConversationRow
+      space: StudioSpaceItem
+      item: WorkConversationItem
+    }
+    try {
+      result = this.db.transaction(() => {
       requireStudioConversationRow(this.db, conversationId)
       const current = this.conversationRow(conversationId)
       this.requireWritableConversation(current)
@@ -722,6 +1221,8 @@ export class StudioSpaceService {
              updated_at = excluded.updated_at`,
         )
         .run(conversationId, spaceRow.id, Number(spaceRow.version), spaceRow.exchange_dir, now, now)
+      for (const worktree of prepared.upserts) this.upsertSpaceWorktree(spaceRow.id, worktree, now)
+      this.retireBindingsForSpaceWorktrees(conversationId, spaceRow.id, validated)
       const item = this.appendSpaceBindingItem(
         conversationId,
         spaceRow,
@@ -729,7 +1230,11 @@ export class StudioSpaceService {
         now,
       )
       return { row: this.conversationRow(conversationId), space: this.hydrate(spaceRow), item }
-    })
+      })
+    } catch (error) {
+      await cleanupCreatedWorktrees(prepared.created)
+      throw error
+    }
     this.events?.emit(
       'item.updated',
       { conversationId, item: result.item },
@@ -747,34 +1252,296 @@ export class StudioSpaceService {
     }
   }
 
-  forkConversation(
+  async forkConversation(
     conversationId: string,
     input: {
       expectedConversationRevision: number
       throughSeq: number
       title?: string
     },
-  ): {
+  ): Promise<{
     conversation: WorkConversation
+    members: ConversationMember[]
     parentId: string
     throughSeq: number
     worktrees: StudioForkWorktree[]
-  } {
-    // Preserve the Studio-vs-legacy protocol boundary before rejecting the
-    // operation; legacy callers still get CONVERSATION_MODE_MISMATCH.
+  }> {
     requireStudioConversationRow(this.db, conversationId)
-    void input
-    throw forkUnavailableError()
+    const source = this.conversationRow(conversationId)
+    this.requireWritableConversation(source)
+    this.requireConversationRevision(source, input.expectedConversationRevision)
+    if (this.hasInFlightWork(conversationId)) {
+      throw new ApiError(
+        409,
+        'RESOURCE_IN_USE',
+        '会话仍有在途任务或排队输入，不能派生会话。',
+        'The conversation still has in-flight work; wait until it settles before forking.',
+        { conversationId },
+      )
+    }
+    // Validate the full reply-copyable source (task/workflow/private data is
+    // rejected before any Git worktree is created).
+    const preflight = preflightStudioFork(this.db, conversationId, input.throughSeq)
+    const newId = makeId('CNV')
+    const sourceWorktrees: BranchForkWorktreeInput[] = []
+    const created: CreatedWorktreeCleanup[] = []
+    try {
+      for (const member of preflight.members) {
+        const project = this.requireProjectForWorktree(member.project_id)
+        const baseCommit = await this.resolveForkBaseCommit(conversationId, source.space_id, project)
+        const nonce = sanitizeBranchToken(makeId('W'), 'w', 10).toLowerCase()
+        const conversationToken = sanitizeBranchToken(newId, 'fork', 40).toLowerCase()
+        const projectToken = sanitizeBranchToken(project.code, 'project', 32) || 'project'
+        const branch = `matrix/fork/${conversationToken}/${projectToken}/${nonce}`
+        const runSegment = sanitizeBranchToken(`fork-${conversationToken}-${nonce}`, 'fork', 64)
+        const worktree = await createIndependentWorktree({
+          project,
+          env: this.env,
+          branch,
+          runSegment,
+          baseCommit,
+        })
+        created.push({
+          projectPath: canonicalizeLenient(project.path),
+          worktreePath: worktree.worktreePath,
+          branch: worktree.branch,
+        })
+        sourceWorktrees.push({
+          projectId: project.id,
+          memberId: member.id,
+          worktreePath: worktree.worktreePath,
+          branch: worktree.branch,
+          baseCommit: worktree.baseCommit,
+          headCommit: worktree.baseCommit,
+        })
+      }
+      // Re-check source state after async Git work before mutating the DB.
+      const freshSource = this.conversationRow(conversationId)
+      this.requireWritableConversation(freshSource)
+      this.requireConversationRevision(freshSource, input.expectedConversationRevision)
+      if (this.hasInFlightWork(conversationId)) {
+        throw new ApiError(
+          409,
+          'RESOURCE_IN_USE',
+          '会话仍有在途任务或排队输入，不能派生会话。',
+          'The conversation still has in-flight work; wait until it settles before forking.',
+          { conversationId },
+        )
+      }
+      const result = branchStudioConversation(
+        { db: this.db, events: this.events ?? new EventBus(this.db) },
+        conversationId,
+        { title: input.title, throughSeq: input.throughSeq },
+        { newConversationId: newId, throughSeq: input.throughSeq, worktrees: sourceWorktrees },
+      )
+      return {
+        conversation: result.conversation,
+        members: result.members,
+        parentId: conversationId,
+        throughSeq: result.throughSeq,
+        worktrees: result.worktrees,
+      }
+    } catch (error) {
+      const committed = this.db
+        .prepare('SELECT 1 AS ok FROM work_conversations WHERE id = ?')
+        .get(newId) as { ok: number } | undefined
+      if (!committed) await cleanupCreatedWorktrees(created)
+      throw error
+    }
   }
 
-  private assertSpaceTreeModesSupported(
-    members: Array<{ projectId: string; treeMode: StudioSpaceTreeMode }>,
-    operation: 'createSpace' | 'updateSpace',
+  private async prepareSpaceWorktrees(
+    spaceId: string,
+    members: ValidatedSpaceMember[],
+  ): Promise<{ upserts: PreparedSpaceWorktree[]; created: CreatedWorktreeCleanup[] }> {
+    const upserts: PreparedSpaceWorktree[] = []
+    const created: CreatedWorktreeCleanup[] = []
+    try {
+      const existingRows = this.db
+        .prepare('SELECT * FROM studio_space_worktrees WHERE space_id = ?')
+        .all(spaceId) as unknown as SpaceWorktreeRow[]
+      const existingByProject = new Map(existingRows.map((row) => [row.project_id, row]))
+      for (const member of members) {
+        if (member.treeMode !== 'space') continue
+        const project = this.requireProjectForWorktree(member.projectId)
+        const existing = existingByProject.get(project.id)
+        if (existing) {
+          const analysis = analyzeWorktreePath(
+            project.path,
+            worktreeRootForProject(project, this.env),
+            existing.worktree_path,
+          )
+          if (analysis.usable) continue
+          if (analysis.exists) {
+            throw worktreeError(
+              'STUDIO_SPACE_WORKTREE_INVALID',
+              `空间 ${spaceId} 的项目 ${project.code} 工作树路径已存在但不是有效的受控工作树：${existing.worktree_path}`,
+              `The space worktree path for project ${project.code} exists but is not a valid controlled worktree: ${existing.worktree_path}`,
+              { spaceId, projectId: project.id, worktreePath: existing.worktree_path },
+            )
+          }
+          await gitCapture(project.path, ['worktree', 'prune'], 15_000).catch(() => undefined)
+        }
+        const nonce = sanitizeBranchToken(makeId('W'), 'w', 10).toLowerCase()
+        const spaceToken = sanitizeBranchToken(spaceId, 'space', 40).toLowerCase()
+        const projectToken = sanitizeBranchToken(project.code, 'project', 32) || 'project'
+        const branch = `matrix/space/${spaceToken}/${projectToken}/${nonce}`
+        const runSegment = sanitizeBranchToken(`space-${spaceToken}-${nonce}`, 'space', 64)
+        const baseCommit = await resolveProjectHeadCommit(project)
+        const worktree = await createIndependentWorktree({
+          project,
+          env: this.env,
+          branch,
+          runSegment,
+          baseCommit,
+        })
+        created.push({
+          projectPath: canonicalizeLenient(project.path),
+          worktreePath: worktree.worktreePath,
+          branch: worktree.branch,
+        })
+        upserts.push({
+          projectId: project.id,
+          worktreePath: worktree.worktreePath,
+          branch: worktree.branch,
+          baseCommit: worktree.baseCommit,
+          created: true,
+        })
+      }
+      return { upserts, created }
+    } catch (error) {
+      await cleanupCreatedWorktrees(created)
+      throw error
+    }
+  }
+
+  private requireProjectForWorktree(projectId: string): StudioProjectRow {
+    const project = this.db
+      .prepare('SELECT id, code, name, path, worktree_root, last_commit FROM projects WHERE id = ?')
+      .get(projectId) as StudioProjectRow | undefined
+    if (!project) {
+      throw new ApiError(
+        422,
+        'TARGET_SCOPE_MISMATCH',
+        `项目 ${projectId} 不存在。`,
+        `Project ${projectId} was not found.`,
+        { projectId },
+      )
+    }
+    return project
+  }
+
+  private async resolveForkBaseCommit(
+    sourceConversationId: string,
+    sourceSpaceId: string | null,
+    project: StudioProjectRow,
+  ): Promise<string> {
+    const binding = this.db
+      .prepare(
+        `SELECT worktree_path FROM harness_bindings
+         WHERE work_conversation_id = ? AND project_id = ? AND state = 'active'
+           AND worktree_path IS NOT NULL
+         ORDER BY last_used_at DESC LIMIT 1`,
+      )
+      .get(sourceConversationId, project.id) as { worktree_path: string } | undefined
+    if (binding?.worktree_path && fs.existsSync(path.join(binding.worktree_path, '.git'))) {
+      const head = await resolveWorktreeHeadCommit(binding.worktree_path)
+      if (head) return head
+    }
+    const forkRow = this.db
+      .prepare('SELECT worktrees_json FROM studio_forks WHERE conversation_id = ?')
+      .get(sourceConversationId) as { worktrees_json: string } | undefined
+    if (forkRow) {
+      const entries = parseJson<
+        Array<{ projectId?: unknown; worktreePath?: unknown }>
+      >(forkRow.worktrees_json, [])
+      const entry = Array.isArray(entries)
+        ? entries.find((item) => item && item.projectId === project.id)
+        : undefined
+      if (typeof entry?.worktreePath === 'string' && fs.existsSync(path.join(entry.worktreePath, '.git'))) {
+        const head = await resolveWorktreeHeadCommit(entry.worktreePath)
+        if (head) return head
+      }
+    }
+    if (sourceSpaceId) {
+      const spaceWorktree = this.db
+        .prepare(
+          'SELECT worktree_path FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?',
+        )
+        .get(sourceSpaceId, project.id) as { worktree_path: string } | undefined
+      if (
+        spaceWorktree?.worktree_path &&
+        fs.existsSync(path.join(spaceWorktree.worktree_path, '.git'))
+      ) {
+        const head = await resolveWorktreeHeadCommit(spaceWorktree.worktree_path)
+        if (head) return head
+      }
+    }
+    return resolveProjectHeadCommit(project)
+  }
+
+  private upsertSpaceWorktree(
+    spaceId: string,
+    worktree: PreparedSpaceWorktree,
+    now: string,
   ): void {
-    if (SPACE_WORKTREE_IMPLEMENTED) return
-    const unsupported = members.find((member) => member.treeMode === 'space')
-    if (unsupported) {
-      throw spaceWorktreeUnavailableError(operation, { projectId: unsupported.projectId })
+    this.db
+      .prepare(
+        `INSERT INTO studio_space_worktrees(
+           space_id, project_id, worktree_path, branch, base_commit, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(space_id, project_id) DO UPDATE SET
+           worktree_path = excluded.worktree_path,
+           branch = excluded.branch,
+           base_commit = excluded.base_commit,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        spaceId,
+        worktree.projectId,
+        worktree.worktreePath,
+        worktree.branch,
+        worktree.baseCommit,
+        now,
+      )
+  }
+
+  private retireBindingsForSpaceWorktrees(
+    conversationId: string,
+    spaceId: string,
+    members: ValidatedSpaceMember[],
+  ): void {
+    for (const member of members) {
+      if (member.treeMode !== 'space') continue
+      const worktree = this.db
+        .prepare(
+          'SELECT worktree_path FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?',
+        )
+        .get(spaceId, member.projectId) as { worktree_path: string } | undefined
+      if (!worktree) {
+        throw worktreeError(
+          'STUDIO_SPACE_WORKTREE_MISSING',
+          `空间 ${spaceId} 的项目 ${member.projectId} 缺少独立工作树记录。`,
+          `Space ${spaceId} is missing its independent worktree for project ${member.projectId}.`,
+          { spaceId, projectId: member.projectId },
+        )
+      }
+      const bindings = this.db
+        .prepare(
+          `SELECT id, worktree_path FROM harness_bindings
+           WHERE work_conversation_id = ? AND project_id = ? AND state = 'active'`,
+        )
+        .all(conversationId, member.projectId) as Array<{
+        id: string
+        worktree_path: string | null
+      }>
+      for (const binding of bindings) {
+        if (!binding.worktree_path || !sameComparablePath(binding.worktree_path, worktree.worktree_path)) {
+          this.db
+            .prepare("UPDATE harness_bindings SET state = 'incompatible' WHERE id = ?")
+            .run(binding.id)
+        }
+      }
     }
   }
 
@@ -1057,8 +1824,17 @@ export class StudioSpaceService {
   }
 
   private hydrate(row: SpaceRow): StudioSpaceItem {
+    const worktrees = new Map(
+      (
+        this.db
+          .prepare('SELECT * FROM studio_space_worktrees WHERE space_id = ?')
+          .all(row.id) as unknown as SpaceWorktreeRow[]
+      ).map((worktree) => [worktree.project_id, worktree]),
+    )
     const members: StudioSpaceMemberItem[] = this.memberRows(row.id).map((member) => {
       const parsed = parseJson<Partial<StudioTargetKey>>(member.target_json, {})
+      const treeMode: StudioSpaceTreeMode = member.tree_mode === 'space' ? 'space' : 'base'
+      const worktree = treeMode === 'space' ? worktrees.get(member.project_id) : undefined
       return {
         projectId: member.project_id,
         target: {
@@ -1066,7 +1842,17 @@ export class StudioSpaceService {
           id: String(parsed.id ?? ''),
           version: Number(parsed.version ?? 1),
         },
-        treeMode: member.tree_mode === 'space' ? 'space' : 'base',
+        treeMode,
+        ...(worktree
+          ? {
+              worktree: {
+                worktreePath: worktree.worktree_path,
+                branch: worktree.branch,
+                baseCommit: worktree.base_commit,
+                exists: fs.existsSync(path.join(worktree.worktree_path, '.git')),
+              },
+            }
+          : {}),
       }
     })
     return {

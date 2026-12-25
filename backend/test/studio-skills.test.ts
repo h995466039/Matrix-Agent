@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import test from 'node:test'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
 import { ApiError } from '../src/errors.js'
+import { deriveAgentToken } from '../src/auth.js'
 import { validateSkillBindings } from '../src/studio/skills.js'
 
 type TestInstance = Awaited<ReturnType<typeof createTestApp>>
@@ -894,4 +897,678 @@ test('Studio MCP servers: configuration CRUD, scope, versioning and credential/c
 
   const gone = await inject(app, 'GET', `/api/v1/studio/mcp-servers/${stdioItem.id}`)
   assert.equal(gone.statusCode, 404, gone.body)
+})
+
+interface RouteResourceRequest {
+  authorization?: string
+  method: string
+  params: Record<string, unknown>
+}
+
+async function startResourcePromptHttp(options: { unsupported?: boolean } = {}) {
+  const requests: RouteResourceRequest[] = []
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
+    req.on('end', () => {
+      let body: Record<string, unknown> = {}
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+      } catch {
+        body = {}
+      }
+      const method = typeof body.method === 'string' ? body.method : ''
+      const params =
+        body.params && typeof body.params === 'object'
+          ? (body.params as Record<string, unknown>)
+          : {}
+      requests.push({
+        authorization: req.headers.authorization,
+        method,
+        params,
+      })
+      const respond = (message: unknown) => {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify(message))
+      }
+      if (method === 'notifications/initialized' || body.id === undefined) {
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      if (method === 'initialize') {
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {}, resources: {}, prompts: {} },
+            serverInfo: { name: 'route-fake-http', version: '1.0.0' },
+          },
+        })
+        return
+      }
+      if (method === 'tools/list') {
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: 'lookup',
+                description: 'Lookup docs',
+                inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+              },
+            ],
+          },
+        })
+        return
+      }
+      const unsupported = options.unsupported === true
+      if (method === 'resources/list') {
+        if (unsupported) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            resources: [
+              {
+                uri: 'docs://guide',
+                name: 'Guide',
+                description: 'Guide description mcp-route-secret-token',
+                mimeType: 'text/plain',
+              },
+              {
+                uri: 'docs://bin',
+                name: 'Binary blob',
+                description: 'Binary resource',
+                mimeType: 'application/octet-stream',
+              },
+            ],
+          },
+        })
+        return
+      }
+      if (method === 'resources/read') {
+        if (unsupported) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        const uri = typeof params.uri === 'string' ? params.uri : ''
+        if (uri === 'docs://guide') {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              contents: [
+                {
+                  uri: 'docs://guide',
+                  mimeType: 'text/plain',
+                  text: 'guide body sk-route-secret-123 Bearer mcp-route-secret-token token=raw-route-value',
+                },
+              ],
+            },
+          })
+          return
+        }
+        if (uri === 'docs://bin') {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              contents: [
+                {
+                  uri: 'docs://bin',
+                  mimeType: 'application/octet-stream',
+                  blob: Buffer.from('binary-route-data').toString('base64'),
+                },
+              ],
+            },
+          })
+          return
+        }
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          error: { code: -32002, message: 'Resource not found sk-route-secret-123 Bearer mcp-route-secret-token' },
+        })
+        return
+      }
+      if (method === 'prompts/list') {
+        if (unsupported) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            prompts: [
+              {
+                name: 'release_notes',
+                description: 'Release notes prompt',
+                arguments: [
+                  { name: 'version', description: 'Release version', required: true },
+                  { name: 'channel', description: 'Release channel', required: false },
+                ],
+              },
+            ],
+          },
+        })
+        return
+      }
+      if (method === 'prompts/get') {
+        if (unsupported) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found' },
+          })
+          return
+        }
+        const name = typeof params.name === 'string' ? params.name : ''
+        const args =
+          params.arguments && typeof params.arguments === 'object'
+            ? (params.arguments as Record<string, unknown>)
+            : {}
+        if (name !== 'release_notes') {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32602, message: 'Unknown prompt sk-route-secret-123 mcp-route-secret-token' },
+          })
+          return
+        }
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            description: 'Release notes for ' + String(args.version ?? ''),
+            messages: [
+              {
+                role: 'user',
+                content: {
+                  type: 'text',
+                  text: 'Write release notes for ' + String(args.version ?? '') + ' sk-route-secret-123 token=raw-route-value',
+                },
+              },
+              {
+                role: 'assistant',
+                content: { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' },
+              },
+            ],
+          },
+        })
+        return
+      }
+      respond({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } })
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${address.port}/mcp`,
+    requests,
+    initializeCount() {
+      return requests.filter((request) => request.method === 'initialize').length
+    },
+    async close() {
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+test('Studio MCP resources/prompts routes: real data, redaction, pooling, errors, disabled/version/credential checks', async context => {
+  const root = makeTempDir('relay-studio-mcp-resources-')
+  const instance = await createTestApp(root)
+  const previousEnv = {
+    first: process.env.MATRIX_STUDIO_KEY_MCP_ROUTE,
+    second: process.env.MATRIX_STUDIO_KEY_MCP_ROUTE_2,
+    unset: process.env.MATRIX_STUDIO_KEY_MCP_ROUTE_UNSET,
+  }
+  process.env.MATRIX_STUDIO_KEY_MCP_ROUTE = 'mcp-route-secret-token'
+  process.env.MATRIX_STUDIO_KEY_MCP_ROUTE_2 = 'mcp-route-rotated-token'
+  delete process.env.MATRIX_STUDIO_KEY_MCP_ROUTE_UNSET
+  const fake = await startResourcePromptHttp()
+  const unsupported = await startResourcePromptHttp({ unsupported: true })
+  context.after(async () => {
+    for (const [key, value] of [
+      ['MATRIX_STUDIO_KEY_MCP_ROUTE', previousEnv.first],
+      ['MATRIX_STUDIO_KEY_MCP_ROUTE_2', previousEnv.second],
+      ['MATRIX_STUDIO_KEY_MCP_ROUTE_UNSET', previousEnv.unset],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await Promise.all([fake.close(), unsupported.close()])
+    await instance.close()
+  })
+  const { app } = instance
+
+  const created = await inject(
+    app,
+    'POST',
+    '/api/v1/studio/mcp-servers',
+    {
+      name: 'Route resources MCP',
+      transport: 'http',
+      url: fake.url,
+      credentialRef: 'env:MATRIX_STUDIO_KEY_MCP_ROUTE',
+    },
+    idKey('mcp-route-res-create'),
+  )
+  assert.equal(created.statusCode, 201, created.body)
+  const server = created.json().data.item
+  assert.equal(server.version, 1)
+
+  const probe = await inject(
+    app,
+    'POST',
+    `/api/v1/studio/mcp-servers/${server.id}/probe`,
+    { expectedVersion: 1 },
+    idKey('mcp-route-probe'),
+  )
+  assert.equal(probe.statusCode, 200, probe.body)
+  assert.equal(probe.json().data.tools.length, 1)
+  assert.equal(probe.json().data.tools[0].allowed, false)
+
+  const base = `/api/v1/studio/mcp-servers/${server.id}`
+  const listResources = await inject(
+    app,
+    'POST',
+    `${base}/resources/list`,
+    { expectedVersion: 2 },
+    idKey('mcp-route-res-list'),
+  )
+  assert.equal(listResources.statusCode, 200, listResources.body)
+  const resourceData = listResources.json().data
+  assert.equal(resourceData.protocolVersion, '2024-11-05')
+  assert.equal(resourceData.truncated, false)
+  assert.deepEqual(
+    resourceData.resources.map((resource: { uri: string }) => resource.uri),
+    ['docs://guide', 'docs://bin'],
+  )
+  assert.equal(resourceData.resources[0].name, 'Guide')
+  assert.equal(resourceData.resources[0].mimeType, 'text/plain')
+  assert.equal(listResources.body.includes('mcp-route-secret-token'), false)
+  assert.match(resourceData.resources[0].description, /\*\*\*/)
+
+  const readGuide = await inject(
+    app,
+    'POST',
+    `${base}/resources/read`,
+    { expectedVersion: 2, uri: 'docs://guide' },
+    idKey('mcp-route-res-read-guid'),
+  )
+  assert.equal(readGuide.statusCode, 200, readGuide.body)
+  const guideData = readGuide.json().data
+  assert.equal(guideData.contents.length, 1)
+  assert.equal(guideData.contents[0].uri, 'docs://guide')
+  assert.equal(guideData.contents[0].kind, 'text')
+  assert.equal(guideData.contents[0].truncated, false)
+  assert.match(guideData.contents[0].text, /guide body/)
+  assert.match(guideData.contents[0].text, /\*\*\*/)
+  assert.equal(readGuide.body.includes('mcp-route-secret-token'), false)
+  assert.equal(readGuide.body.includes('sk-route-secret-123'), false)
+  assert.equal(readGuide.body.includes('raw-route-value'), false)
+
+  const readBinary = await inject(
+    app,
+    'POST',
+    `${base}/resources/read`,
+    { expectedVersion: 2, uri: 'docs://bin' },
+    idKey('mcp-route-res-read-bin'),
+  )
+  assert.equal(readBinary.statusCode, 200, readBinary.body)
+  const binaryData = readBinary.json().data
+  assert.equal(binaryData.contents[0].kind, 'blob')
+  assert.equal(binaryData.contents[0].blobBytes, Buffer.from('binary-route-data').length)
+  assert.equal(binaryData.contents[0].truncated, false)
+  assert.equal(typeof binaryData.contents[0].blobPreview, 'string')
+  assert.equal('text' in binaryData.contents[0], false)
+
+  const listPrompts = await inject(
+    app,
+    'POST',
+    `${base}/prompts/list`,
+    { expectedVersion: 2 },
+    idKey('mcp-route-prompts-list'),
+  )
+  assert.equal(listPrompts.statusCode, 200, listPrompts.body)
+  const promptsData = listPrompts.json().data
+  assert.equal(promptsData.prompts.length, 1)
+  assert.equal(promptsData.prompts[0].name, 'release_notes')
+  assert.equal(promptsData.prompts[0].arguments[0].name, 'version')
+  assert.equal(promptsData.prompts[0].arguments[0].required, true)
+  assert.equal(promptsData.prompts[0].arguments[1].required, false)
+
+  const getPrompt = await inject(
+    app,
+    'POST',
+    `${base}/prompts/get`,
+    { expectedVersion: 2, name: 'release_notes', arguments: { version: '1.2.3' } },
+    idKey('mcp-route-prompts-get'),
+  )
+  assert.equal(getPrompt.statusCode, 200, getPrompt.body)
+  const promptData = getPrompt.json().data
+  assert.match(promptData.description, /1\.2\.3/)
+  assert.equal(promptData.messages.length, 2)
+  assert.equal(promptData.messages[0].role, 'user')
+  assert.match(promptData.messages[0].content[0].text, /1\.2\.3/)
+  assert.equal(getPrompt.body.includes('sk-route-secret-123'), false)
+  assert.equal(getPrompt.body.includes('raw-route-value'), false)
+  assert.equal(promptData.messages[1].content[0].type, 'image')
+  assert.equal(promptData.messages[1].content[0].omitted, true)
+  assert.equal('data' in promptData.messages[1].content[0], false)
+  const promptGetRequest = fake.requests.find(
+    (request) => request.method === 'prompts/get',
+  )
+  assert.deepEqual(promptGetRequest?.params.arguments, { version: '1.2.3' })
+
+  // Probe and all resource/prompt reads reused the same pooled HTTP session.
+  assert.equal(fake.initializeCount(), 1)
+  for (const request of fake.requests) {
+    if (request.method === 'initialize') continue
+    assert.equal(request.authorization, 'Bearer mcp-route-secret-token')
+  }
+
+  // Server-side JSON-RPC errors are real 422s with redacted messages.
+  const missingResource = await inject(
+    app,
+    'POST',
+    `${base}/resources/read`,
+    { expectedVersion: 2, uri: 'docs://missing' },
+    idKey('mcp-route-res-missing'),
+  )
+  assert.equal(missingResource.statusCode, 422, missingResource.body)
+  assert.equal(missingResource.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.equal(missingResource.json().error.details.reason, 'MCP_RPC_ERROR')
+  assert.equal(missingResource.json().error.details.rpcCode, -32002)
+  assert.equal(missingResource.body.includes('sk-route-secret-123'), false)
+  assert.equal(missingResource.body.includes('mcp-route-secret-token'), false)
+  assert.match(missingResource.json().error.details.rpcMessage, /\*\*\*/)
+
+  const missingPrompt = await inject(
+    app,
+    'POST',
+    `${base}/prompts/get`,
+    { expectedVersion: 2, name: 'missing_prompt' },
+    idKey('mcp-route-prompt-missing'),
+  )
+  assert.equal(missingPrompt.statusCode, 422, missingPrompt.body)
+  assert.equal(missingPrompt.json().error.code, 'ACTION_NOT_AVAILABLE')
+  assert.equal(missingPrompt.json().error.details.reason, 'MCP_RPC_ERROR')
+  assert.equal(missingPrompt.body.includes('sk-route-secret-123'), false)
+
+  // Strict validation, missing server and stale version.
+  const extraField = await inject(
+    app,
+    'POST',
+    `${base}/resources/list`,
+    { expectedVersion: 2, extra: true },
+    idKey('mcp-route-res-extra'),
+  )
+  assert.equal(extraField.statusCode, 400, extraField.body)
+  assert.equal(extraField.json().error.code, 'VALIDATION_ERROR')
+  assert.equal(extraField.json().error.details.field, 'body')
+
+  const emptyUri = await inject(
+    app,
+    'POST',
+    `${base}/resources/read`,
+    { expectedVersion: 2, uri: '   ' },
+    idKey('mcp-route-res-empty-uri'),
+  )
+  assert.equal(emptyUri.statusCode, 400, emptyUri.body)
+  assert.equal(emptyUri.json().error.details.field, 'uri')
+
+  const badArgs = await inject(
+    app,
+    'POST',
+    `${base}/prompts/get`,
+    { expectedVersion: 2, name: 'release_notes', arguments: { version: 123 } },
+    idKey('mcp-route-prompt-bad-args'),
+  )
+  assert.equal(badArgs.statusCode, 400, badArgs.body)
+  assert.equal(badArgs.json().error.details.field, 'arguments.version')
+
+  const extraPromptBody = await inject(
+    app,
+    'POST',
+    `${base}/prompts/get`,
+    { expectedVersion: 2, name: 'release_notes', unexpected: true },
+    idKey('mcp-route-prompt-extra'),
+  )
+  assert.equal(extraPromptBody.statusCode, 400, extraPromptBody.body)
+
+  const unknownServer = await inject(
+    app,
+    'POST',
+    '/api/v1/studio/mcp-servers/MC-DOES-NOT-EXIST/resources/list',
+    { expectedVersion: 1 },
+    idKey('mcp-route-unknown'),
+  )
+  assert.equal(unknownServer.statusCode, 404, unknownServer.body)
+  assert.equal(unknownServer.json().error.code, 'RESOURCE_NOT_FOUND')
+
+  const staleVersion = await inject(
+    app,
+    'POST',
+    `${base}/resources/list`,
+    { expectedVersion: 1 },
+    idKey('mcp-route-stale'),
+  )
+  assert.equal(staleVersion.statusCode, 409, staleVersion.body)
+  assert.equal(staleVersion.json().error.code, 'VERSION_CONFLICT')
+
+  // Disabled servers refuse resource/prompt reads without touching the network.
+  const disabled = await inject(
+    app,
+    'PATCH',
+    base,
+    { expectedVersion: 2, enabled: false },
+    idKey('mcp-route-disable'),
+  )
+  assert.equal(disabled.statusCode, 200, disabled.body)
+  assert.equal(disabled.json().data.item.version, 3)
+  const requestsBeforeDisabled = fake.requests.length
+  const disabledList = await inject(
+    app,
+    'POST',
+    `${base}/resources/list`,
+    { expectedVersion: 3 },
+    idKey('mcp-route-disabled-list'),
+  )
+  assert.equal(disabledList.statusCode, 409, disabledList.body)
+  assert.equal(disabledList.json().error.code, 'INVALID_STATE_TRANSITION')
+  const disabledPrompt = await inject(
+    app,
+    'POST',
+    `${base}/prompts/list`,
+    { expectedVersion: 3 },
+    idKey('mcp-route-disabled-prompts'),
+  )
+  assert.equal(disabledPrompt.statusCode, 409, disabledPrompt.body)
+  assert.equal(fake.requests.length, requestsBeforeDisabled)
+
+  // Credential rotation invalidates the pooled session and uses the new token.
+  const reenabled = await inject(
+    app,
+    'PATCH',
+    base,
+    { expectedVersion: 3, enabled: true },
+    idKey('mcp-route-enable'),
+  )
+  assert.equal(reenabled.statusCode, 200, reenabled.body)
+  assert.equal(reenabled.json().data.item.version, 4)
+  const rotated = await inject(
+    app,
+    'PATCH',
+    base,
+    {
+      expectedVersion: 4,
+      credentialRef: 'env:MATRIX_STUDIO_KEY_MCP_ROUTE_2',
+    },
+    idKey('mcp-route-rotate'),
+  )
+  assert.equal(rotated.statusCode, 200, rotated.body)
+  assert.equal(rotated.json().data.item.version, 5)
+  assert.equal(rotated.json().data.item.connectionRevision, 2)
+  assert.equal(fake.initializeCount(), 1)
+  const afterRotate = await inject(
+    app,
+    'POST',
+    `${base}/resources/list`,
+    { expectedVersion: 5 },
+    idKey('mcp-route-rotated-list'),
+  )
+  assert.equal(afterRotate.statusCode, 200, afterRotate.body)
+  assert.equal(fake.initializeCount(), 2)
+  const lastAuth = fake.requests
+    .filter((request) => request.method !== 'notifications/initialized')
+    .at(-1)?.authorization
+  assert.equal(lastAuth, 'Bearer mcp-route-rotated-token')
+
+  // Missing credential fails before any network call.
+  const missingCred = await inject(
+    app,
+    'POST',
+    '/api/v1/studio/mcp-servers',
+    {
+      name: 'Missing cred MCP',
+      transport: 'http',
+      url: fake.url,
+      credentialRef: 'env:MATRIX_STUDIO_KEY_MCP_ROUTE_UNSET',
+    },
+    idKey('mcp-route-missing-cred-create'),
+  )
+  assert.equal(missingCred.statusCode, 201, missingCred.body)
+  const missingServer = missingCred.json().data.item
+  const countBeforeMissing = fake.requests.length
+  const missingRead = await inject(
+    app,
+    'POST',
+    `/api/v1/studio/mcp-servers/${missingServer.id}/resources/list`,
+    { expectedVersion: 1 },
+    idKey('mcp-route-missing-cred-read'),
+  )
+  assert.equal(missingRead.statusCode, 422, missingRead.body)
+  assert.equal(missingRead.json().error.code, 'MCP_CREDENTIAL_MISSING')
+  assert.equal(fake.requests.length, countBeforeMissing)
+
+  // Method-not-found is surfaced as an explicit unsupported capability error.
+  const unsupportedCreated = await inject(
+    app,
+    'POST',
+    '/api/v1/studio/mcp-servers',
+    { name: 'Unsupported MCP', transport: 'http', url: unsupported.url },
+    idKey('mcp-route-unsupported-create'),
+  )
+  assert.equal(unsupportedCreated.statusCode, 201, unsupportedCreated.body)
+  const unsupportedServer = unsupportedCreated.json().data.item
+  for (const [action, payload, capability] of [
+    ['resources/list', { expectedVersion: 1 }, 'resources'],
+    ['resources/read', { expectedVersion: 1, uri: 'docs://guide' }, 'resources'],
+    ['prompts/list', { expectedVersion: 1 }, 'prompts'],
+    ['prompts/get', { expectedVersion: 1, name: 'release_notes' }, 'prompts'],
+  ] as const) {
+    const response = await inject(
+      app,
+      'POST',
+      `/api/v1/studio/mcp-servers/${unsupportedServer.id}/${action}`,
+      payload,
+      idKey(`mcp-route-unsupported-${action.replace('/', '-')}`),
+    )
+    assert.equal(response.statusCode, 422, response.body)
+    assert.equal(response.json().error.code, 'CAPABILITY_UNSUPPORTED')
+    assert.equal(response.json().error.details.capability, capability)
+    assert.equal(response.json().error.details.reason, 'MCP_METHOD_NOT_FOUND')
+    assert.equal(response.json().data, undefined)
+  }
+  assert.equal(unsupported.initializeCount(), 1, 'unsupported method errors keep the pooled session')
+})
+
+test('Studio MCP resources/prompts routes are operator-only POST endpoints', async context => {
+  const root = makeTempDir('relay-studio-mcp-auth-')
+  const operatorToken = 'mcp-route-operator-token'
+  const instance = await createTestApp(root, { authToken: operatorToken })
+  const fake = await startResourcePromptHttp()
+  context.after(async () => {
+    await fake.close()
+    await instance.close()
+  })
+  const { app } = instance
+  const agentToken = deriveAgentToken(operatorToken)
+  const operatorHeaders = {
+    authorization: `Bearer ${operatorToken}`,
+    'idempotency-key': idKey('mcp-route-auth-create'),
+  }
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/mcp-servers',
+    headers: operatorHeaders,
+    payload: { name: 'Auth resources MCP', transport: 'http', url: fake.url },
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const server = created.json().data.item
+  const base = `/api/v1/studio/mcp-servers/${server.id}`
+  const actions: Array<{ path: string; payload: Record<string, unknown> }> = [
+    { path: 'resources/list', payload: { expectedVersion: 1 } },
+    { path: 'resources/read', payload: { expectedVersion: 1, uri: 'docs://guide' } },
+    { path: 'prompts/list', payload: { expectedVersion: 1 } },
+    { path: 'prompts/get', payload: { expectedVersion: 1, name: 'release_notes' } },
+  ]
+
+  for (const action of actions) {
+    const noToken = await app.inject({
+      method: 'POST',
+      url: `${base}/${action.path}`,
+      headers: { 'idempotency-key': idKey('mcp-route-no-token') },
+      payload: action.payload,
+    })
+    assert.equal(noToken.statusCode, 401, noToken.body)
+
+    const agent = await app.inject({
+      method: 'POST',
+      url: `${base}/${action.path}`,
+      headers: {
+        authorization: `Bearer ${agentToken}`,
+        'idempotency-key': idKey('mcp-route-agent'),
+      },
+      payload: action.payload,
+    })
+    assert.equal(agent.statusCode, 403, agent.body)
+    assert.equal(agent.json().error.code, 'FORBIDDEN')
+  }
+  assert.equal(fake.requests.length, 0, 'unauthorized/agent attempts never reach the MCP server')
+
+  for (const action of actions) {
+    const operator = await app.inject({
+      method: 'POST',
+      url: `${base}/${action.path}`,
+      headers: {
+        authorization: `Bearer ${operatorToken}`,
+        'idempotency-key': idKey('mcp-route-operator'),
+      },
+      payload: action.payload,
+    })
+    assert.equal(operator.statusCode, 200, operator.body)
+  }
+  assert.equal(fake.initializeCount(), 1)
 })

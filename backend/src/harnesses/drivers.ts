@@ -1,5 +1,3 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import crossSpawn from 'cross-spawn'
 import type { ChildProcess } from 'node:child_process'
 import type {
@@ -154,13 +152,14 @@ function driverArgs(input: V5AttemptStartInput): { args: string[]; stdin?: strin
       stdin: input.prompt,
     }
   }
-  const promptPath = path.resolve(input.tempDir, `${input.attemptId}.opencode-prompt.md`)
-  fs.mkdirSync(input.tempDir, { recursive: true, mode: 0o700 })
-  fs.writeFileSync(promptPath, input.prompt, { mode: 0o600, flag: 'w' })
   // OpenCode v2 only applies inline OPENCODE_CONFIG_CONTENT to a private
   // `--standalone` server; without it the background service would ignore the
   // read-only permissions. Read-only runs are only accepted after the probe
   // verifies the effective build policy via `--standalone debug agents`.
+  //
+  // Deliver the prompt on stdin instead of a temp file outside the worktree:
+  // the read-only policy denies external_directory access, so a file in the
+  // control-plane temp dir would be unreadable to the model.
   const args = input.readOnly ? ['--standalone', 'run', '--format', 'json'] : ['run', '--format', 'json']
   if (!input.readOnly) args.push('--auto')
   if (input.model) {
@@ -171,17 +170,10 @@ function driverArgs(input: V5AttemptStartInput): { args: string[]; stdin?: strin
         : base
     args.push('--model', modelRef)
   }
-  args.push(promptPath)
   return {
     args,
+    stdin: input.prompt,
     ...(input.readOnly ? { env: opencodeReadOnlyEnv(process.env) } : {}),
-    cleanup: () => {
-      try {
-        fs.rmSync(promptPath, { force: true })
-      } catch {
-        // Best effort cleanup.
-      }
-    },
   }
 }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
@@ -37,6 +38,22 @@ function argValue(args: string[], flag: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined
 }
 
+function normalizeFsPath(value: string): string {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function gitWorktreePaths(repoPath: string): string[] {
+  const output = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: repoPath,
+    encoding: 'utf8',
+  })
+  return output
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => path.resolve(line.slice('worktree '.length).trim()))
+}
+
 async function waitForView(
   app: TestApp,
   conversationId: string,
@@ -54,15 +71,63 @@ async function waitForView(
   assert.fail(`Timed out waiting for ${what}: ${JSON.stringify(last).slice(0, 3000)}`)
 }
 
-async function createEmptyStudio(app: TestApp) {
+async function createEmptyStudio(app: TestApp, payload: Record<string, unknown> = {}) {
   const response = await app.inject({
     method: 'POST',
     url: '/api/v1/studio/conversations',
     headers: { 'idempotency-key': key('create') },
-    payload: {},
+    payload,
   })
   assert.equal(response.statusCode, 201, response.body)
   return response.json().data.conversation as { id: string; revision: number }
+}
+
+async function waitForReplyGeneration(
+  app: TestApp,
+  conversationId: string,
+  clientId: string,
+  timeoutMs = 15_000,
+) {
+  const deadline = Date.now() + timeoutMs
+  let latest = ''
+  while (Date.now() < deadline) {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/studio/conversations/${conversationId}/receipts?clientId=${encodeURIComponent(clientId)}`,
+    })
+    latest = response.body
+    if (response.statusCode === 200) {
+      const state = response.json().data?.generation?.state
+      if (state && ['completed', 'failed', 'stopped', 'interrupted'].includes(state)) {
+        return response.json().data
+      }
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 40))
+  }
+  assert.fail(`Timed out waiting for reply generation; latest=${latest}`)
+}
+
+async function waitForRejectedInput(
+  app: TestApp,
+  conversationId: string,
+  inputId: string,
+  timeoutMs = 15_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  let last = ''
+  while (Date.now() < deadline) {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/conversations/${conversationId}`,
+    })
+    last = response.body
+    if (response.statusCode === 200) {
+      const input = (response.json().data.inputs as any[]).find((entry) => entry.id === inputId)
+      if (input?.state === 'rejected') return String(input.reason ?? '')
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
+  }
+  assert.fail(`Timed out waiting for rejected input; latest=${last.slice(0, 2000)}`)
 }
 
 async function registerRepo(app: TestApp, root: string, code: string) {
@@ -1289,4 +1354,441 @@ test('Studio read-only Agent plans are downgraded to read-only and cannot execut
     assert.ok(!fs.existsSync(path.join(repo, 'v5-change.txt')))
   }
   assert.ok(done.studio.permissions.every((permission: any) => permission.access === 'read'))
+})
+
+test('Studio space treeMode=space task execution uses the persisted space worktree and fails clearly when it is missing', async context => {
+  const root = makeTempDir('relay-studio-space-worktree-task-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const ORDERS_ENGINE = { kind: 'engine', id: 'eng-pi', version: 1 } as const
+  const orders = await registerRepo(app, root, 'ORDERS')
+  const projectInfo = services.db
+    .prepare('SELECT path, worktree_root FROM projects WHERE id = ?')
+    .get(orders.id) as { path: string; worktree_root: string }
+  const projectHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: orders.path,
+    encoding: 'utf8',
+  }).trim()
+
+  const spaceResponse = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/spaces',
+    headers: { 'idempotency-key': key('task-space-create') },
+    payload: {
+      name: '任务独立工作树空间',
+      exchangeParentDir: path.join(root, 'exchange-root'),
+      members: [{ projectId: orders.id, target: ORDERS_ENGINE, treeMode: 'space' }],
+    },
+  })
+  assert.equal(spaceResponse.statusCode, 201, spaceResponse.body)
+  const space = spaceResponse.json().data.item
+  const spaceMember = space.members[0]
+  assert.equal(spaceMember.treeMode, 'space')
+  assert.ok(spaceMember.worktree?.worktreePath)
+  const spaceWorktree = spaceMember.worktree
+  assert.equal(spaceWorktree.baseCommit, projectHead)
+  assert.equal(fs.existsSync(path.join(spaceWorktree.worktreePath, '.git')), true)
+
+  const conversation = await createEmptyStudio(app)
+  const bound = await app.inject({
+    method: 'PUT',
+    url: `/api/v1/studio/conversations/${conversation.id}/space`,
+    headers: { 'idempotency-key': key('task-space-bind') },
+    payload: {
+      expectedConversationRevision: 0,
+      space: { id: space.id, version: space.version },
+    },
+  })
+  assert.equal(bound.statusCode, 200, bound.body)
+  assert.equal(bound.json().data.conversation.revision, 1)
+
+  const task = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversation.id}/inputs`,
+    headers: { 'idempotency-key': key('task-space-input') },
+    payload: {
+      expectedConversationRevision: 1,
+      input: {
+        clientId: 'space-worktree-task-1',
+        body: 'Inspect the repository inside the space worktree',
+        target: ORDERS_ENGINE,
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [orders.id],
+      },
+    },
+  })
+  assert.equal(task.statusCode, 202, task.body)
+  const view = await waitForView(
+    app,
+    conversation.id,
+    (current) =>
+      current.attempts.length === 1 &&
+      current.attempts[0].outcome === 'completed' &&
+      current.activeAttemptIds.length === 0,
+    'space worktree task',
+  )
+  const attempt = view.attempts[0]
+  assert.equal(attempt.harness, 'PI')
+  assert.equal(attempt.worktree, spaceWorktree.worktreePath)
+  assert.equal(attempt.baseCommit, spaceWorktree.baseCommit)
+
+  const run = services.db
+    .prepare('SELECT worktree, branch, base_commit FROM runs WHERE work_conversation_id = ?')
+    .get(conversation.id) as { worktree: string; branch: string; base_commit: string }
+  assert.equal(run.worktree, spaceWorktree.worktreePath)
+  assert.equal(run.branch, spaceWorktree.branch)
+  assert.equal(run.base_commit, spaceWorktree.baseCommit)
+
+  const binding = services.db
+    .prepare(
+      `SELECT worktree_path, branch, base_commit FROM harness_bindings
+       WHERE work_conversation_id = ? AND state = 'active'`,
+    )
+    .get(conversation.id) as { worktree_path: string; branch: string; base_commit: string }
+  assert.equal(binding.worktree_path, spaceWorktree.worktreePath)
+  assert.equal(binding.branch, spaceWorktree.branch)
+  assert.equal(binding.base_commit, spaceWorktree.baseCommit)
+
+  const worktreeList = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: projectInfo.path,
+    encoding: 'utf8',
+  })
+  assert.ok(
+    gitWorktreePaths(projectInfo.path).some(
+      (entry) => normalizeFsPath(entry) === normalizeFsPath(spaceWorktree.worktreePath),
+    ),
+  )
+  assert.ok(worktreeList.includes(`branch refs/heads/${spaceWorktree.branch}`))
+  const refs = execFileSync('git', ['for-each-ref', '--format=%(refname)'], {
+    cwd: projectInfo.path,
+    encoding: 'utf8',
+  })
+  assert.equal(refs.includes('refs/heads/matrix/v5/'), false)
+  assert.equal(
+    gitWorktreePaths(projectInfo.path).length,
+    2,
+    'only the main worktree plus the space worktree should exist',
+  )
+
+  // Removing the space worktree must fail clearly instead of falling back to
+  // the project root or creating an unrelated per-binding worktree.
+  fs.rmSync(spaceWorktree.worktreePath, { recursive: true, force: true })
+  const missingTask = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversation.id}/inputs`,
+    headers: { 'idempotency-key': key('task-space-missing') },
+    payload: {
+      expectedConversationRevision: view.conversation.revision,
+      input: {
+        clientId: 'space-worktree-task-missing',
+        body: 'This task must not run after the space worktree disappears',
+        target: ORDERS_ENGINE,
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [orders.id],
+      },
+    },
+  })
+  assert.equal(missingTask.statusCode, 202, missingTask.body)
+  const missingReceipt = missingTask.json().data.receipt
+  const reason = await waitForRejectedInput(app, conversation.id, missingReceipt.inputId)
+  assert.match(reason, /工作树/)
+  assert.match(reason, /缺失|无效/)
+  assert.equal(
+    Number(
+      (services.db
+        .prepare('SELECT COUNT(*) AS count FROM runs WHERE work_conversation_id = ?')
+        .get(conversation.id) as { count: number | bigint }).count,
+    ),
+    1,
+    'no new run may be created after the space worktree is missing',
+  )
+})
+
+test('Studio forked conversation task execution uses the fork worktree instead of source worktrees', async context => {
+  const root = makeTempDir('relay-studio-fork-worktree-task-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const ORDERS_ENGINE = { kind: 'engine', id: 'eng-pi', version: 1 } as const
+  const MODEL_CHAT = { kind: 'model', id: 'mdl-chat', version: 1 } as const
+  const orders = await registerRepo(app, root, 'ORDERS')
+  const projectInfo = services.db
+    .prepare('SELECT path, worktree_root FROM projects WHERE id = ?')
+    .get(orders.id) as { path: string; worktree_root: string }
+  const spaceResponse = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/spaces',
+    headers: { 'idempotency-key': key('fork-wt-space') },
+    payload: {
+      name: '派生来源空间',
+      exchangeParentDir: path.join(root, 'exchange-root'),
+      members: [{ projectId: orders.id, target: ORDERS_ENGINE, treeMode: 'space' }],
+    },
+  })
+  assert.equal(spaceResponse.statusCode, 201, spaceResponse.body)
+  const space = spaceResponse.json().data.item
+  const spaceWorktree = space.members[0].worktree
+  assert.ok(spaceWorktree?.worktreePath)
+
+  const source = await createEmptyStudio(app, { projectIds: [orders.id] })
+  const reply = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${source.id}/inputs`,
+    headers: { 'idempotency-key': key('fork-src-reply') },
+    payload: {
+      expectedConversationRevision: 0,
+      input: {
+        clientId: 'fork-worktree-src-reply',
+        body: '准备派生任务',
+        target: MODEL_CHAT,
+        route: 'reply',
+        projectIds: [orders.id],
+      },
+    },
+  })
+  assert.equal(reply.statusCode, 202, reply.body)
+  const completed = await waitForReplyGeneration(app, source.id, 'fork-worktree-src-reply')
+  assert.equal(completed.generation.state, 'completed')
+  const replyRevision = Number(
+    (services.db
+      .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+      .get(source.id) as { revision: number | bigint }).revision,
+  )
+  const bound = await app.inject({
+    method: 'PUT',
+    url: `/api/v1/studio/conversations/${source.id}/space`,
+    headers: { 'idempotency-key': key('fork-wt-bind') },
+    payload: {
+      expectedConversationRevision: replyRevision,
+      space: { id: space.id, version: space.version },
+    },
+  })
+  assert.equal(bound.statusCode, 200, bound.body)
+  const sourceRevision = Number(
+    (services.db
+      .prepare('SELECT revision FROM work_conversations WHERE id = ?')
+      .get(source.id) as { revision: number | bigint }).revision,
+  )
+  assert.equal(sourceRevision, replyRevision + 1)
+  const maxSeq = Number(
+    (services.db
+      .prepare(
+        'SELECT COALESCE(MAX(seq), 0) AS seq FROM work_conversation_items WHERE work_conversation_id = ?',
+      )
+      .get(source.id) as { seq: number | bigint }).seq,
+  )
+  assert.ok(maxSeq >= 2)
+
+  const forkResponse = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${source.id}/forks`,
+    headers: { 'idempotency-key': key('fork-wt-real') },
+    payload: { expectedConversationRevision: sourceRevision, throughSeq: maxSeq },
+  })
+  assert.equal(forkResponse.statusCode, 201, forkResponse.body)
+  const fork = forkResponse.json().data
+  const forkId = fork.conversation.id as string
+  assert.equal(fork.conversation.spaceId, space.id)
+  assert.equal(fork.worktrees.length, 1)
+  const forkWorktree = fork.worktrees[0]
+  assert.match(forkWorktree.branch, /^matrix\/fork\//)
+  assert.ok(forkWorktree.branch.startsWith(`matrix/fork/${forkId.toLowerCase()}/`))
+  assert.equal(fs.existsSync(path.join(forkWorktree.worktreePath, '.git')), true)
+  assert.equal(forkWorktree.memberId, fork.members[0].id)
+  assert.notEqual(normalizeFsPath(forkWorktree.worktreePath), normalizeFsPath(spaceWorktree.worktreePath))
+  assert.notEqual(forkWorktree.branch, spaceWorktree.branch)
+
+  const task = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${forkId}/inputs`,
+    headers: { 'idempotency-key': key('fork-worktree-task') },
+    payload: {
+      expectedConversationRevision: fork.conversation.revision,
+      input: {
+        clientId: 'fork-worktree-task-1',
+        body: 'Inspect the repository from the fork worktree',
+        target: ORDERS_ENGINE,
+        route: 'task',
+        intent: 'inspect',
+        timing: 'auto',
+        projectIds: [orders.id],
+      },
+    },
+  })
+  assert.equal(task.statusCode, 202, task.body)
+  const view = await waitForView(
+    app,
+    forkId,
+    (current) =>
+      current.attempts.length === 1 &&
+      current.attempts[0].outcome === 'completed' &&
+      current.activeAttemptIds.length === 0,
+    'fork worktree task',
+  )
+  const attempt = view.attempts[0]
+  assert.equal(attempt.harness, 'PI')
+  assert.equal(attempt.worktree, forkWorktree.worktreePath)
+  assert.equal(attempt.baseCommit, forkWorktree.baseCommit)
+  assert.notEqual(attempt.worktree, projectInfo.path)
+  assert.notEqual(
+    normalizeFsPath(attempt.worktree),
+    normalizeFsPath(spaceWorktree.worktreePath),
+  )
+
+  const forkRun = services.db
+    .prepare('SELECT worktree, branch FROM runs WHERE work_conversation_id = ?')
+    .get(forkId) as { worktree: string; branch: string }
+  assert.equal(forkRun.worktree, forkWorktree.worktreePath)
+  assert.equal(forkRun.branch, forkWorktree.branch)
+  const forkBinding = services.db
+    .prepare(
+      `SELECT worktree_path, branch FROM harness_bindings
+       WHERE work_conversation_id = ? AND state = 'active'`,
+    )
+    .get(forkId) as { worktree_path: string; branch: string }
+  assert.equal(forkBinding.worktree_path, forkWorktree.worktreePath)
+  assert.equal(forkBinding.branch, forkWorktree.branch)
+
+  // The source conversation remains untouched and never receives task runs.
+  const sourceRuns = Number(
+    (services.db
+      .prepare('SELECT COUNT(*) AS count FROM runs WHERE work_conversation_id = ?')
+      .get(source.id) as { count: number | bigint }).count,
+  )
+  assert.equal(sourceRuns, 0)
+  const sourceBindings = Number(
+    (services.db
+      .prepare('SELECT COUNT(*) AS count FROM harness_bindings WHERE work_conversation_id = ?')
+      .get(source.id) as { count: number | bigint }).count,
+  )
+  assert.equal(sourceBindings, 0)
+  const worktreeList = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: projectInfo.path,
+    encoding: 'utf8',
+  })
+  assert.ok(
+    gitWorktreePaths(projectInfo.path).some(
+      (entry) => normalizeFsPath(entry) === normalizeFsPath(forkWorktree.worktreePath),
+    ),
+  )
+  assert.ok(
+    gitWorktreePaths(projectInfo.path).some(
+      (entry) => normalizeFsPath(entry) === normalizeFsPath(spaceWorktree.worktreePath),
+    ),
+  )
+  assert.ok(worktreeList.includes(`branch refs/heads/${forkWorktree.branch}`))
+  assert.ok(worktreeList.includes(`branch refs/heads/${spaceWorktree.branch}`))
+  assert.equal(
+    gitWorktreePaths(projectInfo.path).length,
+    3,
+    'main worktree, source space worktree and fork worktree should exist',
+  )
+})
+
+test('Studio space treeMode=space authorized plan execution also runs inside the space worktree', async context => {
+  const root = makeTempDir('relay-studio-space-worktree-plan-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app, services } = instance
+  const ORDERS_ENGINE = { kind: 'engine', id: 'eng-pi', version: 1 } as const
+  const orders = await registerRepo(app, root, 'WEB')
+  const projectHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: orders.path,
+    encoding: 'utf8',
+  }).trim()
+
+  const spaceResponse = await app.inject({
+    method: 'POST',
+    url: '/api/v1/studio/spaces',
+    headers: { 'idempotency-key': key('plan-space-create') },
+    payload: {
+      name: '方案独立工作树空间',
+      exchangeParentDir: path.join(root, 'exchange-root'),
+      members: [{ projectId: orders.id, target: ORDERS_ENGINE, treeMode: 'space' }],
+    },
+  })
+  assert.equal(spaceResponse.statusCode, 201, spaceResponse.body)
+  const space = spaceResponse.json().data.item
+  const spaceWorktree = space.members[0].worktree
+  assert.ok(spaceWorktree?.worktreePath)
+  assert.equal(spaceWorktree.baseCommit, projectHead)
+
+  const conversation = await createEmptyStudio(app)
+  const bound = await app.inject({
+    method: 'PUT',
+    url: `/api/v1/studio/conversations/${conversation.id}/space`,
+    headers: { 'idempotency-key': key('plan-space-bind') },
+    payload: {
+      expectedConversationRevision: 0,
+      space: { id: space.id, version: space.version },
+    },
+  })
+  assert.equal(bound.statusCode, 200, bound.body)
+
+  const task = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversation.id}/inputs`,
+    headers: { 'idempotency-key': key('plan-space-input') },
+    payload: {
+      expectedConversationRevision: 1,
+      input: {
+        clientId: 'space-worktree-plan',
+        body: 'V5_PLAN_MARKER 修复订单幂等并验证空间工作树',
+        target: ORDERS_ENGINE,
+        route: 'task',
+        intent: 'auto',
+        timing: 'auto',
+        projectIds: [orders.id],
+      },
+    },
+  })
+  assert.equal(task.statusCode, 202, task.body)
+  const proposed = await waitForView(
+    app,
+    conversation.id,
+    (view) => view.plan?.state === 'proposed' && view.activeAttemptIds.length === 0,
+    'space worktree proposed plan',
+  )
+  assert.ok(proposed.attempts.length >= 1)
+  assert.ok(proposed.attempts.every((attempt: any) => attempt.worktree === spaceWorktree.worktreePath))
+
+  const authorized = await app.inject({
+    method: 'POST',
+    url: `/api/v1/conversations/${conversation.id}/actions`,
+    headers: { 'idempotency-key': key('plan-space-auth') },
+    payload: {
+      action: 'authorize',
+      planId: proposed.plan.id,
+      planVersion: proposed.plan.version,
+      digest: proposed.plan.digest,
+      expectedConversationRevision: proposed.conversation.revision,
+    },
+  })
+  assert.equal(authorized.statusCode, 200, authorized.body)
+  const implemented = await waitForView(
+    app,
+    conversation.id,
+    (view) =>
+      view.plan?.state === 'implemented' &&
+      view.activeAttemptIds.length === 0,
+    'space worktree implemented plan',
+  )
+  const executeAttempt = implemented.attempts.find(
+    (attempt: any) => attempt.configSnapshot?.turnMode === 'execute',
+  )
+  assert.ok(executeAttempt, 'authorized execute attempt should exist')
+  assert.equal(executeAttempt.outcome, 'completed')
+  assert.equal(executeAttempt.worktree, spaceWorktree.worktreePath)
+  assert.equal(executeAttempt.baseCommit, spaceWorktree.baseCommit)
+  const runs = services.db
+    .prepare('SELECT worktree, branch FROM runs WHERE work_conversation_id = ?')
+    .all(conversation.id) as Array<{ worktree: string; branch: string }>
+  assert.ok(runs.length >= 2)
+  assert.ok(runs.every((run) => run.worktree === spaceWorktree.worktreePath))
+  assert.ok(runs.every((run) => run.branch === spaceWorktree.branch))
 })

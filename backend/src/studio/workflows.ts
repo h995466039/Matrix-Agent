@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS studio_automations (
   precheck_json TEXT,
   timeout_sec INTEGER NOT NULL DEFAULT 60,
   reuse INTEGER NOT NULL DEFAULT 0,
+  retry_max INTEGER NOT NULL DEFAULT 0,
+  retry_backoff_sec INTEGER NOT NULL DEFAULT 60,
   session_permission TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   next_run_at TEXT,
@@ -128,6 +130,8 @@ CREATE TABLE IF NOT EXISTS studio_automation_runs (
   scheduler_generation_id TEXT,
   preview INTEGER NOT NULL DEFAULT 0,
   reused INTEGER NOT NULL DEFAULT 0,
+  retry_attempt INTEGER NOT NULL DEFAULT 0,
+  retry_of_run_id TEXT,
   error TEXT,
   owner_json TEXT NOT NULL DEFAULT '{}',
   project_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -151,6 +155,10 @@ CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_aut
     ['studio_automation_runs', 'scheduler_generation_id', 'TEXT'],
     ['studio_automation_runs', 'preview', 'INTEGER NOT NULL DEFAULT 0'],
     ['studio_automations', 'session_permission', 'TEXT'],
+    ['studio_automations', 'retry_max', 'INTEGER NOT NULL DEFAULT 0'],
+    ['studio_automations', 'retry_backoff_sec', 'INTEGER NOT NULL DEFAULT 60'],
+    ['studio_automation_runs', 'retry_attempt', 'INTEGER NOT NULL DEFAULT 0'],
+    ['studio_automation_runs', 'retry_of_run_id', 'TEXT'],
   ]
   for (const [table, column, definition] of columns) {
     const existing = db
@@ -160,6 +168,11 @@ CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_aut
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
     }
   }
+  // At most one automatic retry run can be scheduled from any failed run.
+  db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_automation_runs_retry_of
+  ON studio_automation_runs(retry_of_run_id) WHERE retry_of_run_id IS NOT NULL;
+`)
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +346,8 @@ interface AutomationRow {
   precheck_json: string | null
   timeout_sec: number
   reuse: number
+  retry_max: number
+  retry_backoff_sec: number
   session_permission: string | null
   version: number
   next_run_at: string | null
@@ -356,6 +371,8 @@ interface AutomationRunRow {
   scheduler_generation_id: string | null
   preview: number
   reused: number
+  retry_attempt: number
+  retry_of_run_id: string | null
   error: string | null
   owner_json: string
   project_ids_json: string
@@ -381,6 +398,8 @@ interface AutomationItem {
   precheck: PrecheckConfig | null
   timeout: number
   reuse: boolean
+  retryMax: number
+  retryBackoffSec: number
   sessionPermission: StudioSessionPermissionMode | null
   version: number
   nextRunAt: string | null
@@ -404,6 +423,8 @@ interface AutomationRunDetail {
   generationId: string | null
   preview: boolean
   reused: boolean
+  retryAttempt: number
+  retryOfRunId: string | null
   error: string | null
   startedAt: string
   endedAt: string | null
@@ -426,6 +447,8 @@ interface NormalizedAutomation {
   precheck: PrecheckConfig | null
   timeout: number
   reuse: boolean
+  retryMax: number
+  retryBackoffSec: number
   sessionPermission: StudioSessionPermissionMode | null
 }
 
@@ -679,6 +702,8 @@ function mapAutomationItem(row: AutomationRow): AutomationItem {
     precheck: parseJson<PrecheckConfig | null>(row.precheck_json, null),
     timeout: Number(row.timeout_sec),
     reuse: Boolean(row.reuse),
+    retryMax: Number(row.retry_max ?? 0),
+    retryBackoffSec: Number(row.retry_backoff_sec ?? 60),
     sessionPermission: isStudioSessionPermissionMode(row.session_permission)
       ? row.session_permission
       : null,
@@ -706,6 +731,8 @@ function mapAutomationRunRow(row: AutomationRunRow): AutomationRunDetail {
     generationId: row.scheduler_generation_id,
     preview: Boolean(row.preview) || row.state === 'previewed',
     reused: Boolean(row.reused),
+    retryAttempt: Number(row.retry_attempt ?? 0),
+    retryOfRunId: row.retry_of_run_id ?? null,
     error: row.error,
     startedAt: row.started_at,
     endedAt: row.ended_at,
@@ -1415,6 +1442,8 @@ const createAutomationSchema = z
     precheck: precheckSchema.nullable().optional(),
     timeout: z.coerce.number().int().min(1).max(3600).optional(),
     reuse: z.boolean().optional(),
+    retryMax: z.coerce.number().int().min(0).max(5).optional(),
+    retryBackoffSec: z.coerce.number().int().min(1).max(3600).optional(),
     sessionPermission: automationSessionPermissionSchema.optional(),
   })
   .strict()
@@ -1435,6 +1464,8 @@ const updateAutomationSchema = z
     precheck: precheckSchema.nullable().optional(),
     timeout: z.coerce.number().int().min(1).max(3600).optional(),
     reuse: z.boolean().optional(),
+    retryMax: z.coerce.number().int().min(0).max(5).optional(),
+    retryBackoffSec: z.coerce.number().int().min(1).max(3600).optional(),
     sessionPermission: automationSessionPermissionSchema.optional(),
   })
   .strict()
@@ -1690,27 +1721,50 @@ CREATE TABLE IF NOT EXISTS studio_settings (
 
   // ---- workflow plans -----------------------------------------------------
 
-  createWorkflowPlan(body: WorkflowPlanInput): {
-    runId: string
-    revision: number
-    state: string
-    preview: true
-    previewReason: string
-    executeRequested: boolean
-    dispatched: false
-  } {
-    if (body.execute) {
-      throw new ApiError(
-        422,
-        'CAPABILITY_UNSUPPORTED',
-        '目标驱动编排暂不支持真实执行（execute=true），本次未创建运行记录、未派发任何步骤。请使用 execute=false 生成规则预演计划，再导入现有手动工作流步骤编辑器核对目标与项目并保存，经现有真实审批流程执行。',
-        'Goal-driven workflow execution (execute=true) is not supported; no run record was created and nothing was dispatched. Use execute=false to generate a rule preview plan, then import it into a manual workflow definition and run it through the existing approval flow.',
-        { field: 'execute' },
+  async createWorkflowPlan(body: WorkflowPlanInput): Promise<
+    | {
+        runId: string
+        revision: number
+        state: string
+        preview: true
+        previewReason: string
+        executeRequested: boolean
+        dispatched: false
+      }
+    | {
+        runId: string
+        revision: number
+        state: string
+        preview: false
+        previewReason: null
+        executeRequested: true
+        dispatched: boolean
+        executionMode: 'scheduler'
+      }
+  > {
+    if (body.execute && !body.conversationId) {
+      throw validationError(
+        'execute=true 时必须提供已打开的会话 conversationId，用于受控任务调度器派发与人工审批；本次未创建运行记录或会话。',
+        'execute=true requires an existing conversationId for controlled scheduler dispatch and approvals; no run or conversation was created.',
+        { field: 'conversationId' },
       )
     }
     const existingConversationId = body.conversationId
+    let existingConversation: { id: string; revision: number; state: string } | undefined
     if (existingConversationId) {
-      requireStudioConversationRow(this.db, existingConversationId)
+      existingConversation = requireStudioConversationRow(this.db, existingConversationId)
+      if (
+        body.execute &&
+        (existingConversation.state === 'canceled' || existingConversation.state === 'archived')
+      ) {
+        throw new ApiError(
+          409,
+          'CONVERSATION_READ_ONLY',
+          '会话已取消或归档，不能作为目标驱动真实运行的来源。',
+          'The conversation is canceled or archived and cannot run goal-driven workflows.',
+          { conversationId: existingConversationId, state: existingConversation.state },
+        )
+      }
     }
 
     const space = getSpace(this.db, body.spaceId)
@@ -1792,6 +1846,50 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       id: workerRow.id,
       version: workerRow.version,
     }
+    if (body.execute) {
+      // Fail clearly before creating a run when real execution prerequisites
+      // are missing or the target cannot be dispatched through the scheduler.
+      const routes = targetRoutes(workerRow)
+      const preferTask =
+        (workerRow.kind === 'agent' || workerRow.kind === 'engine') && routes.includes('task')
+      const executeRoute: 'task' | 'reply' | null = preferTask
+        ? 'task'
+        : routes.includes('reply')
+          ? 'reply'
+          : null
+      if (!executeRoute) {
+        throw new ApiError(
+          422,
+          'ROUTE_UNSUPPORTED' as ErrorCode,
+          `编排执行者 ${workerRow.name}（${workerRow.kind}:${workerRow.id}）不支持受控调度器可执行的 reply/task 路线，未创建运行记录。`,
+          `Executor ${workerRow.name} supports neither reply nor task routes for the controlled scheduler; no run was created.`,
+          { target: workerOwner },
+        )
+      }
+      if (executeRoute === 'reply' && replyTargetIsFixture(this.db, workerRow)) {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          `${FIXTURE_REPLY_UNSUPPORTED} 未创建运行记录。`,
+          'The executor uses the built-in fixture reply model; no run was created.',
+          { target: workerOwner },
+        )
+      }
+      const conversationId = existingConversation!.id
+      const members = this.db
+        .prepare('SELECT project_id FROM work_conversation_members WHERE work_conversation_id = ?')
+        .all(conversationId) as Array<{ project_id: string }>
+      const memberProjects = new Set(members.map((member) => member.project_id))
+      const missingMemberProjects = projectIds.filter((projectId) => !memberProjects.has(projectId))
+      if (missingMemberProjects.length) {
+        throw scopeError(
+          `会话 ${conversationId} 未关联所选项目（${missingMemberProjects.join('、')}）。受控调度器不会自动扩展会话项目范围，请先在会话中加入项目后再真实执行。`,
+          'The conversation does not include all selected projects; add them before running.',
+          { conversationId, missingProjects: missingMemberProjects },
+        )
+      }
+      this.requireScheduler()
+    }
     const now = nowIso()
 
     // Build deterministic plan graph.
@@ -1859,6 +1957,92 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       error: null,
     })
 
+    const scopeStored = {
+      mode: body.scope.mode,
+      projectIds,
+    }
+    const workersStored = {
+      mode: body.workers.mode,
+      ...(body.workers.target ? { target: body.workers.target } : {}),
+      workerId,
+    }
+
+    if (body.execute) {
+      const conversationId = existingConversation!.id
+      const runId = makeId('WF-R')
+      // Hold the per-run lock from insertion through initial dispatch so the
+      // background runtime loop cannot dispatch the same pending steps twice.
+      return this.withRunLock(runId, async () => {
+        this.db.transaction(() => {
+          this.db
+            .prepare(
+              `INSERT INTO studio_workflow_runs(
+                id, workflow_id, conversation_id, goal, space_id, space_version, definition_version,
+                scope_json, workers_json, approval, execute, preview, preview_reason, state, revision,
+                steps_json, summary, error, created_at, updated_at, started_at, ended_at
+              ) VALUES (?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 0, NULL, 'queued', 1, ?, NULL, NULL, ?, ?, ?, NULL)`,
+            )
+            .run(
+              runId,
+              conversationId,
+              body.goal,
+              body.spaceId,
+              body.spaceVersion ?? null,
+              JSON.stringify(scopeStored),
+              JSON.stringify(workersStored),
+              body.approval,
+              JSON.stringify(steps),
+              now,
+              now,
+              now,
+            )
+        })
+        const row = this.requireRunRow(runId)
+        const events: RunEventInput[] = [
+          { kind: 'planning', text: `已创建目标驱动真实运行：${body.goal}` },
+        ]
+        await this.dispatchReadySteps(row, steps, events)
+        propagateBlockedSteps(steps, events)
+        const state = deriveRunState(steps)
+        const endedAt = TERMINAL_RUN_STATES.has(state) ? nowIso() : null
+        const firstFailed = steps.find((step) => step.state === 'failed')
+        const error =
+          state === 'failed'
+            ? firstFailed?.error ?? '受控调度器未能派发任何步骤。'
+            : null
+        const summary = state === 'completed' ? this.summaryFromSteps(steps) : null
+        this.db.transaction(() => {
+          this.writeRunSnapshotRaw(runId, steps, state, error, endedAt, 1, summary)
+          for (const event of events) {
+            appendRunEvent(
+              this.db,
+              runId,
+              1,
+              event.kind,
+              event.text,
+              now,
+              event.stepId ?? null,
+              event.attemptId ?? null,
+            )
+          }
+        })
+        this.emitRunUpdated(runId, 1, state, conversationId, { conversationId })
+        const dispatched = steps.some((step) =>
+          (step.attempts ?? []).some((attempt) => Boolean(attempt.dispatch)),
+        )
+        return {
+          runId,
+          revision: 1,
+          state,
+          preview: false as const,
+          previewReason: null,
+          executeRequested: true as const,
+          dispatched,
+          executionMode: 'scheduler' as const,
+        }
+      })
+    }
+
     const events: Array<{ kind: string; stepId?: string; attemptId?: string; text: string }> = [
       { kind: 'planning', text: `已生成规则预演计划：${body.goal}` },
       {
@@ -1871,15 +2055,6 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     const execute = 0
 
     const runId = makeId('WF')
-    const scopeStored = {
-      mode: body.scope.mode,
-      projectIds,
-    }
-    const workersStored = {
-      mode: body.workers.mode,
-      ...(body.workers.target ? { target: body.workers.target } : {}),
-      workerId,
-    }
     let finalConversationId = existingConversationId ?? ''
     this.db.transaction(() => {
       finalConversationId = existingConversationId ?? this.createEmptyStudioConversation(body.goal)
@@ -3447,6 +3622,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       precheck: PrecheckConfig | null
       timeout: number
       reuse: boolean
+      retryMax: number
+      retryBackoffSec: number
       sessionPermission: StudioSessionPermissionMode | null
     },
   ): NormalizedAutomation {
@@ -3499,6 +3676,22 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         field: 'timeout',
       })
     }
+    const retryMax = Number(input.retryMax ?? 0)
+    if (!Number.isInteger(retryMax) || retryMax < 0 || retryMax > 5) {
+      throw validationError(
+        'retryMax 必须在 0–5 次之间。',
+        'retryMax must be an integer between 0 and 5.',
+        { field: 'retryMax' },
+      )
+    }
+    const retryBackoffSec = Number(input.retryBackoffSec ?? 60)
+    if (!Number.isInteger(retryBackoffSec) || retryBackoffSec < 1 || retryBackoffSec > 3600) {
+      throw validationError(
+        'retryBackoffSec 必须在 1–3600 秒之间。',
+        'retryBackoffSec must be an integer between 1 and 3600 seconds.',
+        { field: 'retryBackoffSec' },
+      )
+    }
     let precheck: PrecheckConfig | null = null
     if (input.precheck) {
       precheck = {
@@ -3531,6 +3724,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       precheck,
       timeout,
       reuse: input.reuse,
+      retryMax,
+      retryBackoffSec,
       sessionPermission,
     }
   }
@@ -3561,6 +3756,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       precheck,
       timeout: body.timeout ?? precheck?.timeout ?? 60,
       reuse: body.reuse ?? false,
+      retryMax: body.retryMax ?? 0,
+      retryBackoffSec: body.retryBackoffSec ?? 60,
       sessionPermission: body.sessionPermission ?? null,
     })
     const now = nowIso()
@@ -3570,9 +3767,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       .prepare(
         `INSERT INTO studio_automations(
           id, name, owner_json, space_id, project_ids_json, instruction, schedule, at_time, weekday,
-          time_zone, enabled, precheck_json, timeout_sec, reuse, session_permission, version,
-          next_run_at, last_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
+          time_zone, enabled, precheck_json, timeout_sec, reuse, retry_max, retry_backoff_sec,
+          session_permission, version, next_run_at, last_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -3589,6 +3786,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         normalized.precheck === null ? null : JSON.stringify(normalized.precheck),
         normalized.timeout,
         normalized.reuse ? 1 : 0,
+        normalized.retryMax,
+        normalized.retryBackoffSec,
         normalized.sessionPermission,
         next,
         now,
@@ -3656,6 +3855,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       precheck: body.precheck !== undefined ? body.precheck : existingPrecheck,
       timeout: body.timeout ?? body.precheck?.timeout ?? Number(row.timeout_sec),
       reuse: body.reuse ?? Boolean(row.reuse),
+      retryMax: body.retryMax ?? Number(row.retry_max ?? 0),
+      retryBackoffSec: body.retryBackoffSec ?? Number(row.retry_backoff_sec ?? 60),
       sessionPermission:
         body.sessionPermission !== undefined
           ? body.sessionPermission
@@ -3673,7 +3874,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           `UPDATE studio_automations
            SET name = ?, owner_json = ?, space_id = ?, project_ids_json = ?, instruction = ?,
                schedule = ?, at_time = ?, weekday = ?, time_zone = ?, enabled = ?, precheck_json = ?,
-               timeout_sec = ?, reuse = ?, session_permission = ?, version = ?, next_run_at = ?, updated_at = ?
+               timeout_sec = ?, reuse = ?, retry_max = ?, retry_backoff_sec = ?, session_permission = ?,
+               version = ?, next_run_at = ?, updated_at = ?
            WHERE id = ? AND version = ?`,
         )
         .run(
@@ -3690,6 +3892,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           normalized.precheck === null ? null : JSON.stringify(normalized.precheck),
           normalized.timeout,
           normalized.reuse ? 1 : 0,
+          normalized.retryMax,
+          normalized.retryBackoffSec,
           normalized.sessionPermission,
           nextVersion,
           next,
@@ -3700,6 +3904,19 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       if (Number(result.changes) === 0) {
         const current = this.requireAutomationRow(automationId)
         throw versionConflict('定时任务', automationId, Number(body.expectedVersion), Number(current.version))
+      }
+      if (!normalized.enabled) {
+        this.cancelPendingAutomationRetries(automationId, '定时任务已停用，取消计划中的自动重试。', now)
+      } else if (normalized.retryMax <= 0) {
+        this.cancelPendingAutomationRetries(automationId, '定时任务已关闭自动重试，取消计划中的自动重试。', now)
+      } else {
+        this.db
+          .prepare(
+            `UPDATE studio_automation_runs
+             SET state = 'canceled', error = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?
+             WHERE automation_id = ? AND state = 'retry_scheduled' AND retry_attempt > ?`,
+          )
+          .run('自动重试次数超过任务新的重试上限，已取消。', now, now, automationId, normalized.retryMax)
       }
     })
     return { item: mapAutomationItem(this.requireAutomationRow(automationId)) }
@@ -3713,7 +3930,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     const activeRuns = this.db
       .prepare(
         `SELECT id, state FROM studio_automation_runs
-         WHERE automation_id = ? AND state IN ('queued','running','dispatching')
+         WHERE automation_id = ? AND state IN ('queued','running','dispatching','retry_scheduled')
          ORDER BY created_at ASC, rowid ASC`,
       )
       .all(automationId) as Array<{ id: string; state: string }>
@@ -3745,6 +3962,17 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       timeZone: row.time_zone,
       enabled: Boolean(row.enabled),
     }
+  }
+
+  private cancelPendingAutomationRetries(automationId: string, reason: string, clockIso: string): number {
+    const result = this.db
+      .prepare(
+        `UPDATE studio_automation_runs
+         SET state = 'canceled', error = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?
+         WHERE automation_id = ? AND state = 'retry_scheduled'`,
+      )
+      .run(reason, clockIso, clockIso, automationId)
+    return Number(result.changes)
   }
 
   private requireAutomationRunRow(runId: string): AutomationRunRow {
@@ -3946,6 +4174,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       error: string | null
       clockIso: string
       ended: boolean
+      retryAttempt?: number
+      retryOfRunId?: string | null
     },
   ): AutomationRunRow {
     // Wall-clock execution start is separate from the simulated/scheduled
@@ -3956,8 +4186,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         `INSERT INTO studio_automation_runs(
           id, automation_id, definition_version, trigger, scheduled_at, state, precheck_result_json,
           conversation_id, turn_id, input_id, scheduler_kind, scheduler_generation_id, preview, reused,
-          error, owner_json, project_ids_json, space_id, started_at, ended_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          retry_attempt, retry_of_run_id, error, owner_json, project_ids_json, space_id, started_at,
+          ended_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.runId,
@@ -3974,6 +4205,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         input.generationId,
         input.preview ? 1 : 0,
         input.reused ? 1 : 0,
+        input.retryAttempt ?? 0,
+        input.retryOfRunId ?? null,
         input.error,
         automation.owner_json,
         automation.project_ids_json,
@@ -4071,6 +4304,155 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       clockIso: input.clockIso,
       ended: false,
     })
+  }
+
+  private recordAutomationFailureAndRetry(
+    failedRun: AutomationRunRow,
+    baseClockIso: string,
+  ): { retryScheduled: boolean; retryRunId?: string; retryScheduledAt?: string; reason?: string } {
+    const automation = this.db
+      .prepare('SELECT * FROM studio_automations WHERE id = ?')
+      .get(failedRun.automation_id) as AutomationRow | undefined
+    const retry = this.scheduleAutomationRetry(automation, failedRun, baseClockIso)
+    this.events.emit(
+      'studio.automation.failed',
+      {
+        automationId: failedRun.automation_id,
+        automationName: automation?.name ?? null,
+        runId: failedRun.id,
+        state: failedRun.state,
+        error: failedRun.error,
+        trigger: failedRun.trigger,
+        retryAttempt: Number(failedRun.retry_attempt ?? 0),
+        retryMax: automation ? Number(automation.retry_max ?? 0) : 0,
+        retryBackoffSec: automation ? Number(automation.retry_backoff_sec ?? 60) : 60,
+        retryScheduled: retry.retryScheduled,
+        ...(retry.retryRunId ? { retryRunId: retry.retryRunId } : {}),
+        ...(retry.retryScheduledAt ? { retryScheduledAt: retry.retryScheduledAt } : {}),
+        ...(retry.reason ? { retryReason: retry.reason } : {}),
+      },
+      {
+        runId: failedRun.id,
+        ...(failedRun.conversation_id ? { conversationId: failedRun.conversation_id } : {}),
+      },
+    )
+    return retry
+  }
+
+  private scheduleAutomationRetry(
+    automation: AutomationRow | undefined,
+    failedRun: AutomationRunRow,
+    baseClockIso: string,
+  ): { retryScheduled: boolean; retryRunId?: string; retryScheduledAt?: string; reason?: string } {
+    if (!automation) return { retryScheduled: false, reason: 'automation_missing' }
+    if (failedRun.preview) return { retryScheduled: false, reason: 'preview' }
+    if (failedRun.state !== 'failed' && failedRun.state !== 'precheck_failed') {
+      return { retryScheduled: false, reason: 'not_retryable_state' }
+    }
+    const fresh = this.db
+      .prepare('SELECT * FROM studio_automations WHERE id = ?')
+      .get(automation.id) as AutomationRow | undefined
+    if (!fresh) return { retryScheduled: false, reason: 'automation_missing' }
+    if (!Boolean(fresh.enabled)) return { retryScheduled: false, reason: 'automation_disabled' }
+    const retryMax = Number(fresh.retry_max ?? 0)
+    if (!Number.isInteger(retryMax) || retryMax <= 0) {
+      return { retryScheduled: false, reason: 'retry_disabled' }
+    }
+    const attempt = Number(failedRun.retry_attempt ?? 0)
+    if (attempt >= retryMax) return { retryScheduled: false, reason: 'retry_exhausted' }
+    const existing = this.db
+      .prepare('SELECT * FROM studio_automation_runs WHERE retry_of_run_id = ?')
+      .get(failedRun.id) as AutomationRunRow | undefined
+    if (existing) {
+      return {
+        retryScheduled: existing.state === 'retry_scheduled',
+        retryRunId: existing.id,
+        retryScheduledAt: existing.scheduled_at,
+        ...(existing.state === 'canceled' ? { reason: 'retry_canceled' } : {}),
+      }
+    }
+    const rawBackoff = Number(fresh.retry_backoff_sec ?? 60)
+    const backoffSec = Number.isFinite(rawBackoff)
+      ? Math.min(3600, Math.max(1, Math.trunc(rawBackoff)))
+      : 60
+    const anchorMs = Date.parse(baseClockIso)
+    let retryAtMs = (Number.isFinite(anchorMs) ? anchorMs : Date.now()) + backoffSec * 1000
+    try {
+      return this.db.transaction(() => {
+        const current = this.db
+          .prepare('SELECT * FROM studio_automations WHERE id = ?')
+          .get(fresh.id) as AutomationRow | undefined
+        if (!current || !Boolean(current.enabled)) {
+          return { retryScheduled: false, reason: 'automation_disabled' }
+        }
+        const currentMax = Number(current.retry_max ?? 0)
+        if (!Number.isInteger(currentMax) || currentMax <= 0 || attempt >= currentMax) {
+          return {
+            retryScheduled: false,
+            reason: currentMax <= 0 ? 'retry_disabled' : 'retry_exhausted',
+          }
+        }
+        const raced = this.db
+          .prepare('SELECT * FROM studio_automation_runs WHERE retry_of_run_id = ?')
+          .get(failedRun.id) as AutomationRunRow | undefined
+        if (raced) {
+          return {
+            retryScheduled: raced.state === 'retry_scheduled',
+            retryRunId: raced.id,
+            retryScheduledAt: raced.scheduled_at,
+          }
+        }
+        let scheduledAt = new Date(retryAtMs).toISOString()
+        let guard = 0
+        while (this.findAutomationRunBySchedule(current.id, scheduledAt) && guard < 120) {
+          retryAtMs += 1000
+          scheduledAt = new Date(retryAtMs).toISOString()
+          guard += 1
+        }
+        if (this.findAutomationRunBySchedule(current.id, scheduledAt)) {
+          return { retryScheduled: false, reason: 'schedule_conflict' }
+        }
+        const retryRunId = makeId('AR')
+        this.insertAutomationRunRow(current, {
+          runId: retryRunId,
+          trigger: 'retry',
+          scheduledAt,
+          state: 'retry_scheduled',
+          precheckResult: null,
+          conversationId: null,
+          turnId: null,
+          inputId: null,
+          schedulerKind: null,
+          generationId: null,
+          preview: false,
+          reused: false,
+          error: null,
+          clockIso: baseClockIso,
+          ended: false,
+          retryAttempt: attempt + 1,
+          retryOfRunId: failedRun.id,
+        })
+        return {
+          retryScheduled: true,
+          retryRunId,
+          retryScheduledAt: scheduledAt,
+        }
+      })
+    } catch (caught) {
+      if (isUniqueConstraintError(caught)) {
+        const existingAfter = this.db
+          .prepare('SELECT * FROM studio_automation_runs WHERE retry_of_run_id = ?')
+          .get(failedRun.id) as AutomationRunRow | undefined
+        if (existingAfter) {
+          return {
+            retryScheduled: existingAfter.state === 'retry_scheduled',
+            retryRunId: existingAfter.id,
+            retryScheduledAt: existingAfter.scheduled_at,
+          }
+        }
+      }
+      return { retryScheduled: false, reason: `schedule_failed: ${errorMessage(caught)}` }
+    }
   }
 
   private resolvePrecheckCwd(automation: AutomationRow): { cwd: string | null; error: string | null } {
@@ -4264,6 +4646,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
               ...fields,
             })
         if (updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+        if (row.state === 'precheck_failed') {
+          this.recordAutomationFailureAndRetry(row, opts.clockIso)
+        }
         return { run: mapAutomationRunRow(row), created: true }
       }
     }
@@ -4422,6 +4807,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           ...fields,
         })
     if (updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+    if (row.state === 'failed') {
+      this.recordAutomationFailureAndRetry(row, opts.clockIso)
+    }
     return { run: mapAutomationRunRow(row), created: true }
   }
 
@@ -4707,7 +5095,11 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       )
       .run(nextState, nextError, terminal ? now : null, now, row.id)
     this.emitRunUpdated(row.id, 1, nextState, row.conversation_id, { automationId: row.automation_id })
-    return this.requireAutomationRunRow(row.id)
+    const updated = this.requireAutomationRunRow(row.id)
+    if (nextState === 'failed') {
+      this.recordAutomationFailureAndRetry(updated, now)
+    }
+    return updated
   }
 
   async runAutomation(
@@ -4981,6 +5373,110 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           clockIso: nowIsoValue,
           ended: true,
         })
+        this.recordAutomationFailureAndRetry(failed, nowIsoValue)
+        outcome = { run: mapAutomationRunRow(failed), created: true }
+      }
+      this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {
+        automationId: outcome.run.automationId,
+      })
+      runs.push(outcome.run)
+    }
+
+    // Automatic retries are normal scheduler runs: due retry rows are claimed
+    // under the same runtime chain, deduped by state and retry_of_run_id, and
+    // only executed while the owning automation is still enabled.
+    const dueRetries = this.db
+      .prepare(
+        `SELECT * FROM studio_automation_runs
+         WHERE state = 'retry_scheduled' AND scheduled_at <= ?
+         ORDER BY scheduled_at ASC, rowid ASC`,
+      )
+      .all(nowIsoValue) as unknown as AutomationRunRow[]
+    for (const pending of dueRetries) {
+      const claim = this.db.transaction(() => {
+        const current = this.db
+          .prepare('SELECT * FROM studio_automation_runs WHERE id = ?')
+          .get(pending.id) as AutomationRunRow | undefined
+        if (!current || current.state !== 'retry_scheduled') return null
+        const automation = this.db
+          .prepare('SELECT * FROM studio_automations WHERE id = ?')
+          .get(current.automation_id) as AutomationRow | undefined
+        const cancel = (reason: string) => {
+          this.db
+            .prepare(
+              `UPDATE studio_automation_runs
+               SET state = 'canceled', error = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?
+               WHERE id = ? AND state = 'retry_scheduled'`,
+            )
+            .run(reason, nowIsoValue, nowIsoValue, current.id)
+          return { kind: 'canceled' as const, row: this.requireAutomationRunRow(current.id) }
+        }
+        if (!automation) return cancel('定时任务不存在，取消计划中的自动重试。')
+        if (!Boolean(automation.enabled)) return cancel('定时任务已停用，取消计划中的自动重试。')
+        if (Number(current.retry_attempt ?? 0) > Number(automation.retry_max ?? 0)) {
+          return cancel('自动重试次数超过当前重试上限，已取消计划中的自动重试。')
+        }
+        const startedAt = nowIso()
+        const claimed = this.db
+          .prepare(
+            `UPDATE studio_automation_runs
+             SET state = 'dispatching', started_at = ?, error = NULL, updated_at = ?,
+                 owner_json = ?, project_ids_json = ?, space_id = ?, definition_version = ?
+             WHERE id = ? AND state = 'retry_scheduled'`,
+          )
+          .run(
+            startedAt,
+            startedAt,
+            automation.owner_json,
+            automation.project_ids_json,
+            automation.space_id,
+            Number(automation.version),
+            current.id,
+          )
+        if (Number(claimed.changes) !== 1) return null
+        return {
+          kind: 'claimed' as const,
+          automation,
+          runId: current.id,
+          scheduledAt: current.scheduled_at,
+        }
+      })
+      if (!claim) continue
+      if (claim.kind === 'canceled') {
+        this.emitRunUpdated(claim.row.id, 1, claim.row.state, claim.row.conversation_id, {
+          automationId: claim.row.automation_id,
+        })
+        runs.push(mapAutomationRunRow(claim.row))
+        continue
+      }
+      let outcome: { run: AutomationRunDetail; created: boolean }
+      try {
+        outcome = await this.executeAutomation(claim.automation, {
+          runId: claim.runId,
+          trigger: 'retry',
+          scheduledAt: claim.scheduledAt,
+          dryRun: false,
+          clock: nowDate,
+          clockIso: nowIsoValue,
+          updateNextRunAt: false,
+          reserved: true,
+          updateTimestamps: true,
+        })
+      } catch (caught) {
+        const failed = this.updateAutomationRunExecution(claim.runId, {
+          state: 'failed',
+          precheckResult: null,
+          conversationId: null,
+          turnId: null,
+          inputId: null,
+          schedulerKind: null,
+          generationId: null,
+          reused: false,
+          error: caught instanceof Error ? caught.message : String(caught),
+          clockIso: nowIsoValue,
+          ended: true,
+        })
+        this.recordAutomationFailureAndRetry(failed, nowIsoValue)
         outcome = { run: mapAutomationRunRow(failed), created: true }
       }
       this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {

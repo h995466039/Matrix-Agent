@@ -5,7 +5,20 @@ import path from 'node:path'
 import test from 'node:test'
 import type { AddressInfo } from 'node:net'
 import { createTempGitRepo, createTestApp, makeTempDir } from './helper.js'
-import { fetchMcpTools, invokeMcpTool, McpClientError } from '../src/studio/mcp-client.js'
+import {
+  closeMcpSessionPool,
+  configureMcpSessionPoolForTests,
+  fetchMcpTools,
+  getMcpPrompt,
+  getMcpSessionPoolStats,
+  invalidateMcpSessions,
+  invokeMcpTool,
+  listMcpPrompts,
+  listMcpResources,
+  McpClientError,
+  readMcpResource,
+  resetMcpSessionPoolForTests,
+} from '../src/studio/mcp-client.js'
 
 type TestInstance = Awaited<ReturnType<typeof createTestApp>>
 type TestApp = TestInstance['app']
@@ -150,6 +163,180 @@ process.stdin.on('data', (chunk) => {
 })
 `
 
+const POOL_STDIO_SOURCE = `
+const fs = require('node:fs')
+const logPath = process.argv[2]
+const initPath = process.argv[3]
+const failPath = process.argv[4] || ''
+if (logPath) fs.appendFileSync(logPath, 'start:' + process.pid + '\\n')
+let buffer = ''
+function send(message) {
+  process.stdout.write(JSON.stringify(message) + '\\n')
+}
+function handle(message) {
+  if (!message || typeof message !== 'object') return
+  if (message.method === 'initialize') {
+    if (initPath) fs.appendFileSync(initPath, 'init:' + process.pid + '\\n')
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {}, resources: {}, prompts: {} },
+        serverInfo: { name: 'fake-pool-stdio', version: '1.0.0' },
+      },
+    })
+    return
+  }
+  if (message.method === 'notifications/initialized') return
+  if (message.method === 'tools/list') {
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        tools: [
+          {
+            name: 'echo',
+            description: 'Echo',
+            inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+          },
+          { name: 'flaky', description: 'Crash the first call', inputSchema: { type: 'object', properties: {} } },
+          { name: 'crash_always', description: 'Always crash', inputSchema: { type: 'object', properties: {} } },
+        ],
+      },
+    })
+    return
+  }
+  if (message.method === 'tools/call') {
+    const params = message.params || {}
+    const name = params.name
+    const args = params.arguments || {}
+    if (name === 'flaky') {
+      if (failPath && !fs.existsSync(failPath)) {
+        fs.writeFileSync(failPath, 'crashed')
+        process.exit(1)
+      }
+      send({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { content: [{ type: 'text', text: 'flaky-ok:' + String(args.text || '') }], isError: false },
+      })
+      return
+    }
+    if (name === 'crash_always') {
+      process.exit(1)
+      return
+    }
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { content: [{ type: 'text', text: 'echo:' + String(args.text || '') }], isError: false },
+    })
+    return
+  }
+  if (message.method === 'resources/list') {
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        resources: [
+          { uri: 'pool://doc', name: 'Pool Doc', description: 'Pooled stdio resource', mimeType: 'text/plain' },
+        ],
+      },
+    })
+    return
+  }
+  if (message.method === 'resources/read') {
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        contents: [{ uri: 'pool://doc', mimeType: 'text/plain', text: 'pool resource text' }],
+      },
+    })
+    return
+  }
+  if (message.method === 'prompts/list') {
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        prompts: [
+          {
+            name: 'summarize',
+            description: 'Summarize a topic',
+            arguments: [{ name: 'topic', description: 'Topic', required: true }],
+          },
+        ],
+      },
+    })
+    return
+  }
+  if (message.method === 'prompts/get') {
+    const args = (message.params && message.params.arguments) || {}
+    send({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        description: 'Summarize prompt',
+        messages: [{ role: 'user', content: { type: 'text', text: 'summarize ' + String(args.topic || '') } }],
+      },
+    })
+    return
+  }
+  if (message.id !== undefined) {
+    send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } })
+  }
+}
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  let index
+  while ((index = buffer.indexOf('\\n')) !== -1) {
+    const line = buffer.slice(0, index).trim()
+    buffer = buffer.slice(index + 1)
+    if (!line) continue
+    try {
+      handle(JSON.parse(line))
+    } catch {}
+  }
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+function readInitPids(initPath: string): number[] {
+  if (!fs.existsSync(initPath)) return []
+  return fs
+    .readFileSync(initPath, 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('init:'))
+    .map((line) => Number(line.slice(5)))
+    .filter((value) => Number.isInteger(value) && value > 0)
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  assert.equal(isPidAlive(pid), false, `expected stdio process ${pid} to exit`)
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 function idKey(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2)}`
 }
@@ -212,6 +399,37 @@ interface FakeTool {
   inputSchema?: Record<string, unknown>
 }
 
+interface FakeResource {
+  uri: string
+  name?: string
+  description?: string
+  mimeType?: string
+}
+
+interface FakeResourceContent {
+  uri: string
+  mimeType?: string
+  text?: string
+  blob?: string
+}
+
+interface FakePromptArgument {
+  name: string
+  description?: string
+  required?: boolean
+}
+
+interface FakePrompt {
+  name: string
+  description?: string
+  arguments?: FakePromptArgument[]
+}
+
+interface FakePromptMessage {
+  role: string
+  content: unknown
+}
+
 interface RecordedMcpRequest {
   method: string
   url: string
@@ -224,10 +442,19 @@ async function startFakeMcpHttp(options: {
   sse?: boolean
   tools?: FakeTool[]
   authToken?: string
+  authTokens?: string[]
   redirectTo?: string
   errorStatus?: number
   hang?: boolean
   callText?: (name: string, args: Record<string, unknown>) => string
+  resources?: FakeResource[]
+  resourceContents?: Record<string, FakeResourceContent[]>
+  prompts?: FakePrompt[]
+  promptMessages?: Record<string, FakePromptMessage[]>
+  unsupportedResources?: boolean
+  unsupportedPrompts?: boolean
+  failInitializeTimes?: number
+  pageSize?: number
 } = {}) {
   const requests: RecordedMcpRequest[] = []
   let tools: FakeTool[] =
@@ -242,6 +469,28 @@ async function startFakeMcpHttp(options: {
         },
       },
     ]
+  const resources = options.resources ?? []
+  const resourceContents = options.resourceContents ?? {}
+  const prompts = options.prompts ?? []
+  const promptMessages = options.promptMessages ?? {}
+  const acceptedTokens = new Set<string>(
+    [options.authToken, ...(options.authTokens ?? [])].filter(
+      (value): value is string => typeof value === 'string' && value.length > 0,
+    ),
+  )
+  let failInitializeRemaining = options.failInitializeTimes ?? 0
+  let expireSessionOnce = false
+  const pageSize = options.pageSize ?? 50
+  const paginate = <T,>(
+    items: T[],
+    cursor: unknown,
+  ): { slice: T[]; nextCursor?: string } => {
+    const start =
+      typeof cursor === 'string' && /^\d+$/.test(cursor) ? Math.max(0, Number(cursor)) : 0
+    const slice = items.slice(start, start + pageSize)
+    const next = start + slice.length
+    return next < items.length ? { slice, nextCursor: String(next) } : { slice }
+  }
 
   const server = http.createServer((request, response) => {
     if (options.hang) {
@@ -296,7 +545,10 @@ async function startFakeMcpHttp(options: {
         return
       }
       const method = typeof body.method === 'string' ? body.method : ''
-      if (options.authToken && request.headers.authorization !== `Bearer ${options.authToken}`) {
+      if (
+        acceptedTokens.size > 0 &&
+        !acceptedTokens.has(String(request.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+      ) {
         response.writeHead(401, { 'content-type': 'application/json' })
         response.end('{"error":"unauthorized"}')
         return
@@ -308,6 +560,17 @@ async function startFakeMcpHttp(options: {
       ) {
         response.writeHead(400, { 'content-type': 'application/json' })
         response.end('{"error":"missing session"}')
+        return
+      }
+      if (
+        expireSessionOnce &&
+        method !== 'initialize' &&
+        method !== 'notifications/initialized' &&
+        body.id !== undefined
+      ) {
+        expireSessionOnce = false
+        response.writeHead(404, { 'content-type': 'application/json' })
+        response.end('{"error":"session expired"}')
         return
       }
       const respond = (message: unknown) => {
@@ -328,6 +591,10 @@ async function startFakeMcpHttp(options: {
           response.end(JSON.stringify(message))
         }
       }
+      const params =
+        body.params && typeof body.params === 'object'
+          ? (body.params as Record<string, unknown>)
+          : {}
       if (method === 'notifications/initialized' || body.id === undefined) {
         if (options.sessionId) response.setHeader('mcp-session-id', options.sessionId)
         response.writeHead(202)
@@ -335,12 +602,22 @@ async function startFakeMcpHttp(options: {
         return
       }
       if (method === 'initialize') {
+        if (failInitializeRemaining > 0) {
+          failInitializeRemaining -= 1
+          response.writeHead(500, { 'content-type': 'application/json' })
+          response.end('{"error":"initialization failed"}')
+          return
+        }
         respond({
           jsonrpc: '2.0',
           id: body.id,
           result: {
             protocolVersion: '2024-11-05',
-            capabilities: { tools: {} },
+            capabilities: {
+              tools: {},
+              ...(resources.length > 0 ? { resources: {} } : {}),
+              ...(prompts.length > 0 ? { prompts: {} } : {}),
+            },
             serverInfo: { name: 'fake-http', version: '1.0.0' },
           },
         })
@@ -351,10 +628,6 @@ async function startFakeMcpHttp(options: {
         return
       }
       if (method === 'tools/call') {
-        const params =
-          body.params && typeof body.params === 'object'
-            ? (body.params as Record<string, unknown>)
-            : {}
         const name = typeof params.name === 'string' ? params.name : ''
         const args =
           params.arguments && typeof params.arguments === 'object'
@@ -390,6 +663,98 @@ async function startFakeMcpHttp(options: {
         })
         return
       }
+      if (method === 'resources/list') {
+        if (options.unsupportedResources) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found: resources/list' },
+          })
+          return
+        }
+        const page = paginate(resources, params.cursor)
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            resources: page.slice,
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          },
+        })
+        return
+      }
+      if (method === 'resources/read') {
+        if (options.unsupportedResources) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found: resources/read' },
+          })
+          return
+        }
+        const uri = typeof params.uri === 'string' ? params.uri : ''
+        const contents = resourceContents[uri]
+        if (!contents) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32002, message: `Resource not found: ${uri} token=pool-secret-token` },
+          })
+          return
+        }
+        respond({ jsonrpc: '2.0', id: body.id, result: { contents } })
+        return
+      }
+      if (method === 'prompts/list') {
+        if (options.unsupportedPrompts) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found: prompts/list' },
+          })
+          return
+        }
+        const page = paginate(prompts, params.cursor)
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            prompts: page.slice,
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          },
+        })
+        return
+      }
+      if (method === 'prompts/get') {
+        if (options.unsupportedPrompts) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32601, message: 'Method not found: prompts/get' },
+          })
+          return
+        }
+        const name = typeof params.name === 'string' ? params.name : ''
+        const prompt = prompts.find((entry) => entry.name === name)
+        const messages = promptMessages[name]
+        if (!prompt && !messages) {
+          respond({
+            jsonrpc: '2.0',
+            id: body.id,
+            error: { code: -32602, message: `Unknown prompt: ${name}` },
+          })
+          return
+        }
+        respond({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            description: prompt?.description ?? 'fake prompt',
+            messages: messages ?? [{ role: 'user', content: { type: 'text', text: name } }],
+          },
+        })
+        return
+      }
       respond({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } })
     })
   })
@@ -398,8 +763,14 @@ async function startFakeMcpHttp(options: {
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
     requests,
+    initializeCount() {
+      return requests.filter((request) => request.body?.method === 'initialize').length
+    },
     setTools(next: FakeTool[]) {
       tools = next
+    },
+    expireSessionOnce() {
+      expireSessionOnce = true
     },
     async close() {
       server.closeAllConnections?.()
@@ -1334,5 +1705,302 @@ test('MCP calls still enforce tool authorization, project/target scope, schema a
   } finally {
     await fake.close()
     await instance.close()
+  }
+})
+
+test('MCP session pool stdio: reuse, reconnect once, TTL eviction, capacity eviction and scope invalidation', async () => {
+  const root = makeTempDir('relay-studio-mcp-pool-stdio-')
+  const script = path.join(root, 'pool-stdio.cjs')
+  fs.writeFileSync(script, POOL_STDIO_SOURCE, 'utf8')
+  const logA = path.join(root, 'a.log')
+  const initA = path.join(root, 'a-init.log')
+  const failA = path.join(root, 'a-fail.flag')
+  const logB = path.join(root, 'b.log')
+  const initB = path.join(root, 'b-init.log')
+  const configA = {
+    transport: 'stdio' as const,
+    command: process.execPath,
+    args: [script, logA, initA, failA],
+  }
+  const configB = {
+    transport: 'stdio' as const,
+    command: process.execPath,
+    args: [script, logB, initB],
+  }
+  await resetMcpSessionPoolForTests()
+  try {
+    configureMcpSessionPoolForTests({ maxSessions: 2, idleTtlMs: 60_000 })
+    const firstTools = await fetchMcpTools(configA, { poolScope: 'MC-POOL-A' })
+    assert.ok(firstTools.some((tool) => tool.name === 'echo'))
+    const secondTools = await fetchMcpTools(configA, { poolScope: 'MC-POOL-A' })
+    assert.deepEqual(
+      secondTools.map((tool) => tool.name).sort(),
+      firstTools.map((tool) => tool.name).sort(),
+    )
+    const resources = await listMcpResources(configA, { poolScope: 'MC-POOL-A' })
+    assert.equal(resources.protocolVersion, '2024-11-05')
+    assert.equal(resources.truncated, false)
+    assert.equal(resources.resources[0]?.uri, 'pool://doc')
+    const read = await readMcpResource(configA, 'pool://doc', { poolScope: 'MC-POOL-A' })
+    assert.equal(read.contents[0]?.kind, 'text')
+    assert.match(read.contents[0]?.text ?? '', /pool resource text/)
+    const prompts = await listMcpPrompts(configA, { poolScope: 'MC-POOL-A' })
+    assert.equal(prompts.prompts[0]?.name, 'summarize')
+    assert.equal(prompts.prompts[0]?.arguments[0]?.required, true)
+    const prompt = await getMcpPrompt(configA, 'summarize', { topic: 'mcp' }, { poolScope: 'MC-POOL-A' })
+    assert.equal(prompt.messages[0]?.role, 'user')
+    assert.match(prompt.messages[0]?.content[0]?.text ?? '', /summarize mcp/)
+    const echo = await invokeMcpTool(configA, 'echo', { text: 'pooled' }, { poolScope: 'MC-POOL-A' })
+    assert.match(JSON.stringify(echo.content), /echo:pooled/)
+    assert.equal(readInitPids(initA).length, 1, 'all pooled operations reuse one initialized session')
+    assert.equal(getMcpSessionPoolStats().size, 1)
+    assert.ok(getMcpSessionPoolStats().hits >= 4)
+
+    // Broken pipe: the fake server exits on the first flaky call; the pool
+    // reconnects once and the retried call succeeds on the second process.
+    const flaky = await invokeMcpTool(configA, 'flaky', { text: 'again' }, { poolScope: 'MC-POOL-A' })
+    assert.match(JSON.stringify(flaky.content), /flaky-ok:again/)
+    const initPidsA = readInitPids(initA)
+    assert.equal(initPidsA.length, 2)
+    assert.equal(getMcpSessionPoolStats().reconnects, 1)
+    await waitForPidExit(initPidsA[0]!)
+    const flakyAgain = await invokeMcpTool(configA, 'flaky', { text: 'once' }, { poolScope: 'MC-POOL-A' })
+    assert.match(JSON.stringify(flakyAgain.content), /flaky-ok:once/)
+    assert.equal(readInitPids(initA).length, 2, 'the reconnected session is reused afterwards')
+
+    // Capacity eviction closes the least-recently-used idle stdio tree.
+    configureMcpSessionPoolForTests({ maxSessions: 1 })
+    const toolsB = await fetchMcpTools(configB, { poolScope: 'MC-POOL-B' })
+    assert.ok(toolsB.some((tool) => tool.name === 'echo'))
+    assert.equal(getMcpSessionPoolStats().size, 1)
+    assert.ok(getMcpSessionPoolStats().evictions >= 1)
+    assert.equal(readInitPids(initB).length, 1)
+    await waitForPidExit(initPidsA[1]!)
+
+    // Scope invalidation closes the pooled process immediately; the next call re-initializes.
+    const pidB1 = readInitPids(initB)[0]!
+    await invalidateMcpSessions('MC-POOL-B')
+    assert.equal(getMcpSessionPoolStats().size, 0)
+    await waitForPidExit(pidB1)
+    await fetchMcpTools(configB, { poolScope: 'MC-POOL-B' })
+    const pidsB2 = readInitPids(initB)
+    assert.equal(pidsB2.length, 2)
+
+    // Idle TTL reaps the session and kills its process tree.
+    configureMcpSessionPoolForTests({ idleTtlMs: 80 })
+    await fetchMcpTools(configB, { poolScope: 'MC-POOL-B' })
+    assert.equal(readInitPids(initB).length, 2, 'call within TTL still reuses the session')
+    await delay(350)
+    assert.equal(getMcpSessionPoolStats().size, 0)
+    assert.ok(getMcpSessionPoolStats().idleClosures >= 1)
+    await waitForPidExit(pidsB2[1]!)
+    await fetchMcpTools(configB, { poolScope: 'MC-POOL-B' })
+    assert.equal(readInitPids(initB).length, 3)
+    await closeMcpSessionPool()
+    assert.equal(getMcpSessionPoolStats().size, 0)
+    await waitForPidExit(readInitPids(initB)[2]!)
+  } finally {
+    await resetMcpSessionPoolForTests()
+  }
+})
+
+test('MCP client HTTP pool: failed init, reuse, credentials, expiry reconnect, capability errors and bounds', async () => {
+  const hugeText = 'x'.repeat(20_000)
+  const blobBytes = Buffer.from('binary-data-'.repeat(50))
+  const resources: FakeResource[] = Array.from({ length: 205 }, (_, index) => ({
+    uri: `docs://r/${index}`,
+    name: `Resource ${index}`,
+    description: `Description ${index}`,
+    mimeType: 'text/plain',
+  }))
+  const prompts: FakePrompt[] = Array.from({ length: 205 }, (_, index) => ({
+    name: `prompt-${index}`,
+    description: `Prompt ${index}`,
+    arguments: [{ name: 'topic', description: 'Topic', required: true }],
+  }))
+  const manyMessages: FakePromptMessage[] = Array.from({ length: 60 }, (_, index) =>
+    index === 0
+      ? {
+          role: 'user',
+          content: [
+            ...Array.from({ length: 25 }, (_, part) => ({
+              type: 'text',
+              text: `part-${part}:` + 'z'.repeat(4_500),
+            })),
+          ],
+        }
+      : index === 1
+        ? {
+            role: 'assistant',
+            content: { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' },
+          }
+        : { role: 'user', content: { type: 'text', text: `message ${index}` } },
+  )
+  const server = await startFakeMcpHttp({
+    sessionId: 'sess-pool-1',
+    authToken: 'pool-token-1',
+    authTokens: ['pool-token-2'],
+    resources,
+    resourceContents: {
+      'docs://r/0': [
+        { uri: 'docs://r/0', mimeType: 'text/plain', text: `hello token=pool-secret-token ${hugeText}` },
+      ],
+      'docs://blob': [
+        {
+          uri: 'docs://blob',
+          mimeType: 'application/octet-stream',
+          blob: blobBytes.toString('base64'),
+        },
+      ],
+    },
+    prompts,
+    promptMessages: { 'prompt-0': manyMessages },
+    pageSize: 50,
+    failInitializeTimes: 1,
+  })
+  const unsupported = await startFakeMcpHttp({
+    sessionId: 'sess-unsupported-1',
+    unsupportedResources: true,
+    unsupportedPrompts: true,
+  })
+  const configToken1 = { transport: 'http' as const, url: server.url, token: 'pool-token-1' }
+  const configToken2 = { transport: 'http' as const, url: server.url, token: 'pool-token-2' }
+  await resetMcpSessionPoolForTests()
+  try {
+    configureMcpSessionPoolForTests({ maxSessions: 8, idleTtlMs: 60_000 })
+
+    // A failed initialize is not pooled and does not poison later attempts.
+    await assert.rejects(
+      () => fetchMcpTools(configToken1, { poolScope: 'MC-HTTP-POOL' }),
+      (error: unknown) => {
+        assert.ok(error instanceof McpClientError)
+        assert.equal(error.code, 'MCP_HTTP_ERROR')
+        assert.equal(error.status, 500)
+        return true
+      },
+    )
+    assert.equal(getMcpSessionPoolStats().size, 0)
+    assert.equal(server.initializeCount(), 1)
+
+    const tools = await fetchMcpTools(configToken1, { poolScope: 'MC-HTTP-POOL' })
+    assert.ok(tools.some((tool) => tool.name === 'lookup'))
+    assert.equal(server.initializeCount(), 2)
+    assert.equal(getMcpSessionPoolStats().size, 1)
+
+    const resourceList = await listMcpResources(configToken1, { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(resourceList.resources.length, 200)
+    assert.equal(resourceList.truncated, true)
+    assert.equal(resourceList.resources[0]?.uri, 'docs://r/0')
+    assert.equal(resourceList.protocolVersion, '2024-11-05')
+
+    const promptList = await listMcpPrompts(configToken1, { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(promptList.prompts.length, 200)
+    assert.equal(promptList.truncated, true)
+    assert.equal(promptList.prompts[0]?.arguments[0]?.name, 'topic')
+    assert.equal(server.initializeCount(), 2, 'resources/prompts reuse the pooled HTTP session')
+
+    const textRead = await readMcpResource(configToken1, 'docs://r/0', { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(textRead.contents[0]?.kind, 'text')
+    assert.equal(textRead.contents[0]?.truncated, true)
+    assert.equal((textRead.contents[0]?.text ?? '').length, 12_000)
+    const blobRead = await readMcpResource(configToken1, 'docs://blob', { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(blobRead.contents[0]?.kind, 'blob')
+    assert.equal(blobRead.contents[0]?.blobBytes, blobBytes.length)
+    assert.equal((blobRead.contents[0]?.blobPreview ?? '').length, 256)
+    assert.equal(blobRead.contents[0]?.truncated, true)
+
+    const prompt = await getMcpPrompt(
+      configToken1,
+      'prompt-0',
+      { topic: 'release' },
+      { poolScope: 'MC-HTTP-POOL' },
+    )
+    assert.equal(prompt.messages.length, 50)
+    assert.equal(prompt.truncated, true)
+    assert.equal(prompt.messages[0]?.content.length, 20)
+    assert.equal(prompt.messages[0]?.truncated, true)
+    assert.equal(prompt.messages[0]?.content[0]?.text?.length, 4_000)
+    assert.equal(prompt.messages[0]?.content[0]?.truncated, true)
+    assert.equal(prompt.messages[1]?.content[0]?.type, 'image')
+    assert.equal(prompt.messages[1]?.content[0]?.mimeType, 'image/png')
+    assert.equal(prompt.messages[1]?.content[0]?.omitted, true)
+    assert.equal('data' in (prompt.messages[1]?.content[0] ?? {}), false)
+    const promptRequest = server.requests.find((request) => request.body?.method === 'prompts/get')
+    assert.deepEqual(promptRequest?.body?.params, {
+      name: 'prompt-0',
+      arguments: { topic: 'release' },
+    })
+    assert.equal(server.initializeCount(), 2)
+
+    for (const request of server.requests) {
+      const method = request.body?.method
+      if (method === 'initialize' || method === 'notifications/initialized') continue
+      assert.equal(request.headers['mcp-session-id'], 'sess-pool-1')
+      assert.equal(request.headers['mcp-protocol-version'], '2024-11-05')
+      assert.equal(request.headers.authorization, 'Bearer pool-token-1')
+    }
+
+    // A different credential fingerprints a different pooled session.
+    await fetchMcpTools(configToken2, { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(server.initializeCount(), 3)
+    assert.equal(
+      getMcpSessionPoolStats().size,
+      1,
+      'a new credential fingerprint for the same scope retires the stale pooled session',
+    )
+
+    await invalidateMcpSessions('MC-HTTP-POOL')
+    assert.equal(getMcpSessionPoolStats().size, 0)
+
+    // Reconnect once when the HTTP session expires (404) and keep the new session pooled.
+    await fetchMcpTools(configToken1, { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(server.initializeCount(), 4)
+    server.expireSessionOnce()
+    const recovered = await invokeMcpTool(
+      configToken1,
+      'lookup',
+      { query: 'after-expiry' },
+      { poolScope: 'MC-HTTP-POOL' },
+    )
+    assert.match(JSON.stringify(recovered.content), /result:lookup/)
+    assert.equal(server.initializeCount(), 5)
+    assert.ok(getMcpSessionPoolStats().reconnects >= 1)
+    await fetchMcpTools(configToken1, { poolScope: 'MC-HTTP-POOL' })
+    assert.equal(server.initializeCount(), 5, 'the reconnected HTTP session is reused')
+
+    // Unknown resource surfaces the real JSON-RPC error.
+    await assert.rejects(
+      () => readMcpResource(configToken1, 'docs://missing', { poolScope: 'MC-HTTP-POOL' }),
+      (error: unknown) => {
+        assert.ok(error instanceof McpClientError)
+        assert.equal(error.code, 'MCP_RPC_ERROR')
+        assert.equal(error.rpcCode, -32002)
+        assert.match(error.rpcMessage ?? '', /Resource not found/)
+        return true
+      },
+    )
+
+    // Method-not-found is an explicit unsupported error, never a fake empty list.
+    const unsupportedConfig = { transport: 'http' as const, url: unsupported.url }
+    for (const operation of [
+      () => listMcpResources(unsupportedConfig, { poolScope: 'MC-UNSUPPORTED' }),
+      () => readMcpResource(unsupportedConfig, 'docs://x', { poolScope: 'MC-UNSUPPORTED' }),
+      () => listMcpPrompts(unsupportedConfig, { poolScope: 'MC-UNSUPPORTED' }),
+      () => getMcpPrompt(unsupportedConfig, 'x', {}, { poolScope: 'MC-UNSUPPORTED' }),
+    ]) {
+      await assert.rejects(operation, (error: unknown) => {
+        assert.ok(error instanceof McpClientError)
+        assert.equal(error.code, 'MCP_METHOD_NOT_FOUND')
+        assert.equal(error.rpcCode, -32601)
+        return true
+      })
+    }
+    assert.equal(unsupported.initializeCount(), 1, 'unsupported methods do not discard a healthy session')
+
+    await closeMcpSessionPool()
+    assert.equal(getMcpSessionPoolStats().size, 0)
+  } finally {
+    await resetMcpSessionPoolForTests()
+    await Promise.all([server.close(), unsupported.close()])
   }
 })

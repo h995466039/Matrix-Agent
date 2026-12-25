@@ -35,6 +35,7 @@ import { registerStudioSessionToolRoutes } from '../studio/session-tool-routes.j
 import { registerStudioOrcaImportRoutes } from '../studio/orca-import.js'
 import { registerStudioPluginRoutes } from '../studio/plugins.js'
 import { registerStudioIdeRunRoutes } from '../studio/ide-run-routes.js'
+import { registerStudioLspRoutes } from '../studio/lsp-routes.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -78,4 +79,5 @@ export async function registerRoutes(
   registerStudioOrcaImportRoutes(app, services, API_PREFIX)
   registerStudioPluginRoutes(app, services, API_PREFIX)
   registerStudioIdeRunRoutes(app, services, API_PREFIX)
+  registerStudioLspRoutes(app, services, API_PREFIX)
 }

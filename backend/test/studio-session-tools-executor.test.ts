@@ -403,26 +403,29 @@ test('projects, spaces and conversations: create/attach/update/auto-target/delet
   assert.equal(fetchedSpace.space.exchangeDir, space.exchangeDir)
   await expectToolError(run(executor, 'get_space', { spaceId: 'SPC-NOPE' }, callCtx), 'RESOURCE_NOT_FOUND', 404)
 
-  // space treeMode=space is rejected by the real backend, not faked.
-  await expectToolError(
-    run(
-      executor,
-      'update_space',
-      {
-        spaceId: space.id,
-        members: [
-          {
-            projectId: createdA.project.id,
-            target: { kind: 'engine', id: 'eng-pi', version: 1 },
-            treeMode: 'space',
-          },
-        ],
-      },
-      callCtx,
-    ),
-    'STUDIO_FEATURE_DISABLED',
-    422,
+  // space treeMode=space creates a real independent worktree and reports it.
+  const spaceWithWorktree = await run(
+    executor,
+    'create_space',
+    {
+      name: 'Space Worktree',
+      exchangeParentDir: path.join(root, 'space-exchange-worktree'),
+      projectIds: [createdA.project.id],
+      members: [
+        {
+          projectId: createdA.project.id,
+          target: { kind: 'engine', id: 'eng-pi', version: 1 },
+          treeMode: 'space',
+        },
+      ],
+    },
+    callCtx,
   )
+  const worktreeMember = spaceWithWorktree.space.members[0]
+  assert.equal(worktreeMember.treeMode, 'space')
+  assert.ok(worktreeMember.worktree?.worktreePath, JSON.stringify(worktreeMember))
+  assert.ok(fs.existsSync(worktreeMember.worktree.worktreePath))
+  assert.ok(fs.existsSync(path.join(worktreeMember.worktree.worktreePath, '.git')))
 
   const renamedSpace = await run(
     executor,

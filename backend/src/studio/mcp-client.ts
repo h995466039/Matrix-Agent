@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import crossSpawn from 'cross-spawn'
 import type { ChildProcess } from 'node:child_process'
 import { sanitizeChildProcessEnv, terminateProcessTree } from '../process.js'
@@ -26,9 +27,31 @@ const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const MAX_TOOLS = 500
 const MAX_TOOL_PAGES = 20
 const MAX_TOOL_NAME_LENGTH = 128
+const MAX_RESOURCES = 200
+const MAX_RESOURCE_PAGES = 20
+const MAX_RESOURCE_URI_LENGTH = 2048
+const MAX_RESOURCE_NAME_LENGTH = 128
+const MAX_RESOURCE_DESCRIPTION_LENGTH = 2000
+const MAX_RESOURCE_MIME_LENGTH = 128
+const MAX_RESOURCE_CONTENTS = 20
+const MAX_RESOURCE_TEXT_CHARS = 12_000
+const MAX_RESOURCE_TOTAL_TEXT_CHARS = 32_000
+const MAX_BLOB_PREVIEW_CHARS = 256
+const MAX_PROMPTS = 200
+const MAX_PROMPT_PAGES = 20
+const MAX_PROMPT_NAME_LENGTH = 128
+const MAX_PROMPT_ARGUMENTS = 20
+const MAX_PROMPT_MESSAGES = 50
+const MAX_PROMPT_CONTENT_PARTS = 20
+const MAX_PROMPT_TEXT_CHARS = 4_000
+const MAX_PROMPT_TOTAL_TEXT_CHARS = 24_000
+const MAX_PROMPT_DESCRIPTION_CHARS = 2_000
 const MAX_SESSION_ID_LENGTH = 512
 const MAX_STDERR_BYTES = 64 * 1024
 const MAX_RPC_MESSAGE_LENGTH = 4_000
+
+export const MCP_SESSION_POOL_MAX = 8
+export const MCP_SESSION_POOL_IDLE_TTL_MS = 60_000
 
 const ENV_CREDENTIAL_RE = /^env:MATRIX_STUDIO_KEY_([A-Z0-9_]+)$/
 
@@ -43,6 +66,7 @@ export type McpClientErrorCode =
   | 'MCP_INVALID_RESPONSE'
   | 'MCP_PROTOCOL_ERROR'
   | 'MCP_RPC_ERROR'
+  | 'MCP_METHOD_NOT_FOUND'
   | 'MCP_UNREACHABLE'
   | 'MCP_CREDENTIAL_MISSING'
 
@@ -125,6 +149,8 @@ export interface McpClientOptions {
   maxOutputBytes?: number
   maxResponseBytes?: number
   signal?: AbortSignal
+  /** Optional logical scope (for example the Studio MCP server id) used to invalidate pooled sessions. */
+  poolScope?: string
 }
 
 export interface McpToolDescriptor {
@@ -140,17 +166,107 @@ export interface McpToolCallResult {
   raw: Record<string, unknown>
 }
 
+export interface McpResourceDescriptor {
+  uri: string
+  name: string
+  description: string
+  mimeType?: string
+}
+
+export interface McpResourceListResult {
+  resources: McpResourceDescriptor[]
+  truncated: boolean
+  protocolVersion: string
+}
+
+export interface McpResourceContent {
+  uri: string
+  mimeType?: string
+  kind: 'text' | 'blob'
+  text?: string
+  blobPreview?: string
+  blobBytes?: number
+  truncated: boolean
+}
+
+export interface McpResourceReadResult {
+  contents: McpResourceContent[]
+  truncated: boolean
+  protocolVersion: string
+}
+
+export interface McpPromptArgument {
+  name: string
+  description: string
+  required: boolean
+}
+
+export interface McpPromptDescriptor {
+  name: string
+  description: string
+  arguments: McpPromptArgument[]
+}
+
+export interface McpPromptListResult {
+  prompts: McpPromptDescriptor[]
+  truncated: boolean
+  protocolVersion: string
+}
+
+export interface McpPromptContentPart {
+  type: string
+  text?: string
+  uri?: string
+  mimeType?: string
+  truncated: boolean
+  omitted?: boolean
+}
+
+export interface McpPromptMessage {
+  role: string
+  content: McpPromptContentPart[]
+  truncated: boolean
+}
+
+export interface McpPromptGetResult {
+  description: string
+  messages: McpPromptMessage[]
+  truncated: boolean
+  protocolVersion: string
+}
+
 interface NormalizedOptions {
   timeoutMs: number
   maxLineBytes: number
   maxOutputBytes: number
   maxResponseBytes: number
   signal?: AbortSignal
+  poolScope?: string
+}
+
+interface McpRequestOptions {
+  timeoutMs: number
+  signal?: AbortSignal
+}
+
+interface McpSessionHandle {
+  request(method: string, params?: Record<string, unknown>): Promise<unknown>
+  notify(method: string, params?: Record<string, unknown>): Promise<void>
+  protocolVersion: string
 }
 
 interface McpConnection {
-  request(method: string, params?: Record<string, unknown>): Promise<unknown>
-  notify(method: string, params?: Record<string, unknown>): Promise<void>
+  request(
+    method: string,
+    params?: Record<string, unknown>,
+    callOptions?: McpRequestOptions,
+  ): Promise<unknown>
+  notify(
+    method: string,
+    params?: Record<string, unknown>,
+    callOptions?: McpRequestOptions,
+  ): Promise<void>
+  isAlive(): boolean
   close(): Promise<void>
 }
 
@@ -164,12 +280,17 @@ function positiveInt(value: number | undefined, fallback: number, min: number): 
 }
 
 function normalizeOptions(options: McpClientOptions): NormalizedOptions {
+  const scope =
+    typeof options.poolScope === 'string' && options.poolScope.trim()
+      ? options.poolScope.trim().slice(0, 128)
+      : undefined
   return {
     timeoutMs: positiveInt(options.timeoutMs, DEFAULT_TIMEOUT_MS, 25),
     maxLineBytes: positiveInt(options.maxLineBytes, DEFAULT_MAX_LINE_BYTES, 64),
     maxOutputBytes: positiveInt(options.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 128),
     maxResponseBytes: positiveInt(options.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES, 128),
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(scope ? { poolScope: scope } : {}),
   }
 }
 
@@ -236,7 +357,6 @@ class StdioMcpConnection implements McpConnection {
   private readonly child: ChildProcess
   private readonly options: NormalizedOptions
   private readonly pending = new Map<number, PendingRequest>()
-  private readonly abortListener?: () => void
   private nextId = 1
   private buffer: Buffer = Buffer.alloc(0)
   private totalOutputBytes = 0
@@ -258,17 +378,6 @@ class StdioMcpConnection implements McpConnection {
       detached: process.platform !== 'win32',
     })
     this.child = child
-    if (options.signal) {
-      this.abortListener = () => {
-        this.fail(
-          new McpClientError('MCP_ABORTED', 'MCP stdio operation was aborted.', {
-            ambiguous: true,
-          }),
-          true,
-        )
-      }
-      options.signal.addEventListener('abort', this.abortListener, { once: true })
-    }
     child.stdin?.on('error', () => {
       // The pending request is rejected by the write callback or exit handler.
     })
@@ -381,40 +490,112 @@ class StdioMcpConnection implements McpConnection {
     })
   }
 
-  request(method: string, params?: Record<string, unknown>): Promise<unknown> {
+  isAlive(): boolean {
+    return (
+      !this.closed &&
+      !this.failure &&
+      !this.exited &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null
+    )
+  }
+
+  request(
+    method: string,
+    params?: Record<string, unknown>,
+    callOptions?: McpRequestOptions,
+  ): Promise<unknown> {
     if (this.failure) return Promise.reject(this.failure)
+    if (callOptions?.signal?.aborted) {
+      return Promise.reject(
+        new McpClientError('MCP_ABORTED', 'MCP stdio operation was aborted.', {
+          ambiguous: false,
+        }),
+      )
+    }
     const id = this.nextId++
+    const timeoutMs = callOptions?.timeoutMs ?? this.options.timeoutMs
+    const signal = callOptions?.signal
     return new Promise<unknown>((resolve, reject) => {
+      const onAbort = () => {
+        this.fail(
+          new McpClientError('MCP_ABORTED', 'MCP stdio operation was aborted.', {
+            ambiguous: true,
+          }),
+          true,
+        )
+      }
       const timer = setTimeout(() => {
         this.fail(
           new McpClientError(
             'MCP_TIMEOUT',
-            `MCP stdio request timed out after ${this.options.timeoutMs} ms.`,
+            `MCP stdio request timed out after ${timeoutMs} ms.`,
             { ambiguous: true },
           ),
           true,
         )
-      }, this.options.timeoutMs)
+      }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer, method })
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const finish = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      this.pending.set(id, {
+        resolve: (value) => {
+          finish()
+          resolve(value)
+        },
+        reject: (error) => {
+          finish()
+          reject(error)
+        },
+        timer,
+        method,
+      })
       const message: Record<string, unknown> = {
         jsonrpc: '2.0',
         id,
         method,
         ...(params !== undefined ? { params } : {}),
       }
-      void this.sendRaw(`${JSON.stringify(message)}\n`).catch((error: McpClientError) => {
+      void this.sendRaw(`${JSON.stringify(message)}\n`).catch((error: unknown) => {
         const pending = this.pending.get(id)
         if (!pending) return
         this.pending.delete(id)
         clearTimeout(pending.timer)
-        pending.reject(error)
+        pending.reject(
+          error instanceof McpClientError
+            ? error
+            : new McpClientError('MCP_CONNECTION_CLOSED', 'Failed to write to MCP stdio server.', {
+                ambiguous: true,
+              }),
+        )
+        if (!this.failure) {
+          this.fail(
+            error instanceof McpClientError
+              ? error
+              : new McpClientError('MCP_CONNECTION_CLOSED', 'Failed to write to MCP stdio server.', {
+                  ambiguous: true,
+                }),
+            true,
+          )
+        }
       })
     })
   }
 
-  async notify(method: string, params?: Record<string, unknown>): Promise<void> {
+  async notify(
+    method: string,
+    params?: Record<string, unknown>,
+    callOptions?: McpRequestOptions,
+  ): Promise<void> {
     if (this.failure) throw this.failure
+    if (callOptions?.signal?.aborted) {
+      throw new McpClientError('MCP_ABORTED', 'MCP stdio operation was aborted.', {
+        ambiguous: false,
+      })
+    }
     const message: Record<string, unknown> = {
       jsonrpc: '2.0',
       method,
@@ -463,7 +644,11 @@ class StdioMcpConnection implements McpConnection {
         }),
         true,
       )
+      return
     }
+    // Bound only the partial line kept between chunks so a long-lived pooled
+    // session does not accumulate output bytes across many responses.
+    this.totalOutputBytes = this.buffer.length
   }
 
   private handleLine(rawLine: string): void {
@@ -522,9 +707,6 @@ class StdioMcpConnection implements McpConnection {
   async close(): Promise<void> {
     this.closing = true
     this.closed = true
-    if (this.abortListener && this.options.signal) {
-      this.options.signal.removeEventListener('abort', this.abortListener)
-    }
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer)
       pending.reject(
@@ -721,6 +903,7 @@ class HttpMcpConnection implements McpConnection {
   private sessionId: string | null = null
   private protocolVersion = MCP_PROTOCOL_VERSION
   private initialized = false
+  private closed = false
   private nextId = 1
 
   constructor(url: string, token: string | undefined, options: NormalizedOptions) {
@@ -745,7 +928,11 @@ class HttpMcpConnection implements McpConnection {
     this.options = options
   }
 
-  async request(method: string, params?: Record<string, unknown>): Promise<unknown> {
+  async request(
+    method: string,
+    params?: Record<string, unknown>,
+    callOptions?: McpRequestOptions,
+  ): Promise<unknown> {
     const id = this.nextId++
     const payload = await this.post(
       {
@@ -756,6 +943,7 @@ class HttpMcpConnection implements McpConnection {
       },
       id,
       true,
+      callOptions,
     )
     if (method === 'initialize') {
       this.initialized = true
@@ -766,7 +954,11 @@ class HttpMcpConnection implements McpConnection {
     return payload
   }
 
-  async notify(method: string, params?: Record<string, unknown>): Promise<void> {
+  async notify(
+    method: string,
+    params?: Record<string, unknown>,
+    callOptions?: McpRequestOptions,
+  ): Promise<void> {
     await this.post(
       {
         jsonrpc: '2.0',
@@ -775,6 +967,7 @@ class HttpMcpConnection implements McpConnection {
       },
       null,
       false,
+      callOptions,
     )
   }
 
@@ -782,21 +975,24 @@ class HttpMcpConnection implements McpConnection {
     message: Record<string, unknown>,
     requestId: number | null,
     expectResponse: boolean,
+    callOptions?: McpRequestOptions,
   ): Promise<unknown> {
-    if (this.options.signal?.aborted) {
+    const signal = callOptions?.signal
+    if (signal?.aborted) {
       throw new McpClientError('MCP_ABORTED', 'MCP HTTP operation was aborted.', {
         ambiguous: false,
       })
     }
+    const timeoutMs = callOptions?.timeoutMs ?? this.options.timeoutMs
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, this.options.timeoutMs)
+    }, timeoutMs)
     timer.unref?.()
     const onAbort = () => controller.abort()
-    this.options.signal?.addEventListener('abort', onAbort, { once: true })
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -888,11 +1084,11 @@ class HttpMcpConnection implements McpConnection {
       if (timedOut) {
         throw new McpClientError(
           'MCP_TIMEOUT',
-          `MCP HTTP request timed out after ${this.options.timeoutMs} ms.`,
+          `MCP HTTP request timed out after ${timeoutMs} ms.`,
           { ambiguous: true },
         )
       }
-      if (this.options.signal?.aborted) {
+      if (signal?.aborted) {
         throw new McpClientError('MCP_ABORTED', 'MCP HTTP operation was aborted.', {
           ambiguous: true,
         })
@@ -909,19 +1105,165 @@ class HttpMcpConnection implements McpConnection {
       )
     } finally {
       clearTimeout(timer)
-      this.options.signal?.removeEventListener('abort', onAbort)
+      signal?.removeEventListener('abort', onAbort)
     }
   }
 
+  isAlive(): boolean {
+    return !this.closed
+  }
+
   async close(): Promise<void> {
-    // HTTP sessions are stateless from this client's perspective; each
-    // operation starts a fresh initialize handshake.
+    // HTTP sessions are stateless from this client's perspective; dropping the
+    // connection object drops the cached Mcp-Session-Id without any extra I/O.
+    this.closed = true
   }
 }
 
 /* -------------------------------------------------------------------------- */
-/* Session / tool operations                                                  */
+/* Bounded session pool                                                       */
 /* -------------------------------------------------------------------------- */
+
+type PoolErrorStats = {
+  hits: number
+  misses: number
+  reconnects: number
+  evictions: number
+  idleClosures: number
+  closed: number
+}
+
+interface PoolEntry {
+  key: string
+  connection: McpConnection
+  protocolVersion: string
+  scopes: Set<string>
+  lastUsedAt: number
+  inFlight: number
+  idleTimer: NodeJS.Timeout | null
+  closing: boolean
+  closePromise: Promise<void> | null
+}
+
+export interface McpSessionPoolStats extends PoolErrorStats {
+  size: number
+  pendingConnects: number
+  maxSessions: number
+  idleTtlMs: number
+}
+
+const poolLimits = {
+  maxSessions: MCP_SESSION_POOL_MAX,
+  idleTtlMs: MCP_SESSION_POOL_IDLE_TTL_MS,
+}
+const sessionPool = new Map<string, PoolEntry>()
+const pendingConnects = new Map<string, Promise<PoolEntry>>()
+const poolStats: PoolErrorStats = {
+  hits: 0,
+  misses: 0,
+  reconnects: 0,
+  evictions: 0,
+  idleClosures: 0,
+  closed: 0,
+}
+let poolEpoch = 0
+
+function tokenFingerprint(token: string | undefined): string {
+  const normalized = typeof token === 'string' && token.trim() ? token.trim() : ''
+  if (!normalized) return 'none'
+  return createHash('sha256').update(normalized).digest('hex')
+}
+
+function poolLimitsFingerprint(options: NormalizedOptions): string {
+  return `${options.maxLineBytes}:${options.maxOutputBytes}:${options.maxResponseBytes}`
+}
+
+function buildSessionKey(config: McpTransportConfig, options: NormalizedOptions): string {
+  if (config.transport === 'stdio') {
+    const command = typeof config.command === 'string' ? config.command.trim() : ''
+    const args = Array.isArray(config.args)
+      ? config.args.filter((value): value is string => typeof value === 'string')
+      : []
+    return `stdio:${JSON.stringify([command, args])}:${poolLimitsFingerprint(options)}`
+  }
+  const url = typeof config.url === 'string' ? config.url.trim() : ''
+  return `http:${JSON.stringify([url, tokenFingerprint(config.token ?? undefined)])}:${poolLimitsFingerprint(options)}`
+}
+
+function connectionOptions(options: NormalizedOptions): NormalizedOptions {
+  return {
+    timeoutMs: options.timeoutMs,
+    maxLineBytes: options.maxLineBytes,
+    maxOutputBytes: options.maxOutputBytes,
+    maxResponseBytes: options.maxResponseBytes,
+    ...(options.poolScope ? { poolScope: options.poolScope } : {}),
+  }
+}
+
+function clearPoolIdleTimer(entry: PoolEntry): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer)
+    entry.idleTimer = null
+  }
+}
+
+async function closePoolEntry(entry: PoolEntry): Promise<void> {
+  clearPoolIdleTimer(entry)
+  if (entry.closePromise) return entry.closePromise
+  entry.closing = true
+  entry.closePromise = (async () => {
+    try {
+      await entry.connection.close()
+    } catch {
+      // Closing is best-effort; the connection object is already unusable.
+    }
+    poolStats.closed += 1
+  })()
+  return entry.closePromise
+}
+
+function schedulePoolIdleClose(entry: PoolEntry): void {
+  clearPoolIdleTimer(entry)
+  if (entry.closing || entry.inFlight > 0) return
+  const elapsed = Date.now() - entry.lastUsedAt
+  const delay = Math.max(0, poolLimits.idleTtlMs - elapsed)
+  entry.idleTimer = setTimeout(() => {
+    entry.idleTimer = null
+    void reapIdleEntry(entry)
+  }, delay)
+  entry.idleTimer.unref?.()
+}
+
+async function reapIdleEntry(entry: PoolEntry): Promise<void> {
+  if (entry.closing || entry.inFlight > 0) return
+  if (Date.now() - entry.lastUsedAt < poolLimits.idleTtlMs) {
+    schedulePoolIdleClose(entry)
+    return
+  }
+  if (sessionPool.get(entry.key) === entry) sessionPool.delete(entry.key)
+  poolStats.idleClosures += 1
+  await closePoolEntry(entry)
+}
+
+function findIdlePoolVictim(): PoolEntry | null {
+  let victim: PoolEntry | null = null
+  for (const entry of sessionPool.values()) {
+    if (entry.closing || entry.inFlight > 0) continue
+    if (!victim || entry.lastUsedAt < victim.lastUsedAt) victim = entry
+  }
+  return victim
+}
+
+function reservePoolCapacity(): boolean {
+  while (sessionPool.size + pendingConnects.size >= poolLimits.maxSessions) {
+    const victim = findIdlePoolVictim()
+    if (!victim) return false
+    sessionPool.delete(victim.key)
+    poolStats.evictions += 1
+    void closePoolEntry(victim)
+  }
+  return true
+}
 
 function openConnection(config: McpTransportConfig, options: NormalizedOptions): McpConnection {
   if (options.signal?.aborted) {
@@ -942,30 +1284,291 @@ function openConnection(config: McpTransportConfig, options: NormalizedOptions):
   return new HttpMcpConnection(config.url, config.token ?? undefined, options)
 }
 
-async function openSession(
+async function connectEntry(
+  key: string,
   config: McpTransportConfig,
-  options: McpClientOptions,
-): Promise<McpConnection> {
-  const normalized = normalizeOptions(options)
-  const connection = openConnection(config, normalized)
+  normalized: NormalizedOptions,
+): Promise<PoolEntry> {
+  const connection = openConnection(config, connectionOptions(normalized))
+  const callOptions: McpRequestOptions = {
+    timeoutMs: normalized.timeoutMs,
+    ...(normalized.signal ? { signal: normalized.signal } : {}),
+  }
   try {
-    const result = await connection.request('initialize', {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: MCP_CLIENT_INFO,
-    })
+    const result = await connection.request(
+      'initialize',
+      {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: MCP_CLIENT_INFO,
+      },
+      callOptions,
+    )
     if (!isRecord(result)) {
       throw new McpClientError('MCP_PROTOCOL_ERROR', 'MCP initialize result was not an object.', {
         ambiguous: true,
       })
     }
-    await connection.notify('notifications/initialized', {})
-    return connection
+    const protocolVersion =
+      typeof result.protocolVersion === 'string' && result.protocolVersion
+        ? result.protocolVersion
+        : MCP_PROTOCOL_VERSION
+    await connection.notify('notifications/initialized', {}, callOptions)
+    return {
+      key,
+      connection,
+      protocolVersion,
+      scopes: new Set<string>(),
+      lastUsedAt: Date.now(),
+      inFlight: 0,
+      idleTimer: null,
+      closing: false,
+      closePromise: null,
+    }
   } catch (error) {
+    // Never pool a connection whose initialize handshake failed.
     await connection.close().catch(() => undefined)
     throw error
   }
 }
+
+interface AcquiredSession {
+  entry: PoolEntry
+  pooled: boolean
+}
+
+function trackPendingConnect(key: string, promise: Promise<PoolEntry>): Promise<PoolEntry> {
+  const holder: { promise: Promise<PoolEntry> | null } = { promise: null }
+  const tracked = promise.finally(() => {
+    if (holder.promise && pendingConnects.get(key) === holder.promise) pendingConnects.delete(key)
+  })
+  holder.promise = tracked
+  pendingConnects.set(key, tracked)
+  return tracked
+}
+
+async function acquireSession(
+  key: string,
+  config: McpTransportConfig,
+  normalized: NormalizedOptions,
+): Promise<AcquiredSession> {
+  const existing = sessionPool.get(key)
+  if (existing) {
+    const idleExpired =
+      existing.inFlight === 0 && Date.now() - existing.lastUsedAt >= poolLimits.idleTtlMs
+    if (!existing.closing && !idleExpired && existing.connection.isAlive()) {
+      if (normalized.poolScope) existing.scopes.add(normalized.poolScope)
+      poolStats.hits += 1
+      return { entry: existing, pooled: true }
+    }
+    if (sessionPool.get(key) === existing) sessionPool.delete(key)
+    if (idleExpired) poolStats.idleClosures += 1
+    else poolStats.evictions += 1
+    void closePoolEntry(existing)
+  }
+  const pending = pendingConnects.get(key)
+  if (pending) {
+    const entry = await pending
+    if (normalized.poolScope) entry.scopes.add(normalized.poolScope)
+    poolStats.hits += 1
+    return { entry, pooled: true }
+  }
+  if (!reservePoolCapacity()) {
+    // The pool is full of busy sessions; run this operation on an ephemeral
+    // connection that is closed as soon as the operation settles.
+    poolStats.misses += 1
+    const entry = await connectEntry(key, config, normalized)
+    if (normalized.poolScope) entry.scopes.add(normalized.poolScope)
+    return { entry, pooled: false }
+  }
+  poolStats.misses += 1
+  const epoch = poolEpoch
+  const connectPromise = trackPendingConnect(
+    key,
+    (async () => {
+      const entry = await connectEntry(key, config, normalized)
+      if (epoch !== poolEpoch) {
+        await closePoolEntry(entry)
+        throw new McpClientError('MCP_ABORTED', 'MCP session pool was closed during connect.', {
+          ambiguous: false,
+        })
+      }
+      entry.lastUsedAt = Date.now()
+      if (normalized.poolScope) {
+        entry.scopes.add(normalized.poolScope)
+        // A server's previous config/credential session is obsolete once a new
+        // fingerprint for the same scope connects; close idle stale siblings.
+        for (const [existingKey, existingEntry] of sessionPool) {
+          if (existingKey === key || !existingEntry.scopes.has(normalized.poolScope)) continue
+          if (existingEntry.inFlight > 0) continue
+          sessionPool.delete(existingKey)
+          poolStats.evictions += 1
+          void closePoolEntry(existingEntry)
+        }
+      }
+      sessionPool.set(key, entry)
+      return entry
+    })(),
+  )
+  const entry = await connectPromise
+  return { entry, pooled: true }
+}
+
+function isReconnectableError(error: unknown): boolean {
+  if (!(error instanceof McpClientError)) return false
+  if (error.code === 'MCP_CONNECTION_CLOSED') return true
+  return error.code === 'MCP_HTTP_ERROR' && error.status === 404
+}
+
+function shouldDiscardSession(error: unknown): boolean {
+  if (!(error instanceof McpClientError)) return false
+  if (error.code === 'MCP_RPC_ERROR' || error.code === 'MCP_METHOD_NOT_FOUND') return false
+  if (error.code === 'MCP_HTTP_ERROR') return error.status === 404
+  return true
+}
+
+async function runWithMcpSession<T>(
+  config: McpTransportConfig,
+  options: McpClientOptions,
+  operation: (session: McpSessionHandle) => Promise<T>,
+): Promise<T> {
+  const normalized = normalizeOptions(options)
+  if (normalized.signal?.aborted) {
+    throw new McpClientError('MCP_ABORTED', 'MCP operation was aborted.', { ambiguous: false })
+  }
+  const key = buildSessionKey(config, normalized)
+  const requestOptions: McpRequestOptions = {
+    timeoutMs: normalized.timeoutMs,
+    ...(normalized.signal ? { signal: normalized.signal } : {}),
+  }
+  let attempt = 0
+  for (;;) {
+    const acquired = await acquireSession(key, config, normalized)
+    const entry = acquired.entry
+    entry.inFlight += 1
+    entry.lastUsedAt = Date.now()
+    clearPoolIdleTimer(entry)
+    const session: McpSessionHandle = {
+      protocolVersion: entry.protocolVersion,
+      request: (method, params) => entry.connection.request(method, params, requestOptions),
+      notify: (method, params) => entry.connection.notify(method, params, requestOptions),
+    }
+    let succeeded = false
+    let result: T | undefined
+    let failure: unknown
+    try {
+      result = await operation(session)
+      succeeded = true
+    } catch (error) {
+      failure = error
+    }
+    entry.inFlight = Math.max(0, entry.inFlight - 1)
+    const alive = entry.connection.isAlive()
+    const reconnectable =
+      !succeeded &&
+      attempt === 0 &&
+      !normalized.signal?.aborted &&
+      isReconnectableError(failure)
+    const discard = !alive || (!succeeded && shouldDiscardSession(failure))
+    if (acquired.pooled) {
+      if (discard || reconnectable) {
+        if (sessionPool.get(key) === entry) sessionPool.delete(key)
+        if (reconnectable) poolStats.reconnects += 1
+        else poolStats.evictions += 1
+        await closePoolEntry(entry)
+      } else if (sessionPool.get(key) === entry) {
+        entry.lastUsedAt = Date.now()
+        schedulePoolIdleClose(entry)
+      }
+    } else {
+      await closePoolEntry(entry)
+    }
+    if (succeeded) return result as T
+    if (reconnectable) {
+      attempt += 1
+      continue
+    }
+    throw failure
+  }
+}
+
+export function getMcpSessionPoolStats(): McpSessionPoolStats {
+  return {
+    size: sessionPool.size,
+    pendingConnects: pendingConnects.size,
+    maxSessions: poolLimits.maxSessions,
+    idleTtlMs: poolLimits.idleTtlMs,
+    ...poolStats,
+  }
+}
+
+/** Test/cleanup helper: closes every pooled session and invalidates in-flight connect handshakes. */
+export async function closeMcpSessionPool(): Promise<void> {
+  poolEpoch += 1
+  const entries = Array.from(sessionPool.values())
+  sessionPool.clear()
+  const pending = Array.from(pendingConnects.values())
+  pendingConnects.clear()
+  await Promise.all(entries.map((entry) => closePoolEntry(entry)))
+  await Promise.all(
+    pending.map(async (promise) => {
+      try {
+        const entry = await promise
+        await closePoolEntry(entry)
+      } catch {
+        // A failed connect closes its own connection.
+      }
+    }),
+  )
+}
+
+/** Test helper: adjust pool bounds/TTL. Production uses the defaults above. */
+export function configureMcpSessionPoolForTests(config: {
+  maxSessions?: number
+  idleTtlMs?: number
+}): void {
+  if (typeof config.maxSessions === 'number' && Number.isFinite(config.maxSessions)) {
+    poolLimits.maxSessions = Math.min(Math.max(Math.trunc(config.maxSessions), 1), 64)
+  }
+  if (typeof config.idleTtlMs === 'number' && Number.isFinite(config.idleTtlMs)) {
+    poolLimits.idleTtlMs = Math.min(Math.max(Math.trunc(config.idleTtlMs), 10), 600_000)
+  }
+  for (const entry of sessionPool.values()) {
+    if (entry.inFlight === 0) schedulePoolIdleClose(entry)
+  }
+}
+
+/** Test/cleanup helper: close all sessions, restore default limits and zero counters. */
+export async function resetMcpSessionPoolForTests(): Promise<void> {
+  await closeMcpSessionPool()
+  poolLimits.maxSessions = MCP_SESSION_POOL_MAX
+  poolLimits.idleTtlMs = MCP_SESSION_POOL_IDLE_TTL_MS
+  poolStats.hits = 0
+  poolStats.misses = 0
+  poolStats.reconnects = 0
+  poolStats.evictions = 0
+  poolStats.idleClosures = 0
+  poolStats.closed = 0
+}
+
+/** Closes pooled sessions associated with a logical scope (for example a Studio MCP server id). */
+export async function invalidateMcpSessions(scope: string): Promise<void> {
+  const normalized = typeof scope === 'string' ? scope.trim().slice(0, 128) : ''
+  if (!normalized) return
+  const victims: PoolEntry[] = []
+  for (const [key, entry] of sessionPool) {
+    if (entry.scopes.has(normalized)) {
+      sessionPool.delete(key)
+      victims.push(entry)
+    }
+  }
+  for (const entry of victims) poolStats.evictions += 1
+  await Promise.all(victims.map((entry) => closePoolEntry(entry)))
+}
+
+/* -------------------------------------------------------------------------- */
+/* Session / tool operations                                                  */
+/* -------------------------------------------------------------------------- */
 
 function normalizeToolEntry(entry: unknown): McpToolDescriptor | null {
   if (!isRecord(entry)) return null
@@ -982,14 +1585,13 @@ export async function fetchMcpTools(
   config: McpTransportConfig,
   options: McpClientOptions = {},
 ): Promise<McpToolDescriptor[]> {
-  const connection = await openSession(config, options)
-  try {
+  return runWithMcpSession(config, options, async (session) => {
     const tools: McpToolDescriptor[] = []
     const seen = new Set<string>()
     const seenCursors = new Set<string>()
     let cursor: string | undefined
     for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
-      const result = await connection.request('tools/list', cursor ? { cursor } : {})
+      const result = await session.request('tools/list', cursor ? { cursor } : {})
       if (!isRecord(result) || !Array.isArray(result.tools)) {
         throw new McpClientError('MCP_PROTOCOL_ERROR', 'MCP tools/list response was invalid.', {
           ambiguous: true,
@@ -1013,9 +1615,7 @@ export async function fetchMcpTools(
       cursor = nextCursor
     }
     return tools
-  } finally {
-    await connection.close()
-  }
+  })
 }
 
 export async function invokeMcpTool(
@@ -1024,9 +1624,8 @@ export async function invokeMcpTool(
   args: Record<string, unknown>,
   options: McpClientOptions = {},
 ): Promise<McpToolCallResult> {
-  const connection = await openSession(config, options)
-  try {
-    const result = await connection.request('tools/call', {
+  return runWithMcpSession(config, options, async (session) => {
+    const result = await session.request('tools/call', {
       name: toolName,
       arguments: args,
     })
@@ -1043,7 +1642,406 @@ export async function invokeMcpTool(
       isError: result.isError === true,
       raw: result,
     }
-  } finally {
-    await connection.close()
+  })
+}
+
+/* -------------------------------------------------------------------------- */
+/* Resources and prompts                                                      */
+/* -------------------------------------------------------------------------- */
+
+function boundedText(value: string, maxChars: number): { text: string; truncated: boolean } {
+  if (value.length <= maxChars) return { text: value, truncated: false }
+  return { text: value.slice(0, maxChars), truncated: true }
+}
+
+function base64DecodedBytes(value: string): number {
+  const cleaned = value.replace(/\s+/g, '')
+  if (!cleaned) return 0
+  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding)
+}
+
+async function requestCapabilityMethod(
+  session: McpSessionHandle,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  try {
+    return await session.request(method, params)
+  } catch (error) {
+    if (error instanceof McpClientError && error.code === 'MCP_RPC_ERROR' && error.rpcCode === -32601) {
+      throw new McpClientError('MCP_METHOD_NOT_FOUND', `MCP server does not support ${method}.`, {
+        ambiguous: false,
+        rpcCode: -32601,
+      })
+    }
+    throw error
   }
+}
+
+function normalizeResourceEntry(entry: unknown): McpResourceDescriptor | null {
+  if (!isRecord(entry)) return null
+  const uri = typeof entry.uri === 'string' ? entry.uri.trim() : ''
+  if (!uri || uri.length > MAX_RESOURCE_URI_LENGTH || /[\u0000-\u001f\u007f]/.test(uri)) return null
+  const rawName = typeof entry.name === 'string' ? entry.name.trim() : ''
+  const name = (rawName || uri).slice(0, MAX_RESOURCE_NAME_LENGTH)
+  const description =
+    typeof entry.description === 'string'
+      ? entry.description.slice(0, MAX_RESOURCE_DESCRIPTION_LENGTH)
+      : ''
+  const rawMime = typeof entry.mimeType === 'string' ? entry.mimeType.trim() : ''
+  const mimeType = rawMime ? rawMime.slice(0, MAX_RESOURCE_MIME_LENGTH) : undefined
+  return { uri, name, description, ...(mimeType ? { mimeType } : {}) }
+}
+
+function normalizePromptArgument(entry: unknown): McpPromptArgument | null {
+  if (!isRecord(entry)) return null
+  const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+  if (!name || name.length > MAX_PROMPT_NAME_LENGTH) return null
+  const description =
+    typeof entry.description === 'string' ? entry.description.slice(0, MAX_PROMPT_DESCRIPTION_CHARS) : ''
+  return { name, description, required: entry.required === true }
+}
+
+function normalizePromptEntry(entry: unknown): McpPromptDescriptor | null {
+  if (!isRecord(entry)) return null
+  const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+  if (!name || name.length > MAX_PROMPT_NAME_LENGTH) return null
+  const description =
+    typeof entry.description === 'string'
+      ? entry.description.slice(0, MAX_PROMPT_DESCRIPTION_CHARS)
+      : ''
+  const promptArguments: McpPromptArgument[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(entry.arguments)) {
+    for (const raw of entry.arguments) {
+      if (promptArguments.length >= MAX_PROMPT_ARGUMENTS) break
+      const normalized = normalizePromptArgument(raw)
+      if (!normalized || seen.has(normalized.name)) continue
+      seen.add(normalized.name)
+      promptArguments.push(normalized)
+    }
+  }
+  return { name, description, arguments: promptArguments }
+}
+
+interface TextBudget {
+  remaining: number
+}
+
+function boundedBudgetText(
+  value: string,
+  maxChars: number,
+  budget: TextBudget,
+): { text: string; truncated: boolean } {
+  const allowance = Math.max(0, Math.min(maxChars, budget.remaining))
+  const bounded = boundedText(value, allowance)
+  budget.remaining = Math.max(0, budget.remaining - bounded.text.length)
+  return {
+    text: bounded.text,
+    truncated: bounded.truncated || (value.length > 0 && allowance === 0),
+  }
+}
+
+function normalizePromptContentPart(
+  entry: unknown,
+  budget: TextBudget,
+): McpPromptContentPart | null {
+  if (typeof entry === 'string') {
+    const bounded = boundedBudgetText(entry, MAX_PROMPT_TEXT_CHARS, budget)
+    return { type: 'text', text: bounded.text, truncated: bounded.truncated }
+  }
+  if (!isRecord(entry)) return null
+  const rawType =
+    typeof entry.type === 'string' && entry.type.trim() ? entry.type.trim().slice(0, 32) : 'unknown'
+  const rawMime = typeof entry.mimeType === 'string' ? entry.mimeType.trim() : ''
+  const mimeType = rawMime ? rawMime.slice(0, MAX_RESOURCE_MIME_LENGTH) : undefined
+  if (rawType === 'text' && typeof entry.text === 'string') {
+    const bounded = boundedBudgetText(entry.text, MAX_PROMPT_TEXT_CHARS, budget)
+    return {
+      type: 'text',
+      ...(mimeType ? { mimeType } : {}),
+      text: bounded.text,
+      truncated: bounded.truncated,
+    }
+  }
+  if (rawType === 'resource' && isRecord(entry.resource)) {
+    const resource = entry.resource
+    const uri =
+      typeof resource.uri === 'string'
+        ? resource.uri.trim().slice(0, MAX_RESOURCE_URI_LENGTH)
+        : ''
+    const rawResMime = typeof resource.mimeType === 'string' ? resource.mimeType.trim() : ''
+    const resMime = rawResMime
+      ? rawResMime.slice(0, MAX_RESOURCE_MIME_LENGTH)
+      : mimeType
+    if (typeof resource.text === 'string') {
+      const bounded = boundedBudgetText(resource.text, MAX_PROMPT_TEXT_CHARS, budget)
+      return {
+        type: 'resource',
+        ...(uri ? { uri } : {}),
+        ...(resMime ? { mimeType: resMime } : {}),
+        text: bounded.text,
+        truncated: bounded.truncated,
+      }
+    }
+    return {
+      type: 'resource',
+      ...(uri ? { uri } : {}),
+      ...(resMime ? { mimeType: resMime } : {}),
+      truncated: false,
+      omitted: true,
+    }
+  }
+  if (rawType === 'resource_link') {
+    const uri =
+      typeof entry.uri === 'string' ? entry.uri.trim().slice(0, MAX_RESOURCE_URI_LENGTH) : ''
+    return {
+      type: 'resource_link',
+      ...(uri ? { uri } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      truncated: false,
+    }
+  }
+  if (typeof entry.text === 'string') {
+    const bounded = boundedBudgetText(entry.text, MAX_PROMPT_TEXT_CHARS, budget)
+    return {
+      type: rawType,
+      ...(mimeType ? { mimeType } : {}),
+      text: bounded.text,
+      truncated: bounded.truncated,
+    }
+  }
+  const uri =
+    typeof entry.uri === 'string' ? entry.uri.trim().slice(0, MAX_RESOURCE_URI_LENGTH) : ''
+  return {
+    type: rawType,
+    ...(uri ? { uri } : {}),
+    ...(mimeType ? { mimeType } : {}),
+    truncated: false,
+    omitted: true,
+  }
+}
+
+function normalizePromptContent(
+  content: unknown,
+  budget: TextBudget,
+): {
+  parts: McpPromptContentPart[]
+  truncated: boolean
+} {
+  const entries =
+    Array.isArray(content) ? content : content === undefined || content === null ? [] : [content]
+  const parts: McpPromptContentPart[] = []
+  let truncated = false
+  for (const entry of entries) {
+    if (parts.length >= MAX_PROMPT_CONTENT_PARTS) {
+      truncated = true
+      break
+    }
+    const normalized = normalizePromptContentPart(entry, budget)
+    if (normalized) parts.push(normalized)
+  }
+  return { parts, truncated }
+}
+
+export async function listMcpResources(
+  config: McpTransportConfig,
+  options: McpClientOptions = {},
+): Promise<McpResourceListResult> {
+  return runWithMcpSession(config, options, async (session) => {
+    const resources: McpResourceDescriptor[] = []
+    const seen = new Set<string>()
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    let truncated = false
+    for (let page = 1; page <= MAX_RESOURCE_PAGES; page += 1) {
+      const result = await requestCapabilityMethod(
+        session,
+        'resources/list',
+        cursor ? { cursor } : {},
+      )
+      if (!isRecord(result) || !Array.isArray(result.resources)) {
+        throw new McpClientError('MCP_PROTOCOL_ERROR', 'MCP resources/list response was invalid.', {
+          ambiguous: true,
+        })
+      }
+      let full = false
+      for (const entry of result.resources) {
+        const normalized = normalizeResourceEntry(entry)
+        if (!normalized || seen.has(normalized.uri)) continue
+        if (resources.length >= MAX_RESOURCES) {
+          truncated = true
+          full = true
+          break
+        }
+        seen.add(normalized.uri)
+        resources.push(normalized)
+      }
+      if (full) break
+      const nextCursor =
+        typeof result.nextCursor === 'string' ? result.nextCursor.trim().slice(0, 512) : ''
+      if (!nextCursor) break
+      if (page >= MAX_RESOURCE_PAGES) {
+        truncated = true
+        break
+      }
+      if (seenCursors.has(nextCursor)) {
+        throw new McpClientError(
+          'MCP_PROTOCOL_ERROR',
+          'MCP resources/list pagination cursor repeated.',
+          { ambiguous: true },
+        )
+      }
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
+    }
+    return { resources, truncated, protocolVersion: session.protocolVersion }
+  })
+}
+
+export async function readMcpResource(
+  config: McpTransportConfig,
+  uri: string,
+  options: McpClientOptions = {},
+): Promise<McpResourceReadResult> {
+  return runWithMcpSession(config, options, async (session) => {
+    const result = await requestCapabilityMethod(session, 'resources/read', { uri })
+    if (!isRecord(result) || !Array.isArray(result.contents)) {
+      throw new McpClientError('MCP_PROTOCOL_ERROR', 'MCP resources/read response was invalid.', {
+        ambiguous: true,
+      })
+    }
+    let truncated = result.contents.length > MAX_RESOURCE_CONTENTS
+    const contents: McpResourceContent[] = []
+    const budget: TextBudget = { remaining: MAX_RESOURCE_TOTAL_TEXT_CHARS }
+    for (const raw of result.contents.slice(0, MAX_RESOURCE_CONTENTS)) {
+      if (!isRecord(raw)) continue
+      if (budget.remaining <= 0) {
+        truncated = true
+        break
+      }
+      const entryUri =
+        typeof raw.uri === 'string' && raw.uri.trim()
+          ? raw.uri.trim().slice(0, MAX_RESOURCE_URI_LENGTH)
+          : uri
+      const rawMime = typeof raw.mimeType === 'string' ? raw.mimeType.trim() : ''
+      const mimeType = rawMime ? rawMime.slice(0, MAX_RESOURCE_MIME_LENGTH) : undefined
+      if (typeof raw.text === 'string') {
+        const bounded = boundedBudgetText(raw.text, MAX_RESOURCE_TEXT_CHARS, budget)
+        if (bounded.truncated) truncated = true
+        contents.push({
+          uri: entryUri,
+          ...(mimeType ? { mimeType } : {}),
+          kind: 'text',
+          text: bounded.text,
+          truncated: bounded.truncated,
+        })
+        continue
+      }
+      if (typeof raw.blob === 'string') {
+        const bounded = boundedBudgetText(raw.blob, MAX_BLOB_PREVIEW_CHARS, budget)
+        if (bounded.truncated) truncated = true
+        contents.push({
+          uri: entryUri,
+          ...(mimeType ? { mimeType } : {}),
+          kind: 'blob',
+          blobPreview: bounded.text,
+          blobBytes: base64DecodedBytes(raw.blob),
+          truncated: bounded.truncated,
+        })
+      }
+    }
+    return { contents, truncated, protocolVersion: session.protocolVersion }
+  })
+}
+
+export async function listMcpPrompts(
+  config: McpTransportConfig,
+  options: McpClientOptions = {},
+): Promise<McpPromptListResult> {
+  return runWithMcpSession(config, options, async (session) => {
+    const prompts: McpPromptDescriptor[] = []
+    const seen = new Set<string>()
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    let truncated = false
+    for (let page = 1; page <= MAX_PROMPT_PAGES; page += 1) {
+      const result = await requestCapabilityMethod(
+        session,
+        'prompts/list',
+        cursor ? { cursor } : {},
+      )
+      if (!isRecord(result) || !Array.isArray(result.prompts)) {
+        throw new McpClientError('MCP_PROTOCOL_ERROR', 'MCP prompts/list response was invalid.', {
+          ambiguous: true,
+        })
+      }
+      let full = false
+      for (const entry of result.prompts) {
+        const normalized = normalizePromptEntry(entry)
+        if (!normalized || seen.has(normalized.name)) continue
+        if (prompts.length >= MAX_PROMPTS) {
+          truncated = true
+          full = true
+          break
+        }
+        seen.add(normalized.name)
+        prompts.push(normalized)
+      }
+      if (full) break
+      const nextCursor =
+        typeof result.nextCursor === 'string' ? result.nextCursor.trim().slice(0, 512) : ''
+      if (!nextCursor) break
+      if (page >= MAX_PROMPT_PAGES) {
+        truncated = true
+        break
+      }
+      if (seenCursors.has(nextCursor)) {
+        throw new McpClientError(
+          'MCP_PROTOCOL_ERROR',
+          'MCP prompts/list pagination cursor repeated.',
+          { ambiguous: true },
+        )
+      }
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
+    }
+    return { prompts, truncated, protocolVersion: session.protocolVersion }
+  })
+}
+
+export async function getMcpPrompt(
+  config: McpTransportConfig,
+  name: string,
+  args: Record<string, string> = {},
+  options: McpClientOptions = {},
+): Promise<McpPromptGetResult> {
+  return runWithMcpSession(config, options, async (session) => {
+    const result = await requestCapabilityMethod(session, 'prompts/get', {
+      name,
+      arguments: args,
+    })
+    if (!isRecord(result) || !Array.isArray(result.messages)) {
+      throw new McpClientError('MCP_PROTOCOL_ERROR', 'MCP prompts/get response was invalid.', {
+        ambiguous: true,
+      })
+    }
+    const description =
+      typeof result.description === 'string'
+        ? result.description.slice(0, MAX_PROMPT_DESCRIPTION_CHARS)
+        : ''
+    let truncated = result.messages.length > MAX_PROMPT_MESSAGES
+    const messages: McpPromptMessage[] = []
+    const budget: TextBudget = { remaining: MAX_PROMPT_TOTAL_TEXT_CHARS }
+    for (const raw of result.messages.slice(0, MAX_PROMPT_MESSAGES)) {
+      if (!isRecord(raw)) continue
+      const rawRole = typeof raw.role === 'string' ? raw.role.trim() : ''
+      const role = (rawRole || 'unknown').slice(0, 32)
+      const normalized = normalizePromptContent(raw.content, budget)
+      if (normalized.truncated) truncated = true
+      messages.push({ role, content: normalized.parts, truncated: normalized.truncated })
+    }
+    return { description, messages, truncated, protocolVersion: session.protocolVersion }
+  })
 }

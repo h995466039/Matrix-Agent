@@ -93,6 +93,30 @@ interface AutomationPrecheckResultView {
   error?: string | null
 }
 
+/** Extended retry fields returned by the backend (p1Api keeps the legacy subset). */
+type AutomationItemView = P1AutomationItem & {
+  retryMax?: number
+  retryBackoffSec?: number
+}
+
+type AutomationRunView = P1AutomationRun & {
+  preview?: boolean
+  retryAttempt?: number
+  retryOfRunId?: string | null
+}
+
+function retryMaxOf(item: P1AutomationItem | null | undefined): number {
+  if (!item) return 0
+  const raw = Number((item as AutomationItemView).retryMax ?? 0)
+  return Number.isFinite(raw) ? Math.min(5, Math.max(0, Math.trunc(raw))) : 0
+}
+
+function retryBackoffOf(item: P1AutomationItem | null | undefined): number {
+  if (!item) return 60
+  const raw = Number((item as AutomationItemView).retryBackoffSec ?? 60)
+  return Number.isFinite(raw) ? Math.min(3600, Math.max(1, Math.trunc(raw))) : 60
+}
+
 function precheckPassed(result: AutomationPrecheckResultView): boolean {
   return result.exitCode === 0 && !result.timedOut && !result.error
 }
@@ -124,6 +148,7 @@ function scheduleText(
 
 function automationRunLabel(state: string): string {
   if (state === 'previewed') return '预演记录（未执行）'
+  if (state === 'retry_scheduled') return '等待自动重试'
   if (state === 'dispatching') return '提交中'
   if (state === 'queued') return '已排队'
   if (state === 'completed') return '已完成'
@@ -139,6 +164,7 @@ function automationRunLabel(state: string): string {
 function automationRunDataState(state: string): string {
   if (state === 'completed') return '成功'
   if (state === 'previewed') return '预演'
+  if (state === 'retry_scheduled') return '已计划重试'
   if (state === 'dispatching') return '提交中'
   if (state === 'precheck_failed') return '预检失败'
   if (state === 'skipped_precheck') return '已跳过'
@@ -147,6 +173,13 @@ function automationRunDataState(state: string): string {
   if (state === 'canceled') return '已取消'
   if (state === 'unknown') return '待核对'
   return state
+}
+
+function automationTriggerLabel(trigger?: string | null): string {
+  if (trigger === 'scheduled') return '运行时定时触发'
+  if (trigger === 'manual') return '手动触发'
+  if (trigger === 'retry') return '自动重试'
+  return trigger || 'manual'
 }
 
 export default function AutomationsPage() {
@@ -185,6 +218,8 @@ export default function AutomationsPage() {
   const [fTimeZone, setFTimeZone] = useState(browserTimeZone)
   const [fPrecheck, setFPrecheck] = useState('')
   const [fTimeout, setFTimeout] = useState('60')
+  const [fRetryMax, setFRetryMax] = useState('0')
+  const [fRetryBackoff, setFRetryBackoff] = useState('60')
   const [fReuse, setFReuse] = useState(true)
   const [fEnabled, setFEnabled] = useState(true)
   const [fSessionPermission, setFSessionPermission] = useState<P1SessionPermissionMode | ''>('')
@@ -370,13 +405,45 @@ export default function AutomationsPage() {
       })
     : null
   const hasActiveRuns = activeRuns.length > 0
+  const pendingRetryRuns = runs.filter((run) => run.state === 'retry_scheduled')
+  const hasPendingRetries = pendingRetryRuns.length > 0
+  const latestRetryRun = pendingRetryRuns[0] ?? null
+  const latestFormalRun =
+    runs.find(
+      (run) =>
+        run.state !== 'previewed' && !(run as AutomationRunView).preview,
+    ) ?? null
+  const pendingRetryParent =
+    latestRetryRun && (latestRetryRun as AutomationRunView).retryOfRunId
+      ? runs.find(
+          (run) => run.runId === (latestRetryRun as AutomationRunView).retryOfRunId,
+        ) ?? null
+      : null
+  const latestFailedRun =
+    pendingRetryParent &&
+    (pendingRetryParent.state === 'failed' || pendingRetryParent.state === 'precheck_failed')
+      ? pendingRetryParent
+      : latestFormalRun &&
+          (latestFormalRun.state === 'failed' || latestFormalRun.state === 'precheck_failed')
+        ? latestFormalRun
+        : null
+  const selectedRetryMax = retryMaxOf(selected)
+  const selectedRetryBackoff = retryBackoffOf(selected)
   useEffect(() => {
-    if (!hasActiveRuns) return
-    const timer = window.setInterval(() => {
-      setRunsTick((tick) => tick + 1)
-    }, 2500)
-    return () => window.clearInterval(timer)
-  }, [hasActiveRuns])
+    if (hasActiveRuns) {
+      const timer = window.setInterval(() => {
+        setRunsTick((tick) => tick + 1)
+      }, 2500)
+      return () => window.clearInterval(timer)
+    }
+    if (hasPendingRetries) {
+      const timer = window.setInterval(() => {
+        setRunsTick((tick) => tick + 1)
+      }, 8000)
+      return () => window.clearInterval(timer)
+    }
+    return
+  }, [hasActiveRuns, hasPendingRetries])
 
   const formSpace = spaceOptions.find((space) => space.id === fSpaceId) ?? null
   const formProjectOptions = useMemo(() => {
@@ -411,6 +478,8 @@ export default function AutomationsPage() {
     setFTimeZone(browserTimeZone())
     setFPrecheck('')
     setFTimeout('60')
+    setFRetryMax('0')
+    setFRetryBackoff('60')
     setFReuse(true)
     setFEnabled(true)
     setFSessionPermission('')
@@ -432,6 +501,8 @@ export default function AutomationsPage() {
     setFTimeZone(item.timeZone || browserTimeZone())
     setFPrecheck(item.precheck?.command ?? '')
     setFTimeout(String(item.timeout || 60))
+    setFRetryMax(String(retryMaxOf(item)))
+    setFRetryBackoff(String(retryBackoffOf(item)))
     setFReuse(item.reuse)
     setFEnabled(item.enabled)
     setFSessionPermission(item.sessionPermission ?? '')
@@ -451,6 +522,7 @@ export default function AutomationsPage() {
         { expectedVersion: item.version, enabled: next },
       )
       setItems((current) => current.map((entry) => (entry.id === item.id ? result.item : entry)))
+      if (selectedId === item.id) setRunsTick((tick) => tick + 1)
       actions.showToast(next ? '已启用定时任务' : '已停用定时任务', item.name, 'ok')
     } catch (caught) {
       const message = errorText(caught)
@@ -537,6 +609,16 @@ export default function AutomationsPage() {
       setFormError('超时时间必须在 1–3600 秒之间。')
       return
     }
+    const retryMaxValue = Number.parseInt(fRetryMax, 10)
+    if (!Number.isFinite(retryMaxValue) || retryMaxValue < 0 || retryMaxValue > 5) {
+      setFormError('失败自动重试次数必须在 0–5 次之间。')
+      return
+    }
+    const retryBackoffValue = Number.parseInt(fRetryBackoff, 10)
+    if (!Number.isFinite(retryBackoffValue) || retryBackoffValue < 1 || retryBackoffValue > 3600) {
+      setFormError('重试间隔必须在 1–3600 秒之间。')
+      return
+    }
     let weekdayValue: number | undefined
     if (fSchedule === 'weekly') {
       const parsed = Number.parseInt(fWeekday, 10)
@@ -554,7 +636,10 @@ export default function AutomationsPage() {
       return
     }
     const precheckValue = fPrecheck.trim()
-    const fieldsPayload = {
+    const fieldsPayload: P1CreateAutomationBody & {
+      retryMax: number
+      retryBackoffSec: number
+    } = {
       name: nameValue,
       owner: { kind: ownerTarget.kind, id: ownerTarget.id, version: ownerTarget.version },
       instruction: instructionValue,
@@ -565,6 +650,8 @@ export default function AutomationsPage() {
       enabled: fEnabled,
       reuse: fReuse,
       timeout: timeoutValue,
+      retryMax: retryMaxValue,
+      retryBackoffSec: retryBackoffValue,
       sessionPermission: fSessionPermission === '' ? null : fSessionPermission,
       spaceId: formSpace ? formSpace.id : null,
       projectIds: fProjectIds,
@@ -677,6 +764,17 @@ export default function AutomationsPage() {
       )
       runKeys.reset()
       const label = automationRunLabel(result.state)
+      const resultView = result as AutomationRunView
+      const failedFormal =
+        !dryRun && (result.state === 'failed' || result.state === 'precheck_failed')
+      const retryHint =
+        failedFormal && retryMaxOf(item) > 0
+          ? ` · 自动重试策略：最多 ${retryMaxOf(item)} 次，间隔 ${retryBackoffOf(item)} 秒（详见运行记录）`
+          : ''
+      const retryAttemptHint =
+        (resultView.retryAttempt ?? 0) > 0
+          ? ` · 自动重试 #${resultView.retryAttempt}`
+          : ''
       const toastTitle = dryRun
         ? '已生成试运行预演记录（未执行）'
         : result.state === 'precheck_failed'
@@ -692,7 +790,9 @@ export default function AutomationsPage() {
                   : '正式运行已更新'
       actions.showToast(
         toastTitle,
-        `${result.runId} · ${label}${result.error ? ` · ${result.error}` : ''}`,
+        `${result.runId} · ${label}${retryAttemptHint}${retryHint}${
+          result.error ? ` · ${result.error}` : ''
+        }`,
         result.state === 'failed' ||
           result.state === 'precheck_failed' ||
           result.state === 'skipped_precheck' ||
@@ -1115,6 +1215,34 @@ export default function AutomationsPage() {
                         />
                       </label>
                     </div>
+                    <div className="cat-pair">
+                      <label className="cat-field">
+                        <span>失败自动重试次数（0–5）</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={5}
+                          step={1}
+                          value={fRetryMax}
+                          onChange={(event) => setFRetryMax(event.target.value)}
+                          required
+                          disabled={createBusy}
+                        />
+                      </label>
+                      <label className="cat-field">
+                        <span>重试间隔（秒，1–3600）</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={3600}
+                          step={1}
+                          value={fRetryBackoff}
+                          onChange={(event) => setFRetryBackoff(event.target.value)}
+                          required
+                          disabled={createBusy}
+                        />
+                      </label>
+                    </div>
                     <div className="page-inline-checks">
                       <label className="cat-check">
                         <input
@@ -1136,7 +1264,7 @@ export default function AutomationsPage() {
                       </label>
                     </div>
                     <small className="muted">
-                      预检命令会在首个关联项目的根目录中通过系统 shell 真实执行（使用脱敏环境变量，超时后终止进程树）；退出码非 0、超时或无法启动时，本次正式运行记为「预检失败」且不会创建会话或回合。未配置项目或项目路径不可用时预检会明确失败。手动试运行只产生预演记录，不等待计划时间，也不执行预检或指令。
+                      预检命令会在首个关联项目的根目录中通过系统 shell 真实执行（使用脱敏环境变量，超时后终止进程树）；退出码非 0、超时或无法启动时，本次正式运行记为「预检失败」且不会创建会话或回合。未配置项目或项目路径不可用时预检会明确失败。手动试运行只产生预演记录，不等待计划时间，也不执行预检或指令。失败自动重试只针对正式运行的失败或预检失败记录：按设置间隔生成待执行重试，由定时调度器在计划时刻触发（最多 retryMax 次）；任务停用、取消或达到上限后不会继续重试，且不会把失败记为成功。
                     </small>
                     <div className="cat-footer">
                       <button
@@ -1381,6 +1509,9 @@ export default function AutomationsPage() {
                             : `计划时刻（当前未开启运行时自动触发）：${formatDateTime(selected.nextRunAt)}`}
                         </span>
                         <span>上次运行：{formatDateTime(selected.lastRunAt)}</span>
+                        <span>
+                          失败自动重试：{selectedRetryMax} 次 · 间隔 {selectedRetryBackoff} 秒
+                        </span>
                       </div>
                       {formalRunBlock ? (
                         <p className="page-notice page-notice--warn" role="status">
@@ -1391,6 +1522,51 @@ export default function AutomationsPage() {
                         <p className="page-notice page-notice--warn" role="status">
                           {activeRunsNotice}
                         </p>
+                      ) : null}
+                      {hasPendingRetries ? (
+                        <p className="page-notice page-notice--warn" role="status">
+                          有 {pendingRetryRuns.length} 条运行等待自动重试：由定时调度器在计划时刻触发（当前定时自动调度
+                          {scheduleAutoEnabled ? '已开启' : '未开启'}）；停用任务会取消待执行重试，完成或取消前无法删除任务。
+                        </p>
+                      ) : null}
+                      {latestFailedRun || latestRetryRun ? (
+                        <div
+                          className="page-notice page-notice--error auto-failure-banner"
+                          role="alert"
+                        >
+                          {latestFailedRun ? (
+                            <>
+                              <b>
+                                最近一次正式运行未成功：{automationRunLabel(latestFailedRun.state)} · #
+                                {latestFailedRun.runId}
+                              </b>
+                              {latestFailedRun.error ? (
+                                <span>{latestFailedRun.error}</span>
+                              ) : null}
+                            </>
+                          ) : null}
+                          {latestRetryRun ? (
+                            <span>
+                              已计划自动重试 #{latestRetryRun.runId}（第{' '}
+                              {(latestRetryRun as AutomationRunView).retryAttempt ?? 1} 次）· 计划时刻{' '}
+                              {latestRetryRun.scheduledAt
+                                ? formatDateTime(latestRetryRun.scheduledAt)
+                                : '—'}{' '}
+                              · 等待定时调度器触发；停用任务会取消该重试。
+                            </span>
+                          ) : latestFailedRun ? (
+                            <span>
+                              {!selected.enabled
+                                ? '任务已停用，不会自动重试。'
+                                : selectedRetryMax <= 0
+                                  ? '未配置自动重试（retryMax=0）。'
+                                  : ((latestFailedRun as AutomationRunView).retryAttempt ?? 0) >=
+                                      selectedRetryMax
+                                    ? `已达到自动重试上限（${selectedRetryMax} 次），未再安排重试。`
+                                    : '当前没有待执行的自动重试记录（可能已取消或已被调度器处理）。'}
+                            </span>
+                          ) : null}
+                        </div>
                       ) : null}
                       <div className="dt-wrap ow-simulate">
                         <div className="dt-stack dt-grow">
@@ -1497,13 +1673,15 @@ export default function AutomationsPage() {
                               <span data-dt-state={automationRunDataState(run.state)}>
                                 {automationRunLabel(run.state)}
                               </span>
+                              {(run as AutomationRunView).retryAttempt &&
+                              ((run as AutomationRunView).retryAttempt ?? 0) > 0 ? (
+                                <span className="auto-retry-badge">
+                                  自动重试 #{(run as AutomationRunView).retryAttempt}
+                                </span>
+                              ) : null}
                               <span className="dt-grow ellipsis">
                                 #{run.runId} ·{' '}
-                                {run.trigger === 'scheduled'
-                                  ? '运行时定时触发'
-                                  : run.trigger === 'manual'
-                                    ? '手动触发'
-                                    : run.trigger || 'manual'}{' '}
+                                {automationTriggerLabel(run.trigger)}{' '}
                                 · {formatDateTime(run.startedAt ?? run.createdAt)}
                               </span>
                               <time>{formatDateTime(run.createdAt)}</time>
@@ -1511,6 +1689,16 @@ export default function AutomationsPage() {
                             <div className="ow-record-body">
                               <div className="page-auto-dates">
                                 <span>定义 v{run.definitionVersion ?? '—'}</span>
+                                {((run as AutomationRunView).retryAttempt ?? 0) > 0 ? (
+                                  <span>
+                                    自动重试第 {(run as AutomationRunView).retryAttempt} 次
+                                  </span>
+                                ) : null}
+                                {(run as AutomationRunView).retryOfRunId ? (
+                                  <span>
+                                    重试自 #{(run as AutomationRunView).retryOfRunId}
+                                  </span>
+                                ) : null}
                                 {run.reused ? <span>复用上次会话</span> : null}
                                 {run.conversationId ? (
                                   <span>会话 {run.conversationId}</span>
@@ -1519,6 +1707,12 @@ export default function AutomationsPage() {
                                   <span>计划时刻 {formatDateTime(run.scheduledAt)}</span>
                                 ) : null}
                               </div>
+                              {run.state === 'retry_scheduled' ? (
+                                <small className="muted">
+                                  等待自动重试：定时调度器会在计划时刻触发本次重试（当前定时自动调度
+                                  {scheduleAutoEnabled ? '已开启' : '未开启'}）；停用任务会取消该重试。
+                                </small>
+                              ) : null}
                               {precheck ? (
                                 <div className="auto-precheck">
                                   <div className="auto-precheck-head">
@@ -1579,7 +1773,7 @@ export default function AutomationsPage() {
                                   预检未执行（旧记录）：该历史运行记录于受管预检执行器接入之前，未伪造退出码，也未启动受控回合。
                                 </small>
                               ) : null}
-                              {((run as P1AutomationRun & { preview?: boolean }).preview || run.state === 'previewed') ? (
+                              {(run as AutomationRunView).preview || run.state === 'previewed' ? (
                                 <small className="muted">预演记录：未派发，也未执行任何指令。</small>
                               ) : null}
                               {run.error ? (

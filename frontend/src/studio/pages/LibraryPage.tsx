@@ -40,6 +40,17 @@ import {
   X,
 } from 'lucide-react'
 import {
+  getStudioMcpPrompt,
+  listStudioMcpPrompts,
+  listStudioMcpResources,
+  readStudioMcpResource,
+  type StudioMcpPromptGet,
+  type StudioMcpPromptItem,
+  type StudioMcpPromptList,
+  type StudioMcpResourceList,
+  type StudioMcpResourceRead,
+} from '../../api'
+import {
   p2Api,
   request,
   type McpCallResult,
@@ -57,6 +68,7 @@ import { errorText, isDraftKey, targetKeyOf } from '../types'
 import { planSkillInsertion } from '../conversation/skillDraft'
 import { PageDialog, Pill, PrefSwitch, formatDateTime } from './ui'
 import PluginsMarketplace from './PluginsMarketplace'
+import './mcp-extra.css'
 
 type LibrarySection = 'skills' | 'mcp' | 'plugins'
 
@@ -268,6 +280,53 @@ interface McpCallState {
   result: McpCallResult | null
 }
 
+interface McpExtraState {
+  serverId: string
+  resources: StudioMcpResourceList | null
+  resourcesBusy: boolean
+  resourcesError: string
+  resourcesUnsupported: boolean
+  resourceReadBusyUri: string
+  resourceReadResult: StudioMcpResourceRead | null
+  resourceReadError: string
+  prompts: StudioMcpPromptList | null
+  promptsBusy: boolean
+  promptsError: string
+  promptsUnsupported: boolean
+  promptForm: {
+    name: string
+    description: string
+    arguments: StudioMcpPromptItem['arguments']
+    values: Record<string, string>
+  } | null
+  promptBusy: boolean
+  promptResult: StudioMcpPromptGet | null
+  promptError: string
+  promptUnsupported: boolean
+}
+
+function createMcpExtraState(serverId = ''): McpExtraState {
+  return {
+    serverId,
+    resources: null,
+    resourcesBusy: false,
+    resourcesError: '',
+    resourcesUnsupported: false,
+    resourceReadBusyUri: '',
+    resourceReadResult: null,
+    resourceReadError: '',
+    prompts: null,
+    promptsBusy: false,
+    promptsError: '',
+    promptsUnsupported: false,
+    promptForm: null,
+    promptBusy: false,
+    promptResult: null,
+    promptError: '',
+    promptUnsupported: false,
+  }
+}
+
 export default function LibraryPage() {
   const actions = useStudioActions()
   const activeTab = useStudio((s) => s.activeTab)
@@ -357,6 +416,7 @@ export default function LibraryPage() {
   const [mcpCredentialRef, setMcpCredentialRef] = useState('')
   const [mcpFormEnabled, setMcpFormEnabled] = useState(true)
   const [callState, setCallState] = useState<McpCallState | null>(null)
+  const [mcpExtra, setMcpExtra] = useState<McpExtraState>(() => createMcpExtraState())
 
   const loadSkills = useCallback(
     async (quiet = false) => {
@@ -527,6 +587,12 @@ export default function LibraryPage() {
       null,
     [filteredServers, selectedServerId],
   )
+
+  // Resource/prompt previews belong to one server identity; reset when the
+  // selection or the connection identity changes (never show another server's data).
+  useEffect(() => {
+    setMcpExtra(createMcpExtraState(selectedServer?.id ?? ''))
+  }, [selectedServer?.id, selectedServer?.connectionRevision])
 
   /* ------------------------------ navigation ------------------------------- */
 
@@ -1212,6 +1278,287 @@ export default function LibraryPage() {
         current ? { ...current, loading: false, error: errorText(caught) } : current,
       )
     }
+  }
+
+  /* ------------------------ MCP resources & prompts ----------------------- */
+
+  async function loadMcpResources(server: McpServerItem) {
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，资源读取已禁用。',
+        'warn',
+      )
+      return
+    }
+    if (mcpExtra.serverId === server.id && mcpExtra.resourcesBusy) return
+    const serverId = server.id
+    setMcpExtra((current) => ({
+      ...(current.serverId === serverId ? current : createMcpExtraState(serverId)),
+      serverId,
+      resourcesBusy: true,
+      resourcesError: '',
+      resourcesUnsupported: false,
+      resourceReadError: '',
+      resourceReadBusyUri: '',
+      resourceReadResult: null,
+    }))
+    try {
+      const data = await listStudioMcpResources(server.id, server.version)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              resourcesBusy: false,
+              resources: data,
+              resourcesError: '',
+              resourcesUnsupported: false,
+            }
+          : current,
+      )
+    } catch (caught) {
+      const message = errorText(caught)
+      const unsupported = isCapabilityUnsupported(caught)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              resourcesBusy: false,
+              resources: null,
+              resourcesError: message,
+              resourcesUnsupported: unsupported,
+            }
+          : current,
+      )
+      actions.showToast(
+        unsupported ? '服务器不支持资源' : '加载资源失败',
+        message,
+        unsupported ? 'warn' : 'error',
+      )
+      if ((caught as { status?: number }).status === 409) void loadMcp(true)
+    }
+  }
+
+  async function readMcpResourceFor(server: McpServerItem, uri: string) {
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，资源读取已禁用。',
+        'warn',
+      )
+      return
+    }
+    const serverId = server.id
+    if (mcpExtra.serverId === serverId && mcpExtra.resourceReadBusyUri) return
+    setMcpExtra((current) =>
+      current.serverId === serverId
+        ? { ...current, resourceReadBusyUri: uri, resourceReadError: '', resourceReadResult: null }
+        : {
+            ...createMcpExtraState(serverId),
+            resourceReadBusyUri: uri,
+          },
+    )
+    try {
+      const data = await readStudioMcpResource(server.id, server.version, uri)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              resourceReadBusyUri: '',
+              resourceReadResult: data,
+              resourceReadError: '',
+            }
+          : current,
+      )
+    } catch (caught) {
+      const message = errorText(caught)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              resourceReadBusyUri: '',
+              resourceReadResult: null,
+              resourceReadError: message,
+            }
+          : current,
+      )
+      actions.showToast('读取资源失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) void loadMcp(true)
+    }
+  }
+
+  async function loadMcpPrompts(server: McpServerItem) {
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，提示词读取已禁用。',
+        'warn',
+      )
+      return
+    }
+    if (mcpExtra.serverId === server.id && mcpExtra.promptsBusy) return
+    const serverId = server.id
+    setMcpExtra((current) => ({
+      ...(current.serverId === serverId ? current : createMcpExtraState(serverId)),
+      serverId,
+      promptsBusy: true,
+      promptsError: '',
+      promptsUnsupported: false,
+      promptForm: null,
+      promptResult: null,
+      promptError: '',
+      promptUnsupported: false,
+    }))
+    try {
+      const data = await listStudioMcpPrompts(server.id, server.version)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              promptsBusy: false,
+              prompts: data,
+              promptsError: '',
+              promptsUnsupported: false,
+            }
+          : current,
+      )
+    } catch (caught) {
+      const message = errorText(caught)
+      const unsupported = isCapabilityUnsupported(caught)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              promptsBusy: false,
+              prompts: null,
+              promptsError: message,
+              promptsUnsupported: unsupported,
+            }
+          : current,
+      )
+      actions.showToast(
+        unsupported ? '服务器不支持提示词' : '加载提示词失败',
+        message,
+        unsupported ? 'warn' : 'error',
+      )
+      if ((caught as { status?: number }).status === 409) void loadMcp(true)
+    }
+  }
+
+  async function fetchMcpPrompt(
+    server: McpServerItem,
+    explicitForm?: McpExtraState['promptForm'],
+  ) {
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，提示词读取已禁用。',
+        'warn',
+      )
+      return
+    }
+    const form = explicitForm ?? (mcpExtra.serverId === server.id ? mcpExtra.promptForm : null)
+    if (!form) return
+    const serverId = server.id
+    if (mcpExtra.serverId === serverId && mcpExtra.promptBusy) return
+    const missing = form.arguments.filter(
+      (arg) => arg.required && !(form.values[arg.name] ?? '').trim(),
+    )
+    if (missing.length > 0) {
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              promptError: `请填写必填参数：${missing.map((arg) => arg.name).join(', ')}`,
+              promptUnsupported: false,
+              promptResult: null,
+            }
+          : current,
+      )
+      return
+    }
+    const promptArguments = Object.fromEntries(
+      Object.entries(form.values)
+        .map(([key, value]) => [key, value.trim()] as const)
+        .filter(([, value]) => value.length > 0),
+    )
+    setMcpExtra((current) =>
+      current.serverId === serverId
+        ? {
+            ...current,
+            promptBusy: true,
+            promptError: '',
+            promptUnsupported: false,
+            promptResult: null,
+          }
+        : current,
+    )
+    try {
+      const data = await getStudioMcpPrompt(
+        server.id,
+        server.version,
+        form.name,
+        promptArguments,
+      )
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? { ...current, promptBusy: false, promptResult: data, promptError: '' }
+          : current,
+      )
+    } catch (caught) {
+      const message = errorText(caught)
+      const unsupported = isCapabilityUnsupported(caught)
+      setMcpExtra((current) =>
+        current.serverId === serverId
+          ? {
+              ...current,
+              promptBusy: false,
+              promptResult: null,
+              promptError: message,
+              promptUnsupported: unsupported,
+            }
+          : current,
+      )
+      actions.showToast(
+        unsupported ? '服务器不支持提示词' : '获取提示词失败',
+        message,
+        unsupported ? 'warn' : 'error',
+      )
+      if ((caught as { status?: number }).status === 409) void loadMcp(true)
+    }
+  }
+
+  function selectMcpPrompt(server: McpServerItem, prompt: StudioMcpPromptItem) {
+    if (!mcpEnabled) {
+      actions.showToast(
+        'MCP 客户端未接入',
+        '当前 mcpClient=false：仅保存配置，未接入会话工具，提示词读取已禁用。',
+        'warn',
+      )
+      return
+    }
+    const serverId = server.id
+    const form: NonNullable<McpExtraState['promptForm']> = {
+      name: prompt.name,
+      description: prompt.description,
+      arguments: prompt.arguments,
+      values: Object.fromEntries(prompt.arguments.map((arg) => [arg.name, ''])),
+    }
+    setMcpExtra((current) =>
+      current.serverId === serverId
+        ? {
+            ...current,
+            promptForm: form,
+            promptResult: null,
+            promptError: '',
+            promptUnsupported: false,
+          }
+        : {
+            ...createMcpExtraState(serverId),
+            promptForm: form,
+          },
+    )
+    if (prompt.arguments.length === 0) void fetchMcpPrompt(server, form)
   }
 
   /* -------------------------------- rendering ------------------------------ */
@@ -2048,6 +2395,15 @@ export default function LibraryPage() {
               ? '已连接'
               : '已配置 · 未接通'
     const activeCall = callState && callState.serverId === server.id ? callState : null
+    const extra = mcpExtra.serverId === server.id ? mcpExtra : createMcpExtraState(server.id)
+    const extraActionsDisabled = !server.enabled || !mcpEnabled || !!mcpBusy
+    const extraDisabledTitle = !mcpEnabled
+      ? '当前 mcpClient=false：仅保存配置，未接入会话工具'
+      : !server.enabled
+        ? '请先启用该 MCP 服务器'
+        : mcpBusy
+          ? '当前有 MCP 操作进行中'
+          : undefined
     return (
       <>
         <div className="lib-content">
@@ -2288,6 +2644,367 @@ export default function LibraryPage() {
                 )
               })
             )}
+          </div>
+
+          <div className="lib-section mcp-extra" aria-labelledby="mcp-extra-title">
+            <div className="between">
+              <h3 id="mcp-extra-title">
+                <FileText size={16} />
+                资源与提示词
+                <small>只读 · 不执行工具</small>
+              </h3>
+              <div className="mcp-extra-head-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void loadMcpResources(server)}
+                  disabled={
+                    extraActionsDisabled ||
+                    extra.resourcesBusy ||
+                    extra.resourceReadBusyUri !== ''
+                  }
+                  title={extraDisabledTitle}
+                >
+                  {extra.resourcesBusy ? (
+                    <Loader2 className="page-spin" size={14} />
+                  ) : (
+                    <FileText size={14} />
+                  )}
+                  {extra.resourcesBusy ? '加载中…' : '加载资源'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void loadMcpPrompts(server)}
+                  disabled={extraActionsDisabled || extra.promptsBusy || extra.promptBusy}
+                  title={extraDisabledTitle}
+                >
+                  {extra.promptsBusy ? (
+                    <Loader2 className="page-spin" size={14} />
+                  ) : (
+                    <MessageSquare size={14} />
+                  )}
+                  {extra.promptsBusy ? '加载中…' : '加载提示词'}
+                </button>
+              </div>
+            </div>
+            <p className="mcp-extra-hint">
+              通过同一受控 MCP 会话读取服务器声明的 resources / prompts；结果已脱敏并限制长度，不会调用任何工具。
+              服务器返回 Method not found 时会明确提示不支持。
+            </p>
+
+            {extra.resourcesError ? (
+              <p
+                className={`cat-notice ${extra.resourcesUnsupported ? '' : 'warn'}`}
+                role={extra.resourcesUnsupported ? 'status' : 'alert'}
+              >
+                {extra.resourcesUnsupported
+                  ? `该服务器不支持资源（resources）：${extra.resourcesError}`
+                  : `加载资源失败：${extra.resourcesError}`}
+              </p>
+            ) : null}
+            {extra.resources ? (
+              extra.resources.resources.length === 0 ? (
+                <p className="mcp-extra-empty">服务器未声明任何资源。</p>
+              ) : (
+                <div className="mcp-extra-list" role="list" aria-label="MCP 资源列表">
+                  {extra.resources.resources.map((resource, index) => (
+                    <div
+                      className="mcp-extra-row"
+                      role="listitem"
+                      key={`${resource.uri}-${index}`}
+                    >
+                      <div className="stack flex mcp-extra-row-main">
+                        <strong>{resource.name || resource.uri}</strong>
+                        <code>{resource.uri}</code>
+                        {resource.description ? <small>{resource.description}</small> : null}
+                        <small className="mcp-extra-meta">
+                          {resource.mimeType ? `MIME ${resource.mimeType}` : '未声明 MIME'}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void readMcpResourceFor(server, resource.uri)}
+                        disabled={
+                          extraActionsDisabled ||
+                          extra.resourceReadBusyUri !== '' ||
+                          extra.resourcesBusy
+                        }
+                        title={extraDisabledTitle}
+                        aria-label={`读取资源 ${resource.name || resource.uri}`}
+                      >
+                        {extra.resourceReadBusyUri === resource.uri ? (
+                          <Loader2 className="page-spin" size={14} />
+                        ) : (
+                          <Play size={13} />
+                        )}
+                        {extra.resourceReadBusyUri === resource.uri ? '读取中…' : '读取'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : null}
+            {extra.resources?.truncated ? (
+              <p className="mcp-extra-note" role="status">
+                资源数量超过安全上限，列表已截断（协议 {extra.resources.protocolVersion}）。
+              </p>
+            ) : null}
+            {extra.resourceReadError ? (
+              <p className="cat-notice warn" role="alert">
+                读取资源失败：{extra.resourceReadError}
+              </p>
+            ) : null}
+            {extra.resourceReadResult ? (
+              <div className="mcp-extra-result" aria-live="polite">
+                <div className="mcp-extra-result-head">
+                  <strong>资源内容</strong>
+                  <small>
+                    协议 {extra.resourceReadResult.protocolVersion}
+                    {extra.resourceReadResult.truncated ? ' · 内容已截断' : ''}
+                  </small>
+                </div>
+                {extra.resourceReadResult.contents.length === 0 ? (
+                  <p className="mcp-extra-empty">服务器返回了空的资源内容。</p>
+                ) : (
+                  extra.resourceReadResult.contents.map((content, index) => (
+                    <div className="mcp-extra-content" key={`${content.uri}-${index}`}>
+                      <div className="mcp-extra-content-meta">
+                        <code>{content.uri}</code>
+                        <small>
+                          {content.kind === 'blob' ? '二进制（Base64 预览）' : '文本'}
+                          {content.mimeType ? ` · ${content.mimeType}` : ''}
+                          {content.kind === 'blob' && typeof content.blobBytes === 'number'
+                            ? ` · ${content.blobBytes} 字节`
+                            : ''}
+                          {content.truncated ? ' · 已截断' : ''}
+                        </small>
+                      </div>
+                      <pre className="lib-source mcp-extra-pre">
+                        {content.kind === 'text'
+                          ? content.text ?? ''
+                          : content.blobPreview ?? ''}
+                      </pre>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : null}
+
+            {extra.promptsError ? (
+              <p
+                className={`cat-notice ${extra.promptsUnsupported ? '' : 'warn'}`}
+                role={extra.promptsUnsupported ? 'status' : 'alert'}
+              >
+                {extra.promptsUnsupported
+                  ? `该服务器不支持提示词（prompts）：${extra.promptsError}`
+                  : `加载提示词失败：${extra.promptsError}`}
+              </p>
+            ) : null}
+            {extra.prompts ? (
+              extra.prompts.prompts.length === 0 ? (
+                <p className="mcp-extra-empty">服务器未声明任何提示词。</p>
+              ) : (
+                <div
+                  className="mcp-extra-list mcp-extra-prompts"
+                  role="list"
+                  aria-label="MCP 提示词列表"
+                >
+                  {extra.prompts.prompts.map((prompt, index) => (
+                    <div className="mcp-extra-row" role="listitem" key={`${prompt.name}-${index}`}>
+                      <div className="stack flex mcp-extra-row-main">
+                        <strong>{prompt.name}</strong>
+                        {prompt.description ? <small>{prompt.description}</small> : null}
+                        <small className="mcp-extra-meta">
+                          {prompt.arguments.length > 0
+                            ? `参数：${prompt.arguments
+                                .map((arg) => `${arg.name}${arg.required ? '*' : ''}`)
+                                .join(', ')}`
+                            : '无参数'}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => selectMcpPrompt(server, prompt)}
+                        disabled={
+                          extraActionsDisabled || extra.promptsBusy || extra.promptBusy
+                        }
+                        title={extraDisabledTitle}
+                        aria-label={`查看提示词 ${prompt.name}`}
+                      >
+                        {extra.promptForm?.name === prompt.name && extra.promptBusy ? (
+                          <Loader2 className="page-spin" size={14} />
+                        ) : (
+                          <MessageSquare size={14} />
+                        )}
+                        {extra.promptForm?.name === prompt.name ? '已选择' : '查看'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : null}
+            {extra.prompts?.truncated ? (
+              <p className="mcp-extra-note" role="status">
+                提示词数量超过安全上限，列表已截断（协议 {extra.prompts.protocolVersion}）。
+              </p>
+            ) : null}
+
+            {extra.promptForm ? (
+              <div className="mcp-extra-prompt-form">
+                <div className="between">
+                  <h4>
+                    提示词 <code>{extra.promptForm.name}</code>
+                  </h4>
+                  <button
+                    type="button"
+                    className="icon"
+                    aria-label="关闭提示词面板"
+                    title="关闭提示词面板"
+                    onClick={() =>
+                      setMcpExtra((current) =>
+                        current.serverId === server.id
+                          ? {
+                              ...current,
+                              promptForm: null,
+                              promptError: '',
+                              promptResult: null,
+                              promptUnsupported: false,
+                            }
+                          : current,
+                      )
+                    }
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+                {extra.promptForm.description ? (
+                  <p className="mcp-extra-hint">{extra.promptForm.description}</p>
+                ) : null}
+                {extra.promptForm.arguments.length > 0 ? (
+                  <div className="mcp-extra-args">
+                    {extra.promptForm.arguments.map((arg) => (
+                      <label className="cat-field" key={arg.name}>
+                        <span>
+                          {arg.name}
+                          {arg.required ? ' *' : ''}
+                        </span>
+                        <input
+                          type="text"
+                          value={extra.promptForm?.values[arg.name] ?? ''}
+                          placeholder={arg.description || arg.name}
+                          disabled={extra.promptBusy}
+                          onChange={(event) => {
+                            const value = event.target.value
+                            setMcpExtra((current) => {
+                              if (current.serverId !== server.id || !current.promptForm) {
+                                return current
+                              }
+                              return {
+                                ...current,
+                                promptForm: {
+                                  ...current.promptForm,
+                                  values: { ...current.promptForm.values, [arg.name]: value },
+                                },
+                                promptError: '',
+                              }
+                            })
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="mcp-extra-prompt-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => void fetchMcpPrompt(server)}
+                    disabled={extraActionsDisabled || extra.promptBusy}
+                    title={extraDisabledTitle}
+                  >
+                    {extra.promptBusy ? (
+                      <Loader2 className="page-spin" size={14} />
+                    ) : (
+                      <Play size={14} />
+                    )}
+                    {extra.promptBusy ? '获取中…' : '获取提示词消息'}
+                  </button>
+                  <small className="page-inline-note">
+                    仅预览提示词消息，不会发送到会话或执行工具。
+                  </small>
+                </div>
+                {extra.promptError ? (
+                  <p
+                    className={`cat-notice ${extra.promptUnsupported ? '' : 'warn'}`}
+                    role={extra.promptUnsupported ? 'status' : 'alert'}
+                  >
+                    {extra.promptUnsupported
+                      ? `该服务器不支持提示词（prompts）：${extra.promptError}`
+                      : `获取提示词失败：${extra.promptError}`}
+                  </p>
+                ) : null}
+                {extra.promptResult ? (
+                  <div className="mcp-extra-result" aria-live="polite">
+                    <div className="mcp-extra-result-head">
+                      <strong>提示词消息</strong>
+                      <small>
+                        协议 {extra.promptResult.protocolVersion}
+                        {extra.promptResult.truncated ? ' · 内容已截断' : ''}
+                      </small>
+                    </div>
+                    {extra.promptResult.description ? (
+                      <p className="mcp-extra-hint">{extra.promptResult.description}</p>
+                    ) : null}
+                    {extra.promptResult.messages.length === 0 ? (
+                      <p className="mcp-extra-empty">服务器返回了空的提示词消息。</p>
+                    ) : (
+                      <div className="mcp-extra-messages">
+                        {extra.promptResult.messages.map((message, messageIndex) => (
+                          <div className="mcp-extra-message" key={messageIndex}>
+                            <div className="mcp-extra-message-role">
+                              <Pill tone={message.role === 'assistant' ? 'info' : 'muted'}>
+                                {message.role}
+                              </Pill>
+                              {message.truncated ? <small>消息已截断</small> : null}
+                            </div>
+                            {message.content.length === 0 ? (
+                              <small className="mcp-extra-meta">[空消息内容]</small>
+                            ) : (
+                              message.content.map((part, partIndex) => (
+                                <div className="mcp-extra-part" key={partIndex}>
+                                  {part.omitted ? (
+                                    <small className="mcp-extra-meta">
+                                      [非文本内容：{part.type}
+                                      {part.mimeType ? ` · ${part.mimeType}` : ''}
+                                      {part.uri ? ` · ${part.uri}` : ''}]
+                                    </small>
+                                  ) : (
+                                    <>
+                                      <small className="mcp-extra-meta">
+                                        {part.type}
+                                        {part.mimeType ? ` · ${part.mimeType}` : ''}
+                                        {part.uri ? ` · ${part.uri}` : ''}
+                                        {part.truncated ? ' · 已截断' : ''}
+                                      </small>
+                                      <pre className="lib-source mcp-extra-pre">
+                                        {part.text ?? ''}
+                                      </pre>
+                                    </>
+                                  )}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {activeCall ? (

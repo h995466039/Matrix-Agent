@@ -1039,3 +1039,255 @@ test('Orca import detects and imports MCP servers, SSH hosts, skills, bots and a
 
   assert.ok(fs.existsSync(profilePath))
 })
+
+test('Orca import maps additional common RRULE forms exactly and rejects unsupported schedules', async (context) => {
+  const root = makeTempDir('relay-orca-import-rrule-')
+  const appDataDir = path.join(root, 'AppData', 'Roaming')
+  const homeDir = path.join(root, 'home')
+  fs.mkdirSync(appDataDir, { recursive: true })
+  fs.mkdirSync(homeDir, { recursive: true })
+  const repoPath = createTempGitRepo(root, 'rrule-repo')
+  const makeAutomation = (
+    id: string,
+    name: string,
+    rrule: string,
+    runContext: Record<string, unknown> = { repoId: 'rrule-repo-id', hostId: 'local' },
+  ) => ({
+    id,
+    name,
+    prompt: `Run ${name}`,
+    agentId: 'codex',
+    projectId: 'rrule-project-id',
+    runContext,
+    rrule,
+    timezone: 'UTC',
+  })
+  const profilePath = createOrcaProfile(appDataDir, {
+    repos: [{ id: 'rrule-repo-id', path: repoPath, displayName: 'RRULE Repo', kind: 'git' }],
+    projects: [
+      {
+        id: 'rrule-project-id',
+        displayName: 'RRULE Repo',
+        sourceRepoIds: ['rrule-repo-id'],
+        kind: 'git',
+      },
+    ],
+    projectHostSetups: [
+      {
+        id: 'rrule-setup',
+        projectId: 'rrule-project-id',
+        hostId: 'local',
+        repoId: 'rrule-repo-id',
+        path: repoPath,
+        displayName: 'RRULE Repo',
+        kind: 'git',
+      },
+    ],
+    bots: [
+      {
+        id: 'bot-rrule',
+        name: 'RRULE Bot',
+        hostId: 'local',
+        folder: 'workspace/rrule',
+        agent: 'codex',
+        paused: false,
+      },
+    ],
+    automations: [
+      makeAutomation('rrule-daily-default', 'RRULE Daily Interval1', 'FREQ=DAILY;INTERVAL=1'),
+      makeAutomation(
+        'rrule-weekdays-default',
+        'RRULE Weekdays Interval1',
+        'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR',
+      ),
+      makeAutomation('rrule-weekly-mo', 'RRULE Weekly MO', 'FREQ=WEEKLY;BYDAY=MO'),
+      makeAutomation('rrule-hourly-default', 'RRULE Hourly Interval1', 'FREQ=HOURLY;INTERVAL=1'),
+      makeAutomation(
+        'rrule-daily-weekdays',
+        'RRULE Daily Weekdays',
+        'FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR',
+      ),
+      makeAutomation(
+        'rrule-daily-multi-hour',
+        'RRULE Daily Multi BYHOUR',
+        'FREQ=DAILY;BYHOUR=9,18',
+      ),
+      makeAutomation(
+        'rrule-hourly-multi-minute',
+        'RRULE Hourly Multi BYMINUTE',
+        'FREQ=HOURLY;BYMINUTE=5,35',
+      ),
+      makeAutomation(
+        'rrule-hourly-byhour',
+        'RRULE Hourly BYHOUR',
+        'FREQ=HOURLY;BYHOUR=10;BYMINUTE=0',
+      ),
+      makeAutomation(
+        'rrule-weekly-interval2',
+        'RRULE Weekly Interval2',
+        'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO',
+      ),
+      makeAutomation('rrule-yearly', 'RRULE Yearly', 'FREQ=YEARLY;BYHOUR=9'),
+      makeAutomation(
+        'rrule-until',
+        'RRULE Daily Until',
+        'FREQ=DAILY;UNTIL=20260101T000000Z',
+      ),
+      makeAutomation('rrule-weekend', 'RRULE Weekend', 'FREQ=WEEKLY;BYDAY=SA,SU'),
+      makeAutomation(
+        'rrule-remote-host',
+        'RRULE Remote Host',
+        'FREQ=DAILY;BYHOUR=9;BYMINUTE=0',
+        { repoId: 'rrule-repo-id', hostId: 'ssh-remote-1' },
+      ),
+    ],
+  })
+
+  const instance = await createTestApp(root, {
+    orcaAppDataDir: appDataDir,
+    orcaHomeDir: homeDir,
+  })
+  context.after(instance.close)
+  const { app } = instance
+  const get = async (url: string) => app.inject({ method: 'GET', url })
+  const post = async (url: string, payload: unknown, idempotencyKey: string) =>
+    app.inject({
+      method: 'POST',
+      url,
+      headers: { 'idempotency-key': idempotencyKey },
+      payload: payload as Record<string, unknown>,
+    })
+  const dataOf = (response: { statusCode: number; body: string; json: () => any }): any => {
+    assert.ok(response.statusCode < 400, response.body)
+    const body = response.json()
+    assert.equal(body.ok, true, response.body)
+    return body.data
+  }
+
+  const botCreated = dataOf(
+    await post(
+      '/api/v1/studio/profiles',
+      {
+        kind: 'bot',
+        name: 'RRULE Bot',
+        bio: 'Pre-created enabled bot for Orca RRULE import tests',
+        enabled: true,
+      },
+      'orca-rrule-bot-1',
+    ),
+  )
+  const botId = botCreated.item.id as string
+  assert.equal(botCreated.item.enabled, true)
+
+  const detected = dataOf(await get('/api/v1/studio/import/orca'))
+  const findAutomation = (name: string) =>
+    detected.automations.find((item: any) => item.name === name)
+
+  const expectedSupported: Array<{
+    name: string
+    schedule: string
+    at: string
+    weekday: number | null
+  }> = [
+    { name: 'RRULE Daily Interval1', schedule: 'daily', at: '09:00', weekday: null },
+    { name: 'RRULE Weekdays Interval1', schedule: 'weekdays', at: '09:00', weekday: null },
+    { name: 'RRULE Weekly MO', schedule: 'weekly', at: '09:00', weekday: 1 },
+    { name: 'RRULE Hourly Interval1', schedule: 'hourly', at: '00:00', weekday: null },
+    { name: 'RRULE Daily Weekdays', schedule: 'weekdays', at: '09:00', weekday: null },
+  ]
+  for (const expected of expectedSupported) {
+    const item = findAutomation(expected.name)
+    assert.ok(item, `missing automation ${expected.name}`)
+    assert.equal(item.schedule, expected.schedule, expected.name)
+    assert.equal(item.at, expected.at, expected.name)
+    assert.equal(item.weekday, expected.weekday, expected.name)
+    assert.equal(item.eligible, true, `${expected.name}: ${item.reason ?? ''}`)
+    assert.equal(item.ownerId, botId, expected.name)
+    assert.equal(item.ownerVersion, 1, expected.name)
+  }
+
+  const expectedUnsupported: Array<{ name: string; pattern: RegExp }> = [
+    { name: 'RRULE Daily Multi BYHOUR', pattern: /多个 BYHOUR/ },
+    { name: 'RRULE Hourly Multi BYMINUTE', pattern: /多个 BYMINUTE/ },
+    { name: 'RRULE Hourly BYHOUR', pattern: /HOURLY.*BYHOUR|BYHOUR.*HOURLY/ },
+    { name: 'RRULE Weekly Interval2', pattern: /间隔|INTERVAL/ },
+    { name: 'RRULE Yearly', pattern: /不支持的 RRULE 频率/ },
+    { name: 'RRULE Daily Until', pattern: /UNTIL|字段/ },
+    { name: 'RRULE Weekend', pattern: /每周多日|BYDAY/ },
+    { name: 'RRULE Remote Host', pattern: /远程主机/ },
+  ]
+  for (const expected of expectedUnsupported) {
+    const item = findAutomation(expected.name)
+    assert.ok(item, `missing automation ${expected.name}`)
+    assert.equal(item.eligible, false, expected.name)
+    assert.match(String(item.reason), expected.pattern, expected.name)
+  }
+  assert.equal(findAutomation('RRULE Daily Multi BYHOUR').schedule, null)
+  assert.equal(findAutomation('RRULE Hourly Multi BYMINUTE').schedule, null)
+  assert.equal(findAutomation('RRULE Hourly BYHOUR').schedule, null)
+  assert.equal(findAutomation('RRULE Weekly Interval2').schedule, null)
+  assert.equal(findAutomation('RRULE Yearly').schedule, null)
+  assert.equal(findAutomation('RRULE Daily Until').schedule, null)
+  assert.equal(findAutomation('RRULE Weekend').schedule, null)
+  assert.equal(findAutomation('RRULE Remote Host').schedule, 'daily')
+
+  const projectCandidate = detected.projects.find((item: any) => item.name === 'RRULE Repo')
+  assert.ok(projectCandidate)
+  const supportedCandidates = expectedSupported.map((expected) => findAutomation(expected.name))
+  const importResponse = await post(
+    '/api/v1/studio/import/orca',
+    {
+      projects: [{ id: projectCandidate.id }],
+      automations: supportedCandidates.map((item: any) => ({ id: item.id })),
+    },
+    'orca-rrule-import-1',
+  )
+  const imported = dataOf(importResponse)
+  assert.equal(imported.results.length, supportedCandidates.length + 1)
+  assert.deepEqual(
+    imported.results.map((item: any) => item.status),
+    Array(supportedCandidates.length + 1).fill('imported'),
+  )
+
+  const db = instance.services.db
+  const rows = db
+    .prepare('SELECT * FROM studio_automations ORDER BY name ASC')
+    .all() as Array<Record<string, unknown>>
+  assert.equal(rows.length, expectedSupported.length)
+  for (const expected of expectedSupported) {
+    const row = rows.find((entry) => entry.name === expected.name)
+    assert.ok(row, `missing imported automation row ${expected.name}`)
+    assert.equal(row.schedule, expected.schedule, expected.name)
+    assert.equal(row.at_time, expected.at, expected.name)
+    assert.equal(row.weekday, expected.weekday, expected.name)
+    assert.equal(Number(row.enabled), 0, expected.name)
+    assert.deepEqual(JSON.parse(String(row.owner_json)), {
+      kind: 'bot',
+      id: botId,
+      version: 1,
+    })
+  }
+
+  const rejectedResponse = await post(
+    '/api/v1/studio/import/orca',
+    {
+      automations: ['RRULE Daily Multi BYHOUR', 'RRULE Remote Host'].map((name) => ({
+        id: findAutomation(name).id,
+      })),
+    },
+    'orca-rrule-import-rejected-1',
+  )
+  const rejected = dataOf(rejectedResponse)
+  assert.equal(rejected.results.length, 2)
+  assert.deepEqual(
+    rejected.results.map((item: any) => item.status),
+    ['failed', 'failed'],
+  )
+  assert.match(String(rejected.results[0].message), /多个 BYHOUR/)
+  assert.match(String(rejected.results[1].message), /远程主机/)
+  assert.equal(
+    Number(db.prepare('SELECT COUNT(*) AS count FROM studio_automations').get()!.count),
+    expectedSupported.length,
+  )
+  assert.ok(fs.existsSync(profilePath))
+})

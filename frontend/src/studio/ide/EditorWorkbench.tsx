@@ -53,15 +53,21 @@ import {
 import {
   createWorkspaceEntry,
   deleteWorkspaceEntry,
+  getWorkspaceLspStatus,
   listWorkspaceTree,
   readWorkspaceFile,
   renameWorkspaceEntry,
+  requestWorkspaceLsp,
   saveWorkspaceFile,
   searchWorkspaceFiles,
+  syncWorkspaceLspDiagnostics,
   workspaceErrorInfo,
   type WorkspaceEntry,
   type WorkspaceErrorInfo,
   type WorkspaceInfo,
+  type WorkspaceLspDiagnostic,
+  type WorkspaceLspLanguage,
+  type WorkspaceLspStatus,
   type WorkspaceSearchItem,
 } from './workspaceApi'
 import {
@@ -489,6 +495,136 @@ interface MarkerSummary {
 }
 
 const EMPTY_MARKERS: MarkerSummary = { errors: 0, warnings: 0, infos: 0 }
+
+const LSP_MARKER_OWNER = 'matrix-studio-lsp'
+const EXTERNAL_LSP_LANGUAGES: readonly WorkspaceLspLanguage[] = [
+  'python',
+  'go',
+  'rust',
+  'typescript',
+  'javascript',
+]
+const LSP_LANGUAGE_LABELS: Record<WorkspaceLspLanguage, string> = {
+  python: 'Python',
+  go: 'Go',
+  rust: 'Rust',
+  typescript: 'TypeScript',
+  javascript: 'JavaScript',
+}
+const BUILTIN_LANGUAGE_LABELS: Record<string, string> = {
+  typescript: 'TypeScript',
+  javascript: 'JavaScript',
+  json: 'JSON',
+  css: 'CSS',
+  scss: 'SCSS',
+  less: 'LESS',
+  html: 'HTML',
+}
+
+interface LspProviderContext {
+  conversationId: string
+  projectId: string | null
+  activePath: string | null
+  content: string
+  language: WorkspaceLspLanguage | null
+  available: boolean
+  modelUri: string | null
+}
+
+interface LspPillState {
+  tone: 'is-available' | 'is-pending' | 'is-unavailable' | 'is-warn' | 'is-builtin'
+  label: string
+  title: string
+}
+
+interface LspDiagState {
+  key: string
+  phase: 'syncing' | 'ready' | 'timeout' | 'error'
+  detail: string | null
+}
+
+function lspLanguageForIdePath(filePath: string): WorkspaceLspLanguage | null {
+  const language = languageForPath(filePath)
+  if (
+    language === 'python' ||
+    language === 'go' ||
+    language === 'rust' ||
+    language === 'typescript' ||
+    language === 'javascript'
+  ) {
+    return language
+  }
+  return null
+}
+
+function monacoCompletionKind(
+  monaco: Monaco,
+  kind: string | null,
+): MonacoApi.languages.CompletionItemKind {
+  const kinds = monaco.languages.CompletionItemKind
+  switch (kind) {
+    case 'method':
+      return kinds.Method
+    case 'function':
+      return kinds.Function
+    case 'constructor':
+      return kinds.Constructor
+    case 'field':
+      return kinds.Field
+    case 'variable':
+      return kinds.Variable
+    case 'class':
+      return kinds.Class
+    case 'struct':
+      return kinds.Struct
+    case 'interface':
+      return kinds.Interface
+    case 'module':
+      return kinds.Module
+    case 'property':
+      return kinds.Property
+    case 'event':
+      return kinds.Event
+    case 'operator':
+      return kinds.Operator
+    case 'unit':
+      return kinds.Unit
+    case 'value':
+      return kinds.Value
+    case 'constant':
+      return kinds.Constant
+    case 'enum':
+      return kinds.Enum
+    case 'enumMember':
+      return kinds.EnumMember
+    case 'keyword':
+      return kinds.Keyword
+    case 'snippet':
+      return kinds.Snippet
+    case 'color':
+      return kinds.Color
+    case 'file':
+      return kinds.File
+    case 'reference':
+      return kinds.Reference
+    case 'folder':
+      return kinds.Folder
+    case 'typeParameter':
+      return kinds.TypeParameter
+    default:
+      return kinds.Text
+  }
+}
+
+function monacoSeverityFor(
+  monaco: Monaco,
+  severity: WorkspaceLspDiagnostic['severity'],
+): MonacoApi.MarkerSeverity {
+  if (severity === 'error') return monaco.MarkerSeverity.Error
+  if (severity === 'warning') return monaco.MarkerSeverity.Warning
+  if (severity === 'info') return monaco.MarkerSeverity.Info
+  return monaco.MarkerSeverity.Hint
+}
 
 const FORMATTABLE_LANGUAGES = new Set([
   'typescript',
@@ -1196,6 +1332,12 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [viewModes, setViewModes] = useState<Record<string, IdeViewMode>>({})
+  const [lspStatus, setLspStatus] = useState<WorkspaceLspStatus | null>(null)
+  const [lspStatusError, setLspStatusError] = useState<string | null>(null)
+  const [lspStatusLoading, setLspStatusLoading] = useState(false)
+  const [lspRefreshNonce, setLspRefreshNonce] = useState(0)
+  const [lspRuntimeError, setLspRuntimeError] = useState<string | null>(null)
+  const [lspDiagState, setLspDiagState] = useState<LspDiagState | null>(null)
 
   const projectStatesRef = useRef(projectStates)
   projectStatesRef.current = projectStates
@@ -1211,6 +1353,10 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   const formatRef = useRef<() => void>(() => {})
   const editorRef = useRef<MonacoApi.editor.IStandaloneCodeEditor | null>(null)
   const monacoRef = useRef<Monaco | null>(null)
+  const lspStatusSeqRef = useRef(0)
+  const lspDiagSeqRef = useRef(0)
+  const lspContextRef = useRef<LspProviderContext | null>(null)
+  const openLspTargetRef = useRef<(pid: string, path: string) => void>(() => {})
 
   const refreshMarkers = useCallback(() => {
     const editor = editorRef.current
@@ -1990,6 +2136,307 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
     [projectState],
   )
 
+  const activeTabPath = activeTab?.path ?? null
+  const activeTabContent = activeTab?.content ?? ''
+  const activeTabLoading = activeTab?.loading ?? false
+  const activeLspLanguage = activeTab ? lspLanguageForIdePath(activeTab.path) : null
+  const activeLspInfo = activeLspLanguage ? lspStatus?.languages[activeLspLanguage] ?? null : null
+  const activeLspAvailable = activeLspInfo?.available === true
+  const activeTabModelPath =
+    projectId && activeTabPath ? modelPathFor(projectId, activeTabPath) : null
+  const lspDiagKey = projectId && activeTabPath ? `${projectId}\u0000${activeTabPath}` : ''
+  const refreshLsp = useCallback(() => setLspRefreshNonce((n) => n + 1), [])
+
+  openLspTargetRef.current = (pid: string, targetPath: string) => {
+    void openFile(pid, targetPath)
+  }
+
+  lspContextRef.current = {
+    conversationId,
+    projectId: projectId ?? null,
+    activePath: activeTabPath,
+    content: activeTabContent,
+    language: activeLspLanguage,
+    available: activeLspAvailable,
+    modelUri: activeTabModelPath,
+  }
+
+  // Query real local language server availability for the selected project.
+  useEffect(() => {
+    if (!projectId) {
+      lspStatusSeqRef.current += 1
+      setLspStatus(null)
+      setLspStatusError(null)
+      setLspStatusLoading(false)
+      setLspRuntimeError(null)
+      setLspDiagState(null)
+      return
+    }
+    const seq = ++lspStatusSeqRef.current
+    let alive = true
+    setLspStatus(null)
+    setLspStatusError(null)
+    setLspStatusLoading(true)
+    setLspRuntimeError(null)
+    void getWorkspaceLspStatus(conversationId, projectId)
+      .then((result) => {
+        if (!alive || seq !== lspStatusSeqRef.current) return
+        setLspStatus(result)
+        setLspStatusLoading(false)
+      })
+      .catch((error: unknown) => {
+        if (!alive || seq !== lspStatusSeqRef.current) return
+        const info = workspaceErrorInfo(error)
+        setLspStatus(null)
+        setLspStatusError(info.message)
+        setLspStatusLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [conversationId, projectId, lspRefreshNonce])
+
+  // Register Monaco providers backed by the workspace LSP bridge. Handlers read
+  // the latest editor context from a ref and return nothing when unavailable,
+  // so Monaco's built-in TS/JS/JSON/CSS services keep working unchanged.
+  useEffect(() => {
+    if (!runtime) return
+    const monaco = runtime.monaco
+    let disposed = false
+    const reportError = (error: unknown) => {
+      if (disposed) return
+      setLspRuntimeError(workspaceErrorInfo(error).message)
+    }
+    const contextForModel = (model: MonacoApi.editor.ITextModel): LspProviderContext | null => {
+      const context = lspContextRef.current
+      if (!context || !context.projectId || !context.activePath || !context.language || !context.available) {
+        return null
+      }
+      if (!context.modelUri || context.modelUri !== model.uri.toString()) return null
+      return context
+    }
+    const disposables: Array<{ dispose: () => void }> = []
+    for (const language of EXTERNAL_LSP_LANGUAGES) {
+      disposables.push(
+        monaco.languages.registerCompletionItemProvider(language, {
+          triggerCharacters: ['.'],
+          provideCompletionItems: async (model, position, _context, token) => {
+            const ctx = contextForModel(model)
+            if (!ctx || token.isCancellationRequested) return { suggestions: [] }
+            const pid = ctx.projectId
+            const filePath = ctx.activePath
+            const docLanguage = ctx.language
+            if (!pid || !filePath || !docLanguage) return { suggestions: [] }
+            try {
+              const result = await requestWorkspaceLsp(ctx.conversationId, {
+                projectId: pid,
+                path: filePath,
+                content: ctx.content,
+                language: docLanguage,
+                method: 'completion',
+                position: { line: position.lineNumber - 1, character: position.column - 1 },
+              })
+              if (token.isCancellationRequested || result.method !== 'completion') {
+                return { suggestions: [] }
+              }
+              const word = model.getWordUntilPosition(position)
+              const range = new monaco.Range(
+                position.lineNumber,
+                Math.max(1, position.column - word.word.length),
+                position.lineNumber,
+                position.column,
+              )
+              return {
+                incomplete: result.isIncomplete,
+                suggestions: result.items.map((item, index) => ({
+                  label: item.label,
+                  kind: monacoCompletionKind(monaco, item.kind),
+                  insertText: item.insertText ?? item.label,
+                  ...(item.detail ? { detail: item.detail } : {}),
+                  ...(item.documentation ? { documentation: item.documentation } : {}),
+                  range,
+                  sortText: String(index).padStart(4, '0'),
+                })),
+              }
+            } catch (error) {
+              if (!token.isCancellationRequested) reportError(error)
+              return { suggestions: [] }
+            }
+          },
+        }),
+      )
+      disposables.push(
+        monaco.languages.registerHoverProvider(language, {
+          provideHover: async (model, position, token) => {
+            const ctx = contextForModel(model)
+            if (!ctx || token.isCancellationRequested) return null
+            const pid = ctx.projectId
+            const filePath = ctx.activePath
+            const docLanguage = ctx.language
+            if (!pid || !filePath || !docLanguage) return null
+            try {
+              const result = await requestWorkspaceLsp(ctx.conversationId, {
+                projectId: pid,
+                path: filePath,
+                content: ctx.content,
+                language: docLanguage,
+                method: 'hover',
+                position: { line: position.lineNumber - 1, character: position.column - 1 },
+              })
+              if (token.isCancellationRequested || result.method !== 'hover' || !result.hover) return null
+              const range = result.hover.range
+                ? new monaco.Range(
+                    result.hover.range.startLine,
+                    result.hover.range.startColumn,
+                    result.hover.range.endLine,
+                    result.hover.range.endColumn,
+                  )
+                : undefined
+              return {
+                contents: [{ value: result.hover.contents }],
+                ...(range ? { range } : {}),
+              }
+            } catch (error) {
+              if (!token.isCancellationRequested) reportError(error)
+              return null
+            }
+          },
+        }),
+      )
+      disposables.push(
+        monaco.languages.registerDefinitionProvider(language, {
+          provideDefinition: async (model, position, token) => {
+            const ctx = contextForModel(model)
+            if (!ctx || token.isCancellationRequested) return null
+            const pid = ctx.projectId
+            const filePath = ctx.activePath
+            const docLanguage = ctx.language
+            if (!pid || !filePath || !docLanguage) return null
+            try {
+              const result = await requestWorkspaceLsp(ctx.conversationId, {
+                projectId: pid,
+                path: filePath,
+                content: ctx.content,
+                language: docLanguage,
+                method: 'definition',
+                position: { line: position.lineNumber - 1, character: position.column - 1 },
+              })
+              if (token.isCancellationRequested || result.method !== 'definition') return null
+              const opened = new Set<string>()
+              const locations: MonacoApi.languages.Location[] = []
+              for (const location of result.locations) {
+                if (!location.path) continue
+                const targetUri = monaco.Uri.parse(modelPathFor(pid, location.path))
+                if (location.path !== filePath && !opened.has(location.path)) {
+                  opened.add(location.path)
+                  openLspTargetRef.current(pid, location.path)
+                }
+                locations.push({
+                  uri: targetUri,
+                  range: new monaco.Range(
+                    location.line,
+                    location.column,
+                    location.endLine,
+                    location.endColumn,
+                  ),
+                })
+              }
+              return locations.length > 0 ? locations : null
+            } catch (error) {
+              if (!token.isCancellationRequested) reportError(error)
+              return null
+            }
+          },
+        }),
+      )
+    }
+    return () => {
+      disposed = true
+      for (const disposable of disposables) disposable.dispose()
+    }
+  }, [runtime])
+
+  // Debounced diagnostics sync for the active file; stale requests are ignored.
+  useEffect(() => {
+    if (!runtime || !projectId || !activeTabPath || activeTabLoading || !activeLspLanguage) return
+    const monaco = runtime.monaco
+    const modelUri = monaco.Uri.parse(activeTabModelPath ?? modelPathFor(projectId, activeTabPath))
+    const seq = ++lspDiagSeqRef.current
+    if (!activeLspAvailable) {
+      const existing = monaco.editor.getModel(modelUri)
+      if (existing) monaco.editor.setModelMarkers(existing, LSP_MARKER_OWNER, [])
+      setLspDiagState(null)
+      return
+    }
+    let cancelled = false
+    let timer = 0
+    let attempts = 0
+    const run = () => {
+      if (cancelled || seq !== lspDiagSeqRef.current) return
+      const editorModel = editorRef.current?.getModel()
+      const model =
+        editorModel && editorModel.uri.toString() === modelUri.toString()
+          ? editorModel
+          : monaco.editor.getModel(modelUri)
+      if (!model) {
+        attempts += 1
+        if (attempts < 6) timer = window.setTimeout(run, 120)
+        return
+      }
+      setLspDiagState({ key: lspDiagKey, phase: 'syncing', detail: null })
+      void syncWorkspaceLspDiagnostics(conversationId, {
+        projectId,
+        path: activeTabPath,
+        content: activeTabContent,
+        language: activeLspLanguage,
+      })
+        .then((result) => {
+          if (cancelled || seq !== lspDiagSeqRef.current) return
+          const nextMarkers = result.diagnostics.map((diagnostic) => ({
+            startLineNumber: diagnostic.line,
+            startColumn: diagnostic.column,
+            endLineNumber: Math.max(diagnostic.endLine, diagnostic.line),
+            endColumn: Math.max(diagnostic.endColumn, diagnostic.column),
+            message: diagnostic.message,
+            severity: monacoSeverityFor(monaco, diagnostic.severity),
+            source: diagnostic.source ?? result.server,
+            ...(diagnostic.code !== null ? { code: String(diagnostic.code) } : {}),
+          }))
+          monaco.editor.setModelMarkers(model, LSP_MARKER_OWNER, nextMarkers)
+          setLspRuntimeError(null)
+          setLspDiagState({
+            key: lspDiagKey,
+            phase: result.timedOut ? 'timeout' : 'ready',
+            detail: result.timedOut ? '语言服务器诊断超时' : null,
+          })
+        })
+        .catch((error: unknown) => {
+          if (cancelled || seq !== lspDiagSeqRef.current) return
+          monaco.editor.setModelMarkers(model, LSP_MARKER_OWNER, [])
+          const info = workspaceErrorInfo(error)
+          setLspRuntimeError(info.message)
+          setLspDiagState({ key: lspDiagKey, phase: 'error', detail: info.message })
+        })
+    }
+    timer = window.setTimeout(run, 350)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [
+    conversationId,
+    projectId,
+    activeTabPath,
+    activeTabContent,
+    activeTabLoading,
+    activeLspLanguage,
+    activeLspAvailable,
+    activeTabModelPath,
+    lspDiagKey,
+    runtime,
+    lspRefreshNonce,
+  ])
+
   // Keep the latest save actions available to keyboard shortcuts and Monaco
   // commands without re-registering them on every keystroke.
   saveRef.current = () => {
@@ -2164,6 +2611,84 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
   )
   const monacoTheme = theme === 'light' ? 'matrix-light' : 'matrix-dark'
   const pathSegments = activeTab ? activeTab.path.split('/') : []
+  const lspPill: LspPillState | null = (() => {
+    if (!activeTab || activeTab.loading) return null
+    if (activeLspLanguage) {
+      const label = LSP_LANGUAGE_LABELS[activeLspLanguage]
+      const builtinTs = activeLspLanguage === 'typescript' || activeLspLanguage === 'javascript'
+      if (lspStatusLoading && !lspStatus) {
+        return {
+          tone: 'is-pending',
+          label: `LSP: ${label} 检测中`,
+          title: `正在检测本地 ${label} 语言服务器…`,
+        }
+      }
+      if (lspStatusError || (!lspStatus && !lspStatusLoading)) {
+        return {
+          tone: builtinTs ? 'is-builtin' : 'is-unavailable',
+          label: builtinTs ? `LSP: ${label} 内置` : `LSP: ${label} 状态未知`,
+          title: lspStatusError
+            ? `无法读取语言服务器状态：${lspStatusError}${builtinTs ? '（Monaco 内置 TS/JS 仍可用）' : '（编辑与保存不受影响）'}`
+            : '无法读取语言服务器状态。',
+        }
+      }
+      const info = activeLspInfo
+      if (!info) {
+        return {
+          tone: 'is-pending',
+          label: `LSP: ${label} 检测中`,
+          title: `正在检测本地 ${label} 语言服务器…`,
+        }
+      }
+      if (!info.available) {
+        const reasonText = info.reason === 'invalid_override' ? '配置无效' : '未安装'
+        if (builtinTs) {
+          return {
+            tone: 'is-builtin',
+            label: `LSP: ${label} 内置`,
+            title: `未启用外部 ${label} 语言服务器（${reasonText}）；Monaco 内置 TS/JS 服务仍提供诊断、补全、悬停与跳转定义，编辑与保存不受影响。`,
+          }
+        }
+        return {
+          tone: 'is-unavailable',
+          label: `LSP: ${label} ${reasonText}`,
+          title:
+            info.reason === 'invalid_override'
+              ? `环境变量覆盖的 ${label} 命令格式无效；编辑与保存不受影响，补全/悬停/跳转定义不可用。`
+              : `未在本地检测到 ${label} 语言服务器；编辑与保存不受影响，补全/悬停/跳转定义不可用。`,
+        }
+      }
+      const diagTimedOut = lspDiagState?.key === lspDiagKey && lspDiagState.phase === 'timeout'
+      const runtimeFailed = Boolean(lspRuntimeError)
+      const suffix = runtimeFailed ? ' · 请求失败' : diagTimedOut ? ' · 诊断超时' : ''
+      const versionText = info.version ? ` v${info.version}` : ''
+      const titleParts = [
+        `本地服务器：${info.serverName ?? info.command ?? label}${versionText}`,
+        info.session?.pid ? `PID ${info.session.pid}` : '尚未启动会话',
+        builtinTs ? 'Monaco 内置 TS/JS 同时可用' : null,
+        '诊断随内容变化防抖同步；补全 / 悬停 / 转到定义由本地语言服务器提供',
+        runtimeFailed && lspRuntimeError ? `最近错误：${lspRuntimeError}` : null,
+      ].filter((part): part is string => Boolean(part))
+      return {
+        tone: runtimeFailed || diagTimedOut ? 'is-warn' : 'is-available',
+        label: `LSP: ${label} 可用${suffix}`,
+        title: titleParts.join(' · '),
+      }
+    }
+    const builtin = BUILTIN_LANGUAGE_LABELS[fileLanguage]
+    if (builtin) {
+      return {
+        tone: 'is-builtin',
+        label: `LSP: ${builtin} 内置`,
+        title: '由 Monaco 本地 worker 提供诊断、补全、悬停与跳转定义。',
+      }
+    }
+    return {
+      tone: 'is-unavailable',
+      label: 'LSP: 未启用',
+      title: '当前文件类型没有可用的语言服务；编辑与保存不受影响。',
+    }
+  })()
 
   if (projects.length === 0) {
     return (
@@ -2860,6 +3385,29 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
                 <span className="ide-status__optional">{fileLanguage}</span>
               </>
             ) : null}
+            {activeTab && !activeTab.loading && lspPill ? (
+              <span className={`ide-lsp-pill ${lspPill.tone}`} title={lspPill.title}>
+                <span className="ide-lsp-pill__dot" aria-hidden="true" />
+                <span className="ide-lsp-pill__label">{lspPill.label}</span>
+                {activeLspAvailable && lspDiagState?.key === lspDiagKey && lspDiagState.phase === 'syncing' ? (
+                  <LoaderCircle size={11} className="mt-spin" aria-hidden="true" />
+                ) : null}
+                <button
+                  type="button"
+                  className="ide-lsp-pill__refresh"
+                  onClick={refreshLsp}
+                  disabled={lspStatusLoading || !projectId}
+                  aria-label="刷新语言服务器状态"
+                  title="刷新语言服务器状态"
+                >
+                  <RefreshCw
+                    size={11}
+                    className={lspStatusLoading ? 'mt-spin' : undefined}
+                    aria-hidden="true"
+                  />
+                </button>
+              </span>
+            ) : null}
             {activeTab && !activeTab.loading ? (
               <span
                 className="ide-markers"
@@ -3026,7 +3574,7 @@ function EditorPanel({ conversationId }: { conversationId: string }) {
               ))}
             </dl>
             <p className="ide-modal__text">
-              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。
+              TypeScript/JavaScript、JSON、CSS 与 HTML 使用 Monaco 本地 worker 提供实时诊断、补全、悬停与跳转定义；所有代码都在本机浏览器内处理，不会上传到外部语言服务。Python、Go、Rust（以及已安装时的 TypeScript/JavaScript）可通过本机语言服务器（pyright-langserver/pylsp、gopls、rust-analyzer、typescript-language-server）提供真实诊断、补全、悬停与转到定义；未安装时不会伪造结果，也不影响编辑与保存。
             </p>
             <div className="ide-modal__actions">
               <button type="button" className="mt-btn mt-primary" onClick={() => setHelpOpen(false)}>

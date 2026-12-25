@@ -154,6 +154,56 @@ function count(db: RelayDatabase, sql: string, ...params: Array<string | number>
   return Number(row.count)
 }
 
+function gitText(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+function gitWorktrees(repoPath: string): Array<{ path: string; branch: string | null }> {
+  const output = execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: repoPath,
+    encoding: 'utf8',
+  })
+  const entries: Array<{ path: string; branch: string | null }> = []
+  let current: { path?: string; branch?: string | null } | null = null
+  const flush = () => {
+    if (current?.path) entries.push({ path: path.resolve(current.path), branch: current.branch ?? null })
+    current = null
+  }
+  for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
+    if (!line.trim()) {
+      flush()
+      continue
+    }
+    if (!current) current = {}
+    if (line.startsWith('worktree ')) current.path = line.slice('worktree '.length).trim()
+    else if (line.startsWith('branch ')) {
+      current.branch = line.slice('branch '.length).trim().replace(/^refs\/heads\//, '')
+    }
+  }
+  flush()
+  return entries
+}
+
+function gitRefs(repoPath: string): string[] {
+  return gitText(repoPath, ['for-each-ref', '--format=%(refname)'])
+    .split(/\r?\n/)
+    .filter(Boolean)
+}
+
+function pathKey(value: string): string {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function samePathValue(left: string, right: string): boolean {
+  return pathKey(left) === pathKey(right)
+}
+
+function insideDir(parent: string, child: string): boolean {
+  const relative = path.relative(path.resolve(parent), path.resolve(child))
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
 test('ensureStudioSpaceSchema creates P1 tables and columns idempotently', () => {
   const db = new RelayDatabase(':memory:')
   try {
@@ -163,6 +213,7 @@ test('ensureStudioSpaceSchema creates P1 tables and columns idempotently', () =>
       'studio_spaces',
       'studio_space_members',
       'studio_conversation_spaces',
+      'studio_space_worktrees',
       'studio_forks',
     ]) {
       assert.ok(
@@ -197,6 +248,14 @@ test('ensureStudioSpaceSchema creates P1 tables and columns idempotently', () =>
       'exchange_dir',
       'created_at',
       'updated_at',
+    ])
+    assert.deepEqual(columns('studio_space_worktrees'), [
+      'space_id',
+      'project_id',
+      'worktree_path',
+      'branch',
+      'base_commit',
+      'created_at',
     ])
     assert.deepEqual(columns('studio_forks'), [
       'conversation_id',
@@ -1022,8 +1081,8 @@ test('DELETE /studio/spaces refuses while bound then archives without mutating c
   assert.equal(deleteMissing.json().error.code, 'RESOURCE_NOT_FOUND')
 })
 
-test('POST forks is explicitly rejected until independent worktrees exist and never mutates the source', async context => {
-  const { root, instance, app, db } = await setup('relay-studio-forks-disabled-')
+test('POST forks creates real independent worktrees per member, stores them, and leaves source data intact', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-forks-real-')
   context.after(instance.close)
 
   const orders = await registerRepo(app, root, 'ORDERS')
@@ -1033,9 +1092,11 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
     exchangeParentDir: path.join(root, 'exchange-root'),
     members: [
       member(orders.id, { ...AGENT_TARGET }, 'base'),
-      member(pay.id, { ...ENGINE_TARGET }, 'base'),
+      member(pay.id, { ...ENGINE_TARGET }, 'space'),
     ],
   })
+  const paySpaceWorktree = space.members.find((entry: any) => entry.projectId === pay.id)?.worktree
+  assert.ok(paySpaceWorktree?.worktreePath)
   const source = await createEmptyStudio(app, { title: '订单排查' })
   const bound = await putSpace(app, source.id, {
     expectedConversationRevision: 0,
@@ -1082,8 +1143,8 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
   const ordersMember = sourceMembers.find((entry) => entry.project_id === orders.id)
   assert.ok(ordersMember)
 
-  // An active harness binding points at an existing worktree-like path; the
-  // rejected fork must not record or reuse it in a new conversation.
+  // An active harness binding points at a non-existent worktree; the fork must
+  // create real worktrees elsewhere and never reuse or record that path.
   const fakeWorktree = path.join(root, 'worktrees', 'orders-fork-src')
   const now = new Date().toISOString()
   db.prepare(
@@ -1105,23 +1166,28 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
     now,
   )
 
-  const gitSnapshot = () => ({
-    worktrees: execFileSync('git', ['worktree', 'list', '--porcelain'], {
-      cwd: orders.path,
-      encoding: 'utf8',
-    }),
-    refs: execFileSync('git', ['for-each-ref', '--format=%(refname) %(objectname)'], {
-      cwd: orders.path,
-      encoding: 'utf8',
-    }),
-  })
-  const beforeGit = gitSnapshot()
+  const projectRow = (projectId: string) =>
+    db.prepare('SELECT path, worktree_root FROM projects WHERE id = ?').get(projectId) as {
+      path: string
+      worktree_root: string
+    }
+  const ordersRepo = projectRow(orders.id)
+  const payRepo = projectRow(pay.id)
+  const ordersHead = gitText(orders.path, ['rev-parse', 'HEAD'])
+  const payHead = gitText(pay.path, ['rev-parse', 'HEAD'])
+  const ordersMainStatusBefore = gitText(orders.path, ['status', '--porcelain=v1'])
+  const payMainStatusBefore = gitText(pay.path, ['status', '--porcelain=v1'])
   const beforeConversation = db
     .prepare('SELECT * FROM work_conversations WHERE id = ?')
     .get(source.id)
   const beforeItems = db
     .prepare(
       'SELECT * FROM work_conversation_items WHERE work_conversation_id = ? ORDER BY seq ASC',
+    )
+    .all(source.id)
+  const beforeMembers = db
+    .prepare(
+      'SELECT * FROM work_conversation_members WHERE work_conversation_id = ? ORDER BY created_at ASC, rowid ASC',
     )
     .all(source.id)
   const beforeBinding = db
@@ -1151,27 +1217,77 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
   assert.equal(zeroSeq.statusCode, 400, zeroSeq.body)
   assert.equal(zeroSeq.json().error.code, 'VALIDATION_ERROR')
 
-  const forkAResponse = await forkConversation(
+  const tooFar = await forkConversation(app, source.id, {
+    expectedConversationRevision: sourceRevision,
+    throughSeq: 99,
+  })
+  assert.equal(tooFar.statusCode, 400, tooFar.body)
+  assert.equal(tooFar.json().error.code, 'VALIDATION_ERROR')
+
+  const forkKey = key('fork-real')
+  const forkResponse = await forkConversation(
     app,
     source.id,
     { expectedConversationRevision: sourceRevision, throughSeq: 2 },
-    key('fork-disabled'),
+    forkKey,
   )
-  assert.equal(forkAResponse.statusCode, 422, forkAResponse.body)
-  const forkError = forkAResponse.json().error
-  assert.equal(forkError.code, 'STUDIO_FEATURE_DISABLED')
-  assert.equal(forkError.details.feature, 'fork')
-  assert.equal(forkError.details.operation, 'forkConversation')
-  assert.equal(forkError.details.worktreeImplemented, false)
+  assert.equal(forkResponse.statusCode, 201, forkResponse.body)
+  const forkData = forkResponse.json().data
+  const forkId = forkData.conversation.id as string
+  assert.match(forkId, /^CNV-/)
+  assert.notEqual(forkId, source.id)
+  assert.equal(forkData.parentId, source.id)
+  assert.equal(forkData.throughSeq, 2)
+  assert.equal(forkData.conversation.spaceId, space.id)
+  assert.equal(forkData.members.length, 2)
+  assert.equal(forkData.worktrees.length, 2)
 
-  // Stale revisions still do not perform work or create a fork; disabled wins.
-  const staleRevision = await forkConversation(app, source.id, {
-    expectedConversationRevision: sourceRevision - 1,
-    throughSeq: 2,
-  })
-  assert.equal(staleRevision.statusCode, 422, staleRevision.body)
-  assert.equal(staleRevision.json().error.code, 'STUDIO_FEATURE_DISABLED')
+  for (const [project, repoInfo, expectedHead, spaceWorktree] of [
+    [orders, ordersRepo, ordersHead, null],
+    [pay, payRepo, payHead, paySpaceWorktree],
+  ] as const) {
+    const worktree = forkData.worktrees.find((entry: any) => entry.projectId === project.id)
+    const forkMember = forkData.members.find((entry: any) => entry.projectId === project.id)
+    assert.ok(worktree, `fork worktree for ${project.code}`)
+    assert.ok(forkMember)
+    assert.equal(worktree.memberId, forkMember.id)
+    assert.equal(worktree.branch, `matrix/fork/${forkId.toLowerCase()}/${project.code}/${worktree.branch.split('/').pop()}`)
+    assert.match(worktree.branch, /^matrix\/fork\//)
+    assert.equal(worktree.baseCommit, expectedHead)
+    assert.equal(worktree.headCommit, expectedHead)
+    assert.ok(insideDir(repoInfo.worktree_root, worktree.worktreePath))
+    assert.equal(samePathValue(worktree.worktreePath, repoInfo.path), false)
+    assert.equal(samePathValue(worktree.worktreePath, fakeWorktree), false)
+    assert.equal(fs.existsSync(path.join(worktree.worktreePath, '.git')), true)
+    assert.equal(
+      worktree.worktreePath.startsWith(repoInfo.worktree_root),
+      true,
+      'fork worktree path must live under project worktree_root',
+    )
+    assert.equal(gitText(worktree.worktreePath, ['rev-parse', 'HEAD']), expectedHead)
+    const entries = gitWorktrees(project.path)
+    assert.ok(
+      entries.some(
+        (entry) =>
+          samePathValue(entry.path, worktree.worktreePath) && entry.branch === worktree.branch,
+      ),
+      `git worktree list must include ${worktree.worktreePath} on ${worktree.branch}`,
+    )
+    assert.ok(gitRefs(project.path).includes(`refs/heads/${worktree.branch}`))
+    if (spaceWorktree) {
+      assert.notEqual(pathKey(worktree.worktreePath), pathKey(spaceWorktree.worktreePath))
+      assert.notEqual(worktree.branch, spaceWorktree.branch)
+    }
+  }
 
+  const forkRow = db
+    .prepare('SELECT * FROM studio_forks WHERE conversation_id = ?')
+    .get(forkId) as { parent_id: string; through_seq: number | bigint; worktrees_json: string }
+  assert.equal(forkRow.parent_id, source.id)
+  assert.equal(Number(forkRow.through_seq), 2)
+  assert.deepEqual(JSON.parse(forkRow.worktrees_json), forkData.worktrees)
+
+  // Source rows and main worktrees are untouched by the fork.
   assert.deepEqual(
     db.prepare('SELECT * FROM work_conversations WHERE id = ?').get(source.id),
     beforeConversation,
@@ -1183,6 +1299,14 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
       )
       .all(source.id),
     beforeItems,
+  )
+  assert.deepEqual(
+    db
+      .prepare(
+        'SELECT * FROM work_conversation_members WHERE work_conversation_id = ? ORDER BY created_at ASC, rowid ASC',
+      )
+      .all(source.id),
+    beforeMembers,
   )
   assert.deepEqual(
     db.prepare('SELECT * FROM studio_conversation_spaces WHERE conversation_id = ?').get(source.id),
@@ -1197,10 +1321,37 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
       missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
       forks: count(db, 'SELECT COUNT(*) AS count FROM studio_forks'),
     },
-    beforeCounts,
+    {
+      conversations: beforeCounts.conversations + 1,
+      studioConversations: beforeCounts.studioConversations + 1,
+      items: beforeCounts.items + 2,
+      members: beforeCounts.members + 2,
+      missions: beforeCounts.missions + 1,
+      forks: beforeCounts.forks + 1,
+    },
   )
   assert.equal(fs.existsSync(fakeWorktree), false)
-  assert.deepEqual(gitSnapshot(), beforeGit)
+  assert.equal(gitText(orders.path, ['status', '--porcelain=v1']), ordersMainStatusBefore)
+  assert.equal(gitText(pay.path, ['status', '--porcelain=v1']), payMainStatusBefore)
+  assert.equal(gitText(orders.path, ['rev-parse', 'HEAD']), ordersHead)
+  assert.equal(gitText(pay.path, ['rev-parse', 'HEAD']), payHead)
+
+  // Replaying the same idempotency key returns the same fork without extra trees.
+  const replay = await forkConversation(
+    app,
+    source.id,
+    { expectedConversationRevision: sourceRevision, throughSeq: 2 },
+    forkKey,
+  )
+  assert.equal(replay.statusCode, 201, replay.body)
+  assert.deepEqual(replay.json().data, forkData)
+
+  const staleRevision = await forkConversation(app, source.id, {
+    expectedConversationRevision: sourceRevision - 1,
+    throughSeq: 2,
+  })
+  assert.equal(staleRevision.statusCode, 409, staleRevision.body)
+  assert.equal(staleRevision.json().error.code, 'VERSION_CONFLICT')
 
   // Editing a bound space bumps only the space version; it must not rewrite
   // the bound conversation or its frozen binding snapshot.
@@ -1219,6 +1370,105 @@ test('POST forks is explicitly rejected until independent worktrees exist and ne
   assert.deepEqual(
     db.prepare('SELECT * FROM studio_conversation_spaces WHERE conversation_id = ?').get(source.id),
     beforeBinding,
+  )
+})
+
+test('POST forks rolls back created worktrees when a member repo fails and rejects task conversations clearly', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-forks-rollback-')
+  context.after(instance.close)
+
+  const orders = await registerRepo(app, root, 'ORDERS')
+  const pay = await registerRepo(app, root, 'PAY')
+  const created = await createEmptyStudio(app, {
+    title: '可回退派生',
+    projectIds: [orders.id, pay.id],
+  })
+  const submitted = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${created.id}/inputs`,
+    headers: { 'idempotency-key': key('fork-rollback-input') },
+    payload: {
+      expectedConversationRevision: 0,
+      input: {
+        clientId: 'fork-rollback-reply',
+        body: '准备派生',
+        target: { ...MODEL_TARGET },
+        route: 'reply',
+        projectIds: [orders.id, pay.id],
+      },
+    },
+  })
+  assert.equal(submitted.statusCode, 202, submitted.body)
+  await waitForGenerationTerminal(app, created.id, 'fork-rollback-reply')
+  const revision = Number(
+    (db.prepare('SELECT revision FROM work_conversations WHERE id = ?').get(created.id) as {
+      revision: number
+    }).revision,
+  )
+
+  const ordersWorktreeRoot = (
+    db.prepare('SELECT worktree_root FROM projects WHERE id = ?').get(orders.id) as {
+      worktree_root: string
+    }
+  ).worktree_root
+  const payWorktreeRootOriginal = (
+    db.prepare('SELECT worktree_root FROM projects WHERE id = ?').get(pay.id) as {
+      worktree_root: string
+    }
+  ).worktree_root
+  const beforeCounts = {
+    conversations: count(db, 'SELECT COUNT(*) AS count FROM work_conversations'),
+    forks: count(db, 'SELECT COUNT(*) AS count FROM studio_forks'),
+    items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
+    members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
+  }
+  const beforeOrdersWorktrees = gitWorktrees(orders.path)
+  const beforeOrdersRefs = gitRefs(orders.path)
+  const ordersWorktreeDir = path.join(ordersWorktreeRoot, orders.code)
+  const listDir = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+  const beforeOrdersChildren = listDir(ordersWorktreeDir)
+
+  // Make the second member's worktree root invalid (outside allowed roots).
+  const badRoot = path.join(root, 'outside-worktree-root')
+  db.prepare('UPDATE projects SET worktree_root = ? WHERE id = ?').run(badRoot, pay.id)
+  const failed = await forkConversation(app, created.id, {
+    expectedConversationRevision: revision,
+    throughSeq: 2,
+  })
+  assert.equal(failed.statusCode, 400, failed.body)
+  assert.equal(failed.json().error.code, 'PATH_NOT_ALLOWED')
+
+  assert.deepEqual(
+    {
+      conversations: count(db, 'SELECT COUNT(*) AS count FROM work_conversations'),
+      forks: count(db, 'SELECT COUNT(*) AS count FROM studio_forks'),
+      items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
+      members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
+    },
+    beforeCounts,
+  )
+  assert.deepEqual(gitWorktrees(orders.path), beforeOrdersWorktrees)
+  assert.deepEqual(gitRefs(orders.path), beforeOrdersRefs)
+  assert.deepEqual(listDir(ordersWorktreeDir), beforeOrdersChildren)
+  db.prepare('UPDATE projects SET worktree_root = ? WHERE id = ?').run(payWorktreeRootOriginal, pay.id)
+
+  // Task conversations are rejected with a clear reason and no worktrees.
+  db.prepare("UPDATE studio_turns SET route = 'task' WHERE cid = ?").run(created.id)
+  const beforeTaskRejectWorktrees = gitWorktrees(orders.path)
+  const beforeTaskRejectRefs = gitRefs(orders.path)
+  const taskFork = await forkConversation(app, created.id, {
+    expectedConversationRevision: revision,
+    throughSeq: 2,
+  })
+  assert.equal(taskFork.statusCode, 409, taskFork.body)
+  assert.equal(taskFork.json().error.code, 'INVALID_STATE_TRANSITION')
+  assert.match(taskFork.json().error.message, /reply|普通/)
+  assert.equal(taskFork.json().error.details.reason, 'task_conversation_unsupported')
+  assert.deepEqual(gitWorktrees(orders.path), beforeTaskRejectWorktrees)
+  assert.deepEqual(gitRefs(orders.path), beforeTaskRejectRefs)
+  assert.equal(
+    count(db, 'SELECT COUNT(*) AS count FROM studio_forks'),
+    beforeCounts.forks,
   )
 })
 
@@ -1299,101 +1549,194 @@ test('space validation authorizes members per project and enforces exchange path
   assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_spaces'), 1)
 })
 
-test('space create/update rejects treeMode=space while independent worktrees are unimplemented without writes or dirs', async context => {
-  const { root, instance, app, db } = await setup('relay-studio-space-worktree-disabled-')
+test('space create/update creates real independent worktrees for treeMode=space and rolls back on failure', async context => {
+  const { root, instance, app, db } = await setup('relay-studio-space-worktrees-')
   context.after(instance.close)
 
   const orders = await registerRepo(app, root, 'ORDERS')
   const pay = await registerRepo(app, root, 'PAY')
-  const rejectedExchangeRoot = path.join(root, 'rejected-exchange-root')
-  const createKey = key('space-mode-create')
-  const rejectedCreate = await postSpace(
-    app,
-    {
-      name: '独立工作树未开放',
-      exchangeParentDir: rejectedExchangeRoot,
-      members: [member(orders.id, { ...AGENT_TARGET }, 'space')],
-    },
-    createKey,
-  )
-  assert.equal(rejectedCreate.statusCode, 422, rejectedCreate.body)
-  const createError = rejectedCreate.json().error
-  assert.equal(createError.code, 'STUDIO_FEATURE_DISABLED')
-  assert.equal(createError.details.feature, 'spaceWorktree')
-  assert.equal(createError.details.operation, 'createSpace')
-  assert.equal(createError.details.projectId, orders.id)
-  assert.equal(createError.details.worktreeImplemented, false)
-  assert.equal(fs.existsSync(rejectedExchangeRoot), false)
-  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_spaces'), 0)
-  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_space_members'), 0)
-  assert.equal(
-    count(db, 'SELECT COUNT(*) AS count FROM studio_requests WHERE key = ?', createKey),
-    0,
-  )
+  const projectInfo = (projectId: string) =>
+    db.prepare('SELECT path, worktree_root FROM projects WHERE id = ?').get(projectId) as {
+      path: string
+      worktree_root: string
+    }
+  const ordersInfo = projectInfo(orders.id)
+  const payInfo = projectInfo(pay.id)
+  const ordersHead = gitText(orders.path, ['rev-parse', 'HEAD'])
+  const payHead = gitText(pay.path, ['rev-parse', 'HEAD'])
+  const ordersMainStatusBefore = gitText(orders.path, ['status', '--porcelain=v1'])
+  const payMainStatusBefore = gitText(pay.path, ['status', '--porcelain=v1'])
 
   const exchangeRoot = path.join(root, 'exchange-root')
   const created = await createSpace(app, {
-    name: '基础工作树空间',
+    name: '独立工作树空间',
     exchangeParentDir: exchangeRoot,
     members: [
-      member(orders.id, { ...AGENT_TARGET }, 'base'),
+      member(orders.id, { ...AGENT_TARGET }, 'space'),
       member(pay.id, { ...ENGINE_TARGET }, 'base'),
     ],
   })
+  assert.match(created.id, /^SPC-/)
+  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_spaces'), 1)
   assert.deepEqual(
     created.members.map((entry: any) => entry.treeMode),
-    ['base', 'base'],
+    ['space', 'base'],
   )
-  const spacesBefore = db.prepare('SELECT * FROM studio_spaces ORDER BY id').all()
-  const membersBefore = db
-    .prepare('SELECT * FROM studio_space_members ORDER BY space_id, project_id')
-    .all()
-  const exchangeEntriesBefore = fs.readdirSync(created.exchangeDir)
-  const rejectedPatch = await app.inject({
+  const ordersMember = created.members.find((entry: any) => entry.projectId === orders.id)
+  const payMember = created.members.find((entry: any) => entry.projectId === pay.id)
+  assert.ok(ordersMember?.worktree)
+  assert.equal(payMember.worktree, undefined)
+  assert.ok(insideDir(ordersInfo.worktree_root, ordersMember.worktree.worktreePath))
+  assert.equal(samePathValue(ordersMember.worktree.worktreePath, ordersInfo.path), false)
+  assert.match(ordersMember.worktree.branch, /^matrix\/space\//)
+  assert.equal(
+    ordersMember.worktree.branch.startsWith(`matrix/space/${created.id.toLowerCase()}/`),
+    true,
+  )
+  assert.equal(ordersMember.worktree.baseCommit, ordersHead)
+  assert.equal(ordersMember.worktree.exists, true)
+  assert.equal(fs.existsSync(path.join(ordersMember.worktree.worktreePath, '.git')), true)
+  assert.equal(fs.existsSync(path.join(ordersMember.worktree.worktreePath, 'README.md')), true)
+  assert.equal(
+    gitText(ordersMember.worktree.worktreePath, ['rev-parse', 'HEAD']),
+    ordersHead,
+  )
+  assert.ok(
+    gitWorktrees(orders.path).some(
+      (entry) =>
+        samePathValue(entry.path, ordersMember.worktree.worktreePath) &&
+        entry.branch === ordersMember.worktree.branch,
+    ),
+  )
+  assert.ok(gitRefs(orders.path).includes(`refs/heads/${ordersMember.worktree.branch}`))
+  const stored = db
+    .prepare('SELECT * FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?')
+    .get(created.id, orders.id) as any
+  assert.equal(stored.worktree_path, ordersMember.worktree.worktreePath)
+  assert.equal(stored.branch, ordersMember.worktree.branch)
+  assert.equal(stored.base_commit, ordersHead)
+
+  // Edit adds PAY as a space-worktree member without replacing ORDERS' tree.
+  const patched = await app.inject({
     method: 'PATCH',
     url: `/api/v1/studio/spaces/${created.id}`,
-    headers: { 'idempotency-key': key('patch-space-mode') },
+    headers: { 'idempotency-key': key('patch-add-space-mode') },
     payload: {
       expectedVersion: 1,
-      name: '不应写入',
+      name: '独立工作树空间 v2',
       members: [
-        member(orders.id, { ...AGENT_TARGET }, 'base'),
+        member(orders.id, { ...AGENT_TARGET }, 'space'),
         member(pay.id, { ...ENGINE_TARGET }, 'space'),
       ],
     },
   })
-  assert.equal(rejectedPatch.statusCode, 422, rejectedPatch.body)
-  const patchError = rejectedPatch.json().error
-  assert.equal(patchError.code, 'STUDIO_FEATURE_DISABLED')
-  assert.equal(patchError.details.feature, 'spaceWorktree')
-  assert.equal(patchError.details.operation, 'updateSpace')
-  assert.equal(patchError.details.projectId, pay.id)
-  assert.equal(patchError.details.worktreeImplemented, false)
-  assert.deepEqual(db.prepare('SELECT * FROM studio_spaces ORDER BY id').all(), spacesBefore)
-  assert.deepEqual(
-    db.prepare('SELECT * FROM studio_space_members ORDER BY space_id, project_id').all(),
-    membersBefore,
+  assert.equal(patched.statusCode, 200, patched.body)
+  const patchedItem = patched.json().data.item
+  assert.equal(patchedItem.version, 2)
+  const patchedOrders = patchedItem.members.find((entry: any) => entry.projectId === orders.id)
+  const patchedPay = patchedItem.members.find((entry: any) => entry.projectId === pay.id)
+  assert.equal(patchedOrders.worktree.worktreePath, ordersMember.worktree.worktreePath)
+  assert.equal(patchedOrders.worktree.branch, ordersMember.worktree.branch)
+  assert.ok(insideDir(payInfo.worktree_root, patchedPay.worktree.worktreePath))
+  assert.equal(patchedPay.worktree.baseCommit, payHead)
+  assert.equal(fs.existsSync(path.join(patchedPay.worktree.worktreePath, '.git')), true)
+  assert.match(patchedPay.worktree.branch, /^matrix\/space\//)
+  assert.ok(
+    gitWorktrees(pay.path).some(
+      (entry) =>
+        samePathValue(entry.path, patchedPay.worktree.worktreePath) &&
+        entry.branch === patchedPay.worktree.branch,
+    ),
   )
-  assert.deepEqual(fs.readdirSync(created.exchangeDir), exchangeEntriesBefore)
+  assert.equal(
+    count(
+      db,
+      'SELECT COUNT(*) AS count FROM studio_space_worktrees WHERE space_id = ?',
+      created.id,
+    ),
+    2,
+  )
 
-  const unchanged = await app.inject({
-    method: 'GET',
+  // Switching PAY back to base removes its clean space worktree and mapping.
+  const switched = await app.inject({
+    method: 'PATCH',
     url: `/api/v1/studio/spaces/${created.id}`,
+    headers: { 'idempotency-key': key('patch-space-to-base') },
+    payload: {
+      expectedVersion: 2,
+      members: [
+        member(orders.id, { ...AGENT_TARGET }, 'space'),
+        member(pay.id, { ...ENGINE_TARGET }, 'base'),
+      ],
+    },
   })
-  assert.equal(unchanged.statusCode, 200, unchanged.body)
-  assert.equal(unchanged.json().data.item.version, 1)
-  assert.equal(unchanged.json().data.item.name, '基础工作树空间')
-  assert.deepEqual(
-    unchanged.json().data.item.members.map((entry: any) => entry.treeMode),
-    ['base', 'base'],
+  assert.equal(switched.statusCode, 200, switched.body)
+  const switchedItem = switched.json().data.item
+  assert.equal(switchedItem.version, 3)
+  const switchedPay = switchedItem.members.find((entry: any) => entry.projectId === pay.id)
+  assert.equal(switchedPay.treeMode, 'base')
+  assert.equal(switchedPay.worktree, undefined)
+  assert.equal(fs.existsSync(patchedPay.worktree.worktreePath), false)
+  assert.equal(
+    gitWorktrees(pay.path).some((entry) => samePathValue(entry.path, patchedPay.worktree.worktreePath)),
+    false,
   )
+  assert.equal(gitRefs(pay.path).includes(`refs/heads/${patchedPay.worktree.branch}`), false)
+  assert.equal(
+    count(
+      db,
+      'SELECT COUNT(*) AS count FROM studio_space_worktrees WHERE space_id = ?',
+      created.id,
+    ),
+    1,
+  )
+
+  // A failure on a later member must roll back worktrees created for earlier members.
+  const validOrdersWorktrees = gitWorktrees(orders.path)
+  const validOrdersRefs = gitRefs(orders.path)
+  const spacesBefore = count(db, 'SELECT COUNT(*) AS count FROM studio_spaces')
+  const worktreesBefore = count(db, 'SELECT COUNT(*) AS count FROM studio_space_worktrees')
+  const failedExchangeRoot = path.join(root, 'failed-exchange-root')
+  const badPayRoot = path.join(root, 'outside-worktree-root')
+  db.prepare('UPDATE projects SET worktree_root = ? WHERE id = ?').run(badPayRoot, pay.id)
+  const failedCreate = await postSpace(app, {
+    name: '应回滚的空间',
+    exchangeParentDir: failedExchangeRoot,
+    members: [
+      member(orders.id, { ...AGENT_TARGET }, 'space'),
+      member(pay.id, { ...ENGINE_TARGET }, 'space'),
+    ],
+  })
+  assert.equal(failedCreate.statusCode, 400, failedCreate.body)
+  assert.equal(failedCreate.json().error.code, 'PATH_NOT_ALLOWED')
+  assert.equal(count(db, 'SELECT COUNT(*) AS count FROM studio_spaces'), spacesBefore)
+  assert.equal(
+    count(db, 'SELECT COUNT(*) AS count FROM studio_space_worktrees'),
+    worktreesBefore,
+  )
+  assert.deepEqual(gitWorktrees(orders.path), validOrdersWorktrees)
+  assert.deepEqual(gitRefs(orders.path), validOrdersRefs)
+  assert.equal(fs.existsSync(failedExchangeRoot), false)
+  db.prepare('UPDATE projects SET worktree_root = ? WHERE id = ?').run(
+    payInfo.worktree_root,
+    pay.id,
+  )
+
+  assert.equal(gitText(orders.path, ['status', '--porcelain=v1']), ordersMainStatusBefore)
+  assert.equal(gitText(pay.path, ['status', '--porcelain=v1']), payMainStatusBefore)
+  assert.equal(gitText(orders.path, ['rev-parse', 'HEAD']), ordersHead)
+  assert.equal(gitText(pay.path, ['rev-parse', 'HEAD']), payHead)
 })
 
-test('legacy treeMode=space rows stay readable, migrate back to base, and cannot bind as isolated', async context => {
+test('legacy treeMode=space rows stay readable and binding creates a real worktree before isolation', async context => {
   const { root, instance, app, db } = await setup('relay-studio-space-worktree-legacy-')
   context.after(instance.close)
 
   const orders = await registerRepo(app, root, 'ORDERS')
+  const ordersInfo = db
+    .prepare('SELECT path, worktree_root FROM projects WHERE id = ?')
+    .get(orders.id) as { path: string; worktree_root: string }
+  const ordersHead = gitText(orders.path, ['rev-parse', 'HEAD'])
   const exchangeRoot = path.join(root, 'exchange-root')
   const space = await createSpace(app, {
     name: '旧配置空间',
@@ -1407,56 +1750,47 @@ test('legacy treeMode=space rows stay readable, migrate back to base, and cannot
   assert.equal(listed.statusCode, 200, listed.body)
   const legacyListed = listed.json().data.items.find((item: any) => item.id === space.id)
   assert.equal(legacyListed.members[0].treeMode, 'space')
+  assert.equal(legacyListed.members[0].worktree, undefined)
   const fetched = await app.inject({ method: 'GET', url: `/api/v1/studio/spaces/${space.id}` })
   assert.equal(fetched.statusCode, 200, fetched.body)
   assert.equal(fetched.json().data.item.members[0].treeMode, 'space')
+  assert.equal(fetched.json().data.item.members[0].worktree, undefined)
 
   const conversation = await createEmptyStudio(app)
-  const conversationBefore = db
-    .prepare('SELECT * FROM work_conversations WHERE id = ?')
-    .get(conversation.id)
-  const spaceBefore = db.prepare('SELECT * FROM studio_spaces WHERE id = ?').get(space.id)
-  const membersBefore = db
-    .prepare('SELECT * FROM studio_space_members WHERE space_id = ?')
-    .all(space.id)
-  const exchangeDirsBefore = fs.readdirSync(exchangeRoot)
-  const beforeCounts = {
-    bindings: count(db, 'SELECT COUNT(*) AS count FROM studio_conversation_spaces'),
-    members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
-    items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
-    missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
-  }
   const legacyBind = await putSpace(app, conversation.id, {
     expectedConversationRevision: 0,
     space: { id: space.id, version: 1 },
   })
-  assert.equal(legacyBind.statusCode, 422, legacyBind.body)
-  const bindError = legacyBind.json().error
-  assert.equal(bindError.code, 'STUDIO_FEATURE_DISABLED')
-  assert.equal(bindError.details.feature, 'spaceWorktree')
-  assert.equal(bindError.details.operation, 'bindConversationSpace')
-  assert.equal(bindError.details.spaceId, space.id)
-  assert.equal(bindError.details.projectId, orders.id)
-  assert.equal(bindError.details.worktreeImplemented, false)
-  assert.deepEqual(
-    db.prepare('SELECT * FROM work_conversations WHERE id = ?').get(conversation.id),
-    conversationBefore,
+  assert.equal(legacyBind.statusCode, 200, legacyBind.body)
+  const boundData = legacyBind.json().data
+  assert.equal(boundData.conversation.spaceId, space.id)
+  assert.equal(boundData.conversation.revision, 1)
+  const legacyMember = boundData.space.members[0]
+  assert.equal(legacyMember.treeMode, 'space')
+  assert.ok(legacyMember.worktree)
+  assert.ok(insideDir(ordersInfo.worktree_root, legacyMember.worktree.worktreePath))
+  assert.equal(samePathValue(legacyMember.worktree.worktreePath, ordersInfo.path), false)
+  assert.equal(legacyMember.worktree.baseCommit, ordersHead)
+  assert.equal(fs.existsSync(path.join(legacyMember.worktree.worktreePath, '.git')), true)
+  assert.match(legacyMember.worktree.branch, /^matrix\/space\//)
+  assert.ok(
+    gitWorktrees(orders.path).some(
+      (entry) =>
+        samePathValue(entry.path, legacyMember.worktree.worktreePath) &&
+        entry.branch === legacyMember.worktree.branch,
+    ),
   )
-  assert.deepEqual(db.prepare('SELECT * FROM studio_spaces WHERE id = ?').get(space.id), spaceBefore)
-  assert.deepEqual(
-    db.prepare('SELECT * FROM studio_space_members WHERE space_id = ?').all(space.id),
-    membersBefore,
-  )
-  assert.deepEqual(fs.readdirSync(exchangeRoot), exchangeDirsBefore)
-  assert.deepEqual(
-    {
-      bindings: count(db, 'SELECT COUNT(*) AS count FROM studio_conversation_spaces'),
-      members: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_members'),
-      items: count(db, 'SELECT COUNT(*) AS count FROM work_conversation_items'),
-      missions: count(db, 'SELECT COUNT(*) AS count FROM missions'),
-    },
-    beforeCounts,
-  )
+  const mapping = db
+    .prepare('SELECT * FROM studio_space_worktrees WHERE space_id = ? AND project_id = ?')
+    .get(space.id, orders.id) as any
+  assert.equal(mapping.worktree_path, legacyMember.worktree.worktreePath)
+
+  const exited = await putSpace(app, conversation.id, {
+    expectedConversationRevision: 1,
+    space: null,
+  })
+  assert.equal(exited.statusCode, 200, exited.body)
+  assert.equal(exited.json().data.conversation.revision, 2)
 
   const migrated = await app.inject({
     method: 'PATCH',
@@ -1479,13 +1813,23 @@ test('legacy treeMode=space rows stay readable, migrate back to base, and cannot
     .prepare('SELECT tree_mode FROM studio_space_members WHERE space_id = ?')
     .get(space.id) as { tree_mode: string }
   assert.equal(migratedRow.tree_mode, 'base')
+  assert.equal(fs.existsSync(legacyMember.worktree.worktreePath), false)
+  assert.equal(
+    count(
+      db,
+      'SELECT COUNT(*) AS count FROM studio_space_worktrees WHERE space_id = ?',
+      space.id,
+    ),
+    0,
+  )
 
   const bound = await putSpace(app, conversation.id, {
-    expectedConversationRevision: 0,
+    expectedConversationRevision: 2,
     space: { id: space.id, version: 2 },
   })
   assert.equal(bound.statusCode, 200, bound.body)
   assert.equal(bound.json().data.conversation.spaceId, space.id)
   assert.equal(bound.json().data.space.version, 2)
   assert.equal(bound.json().data.space.members[0].treeMode, 'base')
+  assert.equal(bound.json().data.space.members[0].worktree, undefined)
 })

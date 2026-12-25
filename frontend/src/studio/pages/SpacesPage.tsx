@@ -22,6 +22,7 @@ import {
   listLegacySpaces,
   listStudioSpacesP1,
   type P1CreateSpaceBody,
+  type P1ForkResult,
   type P1LegacySpace,
   type P1SpaceMember,
   type P1StudioSpace,
@@ -114,7 +115,7 @@ export default function SpacesPage() {
       mode === 'space'
         ? forkEnabled
           ? '空间独立工作树 · space'
-          : '空间独立工作树 · space（未开放）'
+          : '空间独立工作树 · space（后端未开启）'
         : '主工作树 · base',
     [forkEnabled],
   )
@@ -143,6 +144,7 @@ export default function SpacesPage() {
   const bindKeys = useIdempotencyKey('space-bind')
   const [forkBusy, setForkBusy] = useState(false)
   const [forkError, setForkError] = useState('')
+  const [lastFork, setLastFork] = useState<P1ForkResult | null>(null)
   const forkKeys = useIdempotencyKey('space-fork')
 
   const [removeConfirm, setRemoveConfirm] = useState(false)
@@ -462,7 +464,12 @@ export default function SpacesPage() {
         forkKeys.keyFor(JSON.stringify([conversationId, body])),
       )
       forkKeys.reset()
-      actions.showToast('已派生会话', `${result.conversation.id} · throughSeq ${result.throughSeq}`, 'ok')
+      setLastFork(result)
+      actions.showToast(
+        '已派生会话',
+        `${result.conversation.id} · ${result.worktrees.length} 个独立工作树`,
+        'ok',
+      )
       await actions.refreshConversations()
       await actions.openConversation(result.conversation.id)
     } catch (caught) {
@@ -620,7 +627,7 @@ export default function SpacesPage() {
                 >
                   <option value="base">主工作树 · base</option>
                   <option value="space" disabled={!forkEnabled}>
-                    {forkEnabled ? '空间独立工作树 · space' : '空间独立工作树 · space（未开放）'}
+                    {forkEnabled ? '空间独立工作树 · space' : '空间独立工作树 · space（后端未开启）'}
                   </option>
                 </select>
                 <small>
@@ -628,9 +635,9 @@ export default function SpacesPage() {
                     ? `${
                         treeMode === 'space'
                           ? forkEnabled
-                            ? '为空间创建独立工作树'
-                            : '独立工作树尚未开放，仅保存模式配置'
-                          : '使用项目主工作树'
+                            ? '为空间成员创建独立 Git 工作树与分支'
+                            : '后端未开启独立工作树'
+                          : '使用项目独立任务分支'
                       } · 成员目标随空间版本冻结`
                     : '未选择该项目'}
                 </small>
@@ -887,9 +894,9 @@ export default function SpacesPage() {
                             ? !conversationId
                               ? '需要打开会话后才能派生。'
                               : forkSeq
-                                ? `按当前已完成公开记录派生（throughSeq=${forkSeq}）。`
+                                ? `按当前已完成公开记录派生（throughSeq=${forkSeq}），并为每个成员仓库创建独立工作树与分支。`
                                 : '当前会话没有可派生的已完成公开记录。'
-                            : '未开放：独立工作树派生尚未实现，后端会直接拒绝（capabilities.fork=false）。'}
+                            : '未开放：后端 capabilities.fork=false。'}
                         </span>
                         <div className="row">
                           <button
@@ -918,6 +925,32 @@ export default function SpacesPage() {
                         <p className="page-notice page-notice--error" role="alert">
                           {forkError}
                         </p>
+                      ) : null}
+                      {lastFork ? (
+                        <div className="page-space-binding studio-fork-result">
+                          <GitBranch size={15} />
+                          <b>最近派生</b>
+                          <span>
+                            <code>{lastFork.conversation.id}</code> · throughSeq {lastFork.throughSeq}
+                          </span>
+                          <div className="stack">
+                            {lastFork.worktrees.length === 0 ? (
+                              <small>该会话没有成员仓库，未创建独立工作树。</small>
+                            ) : (
+                              lastFork.worktrees.map((worktree) => {
+                                const project = projects.find(
+                                  (item) => item.id === worktree.projectId,
+                                )
+                                return (
+                                  <small key={worktree.projectId} className="mono">
+                                    {project?.code ?? worktree.projectId} ·{' '}
+                                    {worktree.branch ?? '无分支'} · {worktree.worktreePath}
+                                  </small>
+                                )
+                              })
+                            )}
+                          </div>
+                        </div>
                       ) : null}
                       {selected.archivedAt ? (
                         <p className="page-notice page-notice--warn">
@@ -954,7 +987,7 @@ export default function SpacesPage() {
                                         {member.treeMode === 'space'
                                           ? forkEnabled
                                             ? '独立工作树'
-                                            : '独立工作树（未开放）'
+                                            : '独立工作树（后端未开启）'
                                           : '主工作树'}
                                       </small>
                                     </span>
@@ -1018,6 +1051,32 @@ export default function SpacesPage() {
                                     <GitBranch size={15} /> {treeModeLabel(focusMember.treeMode)}
                                   </span>
                                 </div>
+                                {focusMember.treeMode === 'space' ? (
+                                  focusMember.worktree ? (
+                                    <div className="stack studio-worktree-line">
+                                      <div className="row">
+                                        <span>
+                                          <FolderGit2 size={15} />{' '}
+                                          <code>{focusMember.worktree.worktreePath}</code>
+                                        </span>
+                                      </div>
+                                      <div className="row">
+                                        <span>
+                                          <GitBranch size={15} />{' '}
+                                          <code>{focusMember.worktree.branch}</code>
+                                        </span>
+                                        <small>
+                                          base {focusMember.worktree.baseCommit.slice(0, 12)} ·{' '}
+                                          {focusMember.worktree.exists
+                                            ? '工作树存在'
+                                            : '工作树缺失'}
+                                        </small>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <small className="mono">独立工作树记录缺失</small>
+                                  )
+                                ) : null}
                                 <code>
                                   目标冻结版本 {focusMember.target.kind}:{focusMember.target.id}@v
                                   {focusMember.target.version} · 空间 v{selected.version}
@@ -1077,6 +1136,16 @@ export default function SpacesPage() {
                                   <span>
                                     <GitBranch size={14} /> {treeModeLabel(member.treeMode)}
                                   </span>
+                                  {member.treeMode === 'space' ? (
+                                    member.worktree ? (
+                                      <small className="mono studio-worktree-line">
+                                        {member.worktree.worktreePath} · {member.worktree.branch} ·{' '}
+                                        {member.worktree.exists ? 'exists' : 'missing'}
+                                      </small>
+                                    ) : (
+                                      <small className="mono">独立工作树记录缺失</small>
+                                    )
+                                  ) : null}
                                   <small className="mono">
                                     target {member.target.kind}:{member.target.id}@v
                                     {member.target.version}

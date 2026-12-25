@@ -1121,11 +1121,36 @@ function parseAutomationSchedule(raw: string | null): ParsedAutomationSchedule {
     }
     parts.set(key, value.toUpperCase())
   }
+  const dayNumbers: Record<string, number> = {
+    SU: 0,
+    MO: 1,
+    TU: 2,
+    WE: 3,
+    TH: 4,
+    FR: 5,
+    SA: 6,
+  }
+  const supportedKeys = new Set(['FREQ', 'INTERVAL', 'BYDAY', 'BYHOUR', 'BYMINUTE', 'WKST'])
+  for (const key of parts.keys()) {
+    if (!supportedKeys.has(key)) {
+      return {
+        ok: false,
+        reason: `暂不支持 RRULE 字段 ${truncateText(key, 30)}（仅支持 FREQ、INTERVAL、BYDAY、BYHOUR、BYMINUTE、WKST）`,
+      }
+    }
+  }
   const freq = parts.get('FREQ')
   if (!freq) return { ok: false, reason: 'rrule 缺少 FREQ 频率' }
+  if (freq !== 'DAILY' && freq !== 'WEEKLY' && freq !== 'HOURLY') {
+    return { ok: false, reason: `不支持的 RRULE 频率：${truncateText(freq, 30)}` }
+  }
   const interval = parts.get('INTERVAL')
   if (interval !== undefined && interval !== '1') {
     return { ok: false, reason: `暂不支持 RRULE 间隔（INTERVAL=${truncateText(interval, 20)}）` }
+  }
+  const wkst = parts.get('WKST')
+  if (wkst !== undefined && !(wkst in dayNumbers)) {
+    return { ok: false, reason: `不支持的 WKST 值：${truncateText(wkst, 20)}` }
   }
   const parseSingleNumber = (
     key: string,
@@ -1153,27 +1178,18 @@ function parseAutomationSchedule(raw: string | null): ParsedAutomationSchedule {
   }
   const hourParsed = parseSingleNumber('BYHOUR', 0, 23)
   if (!hourParsed.ok) return hourParsed
+  if (freq === 'HOURLY' && hourParsed.value !== null) {
+    return {
+      ok: false,
+      reason: '暂不支持 HOURLY 规则使用 BYHOUR（Matrix 每小时调度仅支持单分钟）',
+    }
+  }
   const minuteParsed = parseSingleNumber('BYMINUTE', 0, 59)
   if (!minuteParsed.ok) return minuteParsed
 
-  let schedule: OrcaImportAutomationSchedule
-  let weekday: number | null = null
-  if (freq === 'DAILY') {
-    schedule = 'daily'
-  } else if (freq === 'HOURLY') {
-    schedule = 'hourly'
-  } else if (freq === 'WEEKLY') {
+  const parseByday = (): { ok: true; days: string[] } | { ok: false; reason: string } => {
     const rawByday = parts.get('BYDAY')
-    if (!rawByday) return { ok: false, reason: 'WEEKLY 规则缺少 BYDAY' }
-    const dayNumbers: Record<string, number> = {
-      SU: 0,
-      MO: 1,
-      TU: 2,
-      WE: 3,
-      TH: 4,
-      FR: 5,
-      SA: 6,
-    }
+    if (!rawByday) return { ok: true, days: [] }
     const days = rawByday
       .split(',')
       .map((item) => item.trim())
@@ -1184,27 +1200,58 @@ function parseAutomationSchedule(raw: string | null): ParsedAutomationSchedule {
         reason: `不支持的 BYDAY 值：${truncateText(rawByday, 40)}（仅支持 MO–SU 单日或工作日）`,
       }
     }
-    const uniqueDays = Array.from(new Set(days))
-    if (uniqueDays.length === 1) {
-      schedule = 'weekly'
-      weekday = dayNumbers[uniqueDays[0]!]!
+    return { ok: true, days: Array.from(new Set(days)) }
+  }
+  const weekdayOrder = ['MO', 'TU', 'WE', 'TH', 'FR']
+  const isWeekdayList = (days: string[]) =>
+    days.length === weekdayOrder.length && weekdayOrder.every((day) => days.includes(day))
+
+  let schedule: OrcaImportAutomationSchedule
+  let weekday: number | null = null
+  if (freq === 'DAILY') {
+    const rawByday = parts.get('BYDAY')
+    if (rawByday === undefined) {
+      schedule = 'daily'
     } else {
-      const daySet = new Set(uniqueDays)
-      const isWeekdays =
-        daySet.size === 5 && ['MO', 'TU', 'WE', 'TH', 'FR'].every((day) => daySet.has(day))
-      if (!isWeekdays) {
+      const byday = parseByday()
+      if (!byday.ok) return byday
+      if (!isWeekdayList(byday.days)) {
         return {
           ok: false,
-          reason: `暂不支持每周多日规则（BYDAY=${truncateText(rawByday, 40)}），仅支持工作日（MO–FR）或单日`,
+          reason: `暂不支持 DAILY 与 BYDAY=${truncateText(rawByday, 40)} 的组合（仅支持工作日 MO–FR）`,
         }
       }
       schedule = 'weekdays'
     }
+  } else if (freq === 'HOURLY') {
+    const rawByday = parts.get('BYDAY')
+    if (rawByday !== undefined) {
+      return {
+        ok: false,
+        reason: `暂不支持 HOURLY 与 BYDAY=${truncateText(rawByday, 40)} 的组合`,
+      }
+    }
+    schedule = 'hourly'
   } else {
-    return { ok: false, reason: `不支持的 RRULE 频率：${truncateText(freq, 30)}` }
+    const rawByday = parts.get('BYDAY')
+    if (!rawByday) return { ok: false, reason: 'WEEKLY 规则缺少 BYDAY' }
+    const byday = parseByday()
+    if (!byday.ok) return byday
+    const uniqueDays = byday.days
+    if (uniqueDays.length === 1) {
+      schedule = 'weekly'
+      weekday = dayNumbers[uniqueDays[0]!]!
+    } else if (isWeekdayList(uniqueDays)) {
+      schedule = 'weekdays'
+    } else {
+      return {
+        ok: false,
+        reason: `暂不支持每周多日规则（BYDAY=${truncateText(rawByday, 40)}），仅支持工作日（MO–FR）或单日`,
+      }
+    }
   }
 
-  const hour = hourParsed.value ?? (schedule === 'hourly' ? 0 : 9)
+  const hour = schedule === 'hourly' ? 0 : (hourParsed.value ?? 9)
   const minute = minuteParsed.value ?? 0
   return {
     ok: true,
