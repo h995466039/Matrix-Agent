@@ -1948,6 +1948,98 @@ export interface StudioCatalogModelUpdateInput {
   reasoningEffort?: StudioReasoningEffort | null
 }
 
+export interface OrcaImportProfileSource {
+  path: string
+  profileId: string
+  readable: boolean
+  projectCount: number
+  error?: string | null
+}
+
+export interface OrcaImportConfigSource {
+  path: string
+  readable: boolean
+  providerCount: number
+  error?: string | null
+}
+
+export interface OrcaImportProjectCandidate {
+  id: string
+  name: string
+  path: string
+  kind: string
+  exists: boolean
+  gitRepo: boolean
+  branch?: string | null
+  eligible: boolean
+  reason?: string | null
+  suggestedCode: string
+  existingProjectId?: string | null
+  existingCode?: string | null
+}
+
+export interface OrcaImportCredentialCandidate {
+  kind: 'inline' | 'env' | 'none'
+  sourceEnvVar?: string | null
+  suggestedCredentialRef?: string | null
+  keyEnvName?: string | null
+  urlEnvName?: string | null
+  requiresEnvSetup: boolean
+  envReady: boolean
+  credentialState: string
+}
+
+export interface OrcaImportProviderCandidate {
+  id: string
+  sourceKey: string
+  name: string
+  protocol: string
+  endpoint?: string | null
+  supported: boolean
+  eligible: boolean
+  reason?: string | null
+  credential: OrcaImportCredentialCandidate
+  suggestedModels: string[]
+  existingProviderId?: string | null
+  existingProviderName?: string | null
+}
+
+export interface OrcaImportDetection {
+  detected: boolean
+  sources: {
+    orcaProfiles: OrcaImportProfileSource[]
+    opencodeConfigs: OrcaImportConfigSource[]
+  }
+  warnings: string[]
+  projects: OrcaImportProjectCandidate[]
+  providers: OrcaImportProviderCandidate[]
+}
+
+export interface OrcaImportResultItem {
+  kind: 'project' | 'provider'
+  id: string
+  name: string
+  status: 'imported' | 'skipped' | 'failed'
+  code?: string | null
+  message?: string | null
+  projectId?: string | null
+  providerId?: string | null
+  credentialState?: string | null
+  credentialReason?: string | null
+  keyEnvName?: string | null
+  urlEnvName?: string | null
+  suggestedModels?: string[]
+}
+
+export interface OrcaImportSelection {
+  projects?: Array<{ id: string; code?: string; name?: string }>
+  providers?: Array<{ id: string; name?: string; credentialRef?: string | null }>
+}
+
+export interface OrcaImportResponse {
+  results: OrcaImportResultItem[]
+}
+
 export interface StudioProfileItem {
   id: string
   version: number
@@ -2082,6 +2174,21 @@ export function importStudioProviderModels(
   idempotencyKey?: string,
 ): Promise<{ items: StudioCatalogModelItem[]; skipped: number; catalogRevision?: number }> {
   return request(`/studio/providers/${encodeURIComponent(providerId)}/import`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function detectOrcaImport(): Promise<OrcaImportDetection> {
+  return request('/studio/import/orca')
+}
+
+export function importFromOrca(
+  payload: OrcaImportSelection,
+  idempotencyKey?: string,
+): Promise<OrcaImportResponse> {
+  return request('/studio/import/orca', {
     method: 'POST',
     headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
     body: JSON.stringify(payload),

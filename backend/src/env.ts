@@ -33,6 +33,8 @@ export interface RuntimeEnvironment {
   logLevel: string
   authToken: string
   allowedOrigins: string[]
+  orcaAppDataDir: string
+  orcaHomeDir: string
   commandOverrides: {
     PI?: string
     DSH?: string
@@ -76,6 +78,16 @@ export function loadEnvironment(
       ...(overrides.allowedWorktreeRoots ?? []),
       ...configuredRoots,
     ]),
+  )
+
+  const orcaHomeDir = path.resolve(
+    overrides.orcaHomeDir ?? source.RELAY_ORCA_HOME_DIR ?? os.homedir(),
+  )
+  const orcaAppDataDir = path.resolve(
+    overrides.orcaAppDataDir ??
+      source.RELAY_ORCA_APPDATA_DIR ??
+      source.APPDATA ??
+      path.join(orcaHomeDir, 'AppData', 'Roaming'),
   )
 
   const commandOverrides: RuntimeEnvironment['commandOverrides'] = {
@@ -181,6 +193,8 @@ export function loadEnvironment(
       .split(',')
       .map((entry) => entry.trim())
       .filter(Boolean),
+    orcaAppDataDir,
+    orcaHomeDir,
     commandOverrides,
   } satisfies RuntimeEnvironment
   if (!isLoopbackHost(configured.host) && !configured.authToken.trim()) {

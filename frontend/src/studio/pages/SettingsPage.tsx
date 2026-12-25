@@ -6,6 +6,7 @@ import { AccessSettings } from './settings/SettingsAccess'
 import { ModelsSettings, ProfilesSettings, ProvidersSettings } from './settings/SettingsCatalog'
 import { KeysSettings, LayoutSettings, LookSettings } from './settings/SettingsLook'
 import { SessionPermissionSettings } from './settings/SettingsPermissions'
+import { OrcaImportSettings } from './settings/OrcaImportSettings'
 import {
   ALL_SETTINGS_ITEMS,
   SettingsNav,
@@ -80,6 +81,8 @@ export default function SettingsPage() {
         return <ModelsSettings />
       case 'providers':
         return <ProvidersSettings />
+      case 'orca-import':
+        return <OrcaImportSettings />
       case 'ssh':
         return <SshSettings />
       case 'access':

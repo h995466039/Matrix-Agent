@@ -32,6 +32,7 @@ import { registerStudioWorktreeRoutes } from '../studio/worktree-routes.js'
 import { registerStudioSearchRoutes } from '../studio/search-routes.js'
 import { registerStudioForgeRoutes } from '../studio/forge-routes.js'
 import { registerStudioSessionToolRoutes } from '../studio/session-tool-routes.js'
+import { registerStudioOrcaImportRoutes } from '../studio/orca-import.js'
 
 export type { RelayServices } from './types.js'
 export { routeSchemas } from './schemas.js'
@@ -72,4 +73,5 @@ export async function registerRoutes(
   registerStudioSearchRoutes(app, services, API_PREFIX)
   registerStudioForgeRoutes(app, services, API_PREFIX)
   registerStudioSessionToolRoutes(app, services, API_PREFIX)
+  registerStudioOrcaImportRoutes(app, services, API_PREFIX)
 }
