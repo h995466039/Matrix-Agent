@@ -31,6 +31,7 @@
         <a href="#demo">演示</a>
         <a href="#screens">界面</a>
         <a href="#difference">对比</a>
+        <a href="#astra">强模型?</a>
         <a href="#features">能力</a>
         <a href="#fit">适合谁</a>
         <a href="#quickstart">快速开始</a>
@@ -221,6 +222,64 @@
             <p>本机有 PI / DSH / OpenCode 就用它们，有自己的 OpenAI 兼容接口就接 HTTP，想用 OpenCode Go 也行。62 个 <code>studio_*</code> 工具统一走权限模式、审批和脱敏审计，不会因为换个模型就换套规矩。</p>
           </article>
         </div>
+      </div>
+    </section>
+
+    <!-- Astra / single-agent myth -->
+    <section class="section section-astra" id="astra">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="kicker">打破幻想</p>
+          <h2>Astra 很强。然后呢？</h2>
+          <p class="section-lead">
+            模型越强，越多人觉得“一个 Agent 就够了”。但强只解决了想得更聪明，没解决四件工程问题：上下文装不下、工作区只有一份、自审有盲区、能力越强误操作的代价越大。
+          </p>
+        </div>
+        <div class="myth-grid">
+          <article class="myth-card reveal">
+            <div class="myth-block">
+              <span class="myth-tag is-fantasy">幻想</span>
+              <p class="myth-fantasy">“Astra 的上下文够长，一个会话装得下所有事。”</p>
+            </div>
+            <div class="myth-block">
+              <span class="myth-tag is-real">现实</span>
+              <p><strong>上下文长 ≠ 上下文干净。</strong>跨仓文件、Diff、测试日志、接口契约堆进同一个线程，越到后面越容易丢约束。有效做法是把任务拆给角色明确、上下文独立的 worker，用任务板、消息和契约交接，而不是把聊天记录越滚越大。</p>
+            </div>
+          </article>
+          <article class="myth-card reveal">
+            <div class="myth-block">
+              <span class="myth-tag is-fantasy">幻想</span>
+              <p class="myth-fantasy">“Agent 够聪明，串行也能做完，没必要并行。”</p>
+            </div>
+            <div class="myth-block">
+              <span class="myth-tag is-real">现实</span>
+              <p><strong>再强也只有一双手。</strong>探索方案、跑测试、返工本来就耗时；多个隔离 linked worktree 可以并行尝试，互不踩文件、互不污染上下文，最后比较证据选结果。小任务单 Agent 就够——Matrix 不强迫你组队。</p>
+            </div>
+          </article>
+          <article class="myth-card reveal">
+            <div class="myth-block">
+              <span class="myth-tag is-fantasy">幻想</span>
+              <p class="myth-fantasy">“模型够强，不需要审批、只读规划和隔离区。”</p>
+            </div>
+            <div class="myth-block">
+              <span class="myth-tag is-real">现实</span>
+              <p><strong>能力越强，爆炸半径越大。</strong>让强模型直接拿主仓钥匙，等于把审查成本推给未来的自己。只读规划、四档会话权限、时间线审批、脱敏审计和隔离 worktree 不是不信任模型，而是让它放手干活时你还能睡得着。</p>
+            </div>
+          </article>
+          <article class="myth-card reveal">
+            <div class="myth-block">
+              <span class="myth-tag is-fantasy">幻想</span>
+              <p class="myth-fantasy">“多 Agent 就是让几个模型开个会。”</p>
+            </div>
+            <div class="myth-block">
+              <span class="myth-tag is-real">现实</span>
+              <p><strong>没有角色、状态和门禁的多 Agent，只是互相污染。</strong>真正有用的协作靠 Run / Task / Message / Dispatch / Worker / Gate，靠跨仓契约、联合测试和交付证据，最后还要人来签收。多 Agent 的价值是隔离责任和并行验证，不是凑热闹。</p>
+            </div>
+          </article>
+        </div>
+        <p class="astra-conclusion reveal">
+          <strong>结论：</strong>Astra 越强，越值得把“在哪干、谁来验、出了错怎么办”交给流程。模型负责聪明，工作台负责边界。
+        </p>
       </div>
     </section>
 

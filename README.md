@@ -61,6 +61,36 @@ Matrix Agent 是一个跑在本机的多仓库 AI 编程工作台。你可以让
 | 模型和引擎 | 绑定某个模型或某个 CLI | PI / DSH / OpenCode v2、Chat Completions / Responses、OpenCode Go 都能接 |
 | 数据在哪 | 云端账号，或散落在各个工具里 | 本机 `127.0.0.1:4080` + SQLite；便携模式数据跟着解压目录走 |
 
+## Astra 很强。然后呢？
+
+模型越强，越多人觉得「一个 Agent 就够了」。但强只解决想得更聪明，没解决下面四件工程问题。
+
+<blockquote>
+<p><strong>幻想一：Astra 的上下文够长，一个会话装得下所有事。</strong><br />
+<strong>现实：上下文长 ≠ 上下文干净。</strong><br />
+跨仓文件、Diff、测试日志、接口契约堆进同一个线程，越到后面越容易丢约束。有效做法是把任务拆给角色明确、上下文独立的 worker，用任务板、消息和契约交接，而不是把聊天记录越滚越大。Matrix 的 Collab 有 Run / Task / Message / Dispatch / Worker / Gate，跨仓会话按成员项目校验权限，接口契约也能显式交接。</p>
+</blockquote>
+
+<blockquote>
+<p><strong>幻想二：Agent 够聪明，串行也能做完，没必要并行。</strong><br />
+<strong>现实：再强也只有一双手。</strong><br />
+探索方案、跑测试、返工本来就耗时。多个隔离 linked worktree 可以并行尝试，互不踩文件、互不污染上下文，最后比较证据选结果。小任务单 Agent 就够——Matrix 不强迫你组队，只在需要并行、跨仓或复查时用多 Agent。</p>
+</blockquote>
+
+<blockquote>
+<p><strong>幻想三：模型够强，不需要审批、只读规划和隔离区。</strong><br />
+<strong>现实：能力越强，爆炸半径越大。</strong><br />
+让强模型直接拿主仓钥匙，等于把审查成本推给未来的自己。只读规划、四档会话权限、时间线审批、脱敏审计和隔离 worktree 不是不信任模型，而是让它放手干活时你还能睡得着。签收只冻结交付记录，不替你合并或推送。</p>
+</blockquote>
+
+<blockquote>
+<p><strong>幻想四：多 Agent 就是让几个模型开个会。</strong><br />
+<strong>现实：没有角色、状态和门禁的多 Agent，只是互相污染。</strong><br />
+真正有用的协作靠任务板、角色分工、跨仓契约、联合测试和交付证据，最后还要人来签收。多 Agent 的价值是隔离责任和并行验证，不是凑热闹。Matrix 同时支持单 Agent 和多 Agent：一个人能做完的事不硬拆，需要拆的时候有据可查。</p>
+</blockquote>
+
+**结论：Astra 越强，越值得把「在哪干、谁来验、出了错怎么办」交给流程。模型负责聪明，工作台负责边界。**
+
 ## 它怎么工作
 
 ```
