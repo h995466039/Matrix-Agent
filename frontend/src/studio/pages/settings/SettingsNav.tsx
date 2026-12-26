@@ -430,7 +430,13 @@ export function SettingsNav({
           </button>
         ) : null}
       </div>
-      <p id="prefSearchCount" className="pref-search-count" aria-live="polite" role="status">
+      <p
+        id="prefSearchCount"
+        className="pref-search-count"
+        data-active={query.trim() ? 'true' : undefined}
+        aria-live="polite"
+        role="status"
+      >
         {statusText || 'Ctrl/⌘ F 或 / 搜索'}
       </p>
       <div className="pref-categories" id="prefCategories">

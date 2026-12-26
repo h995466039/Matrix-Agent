@@ -117,9 +117,12 @@ function fitSidebarDom(tree: HTMLElement | null, priorityList: string): void {
   }
 
   let space = tree.clientHeight
-  for (const label of Array.from(tree.querySelectorAll<HTMLElement>('.rail-label'))) {
-    if (label.closest('[hidden]')) continue
-    space -= height(label)
+  for (const fixed of Array.from(
+    tree.querySelectorAll<HTMLElement>(':scope > .nav-search, :scope > .rail-label'),
+  )) {
+    if (fixed.closest('[hidden]')) continue
+    const style = getComputedStyle(fixed)
+    space -= height(fixed) + (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0)
   }
 
   const choices: FitChoice[] = []
@@ -758,6 +761,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
         <button
           type="button"
           data-action="skills"
+          aria-current={page === 'library' ? 'page' : undefined}
           title="技能库"
           onClick={() => runAndDismiss(() => actions.openPage('library'))}
         >
@@ -770,6 +774,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             className="flex"
             data-action="studio"
             data-name="spaces"
+            aria-current={page === 'spaces' ? 'page' : undefined}
             title="协作空间"
             onClick={() => runAndDismiss(() => actions.openPage('spaces'))}
           >
@@ -797,6 +802,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             type="button"
             data-action="studio"
             data-name="orchestration"
+            aria-current={page === 'orchestration' ? 'page' : undefined}
             title="编排"
             onClick={() => runAndDismiss(() => actions.openPage('orchestration'))}
           >
@@ -807,6 +813,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             type="button"
             data-action="studio"
             data-name="automations"
+            aria-current={page === 'automations' ? 'page' : undefined}
             title="自动化"
             onClick={() => runAndDismiss(() => actions.openPage('automations'))}
           >
@@ -822,7 +829,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                 data-action="studio"
                 data-name="fleet"
                 title="Fleet · Agent 舰队"
-                aria-current={page === 'fleet'}
+                aria-current={page === 'fleet' ? 'page' : undefined}
                 onClick={() => runAndDismiss(() => actions.openPage('fleet'))}
               >
                 <Radar size={16} aria-hidden="true" />
@@ -835,7 +842,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                 data-action="studio"
                 data-name="agents"
                 title="Agents · 会话管理"
-                aria-current={page === 'agents'}
+                aria-current={page === 'agents' ? 'page' : undefined}
                 onClick={() => runAndDismiss(() => actions.openPage('agents'))}
               >
                 <Bot size={16} aria-hidden="true" />
@@ -848,7 +855,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                 data-action="studio"
                 data-name="collab"
                 title="Collab · 多 Agent 协作"
-                aria-current={page === 'collab'}
+                aria-current={page === 'collab' ? 'page' : undefined}
                 onClick={() => runAndDismiss(() => actions.openPage('collab'))}
               >
                 <Users size={16} aria-hidden="true" />
@@ -860,6 +867,18 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
       </div>
 
       <div id="navTree" ref={treeRef}>
+        <button
+          type="button"
+          className="nav-search"
+          data-action="find"
+          title={`搜索会话、对象与命令 · ${modLabel('K')}`}
+          aria-label="搜索会话、对象与命令"
+          onClick={() => runAndDismiss(() => actions.setQuickSwitchOpen(true))}
+        >
+          <Search size={14} aria-hidden="true" />
+          <span>搜索</span>
+          <kbd>{modLabel('K')}</kbd>
+        </button>
         <div className="rail-label bot-label">
           <button
             type="button"

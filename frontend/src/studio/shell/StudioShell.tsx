@@ -37,17 +37,17 @@ import './shell.css'
 
 // The numbers mirror the prototype's `sizePanes()`/prefs defaults: widths of 0
 // in the store mean "auto" and resolve against the current viewport here.
-const NAV_MIN = 212
-const NAV_MAX = 368
-const NAV_PREF_MIN = 228
-const NAV_PREF_MAX = 280
-const BENCH_MIN = 340
-const BENCH_MAX = 740
-const BENCH_PREF_MAX = 620
-const MIN_CENTER = 540
-const RAIL_WIDTH = 48
+const NAV_MIN = 228
+const NAV_MAX = 340
+const NAV_PREF_MIN = 244
+const NAV_PREF_MAX = 268
+const BENCH_MIN = 280
+const BENCH_MAX = 680
+const BENCH_PREF_MAX = 340
+const MIN_CENTER = 560
+const RAIL_WIDTH = 44
 const NAV_SLOT_FALLBACK = 217
-const TOOLS_SLOT_FALLBACK = 360
+const TOOLS_SLOT_FALLBACK = 340
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() =>
@@ -174,7 +174,7 @@ export default function StudioShell() {
     BENCH_MAX,
     Math.max(BENCH_MIN, viewportWidth - (navDocked ? effNav : RAIL_WIDTH) - MIN_CENTER),
   )
-  const benchPreferred = benchWidth > 0 ? benchWidth : Math.min(BENCH_PREF_MAX, viewportWidth * 0.315)
+  const benchPreferred = benchWidth > 0 ? benchWidth : Math.min(BENCH_PREF_MAX, viewportWidth * 0.25)
   const effBench = clamp(benchPreferred, BENCH_MIN, benchMax)
 
   const navSlot = navDocked ? effNav : NAV_SLOT_FALLBACK

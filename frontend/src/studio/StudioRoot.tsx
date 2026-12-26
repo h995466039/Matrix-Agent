@@ -3,6 +3,7 @@ import { StudioProvider, useStudio } from './store'
 import StudioShell from './shell/StudioShell'
 import './styles/prototype.css'
 import './styles/studio-root.css'
+import './styles/orca.css'
 
 const REDUCED_MOTION_KEY = 'matrix.studio.reducedMotion'
 

@@ -1732,8 +1732,11 @@ export default function OrchestrationPage() {
                         真实执行需要先打开或新建一个会话，并确保会话已关联所选项目；受控调度器不会自动扩展项目范围。
                       </div>
                     ) : null}
-                    <small className="page-inline-note">
-                      预演只生成步骤、执行者与依赖，不派发、不执行、不产生真实执行结果，可一键导入手动工作流编辑器。真实执行会创建真实运行并由受控任务调度器派发步骤：需要已打开且关联所选项目的会话，审批门仍需人工批准（不会自动放权或扩展项目范围）；fixture 演示模型、不可用目标、范围不符或缺少会话会明确失败，不会伪造成功或完成。
+                    <small
+                      className="page-inline-note"
+                      title="真实执行需要已打开且关联所选项目的会话，审批门仍需人工批准；不会自动放权或扩展项目范围。"
+                    >
+                      预演只生成步骤与依赖，不派发、不执行；真实执行需要已关联项目的会话，审批门仍需人工批准。
                     </small>
                     {scopeMode === 'selected' ? (
                       <div className="page-project-picker">

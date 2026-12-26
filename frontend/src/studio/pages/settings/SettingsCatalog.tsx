@@ -994,8 +994,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           </select>
           <small data-agent-template-hint={agentPromptPreset(agentPreset)?.id ?? 'custom'}>
             {agentPromptPreset(agentPreset)
-              ? `${agentPromptPreset(agentPreset)!.description} 选择后会填入下方角色指令，可继续编辑。`
-              : '选择模板可快速填入结构化角色提示词，也可以直接在下方编辑自己的角色指令。'}
+              ? `${agentPromptPreset(agentPreset)!.description} 选择后填入角色指令，可继续编辑。`
+              : '选择一个角色模板，或直接在下方编写自己的提示词。'}
           </small>
         </label>
       ) : null}
@@ -1014,7 +1014,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           }
           disabled={busy === 'save'}
         />
-        <small>简介仅用于列表和详情展示，不会作为角色指令发送；角色指令请在下方单独填写。</small>
+        <small>仅用于列表和详情展示，不会作为角色指令发送。</small>
       </label>
       <div className="cat-field">
         <span className="between">
@@ -1065,10 +1065,16 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           placeholder="例如：你是一名严谨的发布审阅助手，请先说明角色与目标，再列出工作方式、输出格式和边界。留空保存表示不发送角色指令。"
           disabled={busy === 'save'}
         />
-        <small>
+        <small
+          title={
+            kind === 'bot'
+              ? '角色指令随模型请求发送，用于限定角色、工作方式与输出格式；不会授予工具、文件、项目或外部服务权限。'
+              : '角色指令随 Agent 的模型请求和协作分工生效；工程任务仍遵循引擎、权限与审批边界。'
+          }
+        >
           {kind === 'bot'
-            ? '角色指令会随该 Bot 的模型请求发送给模型，用于限定角色、工作方式、输出格式与任务重点；不会授予工具、文件、项目或外部服务权限。留空保存会清除已保存的角色指令。'
-            : '角色指令会随 Agent 的模型请求和协作分工发送给模型，用于限定角色、工作方式与输出格式；工程任务仍遵循引擎、权限和审批边界，不会因此获得额外工具或访问范围。留空保存会清除已保存的角色指令。'}
+            ? '随模型请求发送，不会授予工具、文件或项目权限。留空保存会清除指令。'
+            : '随模型请求与协作分工生效，不会扩大工具、权限或访问范围。留空保存会清除指令。'}
           {' '}
           {instructions.length}/8000
         </small>
@@ -1091,7 +1097,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             ))}
           </select>
           {editing === 'new' ? (
-            <small>留空时后端会解析为当前可用默认模型；没有可用模型时保存会被拒绝。</small>
+            <small>留空时使用当前可用的默认模型。</small>
           ) : null}
         </label>
         {kind === 'agent' ? (
@@ -1132,7 +1138,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 </label>
               ))}
             </div>
-            <small>工具范围随档案保存并展示；Bot 回复本身不调用工具，写入或检查仍需具体工程任务的项目范围与计划授权。</small>
+            <small>Bot 回复本身不直接调用工具；写入与检查仍需工程任务的项目范围和计划授权。</small>
           </div>
         )}
       </div>
@@ -1254,7 +1260,9 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             角色已停用，无法答复待处理请求；请先启用该角色后再处理。
           </p>
         ) : null}
-        <small className="pp-note muted">{profileRequestSemanticsNote(profile)}</small>
+        <small className="pp-note muted" title={profileRequestSemanticsNote(profile)}>
+          答复会写入一轮真实会话，不会自动授权工程任务或扩大权限。
+        </small>
         {requestActionError ? (
           <p className="cat-notice warn" role="alert">
             请求未受理：{requestActionError}
@@ -1516,8 +1524,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               </div>
               <small className="pp-note muted">
                 {kind === 'bot'
-                  ? '角色指令会随该 Bot 的模型请求发送给模型，但不会授予工具、文件、项目或外部服务权限；简介仅用于展示。'
-                  : '角色指令会随该 Agent 的模型请求和协作分工发送给模型，但不会授予额外工具、权限或访问范围；简介仅用于展示。'}
+                  ? '角色指令随模型请求发送，不授予工具、文件、项目或外部服务权限；简介仅用于展示。'
+                  : '角色指令随 Agent 的模型请求和协作分工生效，不扩大工具、权限或访问范围；简介仅用于展示。'}
               </small>
 
               <h3>
@@ -1936,9 +1944,12 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             </p>
           ) : null}
           {kind === 'agent' && unavailableEngines.length > 0 ? (
-            <p className="cat-notice warn" role="status">
-              未检测到本机引擎 CLI：{unavailableEngines.join('、')}
-              。对应工程任务引擎在安装 CLI 并重启 Matrix Studio 前不可用，不应视为可用工程能力；HTTP 供应商模型与 OpenCode Go 普通回复不受影响。{' '}
+            <p
+              className="cat-notice warn"
+              role="status"
+              title="安装对应的 CLI 后重新探测即可启用工程任务；HTTP 供应商模型与普通回复不受影响。"
+            >
+              未检测到本机引擎 CLI：{unavailableEngines.join('、')}。{' '}
               <button
                 type="button"
                 className="btn"
@@ -1948,13 +1959,16 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 disabled={engineStatusLoading}
                 title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
               >
-                {engineStatusLoading ? '探测中…' : '重新探测引擎并刷新目标'}
+                {engineStatusLoading ? '探测中…' : '重新探测'}
               </button>
             </p>
           ) : kind === 'agent' && unknownEngines.length > 0 ? (
-            <p className="cat-notice" role="status">
-              本机引擎状态尚未确认：{unknownEngines.join('、')}
-              （未知状态不会判定为不可用）。{' '}
+            <p
+              className="cat-notice"
+              role="status"
+              title="未知状态不会判定为不可用；点击重新探测引擎并刷新目标目录。"
+            >
+              引擎尚未探测：{unknownEngines.join('、')}。{' '}
               <button
                 type="button"
                 className="btn"
@@ -1964,7 +1978,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 disabled={engineStatusLoading}
                 title="实际调用后端 probe 并刷新目标目录，无需重启 Matrix Studio"
               >
-                {engineStatusLoading ? '探测中…' : '重新探测引擎并刷新目标'}
+                {engineStatusLoading ? '探测中…' : '重新探测'}
               </button>
             </p>
           ) : null}
@@ -2523,8 +2537,11 @@ export function ModelsSettings() {
             </p>
           ) : null}
           {!canCreate ? (
-            <p className="cat-notice warn">
-              尚未添加可用的 OpenAI 兼容（Chat Completions）或 OpenAI Responses 供应商。请先在「供应商」分类中添加并启用一个供应商，再登记或探测模型。
+            <p
+              className="cat-notice warn"
+              title="请先在「供应商」分类中添加并启用一个 HTTP 供应商，再登记或探测模型。"
+            >
+              尚未启用 HTTP 供应商；请先在「供应商」中添加后，再登记或探测模型。
             </p>
           ) : null}
           {actionError && editing === null ? (
@@ -4300,10 +4317,12 @@ export function ProvidersSettings() {
             <div className="page-empty">
               <Globe size={22} />
               <b>{providers.length ? '没有匹配的供应商' : '暂无供应商'}</b>
-              <span>
+              <span
+                title="支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses HTTP 供应商；OpenCode Go 为内置本机登录来源。"
+              >
                 {providers.length
                   ? '调整搜索词或筛选条件。'
-                  : '这里仅列出可配置的 OpenAI 兼容（Chat Completions）与 OpenAI Responses HTTP 供应商：可接入本机无密钥服务（http://127.0.0.1:<端口>/v1），或通过后端环境变量凭据引用接入外部 HTTPS 服务；保存后测试连接、探测并导入模型。OpenCode Go 为内置本机登录来源，不出现在供应商列表中，安装/登录与 PATH 指引见上方说明。'}
+                  : '接入 OpenAI 兼容或 Responses HTTP 供应商，保存后测试连接、探测并导入模型。'}
               </span>
               {!providers.length ? (
                 <button type="button" className="btn primary" onClick={startCreate}>
@@ -4311,8 +4330,8 @@ export function ProvidersSettings() {
                   添加供应商
                 </button>
               ) : null}
-              <small className="page-inline-note">
-                共 {providers.length} 个供应商、{models.length} 个模型（不含内置 OpenCode Go 来源）。保存、启停与导入后会立即刷新新会话可选目标，无需重启；Go CLI/PATH 变更需重启应用。
+              <small className="page-inline-note" title="Go CLI/PATH 变更需重启应用。">
+                共 {providers.length} 个供应商、{models.length} 个模型（不含 OpenCode Go）。
               </small>
             </div>
           )}

@@ -960,22 +960,31 @@ export default function AutomationsPage() {
                     新建定时任务
                   </button>
                 </div>
-                <small className="ow-caption">
-                  {enabledCount} / {items.length} 个已启用 · 时区 {browserTimeZone()} ·
-                  试运行只产生预演记录（不执行）；正式运行仅使用受控调度器（Agent/Engine 只读调查；fixture 演示模型不记为成功），不会自动放权
+                <small
+                  className="ow-caption"
+                  title="试运行只产生预演记录；正式运行由受控调度器执行，不会自动放权。"
+                >
+                  {enabledCount} / {items.length} 已启用 · {browserTimeZone()} · 试运行仅预演，不执行指令
                 </small>
 
                 {runtime ? (
                   <div
                     className={`page-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'} between`}
                     role="status"
+                    title={
+                      runtime.scheduleEnabled
+                        ? `每 ${runtime.scheduleIntervalMs} ms 检查一次，仅在应用运行时触发。`
+                        : runtime.invalidValue
+                          ? `环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效；请改为正整数毫秒并重启后端。`
+                          : '定时规则仅保存定义，不会自动执行；手动运行仍由应用内推进循环同步。'
+                    }
                   >
                     <span>
                       {runtime.scheduleEnabled
-                        ? `定时自动触发已开启：${runtime.activation === 'env-opt-in' ? `环境变量 ${runtime.envVar}=${runtime.configuredValue}` : runtime.activation === 'setting' ? '自动化页面开关' : '服务端显式配置'} · 每 ${runtime.scheduleIntervalMs} ms 检查一次 · 仅在应用运行时触发，停止服务即停止；手动提交的运行由应用内推进循环同步（每 ${runtime.advanceIntervalMs} ms）。`
+                        ? `定时自动调度已开启 · ${runtime.scheduleIntervalMs} ms`
                         : runtime.invalidValue
-                          ? `定时自动触发未开启：环境变量 ${runtime.envVar}=${runtime.configuredValue} 无效。请改为正整数毫秒（例如 5000）并重启后端；未开启时定时规则不会自动执行，仅手动提交的运行会由应用内推进循环同步。`
-                          : `定时自动触发未开启：定时规则只保存定义，不会自动执行。${runtime.settingControllable ? '可在右侧开启定时自动调度，' : `请设置环境变量 ${runtime.envVar} 为正整数毫秒（例如 5000）并重启后端，`}仅在应用运行时按周期触发，关闭服务即停止；手动提交的运行仍由应用内推进循环同步。`}
+                          ? `定时自动调度未开启：${runtime.envVar} 配置无效`
+                          : `定时自动调度未开启 · 当前只保存规则定义`}
                     </span>
                     {runtime.settingControllable ? (
                       <label className="cat-check ow-scheduler-toggle">
@@ -991,7 +1000,7 @@ export default function AutomationsPage() {
                   </div>
                 ) : runtimeError ? (
                   <p className="page-notice page-notice--warn" role="status">
-                    读取运行时调度状态失败（{runtimeError}），默认按未开启处理：定时规则不会自动触发。设置环境变量 RELAY_STUDIO_RUNTIME_TICK_MS 后重启后端可显式开启（仅应用运行时触发）。
+                    读取定时调度状态失败（{runtimeError}），当前仅手动运行可用。
                   </p>
                 ) : null}
 
@@ -1306,8 +1315,11 @@ export default function AutomationsPage() {
                         复用上次会话（执行对象与项目范围一致时）
                       </label>
                     </div>
-                    <small className="muted">
-                      预检命令会在首个关联项目的根目录中通过系统 shell 真实执行（使用脱敏环境变量，超时后终止进程树）；退出码非 0、超时或无法启动时，本次正式运行记为「预检失败」且不会创建会话或回合。未配置项目或项目路径不可用时预检会明确失败。手动试运行只产生预演记录，不等待计划时间，也不执行预检或指令。失败自动重试只针对正式运行的失败或预检失败记录：按设置间隔生成待执行重试，由定时调度器在计划时刻触发（最多 retryMax 次）；任务停用、取消或达到上限后不会继续重试，且不会把失败记为成功。
+                    <small
+                      className="muted"
+                      title="预检命令在首个关联项目根目录通过系统 shell 执行，失败时记为预检失败；自动重试达到上限后停止。"
+                    >
+                      预检命令在首个关联项目根目录执行；失败时本次运行记为「预检失败」，不会创建会话。试运行只产生预演记录，不执行预检或指令。失败自动重试仅针对正式运行或预检失败，达到上限后停止。
                     </small>
                     <div className="cat-footer">
                       <button
@@ -1694,7 +1706,7 @@ export default function AutomationsPage() {
                     ) : null}
                     {!runsLoading && !runsError && runs.length === 0 ? (
                       <small className="muted">
-                        暂无运行记录。试运行只产生预演记录，不执行指令；正式运行由受控任务调度器真实执行并记录对应会话（不自动放权）。
+                        暂无运行记录。试运行仅预演，不执行指令；正式运行由受控调度器执行。
                       </small>
                     ) : null}
 

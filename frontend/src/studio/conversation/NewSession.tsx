@@ -4,6 +4,7 @@ import {
   FolderGit2,
   GitBranch,
   LayoutGrid,
+  MessageCircle,
   Sparkles,
   Workflow,
 } from 'lucide-react'
@@ -95,9 +96,7 @@ export default function NewSession({ tabKey }: NewSessionProps) {
       </div>
       <div className="brand-art">
         <span aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
-            <path d="M2 27V10l5-5h3l6 8 6-8h8v17l-5 5h-2V15l-7 9-7-9v12Z" />
-          </svg>
+          <MessageCircle size={17} />
         </span>
         <h1>从哪里开始？</h1>
         <p className="brand-sub">随心输入，@ 引用文件，/ 使用命令</p>
