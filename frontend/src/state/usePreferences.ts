@@ -4,9 +4,9 @@ import type { ThemeMode } from '../types'
 
 function readStoredTheme(): ThemeMode {
   try {
-    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
+    return window.localStorage.getItem('relay.theme') === 'dark' ? 'dark' : 'light'
   } catch {
-    return 'dark'
+    return 'light'
   }
 }
 

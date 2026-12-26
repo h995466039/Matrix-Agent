@@ -175,9 +175,9 @@ const STUDIO_NARROW_QUERY = '(max-width: 900px)'
 
 function readStoredStudioTheme(): StudioThemePreference {
   try {
-    return window.localStorage.getItem('relay.theme') === 'light' ? 'light' : 'dark'
+    return window.localStorage.getItem('relay.theme') === 'dark' ? 'dark' : 'light'
   } catch {
-    return 'dark'
+    return 'light'
   }
 }
 

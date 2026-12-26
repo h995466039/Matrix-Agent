@@ -277,7 +277,7 @@ async function main() {
       `fixture vision model must allow image/png: ${JSON.stringify(visionModel.mimeTypes)}`,
     )
 
-    // 2. Boot the real built Studio React shell in dark theme.
+    // 2. Boot the real built Studio React shell in the default light theme.
     await page.goto(`${server.baseUrl}/#/`, { waitUntil: 'domcontentloaded' })
     await page.locator('#bar').waitFor({ state: 'visible' })
     await page.locator('.new-thread').waitFor({ state: 'visible' })
@@ -285,7 +285,7 @@ async function main() {
       .locator('.new-thread')
       .getByRole('heading', { level: 1, name: '从哪里开始？' })
       .waitFor({ state: 'visible' })
-    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light')
     assert.equal(
       await page.evaluate(() => new URLSearchParams(window.location.search).get('relay.ui')),
       null,

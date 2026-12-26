@@ -156,6 +156,7 @@ export const REASONING_LABEL: Record<string, string> = {
   high: '高',
   xhigh: '极高',
   max: '最大',
+  ultra: '极限',
 }
 
 export const VIEW_META: Record<StudioConversationView, { label: string; hint: string }> = {

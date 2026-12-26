@@ -500,12 +500,13 @@ async function main() {
     await page.locator('.conv-recipient').click()
     const recipientPop = page.locator('.conv-pop--recipient')
     await recipientPop.waitFor({ state: 'visible' })
-    const engineSection = recipientPop.locator('section').filter({
-      has: page.locator('.conv-pop-group-label', { hasText: /^引擎$/ }),
-    })
-    const engineRow = engineSection
+    // Engines are left-rail tabs; their models/task entries are selectable rows.
+    const engineTab = recipientPop.getByRole('tab', { name: targetName, exact: true })
+    await engineTab.waitFor({ state: 'visible' })
+    await engineTab.click()
+    const engineRow = recipientPop
       .locator('.conv-recipient-row')
-      .filter({ has: page.locator('.conv-pop-item-name', { hasText: new RegExp(`^${targetName}$`) }) })
+      .filter({ hasText: '工程任务' })
       .first()
     await engineRow.waitFor({ state: 'visible' })
     await engineRow.click()

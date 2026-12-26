@@ -129,19 +129,40 @@ try {
   await row.click()
   await picker.waitFor({ state: 'hidden' })
 
-  const chip = page.locator('.cat-effort').first()
-  await chip.waitFor()
-  assert.match(await chip.innerText(), /自动/)
-  await chip.click()
-  const menu = page.locator('.conv-pop--reasoning')
-  await menu.waitFor()
-  const options = menu.locator('.conv-pop-item')
+  // Reasoning effort lives inside the model picker footer and keeps it open.
+  await page.locator('.new-thread .recipient').first().click()
+  await picker.waitFor()
+  const effort = picker.locator('.conv-picker-effort')
+  await effort.waitFor()
+  const options = effort.locator('.conv-picker-effort-option')
   assert.equal(await options.count(), 6, 'auto + five configured levels are offered')
-  assert.match(await menu.innerText(), /极高/)
-  assert.match(await menu.innerText(), /最大/)
+  assert.equal(await options.first().getAttribute('data-effort'), 'auto')
+  assert.equal(await options.first().getAttribute('aria-checked'), 'true')
+  assert.equal(await options.nth(4).getAttribute('data-effort'), 'xhigh')
+  assert.match(await effort.innerText(), /极高/)
+  assert.match(await effort.innerText(), /最大/)
   await options.nth(4).click()
-  await menu.waitFor({ state: 'hidden' })
-  assert.match(await chip.innerText(), /极高/)
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('.conv-picker-effort-option[data-effort="xhigh"]')
+        ?.getAttribute('aria-checked') === 'true',
+  )
+  await picker.waitFor({ state: 'visible' })
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
+
+  // Reopening the picker shows the persisted effort selection.
+  await page.locator('.new-thread .recipient').first().click()
+  await picker.waitFor()
+  assert.equal(
+    await picker
+      .locator('.conv-picker-effort-option[data-effort="xhigh"]')
+      .getAttribute('aria-checked'),
+    'true',
+  )
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
 
   // 3. Send: the provider receives the exact custom token verbatim.
   await page.locator('#message').fill('hello custom reasoning')
@@ -150,6 +171,13 @@ try {
   await page.locator('.conv-reply .conv-answer-body').first().waitFor({ timeout: 30_000 })
   const replyText = await page.locator('.conv-reply .conv-answer-body').first().innerText()
   assert.match(replyText, /custom-reasoner-model:xhigh/)
+  const replyAuthor = page.locator('.conv-reply .conv-author-name').first()
+  await replyAuthor.waitFor({ state: 'visible' })
+  assert.equal(
+    await replyAuthor.innerText(),
+    'Custom Reasoning Mock',
+    'model replies use the current engine/provider name instead of the raw model name',
+  )
   assert.equal(requests.length, 1)
   assert.equal(requests[0].reasoning_effort, 'xhigh')
 

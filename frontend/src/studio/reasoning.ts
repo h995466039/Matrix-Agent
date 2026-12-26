@@ -82,6 +82,7 @@ const LABELS: Record<string, string> = {
   high: '高',
   xhigh: '极高',
   max: '最大',
+  ultra: '极限',
 }
 
 const HINTS: Record<string, string> = {
@@ -94,6 +95,7 @@ const HINTS: Record<string, string> = {
   high: '多步推演',
   xhigh: '更深入的推演',
   max: '最高推理强度',
+  ultra: '极限推理强度',
 }
 
 export function reasoningLabel(effort: StudioReasoningEffort): string {

@@ -93,12 +93,12 @@ test('theme choice parsing and resolution cover dark, light and system', () => {
   assert.equal(resolveTheme('light', true), 'light')
   assert.equal(resolveTheme('system', true), 'dark')
   assert.equal(resolveTheme('system', false), 'light')
-  assert.equal(DEFAULT_THEME_CHOICE, 'dark')
+  assert.equal(DEFAULT_THEME_CHOICE, 'light')
 })
 
 test('theme choice storage preserves legacy relay.theme and prefs compatibility', () => {
   assert.equal(readThemeChoiceFromStorage(fakeStorage()), null)
-  assert.equal(resolveInitialThemeChoice(fakeStorage()), 'dark')
+  assert.equal(resolveInitialThemeChoice(fakeStorage()), 'light')
 
   const explicit = fakeStorage({
     [THEME_CHOICE_KEY]: 'system',
@@ -125,7 +125,12 @@ test('theme choice storage preserves legacy relay.theme and prefs compatibility'
   assert.equal(resolveInitialThemeChoice(broken), 'dark')
 
   const unavailable = fakeStorage({ [LEGACY_THEME_KEY]: 'light' }, { failGet: true })
-  assert.equal(resolveInitialThemeChoice(unavailable), 'dark')
+  assert.equal(resolveInitialThemeChoice(unavailable), 'light')
+
+  const legacyDark = fakeStorage({ [LEGACY_THEME_KEY]: 'dark' })
+  assert.equal(resolveInitialThemeChoice(legacyDark), 'dark')
+  const explicitDark = fakeStorage({ [THEME_CHOICE_KEY]: 'dark' })
+  assert.equal(resolveInitialThemeChoice(explicitDark), 'dark')
 
   const target = fakeStorage()
   writeThemeChoiceToStorage(target, 'system')

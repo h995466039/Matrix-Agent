@@ -111,7 +111,7 @@ export interface SettingsLookState {
 }
 
 export function isDefaultLookSettings(state: SettingsLookState): boolean {
-  return state.themeChoice === 'system' && state.fontScale === 'standard' && !state.reducedMotion
+  return state.themeChoice === 'light' && state.fontScale === 'standard' && !state.reducedMotion
 }
 
 export interface ShortcutEntry {

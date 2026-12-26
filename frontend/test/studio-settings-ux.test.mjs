@@ -124,9 +124,9 @@ test('layout width helpers keep slider values valid for auto and closed panes', 
   assert.equal(formatSettingsWidth(264), '264 px')
 })
 
-test('look defaults require system theme, standard font and reduced motion off', () => {
+test('look defaults require light theme, standard font and reduced motion off', () => {
   assert.equal(
-    isDefaultLookSettings({ themeChoice: 'system', fontScale: 'standard', reducedMotion: false }),
+    isDefaultLookSettings({ themeChoice: 'light', fontScale: 'standard', reducedMotion: false }),
     true,
   )
   assert.equal(
@@ -134,11 +134,15 @@ test('look defaults require system theme, standard font and reduced motion off',
     false,
   )
   assert.equal(
-    isDefaultLookSettings({ themeChoice: 'system', fontScale: 'large', reducedMotion: false }),
+    isDefaultLookSettings({ themeChoice: 'system', fontScale: 'standard', reducedMotion: false }),
     false,
   )
   assert.equal(
-    isDefaultLookSettings({ themeChoice: 'system', fontScale: 'standard', reducedMotion: true }),
+    isDefaultLookSettings({ themeChoice: 'light', fontScale: 'large', reducedMotion: false }),
+    false,
+  )
+  assert.equal(
+    isDefaultLookSettings({ themeChoice: 'light', fontScale: 'standard', reducedMotion: true }),
     false,
   )
 })

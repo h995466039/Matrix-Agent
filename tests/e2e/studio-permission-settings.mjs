@@ -102,8 +102,11 @@ async function ensureOpenCodeGoTarget(page) {
   const text = (await targetButton.innerText()).trim()
   if (!text.includes('DeepSeek V4.1 Flash')) {
     await targetButton.click()
-    const option = page
-      .locator('.conv-pop--target .conv-pop-item, .conv-pop-item')
+    const picker = page.locator('.conv-pop--recipient')
+    await picker.waitFor({ state: 'visible' })
+    await picker.locator('input[type="search"]').fill('DeepSeek V4.1 Flash')
+    const option = picker
+      .locator('.conv-recipient-row')
       .filter({ hasText: 'DeepSeek V4.1 Flash' })
       .first()
     await option.waitFor({ state: 'visible' })

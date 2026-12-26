@@ -126,7 +126,7 @@ export function LookSettings() {
   }, [reduced, systemReduced])
 
   const restoreLookDefaults = () => {
-    chooseTheme('system')
+    chooseTheme('light')
     actions.setFontScale('standard')
     setReduced(false)
   }

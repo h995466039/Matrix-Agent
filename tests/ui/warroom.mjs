@@ -211,6 +211,13 @@ async function workbenchV4(ctx) {
   assert.equal(await page.locator('.turn-scan').first().isVisible().catch(() => false), false)
   await page.screenshot({ path: join(reportDir, 'v4-workbench.png'), animations: 'disabled' })
   step('light-theme-and-english')
+  const startingTheme = await page.evaluate(() =>
+    document.querySelector('.wr-root')?.getAttribute('data-theme'),
+  )
+  if (startingTheme === 'light') {
+    await page.getByRole('button', { name: '切换主题' }).click()
+    await page.waitForFunction(() => document.querySelector('.wr-root')?.getAttribute('data-theme') === 'dark')
+  }
   await page.getByRole('button', { name: '切换主题' }).click()
   await page.waitForFunction(() => document.querySelector('.wr-root')?.getAttribute('data-theme') === 'light')
   const lightCanvas = await page.evaluate(() => getComputedStyle(document.querySelector('.wr-root')).getPropertyValue('--canvas').trim())

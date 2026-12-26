@@ -154,6 +154,14 @@ import {
   targetRouteSummary,
   readOnlyReasonFor,
 } from './helpers'
+import {
+  buildModelPickerGroups,
+  filterPickerGroups,
+  pickerGroupForTarget,
+  sortReasoningChoices,
+  type PickerEntry,
+  type PickerGroupIcon,
+} from './modelPicker'
 
 export interface ComposerProps {
   activeTab: string
@@ -177,7 +185,7 @@ export interface ComposerHandle {
 
 export type InputMode = 'auto' | 'ask' | 'inspect' | 'plan'
 
-type MenuKey = 'target' | 'project' | 'model' | 'reasoning' | 'intent' | 'permission' | 'help'
+type MenuKey = 'target' | 'project' | 'intent' | 'permission' | 'help'
 type TriggerType = 'slash' | 'mention'
 type CommandName =
   | '/new'
@@ -208,13 +216,96 @@ const MODE_META: Record<InputMode, { label: string; hint: string }> = {
   plan: { label: INTENT_LABEL.plan, hint: '生成方案，等待审阅' },
 }
 
-const RECIPIENT_GROUPS: Array<{ kind: StudioTargetKind; label: string }> = [
-  { kind: 'model', label: '模型' },
-  { kind: 'engine', label: '引擎' },
-  { kind: 'agent', label: 'Agent' },
-  { kind: 'team', label: '协作' },
-  { kind: 'bot', label: 'Bot' },
-]
+const TARGET_KIND_QUERY: Record<StudioTargetKind, string> = {
+  model: '模型',
+  engine: '引擎',
+  agent: 'Agent',
+  bot: 'Bot',
+  team: '协作',
+}
+
+const PICKER_GROUP_ICON: Record<PickerGroupIcon, LucideIcon> = {
+  cloud: Cloud,
+  cpu: Cpu,
+  flask: FlaskConical,
+  terminal: Terminal,
+  agent: Users,
+  bot: Bot,
+  team: Users,
+}
+
+function pickerRowSourceLabel(
+  entry: PickerEntry,
+  source: ReturnType<typeof describeTargetSource>,
+  availability: ReturnType<typeof targetAvailabilityInfo>,
+  modelCatalog: Parameters<typeof describeTargetSource>[1],
+): { name: string; meta: string; title: string } {
+  const target = entry.target
+  const directGo = isDirectOpenCodeGoTarget(target, modelCatalog)
+  const name =
+    target.kind === 'model' && directGo
+      ? openCodeGoDisplayName(target, modelCatalog)
+      : entry.name
+  if (availability.unavailable) {
+    return {
+      name,
+      meta: `${availability.label} · 工程任务不可用`,
+      title: availability.detail,
+    }
+  }
+  if (entry.kind === 'engine') {
+    const route = targetRouteSummary(target)
+    const modelName = entry.model?.name ?? name
+    const sourceText = `${target.name} · ${TARGET_KIND_LABEL.engine}${route ? ` · ${route}` : ''}`
+    return {
+      name,
+      meta: sourceText,
+      title: entry.model
+        ? `${target.name} · ${modelName}${route ? ` · ${route}` : ''}`
+        : `${target.name} · ${source.label}`,
+    }
+  }
+  if (entry.kind === 'model') {
+    const context =
+      entry.model?.contextWindow && entry.model.contextWindow > 0
+        ? ` · ${formatTokens(entry.model.contextWindow)} ctx`
+        : ''
+    const meta = source.isOpenCodeGo
+      ? directGo
+        ? OPENCODE_GO_SOURCE_LABEL
+        : `${source.provider ?? OPENCODE_GO_SOURCE_LABEL}${context}`
+      : source.isDemo
+        ? '演示'
+        : source.provider
+          ? `真实 · ${source.provider}${context}`
+          : source.isReal
+            ? `真实${context}`
+            : `${target.harness || TARGET_KIND_LABEL[target.kind]}${context}`
+    return {
+      name,
+      meta,
+      title: source.detail || target.bio || target.name,
+    }
+  }
+  const meta = source.isOpenCodeGo
+    ? `${TARGET_KIND_LABEL[target.kind]} · ${OPENCODE_GO_SOURCE_LABEL}`
+    : source.isDemo
+      ? '演示'
+      : source.isTaskTool ||
+          target.kind === 'team' ||
+          target.kind === 'engine' ||
+          target.kind === 'agent'
+        ? `${source.shortLabel} · ${targetRouteSummary(target)}`
+        : source.provider
+          ? `真实 · ${source.provider}`
+          : source.isReal
+            ? `真实 · ${target.harness || TARGET_KIND_LABEL[target.kind]}`
+            : target.harness || TARGET_KIND_LABEL[target.kind]
+  const title = source.isOpenCodeGo
+    ? source.detail
+    : source.detail || target.bio || target.name
+  return { name, meta, title }
+}
 
 interface TriggerState {
   type: TriggerType
@@ -392,6 +483,7 @@ const REASONING_HINT: Record<string, string> = {
   high: '多步推演',
   xhigh: '更深入的推演',
   max: '最高推理强度',
+  ultra: '极限推理强度',
 }
 
 const PERMISSION_ICON: Record<StudioSessionPermissionMode, LucideIcon> = {
@@ -588,6 +680,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const sendMenuRef = useRef<HTMLDivElement>(null)
   const sendMenuTriggerRef = useRef<HTMLButtonElement>(null)
   const historyRef = useRef<PromptHistoryCursor>({ index: -1, draft: '' })
+  const pickerActiveIndexRef = useRef(0)
   const popRootsRef = useRef<Partial<Record<MenuKey, HTMLDivElement | null>>>({})
   const popTriggersRef = useRef<Partial<Record<MenuKey, HTMLButtonElement | null>>>({})
   const pendingCaretRef = useRef<number | null>(null)
@@ -604,6 +697,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [suggest, setSuggest] = useState<TriggerState | null>(null)
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
   const [recipientQuery, setRecipientQuery] = useState('')
+  const [activeGroupId, setActiveGroupId] = useState('')
+  const [pickerActiveIndex, setPickerActiveIndex] = useState(0)
   const [projectStaged, setProjectStaged] = useState<string[]>([])
   const [projectBusy, setProjectBusy] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
@@ -841,13 +936,52 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     () => filterActiveSkillBindings(draft.skillBindings, draft.body),
     [draft.skillBindings, draft.body],
   )
+  const pickerGroups = useMemo(
+    () => buildModelPickerGroups(targets, modelCatalog),
+    [targets, modelCatalog],
+  )
+  const currentTargetKey = target ? targetKeyOf(target) : null
+  const targetPickerGroup = useMemo(
+    () => pickerGroupForTarget(pickerGroups, currentTargetKey),
+    [pickerGroups, currentTargetKey],
+  )
+  const defaultPickerGroupId = targetPickerGroup?.id ?? pickerGroups[0]?.id ?? ''
+  const effectiveActiveGroupId = pickerGroups.some((group) => group.id === activeGroupId)
+    ? activeGroupId
+    : defaultPickerGroupId
+  const activePickerGroup =
+    pickerGroups.find((group) => group.id === effectiveActiveGroupId) ?? pickerGroups[0] ?? null
+  const pickerFilteredGroups = useMemo(
+    () => filterPickerGroups(pickerGroups, recipientQuery),
+    [pickerGroups, recipientQuery],
+  )
+  const pickerVisibleGroups = useMemo(
+    () =>
+      recipientQuery.trim()
+        ? pickerFilteredGroups
+        : activePickerGroup
+          ? [activePickerGroup]
+          : [],
+    [recipientQuery, pickerFilteredGroups, activePickerGroup],
+  )
+  const pickerVisibleEntries = useMemo(
+    () =>
+      pickerVisibleGroups.flatMap((group) =>
+        group.entries.map((entry) => ({ group, entry })),
+      ),
+    [pickerVisibleGroups],
+  )
+  const activePickerEntryIndex =
+    pickerVisibleEntries.length > 0
+      ? Math.min(Math.max(0, pickerActiveIndex), pickerVisibleEntries.length - 1)
+      : -1
   const reasoningSource = selectedModel?.reasoningOptions ?? target?.reasoningOptions
   const reasoningAdjustable =
     Array.isArray(reasoningSource) && reasoningSource.some((effort) => effort !== 'auto')
   const reasoningChoices = useMemo(
     () =>
       reasoningAdjustable && reasoningSource
-        ? Array.from(new Set<DraftState['reasoningEffort']>(['auto', ...reasoningSource]))
+        ? sortReasoningChoices(['auto', ...reasoningSource])
         : [],
     [reasoningAdjustable, reasoningSource],
   )
@@ -893,39 +1027,6 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     if (mode === 'plan') return replyCapable || taskCapable
     return taskCapable
   })
-  const showModelControl =
-    Boolean(target) &&
-    Boolean(selectedModel) &&
-    target?.kind !== 'model' &&
-    target?.kind !== 'team' &&
-    models.length > 0
-
-  const recipientSections = useMemo(() => {
-    const term = recipientQuery.trim().toLowerCase()
-    const exactGroup = RECIPIENT_GROUPS.find(
-      (group) => term === group.kind || term === group.label.toLowerCase(),
-    )
-    return RECIPIENT_GROUPS.map((group) => {
-      const list = targets.filter((entry) => {
-        if (entry.kind !== group.kind) return false
-        if (!term) return true
-        if (exactGroup) return entry.kind === exactGroup.kind
-        return [entry.name, entry.kind, group.label, entry.harness ?? '', entry.bio ?? '']
-          .join(' ')
-          .toLowerCase()
-          .includes(term)
-      })
-      if (group.kind === 'model') {
-        // Keep the OpenCode Go cloud model prominent at the top of the model list.
-        list.sort((left, right) => {
-          const leftGo = describeTargetSource(left, modelCatalog).isOpenCodeGo ? 1 : 0
-          const rightGo = describeTargetSource(right, modelCatalog).isOpenCodeGo ? 1 : 0
-          return rightGo - leftGo
-        })
-      }
-      return { ...group, list }
-    }).filter((group) => group.list.length > 0)
-  }, [targets, recipientQuery, modelCatalog])
 
   const suggestType = suggest?.type ?? null
   const suggestQuery = suggest?.query ?? ''
@@ -1283,6 +1384,12 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     setSuggest(null)
     setOpenMenu(null)
   }, [readOnly])
+
+  useEffect(() => {
+    if (openMenu !== 'target') return
+    pickerActiveIndexRef.current = 0
+    setPickerActiveIndex(0)
+  }, [openMenu, recipientQuery, effectiveActiveGroupId])
 
   useEffect(() => {
     if (!suggest || !options.length) return
@@ -1863,14 +1970,21 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       case '/team': {
         applyBody('')
         setRecipientQuery(option.command === '/agent' ? 'Agent' : option.command === '/bot' ? 'Bot' : '协作')
+        setActiveGroupId(defaultPickerGroupId)
+        setPickerActiveIndex(0)
         setOpenMenu('target')
         break
       }
       case '/model': {
         applyBody('')
-        if (models.length > 1) setOpenMenu('model')
-        else if (selectedModel) actions.showToast(`当前模型：${selectedModel.name}`, '当前对象没有可选的其他模型。', 'info')
-        else actions.showToast('没有可选模型', '请先在设置中配置模型。', 'warn')
+        if (pickerGroups.length > 0) {
+          setRecipientQuery('')
+          setActiveGroupId(defaultPickerGroupId)
+          setPickerActiveIndex(0)
+          setOpenMenu('target')
+        } else {
+          actions.showToast('没有可选模型', '请先在设置中配置模型。', 'warn')
+        }
         break
       }
       case '/project': {
@@ -2202,7 +2316,12 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const toggleMenu = (key: MenuKey) => {
     setSuggest(null)
-    if (key === 'target') setRecipientQuery('')
+    if (key === 'target') {
+      setRecipientQuery('')
+      setActiveGroupId(defaultPickerGroupId)
+      pickerActiveIndexRef.current = 0
+      setPickerActiveIndex(0)
+    }
     if (key === 'project') {
       if (openMenu === 'project') {
         if (!projectBusy) closeMenu(false)
@@ -2220,6 +2339,31 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     focusTextarea()
   }
 
+  const selectTargetWithModel = (nextTarget: StudioTarget, modelId: string) => {
+    const sameTarget = Boolean(target && targetKeyOf(target) === targetKeyOf(nextTarget))
+    const nextModel = nextTarget.models?.find((model) => model.id === modelId) ?? null
+    const nextOptions = nextModel?.reasoningOptions ?? nextTarget.reasoningOptions ?? []
+    const keepReasoning =
+      sameTarget &&
+      (draft.reasoningEffort === 'auto' || nextOptions.includes(draft.reasoningEffort))
+    const patch = patchForTargetSelection(nextTarget, draft)
+    actions.updateDraft(activeTab, {
+      ...patch,
+      modelId: nextModel?.id ?? patch.modelId ?? null,
+      reasoningEffort: keepReasoning ? draft.reasoningEffort : 'auto',
+    })
+    setOpenMenu(null)
+    focusTextarea()
+  }
+
+  const selectPickerEntry = (entry: PickerEntry) => {
+    if (entry.model && entry.target.kind !== 'model' && entry.target.kind !== 'team') {
+      selectTargetWithModel(entry.target, entry.model.id)
+      return
+    }
+    selectTarget(entry.target)
+  }
+
   const selectOpenCodeGo = () => {
     // One-click switch only: never sends the draft. updateDraft records the
     // explicit target pick, which is also remembered for new empty sessions.
@@ -2227,23 +2371,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     selectTarget(openCodeGoTarget)
   }
 
-  const selectModel = (modelId: string) => {
-    const nextModel = models.find((model) => model.id === modelId)
-    const nextOptions = nextModel?.reasoningOptions ?? target?.reasoningOptions ?? []
-    const keepReasoning =
-      draft.reasoningEffort === 'auto' || nextOptions.includes(draft.reasoningEffort)
-    actions.updateDraft(activeTab, {
-      modelId,
-      ...(keepReasoning ? {} : { reasoningEffort: 'auto' }),
-    })
-    setOpenMenu(null)
-    focusTextarea()
-  }
-
   const selectReasoning = (effort: DraftState['reasoningEffort']) => {
     actions.updateDraft(activeTab, { reasoningEffort: effort })
-    setOpenMenu(null)
-    focusTextarea()
+    // Effort lives inside the model picker; keep the picker open so the user
+    // can keep adjusting the model or close it explicitly.
+  }
+
+  const switchPickerGroup = (groupId: string, focusSearch = false) => {
+    setActiveGroupId(groupId)
+    setRecipientQuery('')
+    pickerActiveIndexRef.current = 0
+    setPickerActiveIndex(0)
+    if (focusSearch) {
+      window.requestAnimationFrame(() => {
+        popRootsRef.current.target
+          ?.querySelector<HTMLInputElement>('input[type="search"]')
+          ?.focus({ preventScroll: true })
+      })
+    }
   }
 
   const selectSessionPermission = async (mode: StudioSessionPermissionMode) => {
@@ -2372,12 +2517,17 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     actions.setBenchTab('terminal')
   }
 
-  const openRecipient = useCallback((kind: StudioTargetKind, initialQuery?: string) => {
-    const group = RECIPIENT_GROUPS.find((entry) => entry.kind === kind)
-    setSuggest(null)
-    setRecipientQuery(initialQuery ?? group?.label ?? '')
-    setOpenMenu('target')
-  }, [])
+  const openRecipient = useCallback(
+    (kind: StudioTargetKind, initialQuery?: string) => {
+      setSuggest(null)
+      setRecipientQuery(initialQuery ?? TARGET_KIND_QUERY[kind] ?? '')
+      setActiveGroupId(defaultPickerGroupId)
+      pickerActiveIndexRef.current = 0
+      setPickerActiveIndex(0)
+      setOpenMenu('target')
+    },
+    [defaultPickerGroupId],
+  )
 
   useImperativeHandle(ref, () => ({
     openRecipient,
@@ -2395,13 +2545,92 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const handleRecipientSearchKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return
+    if (
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      if (!pickerVisibleEntries.length) return
+      event.preventDefault()
+      event.stopPropagation()
+      const current = Math.max(
+        0,
+        Math.min(pickerActiveIndexRef.current, pickerVisibleEntries.length - 1),
+      )
+      const next =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? pickerVisibleEntries.length - 1
+            : event.key === 'ArrowDown'
+              ? (current + 1) % pickerVisibleEntries.length
+              : (current - 1 + pickerVisibleEntries.length) % pickerVisibleEntries.length
+      pickerActiveIndexRef.current = next
+      setPickerActiveIndex(next)
+      window.requestAnimationFrame(() => {
+        popRootsRef.current.target
+          ?.querySelector<HTMLElement>(`[data-picker-index="${next}"]`)
+          ?.scrollIntoView({ block: 'nearest' })
+      })
+      return
+    }
     if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) {
       event.preventDefault()
       event.stopPropagation()
-      popRootsRef.current.target
-        ?.querySelector<HTMLButtonElement>('[data-pop-item]:not(:disabled)')
-        ?.click()
+      const index =
+        pickerVisibleEntries.length > 0
+          ? Math.max(
+              0,
+              Math.min(pickerActiveIndexRef.current, pickerVisibleEntries.length - 1),
+            )
+          : -1
+      const item = pickerVisibleEntries[index]
+      if (item) selectPickerEntry(item.entry)
     }
+  }
+
+  const handlePickerRailKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
+    const root = popRootsRef.current.target
+    if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      event.stopPropagation()
+      root?.querySelector<HTMLInputElement>('input[type="search"]')?.focus({ preventScroll: true })
+      return
+    }
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    if (!tabs.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    const current = Math.max(0, tabs.indexOf(document.activeElement as HTMLButtonElement))
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? tabs.length - 1
+          : event.key === 'ArrowDown'
+            ? (current + 1) % tabs.length
+            : (current - 1 + tabs.length) % tabs.length
+    const nextGroupId = tabs[next]?.getAttribute('data-picker-group')
+    if (!nextGroupId) return
+    switchPickerGroup(nextGroupId)
+    window.requestAnimationFrame(() => {
+      const nextTabs = Array.from(
+        root?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [],
+      )
+      nextTabs.find((tab) => tab.getAttribute('data-picker-group') === nextGroupId)?.focus({
+        preventScroll: true,
+      })
+    })
   }
 
   const needsProjectAttach = !isDraft && unattachedDraftProjectIds.length > 0
@@ -3042,112 +3271,256 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
                   popRootsRef.current.target = node
                 }}
                 role="dialog"
-                aria-label="选择收件人"
+                aria-label="选择模型与对象"
                 onKeyDown={handlePopKeys}
               >
-                <div className="conv-recipient-head">
-                  <Search size={16} aria-hidden="true" />
-                  <input
-                    data-pop-autofocus
-                    type="search"
-                    value={recipientQuery}
-                    onChange={(event) => setRecipientQuery(event.target.value)}
-                    onKeyDown={handleRecipientSearchKey}
-                    placeholder="搜索模型、引擎、Agent 或 Bot"
-                    aria-label="搜索对象"
-                    autoComplete="off"
-                  />
-                  <kbd>Esc</kbd>
-                </div>
-                <div className="conv-pop-scroll conv-recipient-list">
-                  {recipientSections.length ? (
-                    recipientSections.map((section) => (
-                      <section key={section.kind}>
-                        <h3 className="conv-pop-group-label">{section.label}</h3>
-                        {section.list.map((entry) => {
-                          const checked = Boolean(target && targetKeyOf(entry) === targetKeyOf(target))
-                          const entryDirectGo = isDirectOpenCodeGoTarget(entry, modelCatalog)
-                          const entrySource = describeTargetSource(entry, modelCatalog)
-                          const entryAvailability = targetAvailabilityInfo(entry)
-                          const entryUnavailable = entryAvailability.unavailable
-                          return (
-                            <button
-                              key={targetKeyOf(entry)}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={checked}
-                              data-pop-item
-                              data-source={
-                                entryUnavailable
-                                  ? 'unavailable'
-                                  : entrySource.isDemo
-                                    ? 'demo'
-                                    : entrySource.isOpenCodeGo
-                                      ? 'opencode-go'
-                                      : 'real'
-                              }
-                              data-availability={entry.availability?.state ?? 'unknown'}
-                              className={`conv-pop-item conv-recipient-row${
-                                entrySource.isOpenCodeGo ? ' conv-recipient-row--opencode' : ''
-                              }${entryUnavailable ? ' conv-recipient-row--unavailable' : ''}`}
-                              title={
-                                entryUnavailable
-                                  ? entryAvailability.detail
-                                  : entrySource.isOpenCodeGo
-                                    ? entryDirectGo
-                                      ? `${OPENCODE_GO_SOURCE_LABEL} · 明确选择后才会发往云端；登录由本机 OpenCode 管理（未在此验证）`
-                                      : entrySource.detail
-                                    : entrySource.detail || entry.bio || entry.reason || entry.name
-                              }
-                              onClick={() => selectTarget(entry)}
-                            >
-                              <span
-                                className={`avatar conv-avatar conv-avatar--${entry.kind}`}
-                                aria-hidden="true"
+                <div className="conv-picker">
+                  <div
+                    className="conv-picker-rail"
+                    role="tablist"
+                    aria-orientation="vertical"
+                    aria-label="引擎与对象分类"
+                    onKeyDown={handlePickerRailKey}
+                  >
+                    {pickerGroups.map((group) => {
+                      const GroupIcon = PICKER_GROUP_ICON[group.icon]
+                      const matched = pickerFilteredGroups.some((item) => item.id === group.id)
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          role="tab"
+                          tabIndex={group.id === effectiveActiveGroupId ? 0 : -1}
+                          aria-selected={group.id === effectiveActiveGroupId}
+                          aria-label={group.label}
+                          title={`${group.label} · ${group.typeLabel}`}
+                          className="conv-picker-tab"
+                          data-picker-group={group.id}
+                          data-kind={group.kind}
+                          data-match={recipientQuery.trim() && matched ? 'true' : undefined}
+                          onClick={() => switchPickerGroup(group.id, true)}
+                        >
+                          <GroupIcon size={18} aria-hidden="true" />
+                          {recipientQuery.trim() && matched ? (
+                            <span className="conv-picker-tab-match" aria-hidden="true" />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="conv-picker-main">
+                    <div className="conv-recipient-head">
+                      <Search size={15} aria-hidden="true" />
+                      <input
+                        data-pop-autofocus
+                        type="search"
+                        value={recipientQuery}
+                        onChange={(event) => {
+                          const next = event.target.value
+                          setRecipientQuery(next)
+                          const term = next.trim()
+                          if (!term) return
+                          const matches = filterPickerGroups(pickerGroups, term)
+                          if (
+                            matches.length > 0 &&
+                            !matches.some((group) => group.id === effectiveActiveGroupId)
+                          ) {
+                            setActiveGroupId(matches[0].id)
+                          }
+                        }}
+                        onKeyDown={handleRecipientSearchKey}
+                        placeholder="搜索模型、引擎、Agent 或 Bot"
+                        aria-label="搜索对象"
+                        autoComplete="off"
+                        role="combobox"
+                        aria-expanded="true"
+                        aria-controls="conv-recipient-list"
+                        aria-activedescendant={
+                          activePickerEntryIndex >= 0
+                            ? `conv-picker-entry-${activePickerEntryIndex}`
+                            : undefined
+                        }
+                      />
+                      <kbd>Esc</kbd>
+                    </div>
+                    <div className="conv-picker-heading">
+                      <span className="ellipsis">
+                        {recipientQuery.trim()
+                          ? `搜索 “${recipientQuery.trim()}”`
+                          : activePickerGroup
+                            ? `${activePickerGroup.label} · ${activePickerGroup.typeLabel}`
+                            : '选择模型'}
+                      </span>
+                      <small>{pickerVisibleEntries.length} 项</small>
+                    </div>
+                    <div
+                      className="conv-pop-scroll conv-recipient-list"
+                      id="conv-recipient-list"
+                      role="listbox"
+                      aria-label="可用模型与对象"
+                    >
+                      {pickerVisibleGroups.length ? (
+                        pickerVisibleGroups.map((section) => (
+                          <section key={section.id} data-picker-section={section.id}>
+                            {recipientQuery.trim() ? (
+                              <h3 className="conv-pop-group-label">{section.label}</h3>
+                            ) : null}
+                            {section.entries.map((entry) => {
+                              const entryTarget = entry.target
+                              const entrySource = describeTargetSource(
+                                entryTarget,
+                                modelCatalog,
+                                entry.model?.id ?? null,
+                              )
+                              const entryAvailability = targetAvailabilityInfo(entryTarget)
+                              const entryUnavailable = entryAvailability.unavailable
+                              const entryDirectGo = isDirectOpenCodeGoTarget(
+                                entryTarget,
+                                modelCatalog,
+                              )
+                              const labels = pickerRowSourceLabel(
+                                entry,
+                                entrySource,
+                                entryAvailability,
+                                modelCatalog,
+                              )
+                              const sameTarget = Boolean(
+                                target && targetKeyOf(entryTarget) === targetKeyOf(target),
+                              )
+                              const checked = Boolean(
+                                sameTarget &&
+                                  (!entry.model ||
+                                    entryTarget.kind === 'model' ||
+                                    entryTarget.kind === 'team' ||
+                                    entry.model.id === (selectedModel?.id ?? target?.defaultModelId)),
+                              )
+                              const visibleIndex = pickerVisibleEntries.findIndex(
+                                (item) =>
+                                  item.group.id === section.id && item.entry.key === entry.key,
+                              )
+                              const isActive = visibleIndex === activePickerEntryIndex
+                              const rowTitle = entryUnavailable
+                                ? entryAvailability.detail
+                                : entryTarget.kind === 'model' &&
+                                    entrySource.isOpenCodeGo &&
+                                    entryDirectGo
+                                  ? `${OPENCODE_GO_SOURCE_LABEL} · 明确选择后才会发往云端；登录由本机 OpenCode 管理（未在此验证）`
+                                  : labels.title
+                              return (
+                                <button
+                                  key={entry.key}
+                                  id={`conv-picker-entry-${visibleIndex}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={checked}
+                                  aria-current={isActive ? 'true' : undefined}
+                                  data-pop-item
+                                  data-picker-index={visibleIndex}
+                                  data-picker-group={section.id}
+                                  data-picker-kind={entry.kind}
+                                  data-model-id={entry.model?.id}
+                                  data-source={
+                                    entryUnavailable
+                                      ? 'unavailable'
+                                      : entrySource.isDemo
+                                        ? 'demo'
+                                        : entrySource.isOpenCodeGo
+                                          ? 'opencode-go'
+                                          : 'real'
+                                  }
+                                  data-availability={entryTarget.availability?.state ?? 'unknown'}
+                                  className={`conv-pop-item conv-recipient-row${
+                                    entrySource.isOpenCodeGo ? ' conv-recipient-row--opencode' : ''
+                                  }${entryUnavailable ? ' conv-recipient-row--unavailable' : ''}${
+                                    isActive ? ' is-active' : ''
+                                  }`}
+                                  title={rowTitle}
+                                  onMouseMove={() => {
+                                    if (visibleIndex >= 0 && visibleIndex !== activePickerEntryIndex) {
+                                      pickerActiveIndexRef.current = visibleIndex
+                                      setPickerActiveIndex(visibleIndex)
+                                    }
+                                  }}
+                                  onFocus={() => {
+                                    if (visibleIndex >= 0) {
+                                      pickerActiveIndexRef.current = visibleIndex
+                                      setPickerActiveIndex(visibleIndex)
+                                    }
+                                  }}
+                                  onClick={() => selectPickerEntry(entry)}
+                                >
+                                  <span
+                                    className={`avatar conv-avatar conv-avatar--${entryTarget.kind}`}
+                                    aria-hidden="true"
+                                  >
+                                    {(() => {
+                                      const Glyph = targetMentionIcon(entryTarget.kind)
+                                      return <Glyph size={12} />
+                                    })()}
+                                  </span>
+                                  <span className="conv-pop-item-text">
+                                    <span className="ellipsis conv-pop-item-name">
+                                      {labels.name}
+                                    </span>
+                                    <small className="ellipsis">{labels.meta}</small>
+                                  </span>
+                                  {checked ? (
+                                    <Check size={15} className="conv-check" aria-hidden="true" />
+                                  ) : null}
+                                </button>
+                              )
+                            })}
+                          </section>
+                        ))
+                      ) : (
+                        <p className="conv-pop-empty">
+                          {targets.length
+                            ? '没有匹配的模型或对象'
+                            : '没有可用对象，请先在设置中配置模型、引擎、Agent 或 Bot。'}
+                        </p>
+                      )}
+                    </div>
+                    <div
+                      className="conv-picker-effort conv-recipient-effort"
+                      role="group"
+                      aria-label="推理强度"
+                      data-adjustable={reasoningAdjustable ? 'true' : 'false'}
+                    >
+                      <span className="conv-picker-effort-label">推理强度</span>
+                      {reasoningChoices.length ? (
+                        <div
+                          className="conv-picker-effort-options"
+                          role="radiogroup"
+                          aria-label="推理强度档位"
+                        >
+                          {reasoningChoices.map((effort) => {
+                            const checked = currentReasoning === effort
+                            return (
+                              <button
+                                key={effort}
+                                type="button"
+                                role="radio"
+                                aria-checked={checked}
+                                className="conv-picker-effort-option"
+                                data-effort={effort}
+                                title={REASONING_HINT[effort] ?? ''}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  selectReasoning(effort)
+                                }}
                               >
-                                {(() => {
-                                  const Glyph = targetMentionIcon(entry.kind)
-                                  return <Glyph size={12} />
-                                })()}
-                              </span>
-                              <span className="ellipsis conv-pop-item-name">
-                                {entryDirectGo
-                                  ? openCodeGoDisplayName(entry, modelCatalog)
-                                  : entry.name}
-                              </span>
-                              <small className="ellipsis">
-                                {entryUnavailable
-                                  ? `${entryAvailability.label} · 工程任务不可用`
-                                  : entrySource.isOpenCodeGo
-                                    ? entryDirectGo
-                                      ? OPENCODE_GO_SOURCE_LABEL
-                                      : `${TARGET_KIND_LABEL[entry.kind]} · ${OPENCODE_GO_SOURCE_LABEL}`
-                                    : entrySource.isDemo
-                                      ? '演示'
-                                      : entrySource.isTaskTool ||
-                                          entry.kind === 'team' ||
-                                          entry.kind === 'engine' ||
-                                          entry.kind === 'agent'
-                                        ? `${entrySource.shortLabel} · ${targetRouteSummary(entry)}`
-                                        : entrySource.provider
-                                          ? `真实 · ${entrySource.provider}`
-                                          : entrySource.isReal
-                                            ? `真实 · ${entry.harness || TARGET_KIND_LABEL[entry.kind]}`
-                                            : entry.harness || TARGET_KIND_LABEL[entry.kind]}
-                              </small>
-                              {checked ? (
-                                <Check size={15} className="conv-check" aria-hidden="true" />
-                              ) : null}
-                            </button>
-                          )
-                        })}
-                      </section>
-                    ))
-                  ) : (
-                    <p className="conv-pop-empty">
-                      {targets.length ? '没有匹配的对象' : '没有可用对象，请先在设置中配置模型、引擎、Agent 或 Bot。'}
-                    </p>
-                  )}
+                                {REASONING_LABEL[effort] ?? effort}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <span className="conv-picker-effort-fixed">
+                          {reasoningFixed ? '固定推理' : '当前对象无需设置'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             ) : null}
@@ -3640,157 +4013,6 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             </div>
           ) : null}
 
-          {showModelControl ? (
-            <div
-              className="conv-dd conv-under-dd"
-              ref={(node) => {
-                popRootsRef.current.model = node
-              }}
-            >
-              {models.length > 1 ? (
-                <>
-                  <button
-                    ref={(node) => {
-                      popTriggersRef.current.model = node
-                    }}
-                    type="button"
-                    className="conv-under-chip model"
-                    disabled={readOnly}
-                    aria-haspopup="menu"
-                    aria-expanded={openMenu === 'model'}
-                    title={`底层模型 · ${selectedModel?.name ?? ''}`}
-                    onClick={() => toggleMenu('model')}
-                  >
-                    <span className="ellipsis">{selectedModel?.name ?? '更换模型'}</span>
-                    <ChevronDown size={11} aria-hidden="true" />
-                  </button>
-                  {openMenu === 'model' ? (
-                    <div
-                      className="conv-pop conv-pop--model"
-                      ref={(node) => {
-                        popRootsRef.current.model = node
-                      }}
-                      role="menu"
-                      aria-label="选择模型"
-                      onKeyDown={handlePopKeys}
-                    >
-                      <div className="conv-pop-title">{targetName} · 底层模型</div>
-                      <div className="conv-pop-scroll">
-                        {models.map((model) => {
-                          const checked = selectedModel?.id === model.id
-                          const modelSource = describeTargetSource(target, modelCatalog, model.id)
-                          return (
-                            <button
-                              key={model.id}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={checked}
-                              data-pop-item
-                              data-source={modelSource.isDemo ? 'demo' : 'real'}
-                              className="conv-pop-item"
-                              onClick={() => selectModel(model.id)}
-                            >
-                              <span className="ellipsis conv-pop-item-name">{model.name}</span>
-                              <small>
-                                {modelSource.isOpenCodeGo
-                                  ? OPENCODE_GO_SOURCE_LABEL
-                                  : modelSource.isDemo
-                                    ? '演示'
-                                    : modelSource.provider ?? '真实'}
-                                {model.contextWindow
-                                  ? ` · ${formatTokens(model.contextWindow)} ctx`
-                                  : ''}
-                              </small>
-                              {checked ? (
-                                <Check size={14} className="conv-check" aria-hidden="true" />
-                              ) : null}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <span
-                  className="conv-under-chip conv-under-static model"
-                  title={`本轮模型 · ${selectedModel?.name ?? ''}`}
-                >
-                  <span className="ellipsis">{selectedModel?.name}</span>
-                </span>
-              )}
-            </div>
-          ) : null}
-
-          {reasoningAdjustable ? (
-            <div
-              className="conv-dd conv-under-dd"
-              ref={(node) => {
-                popRootsRef.current.reasoning = node
-              }}
-            >
-              <button
-                ref={(node) => {
-                  popTriggersRef.current.reasoning = node
-                }}
-                type="button"
-                className="conv-under-chip cat-effort"
-                disabled={readOnly}
-                aria-haspopup="menu"
-                aria-expanded={openMenu === 'reasoning'}
-                title="调整后续消息的推理强度"
-                onClick={() => toggleMenu('reasoning')}
-              >
-                <span className="ellipsis">
-                  推理 · {REASONING_LABEL[currentReasoning] ?? currentReasoning}
-                </span>
-                <ChevronDown size={11} aria-hidden="true" />
-              </button>
-              {openMenu === 'reasoning' ? (
-                <div
-                  className="conv-pop conv-pop--reasoning"
-                  ref={(node) => {
-                    popRootsRef.current.reasoning = node
-                  }}
-                  role="menu"
-                  aria-label="推理强度"
-                  onKeyDown={handlePopKeys}
-                >
-                  <div className="conv-pop-title">推理强度 · 本会话后续消息</div>
-                  <div className="conv-pop-scroll">
-                    {reasoningChoices.map((effort) => {
-                      const checked = currentReasoning === effort
-                      return (
-                        <button
-                          key={effort}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={checked}
-                          data-pop-item
-                          className="conv-pop-item"
-                          onClick={() => selectReasoning(effort)}
-                        >
-                          <span className="conv-pop-item-text">
-                            <span className="conv-pop-item-name">
-                              {REASONING_LABEL[effort] ?? effort}
-                            </span>
-                            <small>{REASONING_HINT[effort] ?? ''}</small>
-                          </span>
-                          {checked ? (
-                            <Check size={14} className="conv-check" aria-hidden="true" />
-                          ) : null}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          ) : reasoningFixed ? (
-            <small className="cat-fixed conv-fixed-effort" title="该模型使用固定推理强度">
-              固定推理
-            </small>
-          ) : null}
         </div>
           <div className="row conv-under-hint">
             <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>

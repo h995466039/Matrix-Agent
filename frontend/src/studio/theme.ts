@@ -9,7 +9,7 @@ export interface ThemeStorage {
 export const THEME_CHOICE_KEY = 'matrix.studio.themeChoice'
 export const LEGACY_THEME_KEY = 'relay.theme'
 export const STUDIO_PREFS_KEY = 'relay.studio.ui.prefs.v2'
-export const DEFAULT_THEME_CHOICE: ThemeChoice = 'dark'
+export const DEFAULT_THEME_CHOICE: ThemeChoice = 'light'
 
 export function parseThemeChoice(value: unknown): ThemeChoice | null {
   return value === 'light' || value === 'dark' || value === 'system' ? value : null
@@ -70,7 +70,7 @@ export function readLegacyThemeFromStorage(storage: ThemeStorage | null): Resolv
 
 /**
  * The explicit choice is the source of truth. Legacy installs without it keep
- * their previously effective theme; fresh installs still default to dark.
+ * their previously effective theme; fresh installs default to light.
  */
 export function resolveInitialThemeChoice(storage: ThemeStorage | null): ThemeChoice {
   return (
@@ -122,7 +122,7 @@ type ThemeListener = () => void
 
 let initialized = false
 let currentChoice: ThemeChoice = DEFAULT_THEME_CHOICE
-let currentTheme: ResolvedTheme = 'dark'
+let currentTheme: ResolvedTheme = 'light'
 let media: MediaQueryList | null = null
 let mediaListener: (() => void) | null = null
 const listeners = new Set<ThemeListener>()
@@ -228,5 +228,5 @@ export function resetThemeControllerForTests(): void {
   listeners.clear()
   initialized = false
   currentChoice = DEFAULT_THEME_CHOICE
-  currentTheme = 'dark'
+  currentTheme = 'light'
 }

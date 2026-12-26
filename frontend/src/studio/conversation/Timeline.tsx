@@ -103,6 +103,7 @@ import {
   shouldCollapseMessageBody,
   turnTargetOfItem,
 } from './conversationPresentation'
+import { resolveAiDisplayName } from './modelPicker'
 
 export interface TimelineProps {
   projection: ConversationProjection
@@ -1001,15 +1002,23 @@ function AssistantMessageRow({
     ? targets.find((entry) => entry.kind === parsedAuthor.kind && entry.id === parsedAuthor.id) ??
       targets.find((entry) => entry.id === parsedAuthor.id)
     : undefined
-  const fallbackAuthor = item.authorRef?.startsWith('member:')
+  const nonTargetAuthor = item.authorRef?.startsWith('member:')
     ? '团队成员'
     : item.authorRef === 'coordinator'
       ? '协调员'
       : item.authorRef === 'system'
         ? '系统'
-        : '助手'
+        : null
   const name =
-    asString(p.targetName) || asString(p.authorName) || target?.name || fallbackAuthor
+    nonTargetAuthor ??
+    resolveAiDisplayName({
+      target,
+      targetName: asString(p.targetName),
+      authorName: asString(p.authorName),
+      authorRef: item.authorRef,
+      modelId: asString(p.modelId),
+      catalog: modelCatalog,
+    })
   const kind = target?.kind ?? parsedAuthor?.kind ?? 'assistant'
   const kindClass = targetKindClass(kind)
   const modelId = asString(p.modelId)

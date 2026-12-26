@@ -253,7 +253,10 @@ try {
   const targetText = (await targetButton.innerText()).trim()
   if (!targetText.includes('DeepSeek V4.1 Flash')) {
     await targetButton.click()
-    const option = page.locator('.conv-pop--target .conv-pop-item, .conv-pop-item').filter({ hasText: 'DeepSeek V4.1 Flash' }).first()
+    const picker = page.locator('.conv-pop--recipient')
+    await picker.waitFor({ state: 'visible' })
+    await picker.locator('input[type="search"]').fill('DeepSeek V4.1 Flash')
+    const option = picker.locator('.conv-recipient-row').filter({ hasText: 'DeepSeek V4.1 Flash' }).first()
     await option.waitFor({ state: 'visible' })
     await option.click()
   }
