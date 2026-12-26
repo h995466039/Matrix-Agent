@@ -507,7 +507,7 @@ function payloadJson(payload: Record<string, unknown>): string {
   }
 }
 
-function UsageRow({ usage }: { usage: StudioUsage }) {
+function UsageRow({ usage, className = '' }: { usage: StudioUsage; className?: string }) {
   const input = usage.inputTokens
   const output = usage.outputTokens
   const ms = usage.generationMs
@@ -526,19 +526,27 @@ function UsageRow({ usage }: { usage: StudioUsage }) {
       : null
   return (
     <div
-      className="conv-usage"
+      className={`conv-usage${className ? ` ${className}` : ''}`}
       title={
-        window != null && input != null
-          ? `上下文用量 ${input} / ${window} tokens`
-          : '本次生成用量'
+        [
+          window != null && input != null ? `上下文用量 ${input} / ${window} tokens` : '',
+          ms != null ? `生成耗时 ${Math.round(ms)} ms` : '',
+          usage.source === 'provider'
+            ? '指标来源：供应商'
+            : usage.source === 'estimate'
+              ? '指标来源：估算'
+              : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || '本次生成用量'
       }
     >
       {usage.source === 'estimate' ? <span className="conv-usage-tag">估算</span> : null}
-      <span>输入 {input != null ? `${formatTokens(input)} tokens` : '—'}</span>
-      <span>输出 {output != null ? `${formatTokens(output)} tokens` : '—'}</span>
-      <span>TPS {tps}</span>
+      <span className="conv-usage-primary">TPS {tps}</span>
       <span>上下文 {context}</span>
       {cacheHit != null ? <span>缓存命中 {cacheHit}</span> : null}
+      <span>输入 {input != null ? `${formatTokens(input)} tokens` : '—'}</span>
+      <span>输出 {output != null ? `${formatTokens(output)} tokens` : '—'}</span>
     </div>
   )
 }
@@ -1176,6 +1184,7 @@ function AssistantMessageRow({
           正在停止…
         </div>
       ) : null}
+      {isStudioReply && usage ? <UsageRow usage={usage} className="conv-reply-usage" /> : null}
       {showActions ? (
         <div className="row dc-tools conv-dc-tools">
           {state === 'stopped' ? <small>已停止</small> : null}

@@ -612,28 +612,6 @@
   max-width: 190px;
 }
 
-/* Real generation metrics in the prototype's `Catalog.status()` slot. */
-#status .studio-status-metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: 14px;
-  flex: none;
-  min-width: 0;
-  padding: 3px 8px;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-#status .studio-status-metrics:hover:not(:disabled) {
-  color: var(--text);
-}
-
-#status .studio-status-metrics small {
-  font-size: 11px;
-}
-
 #status .studio-version {
   flex: none;
   padding-inline: 3px;
@@ -864,16 +842,6 @@
 
 @media (max-width: 720px) {
   #status .studio-online {
-    display: none;
-  }
-}
-
-@media (max-width: 520px) {
-  #status .studio-status-metrics {
-    gap: 7px;
-    padding-inline: 3px;
-  }
-  #status .studio-status-metrics small {
     display: none;
   }
 }

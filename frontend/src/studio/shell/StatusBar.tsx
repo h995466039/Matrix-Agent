@@ -173,80 +173,6 @@ export default function StatusBar() {
     }
   }, [activeDraft, activeTab, modelCatalog, projection, targets])
 
-  // Real generation usage (prototype Catalog.status reads the last turn's
-  // model/TPS/context/cache; here the equivalent projection values are shown).
-  const metrics = useMemo(() => {
-    const activeGeneration = projection?.studio?.activeGeneration ?? null
-    const latestGeneration = projection?.studio?.latestGeneration ?? null
-    const generation = activeGeneration ?? latestGeneration
-    const hasUsageValues = (candidate: typeof activeGeneration) =>
-      Boolean(
-        candidate?.usage &&
-          (candidate.usage.inputTokens != null ||
-            candidate.usage.outputTokens != null ||
-            candidate.usage.cachedInputTokens != null ||
-            candidate.usage.generationMs != null),
-      )
-    const usage =
-      (hasUsageValues(activeGeneration) ? activeGeneration?.usage : null) ??
-      (hasUsageValues(latestGeneration) ? latestGeneration?.usage : null) ??
-      null
-    const errorMessage =
-      activeGeneration?.error?.message ?? latestGeneration?.error?.message ?? ''
-    const generationState = generation?.state ?? null
-    const input = usage?.inputTokens ?? null
-    const output = usage?.outputTokens ?? null
-    const cached = usage?.cachedInputTokens ?? null
-    const ms = usage?.generationMs ?? null
-    const contextWindow = usage?.contextWindow ?? null
-    const tps =
-      output != null && output > 0 && ms != null && ms > 0 ? (output / (ms / 1000)).toFixed(1) : '—'
-    const usagePercent =
-      input != null && input > 0 && contextWindow != null && contextWindow > 0
-        ? `${Math.min(100, Math.round((input / contextWindow) * 100))}%`
-        : '—'
-    const cachePercent =
-      cached != null && input != null && input > 0 ? `${Math.min(100, Math.round((cached / input) * 100))}%` : '—'
-    const sourceLabel =
-      usage?.source === 'provider' ? '供应商' : usage?.source === 'estimate' ? '估算' : errorMessage ? '生成失败' : '暂无指标'
-    const stateNote =
-      generationState === 'queued'
-        ? '排队中'
-        : generationState === 'streaming'
-          ? '生成中'
-          : generationState === 'stopping'
-            ? '正在停止'
-            : ''
-    const summary = `${tps} TPS · 上下文 ${usagePercent} · 缓存命中率 ${cachePercent} · ${sourceLabel}`
-    const detail = usage
-      ? [
-          `来源：${usage.source === 'provider' ? '供应商' : usage.source === 'estimate' ? '估算' : '未知'}`,
-          stateNote,
-          input != null ? `输入 ${input} tokens` : '',
-          output != null ? `输出 ${output} tokens` : '',
-          cached != null ? `缓存命中 ${cached} tokens` : '',
-          ms != null ? `耗时 ${Math.round(ms)} ms` : '',
-          contextWindow != null ? `上下文窗口 ${contextWindow}` : '',
-          errorMessage ? `错误：${errorMessage}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : errorMessage
-        ? `生成失败：${errorMessage}`
-        : '当前会话尚无生成记录；产生回复后这里会显示真实用量。'
-    return {
-      tps,
-      usagePercent,
-      cachePercent,
-      sourceLabel,
-      summary,
-      detail,
-      hasUsage: Boolean(usage),
-      errorMessage,
-      stateNote,
-    }
-  }, [projection])
-
   const light = theme === 'light'
 
   return (
@@ -318,22 +244,6 @@ export default function StatusBar() {
           </span>
         ) : null}
       </div>
-      <button
-        type="button"
-        className="cat-metrics studio-status-metrics"
-        data-action="metrics"
-        title={metrics.hasUsage ? `生成指标 · ${metrics.summary}` : '生成指标 · 暂无真实用量'}
-        aria-label={`生成指标：${metrics.summary}`}
-        onClick={() => actions.showToast('生成指标', metrics.detail, 'info')}
-      >
-        <span>{metrics.tps} TPS</span>
-        <span>上下文 {metrics.usagePercent}</span>
-        <span>缓存命中率 {metrics.cachePercent}</span>
-        <small>
-          {metrics.sourceLabel}
-          {metrics.stateNote ? ` · ${metrics.stateNote}` : ''}
-        </small>
-      </button>
       <div className="row">
         <span
           className="local-note studio-online"

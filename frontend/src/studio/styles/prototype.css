@@ -810,10 +810,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .cat-controls {flex-wrap:wrap;column-gap:4px;row-gap:0}
 .cat-controls>.row {flex-wrap:wrap;row-gap:0}
 .cat-controls>.row:last-child {margin-left:auto}
-.cat-metrics {flex:none;font-variant-numeric:tabular-nums;color:var(--muted)}
-#status .cat-metrics {gap:14px}
-.cat-metrics small {font-size:11px}
-.cat-metrics-menu .modal-body,.cat-effort-menu .modal-body {overflow-wrap:anywhere}
+.cat-effort-menu .modal-body {overflow-wrap:anywhere}
 @container (max-width:520px) {
   .cat-pair,.cat-triple {grid-template-columns:minmax(0,1fr)}
   .cat-row>.cat-actions {flex-basis:100%}
@@ -823,19 +820,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 @container (max-width:730px) {
   .cat-controls>.row:last-child>small {display:none}
 }
-@media (max-width:960px) {
-  #status .cat-metrics {gap:7px}
-  .cat-metrics small {display:none}
-}
-@media (max-width:750px) {
-  .cat-metrics span:nth-child(3) {display:none}
-}
-@media (max-width:640px) {
-  .cat-metrics span:nth-child(2) {display:none}
-}
-@media (max-width:510px) {
-  #status .cat-metrics {padding-inline:3px}
-}
+
 
 
 

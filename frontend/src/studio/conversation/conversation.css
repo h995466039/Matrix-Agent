@@ -811,6 +811,22 @@ pre.conv-code-block:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.conv-reply-usage {
+  gap: 3px 12px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--panel) 58%, transparent);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.conv-reply-usage .conv-usage-primary {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .conv-usage-tag {
   padding: 1px 5px;
   border: 1px solid var(--line);

@@ -342,6 +342,18 @@ async function main() {
   const lastReply = page.locator('.conv-reply').last()
   assert.ok(await lastReply.locator('.conv-md-list').count(), 'reply Markdown list rendered')
   assert.ok(await lastReply.locator('.conv-md-link').count(), 'reply Markdown link rendered')
+  const inlineUsage = lastReply.locator('.conv-reply-usage')
+  await inlineUsage.waitFor({ state: 'visible' })
+  const inlineUsageText = await inlineUsage.innerText()
+  assert.match(inlineUsageText, /TPS/, 'reply usage shows TPS inside the conversation')
+  assert.match(inlineUsageText, /上下文/, 'reply usage shows context percentage inside the conversation')
+  assert.match(inlineUsageText, /输入|输出|tokens/, 'reply usage shows token counts')
+  assert.equal(
+    await page.locator('#status .studio-status-metrics, #status [data-action="metrics"]').count(),
+    0,
+    'generation metrics are no longer duplicated in the bottom status bar',
+  )
+  assert.ok(!(await page.locator('#status').innerText()).includes('TPS'))
   const replyMoreButton = lastReply.locator('.conv-more > button').first()
   await replyMoreButton.click()
   const replyMenu = lastReply.getByRole('menu')
