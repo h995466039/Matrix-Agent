@@ -15,6 +15,7 @@ import type {
 } from '../types/studio.js'
 import {
   catalogRevision as readCatalogRevision,
+  isStudioDemoCatalogEnabled,
   seedStudioCatalog,
   updateCatalogRevision,
 } from './catalog.js'
@@ -29,6 +30,7 @@ import {
   type ProviderModelInfo,
 } from './provider-runtime.js'
 import {
+  BUILTIN_MAGPIE_OPENCODE_GO,
   isOpencodeCliInstalled,
   isReservedOpencodeGoModelId,
   OPENCODE_GO_CREDENTIAL_REASON,
@@ -629,6 +631,96 @@ export class StudioCatalogAdminService {
   constructor(private readonly deps: StudioCatalogAdminDeps) {
     ensureCatalogAdminSchema(deps.db)
     seedStudioCatalog(deps.db)
+    this.ensureBuiltinMagpieOpenCodeGoCatalog()
+  }
+
+  /**
+   * Seed the local default OpenCode Go HTTP route once in production. The
+   * provider/model stay normal editable catalog rows afterwards; explicit user
+   * deletion or edits are never overwritten on later starts.
+   */
+  private ensureBuiltinMagpieOpenCodeGoCatalog(): void {
+    if (isStudioDemoCatalogEnabled()) return
+    const seeded = this.db
+      .prepare("SELECT value FROM schema_meta WHERE key = 'studio_builtin_magpie_opencode_go'")
+      .get() as { value: string } | undefined
+    if (seeded?.value) return
+    const cfg = BUILTIN_MAGPIE_OPENCODE_GO
+    const now = nowIso()
+    const limits = {
+      name: cfg.modelName,
+      contextWindow: cfg.contextWindow,
+      vision: cfg.vision,
+      reasoning: cfg.reasoning,
+      reasoningEffort: null,
+      mimeTypes: [...VISION_MIME_TYPES],
+      maxBytes: MAX_IMAGE_BYTES,
+      routes: ['reply'],
+      stream: 'token',
+      canAbort: true,
+    }
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO studio_providers(
+            id, name, protocol, endpoint, credential_ref, enabled, version, created_at, updated_at
+          ) VALUES (?, ?, 'openai-compatible', ?, NULL, 1, 1, ?, ?)`,
+        )
+        .run(cfg.providerId, cfg.providerName, cfg.endpoint, now, now)
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO studio_models(
+            id, version, provider, remote_model, endpoint_ref, credential_ref,
+            limits_json, probe_json, enabled, updated_at
+          ) VALUES (?, 1, ?, ?, ?, NULL, ?, ?, 1, ?)`,
+        )
+        .run(
+          cfg.modelId,
+          cfg.providerId,
+          cfg.remoteModel,
+          cfg.providerId,
+          JSON.stringify(limits),
+          JSON.stringify({ state: 'stale', checkedAt: null, reason: null }),
+          now,
+        )
+      const targetExists = this.db
+        .prepare("SELECT 1 AS ok FROM studio_targets WHERE kind = 'model' AND id = ?")
+        .get(cfg.modelId)
+      if (!targetExists) {
+        const descriptor: StudioModelDescriptor = {
+          id: cfg.modelId,
+          version: 1,
+          name: cfg.modelName,
+          routes: ['reply'],
+          stream: 'token',
+          canAbort: true,
+          mimeTypes: [...VISION_MIME_TYPES],
+          maxBytes: MAX_IMAGE_BYTES,
+          contextWindow: cfg.contextWindow,
+          reasoningOptions: [...REASONING_EFFORTS],
+        }
+        this.upsertTarget({
+          id: cfg.modelId,
+          kind: 'model',
+          version: 1,
+          name: cfg.modelName,
+          bio: `自定义模型 · ${cfg.providerName} · ${cfg.remoteModel}`,
+          modelIds: [cfg.modelId],
+          defaultModelId: cfg.modelId,
+          templateRef: null,
+          config: { routes: ['reply'], reason: null, models: [descriptor] },
+          enabled: true,
+          now,
+        })
+      }
+      this.db
+        .prepare(
+          `INSERT INTO schema_meta(key, value) VALUES ('studio_builtin_magpie_opencode_go', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        )
+        .run(now)
+      this.bumpCatalogRevision()
+    })
   }
 
   private async withRequestLock<T>(key: string, fn: () => Promise<T>): Promise<T> {

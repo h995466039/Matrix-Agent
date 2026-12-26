@@ -9,6 +9,24 @@ export const OPENCODE_GO_MODEL_NAME = 'DeepSeek V4.1 Flash'
 export const OPENCODE_GO_TARGET_BIO = 'OpenCode Go · 本机登录 · 云端生成'
 export const OPENCODE_GO_CONTEXT_WINDOW = 131_072
 export const OPENCODE_GO_REASONING_OPTIONS: StudioReasoningEffort[] = ['low', 'medium', 'high']
+
+/**
+ * Built-in default HTTP provider for the local Magpie proxy's OpenCode Go
+ * route. This is seeded once into production catalog data so a fresh install
+ * can chat immediately without waiting for local OpenCode CLI login.
+ */
+export const BUILTIN_MAGPIE_OPENCODE_GO = {
+  providerId: 'PV-MAGPIE-OPENCODE-GO',
+  providerName: 'Magpie OpenCode Go',
+  endpoint: 'http://127.0.0.1:3425/v1',
+  apiKey: 'magpie',
+  modelId: 'mdl-opencode-go-http-deepseek-v41-flash',
+  remoteModel: 'opencode-go/deepseek-v4.1-flash',
+  modelName: 'DeepSeek V4.1 Flash（Magpie）',
+  contextWindow: 1_000_000,
+  vision: true,
+  reasoning: true,
+} as const
 export const OPENCODE_GO_CREDENTIAL_REASON =
   '本机 OpenCode Go 登录由 CLI 管理；目录不读取、不验证登录状态。'
 

@@ -6,7 +6,7 @@
 
 仓库当前提交 `frontend/dist` 与 `backend/dist` 构建产物，不再跟踪大体积便携 ZIP。需要桌面便携版时在本机执行 `npm run desktop:portable`，输出位于 `artifacts/desktop/`（默认被 Git 忽略）；构建仍未签名，如出现系统安全提示请按系统或组织流程处理，不要绕过验证。当前源码已包含内置 `relay/cli` 与 `matrix.cmd`、窗口状态恢复、第五至第七阶段能力、桌面多模态与 Orca 导入、插件市场/真实 MCP/IDE 调试、外部 LSP/自动化重试、最新会话页与设置页优化等能力。
 
-**正式启动体验**：全新数据目录不预置演示模型、演示回复、演示角色或“演示模式”横幅。首次打开会话页时显示“连接你的第一个模型”引导：检测到本机 OpenCode CLI 时可一键选择 `DeepSeek V4.1 Flash`；也可进入“供应商”设置接入自有 OpenAI 协议服务或从 Orca 导入配置。配置真实模型后，新空草稿自动使用真实模型，发送前显示真实来源与目标模型。
+**正式启动体验**：全新数据目录不预置演示模型、演示回复、演示角色或“演示模式”横幅。首次启动默认种子化真实 HTTP 供应商 **Magpie OpenCode Go** 与模型 **DeepSeek V4.1 Flash（Magpie）**（OpenAI Chat Completions 兼容，地址 `http://127.0.0.1:3425/v1`，远端模型 `opencode-go/deepseek-v4.1-flash`，上下文 1,000,000、支持图文与推理，内置本地代理默认 key `magpie`），新空草稿自动选中并可直接对话；该供应商和模型可在设置中像普通 HTTP 项目一样编辑、启停或删除。若默认模型不可用/被停用，会话页显示“连接你的第一个模型”引导：检测到本机 OpenCode CLI 时可一键选择 CLI 版 `DeepSeek V4.1 Flash`；也可进入“供应商”设置接入自有 OpenAI 协议服务或从 Orca 导入配置。发送前显示真实来源与目标模型。
 
 **验证说明**：便携目录可用本地便携冒烟与单实例测试验收；Web/API 自动化测试使用 `RELAY_STUDIO_DEMO_CATALOG=1` 显式开启旧 fixture 演示目录，该开关不随正式启动启用。详见[校验指南](STUDIO_VERIFY.zh-CN.md)。
 

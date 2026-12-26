@@ -1,5 +1,6 @@
 import type { RelayDatabase } from '../db.js'
 import { ApiError, notFound } from '../errors.js'
+import { BUILTIN_MAGPIE_OPENCODE_GO } from './opencode-go.js'
 
 const ENV_CREDENTIAL_RE = /^env:MATRIX_STUDIO_KEY_([A-Z0-9_]+)$/
 const REMOTE_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}$/
@@ -145,6 +146,9 @@ function inspectCredentialEnvironment(
         reason: null,
         endpoint: endpointCheck.endpoint,
         loopback: true,
+        ...(endpointCheck.endpoint === BUILTIN_MAGPIE_OPENCODE_GO.endpoint
+          ? { apiKey: BUILTIN_MAGPIE_OPENCODE_GO.apiKey }
+          : {}),
       }
     }
     return {

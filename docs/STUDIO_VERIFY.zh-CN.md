@@ -57,7 +57,7 @@ powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artif
 本轮完成以下验收：
 
 - **正式启动引导 E2E**：`node tests/e2e/studio-production-onboarding.mjs`（`npm run test:e2e:studio-onboarding`）在干净生产目录下验证无演示模式/演示模型/演示角色，首次打开显示“连接你的第一个模型”，可打开真实“供应商”设置，检测到本机 OpenCode CLI 时可一键选择 `DeepSeek V4.1 Flash`，并检查 390px 无横向溢出与暗色截图。
-- **后端生产目录测试**：`backend/test/studio-production-catalog.test.ts` 验证正式启动不种子化 fixture 模型/目标/角色，旧版纯净演示目录可在重启时迁移到生产目录，已有用户供应商时保留旧数据不误删。
+- **后端生产目录测试**：`backend/test/studio-production-catalog.test.ts` 验证正式启动不种子化 fixture 模型/目标/角色，并种子化默认真实 HTTP 供应商/模型 `Magpie OpenCode Go` / `DeepSeek V4.1 Flash（Magpie）`（`http://127.0.0.1:3425/v1`、`opencode-go/deepseek-v4.1-flash`、1,000,000 上下文、图文与推理）；旧版纯净演示目录可在重启时迁移到生产目录，已有用户供应商时保留旧数据不误删。
 - **便携目录验收**：本机重建 `artifacts/desktop/` 便携目录后，运行 `tests/e2e/desktop-portable-smoke.mjs` 与 `tests/e2e/desktop-portable-single-instance.mjs`；全新生产目录启动直接进入模型配置引导，窗口控制、便携 `data/logs/webview`、同副本唤醒、4080 占用提示、不同目录副本隔离与退出清理均按预期通过。
 - **确定性测试**：`npm --prefix frontend test`（264 项）、`npm --prefix backend test`（687 项）、`npm run test:cli`、`npm run typecheck`、前端 lint 与 `npm run build`；演示/fixture 自动化通过 `RELAY_STUDIO_DEMO_CATALOG=1` 显式启用，不属于正式启动行为。
 - 当前构建仍未签名，未重跑真实云端模型调用；完整只读发布脚本 `scripts/verify-studio-release.ps1` 面向 ZIP 包，若本机 PowerShell 执行策略拦截，请勿修改策略或绕过，改用上面的 `Get-FileHash` 手工核对。

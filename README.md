@@ -17,7 +17,7 @@
 2. 外部 CLI 不内置：普通对话配置本机 OpenCode Go 登录或自有 OpenAI 协议 HTTP 供应商（Chat Completions 或 Responses），工程任务安装并登录 PI/DSH，或使用通过只读隔离探测的 OpenCode v2 CLI；设置页会提示缺失引擎并提供 OpenCode Go 安装/登录/PATH 指引。OpenCode v2 CLI 在 `--standalone debug agents` 验证有效只读权限（拒绝 edit/shell，仅允许 read/grep/glob/list）后可作为 Studio 工程引擎/Agent harness；v1 或未验证时仍拒绝并标记不可用。OpenCode Go 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` / `openai-responses`）的普通对话支持会话级权限与 `studio_*` 会话工具调用（新会话默认询问批准且可在设置 → 会话权限 调整全局默认；演示 fixture 模型仍纯文本）；仅 SSH 远程任务面板的独立白名单包含 `opencode`，该面板未并入本地 Studio 任务调度器。
 3. 新建会话按首次引导连接真实模型后发送；或先登记本地 Git 项目再发起只读调研/小工程任务。
 
-> **正式启动不进入演示模式**：全新数据目录不会预置演示模型、演示回复、演示角色或“演示模式”横幅。首次打开会话页会显示“连接你的第一个模型”引导：检测到本机 OpenCode CLI 时可直接一键选择 `DeepSeek V4.1 Flash`，也可进入“供应商”设置接入自己的 OpenAI 协议服务或从 Orca 导入已有配置。`RELAY_STUDIO_DEMO_CATALOG=1` 仅用于测试/演示显式启用旧 fixture 演示目录，正式启动不设置。
+> **正式启动不进入演示模式**：全新数据目录不会预置演示模型、演示回复、演示角色或“演示模式”横幅。首次启动会默认种子化真实 HTTP 供应商 **Magpie OpenCode Go** 与模型 **DeepSeek V4.1 Flash（Magpie）**（OpenAI 兼容 `http://127.0.0.1:3425/v1`，远端模型 `opencode-go/deepseek-v4.1-flash`，上下文 1,000,000、支持图文与推理，内置本地代理默认 key），新空草稿自动选中并可直接对话。若停用或删除该默认模型，会话页会显示“连接你的第一个模型”引导：检测到本机 OpenCode CLI 时可一键选择本地 CLI 版 `DeepSeek V4.1 Flash`，也可进入“供应商”设置接入自己的 OpenAI 协议服务或从 Orca 导入已有配置。`RELAY_STUDIO_DEMO_CATALOG=1` 仅用于测试/演示显式启用旧 fixture 演示目录，正式启动不设置。
 
 > 一个已实测的真实案例：PI 在本地 Git 小仓只读规划，经授权后在隔离 worktree 修复 `slugify` 并补齐测试，交付完整文件证据；返工新增常量与断言后再次签收，源仓 HEAD 和原始缺陷保持不变。
 >
