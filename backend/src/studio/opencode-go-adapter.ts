@@ -396,6 +396,7 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
     let terminating = false
     let forceTimer: NodeJS.Timeout | undefined
     let stderrBytes = 0
+    let stderrPreview = ''
     let exitInfo: ExitInfo | undefined
     let resolveExit!: (info: ExitInfo) => void
     const exitPromise = new Promise<ExitInfo>((resolve) => {
@@ -429,10 +430,17 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
       if (!failure) failure = error
       terminate()
     }
+    const activeTimeoutMs = request.toolSession ? this.toolTimeoutMs : this.timeoutMs
     const timeoutTimer = setTimeout(() => {
       timedOut = true
-      fail(new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true))
-    }, request.toolSession ? this.toolTimeoutMs : this.timeoutMs)
+      fail(
+        new ReplyAdapterError(
+          'PROVIDER_TIMEOUT',
+          `OpenCode Go 响应超时（等待 ${activeTimeoutMs} ms）。请稍后重试。`,
+          true,
+        ),
+      )
+    }, activeTimeoutMs)
     timeoutTimer.unref?.()
     const onAbort = () => {
       aborted = true
@@ -469,7 +477,7 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
       }
       const type = typeof event.type === 'string' ? event.type : ''
       if (type === 'error') {
-        throw new ReplyAdapterError('OPENCODE_CLI_FAILED', '本机 OpenCode 生成失败。', false)
+        throw cliEventFailure(event)
       }
       if (type === 'tool_use' || type === 'tool') {
         if (!request.toolSession) {
@@ -548,20 +556,26 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
         processing = processing.then(() => processLine(line)).catch((error) => fail(error))
       }
     })
+    const collectStderrHint = (lines: string[]) => {
+      // Never persist or surface raw stderr (it may contain provider bodies,
+      // account details or other sensitive diagnostics). Keep a bounded
+      // in-memory preview only to classify safe, actionable error categories.
+      if (stderrPreview.length >= 4096) return
+      const next = lines.join('\n')
+      if (!next) return
+      stderrPreview = `${stderrPreview}${next}\n`.slice(0, 4096)
+    }
     child.stderr?.on('data', (chunk: Buffer) => {
-      // Stderr is intentionally never persisted or surfaced: it may contain
-      // provider bodies, account details or other sensitive diagnostics.
       const remaining = MAX_STDERR_BYTES - stderrBytes
       if (remaining > 0) {
         stderrBytes += Math.min(remaining, chunk.length)
       }
       const decoded = stderrDecoder.push(chunk)
-      for (const _line of decoded.lines) {
-        // Discard.
-      }
+      collectStderrHint(decoded.lines)
     })
     child.stderr?.on('end', () => {
-      stderrDecoder.end()
+      const tail = stderrDecoder.end()
+      collectStderrHint(tail.lines)
     })
     child.stdin?.on('error', () => {
       // EPIPE is expected when the CLI exits before consuming stdin.
@@ -577,14 +591,30 @@ export class OpenCodeGoReplyAdapter implements ReplyAdapter {
     if (failure) {
       if (failure instanceof ReplyAdapterError) throw failure
       if (aborted || signal.aborted) throw abortError()
-      if (timedOut) throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+      if (timedOut) {
+        throw new ReplyAdapterError(
+          'PROVIDER_TIMEOUT',
+          `OpenCode Go 响应超时（等待 ${activeTimeoutMs} ms）。请稍后重试。`,
+          true,
+        )
+      }
       throw new ReplyAdapterError('OPENCODE_CLI_FAILED', '本机 OpenCode 生成失败。', false)
     }
     if (aborted || signal.aborted) throw abortError()
-    if (timedOut) throw new ReplyAdapterError('PROVIDER_TIMEOUT', '模型服务响应超时。', true)
+    if (timedOut) {
+      throw new ReplyAdapterError(
+        'PROVIDER_TIMEOUT',
+        `OpenCode Go 响应超时（等待 ${activeTimeoutMs} ms）。请稍后重试。`,
+        true,
+      )
+    }
     if (exit.spawnError) throw spawnFailure(exit.spawnError)
     if (exit.forced || exit.signal || exit.code !== 0) {
-      throw new ReplyAdapterError('OPENCODE_CLI_FAILED', '本机 OpenCode 生成失败。', false)
+      const stderrHint = cliHintFromStderr(stderrPreview)
+      throw cliEventFailure(
+        stderrHint ? { type: 'error', error: stderrHint } : { type: 'error' },
+        exit,
+      )
     }
     if (!text) {
       throw new ReplyAdapterError('PROVIDER_EMPTY_RESPONSE', '模型服务返回了空响应。', true)
@@ -759,6 +789,255 @@ function readTokenCount(value: unknown): number | null {
     : null
 }
 
+interface CliErrorInfo {
+  type: string
+  status: number | null
+  message: string
+}
+
+type CliErrorCategory = 'auth' | 'model' | 'rate_limit' | 'timeout' | 'unavailable' | 'other'
+
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+function safeHttpStatus(...values: unknown[]): number | null {
+  for (const value of values) {
+    const numeric =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && /^\d{3}$/.test(value.trim())
+          ? Number(value.trim())
+          : Number.NaN
+    if (Number.isFinite(numeric) && numeric >= 100 && numeric <= 599) {
+      return Math.trunc(numeric)
+    }
+  }
+  return null
+}
+
+function normalizeCliErrorType(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (!raw) return ''
+  return raw.replace(/[^a-z0-9_.-]+/g, '.').slice(0, 64)
+}
+
+function cliErrorInfoFromEvent(event: Record<string, unknown>): CliErrorInfo | null {
+  const roots: Record<string, unknown>[] = []
+  if (isRecord(event.error)) roots.push(event.error)
+  const part = isRecord(event.part) ? event.part : null
+  if (part && isRecord(part.error)) roots.push(part.error)
+  const nestedMessage = firstNonEmptyString(
+    typeof event.error === 'string' ? event.error : '',
+    event.message,
+    part ? part.message : '',
+    part && typeof part.error === 'string' ? part.error : '',
+  )
+  for (const root of roots) {
+    const data = isRecord(root.data) ? root.data : null
+    const type = normalizeCliErrorType(
+      firstNonEmptyString(root.type, root.name, root.code, data?.type, data?.name, data?.code),
+    )
+    const status = safeHttpStatus(
+      root.status,
+      root.statusCode,
+      root.status_code,
+      data?.status,
+      data?.statusCode,
+      data?.status_code,
+    )
+    const message = firstNonEmptyString(
+      root.message,
+      data?.message,
+      typeof root.error === 'string' ? root.error : '',
+    )
+    if (type || status != null || message) return { type, status, message }
+  }
+  const fallbackType = normalizeCliErrorType(firstNonEmptyString(event.name, event.errorType, event.code))
+  const fallbackStatus = safeHttpStatus(event.status, event.statusCode, event.status_code)
+  if (fallbackType || fallbackStatus != null || nestedMessage) {
+    return { type: fallbackType, status: fallbackStatus, message: nestedMessage }
+  }
+  return null
+}
+
+function cliHintFromStderr(stderr: string): CliErrorInfo | null {
+  const lower = stderr.toLowerCase()
+  if (!lower.trim()) return null
+  const statusMatch = lower.match(/\b(401|403|404|408|429|500|502|503|504|529)\b/)
+  const status = statusMatch ? Number(statusMatch[1]) : null
+  let type = ''
+  if (
+    status === 401 ||
+    status === 403 ||
+    /(provider\.auth|reconnect opencode|unauthori[sz]ed|forbidden|not logged in|login required|authentication failed|invalid api key|no credentials)/.test(
+      lower,
+    )
+  ) {
+    type = 'provider.auth'
+  } else if (
+    /(provider\.no-route|model unavailable|no route|model.*not found|not found.*model)/.test(lower)
+  ) {
+    type = 'provider.no-route'
+  } else if (
+    status === 429 ||
+    /(provider\.rate|rate limit|too many requests|quota exceeded|insufficient quota)/.test(lower)
+  ) {
+    type = 'provider.rate_limit'
+  } else if (status === 408 || /(timed out|timeout|provider\.timeout)/.test(lower)) {
+    type = 'provider.timeout'
+  } else if (
+    (status != null && status >= 500) ||
+    /(service unavailable|overloaded|bad gateway)/.test(lower)
+  ) {
+    type = 'provider.unavailable'
+  }
+  return type ? { type, status, message: '' } : null
+}
+
+function safeCliMessage(value: string): string | null {
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned || cleaned.length > 240) return null
+  // Never surface URLs, local paths or credential-like diagnostics from CLI
+  // event bodies/stderr. Only short, clearly safe status phrases are kept.
+  if (/https?:\/\/|www\.|[A-Za-z]:\\|(?:^|\s)\/(?:home|users|root|etc|var|tmp)\//i.test(cleaned)) {
+    return null
+  }
+  if (
+    /(secret|token|passwd|bearer|authorization|api[_-]?key|credential|private[_-]?key|sk-[a-z0-9_-]{4,})/i.test(
+      cleaned,
+    )
+  ) {
+    return null
+  }
+  return cleaned
+}
+
+function classifyCliError(info: CliErrorInfo): CliErrorCategory {
+  const type = info.type.toLowerCase()
+  const message = info.message.toLowerCase()
+  if (
+    info.status === 401 ||
+    info.status === 403 ||
+    /(auth|unauthor|forbidden|login|credential)/.test(type) ||
+    /(reconnect opencode|authentication|unauthori[sz]ed|not logged in|login required|auth required|invalid api key)/.test(
+      message,
+    )
+  ) {
+    return 'auth'
+  }
+  if (
+    /(no-route|noroute|not-found|notfound|model-unavailable|model_unavailable)/.test(type) ||
+    /(model unavailable|no route|provider\.no-route)/.test(message)
+  ) {
+    return 'model'
+  }
+  if (
+    info.status === 429 ||
+    /(rate|quota|limit)/.test(type) ||
+    /(rate limit|too many requests|quota)/.test(message)
+  ) {
+    return 'rate_limit'
+  }
+  if (info.status === 408 || /(timeout|timed-out)/.test(type) || /(timed out|timeout)/.test(message)) {
+    return 'timeout'
+  }
+  if (
+    (info.status != null && info.status >= 500) ||
+    /(unavailable|overloaded|server-error|server_error)/.test(type)
+  ) {
+    return 'unavailable'
+  }
+  return 'other'
+}
+
+function formatCliExit(exit: ExitInfo | undefined): string {
+  if (!exit) return ''
+  const bits: string[] = []
+  if (exit.code != null) bits.push(`退出码 ${exit.code}`)
+  if (exit.signal) bits.push(`信号 ${exit.signal}`)
+  if (exit.forced) bits.push('已强制终止')
+  return bits.join('，')
+}
+
+function formatCliErrorDetail(
+  info: CliErrorInfo | null,
+  options: { includeSafeMessage: boolean; exit?: ExitInfo },
+): string {
+  const bits: string[] = []
+  if (info?.type) bits.push(`类型：${info.type}`)
+  if (info?.status != null) bits.push(`HTTP ${info.status}`)
+  if (options.includeSafeMessage && info?.message) {
+    const safe = safeCliMessage(info.message)
+    if (safe && !bits.some((entry) => entry.includes(safe))) bits.push(safe)
+  }
+  const exitText = formatCliExit(options.exit)
+  if (exitText) bits.push(exitText)
+  return bits.length ? `（${bits.join('，')}）` : ''
+}
+
+function cliEventFailure(event: Record<string, unknown>, exit?: ExitInfo): ReplyAdapterError {
+  const info = cliErrorInfoFromEvent(event)
+  const category = info ? classifyCliError(info) : 'other'
+  if (!info) {
+    const detail = formatCliErrorDetail(null, { includeSafeMessage: false, exit })
+    return new ReplyAdapterError(
+      'OPENCODE_CLI_FAILED',
+      `本机 OpenCode 生成失败${detail}。请检查本机 OpenCode 登录状态，并在终端运行 opencode models 验证模型后重试。`,
+      false,
+    )
+  }
+  if (category === 'auth') {
+    const detail = formatCliErrorDetail(info, { includeSafeMessage: false, exit })
+    return new ReplyAdapterError(
+      'OPENCODE_CLI_AUTH_FAILED',
+      `OpenCode 登录已失效或尚未连接 OpenCode Go${detail}。请在终端运行 opencode 并通过 /connect 重新连接 OpenCode Go（或运行 opencode auth login），然后重试。`,
+      false,
+    )
+  }
+  if (category === 'model') {
+    const detail = formatCliErrorDetail(info, { includeSafeMessage: false, exit })
+    return new ReplyAdapterError(
+      'OPENCODE_CLI_MODEL_UNAVAILABLE',
+      `OpenCode 找不到模型 ${OPENCODE_GO_MODEL_REF}${detail}。请确认本机 OpenCode 已连接 OpenCode Go，并在终端运行 opencode models 确认列表包含该模型后重试。`,
+      false,
+    )
+  }
+  if (category === 'rate_limit') {
+    const detail = formatCliErrorDetail(info, { includeSafeMessage: false, exit })
+    return new ReplyAdapterError(
+      'OPENCODE_CLI_RATE_LIMITED',
+      `OpenCode Go 请求受限或额度不足${detail}。请稍后重试，或在 OpenCode 中检查 OpenCode Go 账号额度。`,
+      true,
+    )
+  }
+  if (category === 'timeout') {
+    const detail = formatCliErrorDetail(info, { includeSafeMessage: false, exit })
+    return new ReplyAdapterError(
+      'PROVIDER_TIMEOUT',
+      `OpenCode Go 响应超时${detail}。请稍后重试。`,
+      true,
+    )
+  }
+  if (category === 'unavailable') {
+    const detail = formatCliErrorDetail(info, { includeSafeMessage: false, exit })
+    return new ReplyAdapterError(
+      'PROVIDER_UNAVAILABLE',
+      `OpenCode 服务暂时不可用${detail}。请稍后重试。`,
+      true,
+    )
+  }
+  const detail = formatCliErrorDetail(info, { includeSafeMessage: true, exit })
+  return new ReplyAdapterError(
+    'OPENCODE_CLI_FAILED',
+    `本机 OpenCode 生成失败${detail}。请检查本机 OpenCode 登录状态，并在终端运行 opencode models 验证模型后重试。`,
+    false,
+  )
+}
+
 function spawnFailure(error: unknown): ReplyAdapterError {
   if (isRecord(error) && error.code === 'ENOENT') {
     return new ReplyAdapterError(
@@ -767,7 +1046,14 @@ function spawnFailure(error: unknown): ReplyAdapterError {
       false,
     )
   }
-  return new ReplyAdapterError('OPENCODE_CLI_START_FAILED', '无法启动本机 OpenCode CLI。', false)
+  const rawCode =
+    isRecord(error) && typeof error.code === 'string' ? error.code.toUpperCase() : ''
+  const code = /^[A-Z0-9_]{2,40}$/.test(rawCode) ? rawCode : ''
+  return new ReplyAdapterError(
+    'OPENCODE_CLI_START_FAILED',
+    `无法启动本机 OpenCode CLI${code ? `（${code}）` : ''}。请检查本机 OpenCode 安装与 PATH 后重试。`,
+    false,
+  )
 }
 
 function safeFsErrorCode(error: unknown): string {

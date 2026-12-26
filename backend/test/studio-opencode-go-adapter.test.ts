@@ -695,6 +695,112 @@ process.exitCode = 1
   assert.equal(fs.existsSync(path.dirname(captures[0]!.cwd)), false)
 })
 
+test('OpenCode Go adapter surfaces sanitized actionable provider error details', async (context) => {
+  const root = makeTempDir('relay-opencode-go-adapter-details-')
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }))
+
+  async function captureFailure(name: string, behavior: string) {
+    const caseRoot = path.join(root, name)
+    fs.mkdirSync(caseRoot, { recursive: true })
+    const promptFile = path.join(caseRoot, 'prompt.txt')
+    const scriptPath = writeFixtureScript(caseRoot, promptFile, behavior)
+    const adapter = new OpenCodeGoReplyAdapter({
+      spawnProcess: createFakeSpawn([], scriptPath, promptFile),
+    })
+    try {
+      await adapter.generate(baseRequest(), new AbortController().signal, () => {})
+      assert.fail(`${name} should fail`)
+    } catch (error) {
+      assert.ok(error instanceof ReplyAdapterError)
+      return error
+    }
+  }
+
+  const modelUnavailable = await captureFailure(
+    'no-route',
+    `
+emit({
+  type: 'error',
+  timestamp: 1,
+  sessionID: 'ses_no_route',
+  error: {
+    type: 'provider.no-route',
+    message: 'Model unavailable: opencode-go/deepseek-v4.1-flash',
+  },
+})
+process.exitCode = 1
+`,
+  )
+  assert.equal(modelUnavailable.code, 'OPENCODE_CLI_MODEL_UNAVAILABLE')
+  assert.equal(modelUnavailable.retryable, false)
+  assert.match(modelUnavailable.message, /provider\.no-route/)
+  assert.match(modelUnavailable.message, /opencode-go\/deepseek-v4\.1-flash/)
+  assert.match(modelUnavailable.message, /opencode models/)
+
+  const authFailure = await captureFailure(
+    'auth',
+    `
+process.stderr.write('AUTH_STDERR_SECRET authorization=Bearer TOKEN_SECRET\\n')
+emit({
+  type: 'error',
+  timestamp: 1,
+  sessionID: 'ses_auth',
+  error: {
+    type: 'provider.auth',
+    message: 'Reconnect OpenCode Console to continue.',
+    status: 401,
+    response: { body: JSON.stringify({ error: { message: 'RESPONSE_SECRET sk-very-secret-123456' } }) },
+  },
+})
+process.exitCode = 1
+`,
+  )
+  assert.equal(authFailure.code, 'OPENCODE_CLI_AUTH_FAILED')
+  assert.equal(authFailure.retryable, false)
+  assert.match(authFailure.message, /provider\.auth/)
+  assert.match(authFailure.message, /HTTP 401/)
+  assert.match(authFailure.message, /\/connect/)
+  assertNoSecrets(authFailure, [
+    'AUTH_STDERR_SECRET',
+    'TOKEN_SECRET',
+    'RESPONSE_SECRET',
+    'sk-very-secret-123456',
+  ])
+
+  const safeUnknown = await captureFailure(
+    'unknown-safe',
+    `
+emit({
+  type: 'error',
+  timestamp: 1,
+  sessionID: 'ses_unknown',
+  error: { type: 'provider.unknown', message: 'Temporary upstream failure' },
+})
+process.exitCode = 1
+`,
+  )
+  assert.equal(safeUnknown.code, 'OPENCODE_CLI_FAILED')
+  assert.match(safeUnknown.message, /provider\.unknown/)
+  assert.match(safeUnknown.message, /Temporary upstream failure/)
+
+  const exitWithStderrHint = await captureFailure(
+    'exit-hint',
+    `
+process.stderr.write('STDERR_PATH_SECRET C:\\\\Users\\\\secret\\\\file authentication failed\\n')
+process.exitCode = 7
+`,
+  )
+  assert.equal(exitWithStderrHint.code, 'OPENCODE_CLI_AUTH_FAILED')
+  assert.match(exitWithStderrHint.message, /退出码 7/)
+  assert.match(exitWithStderrHint.message, /\/connect/)
+  assertNoSecrets(exitWithStderrHint, ['STDERR_PATH_SECRET', 'C:\\\\Users\\\\secret'])
+
+  const genericExit = await captureFailure('exit-generic', 'process.exitCode = 7')
+  assert.equal(genericExit.code, 'OPENCODE_CLI_FAILED')
+  assert.match(genericExit.message, /退出码 7/)
+  assert.match(genericExit.message, /opencode models/)
+})
+
 test('OpenCode Go adapter classifies protocol errors, empty responses, missing binary and unreported usage', async (context) => {
   const root = makeTempDir('relay-opencode-go-adapter-cases-')
   context.after(() => fs.rmSync(root, { recursive: true, force: true }))

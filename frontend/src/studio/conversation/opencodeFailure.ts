@@ -1,5 +1,5 @@
 export const OPENCODE_GO_LOGIN_GUIDE =
-  '请确认本机已安装 OpenCode CLI 并已在本机登录 OpenCode Go（例如在终端运行 `opencode auth login` 并选择 OpenCode Go），然后重试。Matrix Studio 不代填凭据，也不会把未验证的登录状态显示为已验证。'
+  '请确认本机已安装 OpenCode CLI 并已连接 OpenCode Go：在终端运行 `opencode` 后使用 `/connect` 连接 OpenCode Go（或运行 `opencode auth login`），再用 `opencode models` 确认包含 `opencode-go/deepseek-v4.1-flash`，然后重试。Matrix Studio 不代填凭据，也不会把未验证的登录状态显示为已验证。'
 
 export const OPENCODE_GO_TEMP_GUIDE =
   '请检查应用数据目录/临时目录的写入权限或磁盘空间后重试。'
@@ -13,6 +13,7 @@ const LOGIN_CODES = new Set([
   'OPENCODE_CLI_AUTH_FAILED',
   'OPENCODE_CLI_NOT_LOGGED_IN',
   'OPENCODE_CLI_UNAUTHORIZED',
+  'OPENCODE_CLI_MODEL_UNAVAILABLE',
 ])
 
 const TEMP_CODES = new Set(['OPENCODE_TEMP_UNAVAILABLE'])
@@ -28,7 +29,9 @@ const LOGIN_PATTERNS: RegExp[] = [
   /OpenCode[^\n。]*CLI[^\n。]*(?:未安装|未找到|缺失|不可用)/i,
   /(?:未登录|尚未登录|登录已失效|登录过期|登录失败|认证失败|鉴权失败)[^\n。]*OpenCode/i,
   /OpenCode[^\n。]*(?:未登录|尚未登录|登录已失效|登录过期|登录失败|认证失败|鉴权失败)/i,
-  /(?:请先|需要先|请重新)[^\n。]*(?:登录|认证)[^\n。]*OpenCode/i,
+  /(?:请先|需要先|请重新)[^\n。]*(?:登录|认证|连接)[^\n。]*OpenCode/i,
+  /(?:尚未|未|没有)连接[^\n。]*OpenCode\s*Go/i,
+  /OpenCode\s*(?:登录已失效|找不到模型)/i,
   /无法启动[^\n。]*OpenCode/i,
   /opencode(?:[\s-]*(?:cli|go))?[^\n。]*(?:not installed|not found|enoent|not logged in|unauthenticated|unauthorized|authentication|login required|auth required)/i,
   /(?:not installed|not found|enoent|not logged in|unauthenticated|unauthorized)[^\n。]*opencode(?:\s*cli|\s*go)?/i,

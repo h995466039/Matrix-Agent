@@ -42,6 +42,15 @@ test('only explicit CLI missing, auth/login and CLI start failures show the logi
     { code: 'OPENCODE_CLI_NOT_FOUND', message: '未找到本机已登录的 OpenCode CLI。' },
     { code: 'OPENCODE_CLI_START_FAILED', message: '无法启动本机 OpenCode CLI。' },
     { code: 'OPENCODE_CLI_AUTH_REQUIRED', message: '需要登录 OpenCode Go。' },
+    {
+      code: 'OPENCODE_CLI_MODEL_UNAVAILABLE',
+      message: 'OpenCode 找不到模型 opencode-go/deepseek-v4.1-flash（类型：provider.no-route）。',
+    },
+    {
+      code: 'OPENCODE_CLI_AUTH_FAILED',
+      message: 'OpenCode 登录已失效或尚未连接 OpenCode Go（类型：provider.auth，HTTP 401）。',
+    },
+    'OpenCode 登录已失效或尚未连接 OpenCode Go，请在终端运行 opencode 并通过 /connect 重新连接。',
     '未找到本机已登录的 OpenCode CLI。',
     '无法启动本机 OpenCode CLI。',
     'OpenCode Go 未登录，请先登录后重试。',
