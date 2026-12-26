@@ -69,6 +69,26 @@
     })
   })
 
+  const lightbox = document.getElementById('lightbox')
+  const lightboxImg = document.getElementById('lightboxImg')
+  const lightboxTitle = document.getElementById('lightboxTitle')
+  const lightboxCaption = document.getElementById('lightboxCaption')
+  const lightboxClose = document.getElementById('lightboxClose')
+  document.querySelectorAll('.shot-card[data-full]').forEach((card) => {
+    card.addEventListener('click', () => {
+      if (!lightbox || !lightboxImg) return
+      lightboxImg.src = card.dataset.full || ''
+      lightboxImg.alt = card.dataset.title || ''
+      if (lightboxTitle) lightboxTitle.textContent = card.dataset.title || ''
+      if (lightboxCaption) lightboxCaption.textContent = card.dataset.caption || ''
+      if (typeof lightbox.showModal === 'function') lightbox.showModal()
+    })
+  })
+  lightboxClose?.addEventListener('click', () => lightbox?.close())
+  lightbox?.addEventListener('click', (event) => {
+    if (event.target === lightbox) lightbox.close()
+  })
+
   const revealItems = document.querySelectorAll('.reveal')
   if (!('IntersectionObserver' in window)) {
     revealItems.forEach((item) => item.classList.add('visible'))

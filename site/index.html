@@ -4,8 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Matrix Agent — 先只读规划，授权后在隔离 worktree 里干活</title>
-  <meta name="description" content="Matrix Agent 是一个本地运行的多仓库 AI 编程工作台：Agent 先只读规划，经你授权后在隔离 worktree 执行，交付 Diff、测试与完整文件证据；签收不会合并或推送。" />
+  <meta name="description" content="Matrix Agent 是一个本地运行的多仓库 AI 编程工作台：统一接入 PI、DSH、OpenCode 与 HTTP 模型，先只读规划，经授权后在隔离 worktree 执行，交付 Diff、测试与完整文件证据；签收不会合并或推送。" />
   <meta name="theme-color" content="#f5f8f6" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Matrix Agent — Agent 可以改代码，别直接动我的主仓库" />
+  <meta property="og:description" content="本地运行的多仓库 AI 编程工作台：只读规划、隔离 worktree 执行、审批审计与可核验交付。" />
+  <meta property="og:image" content="https://h995466039.github.io/Matrix-Agent/assets/og.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:url" content="https://h995466039.github.io/Matrix-Agent/" />
+  <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -20,9 +28,10 @@
         <span class="version-pill">v0.2.0</span>
       </a>
       <nav class="nav" id="nav" aria-label="主导航">
-        <a href="#difference">不一样在哪</a>
-        <a href="#workflow">怎么工作</a>
-        <a href="#features">工作台</a>
+        <a href="#demo">演示</a>
+        <a href="#screens">界面</a>
+        <a href="#difference">对比</a>
+        <a href="#features">能力</a>
         <a href="#fit">适合谁</a>
         <a href="#quickstart">快速开始</a>
       </nav>
@@ -59,7 +68,7 @@
               下载 Windows 版
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
             </a>
-            <a class="btn btn-secondary btn-lg" href="#workflow">看它怎么干活</a>
+            <a class="btn btn-secondary btn-lg" href="#demo">看它跑起来</a>
           </div>
           <ul class="hero-points">
             <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 多仓库、多 Agent 协作</li>
@@ -68,77 +77,16 @@
           </ul>
         </div>
 
-        <div class="hero-visual reveal" aria-hidden="true">
+        <div class="hero-visual reveal">
           <div class="glow glow-a"></div>
           <div class="glow glow-b"></div>
           <div class="app-window">
             <div class="win-bar">
               <div class="win-dots"><i></i><i></i><i></i></div>
-              <span class="win-title">Matrix Agent</span>
+              <span class="win-title">Matrix Agent · Agents</span>
               <span class="win-addr">127.0.0.1:4080</span>
             </div>
-            <div class="win-body">
-              <aside class="mock-side">
-                <div class="mock-brand"><img src="assets/mark.svg" width="18" height="18" alt="" /> <b>Matrix</b></div>
-                <div class="mock-search">搜索或新会话 <kbd>Ctrl K</kbd></div>
-                <p class="mock-label">BOTS</p>
-                <div class="mock-row"><span class="avatar mint">A</span> Atlas</div>
-                <div class="mock-row"><span class="avatar amber">F</span> Forge</div>
-                <p class="mock-label">项目</p>
-                <div class="mock-row active"><span class="proj-dot"></span> matrix-relay</div>
-                <div class="mock-row"><span class="proj-dot"></span> docs-site</div>
-                <div class="mock-row"><span class="proj-dot"></span> api-gateway</div>
-                <p class="mock-label">会话</p>
-                <div class="mock-row"><span class="line-icon"></span> 修复 slugify 边界</div>
-                <div class="mock-row"><span class="line-icon"></span> 核对计费接口契约</div>
-                <div class="mock-row"><span class="line-icon"></span> 自动化失败排查</div>
-              </aside>
-              <div class="mock-main">
-                <div class="mock-head">
-                  <div>
-                    <strong>修复 slugify 边界并补齐测试</strong>
-                    <span class="mock-sub">PI · 工程任务 · 隔离 worktree</span>
-                  </div>
-                  <span class="badge-soft">询问批准</span>
-                </div>
-                <div class="chat">
-                  <div class="msg user">slugify 首尾连字符没处理，先只读规划一个最小修复方案。</div>
-                  <div class="msg assistant">
-                    <div class="msg-meta"><span class="spark"></span> Atlas · 只读规划完成</div>
-                    <ul class="plan">
-                      <li>在 <code>src/slug.js</code> 修正首尾连字符归一化</li>
-                      <li>新增 <code>test/slug.test.mjs</code> 覆盖边界输入</li>
-                      <li>源仓不动，授权后才在 worktree 执行</li>
-                    </ul>
-                  </div>
-                  <div class="approval">
-                    <div class="approval-top">
-                      <span class="approval-tag">等待批准</span>
-                      <span class="mono">studio_run_command</span>
-                    </div>
-                    <p>在隔离 worktree 中运行 <code>node --test</code>，超时 120s。</p>
-                    <div class="approval-actions">
-                      <button type="button" tabindex="-1">拒绝</button>
-                      <button type="button" class="approve" tabindex="-1">批准一次</button>
-                    </div>
-                  </div>
-                  <div class="diff-card">
-                    <div class="diff-head"><span>src/slug.js</span><span class="diff-stat">+4 −1</span></div>
-                    <pre><span class="l del">- return input.replace(/\s+/g, '-')</span>
-<span class="l add">+ const trimmed = input.trim().replace(/\s+/g, '-')</span>
-<span class="l add">+ return trimmed.replace(/^-+|-+$/g, '')</span></pre>
-                  </div>
-                  <div class="evidence">
-                    <span>交付 v1</span><span>2 个文件 +6 −1</span><span>测试 6 通过</span>
-                  </div>
-                </div>
-                <div class="composer">
-                  <span class="attach">@ src/slug.js</span>
-                  <span class="composer-text">继续补充测试用例…</span>
-                  <span class="send">↑</span>
-                </div>
-              </div>
-            </div>
+            <img class="app-shot-img" src="assets/screenshots/agents.webp" width="1440" height="900" alt="Matrix Agent 的 Agents 页面：本机 Agent CLI 目录，列出 PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 的探测状态与可用功能" loading="eager" decoding="async" />
           </div>
           <div class="float-card float-a">
             <span class="float-icon mint-bg"><svg viewBox="0 0 24 24" width="16" height="16"><path d="m5 12 5 5 9-10"/></svg></span>
@@ -148,6 +96,7 @@
             <span class="float-icon amber-bg"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v18M5 8h14M5 16h14"/></svg></span>
             <div><b>签收只是冻结记录</b><small>合并和推送由你决定</small></div>
           </div>
+          <p class="shot-note">真实界面截图 · 使用隔离的演示数据</p>
         </div>
       </div>
     </section>
@@ -160,6 +109,65 @@
         <span>文件和测试证据</span><i></i>
         <span>签收不合并</span><i></i>
         <span>多仓库 · 多 Agent</span>
+      </div>
+    </section>
+
+    <!-- Demo -->
+    <section class="section" id="demo">
+      <div class="container">
+        <div class="section-head center reveal">
+          <p class="kicker">先看它长什么样</p>
+          <h2>不是聊天框换了层皮，是一整套工作台。</h2>
+          <p class="section-lead">十六秒演示：从新会话到 Agent 引擎目录，再到模型、会话权限、供应商与 Bots 配置。截图和动图都来自真实界面，使用隔离的演示数据。</p>
+        </div>
+        <figure class="demo-frame reveal">
+          <img src="assets/demo.gif" width="900" height="563" alt="Matrix Agent 界面演示：首页、Agents 目录、模型列表、会话权限、供应商、Bots 配置" decoding="async" />
+          <figcaption>演示流程：新会话 → Agents 目录 → 模型 → 会话权限 → 供应商 → Bots</figcaption>
+        </figure>
+        <div class="stats-row reveal">
+          <div class="stat"><strong>62</strong><span>个受控 <code>studio_*</code> 会话工具</span></div>
+          <div class="stat"><strong>7</strong><span>类 Agent / CLI 引擎可统一探测接入</span></div>
+          <div class="stat"><strong>4</strong><span>档会话权限：询问批准到完全访问</span></div>
+          <div class="stat"><strong>2</strong><span>套 OpenAI 协议：Chat Completions / Responses</span></div>
+          <div class="stat"><strong>1</strong><span>个本机 SQLite 控制面，只监听回环地址</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshot gallery -->
+    <section class="section section-alt" id="screens">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="kicker">真实界面</p>
+          <h2>每一块都是能点的功能，不是概念图。</h2>
+          <p class="section-lead">点任意截图可放大查看。界面默认浅色，可切换深色或跟随系统。</p>
+        </div>
+        <div class="gallery reveal">
+          <button class="shot-card shot-wide" type="button" data-full="assets/screenshots/models.webp" data-title="模型目录" data-caption="模型列表与详情：上下文窗口、输入类型、推理强度、供应商来源与探测结果都在一页里。">
+            <img src="assets/screenshots/models.webp" width="1440" height="900" alt="模型设置页：左侧模型列表，右侧显示上下文、推理强度、来源与探测按钮" decoding="async" />
+            <span class="shot-caption"><b>模型目录</b><small>上下文、视觉、推理强度与来源一眼看清</small></span>
+          </button>
+          <button class="shot-card" type="button" data-full="assets/screenshots/permissions.webp" data-title="会话权限" data-caption="全局默认会话权限与每会话权限分离：询问批准 / 接受编辑 / 替我批准 / 完全访问。">
+            <img src="assets/screenshots/permissions.webp" width="1440" height="900" alt="会话权限设置页：四档权限说明与当前生效选项" decoding="async" />
+            <span class="shot-caption"><b>会话权限</b><small>四档权限，高风险操作有明确警示</small></span>
+          </button>
+          <button class="shot-card" type="button" data-full="assets/screenshots/orchestration.webp" data-title="目标驱动编排" data-caption="把目标交给多个 Agent：预演计划、受控调度、审批门与运行记录。">
+            <img src="assets/screenshots/orchestration.webp" width="1440" height="900" alt="编排页：目标驱动编排输入与跨仓排查、灰度发布等模板" decoding="async" />
+            <span class="shot-caption"><b>目标驱动编排</b><small>先预演计划，再交给受控调度器</small></span>
+          </button>
+          <button class="shot-card" type="button" data-full="assets/screenshots/bots.webp" data-title="Bots 与角色" data-caption="Bot 档案、绑定模型、可用工具、运行配置与待处理请求集中管理。">
+            <img src="assets/screenshots/bots.webp" width="1440" height="900" alt="Bots 设置页：发布简报 Bot 的模型、工具、策略与待处理请求配置" decoding="async" />
+            <span class="shot-caption"><b>Bots 与角色</b><small>预设模型、工具白名单与运行策略</small></span>
+          </button>
+          <button class="shot-card" type="button" data-full="assets/screenshots/providers.webp" data-title="供应商接入" data-caption="接入 OpenAI 兼容（Chat Completions / Responses）HTTP 服务或本机 OpenCode Go，密钥只用环境变量引用。">
+            <img src="assets/screenshots/providers.webp" width="1440" height="900" alt="供应商设置页：供应商列表与添加供应商入口" decoding="async" />
+            <span class="shot-caption"><b>供应商接入</b><small>双协议 HTTP、本机 OpenCode Go、Orca 导入</small></span>
+          </button>
+          <button class="shot-card" type="button" data-full="assets/screenshots/library.webp" data-title="技能库与插件" data-caption="内置技能、MCP 服务器检测/同步/调用、本地声明式插件市场，不下载执行远程代码。">
+            <img src="assets/screenshots/library.webp" width="1440" height="900" alt="技能库页面：技能、MCP 服务器与插件市场标签" decoding="async" />
+            <span class="shot-caption"><b>技能库与插件</b><small>技能、真实 MCP 客户端、插件市场</small></span>
+          </button>
+        </div>
       </div>
     </section>
 
@@ -495,6 +503,21 @@ node bin/matrix.mjs --help</pre>
       </div>
     </div>
   </footer>
+
+  <dialog class="lightbox" id="lightbox" aria-labelledby="lightboxTitle">
+    <div class="lightbox-inner">
+      <div class="lightbox-head">
+        <div>
+          <h3 id="lightboxTitle"></h3>
+          <p id="lightboxCaption"></p>
+        </div>
+        <button class="icon-btn" id="lightboxClose" type="button" aria-label="关闭大图">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <img id="lightboxImg" src="" alt="" />
+    </div>
+  </dialog>
 
   <script src="app.js" defer></script>
 </body>
