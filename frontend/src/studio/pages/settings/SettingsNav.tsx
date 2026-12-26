@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, SyntheticEvent } from 'react'
 import {
   ArrowLeft,
   Bot,
@@ -18,9 +19,19 @@ import {
   Terminal,
   Users,
   Workflow,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import type { StudioPage } from '../../types'
+import { useSettingsDirtyState } from './settingsGuard'
+import {
+  countSettingsMatches,
+  filterSettingsGroups,
+  formatSettingsSearchStatus,
+  isSettingsSearchShortcut,
+  normalizeSettingsQuery,
+} from './settingsUx'
+import './settings-ux.css'
 
 export interface SettingsNavItem {
   key: string
@@ -44,19 +55,22 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
         key: 'look',
         label: '外观',
         icon: Sun,
-        keywords: '主题 白色 深色 跟随系统 字号 文字大小 阅读 动效 动画 reduced motion',
+        keywords:
+          '主题 白色 深色 跟随系统 字号 文字大小 阅读 动效 动画 reduced motion 预览 排版 恢复默认',
       },
       {
         key: 'layout',
         label: '窗口与侧栏',
         icon: PanelLeft,
-        keywords: '导航 工作台 左侧栏 右侧栏 侧边栏 展开 宽度 面板 终端 抽屉',
+        keywords:
+          '导航 工作台 左侧栏 右侧栏 侧边栏 展开 宽度 滑块 自动 恢复默认布局 面板 当前工作台页签 记忆 终端 编辑器 SSH 抽屉',
       },
       {
         key: 'keys',
         label: '快捷键',
         icon: Keyboard,
-        keywords: '键盘 命令 搜索 切换 发送 引用 插话',
+        keywords:
+          '键盘 命令 搜索 切换 发送 引用 插话 快捷键帮助 Ctrl F Ctrl+F Cmd F ⌘ F Alt 上一条 下一条 我的消息 快捷键 ? Esc 关闭 弹层 搜索快捷键',
       },
     ],
   },
@@ -148,7 +162,8 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
         key: 'access',
         label: '权限与连接',
         icon: Shield,
-        keywords: 'MCP 范围 安全 工作树 授权 离线 项目 成员 权限 连接',
+        keywords:
+          'MCP 范围 安全 工作树 授权 离线 项目 成员 权限 连接 刷新 统计 筛选会话 重试',
       },
     ],
   },
@@ -204,20 +219,140 @@ export function SettingsNav({
 }) {
   const [query, setQuery] = useState('')
   const [closedGroups, setClosedGroups] = useState<Set<string>>(() => new Set())
-  const normalized = query.trim().toLowerCase()
+  const inputRef = useRef<HTMLInputElement>(null)
+  const navRef = useRef<HTMLElement>(null)
+  const pendingFocusRef = useRef(false)
+  const dirtyState = useSettingsDirtyState()
 
+  const normalized = normalizeSettingsQuery(query)
   const visibleGroups = useMemo(
-    () =>
-      SETTINGS_GROUPS.map((group) => ({
-        heading: group.heading,
-        items: group.items.filter(
-          (item) =>
-            !normalized ||
-            `${item.label} ${item.keywords} ${item.key}`.toLowerCase().includes(normalized),
-        ),
-      })).filter((group) => group.items.length > 0),
-    [normalized],
+    () => filterSettingsGroups<SettingsNavItem>(SETTINGS_GROUPS, query),
+    [query],
   )
+  const matchCount = useMemo(() => countSettingsMatches(visibleGroups), [visibleGroups])
+  const statusText = formatSettingsSearchStatus(query, matchCount)
+
+  const openGroupFor = useCallback((key: string) => {
+    const group = SETTINGS_GROUPS.find((entry) => entry.items.some((item) => item.key === key))
+    if (!group) return
+    setClosedGroups((current) => {
+      if (!current.has(group.heading)) return current
+      const next = new Set(current)
+      next.delete(group.heading)
+      return next
+    })
+  }, [])
+
+  // Whenever the active section changes (deep link, external store update, or
+  // compact selection), reveal the group that owns it.
+  useEffect(() => {
+    openGroupFor(activeKey)
+  }, [activeKey, openGroupFor])
+
+  const focusSearch = useCallback(
+    (selectText = true) => {
+      const input = inputRef.current
+      if (!input) return false
+      if (input.getClientRects().length === 0) {
+        pendingFocusRef.current = true
+        if (collapsed) onCollapsedChange(false)
+        return false
+      }
+      input.focus({ preventScroll: true })
+      if (selectText) input.select()
+      return true
+    },
+    [collapsed, onCollapsedChange],
+  )
+
+  useEffect(() => {
+    if (collapsed || !pendingFocusRef.current) return
+    pendingFocusRef.current = false
+    const input = inputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.select()
+  }, [collapsed])
+
+  const clearSearch = useCallback(() => {
+    setQuery('')
+    const input = inputRef.current
+    if (input && input.getClientRects().length > 0) {
+      input.focus({ preventScroll: true })
+    }
+  }, [])
+
+  // Escape inside the search field clears a non-empty query without letting the
+  // native dialog cancel request (or a compact drawer) close the page.
+  useEffect(() => {
+    if (!query) return
+    const handleEscapeCapture = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      if (event.target !== inputRef.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      setQuery('')
+    }
+    window.addEventListener('keydown', handleEscapeCapture, true)
+    return () => window.removeEventListener('keydown', handleEscapeCapture, true)
+  }, [query])
+
+  // Ctrl/Cmd+F or "/" jumps to settings search when focus is not inside a field.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
+      if (!isSettingsSearchShortcut(event)) return
+      if (typeof document !== 'undefined' && document.querySelectorAll('dialog[open]').length > 1) {
+        return
+      }
+      event.preventDefault()
+      focusSearch(true)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [focusSearch])
+
+  const selectItem = (item: SettingsNavItem) => {
+    setQuery('')
+    openGroupFor(item.key)
+    onSelect(item)
+  }
+
+  const focusFirstVisibleNavButton = () => {
+    const root = navRef.current
+    if (!root) return
+    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.pref-category button'))
+    const first = buttons.find((button) => button.getClientRects().length > 0 && !button.disabled)
+    if (!first) return
+    first.focus({ preventScroll: true })
+    if (typeof first.scrollIntoView === 'function') first.scrollIntoView({ block: 'nearest' })
+  }
+
+  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Escape') {
+      if (query) {
+        event.preventDefault()
+        event.stopPropagation()
+        setQuery('')
+      } else {
+        event.currentTarget.blur()
+      }
+      return
+    }
+    if (event.key === 'Enter') {
+      const first = normalized ? visibleGroups[0]?.items[0] : undefined
+      if (first) {
+        event.preventDefault()
+        selectItem(first)
+      }
+      return
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      focusFirstVisibleNavButton()
+    }
+  }
 
   const handleCategoryToggle = (heading: string, event: SyntheticEvent<HTMLDetailsElement>) => {
     if (normalized) return
@@ -231,9 +366,23 @@ export function SettingsNav({
   }
 
   return (
-    <nav aria-label={ariaLabel} className="prefs-nav">
-      <div className="between">
-        <b>设置</b>
+    <nav ref={navRef} aria-label={ariaLabel} className="prefs-nav">
+      <div className="between pref-nav-head">
+        <div className="row pref-nav-title">
+          <b>设置</b>
+          {dirtyState.dirty ? (
+            <span
+              className="settings-unsaved-pill"
+              title={
+                dirtyState.labels.length
+                  ? `未保存的更改：${dirtyState.labels.join('、')}`
+                  : '有未保存的更改'
+              }
+            >
+              未保存
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
           className="icon"
@@ -245,18 +394,46 @@ export function SettingsNav({
           <PanelLeft size={16} />
         </button>
       </div>
-      <label className="pref-search">
-        <Search size={16} />
+      <div
+        className="pref-search"
+        role="search"
+        onClick={(event) => {
+          if (event.target !== inputRef.current) inputRef.current?.focus({ preventScroll: true })
+        }}
+      >
+        <Search size={16} aria-hidden="true" />
         <input
+          ref={inputRef}
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={handleSearchKeyDown}
           placeholder="搜索设置"
           aria-label="搜索设置"
+          aria-controls="prefCategories"
+          aria-describedby="prefSearchCount"
           autoComplete="off"
+          spellCheck={false}
         />
-      </label>
-      <div className="pref-categories">
+        {query ? (
+          <button
+            type="button"
+            className="pref-search-clear"
+            aria-label="清除搜索"
+            title="清除搜索 · Esc"
+            onClick={(event) => {
+              event.stopPropagation()
+              clearSearch()
+            }}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+      <p id="prefSearchCount" className="pref-search-count" aria-live="polite" role="status">
+        {statusText || 'Ctrl/⌘ F 或 / 搜索'}
+      </p>
+      <div className="pref-categories" id="prefCategories">
         {visibleGroups.map((group) => (
           <details
             className="pref-category"
@@ -277,7 +454,7 @@ export function SettingsNav({
                   title={item.label}
                   aria-label={item.label}
                   aria-current={activeKey === item.key ? 'true' : undefined}
-                  onClick={() => onSelect(item)}
+                  onClick={() => selectItem(item)}
                 >
                   <ItemIcon size={17} />
                   <span>{item.label}</span>
@@ -286,7 +463,14 @@ export function SettingsNav({
             })}
           </details>
         ))}
-        {visibleGroups.length === 0 ? <p className="page-nav-empty">没有匹配的设置</p> : null}
+        {visibleGroups.length === 0 ? (
+          <div className="page-nav-empty pref-no-match" role="status">
+            <p>没有匹配的设置</p>
+            <button type="button" className="btn" onClick={clearSearch}>
+              清除搜索
+            </button>
+          </div>
+        ) : null}
       </div>
       <button
         type="button"

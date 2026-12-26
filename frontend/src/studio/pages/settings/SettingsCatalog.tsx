@@ -19,6 +19,7 @@ import {
   Search,
   Trash2,
   Users,
+  X,
 } from 'lucide-react'
 import {
   answerStudioProfileRequest,
@@ -81,6 +82,7 @@ import {
   profileRequestBlockReason,
   profileRequestSemanticsNote,
 } from './profileRequestPolicy'
+import { useSettingsDirtySource, useSettingsGuard } from './settingsGuard'
 import {
   DEFAULT_PROVIDER_PROTOCOL,
   SUPPORTED_PROVIDER_PROTOCOLS,
@@ -404,6 +406,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [formDirty, setFormDirty] = useState(false)
 
   const [requests, setRequests] = useState<StudioProfileRequestItem[]>([])
   const [requestsLoading, setRequestsLoading] = useState(false)
@@ -430,6 +433,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [enabled, setEnabled] = useState(true)
   const [formError, setFormError] = useState('')
   const keys = useIdempotencyKey('studio-profile')
+  const { guard } = useSettingsGuard()
+  useSettingsDirtySource('profile-editor', '角色编辑', formDirty)
   const {
     statuses: engineStatuses,
     loading: engineStatusLoading,
@@ -545,12 +550,14 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     setModelId(profile?.modelId ?? '')
     setEnabled(profile?.enabled ?? true)
     setFormError('')
+    setFormDirty(false)
   }
 
   const openCreate = () => {
     fillForm()
     setEditing('new')
     setRemoving(false)
+    setFormDirty(false)
   }
 
   const openEdit = (profile: StudioProfileItem) => {
@@ -558,6 +565,43 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     fillForm(profile)
     setEditing(profile.id)
     setRemoving(false)
+    setFormDirty(false)
+  }
+
+  const discardGuardOptions = {
+    title: '放弃未保存的更改？',
+    confirmLabel: '放弃更改',
+  }
+
+  const leaveEditor = () => {
+    guard(
+      () => {
+        setEditing(null)
+        setFormError('')
+        setFormDirty(false)
+      },
+      discardGuardOptions,
+    )
+  }
+
+  const startCreate = () => {
+    guard(() => openCreate(), discardGuardOptions)
+  }
+
+  const startEdit = (profile: StudioProfileItem) => {
+    guard(() => openEdit(profile), discardGuardOptions)
+  }
+
+  const pickProfile = (profileId: string) => {
+    guard(
+      () => {
+        setSelectedId(profileId)
+        setEditing(null)
+        setRemoving(false)
+        setFormDirty(false)
+      },
+      discardGuardOptions,
+    )
   }
 
   const toggleTool = (tool: StudioBotTool, checked: boolean) => {
@@ -644,6 +688,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         actions.showToast('角色已保存', result.item.name, 'ok')
       }
       const wasEdit = editing && editing !== 'new' ? editing : null
+      setFormDirty(false)
       setEditing(null)
       setRemoving(false)
       await load(true)
@@ -686,7 +731,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       await deleteStudioProfile(profile.id, profile.version, newClientKey('studio-profile'))
       setRemoving(false)
       if (selectedId === profile.id) setSelectedId(null)
-      if (editing === profile.id) setEditing(null)
+      if (editing === profile.id) {
+        setEditing(null)
+        setFormDirty(false)
+      }
       await load(true)
       await actions.refreshTargets()
       actions.showToast('角色已删除', profile.name, 'ok')
@@ -751,17 +799,20 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const editingBuiltin = !!editingProfile && BUILTIN_PROFILE_IDS.has(editingProfile.id)
 
   const renderEditor = () => (
-    <form className="cat-form pp-editor" onSubmit={submitProfile} autoComplete="off">
+    <form
+      className="cat-form pp-editor"
+      onSubmit={submitProfile}
+      onChange={() => setFormDirty(true)}
+      data-dirty={formDirty ? 'true' : undefined}
+      autoComplete="off"
+    >
       <div className="pp-edit-title">
         <button
           type="button"
           className="icon"
           aria-label="返回角色列表"
           title="返回角色列表"
-          onClick={() => {
-            setEditing(null)
-            setFormError('')
-          }}
+          onClick={leaveEditor}
           disabled={busy === 'save'}
         >
           <ArrowLeft size={16} />
@@ -769,6 +820,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         <strong>
           {editing === 'new' ? `新建 ${noun}` : `编辑 ${selected?.name ?? noun}`}
         </strong>
+        {formDirty ? <span className="pp-unsaved-pill">未保存</span> : null}
       </div>
       {formError ? (
         <p className="cat-notice warn" role="alert">
@@ -966,15 +1018,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         启用该 {noun}
       </label>
       <div className="cat-footer">
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            setEditing(null)
-            setFormError('')
-          }}
-          disabled={busy === 'save'}
-        >
+        <button type="button" className="btn" onClick={leaveEditor} disabled={busy === 'save'}>
           取消
         </button>
         <button type="submit" className="btn primary" disabled={busy === 'save'}>
@@ -1170,7 +1214,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
             <button
               type="button"
               className="btn"
-              onClick={() => openEdit(profile)}
+              onClick={() => startEdit(profile)}
               disabled={!!busy}
             >
               <Pencil size={14} />
@@ -1314,7 +1358,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           {profileTab === 'chats' ? (
             <>
               <div className="pp-query">
-                <label className="pp-search">
+                <div className="pp-search">
                   <Search size={15} />
                   <input
                     type="search"
@@ -1324,7 +1368,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     aria-label={`搜索 ${profile.name} 的对话与草稿`}
                     autoComplete="off"
                   />
-                </label>
+                  {chatQuery.trim() ? (
+                    <button
+                      type="button"
+                      className="pp-search-clear"
+                      aria-label="清除搜索"
+                      title="清除搜索文字"
+                      onClick={() => setChatQuery('')}
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : null}
+                </div>
               </div>
               <h3>最近对话</h3>
               <div className="pp-box">
@@ -1496,7 +1551,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => openEdit(profile)}
+                  onClick={() => startEdit(profile)}
                   disabled={!!busy}
                 >
                   <Pencil size={14} />
@@ -1608,7 +1663,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     <div className="cat-page pp-page" data-page={kind === 'bot' ? 'bots' : 'agents'}>
       <div className="pp-index">
         <div className="pp-tools">
-          <label className="pp-search">
+          <div className="pp-search">
             <Search size={15} />
             <input
               type="search"
@@ -1618,7 +1673,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               aria-label={`搜索${noun}`}
               autoComplete="off"
             />
-          </label>
+            {query.trim() ? (
+              <button
+                type="button"
+                className="pp-search-clear"
+                aria-label="清除搜索"
+                title="清除搜索文字"
+                onClick={() => setQuery('')}
+              >
+                <X size={14} />
+              </button>
+            ) : null}
+          </div>
           <div className="between">
             <select
               className="pp-filter"
@@ -1630,7 +1696,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               <option value="on">已启用</option>
               <option value="off">已停用</option>
             </select>
-            <button type="button" className="btn" onClick={openCreate}>
+            <button type="button" className="btn" onClick={startCreate}>
               <Plus size={14} />
               新建 {noun}
             </button>
@@ -1646,11 +1712,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   className="pp-pick"
                   aria-current={current ? 'true' : undefined}
                   title={`${item.name} · ${item.enabled ? '已启用' : '已停用'}`}
-                  onClick={() => {
-                    setSelectedId(item.id)
-                    setEditing(null)
-                    setRemoving(false)
-                  }}
+                  onClick={() => pickProfile(item.id)}
                 >
                   <span className={`avatar ${kind === 'bot' ? 'page-avatar-lilac' : 'page-avatar-blue'}`}>
                     {kind === 'bot' ? <Bot size={16} /> : <Users size={16} />}
@@ -1671,7 +1733,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   className="icon pp-quick"
                   title="编辑"
                   aria-label={`编辑 ${item.name}`}
-                  onClick={() => openEdit(item)}
+                  onClick={() => startEdit(item)}
                 >
                   <Pencil size={14} />
                 </button>
@@ -1741,7 +1803,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               {kind === 'bot' ? <Bot size={24} /> : <Users size={24} />}
               <b>还没有 {noun}</b>
               <span>创建后可在这里管理启用状态、默认模型与可用工具。</span>
-              <button type="button" className="btn primary" onClick={openCreate}>
+              <button type="button" className="btn primary" onClick={startCreate}>
                 <Plus size={14} />
                 新建 {noun}
               </button>
@@ -1770,6 +1832,7 @@ export function ModelsSettings() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [formError, setFormError] = useState('')
   const [actionError, setActionError] = useState('')
+  const [formDirty, setFormDirty] = useState(false)
 
   const [fProviderId, setFProviderId] = useState('')
   const [fCode, setFCode] = useState('')
@@ -1780,6 +1843,8 @@ export function ModelsSettings() {
   const [fEffort, setFEffort] = useState<ReasoningEffort>('auto')
   const [fEnabled, setFEnabled] = useState(true)
   const keys = useIdempotencyKey('studio-model')
+  const { guard } = useSettingsGuard()
+  useSettingsDirtySource('model-editor', '模型编辑', formDirty)
 
   const load = useCallback(
     async (quiet = false) => {
@@ -1852,6 +1917,7 @@ export function ModelsSettings() {
     setFReasoning(true)
     setFEffort('auto')
     setFEnabled(true)
+    setFormDirty(false)
   }
 
   const openEdit = (model: StudioCatalogModelItem) => {
@@ -1866,6 +1932,44 @@ export function ModelsSettings() {
     setFReasoning(model.reasoning)
     setFEffort((model.reasoningEffort as ReasoningEffort | null | undefined) ?? 'auto')
     setFEnabled(model.enabled)
+    setFormDirty(false)
+  }
+
+  const discardGuardOptions = {
+    title: '放弃未保存的更改？',
+    confirmLabel: '放弃更改',
+  }
+
+  const leaveEditor = () => {
+    guard(
+      () => {
+        setEditing(null)
+        setFormError('')
+        setFormDirty(false)
+      },
+      discardGuardOptions,
+    )
+  }
+
+  const startCreate = () => {
+    guard(() => openCreate(), discardGuardOptions)
+  }
+
+  const startEdit = (model: StudioCatalogModelItem) => {
+    guard(() => openEdit(model), discardGuardOptions)
+  }
+
+  const pickModel = (modelId: string) => {
+    guard(
+      () => {
+        setSelectedId(modelId)
+        setEditing(null)
+        setFormError('')
+        setActionError('')
+        setFormDirty(false)
+      },
+      discardGuardOptions,
+    )
   }
 
   async function submitModel(event: FormEvent<HTMLFormElement>) {
@@ -1935,6 +2039,7 @@ export function ModelsSettings() {
         setSelectedId(result.item.id)
         actions.showToast('模型已保存', result.item.name, 'ok')
       }
+      setFormDirty(false)
       setEditing(null)
       await load(true)
       await actions.refreshTargets()
@@ -2048,7 +2153,7 @@ export function ModelsSettings() {
     <div className="cat-page pp-page" data-page="models">
       <div className="pp-index">
         <div className="pp-tools">
-          <label className="pp-search">
+          <div className="pp-search">
             <Search size={15} />
             <input
               type="search"
@@ -2058,7 +2163,18 @@ export function ModelsSettings() {
               aria-label="搜索模型"
               autoComplete="off"
             />
-          </label>
+            {query.trim() ? (
+              <button
+                type="button"
+                className="pp-search-clear"
+                aria-label="清除搜索"
+                title="清除搜索文字"
+                onClick={() => setQuery('')}
+              >
+                <X size={14} />
+              </button>
+            ) : null}
+          </div>
           <div className="between">
             <select
               className="pp-filter"
@@ -2077,7 +2193,7 @@ export function ModelsSettings() {
             <button
               type="button"
               className="btn"
-              onClick={openCreate}
+              onClick={startCreate}
               disabled={!canCreate || editing !== null || !!busy}
               title={canCreate ? '登记新模型' : '请先在「供应商」中添加 OpenAI 兼容（Chat Completions）或 OpenAI Responses 供应商'}
             >
@@ -2107,12 +2223,7 @@ export function ModelsSettings() {
                   title={`${displayName} · ${
                     openCodeGo ? OPENCODE_GO_SOURCE_LABEL : (provider?.name ?? model.provider ?? model.providerId)
                   } · ${model.code}${demo ? ' · 演示模型' : ''}`}
-                  onClick={() => {
-                    setSelectedId(model.id)
-                    setEditing(null)
-                    setFormError('')
-                    setActionError('')
-                  }}
+                  onClick={() => pickModel(model.id)}
                 >
                   <span className="avatar page-avatar-blue">
                     <Cpu size={16} />
@@ -2204,17 +2315,20 @@ export function ModelsSettings() {
           <OpenCodeGoGuide cliDetected={goCliDetected} />
 
           {editing !== null ? (
-            <form className="cat-form pp-editor" onSubmit={submitModel} autoComplete="off">
+            <form
+              className="cat-form pp-editor"
+              onSubmit={submitModel}
+              onChange={() => setFormDirty(true)}
+              data-dirty={formDirty ? 'true' : undefined}
+              autoComplete="off"
+            >
               <div className="pp-edit-title">
                 <button
                   type="button"
                   className="icon"
                   aria-label="返回模型详情"
                   title="返回模型详情"
-                  onClick={() => {
-                    setEditing(null)
-                    setFormError('')
-                  }}
+                  onClick={leaveEditor}
                   disabled={busy === 'save'}
                 >
                   <ArrowLeft size={16} />
@@ -2222,6 +2336,7 @@ export function ModelsSettings() {
                 <strong>
                   {editing === 'new' ? '添加模型' : `编辑模型 · ${editingModel?.name ?? ''}`}
                 </strong>
+                {formDirty ? <span className="pp-unsaved-pill">未保存</span> : null}
               </div>
               {formError ? (
                 <p className="cat-notice warn" role="alert">
@@ -2330,15 +2445,7 @@ export function ModelsSettings() {
                 </label>
               </div>
               <div className="cat-footer">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setEditing(null)
-                    setFormError('')
-                  }}
-                  disabled={busy === 'save'}
-                >
+                <button type="button" className="btn" onClick={leaveEditor} disabled={busy === 'save'}>
                   取消
                 </button>
                 <button type="submit" className="btn primary" disabled={busy === 'save'}>
@@ -2393,7 +2500,7 @@ export function ModelsSettings() {
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => openEdit(selectedModel)}
+                    onClick={() => startEdit(selectedModel)}
                     disabled={!!busy}
                   >
                     <Pencil size={14} />
@@ -2549,7 +2656,7 @@ export function ModelsSettings() {
                   : '通过供应商探测自动导入，或手动登记模型 ID 与能力；OpenCode Go 固定模型按本机 OpenCode CLI 检测结果自动显示，不在此手工登记。'}
               </span>
               {!items.length && canCreate ? (
-                <button type="button" className="btn primary" onClick={openCreate}>
+                <button type="button" className="btn primary" onClick={startCreate}>
                   <Plus size={14} />
                   添加模型
                 </button>
@@ -2589,6 +2696,7 @@ export function ProvidersSettings() {
   const [testResults, setTestResults] = useState<Record<string, StudioProviderTestResult>>({})
   const [formError, setFormError] = useState('')
   const [actionError, setActionError] = useState<{ providerId: string; message: string } | null>(null)
+  const [formDirty, setFormDirty] = useState(false)
 
   const [fName, setFName] = useState('')
   const [fProtocol, setFProtocol] = useState<StudioProviderProtocol>(DEFAULT_PROVIDER_PROTOCOL)
@@ -2596,6 +2704,8 @@ export function ProvidersSettings() {
   const [fCredentialRef, setFCredentialRef] = useState('')
   const [fEnabled, setFEnabled] = useState(true)
   const keys = useIdempotencyKey('studio-provider')
+  const { guard } = useSettingsGuard()
+  useSettingsDirtySource('provider-editor', '供应商编辑', formDirty)
 
   const load = useCallback(
     async (quiet = false) => {
@@ -2664,6 +2774,7 @@ export function ProvidersSettings() {
     setFEndpoint('')
     setFCredentialRef('')
     setFEnabled(true)
+    setFormDirty(false)
   }
 
   const openEdit = (provider: StudioProviderItem) => {
@@ -2677,6 +2788,46 @@ export function ProvidersSettings() {
     setFEndpoint('')
     setFCredentialRef('')
     setFEnabled(provider.enabled)
+    setFormDirty(false)
+  }
+
+  const discardGuardOptions = {
+    title: '放弃未保存的更改？',
+    confirmLabel: '放弃更改',
+  }
+
+  const leaveEditor = () => {
+    guard(
+      () => {
+        setEditing(null)
+        setFormError('')
+        setFormDirty(false)
+      },
+      discardGuardOptions,
+    )
+  }
+
+  const startCreate = () => {
+    guard(() => openCreate(), discardGuardOptions)
+  }
+
+  const startEdit = (provider: StudioProviderItem) => {
+    guard(() => openEdit(provider), discardGuardOptions)
+  }
+
+  const pickProvider = (provider: StudioProviderItem) => {
+    guard(
+      () => {
+        setSelectedId(provider.id)
+        setEditing(null)
+        setFormError('')
+        setRemovingId(null)
+        setActionError(null)
+        setFormDirty(false)
+        if (probe && probe.providerId !== provider.id) setProbe(null)
+      },
+      discardGuardOptions,
+    )
   }
 
   async function submitProvider(event: FormEvent<HTMLFormElement>) {
@@ -2822,6 +2973,7 @@ export function ProvidersSettings() {
           credentialMissing ? 'warn' : 'ok',
         )
       }
+      setFormDirty(false)
       setEditing(null)
       await load(true)
       await actions.refreshTargets()
@@ -3049,7 +3201,10 @@ export function ProvidersSettings() {
         delete next[provider.id]
         return next
       })
-      if (editing === provider.id) setEditing(null)
+      if (editing === provider.id) {
+        setEditing(null)
+        setFormDirty(false)
+      }
       await load(true)
       await actions.refreshTargets()
       actions.showToast('供应商已删除', provider.name, 'ok')
@@ -3207,7 +3362,7 @@ export function ProvidersSettings() {
     <div className="cat-page pp-page" data-page="providers">
       <div className="pp-index">
         <div className="pp-tools">
-          <label className="pp-search">
+          <div className="pp-search">
             <Search size={15} />
             <input
               type="search"
@@ -3217,7 +3372,18 @@ export function ProvidersSettings() {
               aria-label="搜索供应商"
               autoComplete="off"
             />
-          </label>
+            {query.trim() ? (
+              <button
+                type="button"
+                className="pp-search-clear"
+                aria-label="清除搜索"
+                title="清除搜索文字"
+                onClick={() => setQuery('')}
+              >
+                <X size={14} />
+              </button>
+            ) : null}
+          </div>
           <div className="between">
             <select
               className="pp-filter"
@@ -3233,7 +3399,7 @@ export function ProvidersSettings() {
             <button
               type="button"
               className="btn"
-              onClick={openCreate}
+              onClick={startCreate}
               disabled={editing !== null || !!busy}
             >
               <Plus size={14} />
@@ -3269,14 +3435,7 @@ export function ProvidersSettings() {
                       ? `${provider.name} · ${OPENCODE_GO_SOURCE_LABEL}`
                       : `${provider.name} · ${providerProtocolLabel(provider.protocol)} · ${displayEndpoint}${demo ? ' · 演示数据' : ''}`
                   }
-                  onClick={() => {
-                    setSelectedId(provider.id)
-                    setEditing(null)
-                    setFormError('')
-                    setRemovingId(null)
-                    setActionError(null)
-                    if (probe && probe.providerId !== provider.id) setProbe(null)
-                  }}
+                  onClick={() => pickProvider(provider)}
                 >
                   <span className="avatar page-avatar-blue">
                     <Globe size={16} />
@@ -3335,11 +3494,17 @@ export function ProvidersSettings() {
                               : '探测模型'
                     }
                     aria-label={`探测供应商 ${provider.name}`}
-                    onClick={() => {
-                      setSelectedId(provider.id)
-                      setEditing(null)
-                      void probeProvider(provider)
-                    }}
+                    onClick={() =>
+                      guard(
+                        () => {
+                          setSelectedId(provider.id)
+                          setEditing(null)
+                          setFormDirty(false)
+                          void probeProvider(provider)
+                        },
+                        discardGuardOptions,
+                      )
+                    }
                     disabled={!!busy || probeBlocked}
                   >
                     {busy === `probe:${provider.id}` ? (
@@ -3376,17 +3541,20 @@ export function ProvidersSettings() {
           <OpenCodeGoGuide cliDetected={goCliDetected} />
 
           {editing !== null ? (
-            <form className="cat-form pp-editor" onSubmit={submitProvider} autoComplete="off">
+            <form
+              className="cat-form pp-editor"
+              onSubmit={submitProvider}
+              onChange={() => setFormDirty(true)}
+              data-dirty={formDirty ? 'true' : undefined}
+              autoComplete="off"
+            >
               <div className="pp-edit-title">
                 <button
                   type="button"
                   className="icon"
                   aria-label="返回供应商详情"
                   title="返回供应商详情"
-                  onClick={() => {
-                    setEditing(null)
-                    setFormError('')
-                  }}
+                  onClick={leaveEditor}
                   disabled={busy === 'save'}
                 >
                   <ArrowLeft size={16} />
@@ -3394,6 +3562,7 @@ export function ProvidersSettings() {
                 <strong>
                   {editing === 'new' ? '添加供应商' : `编辑供应商 · ${editingProvider?.name ?? ''}`}
                 </strong>
+                {formDirty ? <span className="pp-unsaved-pill">未保存</span> : null}
               </div>
               {formError ? (
                 <p className="cat-notice warn" role="alert">
@@ -3536,15 +3705,7 @@ export function ProvidersSettings() {
                 启用该供应商
               </label>
               <div className="cat-footer">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    setEditing(null)
-                    setFormError('')
-                  }}
-                  disabled={busy === 'save'}
-                >
+                <button type="button" className="btn" onClick={leaveEditor} disabled={busy === 'save'}>
                   取消
                 </button>
                 <button type="submit" className="btn primary" disabled={busy === 'save'}>
@@ -3589,7 +3750,7 @@ export function ProvidersSettings() {
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => openEdit(selectedProvider)}
+                    onClick={() => startEdit(selectedProvider)}
                     disabled={!!busy || selectedProviderOpenCodeGo}
                     title={
                       selectedProviderOpenCodeGo
@@ -3896,7 +4057,7 @@ export function ProvidersSettings() {
                   : '这里仅列出可配置的 OpenAI 兼容（Chat Completions）与 OpenAI Responses HTTP 供应商：可接入本机无密钥服务（http://127.0.0.1:<端口>/v1），或通过后端环境变量凭据引用接入外部 HTTPS 服务；保存后测试连接、探测并导入模型。OpenCode Go 为内置本机登录来源，不出现在供应商列表中，安装/登录与 PATH 指引见上方说明。'}
               </span>
               {!providers.length ? (
-                <button type="button" className="btn primary" onClick={openCreate}>
+                <button type="button" className="btn primary" onClick={startCreate}>
                   <Plus size={14} />
                   添加供应商
                 </button>

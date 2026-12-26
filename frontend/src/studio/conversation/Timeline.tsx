@@ -1314,9 +1314,20 @@ const ToolStepRow = memo(function ToolStepRow({
               const status = asString(record.status)
               const additions = asNumber(record.additions)
               const deletions = asNumber(record.deletions)
+              const projectId = asString(record.projectId) || undefined
               return (
                 <li key={`${index}-${path}`}>
-                  <span>{path}</span>
+                  <button
+                    type="button"
+                    className="conv-file-link"
+                    title={`在工作台打开 ${path}`}
+                    onClick={() => {
+                      requestBenchFocus({ kind: 'file', path, projectId })
+                      actions.setBenchTab('file')
+                    }}
+                  >
+                    {path}
+                  </button>
                   {status ? ` · ${status}` : ''}
                   {additions != null ? ` · +${additions}` : ''}
                   {deletions != null ? ` / -${deletions}` : ''}

@@ -121,6 +121,7 @@ import {
 } from './FollowUpQueue'
 import { GenerationBar, QueueStrip } from './StatusBars'
 import { draftLimitNotice, sendMenuState } from './sendActionModel'
+import { promptHistoryEntries, stepPromptHistory, type PromptHistoryCursor } from './promptHistory'
 import {
   SESSION_PERMISSION_MODES,
   normalizeSessionPermissionState,
@@ -581,6 +582,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const composeRef = useRef<HTMLDivElement>(null)
   const sendMenuRef = useRef<HTMLDivElement>(null)
   const sendMenuTriggerRef = useRef<HTMLButtonElement>(null)
+  const historyRef = useRef<PromptHistoryCursor>({ index: -1, draft: '' })
   const popRootsRef = useRef<Partial<Record<MenuKey, HTMLDivElement | null>>>({})
   const popTriggersRef = useRef<Partial<Record<MenuKey, HTMLButtonElement | null>>>({})
   const pendingCaretRef = useRef<number | null>(null)
@@ -1341,6 +1343,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     const value = event.target.value
     const caret = event.target.selectionStart ?? value.length
     pendingCaretRef.current = null
+    historyRef.current = { index: -1, draft: '' }
     actions.updateDraft(activeTab, { body: value })
     if (!composingRef.current) syncSuggest(value, caret)
   }
@@ -1616,6 +1619,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       !isDraft &&
       routeForSend === 'reply' &&
       (Boolean(activeReplyGenId) || studioState.sending || pendingFollowUps)
+    historyRef.current = { index: -1, draft: '' }
     if (queueMode) {
       if (submitAttachments.length > 0) {
         const notReady = submitAttachments.some(
@@ -1736,6 +1740,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const acceptOption = (option: SuggestOption) => {
     if (!suggest) return
+    historyRef.current = { index: -1, draft: '' }
     const latest = store.getState().drafts[activeTab] ?? draft
     const el = textareaRef.current
     const value = el?.value ?? latest.body
@@ -1955,10 +1960,31 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       }
     }
 
-    if (event.key === 'ArrowUp' && !suggest && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+      !suggest &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
       const el = textareaRef.current
       const currentValue = el?.value ?? draft.body
-      if (!currentValue) {
+      const entries = promptHistoryEntries(isDraft ? null : projection?.items)
+      const step = stepPromptHistory({
+        entries,
+        cursor: historyRef.current,
+        currentValue,
+        direction: event.key === 'ArrowUp' ? 'older' : 'newer',
+      })
+      if (step.moved) {
+        event.preventDefault()
+        historyRef.current = step.cursor
+        pendingCaretRef.current = step.body.length
+        actions.updateDraft(activeTab, { body: step.body })
+        return
+      }
+      if (event.key === 'ArrowUp' && !currentValue) {
         const recalled = lastUserMessageOf(isDraft ? null : projection)
         if (recalled) {
           event.preventDefault()
@@ -1997,6 +2023,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
 
   const insertToken = (token: '@' | '/') => {
     if (readOnly) return
+    historyRef.current = { index: -1, draft: '' }
     const latest = store.getState().drafts[activeTab] ?? draft
     const el = textareaRef.current
     const value = el?.value ?? latest.body
@@ -2774,9 +2801,9 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               <span>
                 <b>插话</b> · 仅工程任务进行中且草稿路线为工程任务时，以 timing=steer + 当前活动 attempt id 发送；无活动任务或普通回复会明确提示不支持且不发送
               </span>
-              <code>↑</code>
+              <code>↑ / ↓</code>
               <span>
-                <b>召回</b> · 输入框为空时召回上一条用户消息
+                <b>历史消息</b> · 输入框为空时按 ↑ 召回上一条消息，继续按 ↑ 翻阅更早记录，↓ 返回当前草稿
               </span>
               <code>Ctrl/⌘ F</code>
               <span>

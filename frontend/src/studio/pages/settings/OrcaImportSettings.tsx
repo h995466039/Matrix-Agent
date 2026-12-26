@@ -31,6 +31,7 @@ import { useStudioActions } from '../../store'
 import { sshApi } from '../../tools/sshApi'
 import { errorText } from '../../types'
 import { ErrorLine, LoadingLine, Pill, PrefSection, pageWrite, type PillTone } from '../ui'
+import { useSettingsDirtySource } from './settingsGuard'
 
 interface FollowUpActionState {
   busy?: '' | 'enable' | 'probe' | 'sync' | 'test'
@@ -159,7 +160,9 @@ export function OrcaImportSettings() {
   const [selectedBots, setSelectedBots] = useState<Set<string>>(new Set())
   const [selectedAutomations, setSelectedAutomations] = useState<Set<string>>(new Set())
   const [projectCodes, setProjectCodes] = useState<Record<string, string>>({})
+  const [selectionDirty, setSelectionDirty] = useState(false)
   const [busy, setBusy] = useState(false)
+  useSettingsDirtySource('orca-import-selection', 'Orca 导入选择', selectionDirty)
   const [importError, setImportError] = useState('')
   const [results, setResults] = useState<OrcaImportResultItem[]>([])
   const [reloadToken, setReloadToken] = useState(0)
@@ -199,6 +202,7 @@ export function OrcaImportSettings() {
     const nextCodes: Record<string, string> = {}
     for (const item of next.projects) nextCodes[item.id] = item.suggestedCode
     setProjectCodes(nextCodes)
+    setSelectionDirty(false)
   }, [])
 
   const load = useCallback(
@@ -223,30 +227,37 @@ export function OrcaImportSettings() {
   }, [load, reloadToken])
 
   const toggleProject = (id: string) => {
+    setSelectionDirty(true)
     setSelectedProjects((previous) => toggleInSet(previous, id))
   }
 
   const toggleProvider = (id: string) => {
+    setSelectionDirty(true)
     setSelectedProviders((previous) => toggleInSet(previous, id))
   }
 
   const toggleMcpServer = (id: string) => {
+    setSelectionDirty(true)
     setSelectedMcpServers((previous) => toggleInSet(previous, id))
   }
 
   const toggleSshHost = (id: string) => {
+    setSelectionDirty(true)
     setSelectedSshHosts((previous) => toggleInSet(previous, id))
   }
 
   const toggleSkill = (id: string) => {
+    setSelectionDirty(true)
     setSelectedSkills((previous) => toggleInSet(previous, id))
   }
 
   const toggleBot = (id: string) => {
+    setSelectionDirty(true)
     setSelectedBots((previous) => toggleInSet(previous, id))
   }
 
   const toggleAutomation = (id: string) => {
+    setSelectionDirty(true)
     setSelectedAutomations((previous) => toggleInSet(previous, id))
   }
 
@@ -745,12 +756,13 @@ export function OrcaImportSettings() {
                               maxLength={32}
                               disabled={busy}
                               spellCheck={false}
-                              onChange={(event) =>
+                              onChange={(event) => {
+                                setSelectionDirty(true)
                                 setProjectCodes((previous) => ({
                                   ...previous,
                                   [project.id]: event.target.value.toUpperCase(),
                                 }))
-                              }
+                              }}
                             />
                           </label>
                         ) : null}

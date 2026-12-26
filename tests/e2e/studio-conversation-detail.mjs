@@ -6,7 +6,7 @@
 // Run after `npm run build`:
 //   node tests/e2e/studio-conversation-detail.mjs
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import {
   apiFactory,
   launchBrowser,
@@ -354,6 +354,45 @@ async function main() {
   await page.waitForFunction(
     () => document.activeElement?.getAttribute('aria-label') === '更多回复操作',
   )
+
+  // 5b2. Prompt history cycling with ArrowUp/ArrowDown restores the draft.
+  await page.locator('#message').focus()
+  await page.locator('#message').press('ArrowUp')
+  await page.waitForFunction(() =>
+    (document.querySelector('#message')?.value ?? '').startsWith('## 结果汇总'),
+  )
+  await page.locator('#message').press('ArrowUp')
+  await page.waitForFunction(() =>
+    (document.querySelector('#message')?.value ?? '').startsWith('滚动暂停时发送的消息'),
+  )
+  await page.locator('#message').press('ArrowDown')
+  await page.waitForFunction(() =>
+    (document.querySelector('#message')?.value ?? '').startsWith('## 结果汇总'),
+  )
+  await page.locator('#message').press('ArrowDown')
+  await page.waitForFunction(() => document.querySelector('#message')?.value === '')
+
+  // 5b3. Copy and download the conversation as Markdown from the header menu.
+  await page.getByRole('button', { name: '更多会话操作' }).click()
+  await page.getByRole('menuitem', { name: /复制会话为 Markdown/ }).click()
+  await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('已复制会话 Markdown'))
+  const exportedCopy = await page.evaluate(() => window.__copied.at(-1))
+  assert.match(exportedCopy, /^# \S/m)
+  assert.match(exportedCopy, /## 我 · /)
+  assert.match(exportedCopy, /SEARCH_MARKER_ALPHA/)
+  assert.match(exportedCopy, /```ts/)
+  await page.getByRole('button', { name: '更多会话操作' }).click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('menuitem', { name: /导出会话 Markdown/ }).click(),
+  ])
+  assert.match(download.suggestedFilename(), /\.md$/)
+  const downloadedPath = await download.path()
+  if (downloadedPath) {
+    const downloaded = readFileSync(downloadedPath, 'utf8')
+    assert.match(downloaded, /SEARCH_MARKER_ALPHA/)
+  }
+  await page.waitForFunction(() => !document.querySelector('#toast') || document.querySelector('#toast')?.textContent?.includes('已导出会话 Markdown'))
 
   // 5c. In-thread search: Ctrl+F, match counter, next/prev, highlight and Esc.
   await page.keyboard.press('Control+f')

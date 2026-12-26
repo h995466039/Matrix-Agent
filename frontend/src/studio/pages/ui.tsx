@@ -30,6 +30,8 @@ export interface PageDialogProps {
   labelledBy?: string
   title?: ReactNode
   children: ReactNode
+  /** Overrides the default `actions.closePage` for Escape, backdrop click and the top-right close button. */
+  onRequestClose?: () => void
 }
 
 /** Full-page modal dialog used by every Studio page (settings, spaces, library, …). */
@@ -38,9 +40,16 @@ export function PageDialog({
   labelledBy = 'prefTitle',
   title,
   children,
+  onRequestClose,
 }: PageDialogProps) {
   const actions = useStudioActions()
   const ref = useRef<HTMLDialogElement>(null)
+  const onRequestCloseRef = useRef(onRequestClose)
+  onRequestCloseRef.current = onRequestClose
+  const requestClose = useCallback(() => {
+    if (onRequestCloseRef.current) onRequestCloseRef.current()
+    else actions.closePage()
+  }, [actions])
 
   // Open the modal in a layout effect so the shell's page entrance (also a
   // layout effect) sees `dialog#panel[open]` in the same commit before paint.
@@ -49,7 +58,7 @@ export function PageDialog({
     if (!element) return
     const handleCancel = (event: Event) => {
       event.preventDefault()
-      actions.closePage()
+      requestClose()
     }
     element.addEventListener('cancel', handleCancel)
     if (!element.open) {
@@ -63,7 +72,7 @@ export function PageDialog({
       element.removeEventListener('cancel', handleCancel)
       if (element.open) element.close()
     }
-  }, [actions])
+  }, [requestClose])
 
   const minimizeWindow = () => {
     const bridge = desktopBridge()
@@ -108,7 +117,7 @@ export function PageDialog({
       className={className}
       aria-labelledby={labelledBy}
       onClick={(event) => {
-        if (event.target === event.currentTarget) actions.closePage()
+        if (event.target === event.currentTarget) requestClose()
       }}
     >
       <header
@@ -160,7 +169,7 @@ export function PageDialog({
             className="icon"
             title="返回工作区 · Esc"
             aria-label="返回工作区"
-            onClick={actions.closePage}
+            onClick={requestClose}
           >
             <X size={15} aria-hidden="true" />
           </button>

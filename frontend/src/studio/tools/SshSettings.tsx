@@ -25,6 +25,7 @@ import {
   type SshTestResult,
 } from './sshApi'
 import { Loading, Notice, Pill, useToolToast } from './shared'
+import { useSettingsDirtySource, useSettingsGuard } from '../pages/settings/settingsGuard'
 import './ssh.css'
 
 interface HostForm {
@@ -95,6 +96,7 @@ function validationMessage(form: HostForm, editing: SshHost | null): string | nu
 
 export default function SshSettings() {
   const toast = useToolToast()
+  const { guard } = useSettingsGuard()
 
   const [hosts, setHosts] = useState<SshHost[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -105,7 +107,9 @@ export default function SshSettings() {
   const [editing, setEditing] = useState<SshHost | null>(null)
   const [form, setForm] = useState<HostForm>(EMPTY_FORM)
   const [formError, setFormError] = useState<string | null>(null)
+  const [formDirty, setFormDirty] = useState(false)
   const [saving, setSaving] = useState(false)
+  useSettingsDirtySource('ssh-host-editor', 'SSH 主机编辑', formDirty)
 
   const [tests, setTests] = useState<Record<string, HostTestState>>({})
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -141,7 +145,13 @@ export default function SshSettings() {
     }
   }, [loadHosts])
 
+  const discardGuardOptions = {
+    title: '放弃未保存的更改？',
+    confirmLabel: '放弃更改',
+  }
+
   const patchForm = (patch: Partial<HostForm>) => {
+    setFormDirty(true)
     setForm((prev) => ({ ...prev, ...patch }))
   }
 
@@ -149,6 +159,7 @@ export default function SshSettings() {
     setEditing(null)
     setForm(EMPTY_FORM)
     setFormError(null)
+    setFormDirty(false)
     setFormMode((mode) => (mode === 'create' ? 'closed' : 'create'))
   }
 
@@ -164,6 +175,7 @@ export default function SshSettings() {
       dir: host.dir ?? '',
     })
     setFormError(null)
+    setFormDirty(false)
     setFormMode('edit')
     setConfirmDeleteId(null)
   }
@@ -172,7 +184,24 @@ export default function SshSettings() {
     setFormMode('closed')
     setEditing(null)
     setFormError(null)
+    setFormDirty(false)
     setForm(EMPTY_FORM)
+  }
+
+  const requestCloseForm = () => {
+    guard(closeForm, discardGuardOptions)
+  }
+
+  const toggleCreateForm = () => {
+    if (formMode === 'create') {
+      requestCloseForm()
+      return
+    }
+    guard(openCreate, discardGuardOptions)
+  }
+
+  const startEditHost = (host: SshHost) => {
+    guard(() => openEdit(host), discardGuardOptions)
   }
 
   const submitHost = async (event: FormEvent<HTMLFormElement>) => {
@@ -323,7 +352,7 @@ export default function SshSettings() {
           <button
             type="button"
             className="mt-btn mt-primary"
-            onClick={openCreate}
+            onClick={toggleCreateForm}
             aria-expanded={formMode === 'create'}
             disabled={saving}
           >
@@ -377,6 +406,7 @@ export default function SshSettings() {
                 <Plus size={14} aria-hidden="true" />
               )}{' '}
               {formTitle}
+              {formDirty ? <span className="pp-unsaved-pill">未保存</span> : null}
             </h4>
             <span className="mt-grow" />
             {formMode === 'edit' && editing ? (
@@ -385,7 +415,7 @@ export default function SshSettings() {
             <button
               type="button"
               className="mt-icon-btn"
-              onClick={closeForm}
+              onClick={requestCloseForm}
               aria-label="关闭表单"
               title="关闭表单"
               disabled={saving}
@@ -520,14 +550,17 @@ export default function SshSettings() {
               className="mt-btn"
               onClick={() => {
                 if (formMode === 'edit' && editing) openEdit(editing)
-                else setForm(EMPTY_FORM)
+                else {
+                  setForm(EMPTY_FORM)
+                  setFormDirty(false)
+                }
                 setFormError(null)
               }}
               disabled={saving}
             >
               重置
             </button>
-            <button type="button" className="mt-btn" onClick={closeForm} disabled={saving}>
+            <button type="button" className="mt-btn" onClick={requestCloseForm} disabled={saving}>
               取消
             </button>
             <button type="submit" className="mt-btn mt-primary" disabled={submitDisabled}>
@@ -610,7 +643,7 @@ export default function SshSettings() {
                     type="button"
                     className="mt-btn"
                     disabled={saving || deleting}
-                    onClick={() => openEdit(host)}
+                    onClick={() => startEditHost(host)}
                     aria-label={`编辑 SSH 主机 ${host.name}`}
                   >
                     <Pencil size={14} aria-hidden="true" /> 编辑

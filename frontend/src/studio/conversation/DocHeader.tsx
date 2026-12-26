@@ -11,6 +11,7 @@ import {
   ClipboardList,
   Columns3,
   Copy,
+  Download,
   FileText,
   GitBranch,
   History,
@@ -39,6 +40,7 @@ import {
 } from './helpers'
 import { useReplayControls } from './useReplayControls'
 import { copyTextToClipboard } from './clipboard'
+import { buildConversationMarkdown, conversationMarkdownFilename } from './conversationExport'
 import { cleanTitle } from '../shell/utils'
 
 export interface DocHeaderProps {
@@ -201,6 +203,52 @@ export default function DocHeader({
     },
     [actions],
   )
+
+  const conversationMarkdown = useCallback(() => {
+    if (!projection) return ''
+    return buildConversationMarkdown({
+      conversation: projection.conversation,
+      items: projection.items,
+      attachments: projection.attachments,
+    })
+  }, [projection])
+
+  const copyConversationMarkdown = useCallback(async () => {
+    setOpenPop(null)
+    const markdown = conversationMarkdown()
+    if (!markdown) return
+    const copied = await copyTextToClipboard(markdown)
+    if (copied) {
+      actions.showToast('已复制会话 Markdown', '包含按顺序排列的用户与助手消息。', 'ok')
+    } else {
+      actions.showToast('复制失败', '当前环境无法写入剪贴板，请改用导出文件。', 'warn')
+    }
+  }, [actions, conversationMarkdown])
+
+  const downloadConversationMarkdown = useCallback(() => {
+    setOpenPop(null)
+    if (!projection) return
+    const markdown = conversationMarkdown()
+    const filename = conversationMarkdownFilename(
+      projection.conversation.title,
+      projection.conversation.id,
+    )
+    try {
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.style.display = 'none'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+      actions.showToast('已导出会话 Markdown', filename, 'ok')
+    } catch {
+      actions.showToast('导出失败', '当前环境无法创建下载文件。', 'warn')
+    }
+  }, [actions, conversationMarkdown, projection])
 
   const conversation = projection?.conversation ?? null
   const replay = isReplayProjection(projection)
@@ -517,6 +565,28 @@ export default function DocHeader({
                 <span className="flex">键盘快捷键</span>
                 <kbd>?</kbd>
               </button>
+            ) : null}
+            {!isDraft && projection?.items.some((item) => item.kind === 'message') ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-doc-menu-item"
+                  onClick={() => void copyConversationMarkdown()}
+                >
+                  <Copy size={14} aria-hidden="true" />
+                  <span className="flex">复制会话为 Markdown</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-doc-menu-item"
+                  onClick={downloadConversationMarkdown}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  <span className="flex">导出会话 Markdown</span>
+                </button>
+              </>
             ) : null}
             {!isDraft ? (
               <button type="button" role="menuitem" className="conv-doc-menu-item" onClick={refresh}>

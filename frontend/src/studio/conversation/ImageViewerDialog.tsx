@@ -9,6 +9,7 @@ import {
 import {
   AlertTriangle,
   Check,
+  Download,
   PencilLine,
   RefreshCw,
   RotateCcw,
@@ -396,6 +397,31 @@ export default function ImageViewerDialog({
           {annotating ? <span className="conv-viewer-mode">标注中</span> : null}
         </div>
         <div className="conv-viewer-head-actions">
+          {showImage && image.url && !annotating ? (
+            <button
+              type="button"
+              className="btn conv-viewer-download"
+              disabled={busy}
+              aria-label={`下载原图 ${source.filename}`}
+              title="下载原图文件"
+              onClick={() => {
+                try {
+                  const link = document.createElement('a')
+                  link.href = image.url ?? ''
+                  link.download = source.filename || 'image'
+                  link.style.display = 'none'
+                  document.body.appendChild(link)
+                  link.click()
+                  link.remove()
+                } catch {
+                  // ignore download failures in restricted webviews
+                }
+              }}
+            >
+              <Download size={14} aria-hidden="true" />
+              下载
+            </button>
+          ) : null}
           {onAddToDraft && !annotating ? (
             <button
               type="button"

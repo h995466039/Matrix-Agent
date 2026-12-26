@@ -9,10 +9,11 @@ import type { StudioSessionPermissionMode } from '../../../types'
 import {
   SESSION_PERMISSION_MODES,
   isSessionPermissionMode,
+  normalizeSessionPermissionState,
   sessionPermissionMeta,
 } from '../../conversation/permissionModel'
-import { useStudioActions } from '../../store'
-import { ErrorLine, LoadingLine, PrefSection, formatDateTime } from '../ui'
+import { useActiveProjection, useStudioActions } from '../../store'
+import { ErrorLine, LoadingLine, Pill, PrefRow, PrefSection, formatDateTime } from '../ui'
 import { errorText } from '../../types'
 
 interface DefaultPermissionSnapshot {
@@ -67,6 +68,13 @@ function handlePermissionGroupKeys(event: KeyboardEvent<HTMLDivElement>) {
  */
 export function SessionPermissionSettings() {
   const actions = useStudioActions()
+  const activeProjection = useActiveProjection()
+  const activePermissionMode = activeProjection?.studio?.sessionPermission
+    ? normalizeSessionPermissionState(activeProjection.studio.sessionPermission)
+    : null
+  const activePermissionMeta = activePermissionMode
+    ? sessionPermissionMeta(activePermissionMode.mode)
+    : null
   const [saved, setSaved] = useState<DefaultPermissionSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -142,8 +150,26 @@ export function SessionPermissionSettings() {
   const busy = loading || saving !== null
 
   return (
-    <PrefSection title="新会话默认权限">
-      <div className="studio-perm-default">
+    <>
+      {activeProjection && activePermissionMeta ? (
+        <PrefSection title="当前会话">
+          <PrefRow
+            label={activeProjection.conversation.title || activeProjection.conversation.id}
+            description={`当前会话权限：${activePermissionMeta.label}（${activePermissionMeta.description}）。下方默认设置不会改写已有会话；如需调整当前会话，请返回会话输入区下方的权限选择器。`}
+          >
+            <span className="row">
+              <Pill tone={activePermissionMeta.warning ? 'warn' : 'muted'}>
+                {activePermissionMeta.label}
+              </Pill>
+              <button type="button" className="btn" onClick={() => actions.closePage()}>
+                返回会话修改
+              </button>
+            </span>
+          </PrefRow>
+        </PrefSection>
+      ) : null}
+      <PrefSection title="新会话默认权限">
+        <div className="studio-perm-default">
         <p className="studio-perm-default__hint">
           仅影响新建会话；已有会话继续使用各自权限；默认新会话受此设置初始化。
         </p>
@@ -247,8 +273,9 @@ export function SessionPermissionSettings() {
             </p>
           </>
         ) : null}
-      </div>
-    </PrefSection>
+        </div>
+      </PrefSection>
+    </>
   )
 }
 

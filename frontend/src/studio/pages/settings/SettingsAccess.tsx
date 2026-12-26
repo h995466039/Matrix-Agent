@@ -1,54 +1,65 @@
-import { useEffect, useState } from 'react'
-import { Boxes, ExternalLink, Library, Plug, Shield } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Boxes, ExternalLink, Library, Plug, RefreshCw, Shield } from 'lucide-react'
 import { p2Api } from '../../../features/studio/p2/p2Api'
 import { useActiveProjection, useStudio, useStudioActions } from '../../store'
-import { isDraftKey } from '../../types'
+import { errorText, isDraftKey, type StudioPage } from '../../types'
 import { Pill, PrefRow, PrefSection } from '../ui'
+import { useSettingsGuard } from './settingsGuard'
 
 interface LibrarySummary {
   loading: boolean
   conversationId: string | null
   skillsTotal: number | null
   skillsAvailable: number | null
+  skillsError: string | null
   mcpTotal: number | null
   mcpEnabled: number | null
   mcpTools: number | null
+  mcpError: string | null
 }
 
-export function AccessSettings() {
-  const actions = useStudioActions()
-  const projects = useStudio((s) => s.projects)
-  const spaces = useStudio((s) => s.spaces)
-  const capabilities = useStudio((s) => s.capabilities)
-  const activeTab = useStudio((s) => s.activeTab)
-  const projection = useActiveProjection()
-  const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
-
-  const [summary, setSummary] = useState<LibrarySummary>({
+function emptySummary(): LibrarySummary {
+  return {
     loading: false,
     conversationId: null,
     skillsTotal: null,
     skillsAvailable: null,
+    skillsError: null,
     mcpTotal: null,
     mcpEnabled: null,
     mcpTools: null,
-  })
+    mcpError: null,
+  }
+}
+
+export function AccessSettings() {
+  const actions = useStudioActions()
+  const { guard } = useSettingsGuard()
+  const projects = useStudio((s) => s.projects)
+  const spaces = useStudio((s) => s.spaces)
+  const capabilities = useStudio((s) => s.capabilities)
+  const activeTab = useStudio((s) => s.activeTab)
+  const activeProjectFilter = useStudio((s) => s.activeProjectFilter)
+  const projection = useActiveProjection()
+  const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
+
+  const [reloadToken, setReloadToken] = useState(0)
+  const [summary, setSummary] = useState<LibrarySummary>(emptySummary)
+  const refreshSummary = useCallback(() => setReloadToken((token) => token + 1), [])
 
   useEffect(() => {
     let cancelled = false
     if (!conversationId) {
-      setSummary({
-        loading: false,
-        conversationId: null,
-        skillsTotal: null,
-        skillsAvailable: null,
-        mcpTotal: null,
-        mcpEnabled: null,
-        mcpTools: null,
-      })
+      setSummary(emptySummary())
       return
     }
-    setSummary((prev) => ({ ...prev, loading: true, conversationId }))
+    setSummary((prev) => ({
+      ...prev,
+      loading: true,
+      conversationId,
+      skillsError: null,
+      mcpError: null,
+    }))
     void (async () => {
       const [skillsResult, mcpResult] = await Promise.allSettled([
         p2Api.listSkills(conversationId),
@@ -64,6 +75,7 @@ export function AccessSettings() {
         skillsAvailable: skills
           ? skills.filter((item) => item.enabled && item.available !== false).length
           : null,
+        skillsError: skillsResult.status === 'rejected' ? errorText(skillsResult.reason) : null,
         mcpTotal: servers ? servers.length : null,
         mcpEnabled: servers
           ? servers.filter((item) => item.enabled && item.available !== false).length
@@ -75,22 +87,58 @@ export function AccessSettings() {
               0,
             )
           : null,
+        mcpError: mcpResult.status === 'rejected' ? errorText(mcpResult.reason) : null,
       })
     })()
     return () => {
       cancelled = true
     }
-  }, [conversationId])
+  }, [conversationId, reloadToken])
 
   const projectName = (projectId: string) =>
     projects.find((project) => project.id === projectId)?.name ?? projectId
   const projectCode = (projectId: string) =>
     projects.find((project) => project.id === projectId)?.code ?? projectId
 
+  const openGuardedPage = (page: StudioPage) => {
+    guard(() => actions.openPage(page))
+  }
+
+  const filterSessionsByProject = (code: string) => {
+    guard(
+      () => {
+        actions.setProjectFilter(code)
+        actions.closePage()
+      },
+      { detail: `关闭设置后，会话列表将筛选项目 ${code}。` },
+    )
+  }
+
   const members = projection?.members ?? []
   const permissions = projection?.studio?.permissions ?? []
   const features = capabilities?.features
   const staleSummary = summary.conversationId !== conversationId
+  const summaryBusy = summary.loading || staleSummary
+
+  const skillsDescription = !conversationId
+    ? '需要打开一个会话才能统计当前可用技能'
+    : summaryBusy
+      ? '正在统计当前会话可用技能…'
+      : summary.skillsError
+        ? `无法读取技能统计：${summary.skillsError}`
+        : summary.skillsTotal !== null
+          ? `共 ${summary.skillsTotal} 个技能 · 当前会话可用 ${summary.skillsAvailable ?? 0} 个`
+          : '无法读取技能统计，请稍后重试'
+
+  const mcpDescription = !conversationId
+    ? '需要打开一个会话才能统计 MCP 工具'
+    : summaryBusy
+      ? '正在读取 MCP 服务器…'
+      : summary.mcpError
+        ? `无法读取 MCP 服务器：${summary.mcpError}`
+        : summary.mcpTotal !== null
+          ? `${summary.mcpEnabled ?? 0} / ${summary.mcpTotal} 个可用 · 已授权 ${summary.mcpTools ?? 0} 个工具`
+          : '无法读取 MCP 服务器，请稍后重试'
 
   return (
     <>
@@ -168,47 +216,70 @@ export function AccessSettings() {
         </div>
       </section>
 
+      <div className="settings-access-toolbar">
+        <p className="page-muted">
+          {conversationId
+            ? '技能与 MCP 统计基于当前会话实时读取。'
+            : '打开一个会话后可刷新技能与 MCP 统计。'}
+        </p>
+        <button
+          type="button"
+          className="btn"
+          disabled={!conversationId || summary.loading}
+          onClick={refreshSummary}
+        >
+          <RefreshCw
+            size={14}
+            aria-hidden="true"
+            className={summary.loading ? 'page-spin' : undefined}
+          />
+          {summary.loading ? '刷新中…' : '刷新统计'}
+        </button>
+      </div>
+
       <PrefSection title="技能与外部连接">
-        <PrefRow
-          label="Skills"
-          description={
-            !conversationId
-              ? '需要打开一个会话才能统计当前可用技能'
-              : summary.loading || staleSummary
-                ? '正在统计当前会话可用技能…'
-                : summary.skillsTotal !== null
-                  ? `共 ${summary.skillsTotal} 个技能 · 当前会话可用 ${summary.skillsAvailable ?? 0} 个`
-                  : '无法读取技能统计，请稍后重试'
-          }
-        >
-          <button type="button" className="btn" onClick={() => actions.openPage('library')}>
-            <Library size={14} />
-            管理技能
-          </button>
+        <PrefRow label="Skills" description={skillsDescription}>
+          <div className="row settings-access-actions">
+            {conversationId && summary.skillsError ? (
+              <button type="button" className="btn" onClick={refreshSummary}>
+                <RefreshCw size={14} aria-hidden="true" />
+                重试
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => openGuardedPage('library')}
+            >
+              <Library size={14} aria-hidden="true" />
+              管理技能
+            </button>
+          </div>
         </PrefRow>
-        <PrefRow
-          label="MCP 服务器"
-          description={
-            !conversationId
-              ? '需要打开一个会话才能统计 MCP 工具'
-              : summary.loading || staleSummary
-                ? '正在读取 MCP 服务器…'
-                : summary.mcpTotal !== null
-                  ? `${summary.mcpEnabled ?? 0} / ${summary.mcpTotal} 个可用 · 已授权 ${summary.mcpTools ?? 0} 个工具`
-                  : '无法读取 MCP 服务器，请稍后重试'
-          }
-        >
-          <button type="button" className="btn" onClick={() => actions.openPage('library')}>
-            <Plug size={14} />
-            管理服务器
-          </button>
+        <PrefRow label="MCP 服务器" description={mcpDescription}>
+          <div className="row settings-access-actions">
+            {conversationId && summary.mcpError ? (
+              <button type="button" className="btn" onClick={refreshSummary}>
+                <RefreshCw size={14} aria-hidden="true" />
+                重试
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => openGuardedPage('library')}
+            >
+              <Plug size={14} aria-hidden="true" />
+              管理服务器
+            </button>
+          </div>
         </PrefRow>
         <PrefRow
           label="协作空间"
           description={`已登记 ${spaces.length} 个空间 · ${projects.length} 个项目；绑定空间会同步会话成员与工作树。`}
         >
-          <button type="button" className="btn" onClick={() => actions.openPage('spaces')}>
-            <Boxes size={14} />
+          <button type="button" className="btn" onClick={() => openGuardedPage('spaces')}>
+            <Boxes size={14} aria-hidden="true" />
             打开协作空间
           </button>
         </PrefRow>
@@ -220,11 +291,19 @@ export function AccessSettings() {
               : '能力位尚未加载，可在编排与自动化页面查看实时状态。'
           }
         >
-          <div className="row">
-            <button type="button" className="btn" onClick={() => actions.openPage('orchestration')}>
+          <div className="row settings-access-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => openGuardedPage('orchestration')}
+            >
               编排
             </button>
-            <button type="button" className="btn" onClick={() => actions.openPage('automations')}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => openGuardedPage('automations')}
+            >
               自动化
             </button>
           </div>
@@ -259,15 +338,30 @@ export function AccessSettings() {
             projects.map((project) => (
               <PrefRow
                 key={project.id}
-                label={`${project.name} / ${project.code}`}
-                description={[project.path, project.branch ? `分支 ${project.branch}` : '']
+                label={
+                  <span className="settings-project-name" title={`${project.name} / ${project.code}`}>
+                    {project.name} / {project.code}
+                  </span>
+                }
+                description={[
+                  project.path,
+                  project.branch ? `分支 ${project.branch}` : '',
+                  activeProjectFilter === project.code ? '当前会话筛选' : '',
+                ]
                   .filter(Boolean)
                   .join(' · ')}
               >
-                <span className="row">
-                  <small>{project.code}</small>
+                <button
+                  type="button"
+                  className="btn settings-project-filter"
+                  title={`筛选会话：${project.code}`}
+                  aria-label={`筛选会话：${project.name}（${project.code}）`}
+                  onClick={() => filterSessionsByProject(project.code)}
+                >
+                  <span className="settings-project-code">{project.code}</span>
+                  <span>筛选会话</span>
                   <ExternalLink size={13} aria-hidden="true" />
-                </span>
+                </button>
               </PrefRow>
             ))
           )}

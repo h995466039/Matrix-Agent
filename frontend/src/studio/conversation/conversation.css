@@ -335,6 +335,12 @@ button.conv-snap-row:focus-visible .conv-snap-go {
   line-height: 1.6;
 }
 
+.conv-doc-pop--menu {
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .conv-doc-menu {
   display: flex;
   flex-direction: column;
@@ -4488,7 +4494,8 @@ dialog.conv-image-viewer::backdrop {
   gap: 5px;
 }
 
-.conv-viewer-head-actions .btn.conv-viewer-annotate {
+.conv-viewer-head-actions .btn.conv-viewer-annotate,
+.conv-viewer-head-actions .btn.conv-viewer-download {
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
@@ -5229,6 +5236,32 @@ dialog.conv-image-viewer::backdrop {
   color: var(--text);
   font: 11px/1.5 var(--mono);
   overflow-wrap: anywhere;
+}
+
+.conv-file-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--muted) 50%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.conv-file-link:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
+.conv-file-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
 }
 
 .conv-mini-copy,
