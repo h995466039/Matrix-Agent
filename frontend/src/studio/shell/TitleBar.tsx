@@ -480,23 +480,6 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       onDoubleClick={onBarDoubleClick}
     >
       <div className="title-left" data-tauri-drag-region>
-        <div className="traffic">
-          <button type="button" data-name="close" title="关闭窗口" aria-label="关闭窗口" onClick={closeWindow}>
-            <X aria-hidden="true" />
-          </button>
-          <button type="button" data-name="min" title="最小化" aria-label="最小化" onClick={minimizeWindow}>
-            <Minus aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            data-name="max"
-            title="最大化 / 还原窗口"
-            aria-label="最大化 / 还原窗口"
-            onClick={toggleMaximize}
-          >
-            <Square aria-hidden="true" />
-          </button>
-        </div>
         <strong data-tauri-drag-region>Matrix</strong>
         <button
           type="button"
@@ -832,6 +815,23 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
         >
           <PanelLeft aria-hidden="true" />
         </button>
+        <div className="traffic" role="group" aria-label="窗口控制">
+          <button type="button" data-name="min" title="最小化" aria-label="最小化" onClick={minimizeWindow}>
+            <Minus aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-name="max"
+            title="最大化 / 还原窗口"
+            aria-label="最大化 / 还原窗口"
+            onClick={toggleMaximize}
+          >
+            <Square aria-hidden="true" />
+          </button>
+          <button type="button" data-name="close" title="关闭窗口" aria-label="关闭窗口" onClick={closeWindow}>
+            <X aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </header>
   )

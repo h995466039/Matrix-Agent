@@ -32,7 +32,8 @@ export interface TerminalCapabilities {
 export interface TerminalScopePayload {
   conversationId: string
   spaceId?: string
-  projectId: string
+  /** Omitted when the terminal runs in the local home directory without a project binding. */
+  projectId?: string
   worktreeId?: string
 }
 
@@ -60,7 +61,7 @@ export interface TerminalOutputChunk {
 export interface TerminalSnapshot {
   terminalId: string
   conversationId: string
-  projectId: string
+  projectId: string | null
   worktreeId: string | null
   scope: TerminalScopePayload
   shell: string

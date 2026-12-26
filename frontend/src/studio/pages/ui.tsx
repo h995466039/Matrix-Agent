@@ -5,7 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Loader2, Minus, Square, X } from 'lucide-react'
+import { ArrowLeft, Loader2, Minus, Square, X } from 'lucide-react'
 import { newClientKey } from '../../api'
 import { desktopBridge } from '../../desktop'
 import { newIdempotencyKey, request } from '../../features/studio/p1/p1Api'
@@ -129,16 +129,22 @@ export function PageDialog({
         }}
       >
         <div className="title-left" data-tauri-drag-region>
-          <div className="traffic">
-            <button
-              type="button"
-              data-name="close"
-              title="关闭窗口"
-              aria-label="关闭窗口"
-              onClick={closeWindow}
-            >
-              <X aria-hidden="true" />
-            </button>
+          <strong data-tauri-drag-region>Matrix</strong>
+        </div>
+        <h2 id="panel-title" data-tauri-drag-region>
+          <span id={labelledBy}>{title}</span>
+        </h2>
+        <div className="chrome-right" data-tauri-drag-region>
+          <button
+            type="button"
+            className="icon"
+            title="返回工作区 · Esc"
+            aria-label="返回工作区"
+            onClick={requestClose}
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
+          </button>
+          <div className="traffic" role="group" aria-label="窗口控制">
             <button
               type="button"
               data-name="min"
@@ -157,22 +163,16 @@ export function PageDialog({
             >
               <Square aria-hidden="true" />
             </button>
+            <button
+              type="button"
+              data-name="close"
+              title="关闭窗口"
+              aria-label="关闭窗口"
+              onClick={closeWindow}
+            >
+              <X aria-hidden="true" />
+            </button>
           </div>
-          <strong data-tauri-drag-region>Matrix</strong>
-        </div>
-        <h2 id="panel-title" data-tauri-drag-region>
-          <span id={labelledBy}>{title}</span>
-        </h2>
-        <div className="chrome-right" data-tauri-drag-region>
-          <button
-            type="button"
-            className="icon"
-            title="返回工作区 · Esc"
-            aria-label="返回工作区"
-            onClick={requestClose}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
         </div>
       </header>
       {children}

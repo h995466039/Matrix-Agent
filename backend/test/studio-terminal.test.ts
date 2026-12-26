@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -998,4 +999,76 @@ test('legacy persisted terminal rows are not presented as running and keep no fa
   assert.equal(deleted.statusCode, 200, deleted.body)
   assert.equal(deleted.json().data.state, 'closed')
   assert.equal(deleted.json().data.applied, false)
+})
+
+test('terminal defaults to the local home directory without project binding and rejects bare worktree binding', async t => {
+  const harness = await createHarness(t)
+  const { app, db, conversationId, worktreeDir } = harness
+  const base = `${BASE}/studio/conversations/${conversationId}/terminals`
+  const home = fs.realpathSync.native(path.resolve(os.homedir()))
+
+  const created = await postJson(app, base, {
+    scope: { conversationId },
+    shell: shellForPlatform(),
+  })
+  assert.equal(created.statusCode, 201, created.body)
+  const snapshot = created.json().data as TerminalSnapshot
+  assert.equal(snapshot.projectId, null)
+  assert.equal(snapshot.worktreeId, null)
+  assert.equal(snapshot.cwd, home)
+  assert.equal(snapshot.cwdRelative, '')
+  assert.equal(snapshot.scope.projectId, undefined)
+  assert.equal(snapshot.scope.worktreeId, undefined)
+  assert.equal(snapshot.scope.conversationId, conversationId)
+  const stored = db
+    .prepare('SELECT scope_json FROM studio_terminals WHERE id = ?')
+    .get(snapshot.terminalId) as { scope_json: string }
+  const storedScope = JSON.parse(stored.scope_json) as Record<string, unknown>
+  assert.equal(storedScope.projectId, undefined)
+  assert.equal(storedScope.conversationId, conversationId)
+
+  const input = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: snapshot.seq,
+    action: 'input',
+    data: `${printMarkerCommand('HOME_TERMINAL_OK')}${enterKey(snapshot)}`,
+  })
+  assert.equal(input.statusCode, 200, input.body)
+  await collectUntil(app, conversationId, snapshot.terminalId, (output) =>
+    output.includes('HOME_TERMINAL_OK'),
+  )
+  const closed = await postJson(app, `${base}/${snapshot.terminalId}/actions`, {
+    seq: input.json().data.seq,
+    action: 'close',
+  })
+  assert.equal(closed.statusCode, 200, closed.body)
+
+  // Omitting scope altogether also defaults to the local home directory.
+  const noScope = await postJson(app, base, { shell: shellForPlatform() })
+  assert.equal(noScope.statusCode, 201, noScope.body)
+  const noScopeSnapshot = noScope.json().data as TerminalSnapshot
+  assert.equal(noScopeSnapshot.projectId, null)
+  assert.equal(noScopeSnapshot.cwd, home)
+  await postJson(app, `${base}/${noScopeSnapshot.terminalId}/actions`, {
+    seq: noScopeSnapshot.seq,
+    action: 'close',
+  })
+
+  // Binding a worktree without a project is rejected, not silently downgraded.
+  const bareWorktree = await postJson(app, base, {
+    scope: { conversationId, worktreeId: 'WT-1' },
+    shell: shellForPlatform(),
+  })
+  assert.equal(bareWorktree.statusCode, 400, bareWorktree.body)
+  assert.equal(bareWorktree.json().error.code, 'VALIDATION_ERROR')
+
+  // Relative cwd cannot escape the local home root.
+  for (const cwd of ['..', worktreeDir]) {
+    const escaped = await postJson(app, base, {
+      scope: { conversationId },
+      shell: shellForPlatform(),
+      cwd,
+    })
+    assert.ok([400, 403].includes(escaped.statusCode), `cwd=${cwd} -> ${escaped.statusCode}`)
+    assert.ok(['PATH_NOT_ALLOWED', 'VALIDATION_ERROR'].includes(escaped.json().error.code))
+  }
 })

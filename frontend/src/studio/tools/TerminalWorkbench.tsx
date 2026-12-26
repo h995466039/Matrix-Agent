@@ -14,6 +14,7 @@ import {
   Copy,
   Eraser,
   GitBranch,
+  Home,
   LoaderCircle,
   Minus,
   Play,
@@ -46,11 +47,9 @@ import {
   NoConversation,
   Notice,
   Pill,
-  ProjectSelect,
   toolError,
   toolErrorBrief,
   useConversationProjection,
-  useProjectSelection,
   useToolProjects,
   type PillTone,
   type ToolProject,
@@ -238,7 +237,7 @@ export interface TerminalWorkbenchProps {
 export default function TerminalWorkbench({ conversationId, projects }: TerminalWorkbenchProps) {
   if (!conversationId) {
     return (
-      <NoConversation detail="打开一个会话后即可在成员项目或受控工作树中启动本机终端。" />
+      <NoConversation detail="打开一个会话后即可启动本机终端（默认使用本机主目录，不绑定项目）。" />
     )
   }
   if (projects) {
@@ -260,7 +259,11 @@ function TerminalWorkbenchView({
   conversationId: string
   projects: ToolProject[]
 }) {
-  const [selectedProject, selectProject] = useProjectSelection(projects)
+  const [projectChoice, selectProject] = useState('')
+  const selectedProject = useMemo(
+    () => (projects.some((project) => project.id === projectChoice) ? projectChoice : ''),
+    [projects, projectChoice],
+  )
   const isWindows = useMemo(() => isWindowsPlatform(), [])
   const shells = useMemo(() => shellChoices(isWindows), [isWindows])
   const [shell, setShell] = useState(() => (isWindows ? 'powershell' : 'bash'))
@@ -306,12 +309,7 @@ function TerminalWorkbenchView({
   const pollActive =
     meta !== null && (meta.state === 'running' || meta.state === 'exiting') && !lost
   const viewportActive = meta !== null && meta.state === 'running' && !lost
-  const canStart =
-    !busyStart &&
-    !activeSession &&
-    !worktreesLoading &&
-    !!selectedProject &&
-    projects.length > 0
+  const canStart = !busyStart && !activeSession && !worktreesLoading
   const visibleWorktrees = useMemo(
     () => (worktreesProject === selectedProject ? worktrees : []),
     [worktrees, worktreesProject, selectedProject],
@@ -341,25 +339,31 @@ function TerminalWorkbenchView({
       : mainWorktree
     : null
   const activeBranchLabel = meta
-    ? activeWorktreeItem
-      ? worktreeBranchLabel(activeWorktreeItem)
-      : meta.worktreeId
-        ? meta.worktreeId
-        : 'HEAD'
+    ? meta.projectId === null
+      ? null
+      : activeWorktreeItem
+        ? worktreeBranchLabel(activeWorktreeItem)
+        : meta.worktreeId
+          ? meta.worktreeId
+          : 'HEAD'
     : selectedWorktreeItem
       ? worktreeBranchLabel(selectedWorktreeItem)
       : mainWorktree
         ? worktreeBranchLabel(mainWorktree)
         : null
   const activeWorktreeLabel = meta
-    ? meta.worktreeId
-      ? activeWorktreeItem
-        ? `工作树 ${worktreePathBase(activeWorktreeItem.path)}`
-        : `工作树 ${meta.worktreeId}`
-      : '主工作区'
+    ? meta.projectId === null
+      ? '本机主目录'
+      : meta.worktreeId
+        ? activeWorktreeItem
+          ? `工作树 ${worktreePathBase(activeWorktreeItem.path)}`
+          : `工作树 ${meta.worktreeId}`
+        : '主工作区'
     : selectedWorktreeItem
       ? `工作树 ${worktreePathBase(selectedWorktreeItem.path)}`
-      : '主工作区'
+      : selectedProject
+        ? '主工作区'
+        : '本机主目录'
 
   const commitMeta = useCallback((next: TerminalSnapshot | null) => {
     metaRef.current = next
@@ -607,7 +611,7 @@ function TerminalWorkbenchView({
   }, [])
 
   const startTerminal = useCallback(async () => {
-    if (!selectedProject || creatingRef.current) return
+    if (creatingRef.current) return
     creatingRef.current = true
     setBusyStart(true)
     setError(null)
@@ -636,8 +640,8 @@ function TerminalWorkbenchView({
       const snapshot = await createStudioTerminal(conversationId, {
         scope: {
           conversationId,
-          projectId: selectedProject,
-          ...(selectedWorktree ? { worktreeId: selectedWorktree } : {}),
+          ...(selectedProject ? { projectId: selectedProject } : {}),
+          ...(selectedProject && selectedWorktree ? { worktreeId: selectedWorktree } : {}),
         },
         shell,
         cols: dims.cols,
@@ -1110,33 +1114,65 @@ function TerminalWorkbenchView({
   return (
     <div className="mt tw" aria-label="终端工作台">
       <div className="mt-bar tw-bar">
-        <ProjectSelect
-          projects={projects}
-          value={selectedProject}
-          onChange={(nextProject) => {
-            clearOpenTerminalTarget(conversationId)
-            selectProject(nextProject)
-            setSelectedWorktree('')
-          }}
-          disabled={activeSession || busyStart}
-          label="终端绑定项目"
-        />
-        <label className="mt-pick tw-worktree-pick" title="终端绑定工作树（主工作区或受控 linked worktree）">
+        <label
+          className="mt-pick tw-project-pick"
+          title="终端工作目录：默认本机主目录，或绑定到会话成员项目"
+        >
+          {selectedProject ? (
+            <GitBranch size={14} aria-hidden="true" />
+          ) : (
+            <Home size={14} aria-hidden="true" />
+          )}
+          <span className="mt-sr-only">终端绑定项目</span>
+          <select
+            className="mt-select"
+            aria-label="终端绑定项目"
+            value={selectedProject}
+            onChange={(event) => {
+              clearOpenTerminalTarget(conversationId)
+              selectProject(event.target.value)
+              setSelectedWorktree('')
+            }}
+            disabled={activeSession || busyStart}
+          >
+            <option value="">本机主目录（不绑定项目）</option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.code}
+                {project.name ? ` · ${project.name}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label
+          className="mt-pick tw-worktree-pick"
+          title={
+            selectedProject
+              ? '终端绑定工作树（主工作区或受控 linked worktree）'
+              : '选择成员项目后可绑定受控工作树'
+          }
+        >
           <GitBranch size={14} aria-hidden="true" />
           <span className="mt-sr-only">终端工作树</span>
           <select
             className="mt-select"
             aria-label="终端工作树"
-            value={selectedWorktree}
+            value={selectedProject ? selectedWorktree : ''}
             onChange={(event) => {
               clearOpenTerminalTarget(conversationId)
               setSelectedWorktree(event.target.value)
             }}
-            disabled={activeSession || busyStart || worktreesLoading || projects.length === 0}
-            title={worktreeError ?? '选择主工作区或受控 linked worktree'}
+            disabled={activeSession || busyStart || worktreesLoading || !selectedProject}
+            title={
+              selectedProject
+                ? worktreeError ?? '选择主工作区或受控 linked worktree'
+                : '选择成员项目后可绑定受控工作树'
+            }
           >
             <option value="">
-              主工作区{mainWorktree?.branch ? ` · ${mainWorktree.branch}` : ''}
+              {selectedProject
+                ? `主工作区${mainWorktree?.branch ? ` · ${mainWorktree.branch}` : ''}`
+                : '主工作区（未绑定项目）'}
             </option>
             {worktreeOptions.map((item) => (
               <option key={item.id} value={item.id}>
@@ -1168,7 +1204,7 @@ function TerminalWorkbenchView({
               type="button"
               className="mt-btn tw-lifecycle"
               onClick={() => void startTerminal()}
-              disabled={busyStart || !selectedProject}
+              disabled={busyStart}
               title="关闭当前会话并重新启动终端"
             >
               {busyStart ? (
@@ -1219,7 +1255,17 @@ function TerminalWorkbenchView({
             <span aria-hidden="true">·</span>
             <span className="tw-context__worktree">{activeWorktreeLabel}</span>
           </span>
-        ) : null}
+        ) : (
+          <span
+            className="tw-meta tw-context"
+            title="终端在本机主目录启动，不绑定会话项目"
+          >
+            <Home size={12} aria-hidden="true" />
+            <span className="tw-context__worktree">本机主目录</span>
+            <span aria-hidden="true">·</span>
+            <span>不绑定项目</span>
+          </span>
+        )}
         {meta ? (
           <span className="tw-meta" title={`终端 ${meta.terminalId}`}>
             {meta.terminalId} · {meta.pty ? 'PTY' : '管道 fallback'} · {meta.cols}×{meta.rows}
@@ -1228,11 +1274,6 @@ function TerminalWorkbenchView({
       </div>
 
       <div className="tw-body">
-        {projects.length === 0 ? (
-          <Notice tone="warn">
-            当前会话没有可用的成员项目，无法绑定终端工作目录。请先在会话中添加项目成员或受控工作树。
-          </Notice>
-        ) : null}
         {error ? <Notice tone="error">{error}</Notice> : null}
         {worktreeError ? (
           <Notice tone="warn">工作树列表读取失败，当前仅可启动到主工作区：{worktreeError}</Notice>
@@ -1351,8 +1392,8 @@ function TerminalWorkbenchView({
               </span>
               <strong>本机终端</strong>
               <span>
-                选择当前会话的成员项目和 Shell 后启动。终端只绑定到所选项目或受控工作树的目录，
-                不接受任意路径；支持真实 PTY 交互、ANSI 颜色与实时字号/窗口重排。
+                默认在本机主目录启动，不强制绑定项目；也可以选择会话成员项目或受控工作树作为工作目录。
+                终端不接受任意绝对路径；支持真实 PTY 交互、ANSI 颜色与实时字号/窗口重排。
               </span>
             </div>
           ) : null}
@@ -1361,7 +1402,8 @@ function TerminalWorkbenchView({
         {meta ? (
           <div className="tw-statusline" aria-live="polite">
             <span>
-              <strong>项目</strong> {meta.projectId}
+              <strong>项目</strong>{' '}
+              {meta.projectId ? meta.projectId : '本机（不绑定项目）'}
             </span>
             <span>
               <strong>分支</strong> {activeBranchLabel ?? '—'}
@@ -1370,7 +1412,12 @@ function TerminalWorkbenchView({
               <strong>工作树</strong> {activeWorktreeLabel}
             </span>
             <span>
-              <strong>目录</strong> {meta.cwdRelative ? `./${meta.cwdRelative}` : './'}
+              <strong>目录</strong>{' '}
+              {meta.projectId
+                ? meta.cwdRelative
+                  ? `./${meta.cwdRelative}`
+                  : './'
+                : meta.cwd || '~'}
             </span>
             <span>
               <strong>动作序号</strong> {seq}

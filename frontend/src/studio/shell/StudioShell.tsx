@@ -47,7 +47,7 @@ const BENCH_PREF_MAX = 620
 const MIN_CENTER = 540
 const RAIL_WIDTH = 48
 const NAV_SLOT_FALLBACK = 217
-const TOOLS_SLOT_FALLBACK = 277
+const TOOLS_SLOT_FALLBACK = 360
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() =>

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { resolveGenerationModel } from '../src/studio/generation-context.js'
 import { OPENCODE_GO_MODEL_ID } from '../src/studio/opencode-go-adapter.js'
+import { BUILTIN_MAGPIE_OPENCODE_GO } from '../src/studio/opencode-go.js'
 import { ReplyAdapterError, type ReplyAdapter, type ReplyAdapterRequest } from '../src/studio/reply-adapter.js'
 import { StudioGenerationWorker } from '../src/studio/worker.js'
 import { createTestApp, makeTempDir } from './helper.js'
@@ -486,4 +488,112 @@ test('OpenCode Go fixed model failure is sanitized and cancellation preserves pa
   )
   assert.equal(stoppedItem.body, '部分')
   assert.equal(stoppedItem.payload.state, 'stopped')
+})
+
+test('OpenCode Go legacy fixed target prefers enabled built-in Magpie HTTP route and falls back to CLI when unavailable', async (context) => {
+  allowCatalogCliGate(context)
+  const requests: Array<{ path: string; body: any }> = []
+  const server = http.createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+    request.on('end', () => {
+      const bodyText = Buffer.concat(chunks).toString('utf8')
+      let body: unknown = null
+      try {
+        body = bodyText ? JSON.parse(bodyText) : null
+      } catch {
+        body = bodyText
+      }
+      requests.push({ path: request.url ?? '', body })
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'x-request-id': 'req-magpie-legacy',
+      })
+      response.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: '旧对话已切换到 Magpie' } }] })}\n\n`,
+      )
+      response.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 21, completion_tokens: 6, prompt_tokens_details: { cached_tokens: 3 } },
+        })}\n\n`,
+      )
+      response.write('data: [DONE]\n\n')
+      response.end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const endpoint = `http://127.0.0.1:${address.port}/v1`
+
+  const root = makeTempDir('relay-studio-opencode-go-magpie-')
+  const instance = await createTestApp(root)
+  await instance.services.studio.worker.close()
+  const db = instance.services.db
+  const now = new Date().toISOString()
+  db.prepare(
+    `INSERT INTO studio_providers(
+       id, name, protocol, endpoint, credential_ref, enabled, version, created_at, updated_at
+     ) VALUES (?, ?, 'openai-compatible', ?, NULL, 1, 1, ?, ?)`,
+  ).run(BUILTIN_MAGPIE_OPENCODE_GO.providerId, BUILTIN_MAGPIE_OPENCODE_GO.providerName, endpoint, now, now)
+  db.prepare(
+    `INSERT INTO studio_models(
+       id, version, provider, remote_model, endpoint_ref, credential_ref,
+       limits_json, probe_json, enabled, updated_at
+     ) VALUES (?, 1, ?, ?, ?, NULL, ?, ?, 1, ?)`,
+  ).run(
+    BUILTIN_MAGPIE_OPENCODE_GO.modelId,
+    BUILTIN_MAGPIE_OPENCODE_GO.providerId,
+    BUILTIN_MAGPIE_OPENCODE_GO.remoteModel,
+    BUILTIN_MAGPIE_OPENCODE_GO.providerId,
+    JSON.stringify({ contextWindow: BUILTIN_MAGPIE_OPENCODE_GO.contextWindow }),
+    JSON.stringify({ state: 'stale', checkedAt: null, reason: null }),
+    now,
+  )
+  const worker = new StudioGenerationWorker({
+    db,
+    events: instance.services.events,
+    journal: instance.services.studio.journal,
+    providerMaxRetries: 0,
+  })
+  worker.start()
+  context.after(async () => {
+    await worker.close()
+    await instance.close()
+    server.closeAllConnections?.()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  const conversationId = await createConversation(instance.app)
+  const submitted = await submitInput(instance.app, conversationId, {
+    expectedConversationRevision: 0,
+    input: {
+      clientId: 'legacy-magpie-1',
+      body: '旧对话问题',
+      target: FIXED_TARGET,
+      route: 'reply',
+      projectIds: [],
+    },
+  })
+  assert.ok(submitted.receipt)
+  const completed = await waitReceiptState(instance.app, conversationId, 'legacy-magpie-1', ['completed'])
+  assert.equal(completed.generation.usage.source, 'provider')
+  assert.equal(completed.generation.usage.inputTokens, 21)
+  assert.equal(completed.generation.usage.outputTokens, 6)
+  assert.equal(completed.generation.usage.cachedInputTokens, 3)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]!.path, '/v1/chat/completions')
+  assert.equal(requests[0]!.body.model, BUILTIN_MAGPIE_OPENCODE_GO.remoteModel)
+  const item = (await getProjection(instance.app, conversationId)).items.find(
+    (entry: any) => entry.id === completed.generation.itemId,
+  )
+  assert.equal(item.body, '旧对话已切换到 Magpie')
+
+  // Disabling the built-in HTTP route restores the dedicated CLI adapter path.
+  db.prepare('UPDATE studio_models SET enabled = 0 WHERE id = ?').run(
+    BUILTIN_MAGPIE_OPENCODE_GO.modelId,
+  )
+  const fallback = (worker as any).selectAdapter({ id: OPENCODE_GO_MODEL_ID, isFixture: false })
+  assert.equal(fallback.name, 'opencode-go')
 })

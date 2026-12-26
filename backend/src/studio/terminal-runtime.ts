@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -22,8 +23,10 @@ import {
  *   Ctrl+C are forwarded to the process). Otherwise it falls back to a real
  *   shell child process over pipes. The fallback never pretends to be a PTY:
  *   resize is reported as unsupported and interrupt terminates the process tree.
- * - The working directory is bound to a member project or to a worktree owned
- *   by this conversation/project. Request paths cannot escape that root.
+ * - The working directory defaults to the local user home directory without a
+ *   project binding, or can be bound to a conversation member project or a
+ *   worktree owned by this conversation/project. Request paths cannot escape
+ *   the selected root.
  * - Output is kept in a bounded in-memory ring buffer with monotonic chunk
  *   cursors, and every child process tree is terminated on close, timeout and
  *   server shutdown.
@@ -106,7 +109,7 @@ export interface TerminalOutputChunk {
 export interface TerminalSnapshot {
   terminalId: string
   conversationId: string
-  projectId: string
+  projectId: string | null
   worktreeId: string | null
   scope: TerminalScope
   shell: TerminalShell
@@ -203,9 +206,9 @@ interface ProjectRow {
 interface ResolvedBinding {
   conversationId: string
   spaceId: string | null
-  projectId: string
+  projectId: string | null
   worktreeId: string | null
-  /** Canonical root the shell is bound to (project root or controlled worktree). */
+  /** Canonical root the shell is bound to (home, project root or controlled worktree). */
   baseRoot: string
   /** Canonical working directory, guaranteed inside baseRoot. */
   cwd: string
@@ -526,7 +529,7 @@ function resolveRelativeCwd(baseRoot: string, raw: string | undefined): { cwd: s
 class TerminalSession {
   readonly id: string
   readonly conversationId: string
-  readonly projectId: string
+  readonly projectId: string | null
   readonly worktreeId: string | null
   readonly scope: TerminalScope
   readonly shell: TerminalShell
@@ -584,7 +587,7 @@ class TerminalSession {
   constructor(options: {
     id: string
     conversationId: string
-    projectId: string
+    projectId: string | null
     worktreeId: string | null
     scope: TerminalScope
     shell: TerminalShell
@@ -1158,7 +1161,7 @@ export class StudioTerminalRuntime {
     const scope: TerminalScope = {
       conversationId,
       ...(binding.spaceId ? { spaceId: binding.spaceId } : {}),
-      projectId: binding.projectId,
+      ...(binding.projectId ? { projectId: binding.projectId } : {}),
       ...(binding.worktreeId ? { worktreeId: binding.worktreeId } : {}),
     }
     const env = buildChildEnv('pipe')
@@ -1599,8 +1602,8 @@ export class StudioTerminalRuntime {
     throw new ApiError(
       422,
       'CAPABILITY_UNSUPPORTED',
-      'SSH 终端尚未接入；当前只支持绑定到本机会话成员项目或受控工作树的真实终端。',
-      'SSH terminals are not supported; only local terminals bound to a conversation project or controlled worktree are available.',
+      'SSH 终端尚未接入；当前只支持本机本地终端（默认主目录，或绑定会话成员项目/受控工作树）。',
+      'SSH terminals are not supported; only local terminals (home by default, or a conversation project/controlled worktree) are available.',
       { hostId },
     )
   }
@@ -1632,15 +1635,49 @@ export class StudioTerminalRuntime {
       throw validationError('scope.projectId 与 projectId 不一致。', 'scope.projectId and projectId disagree.')
     }
     const projectId = scopeProjectId ?? input.projectId
-    if (!projectId) {
-      throw validationError('scope.projectId 必填。', 'scope.projectId is required.', { field: 'scope.projectId' })
-    }
     const scopeWorktreeId = input.scope?.worktreeId
     if (scopeWorktreeId && input.worktreeId && scopeWorktreeId !== input.worktreeId) {
       throw validationError('scope.worktreeId 与 worktreeId 不一致。', 'scope.worktreeId and worktreeId disagree.')
     }
     const worktreeId = scopeWorktreeId ?? input.worktreeId ?? null
     const spaceId = input.scope?.spaceId ?? null
+
+    if (!projectId) {
+      if (worktreeId) {
+        throw validationError(
+          '绑定工作树时必须指定 projectId。',
+          'projectId is required when binding a worktree.',
+          { field: 'projectId' },
+        )
+      }
+      let homeRoot: string
+      try {
+        homeRoot = fs.realpathSync.native(path.resolve(os.homedir()))
+        if (!fs.statSync(homeRoot).isDirectory()) throw new Error('not a directory')
+      } catch {
+        throw new ApiError(
+          422,
+          'CAPABILITY_UNSUPPORTED',
+          '无法解析本机主目录，不能启动本机终端。请选择会话成员项目。',
+          'The local home directory is unavailable; select a conversation member project instead.',
+          { field: 'projectId' },
+        )
+      }
+      const scope: TerminalScope = {
+        conversationId,
+        ...(spaceId ? { spaceId } : {}),
+      }
+      return {
+        conversationId,
+        spaceId,
+        projectId: null,
+        worktreeId: null,
+        baseRoot: homeRoot,
+        cwd: homeRoot,
+        cwdRelative: '',
+        scope,
+      }
+    }
 
     const project = this.db
       .prepare('SELECT id, code, name, path, worktree_root FROM projects WHERE id = ?')
@@ -1865,12 +1902,12 @@ export class StudioTerminalRuntime {
     }
   }
 
-  private scopeProjectId(json: string): string {
+  private scopeProjectId(json: string): string | null {
     try {
       const parsed = JSON.parse(json) as { projectId?: unknown }
-      return typeof parsed.projectId === 'string' ? parsed.projectId : ''
+      return typeof parsed.projectId === 'string' && parsed.projectId ? parsed.projectId : null
     } catch {
-      return ''
+      return null
     }
   }
 

@@ -18,7 +18,6 @@ import {
   Globe,
   Keyboard,
   LoaderCircle,
-  Monitor,
   MousePointer2,
   Network,
   Play,
@@ -30,6 +29,7 @@ import {
   Terminal,
   Trash,
   WifiOff,
+  Wrench,
   X,
 } from 'lucide-react'
 import {
@@ -220,14 +220,15 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const [restoring, setRestoring] = useState<boolean>(true)
   const [starting, setStarting] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
-  const [address, setAddress] = useState('about:blank')
+  const [address, setAddress] = useState('')
   const [notice, setNotice] = useState<ErrorNotice | null>(null)
   const [info, setInfo] = useState<string | null>(null)
   const [textInput, setTextInput] = useState('')
   const [shortcut, setShortcut] = useState('')
   const [records, setRecords] = useState<BrowserRecord[]>([])
   const [dropped, setDropped] = useState(0)
-  const [tab, setTab] = useState<'console' | 'network' | 'element'>('console')
+  const [tab, setTab] = useState<'console' | 'network' | 'element' | 'tools'>('console')
+  const [devtoolsOpen, setDevtoolsOpen] = useState(false)
   const [shotUrl, setShotUrl] = useState<string | null>(null)
   const [shotLoading, setShotLoading] = useState(false)
   const [streamState, setStreamState] = useState<StreamState>('idle')
@@ -1214,20 +1215,6 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     })
   }
 
-  const handleToolbarPreviewToggle = (checked: boolean) => {
-    toggleLocalPreview(checked)
-    if (!checked) return
-    const current = sessionRef.current
-    if (!current || current.state !== 'open' || busyRef.current || !previewCandidateOrigin) return
-    const target = normalizeAddress(address)
-    if (target === current.url) return
-    void runAction('navigate', {
-      action: 'navigate',
-      url: target,
-      allowLocalPreview: true,
-    })
-  }
-
   const handleTypeSubmit = async (event: FormEvent) => {
     event.preventDefault()
     if (!textInput) return
@@ -1399,127 +1386,61 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
     return (
       <div className="mt bw" aria-label="浏览器工作台">
         <div className="bw-start-wrap">
-          <form className="bw-start" onSubmit={handleStartSubmit}>
+          <form className="bw-start bw-newtab" onSubmit={handleStartSubmit}>
             <div className="bw-start-head">
               <span className="bw-start-icon">
-                <Globe size={22} aria-hidden="true" />
+                <Globe size={24} aria-hidden="true" />
               </span>
               <div>
-                <strong>内嵌真实浏览器</strong>
-                <span>本机无头 Edge / Chrome · 会话/项目隔离 profile 与随机 DevTools 端口</span>
+                <strong>浏览器</strong>
+                <span>输入网址或本地地址开始浏览</span>
               </div>
             </div>
-            <label className="bw-field-label" htmlFor="bw-start-url">
-              起始地址
-            </label>
-            <div className="bw-start-row">
-              <input
-                id="bw-start-url"
-                className="bw-input"
-                value={address}
-                onChange={(event) => setAddress(event.target.value)}
-                onFocus={() => {
-                  addressFocusedRef.current = true
-                }}
-                onBlur={() => {
-                  addressFocusedRef.current = false
-                }}
-                placeholder="https://example.com 或 about:blank"
-                aria-label="起始地址"
-                spellCheck={false}
-                autoComplete="off"
-                disabled={starting}
-              />
-              <button className="bw-btn bw-btn-primary" type="submit" disabled={starting}>
+            <div className="bw-start-row bw-omnibox-row">
+              <div className="bw-omnibox">
+                <Globe size={15} className="bw-address-icon" aria-hidden="true" />
+                <input
+                  id="bw-start-url"
+                  className="bw-input bw-omnibox-input"
+                  value={address}
+                  onChange={(event) => setAddress(event.target.value)}
+                  onFocus={() => {
+                    addressFocusedRef.current = true
+                  }}
+                  onBlur={() => {
+                    addressFocusedRef.current = false
+                  }}
+                  placeholder="输入网址，例如 https://example.com"
+                  aria-label="起始地址"
+                  spellCheck={false}
+                  autoComplete="off"
+                  disabled={starting}
+                />
+              </div>
+              <button className="bw-btn bw-btn-primary bw-start-go" type="submit" disabled={starting}>
                 {starting ? (
                   <LoaderCircle size={14} className="bw-spin" aria-hidden="true" />
                 ) : (
-                  <Play size={14} aria-hidden="true" />
+                  <ArrowRight size={15} aria-hidden="true" />
                 )}
-                {starting ? '正在启动…' : '启动浏览器'}
+                {starting ? '正在打开…' : '打开'}
               </button>
             </div>
-            <div className="bw-control-row">
-              <label
-                className="bw-check"
-                title={
-                  previewCandidateOrigin
-                    ? `仅放行精确来源 ${previewCandidateOrigin}`
-                    : '仅支持 localhost / 127.0.0.1 / [::1] 加端口的 http(s) 来源'
-                }
-              >
-                <input
-                  type="checkbox"
-                  checked={
-                    previewCandidateOrigin !== null &&
-                    confirmedPreviewOrigin === previewCandidateOrigin
-                  }
-                  onChange={(event) => toggleLocalPreview(event.target.checked)}
-                  disabled={starting || previewCandidateOrigin === null}
-                  aria-label="允许本地预览此来源"
-                />
-                允许本地预览此来源
-              </label>
-              <span className="bw-control-tip">
-                {previewCandidateOrigin
-                  ? `仅放行精确来源 ${previewCandidateOrigin}；更改 origin 后需重新确认，关闭/切换来源即失效。`
-                  : '仅支持 localhost / 127.0.0.1 / [::1] 加端口的 http(s) 来源；其他私网、元数据与控制面端口始终拒绝。'}
-              </span>
-            </div>
-            <span className="bw-field-label">Profile 数据</span>
-            <div className="bw-start-profile">
-              <select
-                className="bw-select"
-                aria-label="浏览器 Profile 模式"
-                value={profileMode}
-                onChange={(event) => setProfileMode(event.target.value === 'persistent' ? 'persistent' : 'ephemeral')}
-                disabled={starting}
-              >
-                <option value="ephemeral">临时隔离（关闭即清理）</option>
-                <option value="persistent">持久 Profile（保留数据）</option>
-              </select>
-              {profileMode === 'persistent' && (
-                <>
-                  <select
-                    className="bw-select"
-                    aria-label="Profile 作用域"
-                    value={profileScope}
-                    onChange={(event) =>
-                      setProfileScope(event.target.value === 'project' ? 'project' : 'conversation')
-                    }
+            {previewCandidateOrigin && (
+              <div className="bw-control-row bw-preview-consent">
+                <label className="bw-check" title={`仅放行精确来源 ${previewCandidateOrigin}`}>
+                  <input
+                    type="checkbox"
+                    checked={confirmedPreviewOrigin === previewCandidateOrigin}
+                    onChange={(event) => toggleLocalPreview(event.target.checked)}
                     disabled={starting}
-                  >
-                    <option value="conversation">按当前会话</option>
-                    <option value="project">按项目</option>
-                  </select>
-                  {profileScope === 'project' && (
-                    <input
-                      className="bw-input bw-input-profile-key"
-                      value={profileProjectId}
-                      onChange={(event) => setProfileProjectId(event.target.value)}
-                      placeholder="项目 ID"
-                      aria-label="Profile 项目 ID"
-                      maxLength={128}
-                      spellCheck={false}
-                      autoComplete="off"
-                      disabled={starting}
-                    />
-                  )}
-                  <label className="bw-check">
-                    <input
-                      type="checkbox"
-                      checked={keepOnClose}
-                      onChange={(event) => setKeepOnClose(event.target.checked)}
-                      disabled={starting}
-                    />
-                    关闭浏览器时保留 Cookies / localStorage
-                  </label>
-                </>
-              )}
-            </div>
-            <p className="bw-hint">
-              仅允许 http、https 与 about:blank；file://、javascript: 等协议、本地/私网/云元数据地址与控制面 127.0.0.1:4080 都会被拒绝。若要预览本机项目，请在上方明确勾选“允许本地预览此来源”，仅精确放行该 localhost / 127.0.0.1 / [::1] 来源，不写入全局白名单。下载与弹窗默认拦截。临时 profile 在关闭后清理；持久 profile 保存在数据目录受控路径中，默认在关闭浏览器时清理，勾选保留后可跨会话恢复 Cookies/localStorage。
-            </p>
+                    aria-label="允许本地预览此来源"
+                  />
+                  允许本地预览此来源
+                </label>
+                <span className="bw-control-tip">仅放行精确来源 {previewCandidateOrigin}</span>
+              </div>
+            )}
             {notice?.unavailable && (
               <div className="bw-unavailable" role="alert">
                 <div className="bw-unavailable-head">
@@ -1539,12 +1460,74 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 <span>{notice.text}</span>
               </div>
             )}
-            <ul className="bw-start-points">
-              <li>地址栏导航、标签页切换、前进/后退/刷新都通过真实 CDP 驱动同一浏览器进程。</li>
-              <li>在截图画布上点击或双击、滚轮滚动，或开启“选取元素”读取真实 DOM 元素快照。</li>
-              <li>Console 与 Network 仅展示浏览器真实上报的事件，抓不到时保持为空。</li>
-              <li>不同会话使用各自隔离的 profile 目录，禁止使用系统浏览器 profile。</li>
-            </ul>
+            <details className="bw-start-advanced">
+              <summary>高级选项</summary>
+              <div className="bw-advanced-body">
+                <span className="bw-field-label">Profile 数据</span>
+                <div className="bw-start-profile">
+                  <select
+                    className="bw-select"
+                    aria-label="浏览器 Profile 模式"
+                    value={profileMode}
+                    onChange={(event) =>
+                      setProfileMode(event.target.value === 'persistent' ? 'persistent' : 'ephemeral')
+                    }
+                    disabled={starting}
+                  >
+                    <option value="ephemeral">临时隔离（关闭即清理）</option>
+                    <option value="persistent">持久 Profile（保留数据）</option>
+                  </select>
+                  {profileMode === 'persistent' && (
+                    <>
+                      <select
+                        className="bw-select"
+                        aria-label="Profile 作用域"
+                        value={profileScope}
+                        onChange={(event) =>
+                          setProfileScope(event.target.value === 'project' ? 'project' : 'conversation')
+                        }
+                        disabled={starting}
+                      >
+                        <option value="conversation">按当前会话</option>
+                        <option value="project">按项目</option>
+                      </select>
+                      {profileScope === 'project' && (
+                        <input
+                          className="bw-input bw-input-profile-key"
+                          value={profileProjectId}
+                          onChange={(event) => setProfileProjectId(event.target.value)}
+                          placeholder="项目 ID"
+                          aria-label="Profile 项目 ID"
+                          maxLength={128}
+                          spellCheck={false}
+                          autoComplete="off"
+                          disabled={starting}
+                        />
+                      )}
+                      <label className="bw-check">
+                        <input
+                          type="checkbox"
+                          checked={keepOnClose}
+                          onChange={(event) => setKeepOnClose(event.target.checked)}
+                          disabled={starting}
+                        />
+                        关闭浏览器时保留 Cookies / localStorage
+                      </label>
+                    </>
+                  )}
+                </div>
+                <p className="bw-hint">
+                  仅允许 http、https 与 about:blank；file://、javascript: 等协议、私网/云元数据地址与控制面
+                  127.0.0.1:4080 都会被拒绝。本地预览需在上方明确允许，仅精确放行该 localhost / 127.0.0.1 /
+                  [::1] 来源。下载与弹窗默认拦截；临时 profile 关闭后清理，持久 profile 保存在数据目录受控路径中。
+                </p>
+                <ul className="bw-start-points">
+                  <li>地址栏、标签页、前进/后退/刷新均由本机无头 Edge / Chrome 经 CDP 真实驱动。</li>
+                  <li>页面画布支持点击、双击、拖动、滚轮与元素选取；Console/Network 仅展示真实记录。</li>
+                  <li>点击工具栏右侧的工具按钮可打开 Console、Network、元素与高级控制面板。</li>
+                </ul>
+              </div>
+            </details>
           </form>
         </div>
       </div>
@@ -1554,159 +1537,171 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
   const titleText = session.title || (session.url === 'about:blank' ? '新标签页（about:blank）' : '（无标题）')
 
   return (
-    <div className="mt bw" aria-label="浏览器工作台">
-      <div className="bw-toolbar">
-        <div className="bw-nav" role="group" aria-label="页面导航">
-          <button
-            type="button"
-            className="bw-icon-btn"
-            onClick={() => void runAction('back', { action: 'back' })}
-            disabled={!open || busy || !session.canGoBack}
-            aria-label="后退"
-            title="后退"
-          >
-            <ArrowLeft size={15} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="bw-icon-btn"
-            onClick={() => void runAction('forward', { action: 'forward' })}
-            disabled={!open || busy || !session.canGoForward}
-            aria-label="前进"
-            title="前进"
-          >
-            <ArrowRight size={15} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="bw-icon-btn"
-            onClick={() => void runAction('reload', { action: 'reload' })}
-            disabled={!open || busy}
-            aria-label="刷新页面"
-            title="刷新页面"
-          >
-            <RotateCw size={15} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="bw-icon-btn"
-            onClick={newBrowserTab}
-            disabled={!open || busy}
-            aria-label="新建标签页"
-            title="新建标签页"
-          >
-            <Plus size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <form className="bw-address" onSubmit={handleAddressSubmit}>
-          <Globe size={14} className="bw-address-icon" aria-hidden="true" />
-          <input
-            className="bw-address-input"
-            value={address}
-            onChange={(event) => setAddress(event.target.value)}
-            onFocus={() => {
-              addressFocusedRef.current = true
-            }}
-            onBlur={() => {
-              addressFocusedRef.current = false
-            }}
-            placeholder="输入网址，例如 https://example.com 或 about:blank"
-            aria-label="地址栏"
-            spellCheck={false}
-            autoComplete="off"
-            disabled={!open}
-          />
-          <label
-            className="bw-check"
-            title={
-              previewCandidateOrigin
-                ? localPreviewApprovedInSession
-                  ? `当前会话已允许精确来源 ${previewCandidateOrigin}`
-                  : `允许本地预览精确来源 ${previewCandidateOrigin}`
-                : '仅支持 localhost / 127.0.0.1 / [::1] 加端口的 http(s) 来源'
-            }
-          >
+    <div className="mt bw bw--session" aria-label="浏览器工作台">
+      <div className="bw-browser-bar">
+        {session.tabs.length > 0 && (
+          <div className="bw-pagetabs" role="tablist" aria-label="浏览器标签页">
+            {session.tabs.map((browserTab) => {
+              const active = browserTab.tabId === session.activeTabId
+              const label = tabLabel(browserTab.title, browserTab.url)
+              return (
+                <div className={`bw-pagetab${active ? ' is-active' : ''}`} key={browserTab.tabId}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className="bw-pagetab-main"
+                    onClick={() => switchBrowserTab(browserTab.tabId)}
+                    disabled={!open || busy}
+                    title={`${label}\n${browserTab.url}`}
+                  >
+                    {browserTab.loading ? (
+                      <LoaderCircle size={11} className="bw-spin" aria-hidden="true" />
+                    ) : (
+                      <Globe size={11} aria-hidden="true" />
+                    )}
+                    <span className="bw-pagetab-title">{label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="bw-pagetab-close"
+                    onClick={() => closeBrowserTab(browserTab.tabId)}
+                    disabled={!open || busy || session.tabs.length <= 1}
+                    aria-label={`关闭标签页 ${label}`}
+                    title="关闭标签页"
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </div>
+              )
+            })}
+            <button
+              type="button"
+              className="bw-newtab-btn"
+              onClick={newBrowserTab}
+              disabled={!open || busy}
+              aria-label="新建标签页"
+              title="新建标签页"
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+        <div className="bw-toolbar">
+          <div className="bw-nav" role="group" aria-label="页面导航">
+            <button
+              type="button"
+              className="bw-icon-btn"
+              onClick={() => void runAction('back', { action: 'back' })}
+              disabled={!open || busy || !session.canGoBack}
+              aria-label="后退"
+              title="后退"
+            >
+              <ArrowLeft size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="bw-icon-btn"
+              onClick={() => void runAction('forward', { action: 'forward' })}
+              disabled={!open || busy || !session.canGoForward}
+              aria-label="前进"
+              title="前进"
+            >
+              <ArrowRight size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="bw-icon-btn"
+              onClick={() => void runAction('reload', { action: 'reload' })}
+              disabled={!open || busy}
+              aria-label="刷新页面"
+              title="刷新页面"
+            >
+              <RotateCw size={15} aria-hidden="true" />
+            </button>
+          </div>
+          <form className="bw-address" onSubmit={handleAddressSubmit}>
+            <Globe size={14} className="bw-address-icon" aria-hidden="true" />
             <input
-              type="checkbox"
-              aria-label="允许本地预览此来源"
-              checked={localPreviewConfirmed}
-              onChange={(event) => handleToolbarPreviewToggle(event.target.checked)}
-              disabled={!open || busy || previewCandidateOrigin === null || localPreviewApprovedInSession}
+              className="bw-address-input"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              onFocus={() => {
+                addressFocusedRef.current = true
+              }}
+              onBlur={() => {
+                addressFocusedRef.current = false
+              }}
+              placeholder="搜索或输入网址"
+              aria-label="地址栏"
+              spellCheck={false}
+              autoComplete="off"
+              disabled={!open}
             />
-            允许本地预览
-          </label>
-          <button type="submit" className="bw-btn bw-btn-primary" disabled={!open || busy}>
-            前往
-          </button>
-        </form>
-        <div className="bw-status" aria-live="polite">
-          {open && session.loading && (
-            <span className="bw-status-loading">
-              <LoaderCircle size={13} className="bw-spin" aria-hidden="true" />
-              加载中…
-            </span>
-          )}
-          {open && !session.loading && busyAction === null && <span className="bw-status-ready">已就绪</span>}
-          {busyAction !== null && (
-            <span className="bw-status-busy">
-              <LoaderCircle size={13} className="bw-spin" aria-hidden="true" />
-              {busyAction}…
-            </span>
-          )}
-          {closed && <span className="bw-status-closed">已关闭</span>}
+            <button
+              type="submit"
+              className="bw-address-go"
+              disabled={!open || busy}
+              aria-label="前往"
+              title="前往"
+            >
+              <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          </form>
+          <div className="bw-status" aria-live="polite">
+            {open && session.loading && (
+              <span className="bw-status-loading">
+                <LoaderCircle size={13} className="bw-spin" aria-hidden="true" />
+                加载中…
+              </span>
+            )}
+            {open && !session.loading && busyAction === null && (
+              <span className="bw-status-ready">已就绪</span>
+            )}
+            {busyAction !== null && (
+              <span className="bw-status-busy">
+                <LoaderCircle size={13} className="bw-spin" aria-hidden="true" />
+                {busyAction}…
+              </span>
+            )}
+            {closed && <span className="bw-status-closed">已关闭</span>}
+          </div>
+          <div className="bw-toolbar-actions">
+            <button
+              type="button"
+              className={`bw-icon-btn${devtoolsOpen ? ' is-active' : ''}`}
+              onClick={() =>
+                setDevtoolsOpen((value) => {
+                  if (value) setPickMode(false)
+                  return !value
+                })
+              }
+              disabled={!session}
+              aria-pressed={devtoolsOpen}
+              aria-label="开发者工具"
+              title="开发者工具（Console / Network / 元素 / 工具）"
+            >
+              <Wrench size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="bw-icon-btn bw-icon-btn--danger"
+              onClick={() => void closeBrowser()}
+              disabled={!open || busy}
+              aria-label="关闭浏览器"
+              title={
+                session.profile.persistent
+                  ? keepOnClose
+                    ? '关闭浏览器并保留该持久 profile 的 Cookies/localStorage'
+                    : '关闭浏览器并删除该持久 profile 数据'
+                  : '关闭浏览器并清理进程与临时 profile'
+              }
+            >
+              <Power size={15} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          className="bw-btn bw-btn-danger"
-          onClick={() => void closeBrowser()}
-          disabled={!open || busy}
-          title={
-            session.profile.persistent
-              ? keepOnClose
-                ? '关闭浏览器并保留该持久 profile 的 Cookies/localStorage'
-                : '关闭浏览器并删除该持久 profile 数据'
-              : '关闭浏览器并清理进程与临时 profile'
-          }
-        >
-          <Power size={13} aria-hidden="true" />
-          关闭
-        </button>
       </div>
-
-      {session.tabs.length > 0 && (
-        <div className="bw-pagetabs" role="tablist" aria-label="浏览器标签页">
-          {session.tabs.map((browserTab) => {
-            const active = browserTab.tabId === session.activeTabId
-            const label = tabLabel(browserTab.title, browserTab.url)
-            return (
-              <div className={`bw-pagetab${active ? ' is-active' : ''}`} key={browserTab.tabId}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className="bw-pagetab-main"
-                  onClick={() => switchBrowserTab(browserTab.tabId)}
-                  disabled={!open || busy}
-                  title={`${label}\n${browserTab.url}`}
-                >
-                  {browserTab.loading && <LoaderCircle size={11} className="bw-spin" aria-hidden="true" />}
-                  <span className="bw-pagetab-title">{label}</span>
-                </button>
-                <button
-                  type="button"
-                  className="bw-pagetab-close"
-                  onClick={() => closeBrowserTab(browserTab.tabId)}
-                  disabled={!open || busy || session.tabs.length <= 1}
-                  aria-label={`关闭标签页 ${label}`}
-                  title="关闭标签页"
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
-            )
-          })}
-        </div>
-      )}
 
       {notice && (
         <div className="bw-alert bw-alert-bar" role="alert">
@@ -1770,22 +1765,13 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
         </div>
       )}
 
-      <div className="bw-body">
+      <div className={`bw-body${devtoolsOpen ? ' has-devtools' : ''}`}>
         <div className="bw-main">
-          <div className="bw-pageinfo">
-            <Monitor size={13} aria-hidden="true" />
-            <span className="bw-page-title" title={titleText}>
-              {titleText}
-            </span>
-            <span className="bw-page-dims">
-              {session.viewport.width}×{session.viewport.height}
-            </span>
-          </div>
-
           <div
             className={`bw-stage${open ? '' : ' is-closed'}${open && pickMode ? ' is-picking' : ''}`}
             aria-label="页面截图区域"
           >
+            <div className="bw-page-viewport">
             {open && shotUrl ? (
               <img
                 ref={canvasRef}
@@ -1844,6 +1830,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
                 </button>
               </div>
             )}
+            </div>
             {open && session.loading && (
               <div className="bw-stage-badge" role="status">
                 <LoaderCircle size={14} className="bw-spin" aria-hidden="true" />
@@ -1898,7 +1885,142 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               </div>
             )}
           </div>
+        </div>
 
+        {devtoolsOpen && (
+          <aside className="bw-side" aria-label="开发者工具">
+          <div className="bw-tabs" role="tablist" aria-label="侧栏类型">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'console'}
+              className={`bw-tab${tab === 'console' ? ' is-active' : ''}`}
+              onClick={() => setTab('console')}
+            >
+              <Terminal size={13} aria-hidden="true" />
+              Console
+              <span className="bw-count">{consoleRecords.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'network'}
+              className={`bw-tab${tab === 'network' ? ' is-active' : ''}`}
+              onClick={() => setTab('network')}
+            >
+              <Network size={13} aria-hidden="true" />
+              Network
+              <span className="bw-count">{networkRecords.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'element'}
+              className={`bw-tab${tab === 'element' ? ' is-active' : ''}`}
+              onClick={() => setTab('element')}
+            >
+              <MousePointer2 size={13} aria-hidden="true" />
+              元素
+              {selectedElement && <span className="bw-count">1</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'tools'}
+              className={`bw-tab${tab === 'tools' ? ' is-active' : ''}`}
+              onClick={() => setTab('tools')}
+            >
+              <Wrench size={13} aria-hidden="true" />
+              工具
+            </button>
+            <button
+              type="button"
+              className="bw-tab-action"
+              onClick={() => void loadRecords()}
+              disabled={!session}
+              title="刷新记录"
+              aria-label="刷新 Console 与 Network 记录"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+            </button>
+          </div>
+          {dropped > 0 && (
+            <div className="bw-dropped">记录数量超过上限，较早的 {dropped} 条记录已丢弃。</div>
+          )}
+          <div
+            className="bw-records"
+            role="tabpanel"
+            aria-label={
+              tab === 'console'
+                ? 'Console 记录'
+                : tab === 'network'
+                  ? 'Network 记录'
+                  : tab === 'tools'
+                    ? '浏览器工具'
+                    : '页面元素快照'
+            }
+          >
+            {tab === 'console' ? (
+              consoleRecords.length === 0 ? (
+                <div className="bw-records-empty">
+                  <Terminal size={18} aria-hidden="true" />
+                  <span>暂无 Console 记录</span>
+                  <small>页面调用 console 输出或抛出异常后，才会出现真实的 Console 记录。</small>
+                </div>
+              ) : (
+                consoleRecords.map((record) => (
+                  <div className={`bw-log-row is-${record.level}`} key={record.seq}>
+                    <span className="bw-seq">#{record.seq}</span>
+                    <span className={`bw-level is-${record.level}`}>{record.level}</span>
+                    <span className="bw-log-body">
+                      <span className="bw-log-text" title={record.text}>
+                        {record.text || '（空输出）'}
+                      </span>
+                      {(record.url || record.lineNumber !== null) && (
+                        <span className="bw-log-meta">
+                          {record.source === 'exception' ? 'exception' : record.source}
+                          {record.url ? ` · ${record.url}` : ''}
+                          {record.lineNumber !== null ? `:${record.lineNumber}` : ''}
+                        </span>
+                      )}
+                    </span>
+                    <span className="bw-time">{shortTime(record.timestamp)}</span>
+                  </div>
+                ))
+              )
+            ) : tab === 'network' ? (
+              networkRecords.length === 0 ? (
+                <div className="bw-records-empty">
+                  <Network size={18} aria-hidden="true" />
+                  <span>暂无 Network 记录</span>
+                  <small>页面发起真实网络请求后，才会出现请求方法、状态码与耗时。</small>
+                </div>
+              ) : (
+                networkRecords.map((record) => (
+                  <div
+                    className={`bw-net-row ${networkStatusClass(record)}`}
+                    key={record.seq}
+                    title={record.errorText ? `${record.url}\n${record.errorText}` : record.url}
+                  >
+                    <span className="bw-seq">#{record.seq}</span>
+                    <span className="bw-method">{record.method}</span>
+                    <span className={`bw-net-status ${networkStatusClass(record)}`}>{networkStatusLabel(record)}</span>
+                    <span className="bw-net-body">
+                      <span className="bw-net-url">{record.url}</span>
+                      <span className="bw-net-meta">
+                        {record.resourceType ?? '请求'}
+                        {record.mimeType ? ` · ${record.mimeType}` : ''}
+                        {record.durationMs !== null ? ` · ${formatDuration(record.durationMs)}` : ''}
+                        {record.redirected ? ' · 重定向' : ''}
+                        {record.failed && record.errorText ? ` · ${record.errorText}` : ''}
+                      </span>
+                    </span>
+                    <span className="bw-time">{shortTime(record.timestamp)}</span>
+                  </div>
+                ))
+              )
+            ) : tab === 'tools' ? (
+              <div className="bw-tools-panel">
           <div className="bw-controls">
             <div className="bw-control-row">
               <span className="bw-control-label">
@@ -2006,123 +2128,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
               </div>
             </form>
           </div>
-        </div>
-
-        <aside className="bw-side" aria-label="Console、Network 与元素信息">
-          <div className="bw-tabs" role="tablist" aria-label="侧栏类型">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'console'}
-              className={`bw-tab${tab === 'console' ? ' is-active' : ''}`}
-              onClick={() => setTab('console')}
-            >
-              <Terminal size={13} aria-hidden="true" />
-              Console
-              <span className="bw-count">{consoleRecords.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'network'}
-              className={`bw-tab${tab === 'network' ? ' is-active' : ''}`}
-              onClick={() => setTab('network')}
-            >
-              <Network size={13} aria-hidden="true" />
-              Network
-              <span className="bw-count">{networkRecords.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'element'}
-              className={`bw-tab${tab === 'element' ? ' is-active' : ''}`}
-              onClick={() => setTab('element')}
-            >
-              <MousePointer2 size={13} aria-hidden="true" />
-              元素
-              {selectedElement && <span className="bw-count">1</span>}
-            </button>
-            <button
-              type="button"
-              className="bw-tab-action"
-              onClick={() => void loadRecords()}
-              disabled={!session}
-              title="刷新记录"
-              aria-label="刷新 Console 与 Network 记录"
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-            </button>
-          </div>
-          {dropped > 0 && (
-            <div className="bw-dropped">记录数量超过上限，较早的 {dropped} 条记录已丢弃。</div>
-          )}
-          <div
-            className="bw-records"
-            role="tabpanel"
-            aria-label={
-              tab === 'console' ? 'Console 记录' : tab === 'network' ? 'Network 记录' : '页面元素快照'
-            }
-          >
-            {tab === 'console' ? (
-              consoleRecords.length === 0 ? (
-                <div className="bw-records-empty">
-                  <Terminal size={18} aria-hidden="true" />
-                  <span>暂无 Console 记录</span>
-                  <small>页面调用 console 输出或抛出异常后，才会出现真实的 Console 记录。</small>
-                </div>
-              ) : (
-                consoleRecords.map((record) => (
-                  <div className={`bw-log-row is-${record.level}`} key={record.seq}>
-                    <span className="bw-seq">#{record.seq}</span>
-                    <span className={`bw-level is-${record.level}`}>{record.level}</span>
-                    <span className="bw-log-body">
-                      <span className="bw-log-text" title={record.text}>
-                        {record.text || '（空输出）'}
-                      </span>
-                      {(record.url || record.lineNumber !== null) && (
-                        <span className="bw-log-meta">
-                          {record.source === 'exception' ? 'exception' : record.source}
-                          {record.url ? ` · ${record.url}` : ''}
-                          {record.lineNumber !== null ? `:${record.lineNumber}` : ''}
-                        </span>
-                      )}
-                    </span>
-                    <span className="bw-time">{shortTime(record.timestamp)}</span>
-                  </div>
-                ))
-              )
-            ) : tab === 'network' ? (
-              networkRecords.length === 0 ? (
-                <div className="bw-records-empty">
-                  <Network size={18} aria-hidden="true" />
-                  <span>暂无 Network 记录</span>
-                  <small>页面发起真实网络请求后，才会出现请求方法、状态码与耗时。</small>
-                </div>
-              ) : (
-                networkRecords.map((record) => (
-                  <div
-                    className={`bw-net-row ${networkStatusClass(record)}`}
-                    key={record.seq}
-                    title={record.errorText ? `${record.url}\n${record.errorText}` : record.url}
-                  >
-                    <span className="bw-seq">#{record.seq}</span>
-                    <span className="bw-method">{record.method}</span>
-                    <span className={`bw-net-status ${networkStatusClass(record)}`}>{networkStatusLabel(record)}</span>
-                    <span className="bw-net-body">
-                      <span className="bw-net-url">{record.url}</span>
-                      <span className="bw-net-meta">
-                        {record.resourceType ?? '请求'}
-                        {record.mimeType ? ` · ${record.mimeType}` : ''}
-                        {record.durationMs !== null ? ` · ${formatDuration(record.durationMs)}` : ''}
-                        {record.redirected ? ' · 重定向' : ''}
-                        {record.failed && record.errorText ? ` · ${record.errorText}` : ''}
-                      </span>
-                    </span>
-                    <span className="bw-time">{shortTime(record.timestamp)}</span>
-                  </div>
-                ))
-              )
+              </div>
             ) : !selectedElement ? (
               <div className="bw-records-empty">
                 <ScanSearch size={18} aria-hidden="true" />
@@ -2198,6 +2204,7 @@ function BrowserWorkbenchSession({ conversationId }: { conversationId: string })
             )}
           </div>
         </aside>
+        )}
       </div>
     </div>
   )

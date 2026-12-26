@@ -311,6 +311,36 @@ try {
   await tw.getByRole('button', { name: '关闭终端', exact: true }).click()
   await waitFor(async () => !(await tw.locator('.tw-statusline').isVisible().catch(() => false)), 'terminal closed')
   const projectSelect = tw.getByLabel('终端绑定项目')
+  assert.ok(
+    (await projectSelect.locator('option').first().innerText()).includes('本机主目录'),
+    'terminal project selector defaults to the local home option',
+  )
+
+  // Local home terminal: no project binding is sent and the real shell starts in
+  // the user's home directory.
+  await projectSelect.selectOption('')
+  await waitFor(async () => await worktreeSelect.isDisabled(), 'worktree disabled without project')
+  await waitFor(async () => (await tw.locator('.tw-context').innerText()).includes('本机主目录'), 'local context label')
+  const localCreateResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes(`/studio/conversations/${conversation.id}/terminals`) &&
+      response.request().method() === 'POST',
+  )
+  await tw.getByRole('button', { name: '启动终端' }).click()
+  const localCreatePayload = await (await localCreateResponse).json()
+  assert.equal(localCreatePayload.ok, true, JSON.stringify(localCreatePayload))
+  assert.equal(localCreatePayload.data.projectId, null)
+  assert.equal(localCreatePayload.data.scope.projectId, undefined)
+  assert.equal(localCreatePayload.data.cwd, realpathSync.native(join(root, 'home')))
+  await waitFor(
+    async () => (await statusline.innerText()).includes('本机（不绑定项目）'),
+    'local terminal statusline',
+  )
+  await tw.getByRole('button', { name: '关闭终端', exact: true }).click()
+  await waitFor(async () => !(await tw.locator('.tw-statusline').isVisible().catch(() => false)), 'local terminal closed')
+
+  // Switching to a member project restores project/worktree binding and resets
+  // the worktree selection back to the main workspace.
   await projectSelect.selectOption(project2.id)
   await waitFor(async () => (await worktreeSelect.inputValue()) === '', 'worktree selection reset on project switch')
   assert.equal(await worktreeSelect.inputValue(), '')

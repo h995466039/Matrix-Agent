@@ -30,6 +30,7 @@ import {
   OPENCODE_GO_REMOTE_MODEL,
   OpenCodeGoReplyAdapter,
 } from './opencode-go-adapter.js'
+import { BUILTIN_MAGPIE_OPENCODE_GO } from './opencode-go.js'
 import type { GenerationRow, TurnRow } from './rows.js'
 import type { StudioToolRuntimePort } from './session-tools/contract.js'
 import { redactRuntimeText } from '../logs.js'
@@ -486,6 +487,11 @@ export class StudioGenerationWorker {
       )
     }
     if (this.injectedOpenCodeGoAdapter) return this.injectedOpenCodeGoAdapter
+    // Legacy conversations still target the CLI model id. Prefer the enabled
+    // built-in Magpie HTTP route for those turns; if the user disabled or
+    // removed it, fall back to the local OpenCode CLI adapter unchanged.
+    const builtinMagpie = this.selectBuiltinMagpieAdapter()
+    if (builtinMagpie) return builtinMagpie
     const timeoutMs = this.providerTimeoutMs ?? environmentTimeoutMs()
     const dataDir = this.resolveStudioDataDir()
     return new OpenCodeGoReplyAdapter({
@@ -493,6 +499,36 @@ export class StudioGenerationWorker {
       ...(dataDir !== undefined ? { dataDir } : {}),
       logger: this.logger,
     })
+  }
+
+  private selectBuiltinMagpieAdapter(): ReplyAdapter | null {
+    try {
+      const resolved = resolveStudioModel(this.db, BUILTIN_MAGPIE_OPENCODE_GO.modelId)
+      if (
+        !resolved ||
+        typeof resolved.endpoint !== 'string' ||
+        !resolved.endpoint.trim() ||
+        typeof resolved.remoteModel !== 'string' ||
+        !resolved.remoteModel.trim()
+      ) {
+        return null
+      }
+      if (resolved.protocol !== 'openai-compatible' && resolved.protocol !== 'openai-responses') {
+        return null
+      }
+      const timeoutMs = this.providerTimeoutMs ?? environmentTimeoutMs()
+      const options: ConstructorParameters<typeof OpenAICompatibleReplyAdapter>[0] = {
+        endpoint: resolved.endpoint,
+        ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+        remoteModel: resolved.remoteModel,
+        protocol: resolved.protocol,
+        ...(timeoutMs !== undefined ? { requestTimeoutMs: timeoutMs } : {}),
+        ...(this.providerMaxRetries !== undefined ? { maxRetries: this.providerMaxRetries } : {}),
+      }
+      return new OpenAICompatibleReplyAdapter(options)
+    } catch {
+      return null
+    }
   }
 
   private resolveStudioDataDir(): string | undefined {

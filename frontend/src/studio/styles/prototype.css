@@ -2267,14 +2267,15 @@ body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px;font-family:-app
 .title-left>.icon {height:26px;width:24px}
 .title-left>.icon svg,.chrome-right>.icon svg {width:15px;height:15px}
 .title-left button:disabled {opacity:.34}
-.traffic {flex:none;gap:7px}
-.traffic button {width:12px;height:12px;border-radius:50%;padding:0;display:grid;place-items:center;box-shadow:inset 0 0 0 .5px #0003;cursor:default}
-.traffic button[data-name=close],.traffic button[data-name=close]:hover:enabled {background:#ff6058;color:#740f0b}
-.traffic button[data-name=min],.traffic button[data-name=min]:hover:enabled {background:#ffbd44;color:#875600}
-.traffic button[data-name=max],.traffic button[data-name=max]:hover:enabled {background:#28c941;color:#075e14}
-.traffic button:active:enabled {filter:brightness(.88)}
-.traffic svg {opacity:0;width:10px;height:10px}
-.traffic:is(:hover,:focus-within) svg {opacity:1}
+.traffic {flex:none;align-self:stretch;gap:0;margin-left:4px}
+.traffic button {width:46px;height:100%;padding:0;display:grid;place-items:center;border:0;border-radius:0;background:transparent;color:var(--text);box-shadow:none;cursor:default;app-region:no-drag;-webkit-app-region:no-drag}
+.traffic button:hover:enabled {background:color-mix(in srgb,var(--fg) 9%,transparent);color:var(--fg)}
+.traffic button:active:enabled {background:color-mix(in srgb,var(--fg) 14%,transparent)}
+.traffic button[data-name=close]:hover:enabled {background:#c42b1c;color:#fff}
+.traffic button[data-name=close]:active:enabled {background:#b32a1c;color:#fff}
+.traffic button:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.traffic svg {width:11px;height:11px;stroke-width:1.25}
+.traffic button[data-name=max] svg {width:10px;height:10px;stroke-width:1.2}
 .title-center {padding:0 12px 0 8px;gap:3px}
 .title-center>.icon,.chrome-right>.icon {width:27px;height:27px}
 .title-center>.icon svg {width:14px;height:14px}
@@ -2290,15 +2291,15 @@ body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px;font-family:-app
 .title-tab>.icon {height:19px;width:19px;border-radius:5px;opacity:0}
 .title-tab:is(.current,:hover,:focus-within)>.icon {opacity:1}
 .title-tab>.icon svg {width:12px;height:12px}
-.chrome-right {justify-content:flex-end;gap:2px;padding-inline:10px;box-shadow:inset 1px 0 var(--line)}
-.chrome-right>.icon:last-child {margin-left:4px}
+.chrome-right {justify-content:flex-end;gap:2px;padding-inline:8px 0;box-shadow:inset 1px 0 var(--line)}
+.chrome-right>.icon[data-action=bench] {margin-left:2px}
 .chrome-right .title-project {margin-right:auto;font-size:12.5px;color:var(--text);min-width:0;gap:6px}
 .chrome-right .title-project svg {color:var(--muted)}
 #bar [data-action=bench] svg {rotate:180deg}
 #bar [aria-pressed=true] {color:var(--fg)}
 #bar .chrome-right [data-action=studio][aria-pressed=true] {color:var(--fg);background:var(--hover)}
 #panel:is(.preferences,.skill-library) {position:fixed;margin:0;inset:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;box-shadow:none;animation:none;overflow:hidden;background:var(--base)}
-#panel:is(.preferences,.skill-library)>.desktop-title {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);flex:none;padding:0;gap:0;border:0;align-items:center}
+#panel:is(.preferences,.skill-library)>.desktop-title {display:grid;grid-template-columns:auto minmax(0,1fr) max-content;flex:none;padding:0;gap:0;border:0;align-items:stretch}
 #panel:is(.preferences,.skill-library)>.modal-body {position:relative;flex:1;min-height:0;min-width:0;padding:0;overflow:hidden}
 #panel.skill-library .lib-nav>h2 {display:none}
 #panel.skill-library .lib-return {margin-bottom:10px}
@@ -2323,27 +2324,29 @@ body {grid-template-rows:var(--title-height) minmax(0,1fr) 27px;font-family:-app
 #panel.preferences input[type=checkbox]:focus-visible {outline-offset:2px}
 #panel.preferences input[type=checkbox]:disabled {opacity:.48;cursor:default}
 @media(max-width:880px) {
-  #bar {grid-template-columns:208px minmax(0,1fr) 159px}
+  #bar {grid-template-columns:176px minmax(0,1fr) auto}
   .chrome-right .title-project {display:none}
-  .chrome-right {padding-inline:6px}
+  .chrome-right {padding-inline:6px 0}
 }
 @media(max-width:670px) {
-  #bar {grid-template-columns:126px minmax(0,1fr) 65px}
+  #bar {grid-template-columns:126px minmax(0,1fr) auto}
   #bar .title-left strong,#bar .title-left [data-action=back],#bar .title-left [data-action=arrow],#bar .chrome-right [data-action=studio] {display:none}
   .title-left {gap:3px}
-  .title-left .traffic {margin-right:auto}
   .title-center {padding-inline:3px}
   .title-tabs {max-width:calc(100% - 55px)}
   .title-tab {min-width:100%;max-width:100%}
   .title-tab:not(.current) {display:none}
   .title-center>[data-action=tab-list]>span {display:none}
-  .chrome-right>.icon:last-child {margin-left:0}
+  .chrome-right {gap:0;padding-left:4px}
+  .chrome-right>.icon[data-action=bench] {margin-left:0}
 }
 @media(max-width:415px) {
-  #bar {grid-template-columns:90px minmax(0,1fr) 65px}
+  #bar {grid-template-columns:84px minmax(0,1fr) auto}
   .title-left {padding-left:7px}
-  #bar .title-left [data-action=search],.desktop-title strong {display:none}
+  #bar .title-left [data-action=search],#bar .chrome-right [data-action=theme],.desktop-title strong {display:none}
   .title-tab>.tab-name {padding-left:6px}
+  .traffic button {width:38px}
+  .chrome-right {padding-left:2px}
 }
 
 /* The tree fits whole rows. Only the full directory views scroll. */
