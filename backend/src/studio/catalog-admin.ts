@@ -40,6 +40,17 @@ import {
   OPENCODE_GO_LOCKED_MODEL_FIELDS,
 } from './opencode-go.js'
 import type { StudioService } from './service.js'
+import {
+  DEFAULT_REASONING_OPTIONS,
+  isReasoningEffortToken,
+  MAX_REASONING_OPTIONS,
+  normalizeReasoningEffortToken,
+  normalizeReasoningOptionsList,
+  REASONING_EFFORT_MAX_LENGTH,
+  REASONING_EFFORT_PATTERN,
+  reasoningEffortAllowed,
+  sanitizeReasoningOptions,
+} from './reasoning.js'
 
 const PROVIDER_PROTOCOLS = [
   'openai-compatible',
@@ -55,7 +66,7 @@ const AGENT_DISPLAY_ONLY_FIELDS = ['command', 'args', 'cwd']
 const HARNESSES = ['PI', 'DSH', 'OPENCODE'] as const
 type ProfileHarness = (typeof HARNESSES)[number]
 
-const REASONING_EFFORTS: StudioReasoningEffort[] = ['auto', 'low', 'medium', 'high']
+const REASONING_EFFORTS: StudioReasoningEffort[] = [...DEFAULT_REASONING_OPTIONS]
 const BOT_TEMPLATES = ['blank', 'review', 'release', 'daily'] as const
 type BotTemplate = (typeof BOT_TEMPLATES)[number]
 
@@ -111,6 +122,7 @@ export interface CatalogModelItem {
   contextWindow: number
   vision: boolean
   reasoning: boolean
+  reasoningOptions: StudioReasoningEffort[]
   reasoningEffort?: StudioReasoningEffort
 }
 
@@ -237,6 +249,7 @@ interface StoredLimits {
   contextWindow?: number
   vision?: boolean
   reasoning?: boolean
+  reasoningOptions?: string[]
   reasoningEffort?: string | null
   mimeTypes?: string[]
   maxBytes?: number
@@ -449,18 +462,67 @@ function normalizeContextWindow(value: unknown): number {
   return numeric
 }
 
-function normalizeReasoningEffort(
+function normalizeModelReasoningOptions(
   value: unknown,
   reasoning: boolean,
+  field = 'reasoningOptions',
+): StudioReasoningEffort[] {
+  if (!reasoning) {
+    if (value === undefined || value === null) return []
+    const empty = normalizeReasoningOptionsList(value)
+    if (empty && empty.length === 0) return []
+    invalid(
+      '模型不支持推理时不能设置 reasoningOptions。',
+      'reasoningOptions cannot be set when reasoning is false.',
+      { field },
+    )
+  }
+  if (value === undefined || value === null) return [...REASONING_EFFORTS]
+  const options = normalizeReasoningOptionsList(value)
+  if (!options) {
+    invalid(
+      `reasoningOptions 必须是最多 ${MAX_REASONING_OPTIONS} 项的合法推理档位数组（小写字母、数字、点、短横线或下划线，每项最长 32 字符）。`,
+      `reasoningOptions must be an array of at most ${MAX_REASONING_OPTIONS} valid effort tokens.`,
+      { field },
+    )
+  }
+  if (options.length === 0 || !options.some((entry) => entry !== 'auto')) {
+    invalid(
+      '可调推理模型至少需要一个具体推理档位（不能只有 auto 或空列表）。',
+      'Reasoning models need at least one concrete effort option besides auto.',
+      { field },
+    )
+  }
+  return options
+}
+
+function normalizeModelReasoningEffort(
+  value: unknown,
+  reasoning: boolean,
+  options: readonly StudioReasoningEffort[],
   field = 'reasoningEffort',
 ): StudioReasoningEffort | null {
   if (value === undefined || value === null || value === '') return null
-  const effort = requireEnum(value, REASONING_EFFORTS, field)
+  const effort = normalizeReasoningEffortToken(value)
+  if (!effort) {
+    invalid(
+      `${field} 不是合法的推理档位（仅支持小写字母、数字、点、短横线和下划线，最长 32 字符）。`,
+      `${field} is not a valid reasoning effort token.`,
+      { field },
+    )
+  }
   if (!reasoning) {
     invalid(
       '模型不支持推理时不能设置 reasoningEffort。',
       'reasoningEffort cannot be set when reasoning is false.',
       { field },
+    )
+  }
+  if (!reasoningEffortAllowed(effort, options)) {
+    invalid(
+      `默认推理强度 ${effort} 不在可用推理档位中。`,
+      `Default reasoning effort ${effort} is not included in reasoningOptions.`,
+      { field, reasoningEffort: effort, allowed: [...options] },
     )
   }
   return effort
@@ -652,6 +714,7 @@ export class StudioCatalogAdminService {
       contextWindow: cfg.contextWindow,
       vision: cfg.vision,
       reasoning: cfg.reasoning,
+      reasoningOptions: [...REASONING_EFFORTS],
       reasoningEffort: null,
       mimeTypes: [...VISION_MIME_TYPES],
       maxBytes: MAX_IMAGE_BYTES,
@@ -1265,11 +1328,15 @@ export class StudioCatalogAdminService {
           : { state: 'missing' as const, reason: '模型关联的供应商不存在。' }
     const effortRaw = limits.reasoningEffort
     const reasoningEffort =
-      reasoning &&
-      typeof effortRaw === 'string' &&
-      (REASONING_EFFORTS as readonly string[]).includes(effortRaw)
-        ? (effortRaw as StudioReasoningEffort)
-        : null
+      reasoning && isReasoningEffortToken(effortRaw) ? effortRaw : null
+    const storedOptions = sanitizeReasoningOptions(limits.reasoningOptions)
+    const reasoningOptions = reasoning
+      ? isReservedOpencodeGoModelId(row.id)
+        ? [...OPENCODE_GO_REASONING_OPTIONS]
+        : storedOptions.length > 0
+          ? storedOptions
+          : [...REASONING_EFFORTS]
+      : []
     return {
       id: row.id,
       name,
@@ -1284,6 +1351,7 @@ export class StudioCatalogAdminService {
       contextWindow,
       vision,
       reasoning,
+      reasoningOptions,
       ...(reasoningEffort ? { reasoningEffort } : {}),
     }
   }
@@ -1300,11 +1368,7 @@ export class StudioCatalogAdminService {
       mimeTypes: item.vision ? [...VISION_MIME_TYPES] : [],
       maxBytes: item.vision ? MAX_IMAGE_BYTES : 0,
       contextWindow: item.contextWindow,
-      reasoningOptions: isReservedOpencodeGoModelId(item.id)
-        ? [...OPENCODE_GO_REASONING_OPTIONS]
-        : item.reasoning
-          ? [...REASONING_EFFORTS]
-          : [],
+      reasoningOptions: item.reasoningOptions,
     }
   }
 
@@ -1369,6 +1433,7 @@ export class StudioCatalogAdminService {
     contextWindow: number
     vision: boolean
     reasoning: boolean
+    reasoningOptions?: StudioReasoningEffort[]
     reasoningEffort: StudioReasoningEffort | null
     enabled: boolean
     probeJson: string
@@ -1383,11 +1448,17 @@ export class StudioCatalogAdminService {
     }
     const mimeTypes = args.vision ? [...VISION_MIME_TYPES] : []
     const maxBytes = args.vision ? MAX_IMAGE_BYTES : 0
+    const reasoningOptions = args.reasoning
+      ? args.reasoningOptions && args.reasoningOptions.length > 0
+        ? [...args.reasoningOptions]
+        : [...REASONING_EFFORTS]
+      : []
     const limits: StoredLimits = {
       name: args.name,
       contextWindow: args.contextWindow,
       vision: args.vision,
       reasoning: args.reasoning,
+      reasoningOptions,
       reasoningEffort: args.reasoning ? args.reasoningEffort : null,
       mimeTypes,
       maxBytes,
@@ -1423,7 +1494,7 @@ export class StudioCatalogAdminService {
       mimeTypes,
       maxBytes,
       contextWindow: args.contextWindow,
-      reasoningOptions: args.reasoning ? [...REASONING_EFFORTS] : [],
+      reasoningOptions,
     }
     this.upsertTarget({
       id: args.id,
@@ -1477,6 +1548,7 @@ export class StudioCatalogAdminService {
     contextWindow: number
     vision: boolean
     reasoning: boolean
+    reasoningOptions?: StudioReasoningEffort[] | null
     reasoningEffort?: StudioReasoningEffort | null
     enabled?: boolean
   }): { item: CatalogModelItem; catalogRevision: number } {
@@ -1488,7 +1560,12 @@ export class StudioCatalogAdminService {
     const contextWindow = normalizeContextWindow(input.contextWindow)
     const vision = requireBoolean(input.vision, 'vision')
     const reasoning = requireBoolean(input.reasoning, 'reasoning')
-    const reasoningEffort = normalizeReasoningEffort(input.reasoningEffort, reasoning)
+    const reasoningOptions = normalizeModelReasoningOptions(input.reasoningOptions, reasoning)
+    const reasoningEffort = normalizeModelReasoningEffort(
+      input.reasoningEffort,
+      reasoning,
+      reasoningOptions,
+    )
     const enabled = input.enabled === undefined ? true : requireBoolean(input.enabled, 'enabled')
     const now = nowIso()
     const result = this.db.transaction(() => {
@@ -1501,6 +1578,7 @@ export class StudioCatalogAdminService {
         contextWindow,
         vision,
         reasoning,
+        reasoningOptions,
         reasoningEffort,
         enabled,
         probeJson: JSON.stringify({ state: 'stale', checkedAt: null, reason: null }),
@@ -1521,6 +1599,7 @@ export class StudioCatalogAdminService {
       contextWindow?: number
       vision?: boolean
       reasoning?: boolean
+      reasoningOptions?: StudioReasoningEffort[] | null
       reasoningEffort?: StudioReasoningEffort | null
     },
   ): { item: CatalogModelItem; catalogRevision: number } {
@@ -1555,23 +1634,35 @@ export class StudioCatalogAdminService {
       input.vision === undefined ? current.vision : requireBoolean(input.vision, 'vision')
     const reasoning =
       input.reasoning === undefined ? current.reasoning : requireBoolean(input.reasoning, 'reasoning')
+    const reasoningOptions =
+      input.reasoningOptions === undefined
+        ? reasoning
+          ? current.reasoningOptions.length > 0
+            ? [...current.reasoningOptions]
+            : [...REASONING_EFFORTS]
+          : []
+        : normalizeModelReasoningOptions(input.reasoningOptions, reasoning)
     let reasoningEffort: StudioReasoningEffort | null
     if (input.reasoningEffort === undefined) {
-      reasoningEffort = reasoning ? (current.reasoningEffort ?? null) : null
+      reasoningEffort = reasoning
+        ? normalizeModelReasoningEffort(
+            current.reasoningEffort ?? null,
+            reasoning,
+            reasoningOptions,
+          )
+        : null
     } else {
-      reasoningEffort = normalizeReasoningEffort(input.reasoningEffort, reasoning)
-    }
-    if (!reasoning && reasoningEffort) {
-      invalid(
-        '模型不支持推理时不能设置 reasoningEffort。',
-        'reasoningEffort cannot be set when reasoning is false.',
-        { field: 'reasoningEffort' },
+      reasoningEffort = normalizeModelReasoningEffort(
+        input.reasoningEffort,
+        reasoning,
+        reasoningOptions,
       )
     }
     const limitsChanged =
       contextWindow !== current.contextWindow ||
       vision !== current.vision ||
       reasoning !== current.reasoning ||
+      JSON.stringify(reasoningOptions) !== JSON.stringify(current.reasoningOptions) ||
       reasoningEffort !== (current.reasoningEffort ?? null)
     const previousLimits = parseJson<StoredLimits>(row.limits_json, {})
     const mimeTypes = vision ? [...VISION_MIME_TYPES] : []
@@ -1582,6 +1673,7 @@ export class StudioCatalogAdminService {
       contextWindow,
       vision,
       reasoning,
+      reasoningOptions,
       reasoningEffort: reasoning ? reasoningEffort : null,
       mimeTypes,
       maxBytes,
@@ -1871,7 +1963,15 @@ export class StudioCatalogAdminService {
       raw.reasoningEffort !== null &&
       raw.reasoningEffort !== ''
     ) {
-      reasoningEffort = requireEnum(raw.reasoningEffort, REASONING_EFFORTS, 'reasoningEffort')
+      const effort = normalizeReasoningEffortToken(raw.reasoningEffort)
+      if (!effort) {
+        invalid(
+          'reasoningEffort 不是合法的推理档位。',
+          'reasoningEffort is not a valid reasoning effort token.',
+          { field: 'reasoningEffort' },
+        )
+      }
+      reasoningEffort = effort
     }
     const enabled =
       raw.enabled === undefined ? true : requireBoolean(raw.enabled, 'enabled')
@@ -2878,7 +2978,14 @@ async function withCatalogIdempotency<T>(
 }
 
 const providerProtocolSchema = z.enum(PROVIDER_PROTOCOLS)
-const reasoningEffortSchema = z.enum(['auto', 'low', 'medium', 'high'])
+const reasoningEffortSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(REASONING_EFFORT_MAX_LENGTH)
+  .transform((value) => value.toLowerCase())
+  .refine((value) => REASONING_EFFORT_PATTERN.test(value))
+const reasoningOptionsSchema = z.array(reasoningEffortSchema).max(MAX_REASONING_OPTIONS)
 const harnessSchema = z.enum(HARNESSES)
 const botTemplateSchema = z.enum(BOT_TEMPLATES)
 const agentPermissionSchema = z.enum(AGENT_PERMISSIONS)
@@ -2933,6 +3040,7 @@ const createModelSchema = z
     contextWindow: z.number().int().min(1).max(MAX_CONTEXT_WINDOW),
     vision: z.boolean(),
     reasoning: z.boolean(),
+    reasoningOptions: reasoningOptionsSchema.nullable().optional(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
     enabled: z.boolean().optional(),
   })
@@ -2946,6 +3054,7 @@ const updateModelSchema = z
     contextWindow: z.number().int().min(1).max(MAX_CONTEXT_WINDOW).optional(),
     vision: z.boolean().optional(),
     reasoning: z.boolean().optional(),
+    reasoningOptions: reasoningOptionsSchema.nullable().optional(),
     reasoningEffort: reasoningEffortSchema.nullable().optional(),
   })
   .strict()

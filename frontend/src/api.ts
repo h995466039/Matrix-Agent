@@ -1922,6 +1922,7 @@ export interface StudioCatalogModelItem {
   contextWindow: number
   vision: boolean
   reasoning: boolean
+  reasoningOptions?: StudioReasoningEffort[]
   reasoningEffort?: StudioReasoningEffort | null
   /** True when the model comes from a demonstration/fixture source rather than a real provider. */
   demo?: boolean
@@ -1935,6 +1936,7 @@ export interface StudioCatalogModelInput {
   contextWindow: number
   vision: boolean
   reasoning: boolean
+  reasoningOptions?: StudioReasoningEffort[] | null
   reasoningEffort?: StudioReasoningEffort | null
   enabled?: boolean
 }
@@ -1946,6 +1948,7 @@ export interface StudioCatalogModelUpdateInput {
   contextWindow?: number
   vision?: boolean
   reasoning?: boolean
+  reasoningOptions?: StudioReasoningEffort[] | null
   reasoningEffort?: StudioReasoningEffort | null
 }
 

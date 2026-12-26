@@ -25,6 +25,7 @@ import type {
   StudioTargetKey,
   StudioTargetKind,
 } from '../types/studio.js'
+import { DEFAULT_REASONING_OPTIONS } from './reasoning.js'
 
 export const STUDIO_PROTOCOL = 1
 
@@ -90,7 +91,7 @@ export const STUDIO_LIMITS: StudioLimits = {
   attachments: 20,
 }
 
-const REASONING_OPTIONS: StudioReasoningEffort[] = ['auto', 'low', 'medium', 'high']
+const REASONING_OPTIONS: StudioReasoningEffort[] = [...DEFAULT_REASONING_OPTIONS]
 
 interface TargetRow {
   id: string

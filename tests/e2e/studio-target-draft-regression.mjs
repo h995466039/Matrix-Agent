@@ -96,6 +96,9 @@ try {
       RELAY_PROBE_INTERVAL_SEC: '0',
       RELAY_COORDINATOR: 'off',
       RELAY_AUTH_TOKEN: '',
+      // This regression exercises the demo/collaboration fixtures and must not
+      // let the production default Magpie HTTP model take over the fresh draft.
+      RELAY_STUDIO_DEMO_CATALOG: '1',
     },
     stdio: ['ignore', 'ignore', 'ignore'],
   })

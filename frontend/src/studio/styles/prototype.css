@@ -783,6 +783,7 @@ details[open]>summary>svg:last-child {transform:rotate(90deg)}
 .cat-field :is(input:not([type=radio]),select,textarea) {display:block;min-width:0;width:100%;border:1px solid var(--hairline);border-radius:6px;background:var(--panel);padding:7px 9px;font:inherit;color:var(--fg)}
 .cat-field :is(select,textarea):focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .cat-field :is(input[readonly],select:disabled) {opacity:.68}
+.cat-field-error {color:var(--warn); font-size:11.5px; line-height:1.45}
 .cat-pair,.cat-triple {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .cat-triple {grid-template-columns:minmax(0,.75fr) minmax(0,1.5fr) minmax(0,1fr)}
 .cat-check {cursor:pointer;margin-right:16px}

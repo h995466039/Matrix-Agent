@@ -1281,6 +1281,104 @@ test('profiles: defaults, validation, target sync, built-in protection and reque
   assert.equal(persistedProfile, undefined)
 })
 
+test('models accept configurable custom reasoning options and validate defaults', async (context) => {
+  const root = makeTempDir('relay-studio-custom-reasoning-catalog-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const provider = dataOf(
+    await write(app, 'POST', '/api/v1/studio/providers', {
+      name: 'Reasoning provider',
+      protocol: 'openai-compatible',
+      endpoint: 'http://127.0.0.1:9/v1',
+    }),
+  ).item
+
+  const created = dataOf(
+    await write(app, 'POST', '/api/v1/studio/models', {
+      providerId: provider.id,
+      code: 'custom-reasoner',
+      name: 'Custom Reasoner',
+      contextWindow: 131_072,
+      vision: false,
+      reasoning: true,
+      reasoningOptions: ['Low', ' high ', 'xhigh', 'MAX', 'high'],
+      reasoningEffort: 'XHIGH',
+    }),
+  ).item
+  assert.deepEqual(created.reasoningOptions, ['low', 'high', 'xhigh', 'max'])
+  assert.equal(created.reasoningEffort, 'xhigh')
+
+  let targets = dataOf(await read(app, '/api/v1/studio/targets?kind=model')).items
+  let target = targets.find((item: any) => item.id === created.id)
+  assert.ok(target)
+  assert.deepEqual(target.models[0].reasoningOptions, ['low', 'high', 'xhigh', 'max'])
+
+  const updated = dataOf(
+    await write(app, 'PATCH', `/api/v1/studio/models/${created.id}`, {
+      expectedVersion: 1,
+      reasoningOptions: ['minimal', 'low', 'max'],
+      reasoningEffort: 'max',
+    }),
+  ).item
+  assert.equal(updated.version, 2)
+  assert.deepEqual(updated.reasoningOptions, ['minimal', 'low', 'max'])
+  assert.equal(updated.reasoningEffort, 'max')
+
+  targets = dataOf(await read(app, '/api/v1/studio/targets?kind=model')).items
+  target = targets.find((item: any) => item.id === created.id)
+  assert.deepEqual(target.models[0].reasoningOptions, ['minimal', 'low', 'max'])
+
+  for (const payload of [
+    {
+      providerId: provider.id,
+      code: 'bad-default',
+      name: 'Bad default',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: true,
+      reasoningOptions: ['low', 'high'],
+      reasoningEffort: 'max',
+    },
+    {
+      providerId: provider.id,
+      code: 'bad-token',
+      name: 'Bad token',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: true,
+      reasoningOptions: ['low', 'bad value'],
+    },
+    {
+      providerId: provider.id,
+      code: 'only-auto',
+      name: 'Only auto',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: true,
+      reasoningOptions: ['auto'],
+    },
+    {
+      providerId: provider.id,
+      code: 'fixed-with-options',
+      name: 'Fixed with options',
+      contextWindow: 8192,
+      vision: false,
+      reasoning: false,
+      reasoningOptions: ['high'],
+    },
+  ]) {
+    const rejected = await write(app, 'POST', '/api/v1/studio/models', payload)
+    assert.equal(rejected.statusCode, 400, rejected.body)
+  }
+
+  const removingDefault = await write(app, 'PATCH', `/api/v1/studio/models/${created.id}`, {
+    expectedVersion: 2,
+    reasoningOptions: ['minimal', 'low'],
+  })
+  assert.equal(removingDefault.statusCode, 400, removingDefault.body)
+})
+
 test('reply submission rejects a disabled target model before creating a turn or generation', async (context) => {
   const root = makeTempDir('relay-studio-disabled-model-')
   const instance = await createTestApp(root)

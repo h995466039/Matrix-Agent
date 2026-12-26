@@ -73,6 +73,7 @@ import {
   subscribeTheme,
 } from './theme'
 import { parseStudioHash, studioHashFor } from './studioRoutes'
+import { normalizeReasoningEffortChoice } from './reasoning'
 import {
   contentDraftKeys,
   draftHasContent,
@@ -1260,9 +1261,7 @@ export class StudioStore {
         : 'thread'
     const reasoningRaw = typeof payload.reasoningEffort === 'string' ? payload.reasoningEffort : ''
     const reasoningEffort: DraftState['reasoningEffort'] =
-      reasoningRaw === 'low' || reasoningRaw === 'medium' || reasoningRaw === 'high'
-        ? reasoningRaw
-        : 'auto'
+      normalizeReasoningEffortChoice(reasoningRaw)
     const memberIds = new Set(members.map((member) => member.projectId))
     const rawProjectIds = Array.isArray(payload.projectIds) ? payload.projectIds : null
     const projectIds = rawProjectIds
@@ -1328,6 +1327,21 @@ export class StudioStore {
     const clientId = newClientKey('studio-client')
     const skillBindings = payloadSkillBindings(draft.skillBindings, body)
     const timing = draft.timing ?? 'auto'
+    const reasoningModel =
+      selectedModelId
+        ? target.models.find((model) => model.id === selectedModelId)
+        : target.kind === 'model'
+          ? (target.models.find((model) => model.id === target.defaultModelId) ??
+            target.models[0])
+          : undefined
+    const selectedReasoningOptions =
+      reasoningModel?.reasoningOptions ?? target.reasoningOptions ?? []
+    const reasoningEffort =
+      draft.reasoningEffort &&
+      draft.reasoningEffort !== 'auto' &&
+      selectedReasoningOptions.includes(draft.reasoningEffort)
+        ? draft.reasoningEffort
+        : undefined
     const input: StudioInput = {
       clientId,
       body,
@@ -1340,7 +1354,7 @@ export class StudioStore {
       timing,
       ...(timing === 'steer' && targetAttemptId ? { targetAttemptId } : {}),
       context: { mode: draft.contextMode },
-      ...(draft.reasoningEffort !== 'auto' ? { reasoningEffort: draft.reasoningEffort } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(skillBindings.length ? { skillBindings } : {}),
     }
     // clientId is generated per call; the idempotency key protects retries.

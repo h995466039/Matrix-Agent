@@ -384,9 +384,14 @@ const CONTEXT_CYCLE: Array<DraftState['contextMode']> = ['thread', 'latest', 'fr
 
 const REASONING_HINT: Record<string, string> = {
   auto: '按问题复杂度决定',
+  off: '关闭推理',
+  none: '不启用推理',
+  minimal: '最少思考',
   low: '简短问答',
   medium: '常规分析',
   high: '多步推演',
+  xhigh: '更深入的推演',
+  max: '最高推理强度',
 }
 
 const PERMISSION_ICON: Record<StudioSessionPermissionMode, LucideIcon> = {
@@ -2223,7 +2228,14 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   }
 
   const selectModel = (modelId: string) => {
-    actions.updateDraft(activeTab, { modelId })
+    const nextModel = models.find((model) => model.id === modelId)
+    const nextOptions = nextModel?.reasoningOptions ?? target?.reasoningOptions ?? []
+    const keepReasoning =
+      draft.reasoningEffort === 'auto' || nextOptions.includes(draft.reasoningEffort)
+    actions.updateDraft(activeTab, {
+      modelId,
+      ...(keepReasoning ? {} : { reasoningEffort: 'auto' }),
+    })
     setOpenMenu(null)
     focusTextarea()
   }
@@ -3446,9 +3458,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             松开以添加附件
           </div>
         ) : null}
-      </div>
 
-      <div className="underbar between conv-underbar">
+        <div className="underbar between conv-underbar">
         <div className="row conv-under-main">
           {!isDraft && permissionState && permissionMeta ? (
             <div
@@ -3781,8 +3792,9 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             </small>
           ) : null}
         </div>
-        <div className="row conv-under-hint">
-          <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
+          <div className="row conv-under-hint">
+            <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
+          </div>
         </div>
       </div>
       {imageViewer ? (

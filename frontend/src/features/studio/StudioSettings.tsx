@@ -34,6 +34,12 @@ import {
   type StudioBotTemplate,
 } from '../../api'
 import type { Locale, Project, StudioReasoningEffort } from '../../types'
+import {
+  DEFAULT_REASONING_OPTIONS,
+  formatReasoningOptions,
+  parseReasoningOptionsInput,
+  reasoningLabel,
+} from '../../studio/reasoning'
 
 function t(locale: Locale, zh: string, en: string): string {
   return locale === 'zh' ? zh : en
@@ -57,8 +63,6 @@ const BOT_TOOLS: Array<{ id: StudioBotTool; zh: string; en: string }> = [
   { id: 'preview', zh: '预览', en: 'Preview' },
   { id: 'write', zh: '写入', en: 'Write' },
 ]
-const REASONING_EFFORTS: StudioReasoningEffort[] = ['auto', 'low', 'medium', 'high']
-
 function protocolLabel(protocol: string): string {
   if (protocol === 'openai-compatible') return 'OpenAI compatible (Chat Completions)'
   if (protocol === 'openai-responses') return 'OpenAI Responses'
@@ -142,7 +146,23 @@ export function StudioSettings({
   const [modelContextWindow, setModelContextWindow] = useState('128000')
   const [modelVision, setModelVision] = useState(false)
   const [modelReasoning, setModelReasoning] = useState(true)
+  const [modelReasoningOptions, setModelReasoningOptions] = useState(
+    formatReasoningOptions(DEFAULT_REASONING_OPTIONS),
+  )
   const [modelReasoningEffort, setModelReasoningEffort] = useState<StudioReasoningEffort | ''>('auto')
+  const parsedModelReasoningOptions = parseReasoningOptionsInput(modelReasoningOptions)
+  const updateModelReasoningOptions = (next: string) => {
+    setModelReasoningOptions(next)
+    const parsed = parseReasoningOptionsInput(next)
+    if (
+      !parsed.error &&
+      modelReasoningEffort &&
+      modelReasoningEffort !== 'auto' &&
+      !parsed.options.includes(modelReasoningEffort)
+    ) {
+      setModelReasoningEffort('auto')
+    }
+  }
 
   // Profile form
   const [profileKind, setProfileKind] = useState<StudioProfileKind>('bot')
@@ -360,6 +380,26 @@ export function StudioSettings({
       setError(t(locale, '上下文窗口必须是正整数（token）。', 'Context window must be a positive integer (tokens).'))
       return
     }
+    const reasoningEffort = modelReasoningEffort.trim().toLowerCase() || 'auto'
+    if (modelReasoning) {
+      if (parsedModelReasoningOptions.error) {
+        setError(parsedModelReasoningOptions.error)
+        return
+      }
+      if (
+        reasoningEffort !== 'auto' &&
+        !parsedModelReasoningOptions.options.includes(reasoningEffort)
+      ) {
+        setError(
+          t(
+            locale,
+            '默认推理强度必须属于可用推理档位；请重新选择或设为自动。',
+            'Default reasoning effort must be one of the configured reasoning options.',
+          ),
+        )
+        return
+      }
+    }
     void run('model-create', async () => {
       await createStudioModel({
         providerId,
@@ -368,7 +408,12 @@ export function StudioSettings({
         contextWindow,
         vision: modelVision,
         reasoning: modelReasoning,
-        ...(modelReasoning && modelReasoningEffort ? { reasoningEffort: modelReasoningEffort } : {}),
+        ...(modelReasoning
+          ? {
+              reasoningOptions: parsedModelReasoningOptions.options,
+              reasoningEffort,
+            }
+          : {}),
         enabled: true,
       }, newClientKey('studio-model'))
       setModelCode('')
@@ -376,6 +421,7 @@ export function StudioSettings({
       setModelContextWindow('128000')
       setModelVision(false)
       setModelReasoning(true)
+      setModelReasoningOptions(formatReasoningOptions(DEFAULT_REASONING_OPTIONS))
       setModelReasoningEffort('auto')
       await afterMutation()
       setNotice(t(locale, '模型已登记。', 'Model declared.'))
@@ -833,15 +879,34 @@ export function StudioSettings({
             />
           </label>
           <label className="v5-field">
+            <span>{t(locale, '可用推理强度（逗号分隔）', 'Reasoning options (comma separated)')}</span>
+            <input
+              type="text"
+              value={modelReasoningOptions}
+              maxLength={512}
+              disabled={!!busy || !modelReasoning}
+              placeholder="low, medium, high, xhigh, max"
+              onChange={(event) => updateModelReasoningOptions(event.target.value)}
+              data-testid="studio-model-reasoning-options"
+            />
+            {modelReasoning && parsedModelReasoningOptions.error ? (
+              <small className="studio-settings-field-error" role="alert">
+                {parsedModelReasoningOptions.error}
+              </small>
+            ) : null}
+          </label>
+          <label className="v5-field">
             <span>{t(locale, '默认推理强度', 'Default reasoning effort')}</span>
             <select
               value={modelReasoningEffort}
               disabled={!!busy || !modelReasoning}
               onChange={(event) => setModelReasoningEffort(event.target.value as StudioReasoningEffort | '')}
+              data-testid="studio-model-reasoning-effort"
             >
               <option value="">{t(locale, '未设置', 'Unset')}</option>
-              {REASONING_EFFORTS.map((effort) => (
-                <option key={effort} value={effort}>{effort}</option>
+              <option value="auto">{t(locale, '自动', 'Auto')}</option>
+              {parsedModelReasoningOptions.options.map((effort) => (
+                <option key={effort} value={effort}>{reasoningLabel(effort)} ({effort})</option>
               ))}
             </select>
           </label>
@@ -926,6 +991,15 @@ export function StudioSettings({
               <span>{t(locale, `上下文 ${formatTokens(model.contextWindow)} tokens`, `Context ${formatTokens(model.contextWindow)} tokens`)}</span>
               <span>{t(locale, `图文：${boolLabel(model.vision, locale)}`, `Vision: ${boolLabel(model.vision, locale)}`)}</span>
               <span>{t(locale, `推理：${boolLabel(model.reasoning, locale)}`, `Reasoning: ${boolLabel(model.reasoning, locale)}`)}</span>
+              {model.reasoning ? (
+                <span>
+                  {t(
+                    locale,
+                    `可用档位：${formatReasoningOptions(model.reasoningOptions)}`,
+                    `Options: ${formatReasoningOptions(model.reasoningOptions)}`,
+                  )}
+                </span>
+              ) : null}
               {model.reasoningEffort ? (
                 <span>{t(locale, `默认强度：${model.reasoningEffort}`, `Default effort: ${model.reasoningEffort}`)}</span>
               ) : null}

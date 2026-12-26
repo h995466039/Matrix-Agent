@@ -5,6 +5,7 @@ import { nowIso, sha256 } from '../util.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { StudioRef } from '../types/studio.js'
 import type { RelayServices } from '../routes/types.js'
+import { REASONING_EFFORT_MAX_LENGTH, REASONING_EFFORT_PATTERN } from './reasoning.js'
 
 const targetKeySchema = z
   .object({
@@ -26,12 +27,20 @@ const contextSchema = z
   })
   .strict()
 
+const reasoningEffortSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(REASONING_EFFORT_MAX_LENGTH)
+  .transform((value) => value.toLowerCase())
+  .refine((value) => REASONING_EFFORT_PATTERN.test(value))
+
 const studioInputSchema = z
   .object({
     clientId: z.string().trim().min(1).max(200),
     body: z.string().max(40_000),
     target: selectedTargetSchema,
-    reasoningEffort: z.enum(['auto', 'low', 'medium', 'high']).optional(),
+    reasoningEffort: reasoningEffortSchema.optional(),
     projectIds: z.array(z.string().trim().min(1).max(128)).max(20).default([]),
     route: z.enum(['reply', 'task']),
     intent: z.enum(['auto', 'ask', 'inspect', 'plan']).optional(),
@@ -101,7 +110,7 @@ const contextEstimateSchema = z
         clientId: z.string().trim().min(1).max(200).optional(),
         body: z.string().max(40_000).optional(),
         target: selectedTargetSchema.optional(),
-        reasoningEffort: z.enum(['auto', 'low', 'medium', 'high']).optional(),
+        reasoningEffort: reasoningEffortSchema.optional(),
         projectIds: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
         route: z.enum(['reply', 'task']).optional(),
         intent: z.enum(['auto', 'ask', 'inspect', 'plan']).optional(),

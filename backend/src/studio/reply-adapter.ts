@@ -6,6 +6,7 @@ import type {
   StudioSessionPermissionMode,
   StudioUsage,
 } from '../types/studio.js'
+import { isReasoningEffortToken } from './reasoning.js'
 
 export interface ReplyAdapterAttachment {
   id: string
@@ -187,7 +188,7 @@ function imageDataUrl(attachment: ReplyAdapterAttachment): string {
 function normalizeReasoningEffort(request: ReplyAdapterRequest): StudioReasoningEffort | null {
   const effort = request.reasoningEffort
   if (effort === undefined || effort === null || effort === 'auto') return null
-  if (effort !== 'low' && effort !== 'medium' && effort !== 'high') {
+  if (!isReasoningEffortToken(effort)) {
     throw new ReplyAdapterError('INVALID_REQUEST', '不支持的推理强度。', false)
   }
   const options = request.model.reasoningOptions

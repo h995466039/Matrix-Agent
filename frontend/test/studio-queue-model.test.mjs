@@ -61,6 +61,15 @@ test('queue persists per tab, drops malformed data and recovers pending sends sa
   assert.equal(normalizeFollowUpQueue(null).items.length, 0)
   assert.notEqual(serializeFollowUpQueues({ empty: emptyFollowUpQueue() }), '')
   assert.equal(serializeFollowUpQueues({ empty: emptyFollowUpQueue() }), '{}')
+
+  const customReasoning = normalizeFollowUpQueue({
+    items: [
+      item('x', 'custom effort', { reasoningEffort: 'XHIGH' }),
+      item('y', 'invalid effort', { reasoningEffort: 'bad value' }),
+    ],
+  })
+  assert.equal(customReasoning.items[0].reasoningEffort, 'xhigh')
+  assert.equal(customReasoning.items[1].reasoningEffort, undefined)
 })
 
 test('queue supports enqueue, edit, remove, reorder and binding cleanup', () => {

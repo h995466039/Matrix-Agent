@@ -137,6 +137,8 @@ async function setupProviderModel(
     contextWindow?: number
     vision?: boolean
     reasoning?: boolean
+    reasoningOptions?: string[]
+    reasoningEffort?: string
     apiKey?: string
   },
 ): Promise<{ modelId: string; apiKey: string; endpoint: string }> {
@@ -167,6 +169,8 @@ async function setupProviderModel(
         contextWindow: options.contextWindow ?? 8192,
         vision: options.vision ?? false,
         reasoning: options.reasoning ?? false,
+        ...(options.reasoningOptions ? { reasoningOptions: options.reasoningOptions } : {}),
+        ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
       },
     }),
   ).item
@@ -1292,6 +1296,72 @@ test('default worker failure redaction, redirect rejection, timeout, cancellatio
   assert.equal(timedOut.generation.error.retryable, true)
   assert.equal(timedOut.generation.state, 'failed')
   assert.ok(Date.now() - timeoutStart < 2_000)
+})
+
+test('default worker forwards custom model reasoning options verbatim', async (context) => {
+  const server = await startServer(context, async (_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    response.write('data: {"choices":[{"delta":{"content":"已收到"}}]}\n\n')
+    response.write(
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4}}\n\n',
+    )
+    response.write('data: [DONE]\n\n')
+    response.end()
+  })
+  const root = makeTempDir('relay-studio-gen-custom-reasoning-')
+  const instance = await createTestApp(root)
+  context.after(instance.close)
+  const { app } = instance
+  const { modelId } = await setupProviderModel(app, context, server, {
+    code: 'custom-reasoning-model',
+    contextWindow: 8192,
+    reasoning: true,
+    reasoningOptions: ['low', 'high', 'xhigh', 'max'],
+    reasoningEffort: 'high',
+  })
+  const target = { kind: 'model', id: modelId, version: 1 }
+  const conversationId = await createConversation(app)
+
+  const accepted = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversationId}/inputs`,
+    headers: { 'idempotency-key': key('custom-reasoning') },
+    payload: {
+      expectedConversationRevision: 0,
+      input: {
+        clientId: 'custom-reasoning-1',
+        body: '深入分析一下',
+        target,
+        reasoningEffort: 'XHIGH',
+        route: 'reply',
+        projectIds: [],
+      },
+    },
+  })
+  assert.equal(accepted.statusCode, 202, accepted.body)
+  const result = await waitReceiptState(app, conversationId, 'custom-reasoning-1', ['completed'])
+  assert.equal(result.generation.state, 'completed')
+  assert.equal(server.requests.length, 1)
+  assert.equal(server.requests[0]?.body.reasoning_effort, 'xhigh')
+
+  const unsupported = await app.inject({
+    method: 'POST',
+    url: `/api/v1/studio/conversations/${conversationId}/inputs`,
+    headers: { 'idempotency-key': key('custom-reasoning-bad') },
+    payload: {
+      expectedConversationRevision: result.generation.conversationRevision ?? 1,
+      input: {
+        clientId: 'custom-reasoning-2',
+        body: '不应发送',
+        target,
+        reasoningEffort: 'medium',
+        route: 'reply',
+        projectIds: [],
+      },
+    },
+  })
+  assert.equal(unsupported.statusCode, 422, unsupported.body)
+  assert.equal(unsupported.json().error.code, 'CAPABILITY_UNSUPPORTED')
 })
 
 test('worker restart recovery marks leftover streaming generations interrupted and preserves partial output', async (context) => {

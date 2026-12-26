@@ -53,6 +53,10 @@ import {
 import { StudioSettings } from './StudioSettings'
 import { StudioP1Panel } from './p1/StudioP1Panels'
 import { StudioP2Panel } from './p2/StudioP2Panels'
+import {
+  normalizeReasoningEffortToken,
+  reasoningLabel as reasoningEffortLabel,
+} from '../../studio/reasoning'
 import './studio.css'
 
 function t(locale: Locale, zh: string, en: string): string {
@@ -72,7 +76,6 @@ const USER_INPUT_STATES = new Set<UserInput['state']>([
   'canceled',
   'unknown',
 ])
-const REASONING_ORDER: StudioReasoningEffort[] = ['low', 'medium', 'high']
 const STUDIO_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_STUDIO_IMAGES = 4
 const MAX_STUDIO_IMAGE_BYTES = 8 * 1024 * 1024
@@ -113,13 +116,9 @@ function readStudioDraft(conversationId?: string): StudioPersistedDraft | null {
     }
     if (typeof record.targetKey === 'string' && record.targetKey.trim()) draft.targetKey = record.targetKey
     if (typeof record.taskTargetKey === 'string' && record.taskTargetKey.trim()) draft.taskTargetKey = record.taskTargetKey
-    if (
-      record.reasoningEffort === 'auto' ||
-      record.reasoningEffort === 'low' ||
-      record.reasoningEffort === 'medium' ||
-      record.reasoningEffort === 'high'
-    ) {
-      draft.reasoningEffort = record.reasoningEffort
+    const storedReasoningEffort = normalizeReasoningEffortToken(record.reasoningEffort)
+    if (storedReasoningEffort) {
+      draft.reasoningEffort = storedReasoningEffort
     }
     if (record.route === 'reply' || record.route === 'task') draft.route = record.route
     const projectIds = storedStringList(record.projectIds)
@@ -185,8 +184,14 @@ function reasoningChoicesOf(target: StudioTarget | null): StudioReasoningEffort[
     ? target.models.find((model) => model.id === target.defaultModelId)
     : target.models[0]
   const raw = descriptor?.reasoningOptions ?? target.reasoningOptions ?? []
-  const supported = Array.isArray(raw) ? raw.filter((item) => REASONING_ORDER.includes(item)) : []
-  return REASONING_ORDER.filter((effort) => supported.includes(effort))
+  if (!Array.isArray(raw)) return []
+  const choices: StudioReasoningEffort[] = []
+  for (const entry of raw) {
+    const token = normalizeReasoningEffortToken(entry)
+    if (!token || token === 'auto' || choices.includes(token)) continue
+    choices.push(token)
+  }
+  return choices
 }
 
 function targetSupportsImages(target: StudioTarget | null): boolean {
@@ -207,10 +212,9 @@ function composeInfoOf(target: StudioTarget | null): ComposeTargetInfo {
 }
 
 function reasoningLabel(effort: StudioReasoningEffort, locale: Locale): string {
-  if (effort === 'low') return t(locale, '低', 'Low')
-  if (effort === 'medium') return t(locale, '中', 'Medium')
-  if (effort === 'high') return t(locale, '高', 'High')
-  return t(locale, '自动', 'Auto')
+  if (effort === 'auto') return t(locale, '自动', 'Auto')
+  const label = reasoningEffortLabel(effort)
+  return label === effort ? effort : t(locale, label, effort)
 }
 
 function formatImageBytes(bytes: number): string {

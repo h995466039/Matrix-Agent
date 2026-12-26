@@ -148,9 +148,14 @@ export const CONTEXT_HINT: Record<string, string> = {
 
 export const REASONING_LABEL: Record<string, string> = {
   auto: '自动',
+  off: '关闭',
+  none: '不推理',
+  minimal: '极低',
   low: '低',
   medium: '中',
   high: '高',
+  xhigh: '极高',
+  max: '最大',
 }
 
 export const VIEW_META: Record<StudioConversationView, { label: string; hint: string }> = {

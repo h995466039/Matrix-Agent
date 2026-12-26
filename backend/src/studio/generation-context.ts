@@ -6,6 +6,11 @@ import type { StudioReasoningEffort } from '../types/studio.js'
 import type { ReplyAdapterAttachment, ReplyAdapterHistoryEntry } from './reply-adapter.js'
 import { OPENCODE_GO_MODEL_ID, OPENCODE_GO_REASONING_OPTIONS } from './opencode-go-adapter.js'
 import {
+  DEFAULT_REASONING_OPTIONS,
+  isReasoningEffortToken,
+  sanitizeReasoningOptions,
+} from './reasoning.js'
+import {
   buildBodyWithInlineTextAttachments,
   isExecutableFilename,
   isTextAttachmentMime,
@@ -16,7 +21,6 @@ import {
 } from './attachments.js'
 import type { GenerationRow, TurnRow } from './rows.js'
 
-const REASONING_OPTIONS: StudioReasoningEffort[] = ['auto', 'low', 'medium', 'high']
 const VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_HISTORY_IMAGES_PER_TURN = 4
 const MAX_HISTORY_IMAGES_TOTAL = 8
@@ -86,6 +90,7 @@ interface StoredLimits {
   contextWindow?: unknown
   vision?: unknown
   reasoning?: unknown
+  reasoningOptions?: unknown
   mimeTypes?: unknown
   maxBytes?: unknown
   [key: string]: unknown
@@ -251,19 +256,24 @@ export function resolveGenerationModel(
   const reasoningSupported =
     limits.reasoning === true ||
     (limits.reasoning === undefined && row?.provider === 'fixture')
-  let reasoningOptions = Array.isArray(descriptor?.reasoningOptions)
-    ? descriptor.reasoningOptions.filter(
-        (entry): entry is StudioReasoningEffort =>
-          typeof entry === 'string' && (REASONING_OPTIONS as string[]).includes(entry),
-      )
-    : Array.isArray(snapshot.reasoningOptions)
-      ? snapshot.reasoningOptions.filter(
-          (entry): entry is StudioReasoningEffort =>
-            typeof entry === 'string' && (REASONING_OPTIONS as string[]).includes(entry),
-        )
-      : reasoningSupported
-        ? [...REASONING_OPTIONS]
-        : []
+  const descriptorOptions = Array.isArray(descriptor?.reasoningOptions)
+    ? sanitizeReasoningOptions(descriptor.reasoningOptions)
+    : null
+  const snapshotOptions = Array.isArray(snapshot.reasoningOptions)
+    ? sanitizeReasoningOptions(snapshot.reasoningOptions)
+    : null
+  const storedOptions = Array.isArray(limits.reasoningOptions)
+    ? sanitizeReasoningOptions(limits.reasoningOptions)
+    : null
+  let reasoningOptions = descriptorOptions
+    ? descriptorOptions
+    : snapshotOptions
+      ? snapshotOptions
+      : storedOptions && storedOptions.length > 0
+        ? storedOptions
+        : reasoningSupported
+          ? [...DEFAULT_REASONING_OPTIONS]
+          : []
   let isFixture = row
     ? row.provider === 'fixture' || String(row.endpoint_ref ?? '').startsWith('fixture://')
     : modelId === 'mdl-chat' || modelId === 'mdl-vision'
@@ -351,7 +361,7 @@ function resolveReasoningEffort(
   const raw = snapshot.reasoningEffort
   if (raw === undefined || raw === null || raw === '') return null
   if (raw === 'auto') return 'auto'
-  if (raw !== 'low' && raw !== 'medium' && raw !== 'high') {
+  if (!isReasoningEffortToken(raw)) {
     throw new StudioGenerationFailure('VALIDATION_ERROR', '推理强度不合法。', false)
   }
   if (!model.reasoningOptions.includes(raw)) {

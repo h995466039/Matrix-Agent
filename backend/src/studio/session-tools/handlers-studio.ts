@@ -1045,7 +1045,10 @@ export const studioTools: StudioToolSpec[] = [
             minItems: 1,
             maxItems: 20,
           }),
-          reasoningEffort: E(['auto', 'low', 'medium', 'high'], '推理强度。'),
+          reasoningEffort: S(
+            '推理强度；可用 auto 或模型配置的档位（例如 minimal / low / medium / high / xhigh / max 或自定义 token）。',
+            { minLength: 1, maxLength: 32, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$' },
+          ),
         },
         ['target', 'body'],
       ),

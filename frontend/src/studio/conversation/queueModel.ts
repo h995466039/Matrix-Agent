@@ -10,7 +10,7 @@ export interface QueuedFollowUp {
   createdAt: number
   targetKey?: string | null
   modelId?: string | null
-  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high'
+  reasoningEffort?: string
   intent?: 'auto' | 'ask' | 'inspect' | 'plan'
   projectIds?: string[]
   contextMode?: 'thread' | 'latest' | 'fresh' | 'anchor'
@@ -45,6 +45,15 @@ export function emptyFollowUpQueue(): FollowUpQueueState {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+const REASONING_EFFORT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/
+
+function normalizeQueuedReasoningEffort(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const token = value.trim().toLowerCase()
+  if (!token || token.length > 32 || !REASONING_EFFORT_PATTERN.test(token)) return undefined
+  return token
 }
 
 function normalizeSkillBindings(value: unknown): QueuedFollowUp['skillBindings'] {
@@ -94,13 +103,9 @@ function normalizeItem(value: unknown): QueuedFollowUp | null {
   if (typeof value.modelId === 'string' || value.modelId === null) {
     item.modelId = value.modelId
   }
-  if (
-    value.reasoningEffort === 'auto' ||
-    value.reasoningEffort === 'low' ||
-    value.reasoningEffort === 'medium' ||
-    value.reasoningEffort === 'high'
-  ) {
-    item.reasoningEffort = value.reasoningEffort
+  const reasoningEffort = normalizeQueuedReasoningEffort(value.reasoningEffort)
+  if (reasoningEffort) {
+    item.reasoningEffort = reasoningEffort
   }
   if (
     value.intent === 'auto' ||

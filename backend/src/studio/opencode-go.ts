@@ -35,6 +35,7 @@ export const OPENCODE_GO_LOCKED_MODEL_FIELDS = [
   'contextWindow',
   'vision',
   'reasoning',
+  'reasoningOptions',
   'reasoningEffort',
 ] as const
 

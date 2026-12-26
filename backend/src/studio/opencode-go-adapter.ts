@@ -46,10 +46,18 @@ const OPENCODE_GO_MODEL_VARIANTS: Record<'low' | 'medium' | 'high', string> = {
   high: 'max',
 }
 
+function isOpencodeGoVariant(
+  effort: StudioReasoningEffort | null | undefined,
+): effort is keyof typeof OPENCODE_GO_MODEL_VARIANTS {
+  return effort === 'low' || effort === 'medium' || effort === 'high'
+}
+
 function opencodeGoModelRefFor(effort: StudioReasoningEffort | null | undefined): string {
   if (effort === undefined || effort === null || effort === 'auto') return OPENCODE_GO_MODEL_REF
-  const variant = OPENCODE_GO_MODEL_VARIANTS[effort]
-  return `${OPENCODE_GO_MODEL_REF}#${variant}`
+  if (!isOpencodeGoVariant(effort)) {
+    throw new ReplyAdapterError('INVALID_REQUEST', '不支持的推理强度。', false)
+  }
+  return `${OPENCODE_GO_MODEL_REF}#${OPENCODE_GO_MODEL_VARIANTS[effort]}`
 }
 
 function buildOpencodeGoArgs(modelRef: string): string[] {
@@ -652,9 +660,7 @@ function preparePrompt(request: ReplyAdapterRequest): PreparedPrompt {
     effort !== undefined &&
     effort !== null &&
     effort !== 'auto' &&
-    effort !== 'low' &&
-    effort !== 'medium' &&
-    effort !== 'high'
+    !isOpencodeGoVariant(effort)
   ) {
     throw new ReplyAdapterError('INVALID_REQUEST', '不支持的推理强度。', false)
   }

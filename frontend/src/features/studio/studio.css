@@ -1565,3 +1565,9 @@
 @media (prefers-reduced-motion: reduce) {
   .v5-shell[data-nav-collapsed] > .v5-sidebar { transition: none; }
 }
+
+.studio-settings-field-error {
+  color: var(--warn);
+  font-size: 11.5px;
+  line-height: 1.45;
+}

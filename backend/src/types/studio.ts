@@ -79,7 +79,12 @@ export interface StudioToolCallPayload {
 }
 export type StudioIntent = 'auto' | 'ask' | 'inspect' | 'plan'
 export type StudioReplyIntent = 'ask' | 'plan'
-export type StudioReasoningEffort = 'auto' | 'low' | 'medium' | 'high'
+/**
+ * Provider-defined reasoning effort token. `auto` is the UI sentinel meaning
+ * "omit the provider override"; models may expose any normalized token such as
+ * `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or custom provider values.
+ */
+export type StudioReasoningEffort = string
 export type StudioTiming = 'auto' | 'after_turn' | 'steer'
 export type StudioContextMode = 'thread' | 'latest' | 'fresh' | 'anchor'
 

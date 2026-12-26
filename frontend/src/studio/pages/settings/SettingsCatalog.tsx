@@ -89,6 +89,12 @@ import {
   isSupportedProviderProtocol,
   providerProtocolLabel,
 } from '../../providerProtocol'
+import {
+  DEFAULT_REASONING_OPTIONS,
+  formatReasoningOptions,
+  parseReasoningOptionsInput,
+  reasoningLabel,
+} from '../../reasoning'
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
@@ -126,13 +132,6 @@ const PROTOCOL_OPTIONS: Array<{ value: StudioProviderProtocol; label: string }> 
 const CREDENTIAL_REF_RE = /^env:MATRIX_STUDIO_KEY_([A-Z0-9_]+)$/
 const KEY_ENV_PREFIX = 'env:MATRIX_STUDIO_KEY_'
 const KEY_ENV_VAR_PREFIX = 'MATRIX_STUDIO_KEY_'
-
-const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string }> = [
-  { value: 'auto', label: '自动' },
-  { value: 'low', label: '低' },
-  { value: 'medium', label: '中' },
-  { value: 'high', label: '高' },
-]
 
 function templateLabel(template?: string | null): string {
   return TEMPLATE_OPTIONS.find((item) => item.value === template)?.label ?? template ?? '空白'
@@ -1840,8 +1839,24 @@ export function ModelsSettings() {
   const [fContextWindow, setFContextWindow] = useState('128000')
   const [fVision, setFVision] = useState(false)
   const [fReasoning, setFReasoning] = useState(true)
+  const [fReasoningOptions, setFReasoningOptions] = useState(
+    formatReasoningOptions(DEFAULT_REASONING_OPTIONS),
+  )
   const [fEffort, setFEffort] = useState<ReasoningEffort>('auto')
   const [fEnabled, setFEnabled] = useState(true)
+  const parsedReasoningOptions = useMemo(
+    () => parseReasoningOptionsInput(fReasoningOptions),
+    [fReasoningOptions],
+  )
+  const fEffortChoices = parsedReasoningOptions.error ? [] : parsedReasoningOptions.options
+  const fEffortValue = fEffort === 'auto' || fEffortChoices.includes(fEffort) ? fEffort : 'auto'
+  const updateReasoningOptions = (next: string) => {
+    setFReasoningOptions(next)
+    const parsed = parseReasoningOptionsInput(next)
+    if (!parsed.error && fEffort !== 'auto' && !parsed.options.includes(fEffort)) {
+      setFEffort('auto')
+    }
+  }
   const keys = useIdempotencyKey('studio-model')
   const { guard } = useSettingsGuard()
   useSettingsDirtySource('model-editor', '模型编辑', formDirty)
@@ -1915,12 +1930,18 @@ export function ModelsSettings() {
     setFContextWindow('128000')
     setFVision(false)
     setFReasoning(true)
+    setFReasoningOptions(formatReasoningOptions(DEFAULT_REASONING_OPTIONS))
     setFEffort('auto')
     setFEnabled(true)
     setFormDirty(false)
   }
 
   const openEdit = (model: StudioCatalogModelItem) => {
+    const optionsText = formatReasoningOptions(
+      model.reasoningOptions ?? DEFAULT_REASONING_OPTIONS,
+    )
+    const parsed = parseReasoningOptionsInput(optionsText)
+    const currentEffort = model.reasoningEffort ?? 'auto'
     setEditing(model.id)
     setFormError('')
     setActionError('')
@@ -1930,7 +1951,12 @@ export function ModelsSettings() {
     setFContextWindow(String(model.contextWindow))
     setFVision(model.vision)
     setFReasoning(model.reasoning)
-    setFEffort((model.reasoningEffort as ReasoningEffort | null | undefined) ?? 'auto')
+    setFReasoningOptions(optionsText)
+    setFEffort(
+      currentEffort === 'auto' || (!parsed.error && parsed.options.includes(currentEffort))
+        ? currentEffort
+        : 'auto',
+    )
     setFEnabled(model.enabled)
     setFormDirty(false)
   }
@@ -2000,6 +2026,22 @@ export function ModelsSettings() {
       setFormError('上下文窗口必须是正整数（单位 token）。')
       return
     }
+    let reasoningOptions: string[] = []
+    let reasoningEffort: ReasoningEffort | null = null
+    if (fReasoning) {
+      const parsed = parseReasoningOptionsInput(fReasoningOptions)
+      if (parsed.error) {
+        setFormError(parsed.error)
+        return
+      }
+      reasoningOptions = parsed.options
+      const effort = fEffort.trim().toLowerCase() || 'auto'
+      if (effort !== 'auto' && !reasoningOptions.includes(effort)) {
+        setFormError('默认推理强度必须属于可用推理档位；请重新选择或将其设为自动。')
+        return
+      }
+      reasoningEffort = effort
+    }
     setBusy('save')
     setFormError('')
     try {
@@ -2011,7 +2053,7 @@ export function ModelsSettings() {
           contextWindow,
           vision: fVision,
           reasoning: fReasoning,
-          ...(fReasoning ? { reasoningEffort: fEffort } : {}),
+          ...(fReasoning ? { reasoningOptions, reasoningEffort } : {}),
           enabled: fEnabled,
         }
         const result = await createStudioModel(payload, keys.keyFor(JSON.stringify(payload)))
@@ -2028,7 +2070,8 @@ export function ModelsSettings() {
           contextWindow,
           vision: fVision,
           reasoning: fReasoning,
-          reasoningEffort: fReasoning ? fEffort : null,
+          reasoningOptions: fReasoning ? reasoningOptions : [],
+          reasoningEffort: fReasoning ? reasoningEffort : null,
         }
         const result = await updateStudioModel(
           target.id,
@@ -2401,6 +2444,27 @@ export function ModelsSettings() {
                   />
                 </label>
               </div>
+              {fReasoning ? (
+                <label className="cat-field">
+                  <span>可用推理强度（逗号分隔）</span>
+                  <input
+                    value={fReasoningOptions}
+                    onChange={(event) => updateReasoningOptions(event.target.value)}
+                    placeholder="low, medium, high, xhigh, max"
+                    disabled={busy === 'save'}
+                    aria-invalid={Boolean(parsedReasoningOptions.error)}
+                    data-testid="studio-model-reasoning-options"
+                  />
+                  <small>
+                    填写该模型支持的档位值，发送时原样传给供应商；例如 minimal、low、medium、high、xhigh、max 或自定义 token。auto 始终可选，无需填写。
+                  </small>
+                  {parsedReasoningOptions.error ? (
+                    <small className="cat-field-error" role="alert">
+                      {parsedReasoningOptions.error}
+                    </small>
+                  ) : null}
+                </label>
+              ) : null}
               <div className="page-inline-checks">
                 <label className="cat-check">
                   <input
@@ -2432,13 +2496,17 @@ export function ModelsSettings() {
                 <label className="cat-field page-inline-field">
                   <span>默认推理强度</span>
                   <select
-                    value={fEffort}
+                    value={fEffortValue}
                     onChange={(event) => setFEffort(event.target.value as ReasoningEffort)}
                     disabled={!fReasoning || busy === 'save'}
+                    data-testid="studio-model-reasoning-effort"
                   >
-                    {EFFORT_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
+                    <option value="auto">{reasoningLabel('auto')}</option>
+                    {fEffortChoices.map((option) => (
+                      <option key={option} value={option}>
+                        {reasoningLabel(option) === option
+                          ? option
+                          : `${reasoningLabel(option)} (${option})`}
                       </option>
                     ))}
                   </select>
@@ -2591,7 +2659,11 @@ export function ModelsSettings() {
                     <span className="pp-key">推理强度</span>
                     <div className="flex">
                       {selectedModel.reasoning
-                        ? `可调推理${selectedModel.reasoningEffort ? ` · ${selectedModel.reasoningEffort}` : ''}`
+                        ? `可调推理 · 可用档位 ${formatReasoningOptions(selectedModel.reasoningOptions)}${
+                            selectedModel.reasoningEffort
+                              ? ` · 默认 ${selectedModel.reasoningEffort}`
+                              : ''
+                          }`
                         : '固定推理'}
                     </div>
                   </div>
