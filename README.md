@@ -1,126 +1,202 @@
-# Matrix Agent / Matrix Studio — 0.2.0 候选版用户指南
+<p align="center">
+  <img src="frontend/public/matrix-agent-mark.svg" width="88" height="88" alt="Matrix Agent" />
+</p>
 
-> **当前版本：0.2.0 候选版（面向试用开发者）**。完整说明见 [Matrix Studio 0.2.0 候选版用户指南](docs/STUDIO_RELEASE.zh-CN.md)。当前不是全功能正式版，暂不承诺代码签名、全部功能可用或所有引擎/供应商组合。
->
-> **产品价值**：Matrix Studio（桌面程序名 Matrix Agent）是本地优先的多项目 AI 协作工作台——接入本机 Git 仓库，用真实模型对话，让 PI/DSH 先只读规划、经授权后在隔离 worktree 修改并留下完整文件证据；签收只冻结交付记录，不会替你合并或推送。
->
-> **禁令（不做）**：**不做移动端，不做移动端校验**。不开发移动端 App、移动端专用页面或专门适配，不把真机、模拟器或移动端视口/响应式专项验收纳入实现与校验范围；仅维护桌面端（Windows 优先）与本地控制面。桌面窗口窄宽度布局不等同于移动端支持。
+<h1 align="center">Matrix Agent / Matrix Studio</h1>
 
-**多项目多 Agent 协作（P0，SQLite schema v31）**
+<p align="center">
+  本地优先的多项目 AI 协作工作台 —— 把真实模型、多 Agent、隔离 worktree 与可核验交付放进同一个桌面应用。
+</p>
 
-在保留 V5 会话/Studio 既有能力的前提下，新增本地优先的多项目、多仓库、多 Agent 协作工作台闭环：Agent Runtime 目录（PI/DSH/OpenCode/Claude/Codex/Gemini 与自定义 CLI 探测、模型、Profile）、一等 Agent Session（chat/terminal 双形态、消息幂等/排队/steer、等待/停止/重启、独立 Session Control Token 与 `/studio/agent-control/*` 隔离；pi/claude/opencode/dsh/gemini 支持非交互 turn 模式与会话恢复，terminal 与 PTY 回退保留）、Workspace 1:N 受控工作树与 Fleet 舰队总览、Collab Run/Task/Message/Dispatch（session/spawn）/Worker/Gate 与长轮询收件箱（agent-control 消息支持 `wait` 等待目标会话处理完成；dispatch `autoSettle` 持久化）、工作区作用域内嵌 Chromium 运行时（固定版本 manifest 含真实 SHA-256/size、缓存/内置/镜像/本地 archive 校验安装、显式系统降级、可访问性快照与 `@eN` 引用、P0 动作集 + P1 设备/离线/请求头/媒体/storage/dialog/upload/download 动作、Profile/标注、Agent 共用、工作区浏览器工作台 UI）以及统一 `studio_events` + `GET /api/v1/studio/stream` SSE。Agent 事件与已结束会话转录按可配置保留期（`MATRIX_STUDIO_RETENTION_DAYS`，默认 7 天）在启动与维护周期清理。前端新增 `#/fleet`、`#/workspaces`、`#/agents`、`#/collab` 入口；CLI 新增 `matrix agents`、`matrix fleet`、`matrix collab`、`matrix browser`（agent 模式下自动使用 `MATRIX_AGENT_SESSION_ID`/`MATRIX_AGENT_TOKEN` 访问 agent-control 端点，不接触 operator token）。完整规格与验收见 [docs/SPEC.md](docs/SPEC.md)，CLI 用法见 [CLI 文档](docs/STUDIO_CLI.zh-CN.md)。
-托管 Chromium 可通过 `node scripts/fetch-chromium.mjs` 下载校验到缓存目录（默认官方 GCS，也可 `--mirror <base>` 使用镜像或 `--archive <zip>` 校验本地包；所有入口都校验 manifest 的 size/SHA-256），便携打包时若存在 `resources/chromium` 会一并复制并写入校验清单；也支持显式设置 `MATRIX_BROWSER_EXECUTABLE`；默认不会静默回退系统浏览器。真实模型端到端冒烟脚本：`npm run test:e2e:real-ai`（本地无 OpenAI 兼容代理时自动跳过），以及确定性 E2E：`npm run test:e2e:studio-agents-fleet`、`npm run test:e2e:studio-collab`、`npm run test:e2e:studio-chromium-browser`。
+<p align="center">
+  <strong>当前版本：0.2.0 候选版</strong> · Windows x64 优先 · Tauri 2 桌面壳 · Node.js 24.9+ · SQLite WAL
+</p>
 
-**3 步启动**
+---
 
-1. 将 Windows x64 便携 ZIP 解压到可写目录，双击 `Matrix Agent.exe`（需 WebView2 Runtime 与本机 Git，Node 与 `matrix` CLI 已内置；根目录 `matrix.cmd` 通过随包 Node 运行 CLI，未签名提示请按系统流程处理，不要绕过验证）。
-2. 外部 CLI 不内置：普通对话配置本机 OpenCode Go 登录或自有 OpenAI 协议 HTTP 供应商（Chat Completions 或 Responses），工程任务安装并登录 PI/DSH，或使用通过只读隔离探测的 OpenCode v2 CLI；设置页会提示缺失引擎并提供 OpenCode Go 安装/登录/PATH 指引。OpenCode v2 CLI 在 `--standalone debug agents` 验证有效只读权限（拒绝 edit/shell，仅允许 read/grep/glob/list）后可作为 Studio 工程引擎/Agent harness；v1 或未验证时仍拒绝并标记不可用。OpenCode Go 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` / `openai-responses`）的普通对话支持会话级权限与 `studio_*` 会话工具调用（新会话默认询问批准且可在设置 → 会话权限 调整全局默认；演示 fixture 模型仍纯文本）；仅 SSH 远程任务面板的独立白名单包含 `opencode`，该面板未并入本地 Studio 任务调度器。
-3. 新建会话按首次引导连接真实模型后发送；或先登记本地 Git 项目再发起只读调研/小工程任务。
+## 项目简介
 
-> **正式启动不进入演示模式**：全新数据目录不会预置演示模型、演示回复、演示角色或“演示模式”横幅。首次启动会默认种子化真实 HTTP 供应商 **Magpie OpenCode Go** 与模型 **DeepSeek V4.1 Flash（Magpie）**（OpenAI 兼容 `http://127.0.0.1:3425/v1`，远端模型 `opencode-go/deepseek-v4.1-flash`，上下文 1,000,000、支持图文与推理，内置本地代理默认 key），新空草稿自动选中并可直接对话。若停用或删除该默认模型，会话页会显示“连接你的第一个模型”引导：检测到本机 OpenCode CLI 时可一键选择本地 CLI 版 `DeepSeek V4.1 Flash`，也可进入“供应商”设置接入自己的 OpenAI 协议服务或从 Orca 导入已有配置。`RELAY_STUDIO_DEMO_CATALOG=1` 仅用于测试/演示显式启用旧 fixture 演示目录，正式启动不设置。
+Matrix Studio（桌面程序名 **Matrix Agent**）是一个本地优先的多项目、多仓库、多 Agent AI 协作工作台。
 
-> 一个已实测的真实案例：PI 在本地 Git 小仓只读规划，经授权后在隔离 worktree 修复 `slugify` 并补齐测试，交付完整文件证据；返工新增常量与断言后再次签收，源仓 HEAD 和原始缺陷保持不变。
->
-> 无免费内置真实模型；OpenCode Go 消耗本人账号额度，附件正文会发往云端；DSH 默认 `workspace-write` 但 Windows ACL 可能导致命令被拒且不会自动提权，详见 [DSH_RUNTIME.md](docs/DSH_RUNTIME.md)。工作台已接入真实 ConPTY/POSIX PTY 终端 + xterm、Monaco 工作区编辑器（文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化，以及按本机语言服务器可用的外部 LSP：Python/Java/Go/Rust/TypeScript/JavaScript 诊断/补全/悬停/转到定义）、基于系统 Edge/Chrome CDP 画布的内嵌浏览器（多标签、持久隔离 profile、元素摘录、Console/Network，仅按精确 origin 允许本地 dev server，拦截下载、4080、私网与元数据地址）以及系统 OpenSSH 的 SSH 工作台（严格 `known_hosts`、连接测试、远程终端/文件读写/Git worktree 增删查看/端口转发，不支持保存密码，管道模式非完整交互 PTY，SSH 工作树未接入本地任务调度执行代理）。对话支持 `@` 项目文件引用、`/` 命令与技能绑定、PNG/JPEG/WebP 图片粘贴/拖拽/选择上传与视觉模型纯图发送（Go 文本模型明确拒绝图片）、待发送缩略图与已发送图片时间线缩略图/图片查看器、图片标注（图钉/方框/说明，导出标注 PNG 并追加说明到输入框草稿，不自动发送）、视觉模型多轮图片历史上下文（每用户轮最多 4 张、历史总计最多 8 张，按模型 MIME/大小限制，过期/缺失历史图跳过）、全部模型路径（自定义 HTTP、fixture、OpenCode Go）的受控文本/代码附件内联（单文件 ≤128 KiB、总计 ≤256 KiB、仅受支持文本/代码 MIME、有效 UTF-8 且拒绝可执行文件；附件正文不写入时间线或后续历史）、生成中排队编辑/暂停/继续、任务 steer 与 ArrowUp 召回、对话分支与编辑并重发（创建独立新会话，不修改原会话；含附件时仍拒绝分支）；审批支持批准/拒绝 UI；Agent/Bot 档案请求答复写入真实 Studio 会话与回复轮次；自动化支持禁用、超时停止与删除活动运行保护；Diff 支持行内批注、Review 汇总与本地交接包（不自动推送或合并）；内嵌浏览器支持实时 screencast 画面与本地 dev 预览；OpenCode Go 支持 `low`/`medium`/`high` 推理强度并修复受控临时目录与 CLI TEMP 处理；第七阶段新增会话级权限、全局默认会话权限设置、跨会话待处理 AI 工具审批面板，以及 OpenCode Go 与支持工具调用的自定义 HTTP 真实模型（OpenAI Chat Completions 与 OpenAI Responses 双协议）的 AI 会话工具调用（默认询问批准，工具经批准后真实操作工作台；演示 fixture 模型仍保持纯文本）；当前源码的自定义 HTTP 供应商还支持 `openai-compatible` 与 `openai-responses` 双协议（设置 → 供应商可选，连接测试/探测/导入统一使用 `/models`，真实回复分别使用 `/chat/completions` 或 `/responses`）；`/models` 能力探测同时识别显式视觉元数据（含 `modalities`、`architecture.input_modalities`、`supports_images`、`capabilities.input.image` 等，显式 false 优先），元数据缺省时使用保守的模型族启发式（如 `gpt-4o/4.1/4.5/5/6`、`gemini-*`、`claude-3/4/5` 判为视觉，`deepseek/deepseek-v4-pro` 等文本族保持纯文本），模型页仍可手动编辑视觉开关；设置页「从 Orca 导入」只读扫描本机 Orca `profile-state.db`（本地 Git 项目、SSH 目标、Bot 档案、自动化任务）、`~/.config/opencode/opencode.json(c)`（自定义 OpenAI 协议供应商与 MCP 服务器）及 Orca 技能目录，展示候选与凭据环境变量要求，勾选后可改名/改 code 并一键导入（不修改 Orca；明文密钥不会导入，仅生成 `env:MATRIX_STUDIO_KEY_<NAME>` 引用并提示设置 `MATRIX_STUDIO_URL_<NAME>`/`MATRIX_STUDIO_KEY_<NAME>` 后重启；已存在项自动标记跳过；导入的 MCP 服务器、Bot 与自动化默认停用，需人工核对后启用）；桌面提供后台通知（含新出现的工具待审批提醒）、活动任务关闭保护与诊断。安全底座包含代理/operator 令牌分离、子进程环境过滤、日志脱敏与非回环强制 token。上述本地工具由能力位控制且仅供本地操作员使用，不是强权限沙箱；外部 MCP 服务器已支持受控的真实检测/同步/调用，项目测试/调试由 IDE 测试与调试链路提供（含内嵌 Node Inspector 调试面板），自动化预检与重试/失败事件已真实执行，空间独立 worktree 与回复会话真实 fork 已开放（第七阶段的本地 `studio_*` 工具桥不等同于外部 MCP 支持），预演不自动执行，升级前需备份完整 `data/`。
+接入本机 Git 仓库后，你可以：
 
-**第七阶段与后续增量能力（已包含在历史便携包 `agent-ide-11` 与 `agent-ide-12`；桌面多模态增强已包含在 `agent-ide-13`；从 Orca 自动识别与导入已包含在 `agent-ide-14`；插件市场、真实 MCP 客户端与 IDE 测试/调试链路已包含在 `agent-ide-15`；IDE 内嵌 Node 调试、扩展 Orca 迁移、OpenCode v2 工程引擎与自动化真实预检已包含在 `agent-ide-16`；外部 LSP、空间独立 worktree/fork、目标驱动真实执行、自动化重试/失败事件、Orca 迁移向导、MCP 会话池/资源与提示词已包含在 `agent-ide-17`；Java LSP（`jdtls`）、真实服务器兼容修复、自定义 RRULE 自动化与 SSE 实时刷新已包含在最新便携包 `agent-ide-18`）**
+- 用**真实模型**对话：支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 双协议、本机 OpenCode Go、多模态图片与文本/代码附件；
+- 让本机 **PI / DSH / OpenCode v2** 等工程引擎先**只读规划**，经你授权后在**隔离 worktree** 中修改代码，并留下完整文件证据；
+- 通过审批门、会话权限、返工与签收管理交付；**签收只冻结交付记录，不会自动合并或推送**；
+- 在同一个工作台里使用编辑器与 LSP、终端、内嵌浏览器、SSH、Git/Forge、自动化、MCP、技能与插件市场；
+- 通过 **Tauri 2** 打包为 Windows 便携 ZIP 或 NSIS 安装包，内置 Node 运行时与 `matrix` CLI，无需系统预装 Node.js。
 
-- **会话级权限与全局默认**：每个 Studio 会话单独保存权限模式（`studio_session_permissions`）。新增全局默认 `default_session_permission`（SQLite `studio_settings`，初始默认 `ask`，不默认 `full_access`）与设置页「会话权限」分区（section key `permissions`，四张单选卡片：询问批准 / 接受编辑 / 替我批准 / 完全访问；点击即保存，显示“当前生效：…”与最后更新时间，失败显示错误并回滚选中项，`full_access` 显示高风险警示，支持键盘焦点可见与减少动效）。仅新建会话在创建时复制当前全局默认到自身权限行并用于首条输入冻结快照（`turn snapshot.sessionPermission`）；已有会话（包括缺少权限行的历史会话）保持各自模式或默认 `ask`，修改全局默认不会改写已有会话。底部输入区仍提供权限 chip 与菜单（新建草稿页不显示），支持「询问批准」（只读自动，编辑/创建/执行/破坏性需批准）、「接受编辑」（只读与工作区文件编辑自动）、「替我批准」（只读/编辑/创建/执行自动，破坏性需批准）、「完全访问」（全部会话工具自动执行，警示色与高风险标签）。生成中可切换，但仅对下一条消息生效；当前运行中的生成继续使用提交该回合时冻结的权限。已取消、归档、回放或只读会话禁用。该权限与 Agent 档案 `permission=read/ask/workspace` 不同，也不替代既有工程任务计划授权与只读隔离。
-- **AI 会话工具调用（真实模型）**：固定 `DeepSeek V4.1 Flash` 的 OpenCode Go 会话通过隔离临时 OpenCode 配置启用本地 MCP stdio 桥（server 名 `studio`，模型看到 `studio_*` 工具，仅允许 `studio_*`，禁用内置 shell/edit/read 等其它工具）；临时配置只含环境变量占位符，每代一次性随机 loopback token 经受控环境变量注入，不向 CLI 传递 operator token。自定义 HTTP 供应商（`openai-compatible` 或 `openai-responses`）的真实（非 fixture）模型在支持对应协议的工具调用与流式响应时，也经同一本地工具网关执行 `studio_*` 工具：`openai-compatible` 由 `OpenAICompatibleReplyAdapter` 在工具模式下先 `GET ${toolSession.endpoint}/tools`（最多 62 个 `studio_*` function 工具，不带 Authorization），发送附带嵌套 `tools`（`{type:'function',function:{...}}`）、`tool_choice:'auto'` 与 `stream_options.include_usage:true` 的标准 Chat Completions 请求，解析流式分片与非流式 `tool_calls`，回填 assistant `tool_calls` 与 `role:'tool'` 消息；`openai-responses` 则请求 `POST <base>/responses`，使用 `instructions`、`input` 消息数组（`input_text`/`output_text`/`input_image`）与配置推理强度时的 `reasoning:{effort:'low'|'medium'|'high'}`，工具模式下发送扁平 `tools`（`{type:'function',name:'studio_*',description,parameters}`）与 `tool_choice:'auto'`，解析 `function_call` 项（含流式分片 `response.function_call_arguments.delta/done`），下一轮回放 `{type:'function_call',call_id,name,arguments}` 与 `{type:'function_call_output',call_id,output}`；两种协议都顺序经 `POST ${endpoint}/call`（去除 `studio_` 前缀）执行多个调用。每代最多 12 轮 LLM / 32 次工具调用（超限抛不可重试 `PROVIDER_TOOL_LOOP_LIMIT`），默认工具循环总超时 15 分钟（或供应商显式配置的请求超时），取消/超时中止上游并取消未决审批，跨轮累计 usage（Responses 从 `response.completed` 读取 `input_tokens`/`output_tokens`/`input_tokens_details.cached_tokens`），工具结果文本截断至 48000 字符、累计回复文本上限 4 MiB；未知工具返回 `[TOOL_NOT_AVAILABLE]`、非法参数返回 `[TOOL_ARGUMENT_INVALID]`，桥错误脱敏为 `TOOL_BRIDGE_UNAVAILABLE` / `TOOL_BRIDGE_ERROR`，Responses 流内 `response.failed`/错误脱敏为 `PROVIDER_STREAM_ERROR`（均不泄露 endpoint/token/参数/上游响应体）。Worker 对任意非 fixture 文本模型在存在工具运行时创建每代工具会话；fixture/演示模型不创建会话、保持纯文本；生产默认 HTTP 网关会探测 loopback `/tools` 可达性，不可达则跳过工具会话；PI/DSH 工程任务继续走原有只读规划→人工授权→隔离 worktree 流程，不使用该网关。自定义 HTTP 模型仍需按快速上手配置 `env:MATRIX_STUDIO_KEY_<NAME>` 与 `MATRIX_STUDIO_URL_<NAME>` 凭据注入，上游必须支持所选协议的对应工具调用（Chat Completions 嵌套 `tools` / `tool_calls` / `role:tool` 或 Responses 扁平 `tools` / `function_call` / `function_call_output`）与流式响应；两种协议都使用 `GET <base>/models` 做连接测试/探测/导入（不调用 `/chat/completions` 或 `/responses`），实际回复才调用对应端点。真实模型路径已在本机自定义供应商 baseURL `http://127.0.0.1:3425/v1`、模型 `opencode-go/deepseek-v4.1-flash`（OpenCode Go 的 DeepSeek V4.1 Flash 经本地代理）与用户本机配置经环境变量注入的密钥（密钥未存入仓库）下，对 `openai-compatible` 与 `openai-responses` 分别完成真实适配器流式文本+usage 校验与 Studio API 全流程验证（创建供应商、`/models` 测试、探测、导入模型、需审批的 `create_space` 批准后真实创建并在回复中引用结果、`full_access` 自动执行 `run_command` 并核验真实 stdout 标记）；该验证仅针对此本机环境与模型，不是对所有云厂商或第三方网关的通用兼容承诺。
-- **真实操作、时间线与审批**：62 个会话工具覆盖概览/搜索/项目/目标/空间、会话创建与关联、工作区文件读写/搜索/重命名/删除（覆盖已有文件校验 `expectedSha256`）、Git 只读与受控写操作（stage/unstage/commit/create_branch/switch_branch/switch_tree，不含任意 reset/discard）、受控本地 worktree 创建/删除、`run_command`（仅成员项目根或受控 worktree，固定 shell 白名单、超时、输出上限、终止进程树与脱敏）、交互终端、Workflow/Automation、Browser（沿用 URL/SSRF 策略，不返回截图 base64）、SSH（真实系统 OpenSSH）与 Forge（创建 PR/MR 在会话权限门放行后由执行器显式传 `confirm:true`，不自动 push）。所有真实操作都走现有 Studio REST 路由/SQLite/子进程/CLI，失败如实返回，不伪造成功。工具调用实时写入会话时间线（`sourceType=studio_tool`）并记录 `studio_tool_calls` 审计（工具名、分类、状态、权限模式、决定、脱敏参数摘要、`args sha256`、结果预览、错误与耗时等；不存储原始敏感参数）。需批准时时间线出现“等待批准”卡片（工具标题、类别/风险徽标、摘要、参数预览、批准一次/拒绝）；批准后真实执行并更新为运行中→完成/失败，拒绝返回明确 `TOOL_DENIED` 且不执行；审批默认 10 分钟超时；停止生成或关闭会话会取消未决审批（`TOOL_SESSION_CLOSED`），服务重启会把遗留等待/运行中调用标为已取消并记录 `INTERRUPTED`；重复决定返回 `409 TOOL_CALL_NOT_PENDING`。待处理面板（`Ctrl+I` 侧栏）新增「AI 工具审批」区，跨会话汇总等待批准卡片（会话标题、工具标题、类别/权限徽标、摘要、可展开参数预览、创建/过期时间、批准一次/拒绝），无需打开对应会话即可批准或拒绝；列表在启动与打开面板时加载，SSE `studio_tool` 更新触发刷新，过期显示“已过期”，失败显示错误并可重试；左侧导航待处理按钮与状态栏待处理计数包含待审批 AI 工具调用；新出现的等待工具审批会触发桌面后台通知（会话标题、工具标题/类别与参数摘要，首次快照建立基线去重以避免启动时刷屏），通知送达后 `document.title` 加未读圆点 ●。设置页仍为对话框；390px 窄屏下可先关闭设置，再用 `Ctrl+I` 打开或关闭待处理面板。
-- **作用域与边界**：工作区/Git/工作树/终端/本地命令/Forge 等按当前会话成员项目校验（非成员返回 `TOOL_SCOPE_DENIED`）；`create_project` 默认自动关联当前会话，`create_space` 可使用任意已注册项目（默认 `exchangeParentDir=<dataDir>/space-exchange`、自动选择可用 agent/engine target，`treeMode` 支持 `base`/`space`（`space` 创建真实独立 linked worktree））；SSH 不受成员项目范围限制但受工具审批门。工具目录不暴露审批裁决、config/auth、解锁/删除项目或原始 `api_request` 等管理面。`run_command`/终端/SSH/浏览器/Forge 不是 OS 沙箱；`full_access` 仅跳过本会话工具审批，不扩大工具目录或 operator 管理接口；Workflow/Automation 运行遵循既有调度与审批/引擎能力；浏览器截图不输入文本模型；SSH 远程任务仍未并入本地任务调度器。
-- **API 与验证**：`GET/PATCH /api/v1/studio/settings/session-permission`（PATCH `{mode}`，需 `Idempotency-Key`，仅 operator，受限 agent token 读写均 `403 FORBIDDEN`；返回 `{defaultSessionPermission:{mode,updatedAt}}`）；`PATCH /api/v1/studio/conversations/:id/session-permission`（`{mode}`，需 `Idempotency-Key`，仅 operator，agent token 403，不推进 conversation revision）；`GET /api/v1/studio/tool-approvals`（返回 `{items,total}`，仅 operator，agent token 403）；`POST /api/v1/studio/tool-approvals/:callId/decision`（`{decision:'approve'|'deny', reason?}`，需 `Idempotency-Key`，仅 operator，自动定位会话）与会话级 `POST /api/v1/studio/conversations/:id/tool-calls/:callId/decision` 均保留；网关桥 `/api/v1/studio/tool-bridge/:token/tools` 与 `/call` 仅接受每代临时 token，无效/关闭 token 返回 404。验证命令：`npm --prefix backend test`（含新增多模态历史/附件/视觉能力确定性测试，以及既有 Responses 流式/非流式/工具/错误/限额与供应商运行时/目录测试）、`npm --prefix frontend test`（151 项，含协议选项、辅助函数与新增图片标注/附件显示等 8 项测试）、`npm run test:cli`（18 项）；构建后运行 `node tests/e2e/studio-multimodal-chat.mjs`（`npm run test:e2e:studio-multimodal-chat`，桌面多模态会话确定性浏览器验收）、`node tests/e2e/studio-orca-import.mjs`（`npm run test:e2e:studio-orca-import`，Orca 配置自动识别与一键导入确定性浏览器验收）、`node tests/e2e/studio-harness-browser.mjs`（`npm run test:e2e:studio-harness-browser`，AI 通过 `studio_browser_open/action/read/close` 真实操作内嵌 Edge/Chrome 与本地页面）、`node tests/e2e/studio-harness-bot-automation.mjs`（`npm run test:e2e:studio-harness-bot-automation`，Bot 定时任务按 `sessionPermission=full_access` 自动执行 `studio_run_command` 并返回真实 stdout）、`node tests/e2e/studio-session-tools.mjs` 与 `node tests/e2e/studio-permission-settings.mjs`（或 `npm run test:e2e:studio-permission-settings`；覆盖全局默认权限设置 UI/持久化、新会话继承 `full_access` 自动执行工具、已有会话保持原模式、全局待审批计数/桌面通知/跨页批准拒绝、390 浅/深色截图、键盘焦点可见与减少动效），以及 `node tests/e2e/studio-provider-integration.mjs`（`npm run test:e2e:studio-provider`，Chat Completions 确定性浏览器验收）与 `node tests/e2e/studio-provider-responses.mjs`（`npm run test:e2e:studio-provider-responses`，Responses 确定性浏览器验收：UI 协议选择、keyless 回环、`/models` 测试/探测/导入、门控流式 `POST /v1/responses`、usage 与错误脱敏）；既有供应商/工具/权限/原型/草稿/工作树/Git 交接/冒烟 E2E 已重跑通过（`studio-engineering-held-submit` 需已有 4080 服务，不适用，未声明通过）；另有真实 OpenCode Go CLI 调用 `studio_get_overview`、真实 OpenCode Go 写入端到端，双协议自定义 HTTP 供应商工具调用与真实模型端到端验证，以及本轮真实多模态验证：`openai-compatible` 与 `openai-responses` 对本地 OpenCode Go 代理的视觉模型 `opencode-go/gemini-4-argon` 完成真实适配器视觉流式+usage 与后端多轮对话（图片+后续无图追问、纯图、图文混合附件，历史图片携带生效）；真实桌面综合试用（`gemini-4-argon` 视觉 + `deepseek/deepseek-v4-pro` 纯文本，真实构建页面 + 后端 + 模型）验证标注入草稿、发送与后续追问、工具审批/全局面板/Ctrl+I、`full_access` 自动执行、`matrix` CLI 冒烟与 390 浅色无横向溢出（`MATRIX_STUDIO_ORCA_SWITCH_REAL_TRIAL_PASS`），详见 [桌面 Orca 切换真实试用记录](docs/STUDIO_ORCA_SWITCH_TRIAL.zh-CN.md)；真实验证脚本保留在仓库外，仅代表该本机环境与模型。`matrix` CLI 已提供 `session-permission` 与 `tool-approvals` 命令（本轮未新增 CLI 命令）；`agent-ide-12` 为上一轮已构建的历史便携包，已包含双协议（`openai-compatible` / `openai-responses`）、全局默认会话权限、全局待审批面板与通知、自定义 Chat Completions/Responses 工具调用与 `session-permission`/`tool-approvals` CLI，但不含本轮桌面多模态增强（多轮图片历史、图片标注入草稿、已发送图片缩略图、全部模型文本/代码附件内联、视觉能力启发式/元数据探测改进、`studio-multimodal-chat` E2E）；`agent-ide-11` 已含第七阶段能力但无 `openai-responses` 双协议；旧版 RC2 / agent-ide-09 / agent-ide-10 更早。`agent-ide-13` 为包含桌面多模态能力的历史便携包（ZIP SHA-256 `ba278c117df14da4b742d65c227fe7cfef2a993a34da7ad9bb4a0ca317d4e054`）；`agent-ide-14` 为包含桌面多模态与「从 Orca 导入」的历史便携包（ZIP SHA-256 `54cb68b71b0fa43b0adf9506e2bc55be0f202e473d117ca81c28cced21e0a9a2`）；`agent-ide-15` 为包含插件市场、真实 MCP 客户端与 IDE 测试/调试链路的历史便携包（ZIP SHA-256 `a91aa1ad3a81163e22f35cbccbe40ade6e9d95316f426a8c4c7c9df6e4f65ce6`）；`agent-ide-16` 为包含 IDE 内嵌 Node Inspector 调试面板、扩展 Orca 迁移、OpenCode v2 工程引擎与自动化真实预检的历史便携包（ZIP SHA-256 `568c058c499ce627297f4c89f164a77966ace6033946420d0d8ee6d8de69c641`）；`agent-ide-17` 包含外部 LSP、空间独立 worktree/fork、目标驱动真实执行、自动化重试/失败事件、Orca 迁移向导、MCP 会话池/资源与提示词、OpenCode 真实任务 stdin 修复与可选签名管线（ZIP SHA-256 `f2f2748a9d45151b80503cdb4e4a99bd8ad2b0d63358933af94521500df7f2a1`）；`agent-ide-18` 为当时最新已构建的历史便携包，额外包含 Java LSP（`jdtls`/`jdt-language-server`）、真实 LSP 服务器 URI/Windows shim 兼容与慢服务器诊断重试、自定义 RRULE 自动化与前端 SSE 刷新（ZIP SHA-256 `62224b851838a749c142af2dd99121bae844f88bf872a262d78044deb6acffd6`）。
+> 本项目当前为 **0.2.0 候选版**，面向试用开发者。不是全功能正式版，暂不承诺代码签名、全部功能可用或所有引擎/供应商组合。
 
-- **自定义 HTTP 供应商双协议（已完成，已包含在历史便携包 `agent-ide-12`；当前源码继续增强）**：供应商协议支持 `openai-compatible`（OpenAI Chat Completions，`POST <base>/chat/completions`，现有路径与行为不变）与新增 `openai-responses`（OpenAI Responses，`POST <base>/responses`）。设置 → 供应商协议下拉提供 `OpenAI 兼容（Chat Completions）`（默认）与 `OpenAI Responses`；编辑已有供应商会保留受支持协议，历史 `anthropic`/`gemini`/`ollama` 仍不受支持，保存时迁移为默认协议，后端对这三种协议的测试/探测/导入/解析返回 `422 CAPABILITY_UNSUPPORTED`（“暂不支持协议”）；已有 `openai-compatible` 供应商记录保持可用。两种协议统一用 `GET <base>/models` 做连接测试、模型探测、导入与模型探测（不调用 `/responses` 或 `/chat/completions`，实际回复才调用对应端点），凭据规则不变（回环 HTTP 可无密钥或可选环境变量注入；外部 HTTPS 必须 `env:MATRIX_STUDIO_KEY_<NAME>` 且 `MATRIX_STUDIO_URL_<NAME>` 匹配）。`openai-responses` 支持文本与工具模式、SSE 流式与非流式 JSON，使用 `instructions`、`input` 消息数组（`input_text`/`output_text`/`input_image`）与配置推理强度时的 `reasoning:{effort}`，处理 `response.created`、`response.output_text.delta`、`response.output_item.added/done`、`response.function_call_arguments.delta/done`、`response.completed`（读取 `input_tokens`/`output_tokens`/`input_tokens_details.cached_tokens` 并跨轮累计）等事件；`response.failed`/错误脱敏为 `PROVIDER_STREAM_ERROR`。工具模式使用扁平 `tools`（`{type:'function',name:'studio_*',description,parameters}`）与 `tool_choice:'auto'`，解析 `function_call` 项并回放 `{type:'function_call',call_id,name,arguments}` 与 `{type:'function_call_output',call_id,output}`，与 Chat Completions 共用同一审批/权限/工具网关、12 轮/32 次/默认 15 分钟/48000 字符截断/4 MiB 回复文本上限、脱敏错误与取消语义。两种协议都适用于自定义模型的普通回复会话（含挂载网关后的 `studio_*` 工具），fixture 模型保持纯文本，PI/DSH 工程任务流程不变。真实模型验证（仅针对本机环境与模型，见上文及 [试用记录](docs/STUDIO_ORCA_SWITCH_TRIAL.zh-CN.md)）：早前用 `opencode-go/deepseek-v4.1-flash` 验证双协议文本/usage 与工具调用（`studio_create_space` 审批后创建、`full_access` 自动执行 `run_command`）；本轮用视觉模型 `opencode-go/gemini-4-argon` 验证双协议图片历史、多轮追问、纯图与图文混合附件，并用真实桌面页面完成综合试用。
+## 核心能力
 
-- **桌面多模态会话（已包含在 `agent-ide-13`）**：图片粘贴/拖拽/文件选择上传后，待发送图片缩略图是预览按钮（`aria-label="预览图片 <name>"`，原 X 按钮仍可移除），点击打开桌面图片查看/标注对话框（原生 `<dialog>`，焦点圈定与恢复、Esc/背景/关闭按钮、浅/深色、390 宽、减少动效；图片随窗口适配）。查看器支持“标注”模式：点击图片放置编号图钉、拖动绘制编号方框，侧栏逐项编辑说明或移除，支持“撤销”“清除”；“加入草稿”按原图自然尺寸导出标注 PNG（最长边上限 2048，文件名 `annotated-<basename>.png`），把说明块 `图片标注（<filename>）：\nN. ...` 追加到当前输入框草稿（不覆盖已有文字），并把标注图片追加为草稿附件，不自动发送；原始待发送图片保留。已发送用户消息在时间线渲染需鉴权的图片缩略图按钮（`aria-label="查看图片 <filename>"`，元数据缺失时回退 `N 个附件`）与文本附件文件名胶囊，可打开同一查看器并标注发送后的图片（原图保留）；纯图消息不再显示“（空消息）”，正文与图片画廊可同时显示。草稿 store 动作 `addDraftFiles(key, files, {appendBody?})` 创建本地图片草稿；已有会话会立即经既有 `/attachments` 上传并显示失败 toast，新草稿在发送时上传。视觉模型的多轮历史会携带此前用户图片（`thread`/`latest`/`anchor`：优先取用户条目 payload `attachmentIds`，回退回合快照；每用户轮最多 4 张、全历史最多 8 张且保留最新，仅模型支持的图片 MIME/大小，过期/缺失/删除/不可读取的历史图静默跳过，不使新生成失败；历史图片按 1024 token/张估算参与上下文裁剪；纯图历史轮仅在视觉模型下进入历史，锚定上下文同样包含被锚定用户图片），Chat Completions 历史用 `text`+`image_url`、Responses 历史用 `input_text`+`input_image`（含工具模式）；纯文本模型（含 OpenCode Go 固定模型与纯文本自定义模型）保持纯文本历史并跳过图片。文本/代码附件对所有模型路径（自定义 HTTP Chat/Responses、fixture、OpenCode Go）都内联进当前用户正文，限制为受支持的文本/代码 MIME、单文件 ≤128 KiB、总计 ≤256 KiB、有效 UTF-8 且无 NUL/控制字符、拒绝可执行文件名；同一轮可混合图片与文本附件；文本附件内容不写入时间线条目，也不进入后续历史；OpenCode Go 行为不变（文本内联、图片拒绝）；PDF/二进制/音频/视频仍不支持并拒绝。边界：不支持音频/视频/语音听写输入；标注仅支持图钉/方框/文字说明，不提供自由画笔/裁剪；含附件会话仍拒绝对话分支；真实视觉能力取决于上游模型与代理，本机验证仅代表所测模型/环境。
+### 对话与模型
 
-- **从 Orca 自动识别与导入（已包含在 `agent-ide-14`）**：设置 → 从 Orca 导入。后端只读扫描 `%APPDATA%/orca/profiles/*/profile-state.db` 的 `projectHostSetups`/`repos`/`projects`（仅 `hostId=local`）与 `~/.config/opencode/opencode.json(c)` 的 `providers`，返回候选项目（存在性、是否为 Git 仓库根、当前分支、建议 code、是否已注册）与候选供应商（`openai-compatible` / `openai-responses` 协议、规范化 endpoint、建议模型、是否已存在、凭据环境变量引用与就绪状态）；GET `GET /api/v1/studio/import/orca`，POST `POST /api/v1/studio/import/orca`（需 `Idempotency-Key`，operator-only，agent token 403，支持按候选 ID 选择项目和供应商、项目自定义 code/name）。导入直接复用现有项目注册与供应商创建流程，已存在项返回 `skipped`，单项失败不阻断其他项；不会修改或删除 Orca 原配置。安全约束：不返回、不保存 OpenCode 配置里的明文密钥，仅推导 `env:MATRIX_STUDIO_KEY_<NAME>` 引用并提示同时设置 `MATRIX_STUDIO_URL_<NAME>` 与 `MATRIX_STUDIO_KEY_<NAME>` 后重启；`openai-compatible`/`openai-responses` 之外的协议（如 `@ai-sdk/anthropic`）标记为不支持且不可导入；非 Git 目录跳过；重复扫描会自动把所有已导入项标记为已存在。边界：`agent-ide-14` 仅导入项目与供应商；`agent-ide-16` 扩展导入 OpenCode MCP 服务器、Orca SSH 目标、技能、Bot 档案与常见 RRULE 自动化（默认停用），仍不导入 Orca 会话历史、可执行插件脚本或加密账号凭据；不执行移动端校验。
+- 自定义 HTTP 供应商：`openai-compatible`（Chat Completions）与 `openai-responses`（Responses）双协议，统一通过 `GET /models` 做连接测试、模型探测与导入。
+- 本机 OpenCode Go 路径与自定义模型推理强度（`low` / `medium` / `high`）。
+- 流式回复、生成中排队编辑、**暂停/继续/停止/steer**、`ArrowUp` 召回、对话分支与编辑并重发。
+- 多模态输入：PNG/JPEG/WebP 粘贴/拖拽/选择上传、待发送缩略图、图片查看与标注（图钉/方框/说明 → 标注 PNG 加入草稿）、多轮图片历史上下文；受控文本/代码附件内联（单文件 ≤128 KiB，单轮总计 ≤256 KiB）。
+- `@` 项目文件引用、`/` 命令与技能绑定。
+- 对话级与全局默认会话权限：询问批准 / 接受编辑 / 替我批准 / 完全访问；AI 工具审批支持时间线卡片与 `Ctrl+I` 跨会话待处理面板，所有工具调用写入脱敏审计记录。
+- 桌面后台通知、活动任务关闭保护、浅色/深色/跟随系统主题。
 
-- **定时任务会话权限与 Bot 自动化 Harness（当前源码）**：`studio_automations` 新增可选 `sessionPermission`（`ask`/`accept_edits`/`approve_for_me`/`full_access` 或 `null` 使用全局默认）；创建、更新、列表/详情接口均返回该字段，非法值 400。正式运行（手动或定时触发）在创建或复用会话后把该权限写入 `studio_session_permissions`，Bot/回复类定时任务因此可以按明确选择的权限自动执行 `studio_*` 工具（仅 `full_access` 跳过全部逐次批准，UI 有高风险提示），历史任务缺省保持原全局默认/会话权限。自动化页面新增「定时任务会话权限」选择器与列表展示。定时自动调度也可在自动化页面直接开关（`PATCH /api/v1/studio/automations/runtime`，写入 `studio_settings.automation_scheduler_enabled`；开启后运行时每 5000ms 检查到期任务，无需设置 `RELAY_STUDIO_RUNTIME_TICK_MS`；若设置了环境变量/服务启动参数则以其为准并禁用页面开关；默认仍关闭，手动正式运行不受影响）。嵌入浏览器新增 `GET /api/v1/studio/conversations/:id/browsers` 返回当前打开的浏览器会话，`BrowserWorkbench` 在恢复或轮询时自动接管 AI 通过 `studio_browser_*` 打开的浏览器并显示实时画面与记录。配套 Harness 验收：`backend/test/studio-automation-permission.test.ts`、`tests/e2e/studio-harness-browser.mjs`（AI 真实调用 `studio_browser_open/action/read/close` 操作嵌入式浏览器并校验打开列表）与 `tests/e2e/studio-harness-bot-automation.mjs`（Bot 作为定时任务执行对象，在 `full_access` 下真实执行 `studio_run_command` 并返回 stdout）。边界：不做移动端，不做移动端校验。
+### 工程任务与交付证据
 
-- **IDE 内嵌调试、扩展 Orca 迁移、OpenCode v2 工程引擎与自动化真实预检（已包含在 `agent-ide-16`）**：
-  - **IDE 内嵌 Node Inspector 调试**：`ide-run-routes.ts` 在真实 `node --inspect-brk` 调试进程上建立 CDP WebSocket 桥，提供 `GET /api/v1/studio/projects/:projectId/ide/runs/:runId/debug` 与 `POST .../debug/actions`（connect/pause/resume/step_over/step_into/step_out/set_breakpoint/remove_breakpoint/evaluate，operator-only、`Idempotency-Key`）；前端「测试与调试」面板显示连接状态、调用栈、作用域变量、断点管理与表达式求值。仍为 Node Inspector/CDP（非 DAP），仅支持显式 JS/MJS/CJS 入口，不提供 Python/Go 等调试适配器；无 TypeScript source maps，作用域变量为单层摘要（不展开对象属性），外部 DevTools 仅在未附加内置调试器时可用。
-  - **扩展 Orca 迁移**：在原有项目与供应商之外，新增导入 OpenCode MCP 服务器（v1 `mcp` / v2 `mcp.servers`，stdio/http，导入为停用且不复制密钥）、Orca SSH 目标（受控私钥或 ssh-agent，不复制密码）、Orca 技能（`SKILL.md`）、Orca Bot 档案（停用）与常见 RRULE 的 Orca 自动化（停用，映射到已导入 Bot/项目与预检命令）；不导入会话历史、可执行插件脚本或加密账号凭据。
-  - **OpenCode v2 工程引擎**：探测通过 `opencode --standalone debug agents` 验证有效 `build` 权限（拒绝 edit/shell，仅允许 read/grep/glob/list，且拒绝读取 `.env`/`.env.*`）后，`eng-opencode` 与 `harness=OPENCODE` 的 Agent 可作为 Studio 工程引擎；只读步骤使用 `--standalone` + 内联 v2 `permissions` 与 v1 `permission` 回退，写步骤在受控 worktree 中执行。v1 或未通过探测的 CLI 仍标记不可用并在提交前拒绝。边界：只读隔离由 OpenCode v2 权限系统执行（工具级，不是 OS 沙箱）；本机 OpenCode 全局配置/插件仍属受信任本机软件。
-  - **自动化真实预检**：`precheck.command` 在首个项目根目录以脱敏环境、超时与进程树终止真实执行，记录退出码/耗时/输出；失败或超时记为 `precheck_failed` 并阻止正式运行，预演仍不执行预检；手动与定时调度均生效。
-  - **验证命令**：`backend/test/studio-ide-run.test.ts`、`backend/test/studio-orca-import.test.ts`、`backend/test/studio-workflows.test.ts`、`backend/test/opencode-permissions.test.ts`、`backend/test/harness-probe-cold.test.ts`；前端 `npm --prefix frontend test`、`typecheck`、`lint`、`build`；`node tests/e2e/studio-orca-import.mjs`、`node tests/e2e/studio-prototype-smoke.mjs` 等。边界：不做移动端与移动端校验。
+- **只读规划 → 审阅并授权 → 隔离 worktree 执行 → 评审 Diff 与文件证据 → 返工/签收**。
+- 真实交付物与文件证据；返工生成新的交付版本；签收只冻结本地交付记录。
+- 支持空间独立 worktree（`treeMode=space`）与回复会话 `fork`。
+- Git 保护：脏工作区切换分支拦截、分支比较、本地 linked worktree 管理、行内 Diff 批注、Review 汇总与本地交接包。
+- Forge：检测系统 `gh` / `glab`，只读查看 Issue 与 CI/Checks 状态；在确认弹层显式确认后创建 GitHub PR / GitLab MR（不自动 commit/push/merge）。
 
-- **外部 LSP、空间独立 worktree/fork、目标驱动执行、自动化重试、Orca 迁移向导、MCP 会话池与资源/提示词（已包含在 `agent-ide-17`）**：
-  - **外部 LSP 桥**：`backend/src/studio/lsp-runtime.ts` 通过 stdio JSON-RPC 2.0 连接本机已安装的语言服务器：Python（`pyright-langserver --stdio`、`basedpyright-langserver --stdio` 或 `pylsp`）、Java（Eclipse JDT LS `jdtls` / `jdt-language-server`，需本机 JDK 21+）、Go（`gopls`）、Rust（`rust-analyzer`）、TypeScript/JavaScript（`typescript-language-server --stdio`）；支持 `MATRIX_STUDIO_LSP_PYTHON_COMMAND`/`_JAVA_COMMAND`/`_GO_COMMAND`/`_RUST_COMMAND`/`_TS_COMMAND` 覆盖（含参数，如 `jdtls -data C:\path`）。路由为 `GET /api/v1/studio/conversations/:id/workspace/lsp/status`、`POST .../lsp/diagnostics`、`POST .../lsp/request`（completion/hover/definition），operator-only、会话成员与路径安全校验、有界内容/结果、会话池（空闲 180s、最多 8 个）与进程树清理。Monaco 编辑器接入诊断 markers、补全/悬停/转到定义 provider 与状态指示，缺失时状态栏给出安装提示而不伪造结果；兼容真实服务器返回的规范化 `file:///c%3A/...` URI，Windows 优先解析 `.cmd`/`.exe` 等可执行 shim，慢服务器首轮诊断会安静重试两次。边界：不自动安装语言服务器或 JDK；仅单文档同步与 completion/hover/definition/diagnostics，不含 semantic tokens、rename、code actions、formatting、signature help。
-  - **空间独立 worktree 与对话 fork**：`treeMode=space` 会为成员项目创建真实 linked worktree（`studio_space_worktrees` 持久化），任务/回复/已授权计划执行实际使用该 worktree，缺失或失效时明确失败而不回退主工作树；`/studio/conversations/:id/forks` 为每个成员创建独立 worktree 并写入 `studio_forks.worktrees_json`，`capabilities.features.fork=true`。边界：fork 仅支持可复制的回复会话，含工程任务/私有日志/附件的会话仍明确拒绝；fork 仅从提交创建，不复制源 worktree 未提交改动；空间归档保留 worktree 文件。
-  - **目标驱动真实执行与自动化可靠性**：`POST /studio/workflow-plans` 的 `execute=true` 现在要求已有活动会话、校验空间/项目范围/执行者路线并真实创建 `preview=0, execute=1` 的运行，经受控调度器派发；`approval:'before_summary'` 仍真实等待人工批准；不支持/非法目标在创建运行前拒绝，调度失败如实记录。自动化新增 `schedule='custom'` 与 RFC 5545 `rrule`/`dtstart`（`rrule` 包计算下一次执行，支持 YEARLY/MONTHLY/WEEKLY/DAILY/HOURLY、INTERVAL、COUNT、UNTIL、多 BYDAY/BYHOUR/BYMINUTE、BYMONTHDAY/BYMONTH/BYSETPOS/WKST 等，按 IANA 时区保持本地时间并跨越 DST），同时保留 weekdays/daily/weekly/hourly/manual；`retryMax`（0–5）与 `retryBackoffSec`（1–3600）持久化、`retry_scheduled` 子运行（唯一索引去重、固定退避、禁用/降低重试上限会取消待重试）、`precheck_failed`/`failed` 失败事件 `studio.automation.failed` 与运行历史/失败横幅展示；前端 SSE 监听 `studio.automation.failed` 与带 `automationId` 的 `studio.run.updated` 实时刷新列表/运行历史。重试由调度器 tick 执行，定时调度默认仍关闭。边界：退避为固定间隔非指数；重试与定时触发仍依赖应用运行时的调度器 tick（应用关闭期间不触发）。
-  - **Orca 迁移向导与 RRULE 扩展**：导入结果新增「导入后操作」清单：逐项启用 MCP 服务/探测/同步工具、启用 Bot（自动重扫使关联自动化可导入）、启用自动化、测试 SSH 连接、重新扫描；不自动启用。简单规则仍映射为 daily/weekdays/weekly/hourly；其余合法 RRULE（月/年、间隔 >1、每周多日、多个 BYHOUR/BYMINUTE、COUNT、UNTIL 等）保留为 `schedule='custom'` 并导入规范化 `rrule` 与起始时间（优先取 Orca `nextRunAt`/`dtstart`/`startAt`/`createdAt`）；仅远程主机、不支持的频率（如 SECONDLY）、COUNT+UNTIL 同时出现、非法字段/值等标记不可导入并给出原因。
-  - **MCP 会话池与资源/提示词**：`mcp-client.ts` 增加有界会话池（默认最多 8 个、空闲 60s，按传输/配置/凭据指纹复用，配置或禁用/删除即失效，断线重连一次，超时/取消/进程树清理）；新增 operator-only 路由 `POST /studio/mcp-servers/:sid/resources/list|read` 与 `POST .../prompts/list|get`，真实调用 MCP 方法并脱敏/限长，未实现方法返回明确 `CAPABILITY_UNSUPPORTED`；技能库 MCP 详情增加「资源与提示词」区域。边界：无 OAuth、无 resources/subscribe、无 logging/sampling/roots/elicitation；断开重连一次可能造成幂等性未保证的工具重复执行；HTTP 无 DELETE session 终止。
-  - **OpenCode v2 工程任务修复**：真实 smoke 发现只读策略拒绝读取工作树外的临时 prompt 文件，改为通过 stdin 传递 prompt（`--standalone` + 内联权限不变）；新增确定性测试确保不使用临时 prompt 文件参数并验证 `OPENCODE_CONFIG_CONTENT` 权限。本机 OpenCode v2.4.4 真实只读任务 smoke 已通过（`REAL_OPENCODE_TASK_SMOKE_PASS`，临时仓库未被修改）。
-  - **可选签名管线**：`scripts/package-portable-desktop.mjs` 支持 `MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`（+`MATRIX_SIGN_PFX_PASSWORD`，可选 `MATRIX_SIGN_TIMESTAMP_URL`/`SIGNTOOL_PATH`）在打包 ZIP 前对 EXE 做 Authenticode 签名并在 manifest 记录 `authenticode`；本机无代码签名证书，本次构建仍未签名。
-  - **验证**：`backend/test/studio-lsp.test.ts`（7）、`studio-mcp-client.test.ts`、`studio-skills*.test.ts`（14）、`studio-spaces.test.ts`（11）、`studio-task.test.ts`、`studio-workflows.test.ts`（27）、`studio-orca-import.test.ts`（4）、`studio-opencode-engine.test.ts`、`studio.test.ts`、`studio-session-tools-executor.test.ts`；全量后端 620 项通过；前端 `151`、CLI `18`、`typecheck`/`build`/`lint`；E2E Orca 导入（含导入后操作）、Bot 自动化 Harness、原型冒烟、插件市场；本机真实 LSP smoke（`REAL_LSP_SMOKE_PASS`：pyright-langserver Python 与 typescript-language-server TypeScript/JavaScript 诊断/悬停/定义；Java 通过确定性 stdio 夹具验收，本机未安装 JDK 21+/jdtls）、本机真实 Orca 只读扫描与真实 OpenCode 只读任务 smoke。边界：不做移动端，不做移动端校验。
+### 多 Agent 协作
 
-- **插件市场、真实 MCP 客户端与 IDE 测试/调试链路（已包含在 `agent-ide-15`）**：
-  - **插件市场**：技能库 →「插件市场」标签，内置 6 个本地声明式插件（11 个技能与 2 个停用的 MCP 预设）；支持目录/搜索/筛选，安装/启用/停用/卸载，安装后在 `studio_plugins`/`studio_plugin_resources` 记录归属并在 `studio_skills`/`studio_mcp_servers` 创建对应资源；卸载仅移除内容指纹未变的归属资源，保留用户自建或已修改资源；接口 `GET /api/v1/studio/plugins/catalog|installed`、`POST /api/v1/studio/plugins/install`、`PATCH/DELETE /api/v1/studio/plugins/:id`（写操作需 `Idempotency-Key`，operator-only；不下载或执行远程/任意代码）。
-  - **真实 MCP 客户端**：`backend/src/studio/mcp-client.ts` 支持 stdio（受控环境、newline JSON-RPC 握手、超时/进程树清理）与 HTTP（JSON/SSE、`mcp-session-id`、env Bearer、拒绝重定向）两种传输；`POST /api/v1/studio/mcp-servers/:sid/probe|sync` 执行真实 `initialize` + `tools/list` 并持久化工具列表/修订；`POST /api/v1/studio/conversations/:id/mcp-calls` 执行真实 `tools/call` 并保留原有授权/作用域/版本/脱敏/审计约束；`capabilities.features.mcpClient=true`。技能库 MCP 页文案同步改为真实检测/同步/调用。连接为每次操作独立会话（非长连接池），默认超时 5s，可用 `MATRIX_STUDIO_MCP_TIMEOUT_MS` 调整。
-  - **IDE 测试/调试链路**：`backend/src/studio/ide-run-routes.ts` 自动识别 `package.json` 测试脚本（`npm run test*`）、pytest、go test、cargo test 与自定义裸命令（不含 shell 拼接/任意 cwd），在项目根或受控 linked worktree 中真实执行；支持超时、取消/进程树终止、输出上限与增量 `after` 读取、结果/通过失败计数解析、历史、环境脱敏，并按会话成员/受控工作树校验；调试模式为真实 Node Inspector（`node --inspect-brk=127.0.0.1:<port> <entry>`）；`agent-ide-15` 暴露 `ws://` 地址供外部 DevTools/VS Code 连接，`agent-ide-16` 进一步提供内嵌 CDP 调试面板（连接/暂停/继续/单步/断点/调用栈/作用域变量/表达式求值；仍非 DAP，仅支持显式 JS/MJS/CJS 入口）。前端「项目动作 → 测试与调试」面板提供根路径/工作树选择、运行测试/调试、取消、输出控制台、结果摘要、历史、自定义命令管理，沿用现有 Studio 深/浅色样式、焦点可见与减少动效。
-  - **验证命令**：`npm --prefix backend test` / 定向 `studio-mcp-client`、`studio-plugins`、`studio-ide-run`、`studio-skills*`、`studio.test.ts`；前端 `npm --prefix frontend test`、`typecheck`、`lint`、`build`；`node tests/e2e/studio-plugins.mjs`、`node tests/e2e/studio-prototype-smoke.mjs` 及既有 E2E。边界：不做移动端与移动端校验。
+- Agent Runtime 目录：PI、DSH、OpenCode、Claude、Codex、Gemini 与自定义 CLI 探测、模型与 Profile。
+- 一等 Agent Session：chat / terminal 双形态、消息幂等/排队/steer、等待/停止/重启、独立 Session Control Token。
+- Workspace 1:N 受控工作树、Fleet 舰队总览、Collab Run / Task / Message / Dispatch / Worker / Gate 协作闭环。
+- Bot 分组、自定义协作协调者、Agent/Bot 档案请求答复写入真实会话。
 
-**第六阶段已交付能力（仍有效）**
+### 工作台工具
 
-- **Forge（GitHub / GitLab）**：仅本地操作员可检测系统 `gh`/`glab` 的安装与版本（不联网探测登录），读取 Issue 与 CI/Checks 状态（只读），并在确认弹层中显式确认后调用系统 CLI 创建 PR/MR，支持 GitHub PR 与 GitLab MR；也支持目标链接、标题/正文、基准分支与 Draft。不保存任何 token，沿用本机 CLI 自身登录；不会自动 commit、push、merge 或创建 Issue。`gh`/`glab` 不可用、未登录或远端不受支持时明确提示，并可回退为复制新建 PR 链接或交接 Markdown。
-- **本地并行工作树**：Git 工作台“本地工作树”卡片列出本机真实 `git worktree`（含主工作树、受控 linked worktree 的分支/HEAD/脏状态/使用中/锁定状态），可按分支、base 与名称创建本地 linked worktree；受控删除需显式确认并校验 HEAD，仅允许删除项目 `worktree_root` 内且无活动运行/尝试/终端的受控 linked 工作树，主工作树、未受控、锁定、失效工作树会被拒绝，脏工作树需二次确认并显式选择强制删除（可能永久丢弃未提交改动，且保留分支）。终端启动前可选定受控 linked 工作树，在所选工作树目录中运行。
-- **QuickSwitch 全局搜索**：`Ctrl+K` 打开快速切换，在本地已有条目与服务端真实只读搜索 `GET /api/v1/studio/search` 之上检索会话、项目、角色与模型（智能体/Bot/团队/引擎）、技能、编排（工作流及其运行）、自动化与协作空间，并支持键盘上下选择/回车导航；结果经脱敏与条数限制，疑似凭据查询不返回服务端结果，不伪造条目。
-- **SSH 远程任务运行**：SSH 工作台新增“运行任务”面板，可在选定远程项目根或其远程 Git 工作树中运行受控远程 CLI 任务，引擎白名单为 `pi`、`dsh`、`opencode`、`git`（只读参数）与 `shell`，支持流式输出、取消/关闭、超时与真实退出状态；启动与控制操作仅本地操作员可用，远程路径必须在项目根内。该执行入口**独立于本地 Studio 任务调度器，尚未合并进本地任务调度与审批/预算调度链路**。
-- **边界**：第六阶段能力（Forge、本地并行工作树写入、QuickSwitch、SSH 远程任务）仍仅桌面工作台/现有 HTTP API 提供，`matrix` CLI 未新增对应命令；第七阶段会话权限与 AI 工具审批已提供 `matrix session-permission` 与 `matrix tool-approvals` 子命令；SSH 远程任务执行为独立面板，本地任务调度不会调度 SSH 远程项目/工作树。仍未代码签名（已提供可选 Authenticode 签名管线，需自备证书）；已接入按本机语言服务器可用的外部 LSP（Python/Java/Go/Rust/TypeScript/JavaScript 诊断/补全/悬停/转到定义；本机需安装对应服务器，Java 需 JDK 21+ 与 jdtls），仍未接入内嵌 DAP 多语言断点调试界面（IDE 调试为真实 Node Inspector/CDP，仅 JS/MJS/CJS，可外接 DevTools/VS Code）；不新增未实测的云模型或外网数据承诺。
+| 能力 | 说明 |
+|---|---|
+| 编辑器 | Monaco 工作区编辑器：文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化 |
+| 外部 LSP | 按本机已安装服务器提供 Python / Java / Go / Rust / TypeScript / JavaScript 诊断、补全、悬停、转到定义 |
+| 终端 | 真实 ConPTY/POSIX PTY + xterm，可在受控 linked worktree 中运行 |
+| 内嵌浏览器 | 基于系统 Edge/Chrome CDP，多标签、持久隔离 Profile、元素摘录、Console/Network、截图/标注/下载/设备等动作，严格 URL/SSRF 策略 |
+| 托管 Chromium | 可选下载并校验固定版本 Chrome for Testing 运行时（manifest 校验 size/SHA-256），支持缓存/内置/镜像/本地 archive |
+| SSH 工作台 | 系统 OpenSSH，严格 `known_hosts`、远程终端/文件/Git worktree/端口转发，不支持保存密码 |
+| 测试与调试 | 自动识别 npm test / pytest / go test / cargo test 与自定义命令；内置 Node Inspector (CDP) 调试面板（暂停/单步/断点/调用栈/求值） |
+| QuickSwitch | `Ctrl+K` 搜索会话、项目、角色/模型、技能、编排、自动化与协作空间 |
 
-**第五阶段已交付能力（仍有效）**
+### 自动化与扩展
 
-- **SSH 远程项目**：按 SSH 主机登记/校验远程项目（绝对 POSIX 路径、需位于主机允许目录内且为 Git 仓库根，记录默认分支与真实 status）；选中项目后文件浏览读写、Git、worktree 增删、远程终端与远程任务均以该项目根运行。远程项目/工作树**尚未接入本地任务调度远程执行**。
-- **Git 远端只读卡与交接包**：读取本地 `git remote`、本地上游与跟踪引用计算 ahead/behind（不 fetch/push/联网，凭据与本地路径脱敏）；对 GitHub/GitLab/Gitea 安全远端生成 compare 与新建 PR 网页链接，仅在点击时复制或打开，**不自动 push、合并或创建 PR**。签收仍只冻结本地交付记录（第六阶段 Forge 的 PR/MR 创建仅在显式确认后由系统 CLI 执行）。
-- **编辑器预览**：Markdown 支持安全预览与编辑/分栏/预览切换（原始 HTML 仅作字面文本，不执行脚本，链接仅允许 http(s)/mailto）；CSV/TSV 提供表格视图（支持引号、转义引号与内嵌换行，最多显示 500 行 × 32 列并提示截断）。
-- **便携 CLI**：便携包资源含 `relay/cli`，根目录 `matrix.cmd` 用内置 `relay\node\node.exe` 运行，无需系统 Node、不改全局 PATH；详见 [CLI 文档](docs/STUDIO_CLI.zh-CN.md)。
-- **主题与窗口**：主题可选浅色/深色/跟随系统并持久化（系统切换时实时跟随，首帧即生效）；桌面恢复上次窗口位置、大小与最大化，越界时按显示器工作区及最小尺寸收敛。
+- Workflow / Automation：手动、工作日、每天、每周、每小时与自定义 RFC 5545 `RRULE`（IANA 时区、DST）；真实预检命令、失败事件与固定退避重试；定时调度可选开启。
+- 技能库、本地声明式插件市场（6 个内置插件，不下载/执行远程代码）。
+- 真实 MCP 客户端：stdio 与 HTTP（JSON/SSE）传输，`initialize` / `tools/list` / `tools/call`，资源读取与提示词获取，会话池、超时与进程树清理。
+- Orca 迁移：只读扫描本机 Orca profile 与 OpenCode 配置，导入项目、供应商、MCP 服务器、SSH 目标、技能、Bot 与自动化（明文密钥不会导入或保存）。
+- `studio_*` 会话工具：62 个受控工具覆盖项目/空间/会话、文件、Git/worktree、命令、终端、Workflow/Automation、Browser、SSH 与 Forge。
+
+### 桌面与分发
+
+- Tauri 2 Windows 桌面壳，启动时托管本地 Fastify 后端子进程并托管退出清理。
+- 便携 ZIP（`npm run desktop:portable`）与 NSIS 安装包（`npm run desktop:build`）。
+- 随包内置 Node 运行时、前后端产物与零新增依赖的 `matrix` CLI；根目录 `matrix.cmd` 不依赖系统 Node、不修改全局 PATH。
+- 可选 Authenticode 签名管线（`MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`），未配置证书时输出未签名包。
+
+## 技术栈
+
+- **桌面壳**：Tauri 2 · Rust（Cargo.lock 要求 rustc ≥ 1.94）· WebView2
+- **后端**：Node.js ≥ 24.9.0 · TypeScript · Fastify 5 · `node:sqlite`（WAL）· `node-pty`
+- **前端**：React 19 · Vite 8 · Monaco Editor · xterm.js
+- **CLI**：`bin/matrix.mjs` / `cli/`（零新增运行时依赖，仅调用现有 REST API）
+- **存储**：本机 SQLite（`data/relay.db`）与文件产物；默认控制面仅监听 `127.0.0.1:4080`
+- **CI / 发布**：GitHub Actions（CI、Windows 桌面打包、可选 GitHub Pages 介绍页）· Dependabot
+
+## 项目结构
+
+```text
+.
+├─ backend/                 Node.js 控制面（Fastify + SQLite + Studio 领域服务）
+├─ frontend/                React 控制台（Studio UI、Orca 风格壳层、工作台）
+├─ cli/  bin/               `matrix` CLI
+├─ src-tauri/               Tauri 2 桌面壳（Rust）与打包配置
+├─ scripts/                 启动、构建、暂存、便携打包、Chromium 校验等脚本
+├─ tests/                   CLI / UI / E2E / harness / 场景测试
+├─ docs/                    产品、架构、接口、CLI、构建与验收文档
+├─ site/                    GitHub Pages 静态介绍页
+├─ .github/workflows/       CI / Desktop Release / Pages 工作流
+└─ artifacts/               本地构建与验收输出（默认被 Git 忽略）
+```
 
 ## 快速开始
 
-环境要求：Node.js `>= 24.9.0`（内置 `node:sqlite`）、支持 `git worktree` 的 Git；按需安装本机 `pi` / `dsh-tui`（或 `dsh`）/ `opencode` CLI。
+### 环境要求
+
+- Node.js `>= 24.9.0`（使用内置 `node:sqlite`）
+- Git（支持 `git worktree`）
+- 桌面打包额外需要：Rust 稳定版（`cargo`）与 Windows WebView2 Runtime；Windows 10/11
+- 外部工程引擎（PI / DSH / OpenCode 等）**不随包内置**，需按需自行安装并登录；没有免费内置真实模型
+
+### 源码运行
 
 ```bash
 npm install
-npm run setup          # 安装 backend / frontend 依赖
-npm start              # 首次启动自动构建，http://127.0.0.1:4080
-npm run dev            # 后端 4080 + Vite 5173 开发代理
-npm test               # 后端测试 + 前端单元测试、类型检查与 lint
-npm run test:acceptance # API + Playwright 验收套件
-node bin/matrix.mjs --help # `matrix` CLI 用法（零新增依赖，走现有 REST API）
+npm run setup       # 安装 backend / frontend 依赖
+npm start           # 首次启动自动构建，访问 http://127.0.0.1:4080
 ```
 
-便携版校验、正式启动引导与发布说明见 [校验指南](docs/STUDIO_VERIFY.zh-CN.md)、[试用快速上手](docs/STUDIO_QUICKSTART.zh-CN.md) 与 [发布演示指引](docs/STUDIO_LAUNCH.zh-CN.md)。**正式启动不预置演示模型、演示回复或演示角色**：首次打开显示模型配置引导，配置真实 HTTP 模型供应商或本机 OpenCode Go 后即可对话；仅测试/演示可通过 `RELAY_STUDIO_DEMO_CATALOG=1` 显式启用旧 fixture 演示目录。`frontend/dist` 与 `backend/dist` 构建产物随源码提交，大体积便携 ZIP 不再纳入 Git，可在本机执行 `npm run desktop:portable` 生成 `artifacts/desktop/` 下的便携目录（当前构建未签名）。本轮真实桌面综合试用（多模态 UI、标注、多轮追问、工具审批、CLI 冒烟、390 浅色窗口）见 [桌面 Orca 切换真实试用记录](docs/STUDIO_ORCA_SWITCH_TRIAL.zh-CN.md)。桌面打包与跨仓联调/真实引擎回归命令见下文文档索引；真实引擎测试会消耗本机模型额度，默认不纳入确定性测试。`test:real-managed` 与 `test:real-multi` 的报告默认写入 `os.tmpdir()/matrix-agent-audit` 下，可用 `RELAY_REPORT_DIR` 覆盖。
+开发模式（后端 4080 + Vite 5173）：
+
+```bash
+npm run dev
+```
+
+其他常用脚本：
+
+```bash
+npm run build              # 构建前后端
+npm run typecheck          # 前后端类型检查
+npm test                   # 后端测试 + 前端单测/类型检查/lint
+npm run test:cli           # matrix CLI 测试
+npm run test:acceptance    # HTTP + Playwright 验收（首次需安装 Chromium）
+node bin/matrix.mjs --help # matrix CLI 用法
+```
+
+### 桌面版打包
+
+```bash
+npm run desktop:portable   # 便携 ZIP → artifacts/desktop/Matrix-Agent_<version>_x64-portable.zip
+npm run desktop:build      # NSIS 安装包 → src-tauri/target/release/bundle/nsis/
+```
+
+- GitHub Actions 工作流 `.github/workflows/desktop-release.yml`：推送到 `main`、推 `v*` tag 或手动触发时，在 `windows-latest` 上自动产出便携 ZIP + `.sha256` + `.manifest.json` 与 NSIS 安装包；推 `v*` tag 时自动创建 GitHub Release。
+- 本地首次构建 Rust 依赖耗时较长；CI 使用 `Swatinem/rust-cache` 加速。
+
+### 首次启动与模型配置
+
+- 全新数据目录不会预置演示回复或演示角色；默认种子化本机 Magpie OpenCode Go 代理目标（`http://127.0.0.1:3425/v1` / `opencode-go/deepseek-v4.1-flash`），也可在「设置 → 供应商」接入自己的 OpenAI 协议服务。
+- 外部 HTTPS 供应商凭据通过 `env:MATRIX_STUDIO_KEY_<NAME>` 与 `MATRIX_STUDIO_URL_<NAME>` 环境变量引用，不写入仓库；页面不接收、不保存明文密钥。
+- 仅测试/演示时可显式设置 `RELAY_STUDIO_DEMO_CATALOG=1` 启用 fixture 演示目录。
+
+## 当前版本边界
+
+- **不做移动端**：仅维护桌面端（Windows 优先）与本地控制面；不做移动端 App、专用页面或移动端适配验收。
+- 外部 CLI/引擎不内置；OpenCode Go 与云端模型消耗本人账号额度，附件正文会发往所选上游。
+- `matrix` CLI 提供的工程/协作/浏览器命令与桌面端共享同一套 REST API；部分仅桌面工作台提供的能力（如 Forge、QuickSwitch、SSH 远程任务）未全部进入 CLI。
+- 本地命令、终端、SSH、浏览器与 Forge **不是 OS 沙箱**；`full_access` 仅跳过当前会话工具审批，不扩大工具目录或 operator 管理接口。
+- 定时调度与重试依赖应用运行时；应用关闭期间不会触发。
+- SSH 远程任务执行入口独立于本地 Studio 任务调度器，尚未合并进本地审批/预算调度链路。
+- 当前安装包默认未做 Authenticode 签名，Windows SmartScreen 可能提示；请从可信来源获取并核对 SHA-256。
+- 当前为 0.2.0 候选版，升级前请退出旧实例并备份完整 `data/`。
 
 ## 文档索引
 
-**当前使用与验收**
-
 - [Matrix Studio 0.2.0 候选版用户指南](docs/STUDIO_RELEASE.zh-CN.md)
-- [Matrix Studio 供应商试用指南（快速上手）](docs/STUDIO_QUICKSTART.zh-CN.md)
+- [供应商试用指南（快速上手）](docs/STUDIO_QUICKSTART.zh-CN.md)
 - [Matrix Studio CLI（`matrix`）中文说明](docs/STUDIO_CLI.zh-CN.md)
 - [便携包校验指南](docs/STUDIO_VERIFY.zh-CN.md)
-- [桌面 Orca 切换真实试用记录（多模态与工具审批）](docs/STUDIO_ORCA_SWITCH_TRIAL.zh-CN.md)
-- [Matrix Studio 0.2.0 开发者发布素材与演示指引](docs/STUDIO_LAUNCH.zh-CN.md)
-- [DSH Runtime 权限与工作区隔离说明](docs/DSH_RUNTIME.md)
-
-**设计与联调规格**
-
-- [Matrix Studio 前后端联调规格](spec.md)
-- [多项目多 Agent 协作规格（P0，v31）](docs/SPEC.md)
-- [Matrix Studio 离线原型](docs/design/matrix-studio.html)
-- [Matrix Studio 风格设计](docs/design/MATRIX_STUDIO_STYLE.md)
-- [Matrix Studio 产品设计](docs/design/MATRIX_STUDIO_PRODUCT.md)
-- [Matrix Studio 架构设计](docs/design/MATRIX_STUDIO_ARCHITECTURE.md)
-- [Matrix Studio 接口设计](docs/design/MATRIX_STUDIO_API.md)
-- [Matrix Studio 后端能力清单](docs/design/MATRIX_STUDIO_BACKEND.md)
-
-**工程与运维**
-
-- [RELAY 架构与扩展点](docs/ARCHITECTURE.md)
-- [RELAY 后端服务设计](docs/BACKEND_DESIGN.md)
-- [RELAY AI 控制面（MCP）](docs/MCP_CONTROL_PLANE.md)
 - [桌面版打包构建指南](docs/DESKTOP_BUILD.md)
 - [Tauri 桌面壳](docs/TAURI_DESKTOP.md)
+- [多项目多 Agent 协作规格（v31）](docs/SPEC.md)
+- [架构与扩展点](docs/ARCHITECTURE.md)
+- [后端服务设计](docs/BACKEND_DESIGN.md)
+- [MCP 控制面](docs/MCP_CONTROL_PLANE.md)
+- [DSH Runtime 权限与工作区隔离](docs/DSH_RUNTIME.md)
+- [Matrix Studio 0.2.0 开发者发布素材](docs/STUDIO_LAUNCH.zh-CN.md)
+- [Matrix Studio 完整联调规格](spec.md)
+
+设计与原型文档位于 `docs/design/`。
+
+## 介绍页（GitHub Pages）
+
+静态介绍页源码位于 [`site/`](site/)，入口为 `site/index.html`，可直接用浏览器打开预览，或运行：
+
+```bash
+npx serve site
+```
+
+`.github/workflows/pages.yml` 会在 `site/**` 变更推送到 `main` 时尝试部署到 GitHub Pages。**注意**：GitHub Pages 需要公开仓库或付费套餐的私有 Pages 能力；若当前仓库仍为私有且未开通 Pages，工作流会跳过部署并给出提示，而不是失败。
+
+---
+
+<p align="center">Matrix Agent / Matrix Studio · 本地优先 · 真实执行 · 可核验交付</p>

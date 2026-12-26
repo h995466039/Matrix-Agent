@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none" role="img" aria-label="Matrix Agent">
+  <defs>
+    <linearGradient id="ma-surface" x1="4" y1="3" x2="36" y2="37" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#16302B"/>
+      <stop offset="1" stop-color="#0B1618"/>
+    </linearGradient>
+    <linearGradient id="ma-relay" x1="9" y1="12" x2="31" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8AF5DD"/>
+      <stop offset=".52" stop-color="#63E6C4"/>
+      <stop offset="1" stop-color="#FFC477"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#ma-surface)"/>
+  <rect x="2" y="2" width="36" height="36" rx="11" stroke="#63E6C4" stroke-opacity=".38"/>
+  <path d="M9.5 28.5V14.2l10.2 9.1 10.3-9.1v14.3" stroke="url(#ma-relay)" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="9.5" cy="28.5" r="3" fill="#63E6C4"/>
+  <circle cx="30" cy="28.5" r="3" fill="#FFC477"/>
+  <circle cx="19.7" cy="22.8" r="2.2" fill="#0B1618" stroke="#63E6C4" stroke-width="1.8"/>
+</svg>
