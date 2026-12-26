@@ -5871,3 +5871,556 @@ dialog.conv-image-viewer::backdrop {
 :root[data-reduce-motion] .conv-collapse-toggle svg {
   transition: none !important;
 }
+
+/* ---------- Collapsible AI process states: thinking + tool groups ---------- */
+
+.conv-thinking,
+.conv-process {
+  margin: 6px 0 10px 37px;
+  border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  border-radius: 12px;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--panel) 82%, transparent),
+      color-mix(in srgb, var(--panel) 56%, transparent)
+    );
+  color: var(--text);
+  transition:
+    border-color 0.18s var(--ease),
+    background-color 0.18s var(--ease),
+    box-shadow 0.18s var(--ease);
+}
+
+.conv-thinking:hover,
+.conv-process:hover {
+  border-color: color-mix(in srgb, var(--line) 52%, var(--muted));
+  box-shadow: 0 3px 16px color-mix(in srgb, #000 7%, transparent);
+}
+
+.conv-thinking > summary,
+.conv-process > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 10px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.conv-thinking > summary::-webkit-details-marker,
+.conv-process > summary::-webkit-details-marker {
+  display: none;
+}
+
+.conv-thinking > summary:focus-visible,
+.conv-process > summary:focus-visible {
+  border-radius: 10px;
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.conv-thinking > summary:hover,
+.conv-process > summary:hover {
+  color: var(--fg);
+}
+
+.conv-process-state {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+  color: var(--ok);
+  transition:
+    background-color 0.18s var(--ease),
+    color 0.18s var(--ease),
+    transform 0.18s var(--ease);
+}
+
+.conv-process[data-state='running'] .conv-process-state {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.conv-process[data-state='awaiting'] .conv-process-state {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+
+.conv-process[data-state='warn'] .conv-process-state {
+  background: color-mix(in srgb, var(--danger, #e06c75) 12%, transparent);
+  color: var(--danger, #e06c75);
+}
+
+.conv-process:hover .conv-process-state {
+  transform: scale(1.06);
+}
+
+.conv-process-spinner {
+  width: 11px;
+  height: 11px;
+}
+
+.conv-process-summary-main {
+  flex: none;
+  color: var(--fg);
+  font-weight: 550;
+}
+
+.conv-process-summary-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.conv-process-summary-meta {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conv-process-chevron,
+.conv-thinking-chevron {
+  flex: none;
+  color: var(--muted);
+  transition:
+    transform 0.22s var(--ease),
+    color 0.18s var(--ease);
+}
+
+.conv-thinking-chevron {
+  margin-left: auto;
+}
+
+.conv-process[open] > summary .conv-process-chevron,
+.conv-thinking[open] > summary .conv-thinking-chevron {
+  transform: rotate(180deg);
+}
+
+.conv-process[data-state='running'] {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+
+.conv-process[data-state='running'] > summary {
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--accent) 8%, transparent),
+    transparent 44%,
+    color-mix(in srgb, var(--accent) 6%, transparent)
+  );
+  background-size: 220% 100%;
+  animation: conv-process-flow 2.8s var(--ease) infinite;
+}
+
+.conv-process[data-state='awaiting'] {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 5%, var(--panel));
+}
+
+.conv-process[data-state='awaiting'] > summary,
+.conv-process[data-state='awaiting'] .conv-process-summary-main {
+  color: var(--warn);
+}
+
+.conv-process[data-state='warn'] {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 32%, var(--line));
+}
+
+@keyframes conv-process-flow {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+.conv-process-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px 7px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 68%, transparent);
+}
+
+/* Reasoning stays collapsed by default, with a live summary while streaming. */
+
+.conv-thinking {
+  margin-top: 2px;
+  background: color-mix(in srgb, var(--panel) 56%, transparent);
+}
+
+.conv-thinking > summary {
+  min-height: 32px;
+  padding: 4px 10px;
+}
+
+.conv-thinking-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--lilac, #a78bfa) 11%, transparent);
+  color: var(--lilac, #a78bfa);
+}
+
+.conv-thinking-label {
+  color: var(--text);
+  font-weight: 550;
+}
+
+.conv-thinking-meta {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conv-thinking-spinner {
+  width: 11px;
+  height: 11px;
+}
+
+.conv-thinking.is-active {
+  border-color: color-mix(in srgb, var(--lilac, #a78bfa) 34%, var(--line));
+}
+
+.conv-thinking.is-active > summary {
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--lilac, #a78bfa) 8%, transparent),
+    transparent 46%,
+    color-mix(in srgb, var(--lilac, #a78bfa) 6%, transparent)
+  );
+  background-size: 220% 100%;
+  animation: conv-process-flow 2.8s var(--ease) infinite;
+}
+
+.conv-thinking-body {
+  padding: 0 11px 9px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.conv-thinking-text {
+  max-height: 260px;
+  margin-top: 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--lilac, #a78bfa) 40%, var(--line));
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.conv-thinking-note {
+  display: block;
+  margin-top: 6px;
+  color: var(--warn);
+  font-size: 11px;
+}
+
+/* Tool rows inside the process group are compact, with secondary metadata
+   tucked into the existing expandable details section. */
+
+.conv-process .conv-toolcall {
+  gap: 8px;
+  padding: 1px 0;
+}
+
+.conv-process .conv-toolcall-node {
+  width: 24px;
+  height: 24px;
+  margin-top: 9px;
+  border: 0;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  box-shadow: none;
+  transition:
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease),
+    transform 0.16s var(--ease);
+}
+
+.conv-process .conv-toolcall:hover .conv-toolcall-node {
+  transform: scale(1.05);
+}
+
+.conv-process .conv-toolcall[data-tool-state='awaiting_approval'] .conv-toolcall-node {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 8%, transparent);
+}
+
+.conv-process .conv-toolcall[data-tool-state='running'] .conv-toolcall-node {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.conv-process .conv-toolcall[data-tool-state='completed'] .conv-toolcall-node {
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.conv-process .conv-toolcall[data-tool-state='failed'] .conv-toolcall-node {
+  background: color-mix(in srgb, var(--danger, #e06c75) 13%, transparent);
+}
+
+.conv-process .conv-toolcall[data-tool-state='denied'] .conv-toolcall-node {
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+}
+
+.conv-process .conv-toolcall-card {
+  gap: 4px;
+  padding: 7px 9px 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  transition:
+    background-color 0.16s var(--ease),
+    border-color 0.16s var(--ease);
+}
+
+.conv-process .conv-toolcall:hover .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--line) 62%, transparent);
+  background: color-mix(in srgb, var(--hover) 55%, transparent);
+}
+
+.conv-process .conv-toolcall[data-tool-state='awaiting_approval'] .conv-toolcall-card {
+  padding: 9px 10px 10px;
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 6%, var(--panel));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+.conv-process .conv-toolcall[data-tool-state='failed'] .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--danger, #e06c75) 32%, var(--line));
+  background: color-mix(in srgb, var(--danger, #e06c75) 5%, var(--panel));
+}
+
+.conv-process .conv-toolcall[data-tool-state='denied'] .conv-toolcall-card {
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--line));
+  background: color-mix(in srgb, var(--warn) 5%, var(--panel));
+}
+
+.conv-process .conv-toolcall-head {
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.conv-process .conv-toolcall-heading {
+  flex: 1 1 auto;
+  gap: 4px 6px;
+}
+
+.conv-process .conv-toolcall-title {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.conv-process .conv-toolcall-badge {
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.conv-process .conv-toolcall-badge--state {
+  border-color: transparent;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.conv-process .conv-toolcall-duration {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conv-process .conv-toolcall-summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-process .conv-toolcall-details > summary {
+  width: fit-content;
+  margin-left: -6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  transition:
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.conv-process .conv-toolcall-details > summary:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.conv-process .conv-activity {
+  padding: 0;
+}
+
+.conv-process .conv-activity::before {
+  display: none !important;
+}
+
+.conv-process .conv-activity > summary {
+  min-height: 34px;
+  padding: 4px 8px;
+  gap: 8px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 12px;
+  transition:
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.conv-process .conv-activity > summary:hover {
+  background: color-mix(in srgb, var(--hover) 55%, transparent);
+  color: var(--fg);
+}
+
+.conv-process .conv-activity .tool-node {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  box-shadow: none;
+}
+
+.conv-process .conv-activity .tool-label {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.conv-process .conv-activity .tool-path {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.conv-process .conv-activity .time {
+  font-size: 10.5px;
+}
+
+.conv-process .conv-activity > .conv-log {
+  margin: 2px 0 6px 32px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  background: color-mix(in srgb, var(--panel) 68%, transparent);
+  font-size: 12px;
+}
+
+@supports (interpolate-size: allow-keywords) {
+  .conv-process,
+  .conv-thinking {
+    interpolate-size: allow-keywords;
+  }
+
+  :is(.conv-process, .conv-thinking)::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      block-size 0.24s var(--ease),
+      opacity 0.18s var(--ease),
+      content-visibility 0.24s allow-discrete;
+  }
+
+  :is(.conv-process, .conv-thinking)[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+}
+
+/* Keep generation metrics present but quiet, so the answer stays the focus. */
+
+.conv-reply-usage {
+  gap: 2px 10px;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--muted) 88%, transparent);
+  font-size: 11px;
+}
+
+.conv-reply-usage .conv-usage-primary {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+@container (max-width: 560px) {
+  .conv-process-summary-detail {
+    font-size: 11.5px;
+  }
+
+  .conv-thinking-text {
+    max-height: 220px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-process .conv-process-spinner,
+  .conv-thinking .conv-thinking-spinner {
+    animation: none !important;
+  }
+
+  .conv-process[data-state='running'] > summary,
+  .conv-thinking.is-active > summary {
+    animation: none !important;
+  }
+
+  .conv-process,
+  .conv-thinking,
+  .conv-process-state,
+  .conv-process-chevron,
+  .conv-thinking-chevron,
+  .conv-process .conv-toolcall-node,
+  .conv-process .conv-toolcall-card,
+  .conv-process .conv-toolcall-details > summary,
+  .conv-process .conv-activity > summary {
+    transition: none !important;
+  }
+}
+
+:root[data-reduce-motion] .conv-process .conv-process-spinner,
+:root[data-reduce-motion] .conv-thinking .conv-thinking-spinner {
+  animation: none !important;
+}
+
+:root[data-reduce-motion] .conv-process[data-state='running'] > summary,
+:root[data-reduce-motion] .conv-thinking.is-active > summary {
+  animation: none !important;
+}
+
+:root[data-reduce-motion] .conv-process,
+:root[data-reduce-motion] .conv-thinking,
+:root[data-reduce-motion] .conv-process-state,
+:root[data-reduce-motion] .conv-process-chevron,
+:root[data-reduce-motion] .conv-thinking-chevron,
+:root[data-reduce-motion] .conv-process .conv-toolcall-node,
+:root[data-reduce-motion] .conv-process .conv-toolcall-card,
+:root[data-reduce-motion] .conv-process .conv-toolcall-details > summary,
+:root[data-reduce-motion] .conv-process .conv-activity > summary {
+  transition: none !important;
+}

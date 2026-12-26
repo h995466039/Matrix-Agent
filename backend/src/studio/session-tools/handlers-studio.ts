@@ -330,7 +330,7 @@ export const studioTools: StudioToolSpec[] = [
     name: 'get_overview',
     title: '获取工作台概览',
     description:
-      '只读获取当前会话的工作台概览：会话标题/状态/绑定空间、成员项目、可发现的全部项目、协作空间、可用目标（含版本/能力/可用性）、Workflow 与 Automation 摘要。适合作为探索当前 Studio 状态的起点。',
+      '只读获取当前会话的工作台概览：会话标题/状态/绑定空间、成员项目、可发现的全部项目、协作空间、可用目标（含版本/能力/可用性）、Workflow 与 Automation 摘要。仅在用户明确要求了解工作台、可用能力、项目或目标状态，或任务确实需要探索当前 Studio 状态时调用；简短问候、寒暄或测试消息（如“1”“你好”）不要调用此工具。',
     category: 'read',
     properties: {},
     required: [],

@@ -56,6 +56,7 @@ export interface WorkerDeps {
 }
 
 const LEASE_MS = 60_000
+const MAX_GENERATION_REASONING_CHARS = 32_000
 const EMPTY_USAGE: StudioUsage = {
   inputTokens: null,
   outputTokens: null,
@@ -221,6 +222,8 @@ export class StudioGenerationWorker {
     const controller = new AbortController()
     this.controllers.set(generationId, controller)
     let accumulated = ''
+    let accumulatedReasoning = ''
+    let reasoningTruncated = false
     let toolSessionToken: string | undefined
     let toolSessionRuntime: StudioToolRuntimePort | undefined
     const updateFromDelta = async (chunk: string): Promise<void> => {
@@ -246,6 +249,45 @@ export class StudioGenerationWorker {
         },
       })
       this.touchLease(generationId)
+    }
+    const writeReasoning = (): void => {
+      this.journal.appendItem(generation.cid, {
+        kind: 'message',
+        sourceType: 'studio_reply',
+        sourceId: generationId,
+        sourceKey: `studio:generation:${generationId}`,
+        authorRef: `target:${turn.target_kind}:${turn.target_id}`,
+        payload: {
+          turnId: turn.id,
+          generationId,
+          targetName: snapshot.name ?? turn.target_id,
+          modelId: snapshot.modelId ?? null,
+          state: 'streaming',
+          reasoning: accumulatedReasoning,
+          ...(reasoningTruncated ? { reasoningTruncated: true } : {}),
+        },
+      })
+      this.touchLease(generationId)
+    }
+    const updateFromReasoning = async (chunk: string): Promise<void> => {
+      if (!chunk) return
+      const current = this.generationRow(generationId)
+      if (!current) throw abortError()
+      if (current.state === 'stopping' || current.state === 'stopped' || controller.signal.aborted) {
+        throw abortError()
+      }
+      if (accumulatedReasoning.length >= MAX_GENERATION_REASONING_CHARS) {
+        if (!reasoningTruncated) {
+          reasoningTruncated = true
+          writeReasoning()
+        }
+        return
+      }
+      const slice = chunk.slice(0, MAX_GENERATION_REASONING_CHARS - accumulatedReasoning.length)
+      if (!slice) return
+      if (slice.length < chunk.length) reasoningTruncated = true
+      accumulatedReasoning += slice
+      writeReasoning()
     }
     try {
       const userItem = this.db
@@ -348,7 +390,12 @@ export class StudioGenerationWorker {
           throw new StudioGenerationFailure('TOOL_SESSION_FAILED', message, false)
         }
       }
-      const result = await adapter.generate(request, controller.signal, updateFromDelta)
+      const result = await adapter.generate(
+        request,
+        controller.signal,
+        updateFromDelta,
+        updateFromReasoning,
+      )
       const current = this.generationRow(generationId)
       if (!current) return
       if (current.state === 'stopping' || current.state === 'stopped' || controller.signal.aborted) {

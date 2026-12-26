@@ -31,6 +31,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Wrench,
   X,
@@ -294,6 +295,45 @@ function CollapsibleRichText({
   )
 }
 
+function ReasoningBlock({
+  text,
+  active,
+  truncated,
+}: {
+  text: string
+  active: boolean
+  truncated?: boolean
+}) {
+  const chars = text.length
+  const meta = active
+    ? '模型推理中…'
+    : chars >= 1000
+      ? `${(chars / 1000).toFixed(1)}k 字`
+      : `${chars} 字`
+  return (
+    <details
+      className={`conv-thinking${active ? ' is-active' : ''}`}
+      data-state={active ? 'streaming' : 'done'}
+    >
+      <summary>
+        <span className="conv-thinking-icon" aria-hidden="true">
+          <Sparkles size={13} />
+        </span>
+        <span className="conv-thinking-label">{active ? '正在思考' : '思考过程'}</span>
+        <span className="conv-thinking-meta">{meta}</span>
+        {active ? <span className="spinner conv-thinking-spinner" aria-hidden="true" /> : null}
+        <ChevronDown size={13} className="conv-thinking-chevron" aria-hidden="true" />
+      </summary>
+      <div className="conv-thinking-body">
+        <div className="conv-thinking-text">{text}</div>
+        {truncated ? (
+          <span className="conv-thinking-note">思考过程较长，已截断显示。</span>
+        ) : null}
+      </div>
+    </details>
+  )
+}
+
 function refActionHint(ref: unknown): string {
   const record = asRecord(ref)
   const kind = asString(record.kind)
@@ -315,6 +355,63 @@ interface StepDescription {
 
 function isMessageItem(item: WorkConversationItem): boolean {
   return item.kind === 'message'
+}
+
+function isUserMessageItem(item: WorkConversationItem): boolean {
+  return (
+    item.kind === 'message' &&
+    (item.sourceType === 'studio_user' || item.sourceType === 'user_input')
+  )
+}
+
+const PROCESS_ITEM_KINDS = new Set(['activity', 'change', 'test', 'collaboration', 'recovery'])
+
+function isProcessItem(item: WorkConversationItem): boolean {
+  if (item.kind === 'message') return false
+  return item.sourceType === 'studio_tool' || PROCESS_ITEM_KINDS.has(item.kind)
+}
+
+type TimelineUnit =
+  | { kind: 'process'; key: string; items: WorkConversationItem[] }
+  | { kind: 'item'; item: WorkConversationItem }
+
+/**
+ * Group each turn's process-state items (thinking/tool/activity rows) ahead of
+ * the assistant answer they produced. Tool-call journal items are appended
+ * after the reply placeholder, so raw seq order would otherwise render the
+ * process card below the answer it belongs to.
+ */
+function buildTimelineUnits(sorted: WorkConversationItem[]): TimelineUnit[] {
+  const units: TimelineUnit[] = []
+  let segment: WorkConversationItem[] = []
+  const flush = () => {
+    if (!segment.length) return
+    const processItems = segment.filter(isProcessItem)
+    const otherItems = segment.filter((item) => !isProcessItem(item))
+    let index = 0
+    while (index < otherItems.length && isUserMessageItem(otherItems[index]!)) {
+      units.push({ kind: 'item', item: otherItems[index]! })
+      index += 1
+    }
+    if (processItems.length > 0) {
+      units.push({
+        kind: 'process',
+        key: `process-${processItems[0]!.id}`,
+        items: processItems,
+      })
+    }
+    while (index < otherItems.length) {
+      units.push({ kind: 'item', item: otherItems[index]! })
+      index += 1
+    }
+    segment = []
+  }
+  for (const item of sorted) {
+    if (isUserMessageItem(item)) flush()
+    segment.push(item)
+  }
+  flush()
+  return units
 }
 
 function normalizeUsage(value: unknown): StudioUsage | null {
@@ -921,7 +1018,7 @@ function AssistantMessageRow({
     modelId ||
     (kind !== 'team' ? asString(p.modelId) : '')
   const metaParts = [
-    target ? TARGET_KIND_LABEL[target.kind] : '',
+    target && target.kind !== 'model' ? TARGET_KIND_LABEL[target.kind] : '',
     target?.harness ?? '',
     modelName && modelName !== name ? modelName : '',
     asString(p.projectCode),
@@ -934,6 +1031,8 @@ function AssistantMessageRow({
     routeHint ?? null,
   )
   const usage = normalizeUsage(p.usage)
+  const reasoning = asString(p.reasoning)
+  const reasoningTruncated = p.reasoningTruncated === true
   const evidenceRefs = Array.isArray(p.evidenceRefs)
     ? p.evidenceRefs.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
     : []
@@ -1054,7 +1153,7 @@ function AssistantMessageRow({
     )
   }
 
-  const showEmptyActiveNote = !body && active
+  const showEmptyActiveNote = !body && active && !reasoning
   const showActions =
     !active &&
     (Boolean(body) ||
@@ -1128,6 +1227,14 @@ function AssistantMessageRow({
           </time>
         ) : null}
       </div>
+
+      {reasoning ? (
+        <ReasoningBlock
+          text={reasoning}
+          active={active && !body}
+          truncated={reasoningTruncated}
+        />
+      ) : null}
 
       {body ? (
         <div className="conv-answer-body dc-answer">
@@ -1545,7 +1652,6 @@ function StudioToolCallCard({
   const reasonPrefix =
     payload.state === 'failed' ? '失败原因：' : payload.state === 'denied' ? '拒绝原因：' : '取消原因：'
   const title = payload.title || payload.name || payload.tool || '工具调用'
-  const toolName = payload.tool && payload.tool !== title ? payload.tool : ''
 
   const decide = async (decision: 'approve' | 'deny') => {
     if (pending !== null || readOnly) return
@@ -1597,32 +1703,14 @@ function StudioToolCallCard({
                 ) : null}
                 {stateMeta.label}
               </span>
-              <span
-                className={`conv-toolcall-badge conv-toolcall-badge--category ${categoryMeta.className}`}
-                data-category={payload.category}
-                title={categoryMeta.description || categoryMeta.label}
-              >
-                {categoryMeta.label}
-              </span>
-              {decisionLabel ? (
-                <span
-                  className="conv-toolcall-badge conv-toolcall-badge--decision"
-                  data-decision={payload.decision ?? undefined}
-                >
-                  {decisionLabel}
-                </span>
-              ) : null}
             </span>
           </div>
-          <div className="conv-toolcall-meta">
-            {toolName ? <span className="conv-toolcall-tool">{toolName}</span> : null}
-            <span title={permissionMeta.description}>权限 · {permissionMeta.label}</span>
-            {duration ? <span>耗时 {duration}</span> : null}
-            {time ? <time dateTime={item.createdAt}>{time}</time> : null}
-          </div>
+          {duration ? <span className="conv-toolcall-duration">{duration}</span> : null}
         </div>
 
-        <p className="conv-toolcall-summary">{payload.summary || title}</p>
+        {payload.summary && payload.summary !== title ? (
+          <p className="conv-toolcall-summary">{payload.summary}</p>
+        ) : null}
 
         {terminalReason ? (
           <div className="conv-toolcall-reason" data-tone={reasonTone} role="status">
@@ -1763,14 +1851,30 @@ function StudioToolCallCard({
                   <dt>工具</dt>
                   <dd>{payload.tool || payload.name}</dd>
                 </div>
-                <div>
+                <div title={categoryMeta.description || categoryMeta.label}>
+                  <dt>类别</dt>
+                  <dd>{categoryMeta.label}</dd>
+                </div>
+                <div title={permissionMeta.description}>
                   <dt>权限</dt>
                   <dd>{permissionMeta.label}</dd>
                 </div>
+                {decisionLabel ? (
+                  <div>
+                    <dt>决定</dt>
+                    <dd>{decisionLabel}</dd>
+                  </div>
+                ) : null}
                 {duration ? (
                   <div>
                     <dt>耗时</dt>
                     <dd>{duration}</dd>
+                  </div>
+                ) : null}
+                {time ? (
+                  <div>
+                    <dt>开始</dt>
+                    <dd>{time}</dd>
                   </div>
                 ) : null}
                 {payload.decidedAt ? (
@@ -1839,6 +1943,129 @@ const ToolItemRow = memo(
         prev.item.sourceType === next.item.sourceType &&
         prev.item.payload === next.item.payload)),
 )
+
+function ProcessGroup({
+  items,
+  readOnly,
+  searchMatchIds,
+  activeSearchId,
+}: {
+  items: WorkConversationItem[]
+  readOnly: boolean
+  searchMatchIds?: ReadonlySet<string>
+  activeSearchId?: string | null
+}) {
+  const stats = useMemo(() => {
+    let awaiting = 0
+    let running = 0
+    let failed = 0
+    let denied = 0
+    let totalDurationMs = 0
+    const titles: string[] = []
+    for (const item of items) {
+      if (item.sourceType === 'studio_tool') {
+        const payload = parseStudioToolCallPayload(item.payload)
+        if (payload) {
+          if (payload.state === 'awaiting_approval') awaiting += 1
+          else if (payload.state === 'running') running += 1
+          else if (payload.state === 'failed') failed += 1
+          else if (payload.state === 'denied') denied += 1
+          if (payload.durationMs != null && Number.isFinite(payload.durationMs)) {
+            totalDurationMs += payload.durationMs
+          }
+          const title = payload.title || payload.name || payload.tool
+          if (title) titles.push(title)
+          continue
+        }
+      }
+      const description = describeStep(item)
+      if (description.state === 'running') running += 1
+      else if (description.state === 'warn') failed += 1
+      if (description.label) titles.push(description.label)
+    }
+    return { awaiting, running, failed, denied, totalDurationMs, titles }
+  }, [items])
+
+  const count = items.length
+  const attention = stats.awaiting > 0 || stats.failed > 0 || stats.denied > 0
+  const forceOpen = Boolean(activeSearchId && items.some((item) => item.id === activeSearchId))
+  const [open, setOpen] = useState(attention || forceOpen)
+  const previousAttentionRef = useRef(attention)
+  const previousForceOpenRef = useRef(forceOpen)
+  useEffect(() => {
+    if ((attention && !previousAttentionRef.current) || (forceOpen && !previousForceOpenRef.current)) {
+      setOpen(true)
+    }
+    previousAttentionRef.current = attention
+    previousForceOpenRef.current = forceOpen
+  }, [attention, forceOpen])
+
+  const state =
+    stats.awaiting > 0
+      ? 'awaiting'
+      : stats.running > 0
+        ? 'running'
+        : stats.failed > 0 || stats.denied > 0
+          ? 'warn'
+          : 'done'
+  let mainText = `已完成 ${count} 个步骤`
+  if (state === 'awaiting') {
+    mainText = `等待你的批准 · ${stats.awaiting} 项操作`
+  } else if (state === 'running') {
+    mainText = count === 1 ? '正在处理' : `正在处理 · ${stats.running}/${count}`
+  } else if (state === 'warn') {
+    mainText = `处理过程 · ${stats.failed + stats.denied} 项需留意`
+  }
+  const titleText = stats.titles.filter(Boolean)
+  const detailText =
+    titleText.length > 0
+      ? `${titleText.slice(0, 2).join(' · ')}${titleText.length > 2 ? ` 等 ${titleText.length} 项` : ''}`
+      : ''
+  const durationText = stats.totalDurationMs > 0 ? formatDuration(stats.totalDurationMs) : ''
+
+  return (
+    <details
+      className={`conv-tools conv-process${open ? ' is-open' : ''}`}
+      data-state={state}
+      data-process-count={count}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <span className="conv-process-state" aria-hidden="true">
+          {state === 'awaiting' ? (
+            <ShieldAlert size={14} />
+          ) : state === 'running' ? (
+            <span className="spinner conv-process-spinner" />
+          ) : state === 'warn' ? (
+            <AlertTriangle size={14} />
+          ) : (
+            <Check size={14} />
+          )}
+        </span>
+        <span className="conv-process-summary-main">{mainText}</span>
+        {detailText ? (
+          <span className="conv-process-summary-detail ellipsis" title={detailText}>
+            · {detailText}
+          </span>
+        ) : null}
+        {durationText ? <span className="conv-process-summary-meta">{durationText}</span> : null}
+        <ChevronDown size={13} className="conv-process-chevron" aria-hidden="true" />
+      </summary>
+      <div className="conv-process-body">
+        {items.map((item) => (
+          <ToolItemRow
+            key={item.id}
+            item={item}
+            readOnly={readOnly}
+            searchMatch={Boolean(searchMatchIds?.has(item.id))}
+            searchActive={activeSearchId === item.id}
+          />
+        ))}
+      </div>
+    </details>
+  )
+}
 
 interface MessageRowProps {
   item: WorkConversationItem
@@ -2083,58 +2310,76 @@ export default function Timeline({
     rowCacheRef.current = new Map()
   }
 
+  const displayUnits = useMemo(() => buildTimelineUnits(sorted), [sorted])
+
   const rendered = useMemo(() => {
     const nodes: ReactNode[] = []
     const cache = rowCacheRef.current
-    let toolGroup: ReactNode[] = []
-    let toolGroupKey = ''
+    let eventGroup: ReactNode[] = []
+    let eventGroupKey = ''
     let lastDayKey: string | null = null
     let lastTargetKey: string | null = null
     const multipleTargets = conversationTurnTargets(sorted).length > 1
-    const flushTools = () => {
-      if (!toolGroup.length) return
+    const flushEvents = () => {
+      if (!eventGroup.length) return
       nodes.push(
-        <div className="tools conv-tools" key={toolGroupKey}>
-          {toolGroup}
+        <div className="tools conv-tools" key={eventGroupKey}>
+          {eventGroup}
         </div>,
       )
-      toolGroup = []
+      eventGroup = []
     }
-    for (const item of sorted) {
-      const dayKey = dayKeyOf(item.createdAt)
-      if (dayKey && dayKey !== lastDayKey) {
-        flushTools()
+    const ensureDay = (createdAt: string) => {
+      const dayKey = dayKeyOf(createdAt)
+      if (!dayKey || dayKey === lastDayKey) return
+      flushEvents()
+      nodes.push(
+        <div
+          className="conv-day-sep"
+          role="separator"
+          aria-label={formatDaySeparator(createdAt)}
+          key={`day-${dayKey}`}
+        >
+          <span>{formatDaySeparator(createdAt)}</span>
+        </div>,
+      )
+      lastDayKey = dayKey
+    }
+    const pushUnseen = (key: string) => {
+      nodes.push(
+        <div className="conv-unseen-sep" role="separator" aria-label="新消息" key={key}>
+          <span>新消息</span>
+        </div>,
+      )
+    }
+    for (const unit of displayUnits) {
+      if (unit.kind === 'process') {
+        flushEvents()
+        const first = unit.items[0]
+        if (first) ensureDay(first.createdAt)
+        if (unseenAnchorId && unit.items.some((entry) => entry.id === unseenAnchorId)) {
+          pushUnseen(`unseen-${unseenAnchorId}`)
+        }
         nodes.push(
-          <div
-            className="conv-day-sep"
-            role="separator"
-            aria-label={formatDaySeparator(item.createdAt)}
-            key={`day-${dayKey}`}
-          >
-            <span>{formatDaySeparator(item.createdAt)}</span>
-          </div>,
+          <ProcessGroup
+            key={unit.key}
+            items={unit.items}
+            readOnly={readOnly}
+            searchMatchIds={searchMatchIds}
+            activeSearchId={activeSearchId}
+          />,
         )
-        lastDayKey = dayKey
+        continue
       }
-      if (unseenAnchorId && item.id === unseenAnchorId && isMessageItem(item)) {
-        flushTools()
-        nodes.push(
-          <div
-            className="conv-unseen-sep"
-            role="separator"
-            aria-label="新消息"
-            key={`unseen-${item.id}`}
-          >
-            <span>新消息</span>
-          </div>,
-        )
-      }
+      const item = unit.item
       const highlight = {
         searchMatch: Boolean(searchMatchIds?.has(item.id)),
         searchActive: activeSearchId === item.id,
       }
       if (isMessageItem(item)) {
-        flushTools()
+        flushEvents()
+        ensureDay(item.createdAt)
+        if (unseenAnchorId && item.id === unseenAnchorId) pushUnseen(`unseen-${item.id}`)
         const payload = asRecord(item.payload)
         const routeHint =
           asString(payload.route) ||
@@ -2207,6 +2452,7 @@ export default function Timeline({
         }
         nodes.push(node)
       } else {
+        ensureDay(item.createdAt)
         const cacheKey = [
           't',
           item.id,
@@ -2232,13 +2478,14 @@ export default function Timeline({
           )
           cache.set(cacheKey, node)
         }
-        if (!toolGroup.length) toolGroupKey = `tools-${item.id}`
-        toolGroup.push(node)
+        if (!eventGroup.length) eventGroupKey = `tools-${item.id}`
+        eventGroup.push(node)
       }
     }
-    flushTools()
+    flushEvents()
     return nodes
   }, [
+    displayUnits,
     sorted,
     targets,
     attachments,

@@ -510,6 +510,12 @@ test('OpenCode Go legacy fixed target prefers enabled built-in Magpie HTTP route
         'x-request-id': 'req-magpie-legacy',
       })
       response.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '先分析 ' } }] })}\n\n`,
+      )
+      response.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '再回答' } }] })}\n\n`,
+      )
+      response.write(
         `data: ${JSON.stringify({ choices: [{ delta: { content: '旧对话已切换到 Magpie' } }] })}\n\n`,
       )
       response.write(
@@ -589,6 +595,7 @@ test('OpenCode Go legacy fixed target prefers enabled built-in Magpie HTTP route
     (entry: any) => entry.id === completed.generation.itemId,
   )
   assert.equal(item.body, '旧对话已切换到 Magpie')
+  assert.equal(item.payload.reasoning, '先分析 再回答')
 
   // Disabling the built-in HTTP route restores the dedicated CLI adapter path.
   db.prepare('UPDATE studio_models SET enabled = 0 WHERE id = ?').run(

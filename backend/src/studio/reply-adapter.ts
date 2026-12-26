@@ -103,6 +103,7 @@ export interface ReplyAdapter {
     request: ReplyAdapterRequest,
     signal: AbortSignal,
     onDelta: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
   ): Promise<ReplyAdapterResult>
 }
 
@@ -317,6 +318,7 @@ const MAX_TOOL_CALLS = 32
 const MAX_TOOL_CATALOG_ENTRIES = 62
 const MAX_TOOL_RESULT_CHARS = 48_000
 const MAX_TOOL_BRIDGE_RESPONSE_CHARS = 4 * 1024 * 1024
+const MAX_REASONING_CHARS = 32_000
 const TOOL_NAME_PREFIX = 'studio_'
 const TOOL_MODE_SYSTEM_PROMPT = [
   '你是 Matrix Studio 的会话助手，可以调用 studio_* 工具真实操作当前用户会话、项目、空间、文件、Git、终端、工作流、自动化、浏览器、SSH 与 Forge 能力。',
@@ -326,7 +328,8 @@ const TOOL_MODE_SYSTEM_PROMPT = [
   '- 如果工具调用需要用户审批、等待批准、被拒绝、被取消、超时或失败，必须如实向用户说明真实状态，不得声称已经执行，也不得尝试绕过权限或审批。',
   '- 不得询问、记录、泄露或输出任何密钥、令牌、密码、凭据或环境变量机密。',
   '- 工具参数必须是合法 JSON 对象；只能调用已提供的工具。',
-  '- 用清晰简洁的中文回复用户，并说明已完成的关键操作与真实结果。',
+  '- 简短问候、寒暄或测试消息（例如“1”“你好”“在吗”“test”）不要调用任何工具，直接用一两句话自然回复；只有用户提出明确任务或确实需要查询、操作当前状态时才使用工具。',
+  '- 用清晰简洁的中文回复用户，并说明已完成的关键操作与真实结果；不要复述大段工具原始结果，也不要为简单问题堆砌无关清单。',
 ].join('\n')
 const SAFE_NETWORK_RETRY_CODES = new Set([
   'ECONNREFUSED',
@@ -399,6 +402,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     request: ReplyAdapterRequest,
     signal: AbortSignal,
     onDelta: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
   ): Promise<ReplyAdapterResult> {
     if (this.protocol === 'openai-responses') {
       if (request.toolSession !== undefined && request.toolSession !== null) {
@@ -407,7 +411,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
       return this.generateResponsesText(request, signal, onDelta)
     }
     if (request.toolSession !== undefined && request.toolSession !== null) {
-      return this.generateWithTools(request, signal, onDelta)
+      return this.generateWithTools(request, signal, onDelta, onReasoning)
     }
     if (signal.aborted) throw abortError()
     const attachments = validateAttachments(request)
@@ -491,6 +495,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
           isTimedOut,
           startedAt,
           onDelta,
+          onReasoning,
         )
         return result
       }
@@ -512,6 +517,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     request: ReplyAdapterRequest,
     signal: AbortSignal,
     onDelta: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
   ): Promise<ReplyAdapterResult> {
     if (signal.aborted) throw abortError()
     const attachments = validateAttachments(request)
@@ -558,6 +564,15 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
         totalText += delta
         await onDelta(delta)
       }
+      let totalReasoning = ''
+      const appendReasoning = async (delta: string): Promise<void> => {
+        if (!delta || !onReasoning) return
+        if (totalReasoning.length >= MAX_REASONING_CHARS) return
+        const slice = delta.slice(0, MAX_REASONING_CHARS - totalReasoning.length)
+        if (!slice) return
+        totalReasoning += slice
+        await onReasoning(slice)
+      }
       const usageTotals: OpenAiUsageTotals = {
         inputTokens: null,
         outputTokens: null,
@@ -578,6 +593,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
           (id) => {
             if (!requestId) requestId = id
           },
+          appendReasoning,
         )
         accumulateUsageTotals(usageTotals, result.usage)
         if (result.toolCalls.length === 0) {
@@ -747,6 +763,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     isTimedOut: () => boolean,
     appendText: (delta: string) => Promise<void>,
     onRequestId: (id: string) => void,
+    appendReasoning: (delta: string) => Promise<void>,
   ): Promise<OpenAiToolRoundResult> {
     const url = `${this.baseUrl}/chat/completions`
     const requestBody = JSON.stringify({
@@ -824,6 +841,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
         isTimedOut,
         appendText,
         onRequestId,
+        appendReasoning,
       )
     }
   }
@@ -834,6 +852,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     isTimedOut: () => boolean,
     appendText: (delta: string) => Promise<void>,
     onRequestId: (id: string) => void,
+    appendReasoning: (delta: string) => Promise<void>,
   ): Promise<OpenAiToolRoundResult> {
     const headerRequestId = requestIdFromHeaders(response)
     if (headerRequestId) onRequestId(headerRequestId)
@@ -845,6 +864,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
         isTimedOut,
         appendText,
         onRequestId,
+        appendReasoning,
       )
     }
     const body = response.body
@@ -899,6 +919,12 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
         }
         const deltaRecord = isRecord(choice.delta) ? choice.delta : null
         const messageRecord = isRecord(choice.message) ? choice.message : null
+        const reasoning =
+          extractReasoning(deltaRecord?.reasoning_content) ||
+          extractReasoning(deltaRecord?.reasoning) ||
+          extractReasoning(messageRecord?.reasoning_content) ||
+          extractReasoning(messageRecord?.reasoning)
+        if (reasoning) await appendReasoning(reasoning)
         const delta =
           extractContent(deltaRecord?.content) ||
           extractContent(messageRecord?.content) ||
@@ -984,6 +1010,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     isTimedOut: () => boolean,
     appendText: (delta: string) => Promise<void>,
     onRequestId: (id: string) => void,
+    appendReasoning: (delta: string) => Promise<void>,
   ): Promise<OpenAiToolRoundResult> {
     let rawText: string
     try {
@@ -1030,6 +1057,9 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
         finishReason = choice.finish_reason
       }
       const message = isRecord(choice.message) ? choice.message : null
+      const reasoning =
+        extractReasoning(message?.reasoning_content) || extractReasoning(message?.reasoning)
+      if (reasoning) await appendReasoning(reasoning)
       text = extractContent(message?.content) || extractContent(choice.text)
       if (Array.isArray(message?.tool_calls)) {
         for (const entry of message.tool_calls) {
@@ -1178,6 +1208,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     isTimedOut: () => boolean,
     startedAt: number,
     onDelta: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
   ): Promise<ReplyAdapterResult> {
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
     if (contentType.includes('application/json')) {
@@ -1188,6 +1219,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
         isTimedOut,
         startedAt,
         onDelta,
+        onReasoning,
       )
     }
     const body = response.body
@@ -1241,6 +1273,12 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
       if (isRecord(choice)) {
         const deltaRecord = isRecord(choice.delta) ? choice.delta : null
         const messageRecord = isRecord(choice.message) ? choice.message : null
+        const reasoning =
+          extractReasoning(deltaRecord?.reasoning_content) ||
+          extractReasoning(deltaRecord?.reasoning) ||
+          extractReasoning(messageRecord?.reasoning_content) ||
+          extractReasoning(messageRecord?.reasoning)
+        if (reasoning && onReasoning) await onReasoning(reasoning)
         const delta =
           extractContent(deltaRecord?.content) ||
           extractContent(messageRecord?.content) ||
@@ -1332,6 +1370,7 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     isTimedOut: () => boolean,
     startedAt: number,
     onDelta: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
   ): Promise<ReplyAdapterResult> {
     let rawText: string
     try {
@@ -1370,6 +1409,9 @@ export class OpenAICompatibleReplyAdapter implements ReplyAdapter {
     let text = ''
     if (isRecord(choice)) {
       const message = isRecord(choice.message) ? choice.message : null
+      const reasoning =
+        extractReasoning(message?.reasoning_content) || extractReasoning(message?.reasoning)
+      if (reasoning && onReasoning) await onReasoning(reasoning)
       text = extractContent(message?.content) || extractContent(choice.text)
     }
     if (!text) {
@@ -2700,6 +2742,26 @@ function extractContent(content: unknown): string {
     else if (isRecord(part) && typeof part.text === 'string') result += part.text
   }
   return result
+}
+
+function extractReasoning(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    let result = ''
+    for (const part of value) {
+      if (typeof part === 'string') result += part
+      else if (isRecord(part)) {
+        if (typeof part.text === 'string') result += part.text
+        else if (typeof part.summary_text === 'string') result += part.summary_text
+      }
+    }
+    return result
+  }
+  if (isRecord(value)) {
+    if (typeof value.text === 'string') return value.text
+    if (typeof value.summary_text === 'string') return value.summary_text
+  }
+  return ''
 }
 
 function requestIdFromHeaders(response: Response): string {

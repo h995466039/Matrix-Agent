@@ -58,6 +58,9 @@ async function startTempBackend(root, binDir) {
     RELAY_PROBE_ON_START: 'false',
     RELAY_PROBE_INTERVAL_SEC: '0',
     RELAY_COORDINATOR: 'off',
+    // Deterministic fake OpenCode CLI path: keep the built-in Magpie HTTP
+    // model out of this catalog so the legacy CLI target exercises the CLI.
+    RELAY_STUDIO_DEMO_CATALOG: '1',
   }
   const child = spawn(process.execPath, [path.join(repoRoot, 'backend', 'dist', 'server.js')], { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout.on('data', (chunk) => fs.appendFileSync(logs, chunk))
