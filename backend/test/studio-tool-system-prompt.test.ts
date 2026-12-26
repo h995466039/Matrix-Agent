@@ -5,20 +5,38 @@ import {
   buildToolSystemMessage,
 } from '../src/studio/tool-system-prompt.js'
 
-test('Matrix tool system prompt adapts OpenCode 2 harness structure and maps studio tools', () => {
+test('Matrix tool system prompt adapts Codex coding-agent structure and maps studio tools', () => {
   assert.ok(MATRIX_TOOL_SYSTEM_PROMPT.includes('Matrix Agent'))
   for (const heading of [
+    '# General',
     '# Harness',
-    '# Communication',
-    '## Intermediate Commentary',
-    '## Final Answer',
+    '# Engineering judgment',
+    '## Frontend guidance',
+    '# Editing constraints',
     '# Working in codebases',
+    '# Special user requests',
     '# Delegation',
     '# Destructive actions',
     '# Autonomy',
+    '# Communication',
+    '## Intermediate Commentary',
+    '## Formatting rules',
+    '## Final Answer',
     '# 平台规则',
   ]) {
     assert.ok(MATRIX_TOOL_SYSTEM_PROMPT.includes(heading), `missing ${heading}`)
+  }
+  for (const phrase of [
+    'dirty git worktree',
+    'NEVER revert existing changes',
+    'code-review stance',
+    'Findings lead the response',
+    'Stay with the work until the task is handled end to end',
+    'Do not infer authorization',
+    'Do not stop at analysis',
+    'clickable Markdown link',
+  ]) {
+    assert.ok(MATRIX_TOOL_SYSTEM_PROMPT.includes(phrase), `missing Codex-inspired guidance: ${phrase}`)
   }
   for (const tool of [
     'studio_get_overview',
