@@ -403,6 +403,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     'overview',
   )
   const [chatQuery, setChatQuery] = useState('')
+  const [instructionsExpanded, setInstructionsExpanded] = useState(false)
   const [busy, setBusy] = useState('')
   const [editing, setEditing] = useState<'new' | string | null>(null)
   const [removing, setRemoving] = useState(false)
@@ -506,6 +507,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   useEffect(() => {
     setProfileTab('overview')
     setChatQuery('')
+    setInstructionsExpanded(false)
     setRequestActionError('')
     setLastAnswered(null)
     setAnswering(null)
@@ -540,10 +542,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   }, [selectedProfileId, requestsTick])
 
   const fillForm = (profile?: StudioProfileItem) => {
+    const matchedAgentPreset = profile
+      ? AGENT_PROMPT_PRESETS.find(
+          (preset) => preset.instructions === (profile.instructions ?? ''),
+        )?.id ?? ''
+      : DEFAULT_AGENT_PROMPT_PRESET
     setName(profile?.name ?? '')
     setBio(profile?.bio ?? '')
     setInstructions(profile?.instructions ?? '')
-    setAgentPreset(profile ? '' : DEFAULT_AGENT_PROMPT_PRESET)
+    setAgentPreset(kind === 'agent' ? matchedAgentPreset : '')
     setHarness(profile?.harness ?? 'PI')
     setPermission(profile?.permission ?? 'ask')
     setTemplate(profile?.template ?? (kind === 'bot' ? DEFAULT_BOT_TEMPLATE : 'blank'))
@@ -967,7 +974,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       </div>
       {kind === 'agent' ? (
         <label className="cat-field">
-          <span>提示词模板（参考 Orca 角色预设）</span>
+          <span>提示词模板</span>
           <select
             data-agent-preset
             value={agentPreset}
@@ -1043,10 +1050,18 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           ) : null}
         </span>
         <textarea
-          rows={8}
+          className="pp-prompt-textarea"
+          rows={10}
           maxLength={8000}
           value={instructions}
-          onChange={(event) => setInstructions(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            setInstructions(next)
+            if (kind === 'agent') {
+              const current = agentPromptPreset(agentPreset)
+              if (current && next !== current.instructions) setAgentPreset('')
+            }
+          }}
           placeholder="例如：你是一名严谨的发布审阅助手，请先说明角色与目标，再列出工作方式、输出格式和边界。留空保存表示不发送角色指令。"
           disabled={busy === 'save'}
         />
@@ -1170,6 +1185,29 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       .map((projectId) => projects.find((project) => project.id === projectId)?.name ?? projectId)
       .join('、')
     const allowedProjectIds = new Set(profile.projectIds ?? [])
+    const instructionText = (profile.instructions ?? '').trim()
+    const instructionValue = instructionText ? (
+      <div className="pp-prompt-cell">
+        <div
+          className="pp-prompt-preview"
+          data-expanded={instructionsExpanded ? 'true' : undefined}
+        >
+          {instructionText}
+        </div>
+        {instructionText.length > 240 ? (
+          <button
+            type="button"
+            className="pp-prompt-toggle"
+            aria-expanded={instructionsExpanded}
+            onClick={() => setInstructionsExpanded((current) => !current)}
+          >
+            {instructionsExpanded ? '收起' : '展开全部'}（{instructionText.length} 字）
+          </button>
+        ) : null}
+      </div>
+    ) : (
+      '未配置（仅简介，不发送角色指令）'
+    )
     const queryText = chatQuery.trim().toLowerCase()
     const matchesProfileDraft = (targetKey: string | null | undefined) => {
       if (!targetKey) return false
@@ -1442,14 +1480,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     ) : null}
                     <div className="pp-line">
                       <span className="pp-key">角色指令</span>
-                      <div
-                        className="flex"
-                        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
-                      >
-                        {profile.instructions
-                          ? profile.instructions
-                          : '未配置（仅简介，不发送角色指令）'}
-                      </div>
+                      <div className="flex">{instructionValue}</div>
                     </div>
                   </>
                 ) : (
@@ -1478,14 +1509,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                     </div>
                     <div className="pp-line">
                       <span className="pp-key">角色指令</span>
-                      <div
-                        className="flex"
-                        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
-                      >
-                        {profile.instructions
-                          ? profile.instructions
-                          : '未配置（仅简介，不发送角色指令）'}
-                      </div>
+                      <div className="flex">{instructionValue}</div>
                     </div>
                   </>
                 )}

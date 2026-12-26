@@ -1621,6 +1621,28 @@ html[data-reduce-motion] .session-status .studio-spin {
   color: var(--muted);
   font-size: 11px;
   font-style: normal;
+  white-space: nowrap;
+}
+.studio-group-member em.studio-group-order {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.studio-group-member em.studio-group-order.is-default {
+  border-color: color-mix(in srgb, var(--fg) 26%, var(--line));
+  background: color-mix(in srgb, var(--fg) 7%, var(--panel));
+  color: var(--fg);
+  font-weight: 550;
+}
+.studio-group-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .studio-group-form .modal-actions {
   align-items: center;

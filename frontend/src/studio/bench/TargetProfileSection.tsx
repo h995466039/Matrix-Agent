@@ -45,9 +45,11 @@ function modelLabelOf(profile: StudioProfileItem | null, target: StudioTarget | 
 export default function TargetProfileSection({
   target,
   identity,
+  heading,
 }: {
   target?: StudioTarget | null
   identity?: ConversationTargetIdentity | null
+  heading?: string
 }) {
   const actions = useStudioActions()
   const projects = useStudio((state) => state.projects)
@@ -111,12 +113,12 @@ export default function TargetProfileSection({
     <section
       className="bench-section bench-profile-section"
       data-target-profile={kind}
-      aria-label={`${kindLabel} 资料`}
+      aria-label={heading ?? `${kindLabel} 资料`}
     >
       <header className="bench-section-head">
         <h3>
           <Icon size={14} aria-hidden="true" />
-          {kindLabel} 资料
+          {heading ?? `${kindLabel} 资料`}
         </h3>
         <button
           type="button"
@@ -255,7 +257,7 @@ export default function TargetProfileSection({
             <p className="bench-muted bench-note">
               {kind === 'bot'
                 ? '该 Bot 尚未配置角色指令，可在设置 → Bots 中选择预制模板或填写提示词。'
-                : '该 Agent 尚未配置角色指令，可在设置 → Agents 中选择 Orca 风格提示词模板或填写提示词。'}
+                : '该 Agent 尚未配置角色指令，可在设置 → Agents 中选择结构化角色提示词模板或填写提示词。'}
             </p>
           )}
           {error ? <small className="bench-warn">{error}</small> : null}

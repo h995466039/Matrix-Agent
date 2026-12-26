@@ -215,7 +215,12 @@ export default function SpacesPage() {
   }, [targets])
 
   const coordinatorTargets = useMemo(() => {
-    const list = targets.filter((target) => target.kind === 'bot' || target.kind === 'agent')
+    const list = targets.filter(
+      (target) =>
+        (target.kind === 'bot' || target.kind === 'agent') &&
+        !target.reason &&
+        (target.routes.includes('reply') || target.routes.length === 0),
+    )
     return list.toSorted((a, b) => {
       if (a.kind === b.kind) return a.name.localeCompare(b.name)
       return a.kind === 'agent' ? -1 : 1
@@ -228,6 +233,11 @@ export default function SpacesPage() {
   )
   const staleCoordinatorKey =
     coordinatorKey && !selectedCoordinatorTarget ? coordinatorKey : ''
+  const coordinatorKeyLabel = (key: string): string => {
+    const live = targets.find((target) => targetKeyOf(target) === key)
+    if (!live) return key
+    return `${live.name} · ${live.kind === 'bot' ? 'Bot' : 'Agent'}`
+  }
 
   const selected = useMemo(
     () => spaces.find((space) => space.id === selectedId) ?? spaces[0] ?? null,
@@ -606,7 +616,9 @@ export default function SpacesPage() {
         >
           <option value="">Matrix · 内置协调员（默认）</option>
           {staleCoordinatorKey ? (
-            <option value={staleCoordinatorKey}>已不可用 · {staleCoordinatorKey}</option>
+            <option value={staleCoordinatorKey}>
+              已不可用 · {coordinatorKeyLabel(staleCoordinatorKey)}
+            </option>
           ) : null}
           {coordinatorTargets.map((target) => (
             <option key={targetKeyOf(target)} value={targetKeyOf(target)}>
@@ -615,7 +627,9 @@ export default function SpacesPage() {
           ))}
         </select>
         <small>
-          默认由内置 Matrix 协调；也可以手动指定一个 Bot 或 Agent 作为本空间的协调员，绑定会话后由它负责选仓、协调和方案汇总。
+          {coordinatorTargets.length === 0
+            ? '当前没有可用的 Bot 或 Agent 协调员，仅可使用内置 Matrix。'
+            : '默认由内置 Matrix 协调；也可以手动指定一个 Bot 或 Agent 作为本空间的协调员，绑定会话后由它负责选仓、协调和方案汇总。'}
         </small>
       </label>
 
@@ -720,10 +734,10 @@ export default function SpacesPage() {
                     ? `${
                         treeMode === 'space'
                           ? forkEnabled
-                            ? '为空间成员创建独立 Git 工作树与分支'
+                            ? '独立 Git 工作树与分支'
                             : '后端未开启独立工作树'
                           : '使用项目独立任务分支'
-                      } · Bot/Agent 以角色指令参与协作，工程步骤由仓库启用的受管引擎执行 · 成员目标随空间版本冻结`
+                      } · Bot/Agent 以角色指令协作，工程由受管引擎执行 · 目标随空间版本冻结`
                     : '未选择该项目'}
                 </small>
               </div>

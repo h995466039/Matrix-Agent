@@ -175,6 +175,7 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
   )
   const busyJobRunning = busyJob !== null
   const viewReadOnly = isReadOnlyConversation(projection)
+  const groupRoom = projection.studio?.group ?? null
 
   const codeFor = (projectId: string): string =>
     members.find((member) => member.projectId === projectId)?.projectCode ??
@@ -217,20 +218,21 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
     <div className="bench-pane bench-details">
       {jobError ? <div className="bench-error"><span>{jobError}</span></div> : null}
 
-      <TargetProfileSection target={currentTarget} identity={targetIdentity} />
-
-      {projection.studio?.group ? (
+      {groupRoom ? (
         <section className="bench-section" data-group-room-details>
           <header className="bench-section-head">
             <h3>
               <Users size={14} />
               Bot 群聊成员
             </h3>
-            <span className="bench-muted">{projection.studio.group.members.length} 个成员</span>
+            <span className="bench-muted">{groupRoom.members.length} 个成员</span>
           </header>
           <ul className="bench-member-list">
-            {projection.studio.group.members.map((member) => (
-              <li key={member.profileId}>
+            {groupRoom.members.map((member) => (
+              <li
+                key={member.profileId}
+                className={member.enabled ? undefined : 'bench-member--disabled'}
+              >
                 <span className="bench-avatar">{member.name.slice(0, 1).toUpperCase() || 'B'}</span>
                 <div className="bench-stack">
                   <strong>{member.name}</strong>
@@ -242,10 +244,17 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
             ))}
           </ul>
           <p className="bench-muted bench-note">
-            输入 @成员名 指定回应；Bot 回复中的 @ 会自动交棒，最多 {projection.studio.group.maxHops} 跳。
+            输入 @成员名 指定回应；不 @ 时由首位可用成员回答，Bot 回复中的 @ 会自动交棒，最多{' '}
+            {groupRoom.maxHops} 跳。
           </p>
         </section>
       ) : null}
+
+      <TargetProfileSection
+        target={currentTarget}
+        identity={targetIdentity}
+        heading={groupRoom ? '当前 Bot 资料' : undefined}
+      />
 
       <section className="bench-section">
         <header className="bench-section-head">

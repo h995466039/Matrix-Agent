@@ -162,6 +162,7 @@ import {
   type PickerEntry,
   type PickerGroupIcon,
 } from './modelPicker'
+import { extractGroupMentionIds } from './groupMentions'
 
 export interface ComposerProps {
   activeTab: string
@@ -783,6 +784,18 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   )
   const target = targetResolution.target
   const groupRoom = !isDraft ? projection?.studio?.group ?? null : null
+  const groupMentionIds = useMemo(
+    () => (groupRoom ? extractGroupMentionIds(draft.body ?? '', groupRoom.members) : []),
+    [groupRoom, draft.body],
+  )
+  const groupMentionMembers = groupRoom
+    ? groupMentionIds
+        .map((profileId) => groupRoom.members.find((member) => member.profileId === profileId))
+        .filter((member): member is NonNullable<typeof member> => Boolean(member))
+    : []
+  const groupDisabledMentions = groupMentionMembers.filter((member) => !member.enabled)
+  const groupDefaultMember = groupRoom?.members.find((member) => member.enabled) ?? null
+  const groupTargetLabel = groupRoom ? 'Bot 群聊' : ''
   const targetUnavailable = targetResolution.unavailable
   const targetAvailability = targetAvailabilityInfo(target)
   const targetTaskBlocked = isTargetTaskBlocked(target)
@@ -2675,23 +2688,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : !isDraft && projection && projection.members.length > 0
       ? '工程任务需要明确选择本轮项目范围；请点击“项目范围”应用已有成员或加入新项目。'
       : '工程任务需要至少选择一个项目，请点击下方项目范围，或切换为“只读追问”。'
-  const insertGroupMention = (name: string, enabled: boolean) => {
+  const insertGroupMention = (profileId: string, name: string, enabled: boolean) => {
     if (readOnly || !enabled) return
     const current = draft.body ?? ''
-    const spacer = current && !/\s$/.test(current) ? ' ' : ''
-    const nextBody = `${current}${spacer}@${name} `
-    actions.updateDraft(activeTab, { body: nextBody })
-    window.requestAnimationFrame(() => {
-      const input = textareaRef.current
-      if (!input) return
-      input.focus({ preventScroll: true })
-      const end = nextBody.length
-      try {
-        input.setSelectionRange(end, end)
-      } catch {
-        // ignore selection failures
-      }
-    })
+    const alreadyMentioned = groupMentionIds.includes(profileId)
+    if (!alreadyMentioned) {
+      const nextBody = `${current}${current && !/\s$/.test(current) ? ' ' : ''}@${name} `
+      pendingCaretRef.current = nextBody.length
+      actions.updateDraft(activeTab, { body: nextBody })
+      return
+    }
+    const input = textareaRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    try {
+      input.setSelectionRange(current.length, current.length)
+    } catch {
+      // ignore selection failures
+    }
   }
   const feedback = lastError
     ? lastError
@@ -3233,27 +3247,54 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           <div className="conv-group-bar" role="group" aria-label="Bot 群聊成员与 @ 提及">
             <div className="conv-group-bar-head">
               <strong>Bot 群聊</strong>
-              <small>点击 @ 指定回应；不 @ 由首位可用成员回答；Bot 回复中的 @ 会自动交棒</small>
+              <small
+                className={
+                  groupDisabledMentions.length > 0 ? 'conv-group-route warn' : 'conv-group-route'
+                }
+                data-group-route={
+                  groupMentionMembers.length ? 'mentioned' : groupDefaultMember ? 'default' : 'empty'
+                }
+              >
+                {groupDisabledMentions.length > 0
+                  ? `已提及停用成员：${groupDisabledMentions.map((member) => member.name).join('、')}，发送前请移除`
+                  : groupMentionMembers.length > 0
+                    ? `将按顺序回应：${groupMentionMembers.map((member) => member.name).join(' → ')}`
+                    : groupDefaultMember
+                      ? `未 @ 时由 ${groupDefaultMember.name} 默认回应`
+                      : '群聊中没有可用的 Bot 成员'}
+                {' · '}回复中的 @ 自动交棒（最多 {groupRoom.maxHops} 跳）
+              </small>
             </div>
             <div className="conv-group-members">
-              {groupRoom.members.map((member) => (
-                <button
-                  key={member.profileId}
-                  type="button"
-                  className="conv-group-member"
-                  data-group-mention={member.profileId}
-                  data-enabled={member.enabled ? 'true' : 'false'}
-                  disabled={readOnly || !member.enabled}
-                  title={
-                    member.enabled
-                      ? `@${member.name}${member.bio ? ` · ${member.bio}` : ''}`
-                      : `${member.name} 已停用或不可用`
-                  }
-                  onClick={() => insertGroupMention(member.name, member.enabled)}
-                >
-                  @{member.name}
-                </button>
-              ))}
+              {groupRoom.members.map((member) => {
+                const mentioned = groupMentionIds.includes(member.profileId)
+                const isDefault =
+                  !groupMentionMembers.length && member.profileId === groupDefaultMember?.profileId
+                return (
+                  <button
+                    key={member.profileId}
+                    type="button"
+                    className="conv-group-member"
+                    data-group-mention={member.profileId}
+                    data-enabled={member.enabled ? 'true' : 'false'}
+                    data-mentioned={mentioned ? 'true' : undefined}
+                    data-default-responder={isDefault ? 'true' : undefined}
+                    disabled={readOnly || !member.enabled}
+                    aria-label={`@${member.name}${isDefault ? '，未提及时默认回应' : ''}`}
+                    title={
+                      member.enabled
+                        ? `@${member.name}${member.bio ? ` · ${member.bio}` : ''}`
+                        : `${member.name} 已停用或不可用`
+                    }
+                    onClick={() =>
+                      insertGroupMention(member.profileId, member.name, member.enabled)
+                    }
+                  >
+                    @{member.name}
+                    {isDefault ? <span className="conv-group-default">默认</span> : null}
+                  </button>
+                )
+              })}
             </div>
           </div>
         ) : null}
@@ -3276,7 +3317,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             readOnly
               ? readOnlyReason || '当前会话只读'
               : groupRoom
-                ? '在群聊中发消息，输入 @ 提及 Bot；不 @ 由首位成员回答'
+                ? '给群聊发消息，输入 @ 提及成员…'
                 : target
                   ? '输入消息，/ 使用命令，@ 引用上下文…'
                   : '连接模型后开始输入消息…'
@@ -3294,7 +3335,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         />
 
         <div className="sendbar row conv-sendbar">
-          {!isDraft && permissionState && permissionMeta ? (
+          {!isDraft && permissionState && permissionMeta && !groupRoom ? (
             <div
               className="conv-dd conv-under-dd conv-perm-dd"
               ref={(node) => {
@@ -3514,6 +3555,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           >
             <Slash size={16} aria-hidden="true" />
           </button>
+          {!groupRoom ? (
           <div
             className="conv-dd conv-dd--target"
             ref={(node) => {
@@ -3826,6 +3868,23 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               </div>
             ) : null}
           </div>
+          ) : (
+            <div className="conv-dd conv-dd--target conv-group-destination-wrap">
+              <span
+                className="recipient conv-recipient conv-group-destination"
+                aria-label={`${groupTargetLabel}，${groupRoom.members.length} 位成员，按 @ 提及路由`}
+                title="Bot 群聊：按 @ 提及路由；不 @ 时由首位可用成员回答"
+              >
+                <span className="avatar conv-avatar conv-avatar--group" aria-hidden="true">
+                  <Users size={12} />
+                </span>
+                <span className="ellipsis">{groupTargetLabel}</span>
+                <small className="conv-group-destination-count">
+                  {groupRoom.members.length} 位成员
+                </small>
+              </span>
+            </div>
+          )}
 
           <div
             className={`conv-send-group${contextualSend.showSteerMenu ? ' conv-send-group--split' : ''}`}

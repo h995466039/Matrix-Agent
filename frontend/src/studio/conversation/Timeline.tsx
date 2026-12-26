@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   Sparkles,
   Terminal,
+  Users,
   Wrench,
   X,
 } from 'lucide-react'
@@ -2244,6 +2245,11 @@ export default function Timeline({
     [items],
   )
   const attachments = projection.attachments ?? EMPTY_ATTACHMENTS
+  const groupRoom = projection.studio?.group ?? null
+  const groupEnabledMembers = groupRoom?.members.filter((member) => member.enabled) ?? []
+  const groupStarters = groupEnabledMembers
+    .slice(0, 4)
+    .map((member) => `@${member.name} 请介绍你的职责和协作方式`)
   const activeGen = projection.studio?.activeGeneration ?? null
   const latestGen = projection.studio?.latestGeneration ?? null
   const readOnly =
@@ -2530,17 +2536,24 @@ export default function Timeline({
           {rendered}
         </div>
       ) : (
-        <div className="conv-empty">
+        <div className="conv-empty" data-group-room-empty={groupRoom ? 'true' : undefined}>
           <span className="conv-empty-icon" aria-hidden="true">
-            <MessageSquare size={22} />
+            {groupRoom ? <Users size={22} /> : <MessageSquare size={22} />}
           </span>
-          <h2>还没有消息</h2>
+          <h2>{groupRoom ? '开始 Bot 群聊' : '还没有消息'}</h2>
           <p>
-            在下方输入消息开始对话，也可粘贴或拖入图片；也可以切换顶部的 计划 / 星图 / 蜂群 / 评审，查看工程进度与交付。
+            {groupRoom
+              ? '在下方输入消息，用 @成员名 指定回应；不 @ 时由首位可用成员回答。Bot 在回复中 @ 其他成员时会自动交棒。'
+              : '在下方输入消息开始对话，也可粘贴或拖入图片；也可以切换顶部的 计划 / 星图 / 蜂群 / 评审，查看工程进度与交付。'}
           </p>
-          {!readOnly ? (
+          {groupRoom && groupEnabledMembers.length === 0 ? (
+            <p className="conv-empty-note" role="status">
+              当前群聊没有已启用的 Bot 成员，请点击左侧群聊的编辑入口调整成员。
+            </p>
+          ) : null}
+          {!readOnly && (groupRoom ? groupStarters.length > 0 : true) ? (
             <div className="conv-empty-starters" role="group" aria-label="试试这样开始">
-              {EMPTY_STARTERS.map((starter) => (
+              {(groupRoom ? groupStarters : EMPTY_STARTERS).map((starter) => (
                 <button
                   key={starter}
                   type="button"

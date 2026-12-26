@@ -9139,6 +9139,13 @@ button.conv-under-chip.conv-mode {
   line-height: 1.55;
 }
 
+.conv-empty p.conv-empty-note {
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
+  border-radius: 8px;
+  color: var(--warn);
+}
+
 .conv-empty-starters {
   display: flex;
   flex-wrap: wrap;
@@ -9490,4 +9497,44 @@ button.conv-empty-starter:hover:not(:disabled) {
 .conv-group-member:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.conv-group-member[data-mentioned='true'] {
+  border-color: color-mix(in srgb, var(--fg) 42%, var(--line));
+  background: color-mix(in srgb, var(--fg) 8%, var(--panel));
+  color: var(--fg);
+  font-weight: 550;
+}
+.conv-group-default {
+  margin-left: 5px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.conv-group-bar-head small.warn {
+  color: var(--warn);
+}
+#bottom .sendbar .conv-group-destination-wrap {
+  max-width: 40%;
+  margin-left: 4px;
+  pointer-events: none;
+}
+#bottom .sendbar .conv-group-destination,
+#bottom .sendbar .conv-group-destination:hover {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+#bottom .sendbar .conv-group-destination .conv-avatar {
+  color: var(--muted);
+}
+.conv-group-destination-count {
+  color: var(--muted);
+  font-size: 10.5px;
+  opacity: 0.82;
+  white-space: nowrap;
 }

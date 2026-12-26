@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { Bot, Loader2, Trash2, Users, X } from 'lucide-react'
 import {
   createStudioGroup,
@@ -34,12 +34,19 @@ export default function GroupChatDialog({ roomId = null, onClose }: GroupChatDia
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const confirmDeleteRef = useRef(false)
+  confirmDeleteRef.current = confirmDelete
 
   useEffect(() => {
     const dialog = dialogRef.current
     if (!dialog) return
     const onCancel = (event: Event) => {
       event.preventDefault()
+      if (confirmDeleteRef.current) {
+        setConfirmDelete(false)
+        setError('')
+        return
+      }
       onCloseRef.current()
     }
     dialog.addEventListener('cancel', onCancel)
@@ -106,6 +113,15 @@ export default function GroupChatDialog({ roomId = null, onClose }: GroupChatDia
     }
     return [...duplicates]
   }, [selectedProfiles])
+
+  const enabledProfiles = useMemo(
+    () => profiles.filter((profile) => profile.enabled),
+    [profiles],
+  )
+  const defaultResponder = useMemo(
+    () => selectedProfiles.find((profile) => profile.enabled) ?? null,
+    [selectedProfiles],
+  )
 
   const toggleMember = (profile: StudioProfileItem) => {
     if (!profile.enabled && !selectedIds.includes(profile.id)) return
@@ -181,6 +197,7 @@ export default function GroupChatDialog({ roomId = null, onClose }: GroupChatDia
     try {
       await deleteStudioGroup(room.conversationId, room.version, newClientKey('studio-group'))
       await actions.refreshConversations()
+      actions.closeTab(room.conversationId)
       actions.showToast('群聊已删除', room.name, 'ok')
       onClose()
     } catch (caught) {
@@ -220,8 +237,8 @@ export default function GroupChatDialog({ roomId = null, onClose }: GroupChatDia
       <form className="studio-project-create studio-group-form" onSubmit={(event) => void submit(event)} autoComplete="off">
         <div className="modal-body">
           <p className="studio-project-create__hint">
-            像 Orca 群聊一样把多个 Bot 放进同一个房间。发送消息时用 <code>@Bot</code> 指定成员；
-            未 @ 时由第一位可用成员回答；Bot 在回复中 @ 其他成员会自动交棒（最多 6 跳）。
+            把多个 Bot 放进同一个群聊。发送消息时用 <code>@Bot</code> 指定成员；
+            未 @ 时由首个可用成员回答；Bot 在回复中 @ 其他成员会自动交棒（最多 6 跳）。
           </p>
           <label className="cat-field">
             <span>群聊名称（可选）</span>
@@ -230,53 +247,78 @@ export default function GroupChatDialog({ roomId = null, onClose }: GroupChatDia
               name="groupName"
               value={name}
               maxLength={120}
-              placeholder="留空则使用成员名称自动命名"
+              placeholder={
+                editing ? '留空则保留当前群聊名称' : '留空则使用成员名称自动命名'
+              }
               onChange={(event) => setName(event.target.value)}
             />
           </label>
           <div className="studio-group-members-head">
             <b>Bot 成员</b>
-            <small>{selectedIds.length} / {profiles.filter((profile) => profile.enabled).length} 已选</small>
+            <small>
+              已选 {selectedIds.length} 个
+              {defaultResponder ? ` · 未 @ 默认由 ${defaultResponder.name} 回应` : ''}
+            </small>
           </div>
           {loading ? (
             <p className="pp-empty">正在读取 Bot 列表…</p>
           ) : profiles.length === 0 ? (
             <p className="pp-empty">还没有 Bot。请先在 设置 → Bots 中创建并启用 Bot。</p>
           ) : (
-            <div className="studio-group-members" role="group" aria-label="Bot 群聊成员">
-              {profiles.map((profile) => {
-                const checked = selectedIds.includes(profile.id)
-                return (
-                  <label
-                    key={profile.id}
-                    className="studio-group-member"
-                    data-disabled={!profile.enabled ? 'true' : undefined}
-                    data-checked={checked ? 'true' : undefined}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={(!profile.enabled && !checked) || busy === 'save'}
-                      onChange={() => toggleMember(profile)}
-                    />
-                    <span className="avatar">
-                      <Bot size={14} aria-hidden="true" />
-                    </span>
-                    <span className="stack flex">
-                      <b>{profile.name}</b>
-                      <small>
-                        {profile.enabled ? profile.bio || 'Bot' : '已停用，不能加入群聊'}
-                      </small>
-                    </span>
-                    {!profile.enabled ? <em>已停用</em> : null}
-                  </label>
-                )
-              })}
-            </div>
+            <>
+              {enabledProfiles.length === 0 ? (
+                <p className="cat-notice warn" role="status">
+                  当前没有已启用的 Bot 成员，请先在设置 → Bots 中启用 Bot 后再创建群聊。
+                </p>
+              ) : null}
+              <div className="studio-group-members" role="group" aria-label="Bot 群聊成员">
+                {profiles.map((profile) => {
+                  const checked = selectedIds.includes(profile.id)
+                  const order = selectedIds.indexOf(profile.id)
+                  const isDefault = checked && profile.id === defaultResponder?.id
+                  return (
+                    <label
+                      key={profile.id}
+                      className="studio-group-member"
+                      data-disabled={!profile.enabled ? 'true' : undefined}
+                      data-checked={checked ? 'true' : undefined}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={(!profile.enabled && !checked) || busy === 'save'}
+                        onChange={() => toggleMember(profile)}
+                      />
+                      <span className="avatar">
+                        <Bot size={14} aria-hidden="true" />
+                      </span>
+                      <span className="stack flex">
+                        <b>{profile.name}</b>
+                        <small>
+                          {profile.enabled ? profile.bio || 'Bot' : '已停用，不能加入群聊'}
+                        </small>
+                      </span>
+                      {!profile.enabled ? (
+                        <em>已停用</em>
+                      ) : checked ? (
+                        <em className={isDefault ? 'studio-group-order is-default' : 'studio-group-order'}>
+                          {isDefault ? '默认回应' : `第 ${order + 1} 位`}
+                        </em>
+                      ) : null}
+                    </label>
+                  )
+                })}
+              </div>
+            </>
           )}
+          {!loading && profiles.length > 0 && selectedIds.length === 0 ? (
+            <p className="studio-group-hint" role="status">
+              至少选择 1 个 Bot 成员后即可创建群聊。
+            </p>
+          ) : null}
           {duplicateNames.length > 0 ? (
             <p className="cat-notice warn" role="status">
-              成员必须拥有不同名称：{duplicateNames.join('、')} 重复。Orca 群聊要求成员名称不重复，请先在 Bot 设置中改名。
+              成员必须拥有不同名称：{duplicateNames.join('、')} 重复。请先在 Bot 设置中修改名称。
             </p>
           ) : null}
           {error ? (
@@ -286,67 +328,82 @@ export default function GroupChatDialog({ roomId = null, onClose }: GroupChatDia
           ) : null}
         </div>
         <footer className="modal-actions">
-          {room ? (
-            confirmDelete ? (
-              <>
-                <span className="warn studio-group-delete-confirm">确认删除该群聊及聊天记录？</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setConfirmDelete(false)}
-                  disabled={!!busy}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="btn page-danger"
-                  onClick={() => void removeRoom()}
-                  disabled={!!busy}
-                >
-                  {busy === 'delete' ? (
-                    <Loader2 size={14} className="studio-spin" aria-hidden="true" />
-                  ) : (
-                    <Trash2 size={14} aria-hidden="true" />
-                  )}
-                  确认删除
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn page-danger studio-group-delete"
-                onClick={() => setConfirmDelete(true)}
-                disabled={!!busy}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                删除群聊
-              </button>
-            )
-          ) : null}
-          <span className="flex" />
-          <button type="button" className="btn" onClick={onClose} disabled={!!busy}>
-            取消
-          </button>
-          {!confirmDelete ? (
+          {room && !confirmDelete ? (
             <button
-              type="submit"
-              className="btn primary"
-              disabled={
-                !!busy ||
-                loading ||
-                selectedIds.length === 0 ||
-                duplicateNames.length > 0
-              }
+              type="button"
+              className="btn page-danger studio-group-delete"
+              onClick={() => setConfirmDelete(true)}
+              disabled={!!busy}
             >
-              {busy === 'save' ? (
-                <Loader2 size={14} className="studio-spin" aria-hidden="true" />
-              ) : (
-                <Users size={14} aria-hidden="true" />
-              )}
-              {busy === 'save' ? '保存中…' : editing ? '保存更改' : '创建群聊'}
+              <Trash2 size={14} aria-hidden="true" />
+              删除群聊
             </button>
           ) : null}
+          {confirmDelete ? (
+            <Fragment key="group-delete-confirm">
+              <span className="warn studio-group-delete-confirm">
+                确认删除该群聊及聊天记录？
+              </span>
+              <span className="flex" />
+              <button
+                key="cancel-delete"
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setConfirmDelete(false)
+                  setError('')
+                }}
+                disabled={!!busy}
+              >
+                取消
+              </button>
+              <button
+                key="confirm-delete"
+                type="button"
+                className="btn page-danger"
+                onClick={() => void removeRoom()}
+                disabled={!!busy}
+              >
+                {busy === 'delete' ? (
+                  <Loader2 size={14} className="studio-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 size={14} aria-hidden="true" />
+                )}
+                {busy === 'delete' ? '删除中…' : '确认删除'}
+              </button>
+            </Fragment>
+          ) : (
+            <Fragment key="group-edit-actions">
+              <span className="flex" />
+              <button
+                key="cancel-edit"
+                type="button"
+                className="btn"
+                onClick={onClose}
+                disabled={!!busy}
+              >
+                取消
+              </button>
+              <button
+                key="save-group"
+                type="submit"
+                className="btn primary"
+                disabled={
+                  !!busy ||
+                  loading ||
+                  selectedIds.length === 0 ||
+                  duplicateNames.length > 0
+                }
+              >
+                {busy === 'save' ? (
+                  <Loader2 size={14} className="studio-spin" aria-hidden="true" />
+                ) : (
+                  <Users size={14} aria-hidden="true" />
+                )}
+                {busy === 'save' ? '保存中…' : editing ? '保存更改' : '创建群聊'}
+              </button>
+            </Fragment>
+          )}
         </footer>
       </form>
     </dialog>

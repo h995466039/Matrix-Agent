@@ -126,6 +126,12 @@ async function main() {
   await groupBar.waitFor({ state: 'visible' })
   assert.match(await groupBar.innerText(), /@评审 Bot/)
   assert.match(await groupBar.innerText(), /@测试 Bot/)
+  assert.match(await groupBar.innerText(), /默认回应/)
+  assert.match(await page.locator('.conv-doc').innerText(), /Bot 群聊 · 2 位成员/)
+  assert.equal(await page.locator('.conv-switch').count(), 0, 'group rooms hide single-conversation plan/team/swarm/review tabs')
+  assert.match(await page.locator('.conv-empty').innerText(), /开始 Bot 群聊/)
+  assert.equal(await page.locator('button.conv-recipient').count(), 0, 'group rooms show a static group destination instead of a single target picker')
+  assert.match(await page.locator('.conv-group-destination').innerText(), /Bot 群聊/)
   const groupRow = page.locator(`#groupList .group-node[data-group-room="${roomId}"]`)
   await groupRow.waitFor({ state: 'visible' })
   assert.match(await groupRow.innerText(), /发布验证群/)
@@ -135,6 +141,13 @@ async function main() {
   await groupBar.locator(`[data-group-mention="${betaBot.id}"]`).click()
   assert.equal(await page.locator('#message').inputValue(), '@测试 Bot ')
   await page.locator('#message').pressSequentially('请检查发布清单')
+  assert.equal(
+    await page.locator('#message').inputValue(),
+    '@测试 Bot 请检查发布清单',
+    'typing immediately after clicking a mention chip must keep character order',
+  )
+  await groupBar.locator(`[data-group-mention="${betaBot.id}"]`).click()
+  assert.equal(await page.locator('#message').inputValue(), '@测试 Bot 请检查发布清单', 'clicking an already mentioned member must not duplicate the token')
   await page.locator('#message').press('Enter')
   await page.locator('.conv-reply .conv-answer-body').first().waitFor({ timeout: 30_000 })
   const author = await page.locator('.conv-reply .conv-author-name').first().innerText()
@@ -149,6 +162,13 @@ async function main() {
   // Edit the room from the sidebar and verify the title updates.
   await groupRow.locator('.group-edit').click()
   await groupDialog.waitFor({ state: 'visible' })
+  await groupDialog.locator('.studio-group-delete').click()
+  assert.equal(
+    await groupDialog.locator('.modal-actions button').filter({ hasText: /^取消$/ }).count(),
+    1,
+    'delete confirmation must expose only one cancel action',
+  )
+  await groupDialog.locator('.modal-actions button').filter({ hasText: /^取消$/ }).click()
   await groupDialog.locator('input[name="groupName"]').fill('发布验证群 · 已更新')
   await groupDialog.getByRole('button', { name: /保存更改/ }).click()
   await groupDialog.waitFor({ state: 'hidden' })

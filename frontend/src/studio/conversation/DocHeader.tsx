@@ -25,6 +25,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Users,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection } from '../../types'
@@ -274,19 +275,31 @@ export default function DocHeader({
       : ''
   const state = conversation?.state ?? 'active'
   const activeMap = viewLensMatch(view, lens)
+  const groupRoom = !isDraft ? projection?.studio?.group ?? null : null
 
   return (
     <header id="doc" className="conv-doc" ref={headerRef}>
       <span className="conv-doc-icon" aria-hidden="true">
-        <FileText size={17} />
+        {groupRoom ? <Users size={17} /> : <FileText size={17} />}
       </span>
       <h1 className="ellipsis conv-doc-title" title={title}>
         {title}
       </h1>
-      {branch ? (
+      {branch && !groupRoom ? (
         <span className="branch conv-branch" title={branchTitle}>
           <GitBranch size={13} aria-hidden="true" />
           <span className="ellipsis conv-branch-label">{branch}</span>
+        </span>
+      ) : null}
+      {groupRoom ? (
+        <span
+          className="branch conv-branch conv-group-branch"
+          title={`Bot 群聊 · ${groupRoom.members.length} 位成员 · 输入 @成员名 指定回应`}
+        >
+          <Users size={13} aria-hidden="true" />
+          <span className="ellipsis conv-branch-label">
+            Bot 群聊 · {groupRoom.members.length} 位成员
+          </span>
         </span>
       ) : null}
       {conversation && state !== 'active' ? (
@@ -301,27 +314,29 @@ export default function DocHeader({
         </span>
       ) : null}
 
-      <div className="row switch conv-switch" role="group" aria-label="会话视图">
-        {SWITCH_ITEMS.map((item) => {
-          const meta = VIEW_META[item.view]
-          const active = activeMap[item.view]
-          const Icon = item.icon
-          return (
-            <button
-              key={item.view}
-              type="button"
-              className="conv-switch-btn"
-              aria-pressed={active}
-              aria-label={meta.hint}
-              title={meta.hint}
-              onClick={() => changeView(item.view)}
-            >
-              <Icon size={15} aria-hidden="true" />
-              <span className="conv-switch-label">{meta.label}</span>
-            </button>
-          )
-        })}
-      </div>
+      {!groupRoom ? (
+        <div className="row switch conv-switch" role="group" aria-label="会话视图">
+          {SWITCH_ITEMS.map((item) => {
+            const meta = VIEW_META[item.view]
+            const active = activeMap[item.view]
+            const Icon = item.icon
+            return (
+              <button
+                key={item.view}
+                type="button"
+                className="conv-switch-btn"
+                aria-pressed={active}
+                aria-label={meta.hint}
+                title={meta.hint}
+                onClick={() => changeView(item.view)}
+              >
+                <Icon size={15} aria-hidden="true" />
+                <span className="conv-switch-label">{meta.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
 
       {onOpenSearch ? (
         <button

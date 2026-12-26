@@ -692,6 +692,10 @@
   border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
 }
 
+.bench-member-list li.bench-member--disabled {
+  opacity: 0.55;
+}
+
 .bench-member-list small {
   font-size: 11.5px;
   line-height: 1.45;
