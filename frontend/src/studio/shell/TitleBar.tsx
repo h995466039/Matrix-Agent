@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -14,6 +15,7 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  CircleAlert,
   Clock,
   FileCode,
   Folder,
@@ -21,14 +23,17 @@ import {
   GitBranch,
   Globe,
   Layers,
+  LoaderCircle,
   MessageSquare,
   Minus,
   Moon,
   PanelLeft,
+  Pause,
   PenLine,
   Plus,
   Search,
   Server,
+  ShieldAlert,
   Square,
   Sun,
   Terminal,
@@ -36,6 +41,12 @@ import {
 } from 'lucide-react'
 import { useStudio, useStudioActions } from '../store'
 import { isDraftKey } from '../types'
+import {
+  SESSION_STATUS_META,
+  deriveSessionStatus,
+  pendingApprovalCountsById,
+  type SessionStatus,
+} from './sessionStatus'
 import { modLabel, resolveScope, tabTitle } from './utils'
 
 interface DesktopBridge {
@@ -132,6 +143,35 @@ function useTabHistory(activeKey: string | null, setActiveTab: (key: string) => 
   }
 }
 
+function TabStatusIndicator({ status }: { status: SessionStatus }) {
+  if (status === 'idle') return null
+  const meta = SESSION_STATUS_META[status]
+  const Icon =
+    status === 'running'
+      ? LoaderCircle
+      : status === 'failed'
+        ? CircleAlert
+        : status === 'approval'
+          ? ShieldAlert
+          : Pause
+  return (
+    <span
+      className="title-tab-status"
+      data-state={status}
+      data-tone={meta.tone}
+      role="img"
+      aria-label={meta.label}
+      title={meta.label}
+    >
+      <Icon
+        size={12}
+        aria-hidden="true"
+        className={status === 'running' ? 'studio-spin' : undefined}
+      />
+    </span>
+  )
+}
+
 interface TitleBarProps {
   barRef: RefObject<HTMLElement | null>
   navSlot: number
@@ -148,11 +188,16 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
   const projects = useStudio((state) => state.projects)
   const spaces = useStudio((state) => state.spaces)
   const activeProjectFilter = useStudio((state) => state.activeProjectFilter)
+  const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const navOpen = useStudio((state) => state.navOpen)
   const benchOpen = useStudio((state) => state.benchOpen)
   const benchTab = useStudio((state) => state.benchTab)
   const theme = useStudio((state) => state.theme)
   const actions = useStudioActions()
+  const approvalCounts = useMemo(
+    () => pendingApprovalCountsById(pendingToolCalls),
+    [pendingToolCalls],
+  )
 
   const [menu, setMenu] = useState<'tabs' | 'projects' | null>(null)
   const centerRef = useRef<HTMLDivElement | null>(null)
@@ -414,6 +459,11 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
     return <MessageSquare size={13} aria-hidden="true" />
   }
 
+  const tabStatus = (key: string): SessionStatus => {
+    if (isDraftKey(key)) return 'idle'
+    return deriveSessionStatus(projections[key], approvalCounts[key] ?? 0)
+  }
+
   const barStyle = {
     '--nav-slot': `${Math.round(navSlot)}px`,
     '--tools-slot': `${Math.round(toolsSlot)}px`,
@@ -518,6 +568,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
                   className="tab-name"
                   role="tab"
                   aria-selected={current}
+                  aria-label={title}
                   tabIndex={current ? 0 : -1}
                   aria-controls="desk"
                   data-action="tab"
@@ -527,6 +578,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
                 >
                   {tabMarker(key)}
                   <span className="ellipsis">{title}</span>
+                  <TabStatusIndicator status={tabStatus(key)} />
                 </button>
                 <button
                   type="button"

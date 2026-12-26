@@ -6,24 +6,29 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Columns3,
   Copy,
   FileText,
   GitBranch,
   History,
+  Keyboard,
   MessageSquare,
   MoreHorizontal,
   Network,
   Plus,
   RefreshCw,
   RotateCw,
+  Search,
   ShieldCheck,
   Trash2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection } from '../../types'
-import { useStudio, useStudioActions } from '../store'
+import { useStudio, useStudioActions, useStudioStore } from '../store'
+import { forgetDraftAttachment } from '../attachments'
 import { formatShortTime, type StudioConversationView, type StudioLens } from '../types'
 import {
   STATE_LABEL,
@@ -34,6 +39,7 @@ import {
 } from './helpers'
 import { useReplayControls } from './useReplayControls'
 import { copyTextToClipboard } from './clipboard'
+import { cleanTitle } from '../shell/utils'
 
 export interface DocHeaderProps {
   tabKey: string
@@ -42,6 +48,9 @@ export interface DocHeaderProps {
   lens: StudioLens
   projection: ConversationProjection | null
   loading: boolean
+  onOpenSearch?: () => void
+  onNavigateUser?: (direction: 'prev' | 'next') => void
+  onOpenShortcuts?: () => void
 }
 
 type HeaderPop = 'clock' | 'more' | null
@@ -83,8 +92,12 @@ export default function DocHeader({
   lens,
   projection,
   loading,
+  onOpenSearch,
+  onNavigateUser,
+  onOpenShortcuts,
 }: DocHeaderProps) {
   const actions = useStudioActions()
+  const store = useStudioStore()
   const headerRef = useRef<HTMLElement>(null)
   const clockBtnRef = useRef<HTMLButtonElement>(null)
   const moreBtnRef = useRef<HTMLButtonElement>(null)
@@ -191,11 +204,10 @@ export default function DocHeader({
 
   const conversation = projection?.conversation ?? null
   const replay = isReplayProjection(projection)
-  const title = isDraft
-    ? draftTitle || '新会话'
-    : conversation?.title?.trim() ||
-      listTitle ||
-      (loading ? '正在载入会话…' : '未命名会话')
+  const rawTitle = isDraft
+    ? draftTitle
+    : conversation?.title?.trim() || listTitle
+  const title = cleanTitle(rawTitle) || (isDraft || rawTitle ? rawTitle : loading ? '正在载入会话…' : '未命名会话')
   const branch = isDraft
     ? draftBranch || '草稿'
     : projection
@@ -262,6 +274,20 @@ export default function DocHeader({
         })}
       </div>
 
+      {onOpenSearch ? (
+        <button
+          type="button"
+          className="icon conv-doc-search"
+          aria-label="在会话中搜索"
+          title="在会话中搜索 · Ctrl/⌘ F"
+          onClick={() => {
+            setOpenPop(null)
+            onOpenSearch()
+          }}
+        >
+          <Search size={16} aria-hidden="true" />
+        </button>
+      ) : null}
       <button
         ref={clockBtnRef}
         type="button"
@@ -432,6 +458,66 @@ export default function DocHeader({
         <div className="conv-doc-pop conv-doc-pop--menu" role="menu" aria-label="会话操作">
           <h3>会话操作</h3>
           <div className="conv-doc-menu" onKeyDown={handleMenuKeys}>
+            {!isDraft && onOpenSearch ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="conv-doc-menu-item"
+                onClick={() => {
+                  setOpenPop(null)
+                  onOpenSearch()
+                }}
+              >
+                <Search size={14} aria-hidden="true" />
+                <span className="flex">搜索会话内容</span>
+                <kbd>Ctrl F</kbd>
+              </button>
+            ) : null}
+            {!isDraft && onNavigateUser ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-doc-menu-item"
+                  onClick={() => {
+                    setOpenPop(null)
+                    onNavigateUser('prev')
+                  }}
+                >
+                  <ChevronUp size={14} aria-hidden="true" />
+                  <span className="flex">上一条我的消息</span>
+                  <kbd>Alt ↑</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-doc-menu-item"
+                  onClick={() => {
+                    setOpenPop(null)
+                    onNavigateUser('next')
+                  }}
+                >
+                  <ChevronDown size={14} aria-hidden="true" />
+                  <span className="flex">下一条我的消息</span>
+                  <kbd>Alt ↓</kbd>
+                </button>
+              </>
+            ) : null}
+            {onOpenShortcuts ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="conv-doc-menu-item"
+                onClick={() => {
+                  setOpenPop(null)
+                  onOpenShortcuts()
+                }}
+              >
+                <Keyboard size={14} aria-hidden="true" />
+                <span className="flex">键盘快捷键</span>
+                <kbd>?</kbd>
+              </button>
+            ) : null}
             {!isDraft ? (
               <button type="button" role="menuitem" className="conv-doc-menu-item" onClick={refresh}>
                 <RefreshCw size={14} aria-hidden="true" />
@@ -479,7 +565,43 @@ export default function DocHeader({
                 className="conv-doc-menu-item"
                 onClick={() => {
                   setOpenPop(null)
+                  const current = store.getState().drafts[tabKey]
+                  if (!current) return
+                  const snapshot = {
+                    body: current.body ?? '',
+                    attachments: [...(current.attachments ?? [])],
+                    skillBindings: [...(current.skillBindings ?? [])],
+                  }
+                  const hasContent =
+                    snapshot.body.trim().length > 0 ||
+                    snapshot.attachments.length > 0 ||
+                    snapshot.skillBindings.length > 0
                   actions.clearDraft(tabKey)
+                  if (!hasContent) return
+                  const attachmentIds = snapshot.attachments
+                    .map((attachment) => attachment.id)
+                    .filter(Boolean)
+                  const cleanupTimer = window.setTimeout(() => {
+                    for (const id of attachmentIds) forgetDraftAttachment(id)
+                  }, 8600)
+                  actions.showToast(
+                    '已清空草稿',
+                    snapshot.attachments.length
+                      ? '正文、附件与技能绑定已移除。'
+                      : '正文与技能绑定已移除。',
+                    'info',
+                    {
+                      label: '撤销',
+                      onClick: () => {
+                        window.clearTimeout(cleanupTimer)
+                        if (!store.getState().drafts[tabKey]) return
+                        actions.updateDraft(tabKey, snapshot)
+                        window.requestAnimationFrame(() => {
+                          document.getElementById('message')?.focus({ preventScroll: true })
+                        })
+                      },
+                    },
+                  )
                 }}
               >
                 <Trash2 size={14} aria-hidden="true" />

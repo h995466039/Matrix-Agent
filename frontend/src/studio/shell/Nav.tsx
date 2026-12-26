@@ -3,29 +3,40 @@ import {
   Bot,
   Boxes,
   ChevronDown,
+  CircleAlert,
   Clock,
   Folder,
   Inbox,
   LibraryBig,
+  LoaderCircle,
   MessageSquare,
   MoreHorizontal,
+  Pause,
   PenLine,
   Plus,
   Radar,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
   SquarePen,
   Users,
   Workflow,
   X,
 } from 'lucide-react'
+import type { ConversationProjection } from '../../types'
 import { useStudio, useStudioActions } from '../store'
 import { formatShortTime, isDraftKey, targetKeyOf } from '../types'
 import { collectPending, pendingTotal } from './pending'
 import { animateNavList, NAV_MOTION_EASE, prefersReducedMotion } from './motion'
 import DirectorySheet, { type NavDirectoryRequest } from './DirectorySheet'
-import { firstLine, modLabel, resolveScope, targetKindLabel } from './utils'
+import {
+  SESSION_STATUS_META,
+  deriveSessionStatus,
+  pendingApprovalCountsById,
+  type SessionStatus,
+} from './sessionStatus'
+import { cleanTitle, firstLine, modLabel, resolveScope, targetKindLabel } from './utils'
 
 const FIT_RANK: Record<string, number> = {
   botList: 3,
@@ -178,6 +189,39 @@ interface SessionRow {
   time: string
   pending: boolean
   running: boolean
+  status: SessionStatus
+}
+
+function rowStatus(
+  projection: ConversationProjection | undefined,
+  approvalCount: number,
+  fallback: { running: boolean; failed?: boolean; paused?: boolean },
+): SessionStatus {
+  // When a live projection exists it is authoritative; list summaries can lag
+  // slightly behind the SSE completion event and would show a stale spinner.
+  if (projection) return deriveSessionStatus(projection, approvalCount)
+  if (fallback.running) return 'running'
+  if (fallback.failed) return 'failed'
+  if (fallback.paused) return 'paused'
+  return 'idle'
+}
+
+function SessionStatusIcon({ status }: { status: Exclude<SessionStatus, 'idle'> }) {
+  const Icon =
+    status === 'running'
+      ? LoaderCircle
+      : status === 'failed'
+        ? CircleAlert
+        : status === 'approval'
+          ? ShieldAlert
+          : Pause
+  return (
+    <Icon
+      size={12}
+      aria-hidden="true"
+      className={status === 'running' ? 'studio-spin' : undefined}
+    />
+  )
 }
 
 interface NavProps {
@@ -223,6 +267,11 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
     () =>
       pendingTotal(collectPending(projections, conversations), pendingToolCalls.length),
     [projections, conversations, pendingToolCalls],
+  )
+
+  const approvalCounts = useMemo(
+    () => pendingApprovalCountsById(pendingToolCalls),
+    [pendingToolCalls],
   )
 
   const scope = useMemo(
@@ -284,10 +333,15 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
       conversationRows.push({
         key: id,
         draft: false,
-        title: projection?.conversation.title || item.conversation.title || '新会话',
+        title: cleanTitle(projection?.conversation.title || item.conversation.title) || '新会话',
         time: formatShortTime(item.conversation.updatedAt),
         pending,
         running,
+        status: rowStatus(projection, approvalCounts[id] ?? 0, {
+          running: running || Boolean(item.studio?.activeGenerationId),
+          failed: item.studio?.pendingReasons.includes('failure') ?? false,
+          paused: Boolean(item.activeHoldId),
+        }),
       })
     }
 
@@ -297,20 +351,27 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
       seen.add(key)
       const projection = projections[key]
       const generation = projection?.studio?.activeGeneration
+      const pending =
+        Boolean(projection?.activeHoldId) || (projection?.studio?.pendingReasons.length ?? 0) > 0
+      const running = Boolean(generation && (generation.state === 'queued' || generation.state === 'streaming' || generation.state === 'stopping'))
       conversationRows.push({
         key,
         draft: false,
-        title: projection?.conversation.title || '新会话',
+        title: cleanTitle(projection?.conversation.title) || '新会话',
         time: '',
-        pending: Boolean(projection?.activeHoldId) || (projection?.studio?.pendingReasons.length ?? 0) > 0,
-        running: Boolean(generation && (generation.state === 'queued' || generation.state === 'streaming' || generation.state === 'stopping')),
+        pending,
+        running,
+        status: rowStatus(projection, approvalCounts[key] ?? 0, {
+          running,
+          paused: Boolean(projection?.activeHoldId),
+        }),
       })
     }
 
     // Like the prototype, the recent list contains conversations only; open
     // new-session drafts live in the title-bar tabs until they are sent.
     return conversationRows
-  }, [tabs, conversations, projections, activeProjectFilter, filterProject])
+  }, [tabs, conversations, projections, activeProjectFilter, filterProject, approvalCounts])
 
   const runAndDismiss = (fn: () => void) => {
     fn()
@@ -1047,7 +1108,15 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                 <small className="studio-empty">{filterProject ? '此项目暂无会话' : '暂无会话'}</small>
               ) : (
                 sessionRows.map((row) => {
-                  const statusLabel = row.pending ? '待处理' : row.running ? '运行中' : row.draft ? '草稿' : row.time
+                  const statusMeta = SESSION_STATUS_META[row.status]
+                  const statusLabel =
+                    row.status !== 'idle'
+                      ? statusMeta.label
+                      : row.pending
+                        ? '待处理'
+                        : row.draft
+                          ? '草稿'
+                          : row.time
                   return (
                     <button
                       key={row.key}
@@ -1055,6 +1124,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                       className="session"
                       data-action={row.draft ? 'draft' : 'open'}
                       data-name={row.key}
+                      data-status={row.status}
                       aria-current={row.key === activeTab}
                       title={`${row.title} · ${statusLabel}`}
                       onClick={() =>
@@ -1070,10 +1140,20 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                         <MessageSquare size={15} aria-hidden="true" />
                       )}
                       <span className="ellipsis flex">{row.title}</span>
-                      {row.pending ? (
+                      {row.status !== 'idle' ? (
+                        <small
+                          className={`session-status session-status--${row.status}`}
+                          data-state={row.status}
+                          data-tone={statusMeta.tone}
+                          role="img"
+                          aria-label={statusMeta.label}
+                          title={statusMeta.label}
+                        >
+                          <SessionStatusIcon status={row.status} />
+                          <span className="session-status__label">{statusMeta.label}</span>
+                        </small>
+                      ) : row.pending ? (
                         <small className="warn">待处理</small>
-                      ) : row.running ? (
-                        <small className="ok">运行中</small>
                       ) : row.time ? (
                         <small>{row.time}</small>
                       ) : null}

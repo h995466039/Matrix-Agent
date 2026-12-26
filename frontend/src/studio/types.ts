@@ -91,6 +91,7 @@ export interface StudioToast {
   title: string
   detail?: string
   tone: 'info' | 'ok' | 'warn' | 'error'
+  action?: { label: string; onClick: () => void }
 }
 
 export interface StudioState {
@@ -202,7 +203,12 @@ export interface StudioActions {
   openSettings: (section?: string) => void
   setSettingsSection: (section: string) => void
   setReplayAt: (at: number | null) => void
-  showToast: (title: string, detail?: string, tone?: StudioToast['tone']) => void
+  showToast: (
+    title: string,
+    detail?: string,
+    tone?: StudioToast['tone'],
+    action?: StudioToast['action'],
+  ) => void
   dismissToast: () => void
 }
 

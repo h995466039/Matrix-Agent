@@ -632,6 +632,7 @@ export class StudioStore {
   private hashBound = false
   private pendingRequests = new Map<string, { key: string; clientId: string }>()
   private toastSeq = 0
+  private toastTimer: number | null = null
   private projectionSeq = new Map<string, number>()
   private projectionEventEpoch = new Map<string, number>()
   private targetsRefreshSeq = 0
@@ -687,12 +688,32 @@ export class StudioStore {
     }
   }
 
-  private pushToast(title: string, detail?: string, tone: StudioToast['tone'] = 'info'): void {
-    const toast: StudioToast = { id: ++this.toastSeq, title, detail, tone }
+  private pushToast(
+    title: string,
+    detail?: string,
+    tone: StudioToast['tone'] = 'info',
+    action?: StudioToast['action'],
+  ): void {
+    const toast: StudioToast = {
+      id: ++this.toastSeq,
+      title,
+      detail,
+      tone,
+      ...(action ? { action } : {}),
+    }
+    if (this.toastTimer != null) {
+      window.clearTimeout(this.toastTimer)
+      this.toastTimer = null
+    }
     this.set({ toast })
-    window.setTimeout(() => {
+    // Fallback dismissal in case the Toast component is not mounted; matches
+    // (and stays slightly longer than) the Toast countdown, especially for
+    // actionable toasts that pause on hover/focus.
+    const timeout = action ? 8000 : tone === 'error' ? 6000 : 3600
+    this.toastTimer = window.setTimeout(() => {
+      this.toastTimer = null
       if (this.state.toast?.id === toast.id) this.set({ toast: null })
-    }, tone === 'error' ? 6000 : 3600)
+    }, timeout)
   }
 
   private scheduleRefresh(conversationId: string, delay = 120): void {
@@ -2891,11 +2912,20 @@ export class StudioStore {
     this.set({ replayAt: at })
   }
 
-  showToast = (title: string, detail?: string, tone: StudioToast['tone'] = 'info'): void => {
-    this.pushToast(title, detail, tone)
+  showToast = (
+    title: string,
+    detail?: string,
+    tone: StudioToast['tone'] = 'info',
+    action?: StudioToast['action'],
+  ): void => {
+    this.pushToast(title, detail, tone, action)
   }
 
   dismissToast = (): void => {
+    if (this.toastTimer != null) {
+      window.clearTimeout(this.toastTimer)
+      this.toastTimer = null
+    }
     this.set({ toast: null })
   }
 

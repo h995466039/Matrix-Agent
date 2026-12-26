@@ -1,0 +1,468 @@
+/* Lightweight Markdown rendering for conversation messages.
+   Selectors are scoped under .conv-rt so this file can load before
+   conversation.css and still win over the base conversation rules. */
+
+.conv-rt {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.conv-rt > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.conv-rt .conv-rt-text {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.conv-rt .conv-rt-tail {
+  max-width: 100%;
+  white-space: normal;
+}
+
+/* ---------- Headings ---------- */
+
+.conv-rt .conv-md-heading {
+  margin: 0;
+  color: var(--fg);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.conv-rt .conv-md-h1 {
+  font-size: 1.32em;
+}
+
+.conv-rt .conv-md-h2 {
+  font-size: 1.2em;
+}
+
+.conv-rt .conv-md-h3 {
+  font-size: 1.08em;
+}
+
+.conv-rt .conv-md-h4 {
+  color: var(--text);
+  font-size: 0.98em;
+}
+
+/* ---------- Inline formatting ---------- */
+
+.conv-rt .conv-md-p {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.conv-rt .conv-md-strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.conv-rt .conv-md-em {
+  font-style: italic;
+}
+
+.conv-rt .conv-md-del {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.conv-rt .conv-md-link {
+  border-radius: 3px;
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition:
+    color 0.16s var(--ease),
+    background-color 0.16s var(--ease);
+}
+
+.conv-rt .conv-md-link:hover {
+  background: light-dark(#00695614, #63e6c41c);
+  color: var(--accent);
+}
+
+.conv-rt .conv-md-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  text-decoration-thickness: 2px;
+}
+
+.conv-rt .conv-inline-code {
+  padding: 1px 4px;
+  border: 1px solid light-dark(#dce3ea, #30363d);
+  border-radius: 4px;
+  background: light-dark(#eef1f5, #22272d);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 0.88em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* ---------- Lists ---------- */
+
+.conv-rt .conv-md-list {
+  margin: 0;
+  padding: 0 0 0 1.5em;
+  min-width: 0;
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.conv-rt .conv-md-list--unordered {
+  list-style: disc outside;
+}
+
+.conv-rt .conv-md-list--ordered {
+  list-style: decimal outside;
+}
+
+.conv-rt .conv-md-list--tasks {
+  padding-left: 0.15em;
+  list-style: none;
+}
+
+.conv-rt .conv-md-list .conv-md-list {
+  margin-top: 5px;
+  padding-left: 1.3em;
+}
+
+.conv-rt .conv-md-list--tasks .conv-md-list--tasks {
+  padding-left: 1.1em;
+}
+
+.conv-rt .conv-md-li {
+  margin: 0;
+  padding-left: 0.05em;
+}
+
+.conv-rt .conv-md-list > .conv-md-li + .conv-md-li {
+  margin-top: 5px;
+}
+
+.conv-rt .conv-md-list > .conv-md-li::marker {
+  color: var(--muted);
+}
+
+.conv-rt .conv-md-li-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.conv-rt .conv-md-li > .conv-md-p,
+.conv-rt .conv-md-li > .conv-md-heading,
+.conv-rt .conv-md-li > .conv-md-list,
+.conv-rt .conv-md-li > .conv-md-quote,
+.conv-rt .conv-md-li > .conv-md-rule,
+.conv-rt .conv-md-li > .conv-table-wrap,
+.conv-rt .conv-md-li > .conv-code-wrap {
+  margin-top: 5px;
+}
+
+.conv-rt .conv-md-check {
+  position: relative;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin: 0 6px 0 0;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--muted) 62%, var(--line));
+  border-radius: 4px;
+  background: light-dark(#ffffff, #14181c);
+  vertical-align: -2px;
+  accent-color: var(--accent);
+  cursor: default;
+  pointer-events: none;
+  flex: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.conv-rt .conv-md-check:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.conv-rt .conv-md-check:checked::after {
+  content: '';
+  position: absolute;
+  top: 0.5px;
+  left: 3.5px;
+  width: 4px;
+  height: 8px;
+  border: solid light-dark(#ffffff, #101214);
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+
+/* ---------- Blockquotes ---------- */
+
+.conv-rt .conv-md-quote {
+  margin: 0;
+  padding: 7px 12px 7px 13px;
+  min-width: 0;
+  max-width: 100%;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 58%, var(--line));
+  border-radius: 0 8px 8px 0;
+  background: light-dark(#f3f6f8, #161a1e);
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.conv-rt .conv-md-quote > * + * {
+  margin-top: 6px;
+}
+
+.conv-rt .conv-md-quote .conv-md-quote {
+  background: light-dark(#eaeff3, #1b2025);
+}
+
+/* ---------- Horizontal rules ---------- */
+
+.conv-rt .conv-md-rule {
+  width: 100%;
+  height: 1px;
+  margin: 4px 0;
+  border: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    light-dark(#cfd7df, #3a424a) 10%,
+    light-dark(#cfd7df, #3a424a) 90%,
+    transparent
+  );
+}
+
+/* ---------- Tables ---------- */
+
+.conv-rt .conv-table-wrap {
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: light-dark(#ffffff, #14181c);
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.conv-rt .conv-table-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.conv-rt .conv-md-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  color: var(--text);
+  font-size: 0.92em;
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+}
+
+.conv-rt .conv-md-table th,
+.conv-rt .conv-md-table td {
+  min-width: 4.25em;
+  max-width: min(24rem, 72vw);
+  padding: 7px 10px;
+  border-right: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.conv-rt .conv-md-table th {
+  background: light-dark(#f1f4f7, #1b2025);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.conv-rt .conv-md-table th:last-child,
+.conv-rt .conv-md-table td:last-child {
+  border-right: 0;
+}
+
+.conv-rt .conv-md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.conv-rt .conv-md-table tbody tr:nth-child(even) td {
+  background: light-dark(#fafbfc, #181c20);
+}
+
+/* ---------- Code blocks ---------- */
+
+.conv-rt .conv-code-wrap {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.conv-rt .conv-code-head {
+  margin-bottom: 4px;
+}
+
+.conv-rt .conv-code-body {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.conv-rt pre.conv-code-block {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: light-dark(#f3f5f8, #101317);
+  color: var(--text);
+  font: 12.5px/1.6 var(--mono);
+  white-space: pre;
+  tab-size: 2;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.conv-rt .conv-code-body.is-collapsed pre.conv-code-block {
+  max-height: 19.5rem;
+  overflow-y: hidden;
+}
+
+.conv-rt .conv-code-fade {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  left: 1px;
+  height: 3.4rem;
+  border-radius: 0 0 7px 7px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    light-dark(#f3f5f8, #101317) 88%
+  );
+}
+
+.conv-rt .conv-code-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: light-dark(#ffffff, #14181c);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    border-color 0.16s var(--ease);
+}
+
+.conv-rt .conv-code-toggle:hover {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.conv-rt .conv-code-toggle:active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--hover));
+}
+
+.conv-rt .conv-code-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.conv-rt pre.conv-code-block:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.conv-rt button.conv-code-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- Narrow viewports (390px-safe) ---------- */
+
+@media (max-width: 480px) {
+  .conv-rt {
+    gap: 8px;
+  }
+
+  .conv-rt .conv-md-heading {
+    line-height: 1.45;
+  }
+
+  .conv-rt .conv-md-list {
+    padding-left: 1.3em;
+  }
+
+  .conv-rt .conv-md-list .conv-md-list {
+    padding-left: 1.15em;
+  }
+
+  .conv-rt .conv-md-table th,
+  .conv-rt .conv-md-table td {
+    min-width: 3.5em;
+    max-width: 68vw;
+    padding: 6px 8px;
+  }
+}
+
+/* ---------- Reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-rt .conv-md-link,
+  .conv-rt .conv-code-toggle {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion] .conv-rt .conv-md-link,
+:root[data-reduce-motion] .conv-rt .conv-code-toggle {
+  transition: none;
+}

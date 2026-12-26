@@ -6,6 +6,9 @@ import type {
   WorkConversationListItem,
 } from '../../types'
 import { isDraftKey, type DraftState } from '../types'
+import { cleanTitle } from '../titleText'
+
+export { cleanTitle }
 
 export function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
@@ -38,13 +41,13 @@ export function conversationTitle(
   conversations: WorkConversationListItem[],
 ): string {
   const live = projections[id]?.conversation.title?.trim()
-  if (live) return live
+  if (live) return cleanTitle(live) || live
   const listed = conversations.find((item) => item.conversation.id === id)?.conversation.title?.trim()
-  return listed || '新会话'
+  return listed ? cleanTitle(listed) || listed : '新会话'
 }
 
 export function draftTitle(draft: DraftState | null | undefined): string {
-  return firstLine(draft?.body) || '新会话'
+  return cleanTitle(draft?.body) || '新会话'
 }
 
 export function tabTitle(

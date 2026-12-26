@@ -124,6 +124,10 @@ async function main() {
   )
   const copiedReply = await page.evaluate(() => window.__copied.at(-1))
   assert.ok(copiedReply.includes('const answer = 42'))
+  assert.ok((await page.locator('.conv-day-sep').count()) >= 1, 'timeline shows a day separator')
+  assert.match(await page.locator('.conv-day-sep').first().innerText(), /今天/)
+  const completionLive = await page.locator('.conv-sr-only[role="status"]').allInnerTexts()
+  assert.ok(completionLive.some((text) => text.includes('回复已完成')))
 
   // 3. File drag-over overlay announces the drop target and clears on leave.
   await page.evaluate(() => {
@@ -173,6 +177,12 @@ async function main() {
   )
   await followup.locator('.conv-followup-remove').first().click()
   await page.waitForFunction(() => !document.querySelector('.conv-followup'))
+  const queueUndo = page.locator('#toast').getByRole('button', { name: '撤销' })
+  await queueUndo.waitFor()
+  await queueUndo.click()
+  await page.locator('.conv-followup').waitFor()
+  await page.locator('.conv-followup-remove').first().click()
+  await page.waitForFunction(() => !document.querySelector('.conv-followup'))
   await page.waitForFunction(() => !document.querySelector('.conv-genbar--active'), null, {
     timeout: 30_000,
   })
@@ -217,6 +227,7 @@ async function main() {
   assert.ok((await jump.getAttribute('class'))?.includes('conv-jump--live'))
   assert.ok(Number(await jump.getAttribute('data-unseen')) >= 1)
   assert.match((await jump.getAttribute('aria-label')) ?? '', /回到最新消息/)
+  await page.locator('.conv-unseen-sep').filter({ hasText: '新消息' }).waitFor()
   const liveTexts = await page.locator('.conv-sr-only[role="status"]').allInnerTexts()
   assert.ok(liveTexts.some((text) => /条新消息/.test(text)))
   await page.waitForFunction(() => !document.querySelector('.conv-genbar--active'), null, {
@@ -253,8 +264,142 @@ async function main() {
     null,
     { timeout: 10_000 },
   )
+  await page.waitForFunction(() => !document.querySelector('.conv-unseen-sep'))
 
-  // 6. Empty conversation starters prefill the composer without sending.
+  // 5b. Switch recipient: multi-target chips, target-change marker, Markdown
+  // rendering, long-message/code collapse, reply actions menu and usage.
+  await page.waitForFunction(
+    () => document.querySelector('.conv-sendbar button.send')?.getAttribute('data-mode') === 'send',
+    null,
+    { timeout: 15_000 },
+  )
+  const recipientButton = page.locator('.conv-sendbar .recipient').first()
+  const initialRecipientAria = (await recipientButton.getAttribute('aria-label')) ?? ''
+  const nextTargetName = initialRecipientAria.includes('通用对话') ? '图文对话' : '通用对话'
+  await recipientButton.click()
+  const recipientPicker = page.locator('.conv-pop--recipient')
+  await recipientPicker.waitFor()
+  await recipientPicker.locator('input[type="search"]').fill(nextTargetName.slice(0, 2))
+  const nextTargetRow = recipientPicker.locator('.conv-recipient-row').filter({ hasText: nextTargetName }).first()
+  await nextTargetRow.waitFor()
+  await nextTargetRow.click()
+  await recipientPicker.waitFor({ state: 'hidden' })
+  await page.waitForFunction(
+    (targetName) =>
+      document.querySelector('.conv-sendbar .recipient')?.getAttribute('aria-label')?.includes(targetName),
+    nextTargetName,
+  )
+  const longCode = Array.from({ length: 24 }, (_, index) => `const line${index + 1} = ${index + 1}`)
+  const markdownMessage = [
+    '## 结果汇总 SEARCH_MARKER_ALPHA',
+    '',
+    '- **重点**：检查 [文档](https://example.com/docs)',
+    '- 危险链接 [bad](javascript:alert(1))',
+    '',
+    '| 项目 | 状态 |',
+    '| --- | --- |',
+    '| 构建 | **通过** |',
+    '',
+    `${fence}ts`,
+    ...longCode,
+    fence,
+  ].join('\n')
+  await page.locator('#message').fill(markdownMessage)
+  await page.locator('#message').press('Enter')
+  await page.waitForFunction(() => document.querySelectorAll('.conv-user').length === 4, null, {
+    timeout: 15_000,
+  })
+  await page.locator('.conv-reply .conv-dc-tools').nth(2).waitFor({ timeout: 30_000 })
+  await page.waitForFunction(() => {
+    const reply = [...document.querySelectorAll('.conv-reply')].at(-1)
+    return Boolean(reply && reply.getAttribute('aria-busy') === 'false')
+  })
+  assert.equal(await page.locator('.conv-user-target').count(), 4, 'multi-target turns expose target chips')
+  assert.ok(
+    (await page.locator('.conv-setting-sep').innerText()).includes(`切换对象 · ${nextTargetName}`),
+  )
+  const markdownUser = page.locator('.conv-user').last()
+  assert.match(await markdownUser.locator('.conv-md-h2').innerText(), /结果汇总/)
+  assert.ok((await markdownUser.locator('.conv-md-strong').count()) >= 2)
+  const safeLink = markdownUser.locator('a.conv-md-link').first()
+  assert.equal(await safeLink.getAttribute('href'), 'https://example.com/docs')
+  assert.equal(await safeLink.getAttribute('target'), '_blank')
+  assert.match((await safeLink.getAttribute('rel')) ?? '', /noopener/)
+  assert.equal(await markdownUser.locator('a[href^="javascript"]').count(), 0)
+  assert.ok(await markdownUser.locator('.conv-table-wrap[tabindex="0"]').count())
+  assert.match(await markdownUser.locator('.conv-table-wrap').innerText(), /构建/)
+  const expandUser = markdownUser.locator('.conv-collapse-toggle').last()
+  await expandUser.waitFor()
+  assert.equal(await expandUser.getAttribute('aria-expanded'), 'false')
+  await expandUser.click()
+  assert.equal(await expandUser.getAttribute('aria-expanded'), 'true')
+  const codeToggle = markdownUser.locator('.conv-code-toggle').last()
+  await codeToggle.waitFor()
+  assert.equal(await codeToggle.innerText(), '展开代码')
+  await codeToggle.click()
+  assert.equal(await codeToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await codeToggle.innerText(), '收起代码')
+  const lastReply = page.locator('.conv-reply').last()
+  assert.ok(await lastReply.locator('.conv-md-list').count(), 'reply Markdown list rendered')
+  assert.ok(await lastReply.locator('.conv-md-link').count(), 'reply Markdown link rendered')
+  const replyMoreButton = lastReply.locator('.conv-more > button').first()
+  await replyMoreButton.click()
+  const replyMenu = lastReply.getByRole('menu')
+  await replyMenu.waitFor()
+  assert.ok(await replyMenu.getByRole('menuitem', { name: '引用' }).count())
+  assert.ok(await replyMenu.getByRole('menuitem', { name: '从此分支' }).count())
+  assert.match(await replyMenu.locator('.conv-more-usage').innerText(), /输入|输出|tokens/)
+  await page.keyboard.press('Escape')
+  await replyMenu.waitFor({ state: 'hidden' })
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute('aria-label') === '更多回复操作',
+  )
+
+  // 5c. In-thread search: Ctrl+F, match counter, next/prev, highlight and Esc.
+  await page.keyboard.press('Control+f')
+  const searchBar = page.locator('.conv-search-bar')
+  await searchBar.waitFor()
+  const searchInput = searchBar.getByLabel('搜索当前会话')
+  await page.waitForFunction(() => document.activeElement === document.querySelector('.conv-search-input'))
+  await searchInput.fill('SEARCH_MARKER_ALPHA')
+  await page.waitForFunction(
+    () => document.querySelector('.conv-search-count')?.textContent?.includes('1 / 2'),
+  )
+  assert.equal(await page.locator('.conv-search-hit').count(), 2)
+  const activeHit = page.locator('.conv-search-active')
+  assert.equal(await activeHit.count(), 1)
+  const firstActiveId = await activeHit.getAttribute('data-item-id')
+  await searchInput.press('Enter')
+  await page.waitForFunction(
+    () => document.querySelector('.conv-search-count')?.textContent?.includes('2 / 2'),
+  )
+  const secondActiveId = await page.locator('.conv-search-active').getAttribute('data-item-id')
+  assert.notEqual(secondActiveId, firstActiveId)
+  await searchInput.press('Shift+Enter')
+  await page.waitForFunction(
+    () => document.querySelector('.conv-search-count')?.textContent?.includes('1 / 2'),
+  )
+  await searchInput.press('Escape')
+  await searchBar.waitFor({ state: 'hidden' })
+  assert.equal(await page.locator('.conv-search-hit').count(), 0)
+
+  // 5d. User-turn keyboard navigation and shortcut help dialog.
+  await page.locator('.conv-author-name').first().click()
+  await page.keyboard.press('Alt+ArrowUp')
+  await page.waitForFunction(() => Boolean(document.querySelector('.conv-item-flash')))
+  assert.ok(
+    await page.evaluate(() => Boolean(document.querySelector('.conv-user.conv-item-flash'))),
+    'Alt+ArrowUp jumps to a user message',
+  )
+  await page.keyboard.press('Shift+/')
+  const shortcutsDialog = page.getByRole('dialog', { name: '会话快捷键' })
+  await shortcutsDialog.waitFor()
+  assert.match(await shortcutsDialog.innerText(), /Ctrl\/⌘/)
+  await shortcutsDialog.getByRole('button', { name: '知道了' }).click()
+  await shortcutsDialog.waitFor({ state: 'hidden' })
+
+  // 6. Empty conversation starters prefill the composer without sending, and
+  // clearing a draft from the header can be undone from the toast action.
   const created = await writeApi('POST', '/studio/conversations', { title: 'Empty UI check' })
   assert.equal(created.ok, true, JSON.stringify(created))
   const emptyId = created.data.conversation.id
@@ -269,6 +414,37 @@ async function main() {
       document.activeElement?.id === 'message',
   )
   assert.equal(await page.locator('.conv-user').count(), 0)
+  await page.locator('#message').fill('保留的草稿\n/clear')
+  await page.locator('.conv-suggest').waitFor()
+  await page.locator('#message').press('Enter')
+  await page.waitForFunction(() => document.querySelector('#message')?.value === '')
+  const toastUndo = page.locator('#toast').getByRole('button', { name: '撤销' })
+  await toastUndo.waitFor()
+  assert.match(await page.locator('#toast').innerText(), /已清空草稿/)
+  await toastUndo.click()
+  await page.waitForFunction(
+    () => document.querySelector('#message')?.value?.includes('保留的草稿') ?? false,
+  )
+  assert.equal(
+    (await page.locator('#message').inputValue()).includes('/clear'),
+    false,
+    'undo restores draft text without the /clear command itself',
+  )
+  assert.equal(await page.locator('.conv-user').count(), 0)
+
+  // 6b. Fresh session contextual section: recent conversations and project/target starters.
+  await page.locator('#bar [data-action="new-tab"]').click()
+  await page.locator('.new-thread').waitFor()
+  await page.locator('.ns-recent').waitFor()
+  assert.match(await page.locator('.ns-recent .ns-section-title').innerText(), /继续最近对话/)
+  assert.ok((await page.locator('.ns-recent-item').count()) >= 1)
+  const nsStarters = page.locator('.ns-starters .ns-starter')
+  assert.equal(await nsStarters.count(), 3)
+  await nsStarters.first().click()
+  await page.waitForFunction(() => (document.querySelector('#message')?.value ?? '').length > 0)
+  assert.match(await page.locator('.ns-starters-status').innerText(), /已填入输入框/)
+  await page.locator('.ns-recent-item').first().click()
+  await page.waitForURL(/#\/conversations\/CNV-/)
 
   // 7. 390px viewport: no horizontal document overflow and jump pill stays inside.
   await page.goto(`/#/conversations/${conversationId}`, { waitUntil: 'domcontentloaded' })
@@ -297,6 +473,17 @@ async function main() {
     return { left: rect?.left, right: rect?.right, iw: window.innerWidth }
   })
   assert.ok(jump390.left >= 0 && jump390.right <= jump390.iw, `jump out of 390px viewport: ${JSON.stringify(jump390)}`)
+  await page.locator('#bar [data-action="new-tab"]').click()
+  await page.locator('.new-thread').waitFor()
+  await page.waitForTimeout(300)
+  const freshNarrow = await page.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    iw: window.innerWidth,
+  }))
+  assert.ok(
+    freshNarrow.sw <= freshNarrow.iw + 1,
+    `390px fresh-session horizontal overflow: ${JSON.stringify(freshNarrow)}`,
+  )
 
   assert.deepEqual(errors, [])
   console.log(

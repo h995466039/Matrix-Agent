@@ -120,6 +120,7 @@ import {
   type FollowUpQueueApi,
 } from './FollowUpQueue'
 import { GenerationBar, QueueStrip } from './StatusBars'
+import { draftLimitNotice, sendMenuState } from './sendActionModel'
 import {
   SESSION_PERMISSION_MODES,
   normalizeSessionPermissionState,
@@ -169,6 +170,7 @@ export interface ComposerProps {
 export interface ComposerHandle {
   openRecipient: (kind: StudioTargetKind, initialQuery?: string) => void
   setMode: (mode: InputMode) => void
+  prefill: (text: string) => void
   focus: () => void
 }
 
@@ -577,6 +579,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const composeRef = useRef<HTMLDivElement>(null)
+  const sendMenuRef = useRef<HTMLDivElement>(null)
+  const sendMenuTriggerRef = useRef<HTMLButtonElement>(null)
   const popRootsRef = useRef<Partial<Record<MenuKey, HTMLDivElement | null>>>({})
   const popTriggersRef = useRef<Partial<Record<MenuKey, HTMLButtonElement | null>>>({})
   const pendingCaretRef = useRef<number | null>(null)
@@ -599,6 +603,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [permissionBusy, setPermissionBusy] = useState(false)
   const [attachmentError, setAttachmentError] = useState('')
   const [dragActive, setDragActive] = useState(false)
+  const [sendMenuOpen, setSendMenuOpen] = useState(false)
   const [imageViewer, setImageViewer] = useState<ImageViewerSource | null>(null)
   const [skills, setSkills] = useState<SkillItem[]>([])
   const [skillsLoading, setSkillsLoading] = useState(false)
@@ -606,6 +611,32 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   const [referenceResults, setReferenceResults] = useState<Record<string, WorkspaceReferenceHit[]>>({})
   const [referenceLoading, setReferenceLoading] = useState(false)
   const [referenceError, setReferenceError] = useState('')
+
+  useEffect(() => {
+    if (!sendMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!sendMenuRef.current?.contains(event.target as Node)) setSendMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setSendMenuOpen(false)
+      window.requestAnimationFrame(() => sendMenuTriggerRef.current?.focus({ preventScroll: true }))
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    const frame = window.requestAnimationFrame(() => {
+      sendMenuRef.current
+        ?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')
+        ?.focus({ preventScroll: true })
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [sendMenuOpen])
 
   const loading = !isDraft && !projection
   const projectionReadOnly = !isDraft && isReadOnlyProjection(projection)
@@ -1399,6 +1430,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       actions.showToast('当前会话只读', readOnlyReason || undefined, 'warn')
       return
     }
+    if (body.length > 40_000) {
+      actions.showToast('正文超出长度上限', `当前 ${body.length} 字符，最多 40000 字符；请精简后再发送。`, 'warn')
+      textareaRef.current?.focus({ preventScroll: true })
+      return
+    }
     if (!body && submitAttachments.length === 0) {
       actions.showToast('还没有内容', '先写下要发送的消息。', 'warn')
       textareaRef.current?.focus({ preventScroll: true })
@@ -1649,6 +1685,55 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     )
   }
 
+  const clearDraftWithUndo = (removeRange?: { start: number; end: number }) => {
+    const current = store.getState().drafts[activeTab] ?? draft
+    const currentBody = current.body ?? ''
+    let snapshotBody = currentBody
+    if (removeRange) {
+      const value = textareaRef.current?.value ?? currentBody
+      const start = Math.max(0, Math.min(removeRange.start, value.length))
+      const end = Math.max(start, Math.min(removeRange.end, value.length))
+      snapshotBody = value.slice(0, start) + value.slice(end)
+    }
+    const snapshot = {
+      body: snapshotBody,
+      attachments: [...((current.attachments ?? []) as StudioDraftAttachment[])],
+      skillBindings: [...(current.skillBindings ?? [])],
+    }
+    const hasContent =
+      snapshot.body.trim().length > 0 ||
+      snapshot.attachments.length > 0 ||
+      snapshot.skillBindings.length > 0
+    actions.clearDraft(activeTab)
+    setAttachmentError('')
+    if (!hasContent) {
+      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+      return
+    }
+    const attachmentIds = snapshot.attachments.map((attachment) => attachment.id).filter(Boolean)
+    const cleanupTimer = window.setTimeout(() => {
+      for (const id of attachmentIds) forgetDraftAttachment(id)
+    }, 8600)
+    actions.showToast(
+      '已清空草稿',
+      snapshot.attachments.length
+        ? '正文、附件与技能绑定已移除，可撤销恢复。'
+        : '正文与技能绑定已移除，可撤销恢复。',
+      'info',
+      {
+        label: '撤销',
+        onClick: () => {
+          window.clearTimeout(cleanupTimer)
+          if (!store.getState().drafts[activeTab]) return
+          actions.updateDraft(activeTab, snapshot)
+          pendingCaretRef.current = snapshot.body.length
+          setAttachmentError('')
+          window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+        },
+      },
+    )
+  }
+
   const acceptOption = (option: SuggestOption) => {
     if (!suggest) return
     const latest = store.getState().drafts[activeTab] ?? draft
@@ -1742,12 +1827,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         break
       }
       case '/clear': {
-        for (const attachment of (latest.attachments ?? []) as StudioDraftAttachment[]) {
-          forgetDraftAttachment(attachment.id)
-        }
-        actions.clearDraft(activeTab)
-        setAttachmentError('')
-        window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }))
+        clearDraftWithUndo({ start: suggest.start, end: suggest.end })
         break
       }
       case '/help': {
@@ -2262,6 +2342,14 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   useImperativeHandle(ref, () => ({
     openRecipient,
     setMode: selectMode,
+    prefill: (text: string) => {
+      const current = (store.getState().drafts[activeTab] ?? draft).body ?? ''
+      const nextBody = current.trim()
+        ? `${current.replace(/\s+$/, '')}\n${text}`
+        : text
+      pendingCaretRef.current = nextBody.length
+      actions.updateDraft(activeTab, { body: nextBody })
+    },
     focus: () => textareaRef.current?.focus({ preventScroll: true }),
   }))
 
@@ -2292,12 +2380,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       : ''
   const feedbackGuide =
     lastError && targetSource.isOpenCodeGo ? openCodeFailureGuide(lastError) : null
+  const activeTaskAttemptId = isDraft ? null : activeAttemptIdOf(projection)
   const replyQueueMode =
     !isDraft &&
     effectiveRoute === 'reply' &&
     (Boolean(followUp.activeGenerationId) ||
       sending ||
       (followUp.queue.items.length > 0 && !followUp.queue.paused))
+  const contextualSend = sendMenuState({
+    readOnly,
+    route: effectiveRoute,
+    taskCapable,
+    taskBlocked: routeTaskBlocked,
+    activeTaskAttemptId,
+    replyQueueMode,
+  })
+  const draftLength = (draft.body ?? '').length
+  const limitNotice = draftLimitNotice(draftLength)
+  const bodyOverLimit = draftLength > 40_000
   const contentReady = attachmentSend.hasContent && attachmentSend.ok
   const sendDisabled =
     readOnly ||
@@ -2305,24 +2405,30 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     !target ||
     needsProjectAttach ||
     routeTaskBlocked ||
+    bodyOverLimit ||
     (sending && !replyQueueMode)
   const sendTitle = readOnly
     ? readOnlyReason || '当前会话只读'
-    : attachmentBlockReason
-      ? attachmentBlockReason
-      : sending && !replyQueueMode
-        ? '正在发送…'
-        : !target
-          ? '没有可用目标'
-          : needsProjectAttach
-            ? '所选项目尚未加入当前会话，请先应用项目范围'
-            : routeTaskBlocked
-              ? `${targetAvailability.label}：已阻止工程任务发送；原草稿已保留，请先点击“切换为普通回复”`
-              : !attachmentSend.hasContent
-                ? '输入内容后发送 · Enter'
-                : replyQueueMode
-                  ? '加入排队 · Enter'
-                  : '发送 · Enter'
+    : bodyOverLimit
+      ? '正文超出 40000 字符上限，请精简后再发送'
+      : attachmentBlockReason
+        ? attachmentBlockReason
+        : sending && !replyQueueMode
+          ? '正在发送…'
+          : !target
+            ? '没有可用目标'
+            : needsProjectAttach
+              ? '所选项目尚未加入当前会话，请先应用项目范围'
+              : routeTaskBlocked
+                ? `${targetAvailability.label}：已阻止工程任务发送；原草稿已保留，请先点击“切换为普通回复”`
+                : !attachmentSend.hasContent
+                  ? '输入内容后发送 · Enter'
+                  : replyQueueMode
+                    ? '加入排队 · Enter'
+                    : '发送 · Enter'
+  const underHint = [contextualSend.hint || (readOnly ? '当前会话只读' : ''), limitNotice]
+    .filter(Boolean)
+    .join(' · ')
   const textareaDescribedBy =
     [
       readOnly ? 'conv-readonly-note' : '',
@@ -2337,18 +2443,20 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   return (
     <div id="bottom" className="conv-bottom">
       {jump ? (
-        <button
-          type="button"
-          className={`conv-jump${jump.live ? ' conv-jump--live' : ''}`}
-          onClick={jump.onClick}
-          aria-label={jump.ariaLabel ?? '回到最新消息'}
-          title={jump.ariaLabel ?? '回到最新消息'}
-          data-live={jump.live ? 'true' : undefined}
-          data-unseen={jump.unseenCount && jump.unseenCount > 0 ? jump.unseenCount : undefined}
-        >
-          <ArrowDown size={14} aria-hidden="true" />
-          <span>{jump.label ?? '回到最新'}</span>
-        </button>
+        <div className="conv-jump-layer">
+          <button
+            type="button"
+            className={`conv-jump${jump.live ? ' conv-jump--live' : ''}`}
+            onClick={jump.onClick}
+            aria-label={jump.ariaLabel ?? '回到最新消息'}
+            title={jump.ariaLabel ?? '回到最新消息'}
+            data-live={jump.live ? 'true' : undefined}
+            data-unseen={jump.unseenCount && jump.unseenCount > 0 ? jump.unseenCount : undefined}
+          >
+            <ArrowDown size={14} aria-hidden="true" />
+            <span>{jump.label ?? '回到最新'}</span>
+          </button>
+        </div>
       ) : null}
       <GenerationBar projection={projection} tabKey={activeTab} />
       <QueueStrip projection={projection} />
@@ -2669,6 +2777,18 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               <code>↑</code>
               <span>
                 <b>召回</b> · 输入框为空时召回上一条用户消息
+              </span>
+              <code>Ctrl/⌘ F</code>
+              <span>
+                <b>搜索会话</b> · 搜索正文与工具记录，Enter / Shift Enter 跳转匹配
+              </span>
+              <code>Alt ↑ / ↓</code>
+              <span>
+                <b>消息导航</b> · 上一条 / 下一条我的消息
+              </span>
+              <code>?</code>
+              <span>
+                <b>快捷键清单</b> · 输入框聚焦时不触发，可从“更多会话操作”打开
               </span>
             </div>
             <p className="conv-help-foot">
@@ -3128,24 +3248,110 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           >
             <Slash size={16} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="send"
-            disabled={sendDisabled}
-            title={sendTitle}
-            aria-label={sendTitle}
-            aria-busy={sending && !replyQueueMode}
-            data-mode={sending && !replyQueueMode ? 'sending' : replyQueueMode ? 'queue' : 'send'}
-            onClick={() => void submit()}
+          <div
+            className={`conv-send-group${contextualSend.showSteerMenu ? ' conv-send-group--split' : ''}`}
+            ref={sendMenuRef}
           >
-            {sending && !replyQueueMode ? (
-              <span className="spinner conv-send-spinner" aria-hidden="true" />
-            ) : replyQueueMode ? (
-              <ListPlus size={18} aria-hidden="true" />
-            ) : (
-              <ArrowUp size={19} aria-hidden="true" />
-            )}
-          </button>
+            <button
+              type="button"
+              className="send"
+              disabled={sendDisabled}
+              title={sendTitle}
+              aria-label={sendTitle}
+              aria-busy={sending && !replyQueueMode}
+              data-mode={sending && !replyQueueMode ? 'sending' : replyQueueMode ? 'queue' : 'send'}
+              onClick={() => {
+                setSendMenuOpen(false)
+                void submit()
+              }}
+            >
+              {sending && !replyQueueMode ? (
+                <span className="spinner conv-send-spinner" aria-hidden="true" />
+              ) : replyQueueMode ? (
+                <ListPlus size={18} aria-hidden="true" />
+              ) : (
+                <ArrowUp size={19} aria-hidden="true" />
+              )}
+            </button>
+            {contextualSend.showSteerMenu ? (
+              <button
+                ref={sendMenuTriggerRef}
+                type="button"
+                className="conv-send-more"
+                disabled={readOnly}
+                aria-haspopup="menu"
+                aria-expanded={sendMenuOpen}
+                aria-label="发送方式选项"
+                title="发送方式：发送 / 插话到当前任务 / 排队"
+                onClick={() => setSendMenuOpen((open) => !open)}
+              >
+                <ChevronDown size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+            {sendMenuOpen && contextualSend.showSteerMenu ? (
+              <div
+                className="conv-send-menu"
+                role="menu"
+                aria-label="发送方式"
+                onKeyDown={(event) => {
+                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                  const items = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      '[role="menuitem"]:not(:disabled)',
+                    ),
+                  )
+                  if (!items.length) return
+                  event.preventDefault()
+                  const index = items.indexOf(document.activeElement as HTMLButtonElement)
+                  const next =
+                    event.key === 'Home'
+                      ? 0
+                      : event.key === 'End'
+                        ? items.length - 1
+                        : event.key === 'ArrowDown'
+                          ? (index + 1 + items.length) % items.length
+                          : (index - 1 + items.length) % items.length
+                  items[next]?.focus({ preventScroll: true })
+                }}
+              >
+                <div className="conv-send-menu-title">发送方式</div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-send-menu-item"
+                  disabled={sendDisabled}
+                  title={sendTitle}
+                  onClick={() => {
+                    setSendMenuOpen(false)
+                    void submit()
+                  }}
+                >
+                  <ArrowUp size={14} aria-hidden="true" />
+                  <span>
+                    <strong>发送消息</strong>
+                    <small>按当前项目范围提交；任务仍在执行时按队列等待</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-send-menu-item"
+                  data-action="send-steer"
+                  title="立即送达当前活动工程尝试"
+                  onClick={() => {
+                    setSendMenuOpen(false)
+                    void submit({ steer: true })
+                  }}
+                >
+                  <Zap size={14} aria-hidden="true" />
+                  <span>
+                    <strong>插话到当前任务</strong>
+                    <small>立即送达活动工程尝试 · Ctrl/⌘ Enter</small>
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
         {dragActive ? (
           <div className="conv-drop-hint" role="status">
@@ -3489,7 +3695,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           ) : null}
         </div>
         <div className="row conv-under-hint">
-          <small>Enter 发送 · Ctrl/⌘ Enter 插话 · Shift Enter 换行</small>
+          <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
         </div>
       </div>
       {imageViewer ? (

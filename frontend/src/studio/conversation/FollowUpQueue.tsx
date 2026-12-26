@@ -233,9 +233,30 @@ export function useFollowUpQueue(input: {
 
   const remove = useCallback(
     (id: string) => {
-      applyQueue((current) => removeFollowUp(current, id))
+      const current = queueRef.current
+      const index = current.items.findIndex((item) => item.id === id)
+      const removed = index >= 0 ? current.items[index] : undefined
+      if (!removed) return
+      applyQueue((state) => removeFollowUp(state, id))
+      store.actions.showToast(
+        '已删除排队消息',
+        removed.body.trim() ? removed.body.slice(0, 60) : '仅附件',
+        'info',
+        {
+          label: '撤销',
+          onClick: () => {
+            if (!mountedRef.current) return
+            applyQueue((state) => {
+              if (state.items.some((item) => item.id === removed.id)) return state
+              const items = [...state.items]
+              items.splice(Math.min(index, items.length), 0, removed)
+              return { ...state, items }
+            })
+          },
+        },
+      )
     },
-    [applyQueue],
+    [applyQueue, store],
   )
 
   const edit = useCallback(
@@ -306,8 +327,28 @@ export function useFollowUpQueue(input: {
 
   const clear = useCallback(() => {
     if (inFlightRef.current) return
+    const previous = queueRef.current
+    if (!previous.items.length && !previous.paused) return
     applyQueue(emptyFollowUpQueue())
-  }, [applyQueue])
+    store.actions.showToast(
+      '已清空排队消息',
+      `已移除 ${previous.items.length} 条排队跟进。`,
+      'info',
+      {
+        label: '撤销',
+        onClick: () => {
+          if (!mountedRef.current) return
+          applyQueue((state) => {
+            if (state.items.length > 0 || state.pendingSend) return state
+            return {
+              ...previous,
+              waitGenId: state.waitGenId ?? previous.waitGenId,
+            }
+          })
+        },
+      },
+    )
+  }, [applyQueue, store])
 
   // Reconcile restored/enqueued items with real reply generation transitions.
   useEffect(() => {

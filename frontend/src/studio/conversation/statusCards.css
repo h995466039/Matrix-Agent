@@ -1,0 +1,171 @@
+/*
+ * StatusCards UX additions: collapsed group, expand/collapse toggle, timeline
+ * locate action and timeline item flash highlight. Base card styling lives in
+ * conversation.css; this file only adds the new classes + responsive tweaks.
+ */
+
+.conv-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.conv-cards .conv-card {
+  min-width: 0;
+}
+
+.conv-cards-toggle-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.conv-cards-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px dashed color-mix(in srgb, var(--fg) 20%, var(--line));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fg) 3%, var(--panel));
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.conv-cards-toggle:hover {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--fg);
+}
+
+.conv-cards-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.conv-cards-toggle[aria-expanded='true'] {
+  color: var(--text);
+  border-style: solid;
+}
+
+.conv-cards-toggle-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.conv-cards-toggle-chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.conv-cards-toggle:hover .conv-cards-toggle-chevron {
+  color: var(--accent);
+}
+
+.conv-cards-toggle[aria-expanded='true'] .conv-cards-toggle-chevron {
+  transform: rotate(180deg);
+}
+
+.conv-card-actions .conv-card-locate {
+  border-color: color-mix(in srgb, var(--fg) 14%, var(--line));
+  background: color-mix(in srgb, var(--panel) 65%, transparent);
+  color: var(--muted);
+}
+
+.conv-card-actions .conv-card-locate svg {
+  color: var(--accent);
+}
+
+.conv-card-actions .conv-card-locate:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+  color: var(--fg);
+}
+
+.conv-card-actions .conv-card-locate:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* Applied briefly by StatusCards to the matching `[data-item-id]` timeline row. */
+.conv-item-flash {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .conv-item-flash {
+    animation: conv-item-flash-pulse 1.6s var(--ease, ease-out) backwards;
+  }
+}
+
+@keyframes conv-item-flash-pulse {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+  55% {
+    background-color: color-mix(in srgb, var(--accent) 11%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (max-width: 430px) {
+  .conv-cards-toggle {
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+  }
+
+  .conv-cards-toggle-label {
+    flex: 1;
+  }
+
+  .conv-card {
+    gap: 8px;
+    padding: 10px 11px;
+  }
+
+  .conv-card-actions {
+    gap: 6px;
+  }
+
+  .conv-card-actions .btn {
+    min-height: 32px;
+    max-width: 100%;
+  }
+
+  .conv-card-actions .conv-card-locate {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-cards-toggle,
+  .conv-cards-toggle-chevron {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion] .conv-cards-toggle,
+:root[data-reduce-motion] .conv-cards-toggle-chevron {
+  transition: none;
+}

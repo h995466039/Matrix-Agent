@@ -32,6 +32,11 @@ import {
   useLineSelection,
   useQuoteToDraft,
 } from './code'
+import {
+  BENCH_FOCUS_EVENT,
+  consumeBenchFocusRequest,
+  type BenchFocusRequest,
+} from './benchFocus'
 
 interface FileChoice {
   key: string
@@ -72,6 +77,9 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
   const [usingFallback, setUsingFallback] = useState(false)
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const [pendingFileFocus, setPendingFileFocus] = useState<BenchFocusRequest | null>(null)
+  const targetsRef = useRef(targets)
+  targetsRef.current = targets
   const [fileData, setFileData] = useState<P1EvidenceFile | null>(null)
   const [fileLoading, setFileLoading] = useState(false)
   const [fileMoreLoading, setFileMoreLoading] = useState(false)
@@ -175,6 +183,50 @@ export default function FileTab({ projection, conversationId }: BenchPaneProps) 
         if (seq === listSeq.current) setListLoading(false)
       })
   }, [conversationId, activeTargetKey, reloadKey])
+
+  // Accept file references clicked from the conversation timeline.
+  useEffect(() => {
+    const applyFocus = (request: BenchFocusRequest | null) => {
+      if (!request || request.kind !== 'file' || !request.path) return
+      const available = targetsRef.current
+      if (request.projectId && available.length) {
+        const match = available.find((entry) => entry.projectId === request.projectId)
+        if (!match) return
+        setTargetKey(match.key)
+      }
+      setPendingFileFocus(request)
+    }
+    applyFocus(consumeBenchFocusRequest())
+    const onFocusRequest = (event: Event) => {
+      applyFocus((event as CustomEvent<BenchFocusRequest>).detail ?? null)
+    }
+    window.addEventListener(BENCH_FOCUS_EVENT, onFocusRequest)
+    return () => window.removeEventListener(BENCH_FOCUS_EVENT, onFocusRequest)
+  }, [conversationId])
+
+  useEffect(() => {
+    const request = pendingFileFocus
+    if (!request || !conversationId || !target) return
+    if (request.projectId && target.projectId !== request.projectId) return
+    if (listLoading) return
+    if (listError) {
+      setPendingFileFocus(null)
+      return
+    }
+    const match =
+      choices.find((choice) => choice.path === request.path) ??
+      choices.find(
+        (choice) => choice.path.endsWith(`/${request.path}`) || request.path.endsWith(`/${choice.path}`),
+      )
+    if (match) {
+      setPendingFileFocus(null)
+      setSelectedPath(match.path)
+      setListNotice(null)
+    } else if (!listLoading && choices.length > 0) {
+      setPendingFileFocus(null)
+      setListNotice(`当前证据文件清单中没有找到引用文件：${request.path}`)
+    }
+  }, [pendingFileFocus, conversationId, target, listLoading, listError, choices])
 
   useEffect(() => {
     const seq = ++fileSeq.current

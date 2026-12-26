@@ -1,8 +1,18 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   AlertTriangle,
   Ban,
   Check,
+  ChevronDown,
   ChevronRight,
   Eye,
   FileCode,
@@ -14,6 +24,7 @@ import {
   Link2,
   ListChecks,
   MessageSquare,
+  MoreHorizontal,
   PackageCheck,
   Paperclip,
   PencilLine,
@@ -66,6 +77,7 @@ import {
   asString,
   describeTargetSource,
   firstLine,
+  formatDateTime,
   formatDuration,
   formatTokens,
   openCodeFailureGuide,
@@ -80,11 +92,216 @@ import {
   toolCallStateMeta,
   toolDecisionLabel,
 } from './permissionModel'
+import { copyTextToClipboard } from './clipboard'
+import { requestBenchFocus } from '../bench/benchFocus'
+import { requestDiffFocus } from '../reviewNotesApi'
+import {
+  conversationTurnTargets,
+  dayKeyOf,
+  formatDaySeparator,
+  shouldCollapseMessageBody,
+  turnTargetOfItem,
+} from './conversationPresentation'
 
 export interface TimelineProps {
   projection: ConversationProjection
   tabKey: string
   targets: StudioTarget[]
+  unseenAnchorId?: string | null
+  searchMatchIds?: ReadonlySet<string>
+  activeSearchId?: string | null
+}
+
+interface SearchHighlightProps {
+  searchMatch?: boolean
+  searchActive?: boolean
+}
+
+function searchHitClass(base: string, highlight: SearchHighlightProps): string {
+  return `${base}${highlight.searchMatch ? ' conv-search-hit' : ''}${
+    highlight.searchActive ? ' conv-search-active' : ''
+  }`
+}
+
+interface MessageMenuAction {
+  key: string
+  label: string
+  icon: ReactNode
+  title?: string
+  disabled?: boolean
+  busy?: boolean
+  onSelect: () => void
+}
+
+function onMessageMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const items = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+  )
+  if (!items.length) return
+  event.preventDefault()
+  const current = items.indexOf(document.activeElement as HTMLButtonElement)
+  const next =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? items.length - 1
+        : event.key === 'ArrowDown'
+          ? (current + 1 + items.length) % items.length
+          : (current - 1 + items.length) % items.length
+  items[next]?.focus({ preventScroll: true })
+}
+
+function MessageMoreMenu({
+  actions,
+  extra,
+  label = '更多消息操作',
+  className,
+}: {
+  actions: MessageMenuAction[]
+  extra?: ReactNode
+  label?: string
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  const close = useCallback((restoreFocus = false) => {
+    setOpen(false)
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => buttonRef.current?.focus({ preventScroll: true }))
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    const frame = window.requestAnimationFrame(() => {
+      menuRef.current
+        ?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')
+        ?.focus({ preventScroll: true })
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open, close])
+
+  return (
+    <div className={`conv-more${open ? ' is-open' : ''}`} ref={rootRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={className ?? 'conv-tool-btn'}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        title={label}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <MoreHorizontal size={14} aria-hidden="true" />
+        更多
+        <ChevronDown size={11} aria-hidden="true" />
+      </button>
+      {open ? (
+        <div
+          ref={menuRef}
+          className="conv-more-menu"
+          role="menu"
+          aria-label={label}
+          onKeyDown={onMessageMenuKeyDown}
+        >
+          {actions.map((action) => (
+            <button
+              key={action.key}
+              type="button"
+              role="menuitem"
+              className="conv-more-item"
+              title={action.title ?? action.label}
+              disabled={action.disabled}
+              aria-busy={action.busy}
+              onClick={() => {
+                if (action.disabled) return
+                close()
+                action.onSelect()
+              }}
+            >
+              {action.icon}
+              <span>{action.label}</span>
+              {action.busy ? <small>处理中…</small> : null}
+            </button>
+          ))}
+          {extra ? <div className="conv-more-extra">{extra}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function CollapsibleRichText({
+  text,
+  className,
+  trailing,
+  canCollapse = true,
+  defaultExpanded = false,
+  searchActive = false,
+}: {
+  text: string
+  className?: string
+  trailing?: ReactNode
+  canCollapse?: boolean
+  defaultExpanded?: boolean
+  searchActive?: boolean
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const collapsible = canCollapse && shouldCollapseMessageBody(text)
+  useEffect(() => {
+    if (searchActive) setExpanded(true)
+  }, [searchActive])
+  const collapsed = collapsible && !expanded
+  return (
+    <>
+      <div className={collapsed ? 'conv-collapser is-collapsed' : 'conv-collapser'}>
+        <RichText text={text} className={className} trailing={trailing} />
+        {collapsed ? <span className="conv-collapser-fade" aria-hidden="true" /> : null}
+      </div>
+      {collapsible ? (
+        <button
+          type="button"
+          className="conv-collapse-toggle"
+          aria-expanded={expanded}
+          title={expanded ? '收起这条消息' : `展开这条长消息（${text.split(/\r?\n/).length} 行）`}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <ChevronDown size={13} aria-hidden="true" />
+          {expanded ? '收起全文' : '展开全文'}
+        </button>
+      ) : null}
+    </>
+  )
+}
+
+function refActionHint(ref: unknown): string {
+  const record = asRecord(ref)
+  const kind = asString(record.kind)
+  if (kind === 'conversation' && asString(record.conversationId)) return '打开引用的会话'
+  if ((kind === 'file' || kind === 'diff-line') && (asString(record.path) || asString(record.label))) {
+    return kind === 'diff-line' ? '在工作台打开引用的 Diff' : '在工作台打开引用的文件'
+  }
+  return '复制引用内容'
 }
 
 type StepState = 'done' | 'warn' | 'running'
@@ -333,6 +550,9 @@ function UserMessageRow({
   canBranch,
   branchDisabledReason,
   onOpenImage,
+  turnTargetLabel,
+  searchMatch = false,
+  searchActive = false,
 }: {
   item: WorkConversationItem
   targets: StudioTarget[]
@@ -340,9 +560,13 @@ function UserMessageRow({
   canBranch: boolean
   branchDisabledReason?: string
   onOpenImage: (source: ImageViewerSource) => void
+  turnTargetLabel?: string | null
+  searchMatch?: boolean
+  searchActive?: boolean
 }) {
   const actions = useStudioActions()
   const [branching, setBranching] = useState<'branch' | 'edit' | null>(null)
+  const [showAllRefs, setShowAllRefs] = useState(false)
   const p = asRecord(item.payload)
   const body = item.body ?? ''
   const requestedAction = asString(p.requestedAction)
@@ -369,21 +593,74 @@ function UserMessageRow({
     else if (entry.kind === 'image') imageAttachments.push(entry.record)
     else textAttachments.push(entry.record)
   }
-  const chips: ReactNode[] = []
-  refs.slice(0, 4).forEach((ref, index) => {
+  const activateRef = async (ref: unknown, index: number) => {
+    const record = asRecord(ref)
+    const kind = asString(record.kind)
+    if (kind === 'conversation' && asString(record.conversationId)) {
+      await actions.openConversation(asString(record.conversationId))
+      return
+    }
+    const path = asString(record.path) || (kind === 'file' || kind === 'diff-line' ? asString(record.label) : '')
+    if (kind === 'diff-line' && path) {
+      requestDiffFocus({
+        conversationId: item.conversationId,
+        projectId: asString(record.projectId) || undefined,
+        attemptId: asString(record.attemptId) || undefined,
+        path,
+      })
+      actions.setBenchTab('diff')
+      actions.showToast('已打开工作台 Diff', path, 'info')
+      return
+    }
+    if (kind === 'file' && path) {
+      requestBenchFocus({
+        kind: 'file',
+        path,
+        projectId: asString(record.projectId) || undefined,
+        attemptId: asString(record.attemptId) || undefined,
+        line: asNumber(record.startLine) ?? undefined,
+      })
+      actions.setBenchTab('file')
+      actions.showToast('已打开工作台文件', path, 'info')
+      return
+    }
     const label = refLabel(ref, index)
+    const copied = await copyTextToClipboard(label)
+    if (copied) actions.showToast('已复制引用', label, 'ok')
+    else actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')
+  }
+  const chips: ReactNode[] = []
+  const visibleRefs = showAllRefs ? refs : refs.slice(0, 4)
+  visibleRefs.forEach((ref, index) => {
+    const label = refLabel(ref, index)
+    const hint = refActionHint(ref)
     chips.push(
-      <span className="quoted" key={`ref-${index}`} title={label}>
+      <button
+        type="button"
+        className="quoted conv-ref-chip"
+        key={`ref-${index}`}
+        title={`${label} · ${hint}`}
+        aria-label={`${label}，${hint}`}
+        data-ref-kind={asString(asRecord(ref).kind) || undefined}
+        onClick={() => void activateRef(ref, index)}
+      >
         <Link2 size={12} aria-hidden="true" />
         <span className="ellipsis">{label}</span>
-      </span>,
+      </button>,
     )
   })
   if (refs.length > 4) {
     chips.push(
-      <span className="quoted" key="ref-more">
-        +{refs.length - 4}
-      </span>,
+      <button
+        type="button"
+        className="quoted conv-ref-more"
+        key="ref-more"
+        aria-expanded={showAllRefs}
+        title={showAllRefs ? '收起引用列表' : `展开其余 ${refs.length - 4} 项引用`}
+        onClick={() => setShowAllRefs((value) => !value)}
+      >
+        {showAllRefs ? '收起' : `+${refs.length - 4}`}
+      </button>,
     )
   }
   for (const record of textAttachments) {
@@ -430,11 +707,17 @@ function UserMessageRow({
   }
 
   return (
-    <div className="conv-item conv-user" data-item-id={item.id}>
+    <div className={searchHitClass('conv-item conv-user', { searchMatch, searchActive })} data-item-id={item.id}>
       <div className="question cat-question">
         <div>
+          {turnTargetLabel ? (
+            <span className="conv-user-target" title={`本轮发送给 ${turnTargetLabel}`}>
+              <span aria-hidden="true">→</span>
+              {turnTargetLabel}
+            </span>
+          ) : null}
           {chips.length ? <span className="conv-user-chips">{chips}</span> : null}
-          {hasBody ? <RichText text={body} /> : null}
+          {hasBody ? <CollapsibleRichText text={body} searchActive={searchActive} /> : null}
           {imageAttachments.length ? (
             <div
               className={`conv-user-images${
@@ -476,7 +759,9 @@ function UserMessageRow({
           {time ? (
             <>
               {' · '}
-              <time dateTime={item.createdAt}>{time}</time>
+              <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
+                {time}
+              </time>
             </>
           ) : null}
         </small>
@@ -501,38 +786,34 @@ function UserMessageRow({
             />
           ) : null}
           {canBranch ? (
-            <>
-              <button
-                type="button"
-                className="conv-tool-btn"
-                title={
-                  branchDisabledReason ??
-                  '编辑并重发：从这条消息分支到新会话，预填正文、目标和项目范围，不自动发送'
-                }
-                aria-label="编辑并重发"
-                aria-busy={branching === 'edit'}
-                disabled={branchDisabled}
-                onClick={() => void startBranch(true)}
-              >
-                <PencilLine size={14} aria-hidden="true" />
-                {branching === 'edit' ? '分支中…' : '编辑并重发'}
-              </button>
-              <button
-                type="button"
-                className="conv-tool-btn"
-                title={
-                  branchDisabledReason ??
-                  '从此分支：复制到这条用户消息为止（不含其回复），打开独立新会话'
-                }
-                aria-label="从此分支"
-                aria-busy={branching === 'branch'}
-                disabled={branchDisabled}
-                onClick={() => void startBranch(false)}
-              >
-                <GitFork size={14} aria-hidden="true" />
-                {branching === 'branch' ? '分支中…' : '从此分支'}
-              </button>
-            </>
+            <MessageMoreMenu
+              label="更多用户消息操作"
+              className="conv-tool-btn"
+              actions={[
+                {
+                  key: 'edit',
+                  label: branching === 'edit' ? '分支中…' : '编辑并重发',
+                  icon: <PencilLine size={14} aria-hidden="true" />,
+                  title:
+                    branchDisabledReason ??
+                    '编辑并重发：从这条消息分支到新会话，预填正文、目标和项目范围，不自动发送',
+                  disabled: branchDisabled,
+                  busy: branching === 'edit',
+                  onSelect: () => void startBranch(true),
+                },
+                {
+                  key: 'branch',
+                  label: branching === 'branch' ? '分支中…' : '从此分支',
+                  icon: <GitFork size={14} aria-hidden="true" />,
+                  title:
+                    branchDisabledReason ??
+                    '从此分支：复制到这条用户消息为止（不含其回复），打开独立新会话',
+                  disabled: branchDisabled,
+                  busy: branching === 'branch',
+                  onSelect: () => void startBranch(false),
+                },
+              ]}
+            />
           ) : null}
         </div>
       ) : null}
@@ -555,6 +836,8 @@ interface AssistantRowProps {
   branchDisabledReason?: string
   readOnly: boolean
   routeHint?: string | null
+  searchMatch?: boolean
+  searchActive?: boolean
 }
 
 function AssistantMessageRow({
@@ -572,11 +855,14 @@ function AssistantMessageRow({
   branchDisabledReason,
   readOnly,
   routeHint,
+  searchMatch = false,
+  searchActive = false,
 }: AssistantRowProps) {
   const actions = useStudioActions()
   const store = useStudioStore()
   const modelCatalog = useModelCatalog()
   const [branching, setBranching] = useState(false)
+  const wasStreamingRef = useRef(false)
   const p = asRecord(item.payload)
   const body = item.body ?? ''
   const isStudioReply = item.sourceType === 'studio_reply'
@@ -603,6 +889,7 @@ function AssistantMessageRow({
     (state === 'queued' || state === 'streaming' || state === 'stopping')
   const isQueued = active && state === 'queued'
   const isStreaming = active && (state === 'streaming' || state === 'stopping')
+  if (active) wasStreamingRef.current = true
 
   const parsedAuthor = parseTargetAuthorRef(item.authorRef)
   const target = parsedAuthor
@@ -639,6 +926,9 @@ function AssistantMessageRow({
     routeHint ?? null,
   )
   const usage = normalizeUsage(p.usage)
+  const evidenceRefs = Array.isArray(p.evidenceRefs)
+    ? p.evidenceRefs.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    : []
   const errorRecord = asRecord(p.error)
   const errorMessage =
     asString(errorRecord.message) ||
@@ -766,8 +1056,35 @@ function AssistantMessageRow({
       state === 'interrupted' ||
       Boolean(usage))
 
+  const menuActions: MessageMenuAction[] = []
+  if (body && !readOnly) {
+    menuActions.push({
+      key: 'quote',
+      label: '引用',
+      icon: <Link2 size={14} aria-hidden="true" />,
+      title: `引用这条回复，在草稿中插入 @${name}`,
+      onSelect: quote,
+    })
+  }
+  if (canBranch && !readOnly) {
+    menuActions.push({
+      key: 'branch',
+      label: branching ? '分支中…' : '从此分支',
+      icon: <GitFork size={14} aria-hidden="true" />,
+      title: branchDisabledReason ?? '从此分支：复制到这条回复为止，打开独立新会话',
+      disabled: branching || Boolean(branchDisabledReason),
+      busy: branching,
+      onSelect: () => void branchFromReply(),
+    })
+  }
+  const hasMoreMenu = menuActions.length > 0 || Boolean(usage)
+
   return (
-    <article className="conv-item conv-reply" data-item-id={item.id} aria-busy={active}>
+    <article
+      className={searchHitClass('conv-item conv-reply', { searchMatch, searchActive })}
+      data-item-id={item.id}
+      aria-busy={active}
+    >
       <div className="author">
         <span className={`avatar conv-avatar conv-avatar--${kindClass}`} aria-hidden="true">
           {targetInitials(name)}
@@ -798,14 +1115,19 @@ function AssistantMessageRow({
           </small>
         ) : null}
         {item.createdAt ? (
-          <time dateTime={item.createdAt}>{formatShortTime(item.createdAt)}</time>
+          <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
+            {formatShortTime(item.createdAt)}
+          </time>
         ) : null}
       </div>
 
       {body ? (
         <div className="conv-answer-body dc-answer">
-          <RichText
+          <CollapsibleRichText
             text={body}
+            canCollapse={!active}
+            defaultExpanded={wasStreamingRef.current}
+            searchActive={searchActive}
             trailing={
               isStreaming ? <span className="conv-caret" aria-hidden="true" /> : null
             }
@@ -820,6 +1142,33 @@ function AssistantMessageRow({
         </div>
       ) : null}
 
+      {evidenceRefs.length ? (
+        <details className="conv-evidence">
+          <summary>
+            <ShieldCheck size={12} aria-hidden="true" />
+            证据 {evidenceRefs.length} 项
+          </summary>
+          <ul>
+            {evidenceRefs.map((ref, index) => (
+              <li key={`${index}-${ref}`}>
+                <code>{ref}</code>
+                <CopyButton
+                  text={ref}
+                  label="复制"
+                  copiedLabel="已复制"
+                  failedLabel="复制失败"
+                  title="复制证据引用"
+                  ariaLabel={`复制证据引用：${ref.slice(0, 40)}`}
+                  className="conv-mini-copy"
+                  iconSize={11}
+                  onCopied={() => actions.showToast('已复制证据引用', ref, 'ok')}
+                  onFailed={() => actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')}
+                />
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {note}
       {isStudioReply && isActiveGeneration && state === 'stopping' && body ? (
         <div className="conv-stream-note" role="status">
@@ -847,17 +1196,6 @@ function AssistantMessageRow({
               }
             />
           ) : null}
-          {body && !readOnly ? (
-            <button
-              type="button"
-              className="conv-tool-btn"
-              title={`引用这条回复，在草稿中插入 @${name}`}
-              onClick={quote}
-            >
-              <Link2 size={14} aria-hidden="true" />
-              引用
-            </button>
-          ) : null}
           {showRegenerate ? (
             <button
               type="button"
@@ -870,28 +1208,20 @@ function AssistantMessageRow({
               {retryLabel}
             </button>
           ) : null}
-          {canBranch && !readOnly ? (
-            <button
-              type="button"
+          {hasMoreMenu ? (
+            <MessageMoreMenu
+              label="更多回复操作"
               className="conv-tool-btn"
-              title={
-                branchDisabledReason ??
-                '从此分支：复制到这条回复为止，打开独立新会话'
+              actions={menuActions}
+              extra={
+                usage ? (
+                  <div className="conv-more-usage conv-usage-details">
+                    <span className="conv-more-usage-title">本次生成用量</span>
+                    <UsageRow usage={usage} />
+                  </div>
+                ) : null
               }
-              aria-label="从此分支"
-              aria-busy={branching}
-              disabled={branching || Boolean(branchDisabledReason)}
-              onClick={() => void branchFromReply()}
-            >
-              <GitFork size={14} aria-hidden="true" />
-              {branching ? '分支中…' : '从此分支'}
-            </button>
-          ) : null}
-          {usage ? (
-            <details className="conv-usage-details">
-              <summary title="查看本次生成用量">用量</summary>
-              <UsageRow usage={usage} />
-            </details>
+            />
           ) : null}
         </div>
       ) : null}
@@ -899,7 +1229,12 @@ function AssistantMessageRow({
   )
 }
 
-const ToolStepRow = memo(function ToolStepRow({ item }: { item: WorkConversationItem }) {
+const ToolStepRow = memo(function ToolStepRow({
+  item,
+  searchMatch = false,
+  searchActive = false,
+}: { item: WorkConversationItem } & SearchHighlightProps) {
+  const actions = useStudioActions()
   const p = asRecord(item.payload)
   const description = describeStep(item)
   const Icon = description.icon
@@ -923,7 +1258,11 @@ const ToolStepRow = memo(function ToolStepRow({ item }: { item: WorkConversation
   const decisionLabel = action ? ACTION_LABEL[action] ?? action : ''
 
   return (
-    <details className="activity conv-activity" data-state={description.state}>
+    <details
+      className={searchHitClass('activity conv-activity', { searchMatch, searchActive })}
+      data-state={description.state}
+      data-item-id={item.id}
+    >
       <summary>
         <span className="tool-node" aria-hidden="true">
           <Icon size={15} />
@@ -1059,9 +1398,49 @@ const ToolStepRow = memo(function ToolStepRow({ item }: { item: WorkConversation
           </div>
         ) : null}
 
+        {evidenceRefs.length ? (
+          <details className="conv-log-evidence">
+            <summary>查看证据引用（{evidenceRefs.length}）</summary>
+            <ul>
+              {evidenceRefs.map((ref, index) => {
+                const text = typeof ref === 'string' ? ref : JSON.stringify(ref) ?? String(ref)
+                return (
+                  <li key={`${index}-${text}`}>
+                    <code>{text}</code>
+                    <CopyButton
+                      text={text}
+                      label="复制"
+                      copiedLabel="已复制"
+                      failedLabel="复制失败"
+                      title="复制证据引用"
+                      ariaLabel={`复制证据引用：${text.slice(0, 40)}`}
+                      className="conv-mini-copy"
+                      iconSize={11}
+                    />
+                  </li>
+                )
+              })}
+            </ul>
+          </details>
+        ) : null}
+
         {json ? (
           <details className="conv-raw">
             <summary>查看参数与原始数据</summary>
+            <div className="conv-copy-row">
+              <CopyButton
+                text={item.body ? `${item.body}\n\n${json}` : json}
+                label="复制原始数据"
+                copiedLabel="已复制"
+                failedLabel="复制失败"
+                title="复制工具正文与原始参数"
+                ariaLabel="复制工具原始数据"
+                className="conv-mini-copy"
+                iconSize={11}
+                onCopied={() => actions.showToast('已复制工具原始数据', undefined, 'ok')}
+                onFailed={() => actions.showToast('复制失败', '当前环境无法写入剪贴板。', 'warn')}
+              />
+            </div>
             <pre>{json}</pre>
           </details>
         ) : null}
@@ -1074,16 +1453,18 @@ const ToolStepRow = memo(function ToolStepRow({ item }: { item: WorkConversation
 }, areToolPropsEqual)
 
 function areToolPropsEqual(
-  prev: { item: WorkConversationItem },
-  next: { item: WorkConversationItem },
+  prev: { item: WorkConversationItem } & SearchHighlightProps,
+  next: { item: WorkConversationItem } & SearchHighlightProps,
 ): boolean {
   return (
-    prev.item === next.item ||
-    (prev.item.id === next.item.id &&
-      prev.item.itemRevision === next.item.itemRevision &&
-      prev.item.updatedAt === next.item.updatedAt &&
-      prev.item.body === next.item.body &&
-      prev.item.kind === next.item.kind)
+    prev.searchMatch === next.searchMatch &&
+    prev.searchActive === next.searchActive &&
+    (prev.item === next.item ||
+      (prev.item.id === next.item.id &&
+        prev.item.itemRevision === next.item.itemRevision &&
+        prev.item.updatedAt === next.item.updatedAt &&
+        prev.item.body === next.item.body &&
+        prev.item.kind === next.item.kind))
   )
 }
 
@@ -1108,11 +1489,13 @@ function StudioToolCallCard({
   item,
   payload,
   readOnly,
+  searchMatch = false,
+  searchActive = false,
 }: {
   item: WorkConversationItem
   payload: StudioToolCallPayload
   readOnly: boolean
-}) {
+} & SearchHighlightProps) {
   const actions = useStudioActions()
   const [pending, setPending] = useState<'approve' | 'deny' | null>(null)
   const awaiting = payload.state === 'awaiting_approval'
@@ -1156,9 +1539,13 @@ function StudioToolCallCard({
 
   return (
     <div
-      className={`activity conv-toolcall${awaiting ? ' conv-toolcall--awaiting' : ''}${
-        pending ? ' is-pending' : ''
-      }`}
+      className={`${searchHitClass(
+        `activity conv-toolcall${awaiting ? ' conv-toolcall--awaiting' : ''}${
+          pending ? ' is-pending' : ''
+        }`,
+        { searchMatch, searchActive },
+      )}`}
+      data-item-id={item.id}
       data-tool-state={payload.state}
       data-tool-category={payload.category}
       data-permission-mode={payload.permissionMode}
@@ -1236,7 +1623,19 @@ function StudioToolCallCard({
             </div>
             {payload.argsPreview ? (
               <div className="conv-toolcall-section">
-                <span className="conv-toolcall-section-label">参数预览</span>
+                <span className="conv-toolcall-section-label conv-toolcall-section-head">
+                  <span>参数预览</span>
+                  <CopyButton
+                    text={payload.argsPreview}
+                    label="复制参数"
+                    copiedLabel="已复制"
+                    failedLabel="复制失败"
+                    title="复制参数预览"
+                    ariaLabel="复制工具参数"
+                    className="conv-mini-copy"
+                    iconSize={11}
+                  />
+                </span>
                 <pre className="conv-toolcall-pre" tabIndex={0}>
                   {payload.argsPreview}
                 </pre>
@@ -1290,7 +1689,19 @@ function StudioToolCallCard({
             <div className="conv-toolcall-detail-body">
               {payload.argsPreview ? (
                 <div className="conv-toolcall-section">
-                  <span className="conv-toolcall-section-label">参数</span>
+                  <span className="conv-toolcall-section-label conv-toolcall-section-head">
+                    <span>参数</span>
+                    <CopyButton
+                      text={payload.argsPreview}
+                      label="复制参数"
+                      copiedLabel="已复制"
+                      failedLabel="复制失败"
+                      title="复制工具参数"
+                      ariaLabel="复制工具参数"
+                      className="conv-mini-copy"
+                      iconSize={11}
+                    />
+                  </span>
                   <pre className="conv-toolcall-pre" tabIndex={0}>
                     {payload.argsPreview}
                   </pre>
@@ -1300,7 +1711,19 @@ function StudioToolCallCard({
               )}
               {payload.resultPreview ? (
                 <div className="conv-toolcall-section">
-                  <span className="conv-toolcall-section-label">结果预览</span>
+                  <span className="conv-toolcall-section-label conv-toolcall-section-head">
+                    <span>结果预览</span>
+                    <CopyButton
+                      text={payload.resultPreview}
+                      label="复制结果"
+                      copiedLabel="已复制"
+                      failedLabel="复制失败"
+                      title="复制工具结果"
+                      ariaLabel="复制工具结果"
+                      className="conv-mini-copy"
+                      iconSize={11}
+                    />
+                  </span>
                   <pre className="conv-toolcall-pre conv-toolcall-pre--result" tabIndex={0}>
                     {payload.resultPreview}
                   </pre>
@@ -1361,20 +1784,32 @@ const ToolItemRow = memo(
   function ToolItemRow({
     item,
     readOnly,
+    searchMatch = false,
+    searchActive = false,
   }: {
     item: WorkConversationItem
     readOnly: boolean
-  }) {
+  } & SearchHighlightProps) {
     if (item.sourceType === 'studio_tool') {
       const payload = parseStudioToolCallPayload(item.payload)
       if (payload) {
-        return <StudioToolCallCard item={item} payload={payload} readOnly={readOnly} />
+        return (
+          <StudioToolCallCard
+            item={item}
+            payload={payload}
+            readOnly={readOnly}
+            searchMatch={searchMatch}
+            searchActive={searchActive}
+          />
+        )
       }
     }
-    return <ToolStepRow item={item} />
+    return <ToolStepRow item={item} searchMatch={searchMatch} searchActive={searchActive} />
   },
   (prev, next) =>
     prev.readOnly === next.readOnly &&
+    prev.searchMatch === next.searchMatch &&
+    prev.searchActive === next.searchActive &&
     (prev.item === next.item ||
       (prev.item.id === next.item.id &&
         prev.item.itemRevision === next.item.itemRevision &&
@@ -1402,6 +1837,9 @@ interface MessageRowProps {
   branchDisabledReason?: string
   readOnly: boolean
   routeHint?: string | null
+  turnTargetLabel?: string | null
+  searchMatch?: boolean
+  searchActive?: boolean
 }
 
 const MessageRow = memo(function MessageRow(props: MessageRowProps) {
@@ -1415,6 +1853,9 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         onOpenImage={props.onOpenImage}
         canBranch={props.canBranch && !props.readOnly}
         branchDisabledReason={props.branchDisabledReason}
+        turnTargetLabel={props.turnTargetLabel}
+        searchMatch={props.searchMatch}
+        searchActive={props.searchActive}
       />
     )
   }
@@ -1427,6 +1868,9 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
         onOpenImage={props.onOpenImage}
         canBranch={props.canBranch && !props.readOnly}
         branchDisabledReason={props.branchDisabledReason}
+        turnTargetLabel={props.turnTargetLabel}
+        searchMatch={props.searchMatch}
+        searchActive={props.searchActive}
       />
     )
   }
@@ -1446,6 +1890,8 @@ const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       branchDisabledReason={props.branchDisabledReason}
       readOnly={props.readOnly}
       routeHint={props.routeHint}
+      searchMatch={props.searchMatch}
+      searchActive={props.searchActive}
     />
   )
 }, areMessagePropsEqual)
@@ -1473,7 +1919,10 @@ function areMessagePropsEqual(prev: MessageRowProps, next: MessageRowProps): boo
     prev.canBranch === next.canBranch &&
     prev.branchDisabledReason === next.branchDisabledReason &&
     prev.readOnly === next.readOnly &&
-    prev.routeHint === next.routeHint
+    prev.routeHint === next.routeHint &&
+    prev.turnTargetLabel === next.turnTargetLabel &&
+    prev.searchMatch === next.searchMatch &&
+    prev.searchActive === next.searchActive
   )
 }
 
@@ -1485,7 +1934,14 @@ const EMPTY_STARTERS = [
   '先制定实施计划，我确认后再修改代码',
 ] as const
 
-export default function Timeline({ projection, tabKey, targets }: TimelineProps) {
+export default function Timeline({
+  projection,
+  tabKey,
+  targets,
+  unseenAnchorId = null,
+  searchMatchIds,
+  activeSearchId = null,
+}: TimelineProps) {
   const actions = useStudioActions()
   const store = useStudioStore()
   const [imageViewer, setImageViewer] = useState<ImageViewerSource | null>(null)
@@ -1495,6 +1951,13 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
   const closeImageViewer = useCallback(() => {
     setImageViewer(null)
   }, [])
+  const rowCacheRef = useRef<Map<string, ReactNode>>(new Map())
+  const rowCacheScopeRef = useRef<{
+    tabKey: string
+    targets: StudioTarget[]
+    attachments: ConversationProjection['attachments']
+    openImageViewer: (source: ImageViewerSource) => void
+  } | null>(null)
   const addAnnotatedImageToDraft = useCallback(
     (commit: ImageAnnotationCommit) => {
       const added = actions.addDraftFiles(tabKey, [commit.file], {
@@ -1588,10 +2051,26 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
     return routes
   }, [sorted])
 
+  const cacheScope = rowCacheScopeRef.current
+  if (
+    !cacheScope ||
+    cacheScope.tabKey !== tabKey ||
+    cacheScope.targets !== targets ||
+    cacheScope.attachments !== attachments ||
+    cacheScope.openImageViewer !== openImageViewer
+  ) {
+    rowCacheScopeRef.current = { tabKey, targets, attachments, openImageViewer }
+    rowCacheRef.current = new Map()
+  }
+
   const rendered = useMemo(() => {
     const nodes: ReactNode[] = []
+    const cache = rowCacheRef.current
     let toolGroup: ReactNode[] = []
     let toolGroupKey = ''
+    let lastDayKey: string | null = null
+    let lastTargetKey: string | null = null
+    const multipleTargets = conversationTurnTargets(sorted).length > 1
     const flushTools = () => {
       if (!toolGroup.length) return
       nodes.push(
@@ -1602,6 +2081,38 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
       toolGroup = []
     }
     for (const item of sorted) {
+      const dayKey = dayKeyOf(item.createdAt)
+      if (dayKey && dayKey !== lastDayKey) {
+        flushTools()
+        nodes.push(
+          <div
+            className="conv-day-sep"
+            role="separator"
+            aria-label={formatDaySeparator(item.createdAt)}
+            key={`day-${dayKey}`}
+          >
+            <span>{formatDaySeparator(item.createdAt)}</span>
+          </div>,
+        )
+        lastDayKey = dayKey
+      }
+      if (unseenAnchorId && item.id === unseenAnchorId && isMessageItem(item)) {
+        flushTools()
+        nodes.push(
+          <div
+            className="conv-unseen-sep"
+            role="separator"
+            aria-label="新消息"
+            key={`unseen-${item.id}`}
+          >
+            <span>新消息</span>
+          </div>,
+        )
+      }
+      const highlight = {
+        searchMatch: Boolean(searchMatchIds?.has(item.id)),
+        searchActive: activeSearchId === item.id,
+      }
       if (isMessageItem(item)) {
         flushTools()
         const payload = asRecord(item.payload)
@@ -1609,30 +2120,100 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
           asString(payload.route) ||
           routeByTurnId.get(asString(payload.turnId)) ||
           null
-        nodes.push(
-          <MessageRow
-            key={item.id}
-            item={item}
-            targets={targets}
-            attachments={attachments}
-            onOpenImage={openImageViewer}
-            activeGenId={activeGenId}
-            activeGenState={activeGenState}
-            activeGenError={activeGenError}
-            latestGenId={latestGenId}
-            latestGenState={latestGenState}
-            latestGenError={latestGenError}
-            isLatestReply={item.id === latestReplyId}
-            canRegenerate={canRegenerate}
-            canBranch={canBranch}
-            branchDisabledReason={branchDisabledReason}
-            readOnly={readOnly}
-            routeHint={routeHint}
-          />,
-        )
+        let turnTargetLabel: string | null = null
+        if (multipleTargets) {
+          const turnTarget = turnTargetOfItem(item)
+          if (turnTarget) {
+            if (lastTargetKey !== null && lastTargetKey !== turnTarget.key) {
+              nodes.push(
+                <div className="conv-setting-sep" role="note" key={`setting-${item.id}`}>
+                  <span>切换对象 · {turnTarget.label}</span>
+                </div>,
+              )
+            }
+            lastTargetKey = turnTarget.key
+            turnTargetLabel = turnTarget.label
+          }
+        }
+        const generationId =
+          asString(payload.generationId) || (item.sourceType === 'studio_reply' ? item.sourceId ?? '' : '')
+        const generationActive = Boolean(generationId) && generationId === activeGenId
+        const generationLatest = Boolean(generationId) && generationId === latestGenId
+        const cacheKey = [
+          'm',
+          item.id,
+          item.itemRevision,
+          item.updatedAt,
+          item.body?.length ?? 0,
+          routeHint ?? '',
+          item.id === latestReplyId ? 'latest' : '',
+          canRegenerate ? 'regen' : '',
+          canBranch ? 'branch' : '',
+          branchDisabledReason ?? '',
+          readOnly ? 'ro' : '',
+          turnTargetLabel ?? '',
+          highlight.searchMatch ? 'hit' : '',
+          highlight.searchActive ? 'active' : '',
+          generationActive ? `a:${activeGenState ?? ''}:${activeGenError ?? ''}` : '',
+          generationLatest ? `l:${latestGenState ?? ''}:${latestGenError ?? ''}` : '',
+        ].join('|')
+        let node = cache.get(cacheKey)
+        if (!node) {
+          node = (
+            <MessageRow
+              key={item.id}
+              item={item}
+              targets={targets}
+              attachments={attachments}
+              onOpenImage={openImageViewer}
+              activeGenId={activeGenId}
+              activeGenState={activeGenState}
+              activeGenError={activeGenError}
+              latestGenId={latestGenId}
+              latestGenState={latestGenState}
+              latestGenError={latestGenError}
+              isLatestReply={item.id === latestReplyId}
+              canRegenerate={canRegenerate}
+              canBranch={canBranch}
+              branchDisabledReason={branchDisabledReason}
+              readOnly={readOnly}
+              routeHint={routeHint}
+              turnTargetLabel={turnTargetLabel}
+              searchMatch={highlight.searchMatch}
+              searchActive={highlight.searchActive}
+            />
+          )
+          cache.set(cacheKey, node)
+        }
+        nodes.push(node)
       } else {
+        const cacheKey = [
+          't',
+          item.id,
+          item.itemRevision,
+          item.updatedAt,
+          item.body?.length ?? 0,
+          item.kind,
+          item.sourceType,
+          readOnly ? 'ro' : '',
+          highlight.searchMatch ? 'hit' : '',
+          highlight.searchActive ? 'active' : '',
+        ].join('|')
+        let node = cache.get(cacheKey)
+        if (!node) {
+          node = (
+            <ToolItemRow
+              key={item.id}
+              item={item}
+              readOnly={readOnly}
+              searchMatch={highlight.searchMatch}
+              searchActive={highlight.searchActive}
+            />
+          )
+          cache.set(cacheKey, node)
+        }
         if (!toolGroup.length) toolGroupKey = `tools-${item.id}`
-        toolGroup.push(<ToolItemRow key={item.id} item={item} readOnly={readOnly} />)
+        toolGroup.push(node)
       }
     }
     flushTools()
@@ -1654,13 +2235,18 @@ export default function Timeline({ projection, tabKey, targets }: TimelineProps)
     canBranch,
     branchDisabledReason,
     readOnly,
+    unseenAnchorId,
+    searchMatchIds,
+    activeSearchId,
   ])
 
   return (
     <>
       <StatusCards projection={projection} tabKey={tabKey} />
       {sorted.length ? (
-        <div id="timeline">{rendered}</div>
+        <div id="timeline" role="log" aria-label="消息时间线">
+          {rendered}
+        </div>
       ) : (
         <div className="conv-empty">
           <span className="conv-empty-icon" aria-hidden="true">

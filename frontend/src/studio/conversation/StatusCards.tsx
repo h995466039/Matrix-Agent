@@ -1,8 +1,11 @@
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   AlertTriangle,
+  ChevronDown,
   ClipboardList,
   History,
+  LocateFixed,
   PackageCheck,
   PauseCircle,
   RefreshCw,
@@ -13,9 +16,20 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ConversationProjection } from '../../types'
+import { prefersReducedMotion } from '../shell/motion'
 import { useStudioActions } from '../store'
 import { formatDateTime, firstLine, isReplayProjection } from './helpers'
+import {
+  COLLAPSED_CARD_LIMIT,
+  findLocateItem,
+  hiddenCardCount,
+  selectVisibleCards,
+  shouldCollapseCards,
+} from './statusCardsModel'
 import { useReplayControls } from './useReplayControls'
+import './statusCards.css'
+
+const LOCATE_FLASH_MS = 1600
 
 export interface StatusCardsProps {
   projection: ConversationProjection
@@ -35,6 +49,22 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
   const actions = useStudioActions()
   const replayControls = useReplayControls(tabKey)
   const replayBusy = replayControls.busy !== null
+  const listId = useId()
+  const flashTimers = useRef<Map<Element, number>>(new Map())
+  const scopeKey = `${projection.conversation.id}::${tabKey}`
+  const [expandState, setExpandState] = useState<{ scopeKey: string; expanded: boolean }>(() => ({
+    scopeKey,
+    expanded: false,
+  }))
+
+  useEffect(() => {
+    const timers = flashTimers.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+
   const refresh = () => {
     void actions.refreshProjection(tabKey)
   }
@@ -329,25 +359,112 @@ export default function StatusCards({ projection, tabKey }: StatusCardsProps) {
     })
   }
 
-  if (!cards.length) return null
+  const cardCount = cards.length
+  useEffect(() => {
+    setExpandState((prev) => {
+      if (prev.scopeKey !== scopeKey) return { scopeKey, expanded: false }
+      if (!shouldCollapseCards(cardCount) && prev.expanded) {
+        return { scopeKey, expanded: false }
+      }
+      return prev
+    })
+  }, [scopeKey, cardCount])
+
+  if (!cardCount) return null
+
+  const collapsible = shouldCollapseCards(cardCount)
+  const expanded = collapsible && expandState.scopeKey === scopeKey && expandState.expanded
+  const visibleCards = selectVisibleCards(cards, expanded)
+  const hiddenCount = hiddenCardCount(cardCount, expanded)
+  const hiddenCards = cards.slice(COLLAPSED_CARD_LIMIT)
+  const items = projection.items ?? []
+
+  const toggleExpanded = () => {
+    setExpandState({ scopeKey, expanded: !expanded })
+  }
+
+  const locateItem = (itemId: string) => {
+    if (typeof document === 'undefined' || !itemId) return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(itemId)
+        : itemId.replace(/["\\]/g, '\\$&')
+    const target = document.querySelector<HTMLElement>(`[data-item-id="${escaped}"]`)
+    if (!target) return
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({
+        block: 'center',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      })
+    }
+    const existing = flashTimers.current.get(target)
+    if (existing !== undefined) window.clearTimeout(existing)
+    target.classList.remove('conv-item-flash')
+    // Force a reflow so locating the same item twice restarts the highlight.
+    void target.offsetWidth
+    target.classList.add('conv-item-flash')
+    const timer = window.setTimeout(() => {
+      target.classList.remove('conv-item-flash')
+      flashTimers.current.delete(target)
+    }, LOCATE_FLASH_MS)
+    flashTimers.current.set(target, timer)
+  }
 
   return (
     <div className="conv-cards" aria-label="会话提示">
-      {cards.map((card) => {
-        const Icon = card.icon
-        return (
-          <section key={card.key} className={`conv-card conv-card--${card.tone}`}>
-            <span className="conv-card-icon" aria-hidden="true">
-              <Icon size={16} />
+      <div className="conv-cards-list" id={listId}>
+        {visibleCards.map((card) => {
+          const Icon = card.icon
+          const locateTarget = findLocateItem(card.key, items)
+          return (
+            <section key={card.key} className={`conv-card conv-card--${card.tone}`}>
+              <span className="conv-card-icon" aria-hidden="true">
+                <Icon size={16} />
+              </span>
+              <div className="conv-card-body">
+                <strong>{card.title}</strong>
+                <div className="conv-card-text">{card.detail}</div>
+                <div className="conv-card-actions">
+                  {locateTarget ? (
+                    <button
+                      type="button"
+                      className="btn conv-card-locate"
+                      title="在时间线中定位相关记录"
+                      aria-label="定位到时间线"
+                      onClick={() => locateItem(locateTarget.id)}
+                    >
+                      <LocateFixed size={13} aria-hidden="true" />
+                      定位到时间线
+                    </button>
+                  ) : null}
+                  {card.actions}
+                </div>
+              </div>
+            </section>
+          )
+        })}
+      </div>
+      {collapsible ? (
+        <div className="conv-cards-toggle-row">
+          <button
+            type="button"
+            className="conv-cards-toggle"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            title={
+              expanded
+                ? `收起其余 ${hiddenCards.length} 项会话提示`
+                : `展开其余提示：${hiddenCards.map((card) => card.title).join('、')}`
+            }
+            onClick={toggleExpanded}
+          >
+            <ChevronDown className="conv-cards-toggle-chevron" size={14} aria-hidden="true" />
+            <span className="conv-cards-toggle-label">
+              {expanded ? '收起提示' : `另有 ${hiddenCount} 项会话提示`}
             </span>
-            <div className="conv-card-body">
-              <strong>{card.title}</strong>
-              <div className="conv-card-text">{card.detail}</div>
-              <div className="conv-card-actions">{card.actions}</div>
-            </div>
-          </section>
-        )
-      })}
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

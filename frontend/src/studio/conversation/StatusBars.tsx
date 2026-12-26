@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import type { ConversationProjection, StudioGenerationState } from '../../types'
 import { deleteConversationInput } from '../../api'
-import { useModelCatalog, useStudio, useStudioActions } from '../store'
+import { useStudioActions } from '../store'
 import { useActionRunner } from '../views/useActionRunner'
 import {
   ACTION_LABEL,
@@ -19,8 +19,6 @@ import {
   INPUT_STATE_LABEL,
   formatDuration,
   isReadOnlyProjection,
-  openCodeFailureGuide,
-  projectionUsesOpenCodeGo,
 } from './helpers'
 
 const NON_TERMINAL_STATES: StudioGenerationState[] = ['queued', 'streaming', 'stopping']
@@ -38,28 +36,30 @@ export interface GenerationBarProps {
 
 export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
   const actions = useStudioActions()
-  const targets = useStudio((state) => state.targets)
-  const modelCatalog = useModelCatalog()
   const [pending, setPending] = useState<'stop' | 'regen' | null>(null)
+  const [completedHidden, setCompletedHidden] = useState(false)
   const studio = projection?.studio
   const active = studio?.activeGeneration ?? null
   const latest = studio?.latestGeneration ?? null
   const generation = active ?? latest
+  const trackedId = generation?.id ?? null
+  const trackedState = active ? active.state : latest?.state ?? null
+  useEffect(() => {
+    setCompletedHidden(false)
+    if (!trackedId || trackedState !== 'completed') return
+    // The reply action row keeps regenerate/copy available; auto-collapse the
+    // redundant completed status row after a short confirmation window.
+    const timer = window.setTimeout(() => setCompletedHidden(true), 5000)
+    return () => window.clearTimeout(timer)
+  }, [trackedId, trackedState])
   if (!projection || !generation || !tabKey || tabKey.startsWith('draft:')) return null
 
   const readOnly = isReadOnlyProjection(projection)
   const state: StudioGenerationState = active ? active.state : latest?.state ?? 'unknown'
+  if (completedHidden && state === 'completed' && !active) return null
   const activeLike = NON_TERMINAL_STATES.includes(state)
   const label = GEN_STATE_LABEL[state] ?? state
   const errorMessage = generation.error?.message?.trim() ?? ''
-  const openCodeFailureGuideText =
-    (state === 'failed' || state === 'interrupted') &&
-    projectionUsesOpenCodeGo(projection, targets, modelCatalog)
-      ? openCodeFailureGuide({
-          code: generation.error?.code,
-          message: errorMessage,
-        })
-      : null
   const canStop = activeLike && !readOnly
   const canRegenerate =
     !active &&
@@ -85,11 +85,15 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
     }
   }
 
+  const isFailure = state === 'failed' || state === 'interrupted' || state === 'unknown'
   return (
     <div
-      className={`conv-genbar${activeLike ? ' conv-genbar--active' : ''}`}
+      className={`conv-genbar${activeLike ? ' conv-genbar--active' : ''}${
+        state === 'completed' ? ' conv-genbar--success' : ''
+      }${state === 'stopped' ? ' conv-genbar--quiet' : ''}${isFailure ? ' conv-genbar--failure' : ''}`}
       role="status"
       aria-live="polite"
+      title={errorMessage && isFailure ? errorMessage : undefined}
     >
       <div className="conv-genbar-main">
         {activeLike ? (
@@ -104,14 +108,7 @@ export function GenerationBar({ projection, tabKey }: GenerationBarProps) {
           <AlertTriangle size={14} className="conv-genbar-icon--warn" aria-hidden="true" />
         )}
         <strong>{label}</strong>
-        {errorMessage && (state === 'failed' || state === 'interrupted') ? (
-          <span className="ellipsis" title={errorMessage}>
-            {errorMessage}
-          </span>
-        ) : null}
-        {openCodeFailureGuideText ? (
-          <span className="conv-genbar-guide conv-guide">{openCodeFailureGuideText}</span>
-        ) : null}
+        {isFailure ? <span className="conv-genbar-hint">详情见下方消息</span> : null}
         {duration ? <span className="conv-genbar-meta">用时 {duration}</span> : null}
       </div>
       <div className="conv-genbar-actions">
