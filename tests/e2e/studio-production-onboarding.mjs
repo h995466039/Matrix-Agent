@@ -72,6 +72,76 @@ async function main() {
   )
   assert.equal(await fresh.locator('.conv-onboarding[data-onboarding="target"]').count(), 0)
   assert.equal(await fresh.locator('.conv-source-banner[data-source="demo"]').count(), 0)
+
+  // 1b. Dynamic Orca quick actions and picker: never show Agent/Bot/Team entry
+  // points when the catalog has no targets of that kind.
+  const targetKinds = new Set(
+    (
+      (await fetch(`${server.apiUrl}/studio/targets?limit=100`).then((res) => res.json())).data?.items ??
+      []
+    ).map((item) => item.kind),
+  )
+  const quick = fresh.locator('.quick-commands.start-actions')
+  for (const kind of ['agent', 'bot', 'team']) {
+    assert.equal(
+      await quick.locator(`[data-name="${kind}"]`).count(),
+      targetKinds.has(kind) ? 1 : 0,
+      `quick action /${kind} must follow available target kinds`,
+    )
+  }
+  const quickText = await quick.innerText().catch(() => '')
+  if (!targetKinds.has('agent')) {
+    assert.ok(!quickText.includes('/agent') && !quickText.includes('选成员'), 'no /agent hint without an Agent target')
+  }
+  if (!targetKinds.has('bot')) {
+    assert.ok(!quickText.includes('/bot') && !quickText.includes('找助手'), 'no /bot hint without a Bot target')
+  }
+  if (!targetKinds.has('team')) {
+    assert.ok(!quickText.includes('/team') && !quickText.includes('邀请协作'), 'no /team hint without a Team target')
+  }
+  assert.equal(await fresh.locator('.ns-recent').count(), 0, 'Orca fresh session has no recent list')
+  assert.equal(await fresh.locator('.brand-art > svg, .brand-art .waves').count(), 0, 'legacy waveform is gone')
+
+  await fresh.locator('.recipient').click()
+  const picker = page.locator('.conv-pop--recipient')
+  await picker.waitFor({ state: 'visible' })
+  for (const kind of ['agent', 'bot', 'team']) {
+    assert.equal(
+      await picker.locator(`.conv-picker-tab[data-kind="${kind}"]`).count(),
+      targetKinds.has(kind) ? 1 : 0,
+      `model picker rail ${kind} group must follow available target kinds`,
+    )
+  }
+  const pickerPlaceholder = (await picker.locator('input[type="search"]').getAttribute('placeholder')) ?? ''
+  if (!targetKinds.has('agent')) assert.ok(!pickerPlaceholder.includes('Agent'), 'placeholder must not mention Agent')
+  if (!targetKinds.has('bot')) assert.ok(!pickerPlaceholder.includes('Bot'), 'placeholder must not mention Bot')
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
+
+  // 1c. Orca chat settings popover: font size, width and shortcuts.
+  await fresh.locator('.conv-doc-chat-settings').click()
+  const chatSettings = page.locator('.conv-chat-settings-pop')
+  await chatSettings.waitFor({ state: 'visible' })
+  await chatSettings.getByRole('radio', { name: '宽', exact: true }).click()
+  await page.waitForFunction(() => document.documentElement.dataset.chatWidth === 'wide')
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('matrix.studio.chatWidth')),
+    'wide',
+    'chat width must persist locally',
+  )
+  await chatSettings.getByRole('button', { name: /增大字体大小/ }).click()
+  await page.waitForFunction(() => document.documentElement.dataset.font === 'large')
+  assert.match(await chatSettings.innerText(), /16 px/)
+  await page.keyboard.press('Escape')
+  await chatSettings.waitFor({ state: 'hidden' })
+  await fresh.locator('.conv-doc-chat-settings').click()
+  await chatSettings.getByRole('button', { name: /重置/ }).click()
+  await page.waitForFunction(() => document.documentElement.dataset.font === 'standard')
+  await chatSettings.getByRole('radio', { name: '舒适', exact: true }).click()
+  await page.waitForFunction(() => document.documentElement.dataset.chatWidth === 'comfortable')
+  await page.keyboard.press('Escape')
+  await chatSettings.waitFor({ state: 'hidden' })
+
   const defaultBodyText = await page.locator('body').innerText()
   for (const forbidden of ['演示模式', '演示模型', '演示数据', '图文对话', '发布简报', '青禾']) {
     assert.ok(!defaultBodyText.includes(forbidden), `production first run must not show "${forbidden}"`)

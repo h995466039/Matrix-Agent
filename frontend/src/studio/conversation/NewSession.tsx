@@ -1,35 +1,22 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   Check,
   FolderGit2,
   GitBranch,
   LayoutGrid,
-  MessageSquare,
   Sparkles,
   Workflow,
 } from 'lucide-react'
 import type { StudioTargetKind } from '../../types'
 import { useStudio, useStudioActions } from '../store'
-import { errorText, formatShortTime } from '../types'
-import { playBrandDraw } from '../shell/motion'
 import Composer, { type ComposerHandle } from './Composer'
+import ChatSettingsMenu from './ChatSettingsMenu'
 import {
   buildStarterPrompts,
   resolveSelectedProjects,
-  selectRecentConversations,
   type StarterPrompt,
 } from './newSessionModel'
 import './newSession.css'
-
-const RIPPLE_PATH = 'M0 85C76 85 99 67 181 81S313 80 407 73Q449 70 512 75'
-
-const STRANDS = Array.from({ length: 36 }, (_, index) => {
-  const t = index / 35
-  const y = (low: number, high: number) => Math.round(low + t * (high - low))
-  const d = `M0 ${y(81, 90)} C76 ${y(81, 90)} 99 ${y(10, 132)} 181 ${y(57, 108)} S313 ${y(169, -25)} 407 ${y(92, 50)} Q449 ${y(53, 88)} 512 ${y(55, 98)}`
-  const opacity = 0.33 + 0.5 * Math.pow(Math.cos(t * Math.PI), 2)
-  return { d, opacity: opacity.toFixed(2) }
-})
 
 const START_ACTIONS: Array<{
   key: 'agent' | 'bot' | 'team' | 'plan'
@@ -53,14 +40,24 @@ export interface NewSessionProps {
 
 export default function NewSession({ tabKey }: NewSessionProps) {
   const actions = useStudioActions()
-  const conversations = useStudio((state) => state.conversations)
   const projects = useStudio((state) => state.projects)
+  const targets = useStudio((state) => state.targets)
   const draft = useStudio((state) => state.drafts[tabKey])
   const composerRef = useRef<ComposerHandle>(null)
-  const wavesRef = useRef<SVGSVGElement>(null)
   const [appliedStarter, setAppliedStarter] = useState<{ tabKey: string; text: string } | null>(
     null,
   )
+
+  const availableStartActions = useMemo(() => {
+    const kinds = new Set(targets.map((target) => target.kind))
+    return START_ACTIONS.filter((action) => {
+      if (action.key === 'agent') return kinds.has('agent')
+      if (action.key === 'bot') return kinds.has('bot')
+      if (action.key === 'team') return kinds.has('team')
+      if (action.key === 'plan') return targets.length > 0
+      return true
+    })
+  }, [targets])
 
   const draftProjectIds = draft?.projectIds
   const selectedProjects = useMemo(
@@ -68,10 +65,6 @@ export default function NewSession({ tabKey }: NewSessionProps) {
     [draftProjectIds, projects],
   )
   const starters = useMemo(() => buildStarterPrompts(selectedProjects), [selectedProjects])
-  const recentConversations = useMemo(
-    () => selectRecentConversations(conversations, projects),
-    [conversations, projects],
-  )
   const appliedStarterText =
     appliedStarter &&
     appliedStarter.tabKey === tabKey &&
@@ -95,89 +88,28 @@ export default function NewSession({ tabKey }: NewSessionProps) {
     setAppliedStarter({ tabKey, text: starter.text })
   }
 
-  const openRecentConversation = (id: string) => {
-    void actions.openConversation(id).catch((error: unknown) => {
-      actions.showToast('无法打开会话', errorText(error), 'error')
-    })
-  }
-
-  // Start the strand draw-in before paint (layout effect), and replay it when
-  // switching between fresh draft tabs. The shared helper honours system
-  // reduced-motion, the html attribute and the saved app preference.
-  useLayoutEffect(() => {
-    const svg = wavesRef.current
-    if (!svg) return
-    const animations = playBrandDraw(svg)
-    return () => {
-      for (const animation of animations) animation.cancel()
-    }
-  }, [tabKey])
-
-  const waves = useMemo(
-    () =>
-      STRANDS.map((strand, index) => (
-        <path
-          key={index}
-          d={strand.d}
-          pathLength={1}
-          opacity={strand.opacity}
-        />
-      )),
-    [],
-  )
-
   return (
     <section className="new-thread conv-new" aria-label="新会话">
+      <div className="conv-new-tools">
+        <ChatSettingsMenu />
+      </div>
       <div className="brand-art">
         <span aria-hidden="true">
-          <svg width="43" height="43" viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
+          <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
             <path d="M2 27V10l5-5h3l6 8 6-8h8v17l-5 5h-2V15l-7 9-7-9v12Z" />
           </svg>
         </span>
         <h1>从哪里开始？</h1>
-        <svg
-          ref={wavesRef}
-          viewBox="0 0 512 156"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-          fill="none"
-        >
-          <defs>
-            <linearGradient
-              id="convBranchInk"
-              gradientUnits="userSpaceOnUse"
-              x1="10"
-              x2="510"
-            >
-              <stop stopColor="var(--accent)" />
-              <stop offset=".17" stopColor="var(--accent)" />
-              <stop offset=".52" stopColor="var(--blue)" />
-              <stop offset=".78" stopColor="var(--lilac)" />
-              <stop offset="1" stopColor="var(--blue)" />
-            </linearGradient>
-            <filter id="convBranchHaze" x="-15%" y="-75%" width="130%" height="250%">
-              <feGaussianBlur stdDeviation="17" />
-            </filter>
-          </defs>
-          <path
-            d="M46 84 C116 84 103 53 168 80 S256 135 335 72 S394 58 466 70"
-            strokeWidth="32"
-            opacity=".23"
-            stroke="url(#convBranchInk)"
-            filter="url(#convBranchHaze)"
-          />
-          <g className="waves" stroke="url(#convBranchInk)">
-            {waves}
-          </g>
-          <path
-            className="ripple"
-            d={RIPPLE_PATH}
-            pathLength={1}
-            opacity=".65"
-            stroke="url(#convBranchInk)"
-          />
-        </svg>
+        <p className="brand-sub">随心输入，@ 引用文件，/ 使用命令</p>
       </div>
+
+      <Composer
+        key={tabKey}
+        ref={composerRef}
+        activeTab={tabKey}
+        projection={null}
+        autoFocus
+      />
 
       <section className="ns-context" aria-label="项目上下文与起始建议">
         <div className="ns-context-head">
@@ -238,105 +170,40 @@ export default function NewSession({ tabKey }: NewSessionProps) {
         </p>
       </section>
 
-      <Composer
-        key={tabKey}
-        ref={composerRef}
-        activeTab={tabKey}
-        projection={null}
-        autoFocus
-      />
-
-      <div className="quick-commands start-actions">
-        {START_ACTIONS.map((action) => (
-          <button
-            key={action.key}
-            type="button"
-            data-name={action.key}
-            title={`/${action.key} · ${action.label}`}
-            onClick={() => runStartAction(action.key)}
-          >
-            <code>/{action.key}</code>
-            <span>{action.label}</span>
-          </button>
-        ))}
-        <button
-          type="button"
-          className="flow-create"
-          title="将当前目标交给 Matrix · /orchestrate"
-          onClick={() => actions.openPage('orchestration')}
-        >
-          <Workflow size={15} aria-hidden="true" />
-          AI 编排
-        </button>
-        <button
-          type="button"
-          title="管理技能和 MCP 服务器 · /skills"
-          onClick={() => actions.openPage('library')}
-        >
-          <LayoutGrid size={15} aria-hidden="true" />
-          技能库
-        </button>
-      </div>
-
-      {recentConversations.length ? (
-        <section className="ns-recent" aria-label="继续最近对话">
-          <div className="ns-recent-head">
-            <h2 className="ns-section-title">继续最近对话</h2>
+      {availableStartActions.length > 0 || targets.length > 0 ? (
+        <div className="quick-commands start-actions">
+          {availableStartActions.map((action) => (
             <button
+              key={action.key}
               type="button"
-              className="ns-recent-all"
-              title="打开快速切换查看全部会话"
-              aria-label="查看全部会话"
-              onClick={() => actions.setQuickSwitchOpen(true)}
+              data-name={action.key}
+              title={`/${action.key} · ${action.label}`}
+              onClick={() => runStartAction(action.key)}
             >
-              查看全部
+              <code>/{action.key}</code>
+              <span>{action.label}</span>
             </button>
-          </div>
-          <div className="ns-recent-list">
-            {recentConversations.map((entry) => {
-              const timeLabel = formatShortTime(entry.updatedAt)
-              const metaCode = entry.projectCode || entry.code
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  className="ns-recent-item"
-                  title={entry.title}
-                  aria-label={`继续会话：${entry.title}${metaCode ? ` · ${metaCode}` : ''}${
-                    entry.branch ? ` · ${entry.branch}` : ''
-                  }${entry.paused ? ' · 已暂停' : ''}${timeLabel ? ` · ${timeLabel}` : ''}`}
-                  onClick={() => openRecentConversation(entry.id)}
-                >
-                  <span className="ns-recent-icon" aria-hidden="true">
-                    <MessageSquare size={15} />
-                  </span>
-                  <span className="ns-recent-body">
-                    <span className="ns-recent-title">{entry.title}</span>
-                    {metaCode || entry.branch || (entry.projectName && entry.projectName !== metaCode) ? (
-                      <span className="ns-recent-meta">
-                        {metaCode ? <code>{metaCode}</code> : null}
-                        {entry.branch ? (
-                          <span className="ns-recent-branch">
-                            <GitBranch size={11} aria-hidden="true" />
-                            {entry.branch}
-                          </span>
-                        ) : null}
-                        {entry.projectName && entry.projectName !== metaCode ? (
-                          <span className="ns-recent-project">{entry.projectName}</span>
-                        ) : null}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="ns-recent-tail">
-                    {entry.paused ? <span className="ns-state-tag">已暂停</span> : null}
-                    {timeLabel ? <time dateTime={entry.updatedAt}>{timeLabel}</time> : null}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        </section>
+          ))}
+          <button
+            type="button"
+            className="flow-create"
+            title="将当前目标交给 Matrix · /orchestrate"
+            onClick={() => actions.openPage('orchestration')}
+          >
+            <Workflow size={15} aria-hidden="true" />
+            AI 编排
+          </button>
+          <button
+            type="button"
+            title="管理技能和 MCP 服务器 · /skills"
+            onClick={() => actions.openPage('library')}
+          >
+            <LayoutGrid size={15} aria-hidden="true" />
+            技能库
+          </button>
+        </div>
       ) : null}
+
     </section>
   )
 }

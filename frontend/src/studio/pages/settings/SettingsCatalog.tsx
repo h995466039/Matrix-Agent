@@ -1658,8 +1658,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     )
   }
 
+  const showIndex = loading || items.length > 0
   return (
     <div className="cat-page pp-page" data-page={kind === 'bot' ? 'bots' : 'agents'}>
+      {showIndex ? (
       <div className="pp-index">
         <div className="pp-tools">
           <div className="pp-search">
@@ -1739,14 +1741,13 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               </div>
             )
           })}
-          {!loading && visible.length === 0 ? (
-            <p className="pp-empty">
-              {items.length ? `没有匹配的${noun}` : `暂无 ${noun}，点击上方按钮新建。`}
-            </p>
+          {!loading && items.length > 0 && visible.length === 0 ? (
+            <p className="pp-empty">没有匹配的{noun}</p>
           ) : null}
           {loading && items.length === 0 ? <LoadingLine label="加载角色…" /> : null}
         </div>
       </div>
+      ) : null}
 
       <div className="pp-main">
         <div className="pp-width">

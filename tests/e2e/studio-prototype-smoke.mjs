@@ -16,60 +16,6 @@ if (!existsSync(join(repoRoot, 'frontend', 'dist', 'index.html'))) {
   process.exit(2)
 }
 
-const WAVE_SELECTOR = '.brand-art > svg .waves path, .brand-art > svg .ripple'
-
-async function waveSignature(page) {
-  return page.evaluate((selector) => {
-    const nodes = Array.from(document.querySelectorAll(selector))
-    if (!nodes.length) throw new Error('brand-art waveform nodes are missing')
-    return nodes
-      .map((node) => {
-        const style = window.getComputedStyle(node)
-        return [
-          style.strokeDasharray,
-          style.strokeDashoffset,
-          style.opacity,
-        ].join('|')
-      })
-      .join(';')
-  }, WAVE_SELECTOR)
-}
-
-async function waitForWaveChange(page, timeout = 4_000) {
-  // Wait for the mount effect / CSS animation to attach before sampling.
-  await page.waitForFunction(
-    () => {
-      const svg = document.querySelector('.brand-art > svg')
-      return Boolean(svg && svg.getAnimations({ subtree: true }).length > 0)
-    },
-    null,
-    { timeout },
-  )
-  const initial = await waveSignature(page)
-  const deadline = Date.now() + timeout
-  while (Date.now() < deadline) {
-    await page.waitForTimeout(80)
-    const next = await waveSignature(page)
-    if (next !== initial) return { initial, next }
-  }
-  throw new Error(
-    `brand-art waveform stayed static under no-preference: ${initial.slice(0, 200)}`,
-  )
-}
-
-async function assertWaveStatic(page) {
-  await page.waitForTimeout(120)
-  const first = await waveSignature(page)
-  await page.waitForTimeout(450)
-  const second = await waveSignature(page)
-  assert.equal(second, first, 'brand-art waveform must stay static under reduced motion')
-  const animations = await page.evaluate(() => {
-    const svg = document.querySelector('.brand-art > svg')
-    return svg ? svg.getAnimations({ subtree: true }).length : -1
-  })
-  assert.equal(animations, 0, 'brand-art must not keep animations under reduced motion')
-}
-
 async function gotoNewSession(page) {
   await page.goto('/#/', { waitUntil: 'domcontentloaded' })
   await page.locator('#bar').waitFor({ state: 'visible' })
@@ -99,17 +45,32 @@ async function assertFreshPrototype(page) {
 
   const brandArt = fresh.locator('.brand-art')
   await brandArt.waitFor({ state: 'visible' })
-  // .brand-art contains a nested logo svg inside span plus the direct waveform svg.
-  const waveSvg = fresh.locator('.brand-art > svg')
-  assert.equal(await waveSvg.count(), 1, 'brand-art must have exactly one direct waveform svg')
-  await waveSvg.waitFor({ state: 'visible' })
+  // Orca-style quiet brand mark: one small logo tile + title + subtitle, no waveform.
+  assert.equal(await fresh.locator('.brand-art > svg').count(), 0, 'legacy waveform svg must be removed')
+  assert.equal(await fresh.locator('.brand-art .waves, .brand-art .ripple').count(), 0, 'legacy wave nodes must be removed')
+  const brandMark = brandArt.locator('> span')
+  await brandMark.waitFor({ state: 'visible' })
+  assert.equal(await brandMark.locator('svg').count(), 1, 'brand mark icon must render')
+  const brandBoxes = await brandArt.evaluate((root) => {
+    const rootRect = root.getBoundingClientRect()
+    const tile = root.querySelector(':scope > span')?.getBoundingClientRect()
+    const title = root.querySelector('h1')?.getBoundingClientRect()
+    const subtitle = root.querySelector('.brand-sub')?.getBoundingClientRect()
+    return { rootRect, tile, title, subtitle }
+  })
+  assert.ok(brandBoxes.tile && brandBoxes.title && brandBoxes.subtitle, 'brand mark, title and subtitle must exist')
+  const brandCenter = brandBoxes.rootRect.left + brandBoxes.rootRect.width / 2
   assert.ok(
-    (await waveSvg.locator('.waves path').count()) > 0,
-    'brand-art waveform strands must render',
+    Math.abs(brandBoxes.tile.left + brandBoxes.tile.width / 2 - brandCenter) <= 2,
+    'brand mark icon must be centered above the title',
   )
   assert.ok(
-    (await waveSvg.locator('.ripple').count()) > 0,
-    'brand-art ripple path must render',
+    brandBoxes.tile.bottom <= brandBoxes.title.top + 1,
+    'brand mark icon must stack above the title without overlap',
+  )
+  assert.ok(
+    brandBoxes.title.bottom <= brandBoxes.subtitle.top + 1,
+    'title must stack above the subtitle without overlap',
   )
 
   for (const selector of [
@@ -118,6 +79,7 @@ async function assertFreshPrototype(page) {
     '.conv-targets-empty',
     '.conv-suggestions',
     '.conv-recent-section',
+    '.ns-recent',
   ]) {
     assert.equal(
       await fresh.locator(selector).count(),
@@ -249,9 +211,12 @@ try {
     'main context should run with no-preference',
   )
 
-  // The brand waveform actually animates when motion is not reduced.
-  const waveChange = await waitForWaveChange(page)
-  assert.notEqual(waveChange.next, waveChange.initial)
+  // The quiet brand mark has no legacy waveform animation.
+  assert.equal(
+    await page.evaluate(() => document.querySelectorAll('.brand-art .waves, .brand-art .ripple').length),
+    0,
+    'legacy waveform must stay removed under no-preference',
+  )
 
   // The right workbench is collapsed to its rail by default on a fresh session.
   await assertBenchCollapsedByDefault(page)
@@ -515,7 +480,7 @@ try {
   )
   assert.ok(narrowOverflow <= 1, `fresh horizontal overflow at 600px: ${narrowOverflow}px`)
 
-  // 9. Reduced motion: same fresh layout, static waveform, direct send still works.
+  // 9. Reduced motion: same fresh layout, no legacy waveform, direct send still works.
   reducedContext = await browser.newContext({
     baseURL: server.baseUrl,
     viewport: { width: 1440, height: 900 },
@@ -530,7 +495,6 @@ try {
     'reduced context should run with prefers-reduced-motion: reduce',
   )
   await assertBenchCollapsedByDefault(reducedPage)
-  await assertWaveStatic(reducedPage)
 
   const reducedQuestion = 'STUDIO_PROTOTYPE_E2E 减少动效'
   await reducedFresh.textarea.fill(reducedQuestion)

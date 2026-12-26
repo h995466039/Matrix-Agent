@@ -42,6 +42,7 @@ import { useReplayControls } from './useReplayControls'
 import { copyTextToClipboard } from './clipboard'
 import { buildConversationMarkdown, conversationMarkdownFilename } from './conversationExport'
 import { cleanTitle } from '../shell/utils'
+import ChatSettingsMenu from './ChatSettingsMenu'
 
 export interface DocHeaderProps {
   tabKey: string
@@ -336,6 +337,7 @@ export default function DocHeader({
           <Search size={16} aria-hidden="true" />
         </button>
       ) : null}
+      {!isDraft ? <ChatSettingsMenu /> : null}
       <button
         ref={clockBtnRef}
         type="button"

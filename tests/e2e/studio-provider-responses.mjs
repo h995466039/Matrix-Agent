@@ -487,7 +487,7 @@ async function main() {
       .locator('.new-thread')
       .getByRole('heading', { level: 1, name: '从哪里开始？' })
       .waitFor({ state: 'visible' })
-    await page.locator('.new-thread .brand-art .waves path').first().waitFor({ state: 'visible' })
+    await page.locator('.new-thread .brand-art > span svg').first().waitFor({ state: 'visible' })
     assert.equal(
       await page.evaluate(() => new URLSearchParams(window.location.search).get('relay.ui')),
       null,

@@ -495,6 +495,17 @@ const PERMISSION_ICON: Record<StudioSessionPermissionMode, LucideIcon> = {
 
 const EMPTY_OPTIONS: SuggestOption[] = []
 
+function commandAvailableForTargets(
+  command: CommandName,
+  targets: StudioTarget[],
+): boolean {
+  if (command === '/agent') return targets.some((target) => target.kind === 'agent')
+  if (command === '/bot') return targets.some((target) => target.kind === 'bot')
+  if (command === '/team') return targets.some((target) => target.kind === 'team')
+  if (command === '/model') return targets.length > 0
+  return true
+}
+
 function targetMentionIcon(kind: StudioTargetKind): LucideIcon {
   if (kind === 'agent' || kind === 'team') return Users
   if (kind === 'bot') return Bot
@@ -940,6 +951,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     () => buildModelPickerGroups(targets, modelCatalog),
     [targets, modelCatalog],
   )
+  const availableCommands = useMemo(
+    () => COMMANDS.filter((command) => commandAvailableForTargets(command.name, targets)),
+    [targets],
+  )
+  const pickerSearchPlaceholder = useMemo(() => {
+    const labels: string[] = []
+    const add = (label: string) => {
+      if (!labels.includes(label)) labels.push(label)
+    }
+    for (const group of pickerGroups) {
+      if (group.kind === 'agent') add('Agent')
+      else if (group.kind === 'bot') add('Bot')
+      else if (group.kind === 'team') add('协作')
+      else if (group.kind === 'engine') add('引擎')
+      else add('模型')
+    }
+    return labels.length ? `搜索${labels.join('、')}` : '搜索模型与对象'
+  }, [pickerGroups])
   const currentTargetKey = target ? targetKeyOf(target) : null
   const targetPickerGroup = useMemo(
     () => pickerGroupForTarget(pickerGroups, currentTargetKey),
@@ -1035,13 +1064,15 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     if (!suggestType) return EMPTY_OPTIONS
     const query = suggestQuery.trim().toLowerCase()
     if (suggestType === 'slash') {
-      const commandOptions: SuggestOption[] = COMMANDS.filter(
-        (command) =>
-          !query ||
-          command.name.slice(1).includes(query) ||
-          command.label.toLowerCase().includes(query) ||
-          command.keywords.toLowerCase().includes(query),
-      ).map((command) => ({
+      const commandOptions: SuggestOption[] = availableCommands
+        .filter(
+          (command) =>
+            !query ||
+            command.name.slice(1).includes(query) ||
+            command.label.toLowerCase().includes(query) ||
+            command.keywords.toLowerCase().includes(query),
+        )
+        .map((command) => ({
         key: `cmd:${command.name}`,
         group: '命令',
         kind: 'command' as const,
@@ -1156,6 +1187,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   }, [
     suggestType,
     suggestQuery,
+    availableCommands,
     projects,
     targets,
     conversations,
@@ -1569,7 +1601,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         body,
         skills: skillsRef.current,
         existingBindings: latest.skillBindings ?? [],
-        knownCommands: COMMANDS.map((command) => command.name),
+        knownCommands: availableCommands.map((command) => command.name),
       })
       if (!slashResolution.ok) {
         actions.showToast(
@@ -1599,7 +1631,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     }
     const targetForSend = sendResolution.target
     if (!targetForSend) {
-      actions.showToast('没有可用目标', '请先在设置中配置模型、引擎、Agent 或 Bot。', 'warn')
+      actions.showToast('没有可用目标', '请先在设置中配置模型或对象。', 'warn')
       return
     }
     const routeForSend = effectiveRouteFor(targetForSend, latest.route)
@@ -3080,7 +3112,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
               </button>
             </div>
             <div className="conv-help-list">
-              {COMMANDS.map((command) => (
+              {availableCommands.map((command) => (
                 <Fragment key={command.name}>
                   <code>{command.name}</code>
                   <span>
@@ -3213,627 +3245,6 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         />
 
         <div className="sendbar row conv-sendbar">
-          <div
-            className="conv-dd conv-dd--target"
-            ref={(node) => {
-              popRootsRef.current.target = node
-            }}
-          >
-            <button
-              ref={(node) => {
-                popTriggersRef.current.target = node
-              }}
-              type="button"
-              className="recipient conv-recipient"
-              disabled={readOnly}
-              aria-haspopup="dialog"
-              aria-expanded={openMenu === 'target'}
-              aria-label={`发给 ${targetName}，切换对象`}
-              title={
-                targetSource.isOpenCodeGo
-                  ? `${OPENCODE_GO_SOURCE_LABEL} · 发给 ${targetName} · 切换对象`
-                  : `发给 ${targetName} · 切换对象`
-              }
-              onClick={() => toggleMenu('target')}
-            >
-              <span
-                className={`avatar conv-avatar conv-avatar--${target ? target.kind : 'assistant'}`}
-                aria-hidden="true"
-              >
-                {(() => {
-                  const Glyph = targetMentionIcon(target?.kind ?? 'model')
-                  return <Glyph size={12} />
-                })()}
-              </span>
-              <span className="ellipsis">{targetName}</span>
-              {target ? (
-                <small
-                  className="conv-source-badge"
-                  data-source={
-                    targetSource.isDemo ? 'demo' : targetSource.isOpenCodeGo ? 'opencode-go' : 'real'
-                  }
-                  title={targetSource.label}
-                >
-                  {targetSource.isDemo
-                    ? '演示'
-                    : targetSource.provider ?? targetSource.shortLabel}
-                </small>
-              ) : null}
-              {target && target.kind !== 'model' && target.harness ? (
-                <small>{target.harness}</small>
-              ) : null}
-              <ChevronDown size={11} aria-hidden="true" />
-            </button>
-            {openMenu === 'target' ? (
-              <div
-                className="conv-pop conv-pop--recipient"
-                ref={(node) => {
-                  popRootsRef.current.target = node
-                }}
-                role="dialog"
-                aria-label="选择模型与对象"
-                onKeyDown={handlePopKeys}
-              >
-                <div className="conv-picker">
-                  <div
-                    className="conv-picker-rail"
-                    role="tablist"
-                    aria-orientation="vertical"
-                    aria-label="引擎与对象分类"
-                    onKeyDown={handlePickerRailKey}
-                  >
-                    {pickerGroups.map((group) => {
-                      const GroupIcon = PICKER_GROUP_ICON[group.icon]
-                      const matched = pickerFilteredGroups.some((item) => item.id === group.id)
-                      return (
-                        <button
-                          key={group.id}
-                          type="button"
-                          role="tab"
-                          tabIndex={group.id === effectiveActiveGroupId ? 0 : -1}
-                          aria-selected={group.id === effectiveActiveGroupId}
-                          aria-label={group.label}
-                          title={`${group.label} · ${group.typeLabel}`}
-                          className="conv-picker-tab"
-                          data-picker-group={group.id}
-                          data-kind={group.kind}
-                          data-match={recipientQuery.trim() && matched ? 'true' : undefined}
-                          onClick={() => switchPickerGroup(group.id, true)}
-                        >
-                          <GroupIcon size={18} aria-hidden="true" />
-                          {recipientQuery.trim() && matched ? (
-                            <span className="conv-picker-tab-match" aria-hidden="true" />
-                          ) : null}
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <div className="conv-picker-main">
-                    <div className="conv-recipient-head">
-                      <Search size={15} aria-hidden="true" />
-                      <input
-                        data-pop-autofocus
-                        type="search"
-                        value={recipientQuery}
-                        onChange={(event) => {
-                          const next = event.target.value
-                          setRecipientQuery(next)
-                          const term = next.trim()
-                          if (!term) return
-                          const matches = filterPickerGroups(pickerGroups, term)
-                          if (
-                            matches.length > 0 &&
-                            !matches.some((group) => group.id === effectiveActiveGroupId)
-                          ) {
-                            setActiveGroupId(matches[0].id)
-                          }
-                        }}
-                        onKeyDown={handleRecipientSearchKey}
-                        placeholder="搜索模型、引擎、Agent 或 Bot"
-                        aria-label="搜索对象"
-                        autoComplete="off"
-                        role="combobox"
-                        aria-expanded="true"
-                        aria-controls="conv-recipient-list"
-                        aria-activedescendant={
-                          activePickerEntryIndex >= 0
-                            ? `conv-picker-entry-${activePickerEntryIndex}`
-                            : undefined
-                        }
-                      />
-                      <kbd>Esc</kbd>
-                    </div>
-                    <div className="conv-picker-heading">
-                      <span className="ellipsis">
-                        {recipientQuery.trim()
-                          ? `搜索 “${recipientQuery.trim()}”`
-                          : activePickerGroup
-                            ? `${activePickerGroup.label} · ${activePickerGroup.typeLabel}`
-                            : '选择模型'}
-                      </span>
-                      <small>{pickerVisibleEntries.length} 项</small>
-                    </div>
-                    <div
-                      className="conv-pop-scroll conv-recipient-list"
-                      id="conv-recipient-list"
-                      role="listbox"
-                      aria-label="可用模型与对象"
-                    >
-                      {pickerVisibleGroups.length ? (
-                        pickerVisibleGroups.map((section) => (
-                          <section key={section.id} data-picker-section={section.id}>
-                            {recipientQuery.trim() ? (
-                              <h3 className="conv-pop-group-label">{section.label}</h3>
-                            ) : null}
-                            {section.entries.map((entry) => {
-                              const entryTarget = entry.target
-                              const entrySource = describeTargetSource(
-                                entryTarget,
-                                modelCatalog,
-                                entry.model?.id ?? null,
-                              )
-                              const entryAvailability = targetAvailabilityInfo(entryTarget)
-                              const entryUnavailable = entryAvailability.unavailable
-                              const entryDirectGo = isDirectOpenCodeGoTarget(
-                                entryTarget,
-                                modelCatalog,
-                              )
-                              const labels = pickerRowSourceLabel(
-                                entry,
-                                entrySource,
-                                entryAvailability,
-                                modelCatalog,
-                              )
-                              const sameTarget = Boolean(
-                                target && targetKeyOf(entryTarget) === targetKeyOf(target),
-                              )
-                              const checked = Boolean(
-                                sameTarget &&
-                                  (!entry.model ||
-                                    entryTarget.kind === 'model' ||
-                                    entryTarget.kind === 'team' ||
-                                    entry.model.id === (selectedModel?.id ?? target?.defaultModelId)),
-                              )
-                              const visibleIndex = pickerVisibleEntries.findIndex(
-                                (item) =>
-                                  item.group.id === section.id && item.entry.key === entry.key,
-                              )
-                              const isActive = visibleIndex === activePickerEntryIndex
-                              const rowTitle = entryUnavailable
-                                ? entryAvailability.detail
-                                : entryTarget.kind === 'model' &&
-                                    entrySource.isOpenCodeGo &&
-                                    entryDirectGo
-                                  ? `${OPENCODE_GO_SOURCE_LABEL} · 明确选择后才会发往云端；登录由本机 OpenCode 管理（未在此验证）`
-                                  : labels.title
-                              return (
-                                <button
-                                  key={entry.key}
-                                  id={`conv-picker-entry-${visibleIndex}`}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={checked}
-                                  aria-current={isActive ? 'true' : undefined}
-                                  data-pop-item
-                                  data-picker-index={visibleIndex}
-                                  data-picker-group={section.id}
-                                  data-picker-kind={entry.kind}
-                                  data-model-id={entry.model?.id}
-                                  data-source={
-                                    entryUnavailable
-                                      ? 'unavailable'
-                                      : entrySource.isDemo
-                                        ? 'demo'
-                                        : entrySource.isOpenCodeGo
-                                          ? 'opencode-go'
-                                          : 'real'
-                                  }
-                                  data-availability={entryTarget.availability?.state ?? 'unknown'}
-                                  className={`conv-pop-item conv-recipient-row${
-                                    entrySource.isOpenCodeGo ? ' conv-recipient-row--opencode' : ''
-                                  }${entryUnavailable ? ' conv-recipient-row--unavailable' : ''}${
-                                    isActive ? ' is-active' : ''
-                                  }`}
-                                  title={rowTitle}
-                                  onMouseMove={() => {
-                                    if (visibleIndex >= 0 && visibleIndex !== activePickerEntryIndex) {
-                                      pickerActiveIndexRef.current = visibleIndex
-                                      setPickerActiveIndex(visibleIndex)
-                                    }
-                                  }}
-                                  onFocus={() => {
-                                    if (visibleIndex >= 0) {
-                                      pickerActiveIndexRef.current = visibleIndex
-                                      setPickerActiveIndex(visibleIndex)
-                                    }
-                                  }}
-                                  onClick={() => selectPickerEntry(entry)}
-                                >
-                                  <span
-                                    className={`avatar conv-avatar conv-avatar--${entryTarget.kind}`}
-                                    aria-hidden="true"
-                                  >
-                                    {(() => {
-                                      const Glyph = targetMentionIcon(entryTarget.kind)
-                                      return <Glyph size={12} />
-                                    })()}
-                                  </span>
-                                  <span className="conv-pop-item-text">
-                                    <span className="ellipsis conv-pop-item-name">
-                                      {labels.name}
-                                    </span>
-                                    <small className="ellipsis">{labels.meta}</small>
-                                  </span>
-                                  {checked ? (
-                                    <Check size={15} className="conv-check" aria-hidden="true" />
-                                  ) : null}
-                                </button>
-                              )
-                            })}
-                          </section>
-                        ))
-                      ) : (
-                        <p className="conv-pop-empty">
-                          {targets.length
-                            ? '没有匹配的模型或对象'
-                            : '没有可用对象，请先在设置中配置模型、引擎、Agent 或 Bot。'}
-                        </p>
-                      )}
-                    </div>
-                    <div
-                      className="conv-picker-effort conv-recipient-effort"
-                      role="group"
-                      aria-label="推理强度"
-                      data-adjustable={reasoningAdjustable ? 'true' : 'false'}
-                    >
-                      <span className="conv-picker-effort-label">推理强度</span>
-                      {reasoningChoices.length ? (
-                        <div
-                          className="conv-picker-effort-options"
-                          role="radiogroup"
-                          aria-label="推理强度档位"
-                        >
-                          {reasoningChoices.map((effort) => {
-                            const checked = currentReasoning === effort
-                            return (
-                              <button
-                                key={effort}
-                                type="button"
-                                role="radio"
-                                aria-checked={checked}
-                                className="conv-picker-effort-option"
-                                data-effort={effort}
-                                title={REASONING_HINT[effort] ?? ''}
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  selectReasoning(effort)
-                                }}
-                              >
-                                {REASONING_LABEL[effort] ?? effort}
-                              </button>
-                            )
-                          })}
-                        </div>
-                      ) : (
-                        <span className="conv-picker-effort-fixed">
-                          {reasoningFixed ? '固定推理' : '当前对象无需设置'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          <div
-            className="conv-dd conv-dd--project"
-            ref={(node) => {
-              popRootsRef.current.project = node
-            }}
-          >
-            <button
-              ref={(node) => {
-                popTriggersRef.current.project = node
-              }}
-              type="button"
-              className="repo-pick conv-repo-pick"
-              disabled={readOnly}
-              aria-haspopup="dialog"
-              aria-expanded={openMenu === 'project'}
-              aria-label={`项目范围 · ${projectLabel}`}
-              title={`项目范围 · ${projectLabel}`}
-              onClick={() => toggleMenu('project')}
-            >
-              {displayProjects.length ? (
-                <ProjectIcon size={15} aria-hidden="true" />
-              ) : (
-                <FolderGit2 size={15} aria-hidden="true" />
-              )}
-              <span className="ellipsis">{projectLabel}</span>
-              {displayProjects.length ? (
-                <ChevronDown size={11} aria-hidden="true" />
-              ) : (
-                <Plus size={14} aria-hidden="true" />
-              )}
-            </button>
-            {openMenu === 'project' ? (
-              <div
-                className="conv-pop conv-pop--project"
-                ref={(node) => {
-                  popRootsRef.current.project = node
-                }}
-                role="dialog"
-                aria-label="项目范围"
-                onKeyDown={handlePopKeys}
-              >
-                <div className="conv-pop-title">项目范围</div>
-                <div className="conv-pop-scroll">
-                  {projects.length ? (
-                    projects.map((project) => {
-                      const checked = stagedProjectIds.includes(project.id)
-                      const alreadyMember = !isDraft && Boolean(projection) && existingMemberIds.has(project.id)
-                      return (
-                        <button
-                          key={project.id}
-                          type="button"
-                          role="menuitemcheckbox"
-                          aria-checked={checked}
-                          data-pop-item
-                          data-member={alreadyMember ? 'true' : 'false'}
-                          className="conv-pop-item conv-pop-item--project"
-                          title={`${project.name} · ${project.code}${
-                            project.branch ? ` · ${project.branch}` : ''
-                          }${alreadyMember ? ' · 已在会话' : ''}`}
-                          onClick={() => toggleProject(project.id)}
-                        >
-                          <span className="conv-pop-check" aria-hidden="true">
-                            {checked ? <Check size={12} /> : null}
-                          </span>
-                          <span className="conv-pop-item-text">
-                            <span className="ellipsis conv-pop-item-name">
-                              {project.name} · {project.code}
-                              {alreadyMember ? (
-                                <em className="conv-project-member-tag">已在会话</em>
-                              ) : null}
-                            </span>
-                            {project.branch ? <small>{project.branch}</small> : null}
-                          </span>
-                        </button>
-                      )
-                    })
-                  ) : (
-                    <p className="conv-pop-empty">
-                      还没有登记项目。无项目也可以直接问答；工程任务需要先登记并选择项目。
-                    </p>
-                  )}
-                </div>
-                <p className="conv-project-note">
-                  {isDraft
-                    ? stagedProjectIds.length
-                      ? `新建会话：将把 ${pendingProjectAddCodes || '所选项目'} 随首条消息加入会话。`
-                      : '新建会话：无项目也可以直接问答；工程任务需要先选择项目。'
-                    : pendingProjectAddIds.length
-                      ? `将把 ${pendingProjectAddCodes || '所选项目'} 加入当前会话（已在会话的成员不会重复加入）；加入后刷新会话版本，再允许发送。`
-                      : stagedProjectIds.length
-                        ? '所选项目已在会话中，不会重复加入；应用仅更新本轮项目范围。'
-                        : '已有会话成员不会被移除；请选择要用于本轮的项目。'}
-                </p>
-                {projectError ? (
-                  <div className="conv-project-error" role="alert">
-                    {projectError} 草稿内容已保留，可重试。
-                  </div>
-                ) : null}
-                <div className="conv-pop-footer conv-repo-foot">
-                  <div className="row conv-repo-batch">
-                    <button
-                      type="button"
-                      data-pop-item
-                      disabled={!projects.length || projectBusy}
-                      onClick={selectAllProjects}
-                    >
-                      全选
-                    </button>
-                    <button
-                      type="button"
-                      data-pop-item
-                      disabled={!stagedProjectIds.length || projectBusy}
-                      onClick={clearProjects}
-                    >
-                      无项目
-                    </button>
-                  </div>
-                  <div className="row conv-repo-actions">
-                    <button
-                      type="button"
-                      className="btn conv-repo-cancel"
-                      data-pop-item
-                      disabled={projectBusy}
-                      onClick={() => closeMenu(true)}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      className="btn primary conv-repo-apply"
-                      data-pop-item
-                      disabled={projectBusy}
-                      onClick={() => void applyProjectScope()}
-                    >
-                      {projectBusy ? '正在加入会话…' : '应用范围'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          <button
-            type="button"
-            className="project-trigger conv-project-trigger"
-            disabled={readOnly}
-            title="操作项目 · 打开工作台终端"
-            aria-label="操作项目"
-            onClick={openProjectTools}
-          >
-            <Terminal size={15} aria-hidden="true" />
-            <span>操作项目</span>
-          </button>
-
-          <span className="flex" />
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            tabIndex={-1}
-            onChange={handleFiles}
-          />
-          <button
-            type="button"
-            className="icon"
-            disabled={readOnly}
-            title="添加附件（发送时上传到本地 Relay）"
-            aria-label="添加附件"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Paperclip size={17} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon mono"
-            disabled={readOnly}
-            title="引用项目、对象或最近会话"
-            aria-label="引用上下文"
-            onClick={() => insertToken('@')}
-          >
-            <AtSign size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon mono"
-            disabled={readOnly}
-            title="使用命令"
-            aria-label="使用命令"
-            onClick={() => insertToken('/')}
-          >
-            <Slash size={16} aria-hidden="true" />
-          </button>
-          <div
-            className={`conv-send-group${contextualSend.showSteerMenu ? ' conv-send-group--split' : ''}`}
-            ref={sendMenuRef}
-          >
-            <button
-              type="button"
-              className="send"
-              disabled={sendDisabled}
-              title={sendTitle}
-              aria-label={sendTitle}
-              aria-busy={sending && !replyQueueMode}
-              data-mode={sending && !replyQueueMode ? 'sending' : replyQueueMode ? 'queue' : 'send'}
-              onClick={() => {
-                setSendMenuOpen(false)
-                void submit()
-              }}
-            >
-              {sending && !replyQueueMode ? (
-                <span className="spinner conv-send-spinner" aria-hidden="true" />
-              ) : replyQueueMode ? (
-                <ListPlus size={18} aria-hidden="true" />
-              ) : (
-                <ArrowUp size={19} aria-hidden="true" />
-              )}
-            </button>
-            {contextualSend.showSteerMenu ? (
-              <button
-                ref={sendMenuTriggerRef}
-                type="button"
-                className="conv-send-more"
-                disabled={readOnly}
-                aria-haspopup="menu"
-                aria-expanded={sendMenuOpen}
-                aria-label="发送方式选项"
-                title="发送方式：发送 / 插话到当前任务 / 排队"
-                onClick={() => setSendMenuOpen((open) => !open)}
-              >
-                <ChevronDown size={12} aria-hidden="true" />
-              </button>
-            ) : null}
-            {sendMenuOpen && contextualSend.showSteerMenu ? (
-              <div
-                className="conv-send-menu"
-                role="menu"
-                aria-label="发送方式"
-                onKeyDown={(event) => {
-                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-                  const items = Array.from(
-                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                      '[role="menuitem"]:not(:disabled)',
-                    ),
-                  )
-                  if (!items.length) return
-                  event.preventDefault()
-                  const index = items.indexOf(document.activeElement as HTMLButtonElement)
-                  const next =
-                    event.key === 'Home'
-                      ? 0
-                      : event.key === 'End'
-                        ? items.length - 1
-                        : event.key === 'ArrowDown'
-                          ? (index + 1 + items.length) % items.length
-                          : (index - 1 + items.length) % items.length
-                  items[next]?.focus({ preventScroll: true })
-                }}
-              >
-                <div className="conv-send-menu-title">发送方式</div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="conv-send-menu-item"
-                  disabled={sendDisabled}
-                  title={sendTitle}
-                  onClick={() => {
-                    setSendMenuOpen(false)
-                    void submit()
-                  }}
-                >
-                  <ArrowUp size={14} aria-hidden="true" />
-                  <span>
-                    <strong>发送消息</strong>
-                    <small>按当前项目范围提交；任务仍在执行时按队列等待</small>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="conv-send-menu-item"
-                  data-action="send-steer"
-                  title="立即送达当前活动工程尝试"
-                  onClick={() => {
-                    setSendMenuOpen(false)
-                    void submit({ steer: true })
-                  }}
-                >
-                  <Zap size={14} aria-hidden="true" />
-                  <span>
-                    <strong>插话到当前任务</strong>
-                    <small>立即送达活动工程尝试 · Ctrl/⌘ Enter</small>
-                  </span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-        {dragActive ? (
-          <div className="conv-drop-hint" role="status">
-            <Paperclip size={15} aria-hidden="true" />
-            松开以添加附件
-          </div>
-        ) : null}
-
-        <div className="underbar between conv-underbar">
-        <div className="row conv-under-main">
           {!isDraft && permissionState && permissionMeta ? (
             <div
               className="conv-dd conv-under-dd conv-perm-dd"
@@ -4013,10 +3424,632 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             </div>
           ) : null}
 
-        </div>
-          <div className="row conv-under-hint">
-            <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
+
+          <span className="flex" />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            tabIndex={-1}
+            onChange={handleFiles}
+          />
+          <button
+            type="button"
+            className="icon"
+            disabled={readOnly}
+            title="添加附件（发送时上传到本地 Relay）"
+            aria-label="添加附件"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Plus size={17} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon mono"
+            disabled={readOnly}
+            title="引用项目、对象或最近会话"
+            aria-label="引用上下文"
+            onClick={() => insertToken('@')}
+          >
+            <AtSign size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon mono"
+            disabled={readOnly}
+            title="使用命令"
+            aria-label="使用命令"
+            onClick={() => insertToken('/')}
+          >
+            <Slash size={16} aria-hidden="true" />
+          </button>
+          <div
+            className="conv-dd conv-dd--target"
+            ref={(node) => {
+              popRootsRef.current.target = node
+            }}
+          >
+            <button
+              ref={(node) => {
+                popTriggersRef.current.target = node
+              }}
+              type="button"
+              className="recipient conv-recipient"
+              disabled={readOnly}
+              aria-haspopup="dialog"
+              aria-expanded={openMenu === 'target'}
+              aria-label={`发给 ${targetName}，切换对象`}
+              title={
+                targetSource.isOpenCodeGo
+                  ? `${OPENCODE_GO_SOURCE_LABEL} · 发给 ${targetName} · 切换对象`
+                  : `发给 ${targetName} · 切换对象`
+              }
+              onClick={() => toggleMenu('target')}
+            >
+              <span
+                className={`avatar conv-avatar conv-avatar--${target ? target.kind : 'assistant'}`}
+                aria-hidden="true"
+              >
+                {(() => {
+                  const Glyph = targetMentionIcon(target?.kind ?? 'model')
+                  return <Glyph size={12} />
+                })()}
+              </span>
+              <span className="ellipsis">{targetName}</span>
+              {target ? (
+                <small
+                  className="conv-source-badge"
+                  data-source={
+                    targetSource.isDemo ? 'demo' : targetSource.isOpenCodeGo ? 'opencode-go' : 'real'
+                  }
+                  title={targetSource.label}
+                >
+                  {targetSource.isDemo
+                    ? '演示'
+                    : targetSource.provider ?? targetSource.shortLabel}
+                </small>
+              ) : null}
+              {target && target.kind !== 'model' && target.harness ? (
+                <small>{target.harness}</small>
+              ) : null}
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+            {openMenu === 'target' ? (
+              <div
+                className="conv-pop conv-pop--recipient"
+                ref={(node) => {
+                  popRootsRef.current.target = node
+                }}
+                role="dialog"
+                aria-label="选择模型与对象"
+                onKeyDown={handlePopKeys}
+              >
+                <div className="conv-picker">
+                  <div
+                    className="conv-picker-rail"
+                    role="tablist"
+                    aria-orientation="vertical"
+                    aria-label="引擎与对象分类"
+                    onKeyDown={handlePickerRailKey}
+                  >
+                    {pickerGroups.map((group) => {
+                      const GroupIcon = PICKER_GROUP_ICON[group.icon]
+                      const matched = pickerFilteredGroups.some((item) => item.id === group.id)
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          role="tab"
+                          tabIndex={group.id === effectiveActiveGroupId ? 0 : -1}
+                          aria-selected={group.id === effectiveActiveGroupId}
+                          aria-label={group.label}
+                          title={`${group.label} · ${group.typeLabel}`}
+                          className="conv-picker-tab"
+                          data-picker-group={group.id}
+                          data-kind={group.kind}
+                          data-match={recipientQuery.trim() && matched ? 'true' : undefined}
+                          onClick={() => switchPickerGroup(group.id, true)}
+                        >
+                          <GroupIcon size={18} aria-hidden="true" />
+                          {recipientQuery.trim() && matched ? (
+                            <span className="conv-picker-tab-match" aria-hidden="true" />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="conv-picker-main">
+                    <div className="conv-recipient-head">
+                      <Search size={15} aria-hidden="true" />
+                      <input
+                        data-pop-autofocus
+                        type="search"
+                        value={recipientQuery}
+                        onChange={(event) => {
+                          const next = event.target.value
+                          setRecipientQuery(next)
+                          const term = next.trim()
+                          if (!term) return
+                          const matches = filterPickerGroups(pickerGroups, term)
+                          if (
+                            matches.length > 0 &&
+                            !matches.some((group) => group.id === effectiveActiveGroupId)
+                          ) {
+                            setActiveGroupId(matches[0].id)
+                          }
+                        }}
+                        onKeyDown={handleRecipientSearchKey}
+                        placeholder={pickerSearchPlaceholder}
+                        aria-label="搜索对象"
+                        autoComplete="off"
+                        role="combobox"
+                        aria-expanded="true"
+                        aria-controls="conv-recipient-list"
+                        aria-activedescendant={
+                          activePickerEntryIndex >= 0
+                            ? `conv-picker-entry-${activePickerEntryIndex}`
+                            : undefined
+                        }
+                      />
+                      <kbd>Esc</kbd>
+                    </div>
+                    <div className="conv-picker-heading">
+                      <span className="ellipsis">
+                        {recipientQuery.trim()
+                          ? `搜索 “${recipientQuery.trim()}”`
+                          : activePickerGroup
+                            ? `${activePickerGroup.label} · ${activePickerGroup.typeLabel}`
+                            : '选择模型'}
+                      </span>
+                      <small>{pickerVisibleEntries.length} 项</small>
+                    </div>
+                    <div
+                      className="conv-pop-scroll conv-recipient-list"
+                      id="conv-recipient-list"
+                      role="listbox"
+                      aria-label="可用模型与对象"
+                    >
+                      {pickerVisibleGroups.length ? (
+                        pickerVisibleGroups.map((section) => (
+                          <section key={section.id} data-picker-section={section.id}>
+                            {recipientQuery.trim() ? (
+                              <h3 className="conv-pop-group-label">{section.label}</h3>
+                            ) : null}
+                            {section.entries.map((entry) => {
+                              const entryTarget = entry.target
+                              const entrySource = describeTargetSource(
+                                entryTarget,
+                                modelCatalog,
+                                entry.model?.id ?? null,
+                              )
+                              const entryAvailability = targetAvailabilityInfo(entryTarget)
+                              const entryUnavailable = entryAvailability.unavailable
+                              const entryDirectGo = isDirectOpenCodeGoTarget(
+                                entryTarget,
+                                modelCatalog,
+                              )
+                              const labels = pickerRowSourceLabel(
+                                entry,
+                                entrySource,
+                                entryAvailability,
+                                modelCatalog,
+                              )
+                              const sameTarget = Boolean(
+                                target && targetKeyOf(entryTarget) === targetKeyOf(target),
+                              )
+                              const checked = Boolean(
+                                sameTarget &&
+                                  (!entry.model ||
+                                    entryTarget.kind === 'model' ||
+                                    entryTarget.kind === 'team' ||
+                                    entry.model.id === (selectedModel?.id ?? target?.defaultModelId)),
+                              )
+                              const visibleIndex = pickerVisibleEntries.findIndex(
+                                (item) =>
+                                  item.group.id === section.id && item.entry.key === entry.key,
+                              )
+                              const isActive = visibleIndex === activePickerEntryIndex
+                              const rowTitle = entryUnavailable
+                                ? entryAvailability.detail
+                                : entryTarget.kind === 'model' &&
+                                    entrySource.isOpenCodeGo &&
+                                    entryDirectGo
+                                  ? `${OPENCODE_GO_SOURCE_LABEL} · 明确选择后才会发往云端；登录由本机 OpenCode 管理（未在此验证）`
+                                  : labels.title
+                              return (
+                                <button
+                                  key={entry.key}
+                                  id={`conv-picker-entry-${visibleIndex}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={checked}
+                                  aria-current={isActive ? 'true' : undefined}
+                                  data-pop-item
+                                  data-picker-index={visibleIndex}
+                                  data-picker-group={section.id}
+                                  data-picker-kind={entry.kind}
+                                  data-model-id={entry.model?.id}
+                                  data-source={
+                                    entryUnavailable
+                                      ? 'unavailable'
+                                      : entrySource.isDemo
+                                        ? 'demo'
+                                        : entrySource.isOpenCodeGo
+                                          ? 'opencode-go'
+                                          : 'real'
+                                  }
+                                  data-availability={entryTarget.availability?.state ?? 'unknown'}
+                                  className={`conv-pop-item conv-recipient-row${
+                                    entrySource.isOpenCodeGo ? ' conv-recipient-row--opencode' : ''
+                                  }${entryUnavailable ? ' conv-recipient-row--unavailable' : ''}${
+                                    isActive ? ' is-active' : ''
+                                  }`}
+                                  title={rowTitle}
+                                  onMouseMove={() => {
+                                    if (visibleIndex >= 0 && visibleIndex !== activePickerEntryIndex) {
+                                      pickerActiveIndexRef.current = visibleIndex
+                                      setPickerActiveIndex(visibleIndex)
+                                    }
+                                  }}
+                                  onFocus={() => {
+                                    if (visibleIndex >= 0) {
+                                      pickerActiveIndexRef.current = visibleIndex
+                                      setPickerActiveIndex(visibleIndex)
+                                    }
+                                  }}
+                                  onClick={() => selectPickerEntry(entry)}
+                                >
+                                  <span
+                                    className={`avatar conv-avatar conv-avatar--${entryTarget.kind}`}
+                                    aria-hidden="true"
+                                  >
+                                    {(() => {
+                                      const Glyph = targetMentionIcon(entryTarget.kind)
+                                      return <Glyph size={12} />
+                                    })()}
+                                  </span>
+                                  <span className="conv-pop-item-text">
+                                    <span className="ellipsis conv-pop-item-name">
+                                      {labels.name}
+                                    </span>
+                                    <small className="ellipsis">{labels.meta}</small>
+                                  </span>
+                                  {checked ? (
+                                    <Check size={15} className="conv-check" aria-hidden="true" />
+                                  ) : null}
+                                </button>
+                              )
+                            })}
+                          </section>
+                        ))
+                      ) : (
+                        <p className="conv-pop-empty">
+                          {targets.length
+                            ? '没有匹配的模型或对象'
+                            : '还没有可用模型或对象，请先在设置中配置。'}
+                        </p>
+                      )}
+                    </div>
+                    <div
+                      className="conv-picker-effort conv-recipient-effort"
+                      role="group"
+                      aria-label="推理强度"
+                      data-adjustable={reasoningAdjustable ? 'true' : 'false'}
+                    >
+                      <span className="conv-picker-effort-label">推理强度</span>
+                      {reasoningChoices.length ? (
+                        <div
+                          className="conv-picker-effort-options"
+                          role="radiogroup"
+                          aria-label="推理强度档位"
+                        >
+                          {reasoningChoices.map((effort) => {
+                            const checked = currentReasoning === effort
+                            return (
+                              <button
+                                key={effort}
+                                type="button"
+                                role="radio"
+                                aria-checked={checked}
+                                className="conv-picker-effort-option"
+                                data-effort={effort}
+                                title={REASONING_HINT[effort] ?? ''}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  selectReasoning(effort)
+                                }}
+                              >
+                                {REASONING_LABEL[effort] ?? effort}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <span className="conv-picker-effort-fixed">
+                          {reasoningFixed ? '固定推理' : '当前对象无需设置'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
+
+          <div
+            className={`conv-send-group${contextualSend.showSteerMenu ? ' conv-send-group--split' : ''}`}
+            ref={sendMenuRef}
+          >
+            <button
+              type="button"
+              className="send"
+              disabled={sendDisabled}
+              title={sendTitle}
+              aria-label={sendTitle}
+              aria-busy={sending && !replyQueueMode}
+              data-mode={sending && !replyQueueMode ? 'sending' : replyQueueMode ? 'queue' : 'send'}
+              onClick={() => {
+                setSendMenuOpen(false)
+                void submit()
+              }}
+            >
+              {sending && !replyQueueMode ? (
+                <span className="spinner conv-send-spinner" aria-hidden="true" />
+              ) : replyQueueMode ? (
+                <ListPlus size={18} aria-hidden="true" />
+              ) : (
+                <ArrowUp size={19} aria-hidden="true" />
+              )}
+            </button>
+            {contextualSend.showSteerMenu ? (
+              <button
+                ref={sendMenuTriggerRef}
+                type="button"
+                className="conv-send-more"
+                disabled={readOnly}
+                aria-haspopup="menu"
+                aria-expanded={sendMenuOpen}
+                aria-label="发送方式选项"
+                title="发送方式：发送 / 插话到当前任务 / 排队"
+                onClick={() => setSendMenuOpen((open) => !open)}
+              >
+                <ChevronDown size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+            {sendMenuOpen && contextualSend.showSteerMenu ? (
+              <div
+                className="conv-send-menu"
+                role="menu"
+                aria-label="发送方式"
+                onKeyDown={(event) => {
+                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                  const items = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      '[role="menuitem"]:not(:disabled)',
+                    ),
+                  )
+                  if (!items.length) return
+                  event.preventDefault()
+                  const index = items.indexOf(document.activeElement as HTMLButtonElement)
+                  const next =
+                    event.key === 'Home'
+                      ? 0
+                      : event.key === 'End'
+                        ? items.length - 1
+                        : event.key === 'ArrowDown'
+                          ? (index + 1 + items.length) % items.length
+                          : (index - 1 + items.length) % items.length
+                  items[next]?.focus({ preventScroll: true })
+                }}
+              >
+                <div className="conv-send-menu-title">发送方式</div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-send-menu-item"
+                  disabled={sendDisabled}
+                  title={sendTitle}
+                  onClick={() => {
+                    setSendMenuOpen(false)
+                    void submit()
+                  }}
+                >
+                  <ArrowUp size={14} aria-hidden="true" />
+                  <span>
+                    <strong>发送消息</strong>
+                    <small>按当前项目范围提交；任务仍在执行时按队列等待</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conv-send-menu-item"
+                  data-action="send-steer"
+                  title="立即送达当前活动工程尝试"
+                  onClick={() => {
+                    setSendMenuOpen(false)
+                    void submit({ steer: true })
+                  }}
+                >
+                  <Zap size={14} aria-hidden="true" />
+                  <span>
+                    <strong>插话到当前任务</strong>
+                    <small>立即送达活动工程尝试 · Ctrl/⌘ Enter</small>
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+        {dragActive ? (
+          <div className="conv-drop-hint" role="status">
+            <Paperclip size={15} aria-hidden="true" />
+            松开以添加附件
+          </div>
+        ) : null}
+
+      </div>
+      <div className="conv-context-row between">
+        <div className="row conv-context-main">
+          <div
+            className="conv-dd conv-dd--project"
+            ref={(node) => {
+              popRootsRef.current.project = node
+            }}
+          >
+            <button
+              ref={(node) => {
+                popTriggersRef.current.project = node
+              }}
+              type="button"
+              className="repo-pick conv-repo-pick"
+              disabled={readOnly}
+              aria-haspopup="dialog"
+              aria-expanded={openMenu === 'project'}
+              aria-label={`项目范围 · ${projectLabel}`}
+              title={`项目范围 · ${projectLabel}`}
+              onClick={() => toggleMenu('project')}
+            >
+              {displayProjects.length ? (
+                <ProjectIcon size={15} aria-hidden="true" />
+              ) : (
+                <FolderGit2 size={15} aria-hidden="true" />
+              )}
+              <span className="ellipsis">{projectLabel}</span>
+              {displayProjects.length ? (
+                <ChevronDown size={11} aria-hidden="true" />
+              ) : (
+                <Plus size={14} aria-hidden="true" />
+              )}
+            </button>
+            {openMenu === 'project' ? (
+              <div
+                className="conv-pop conv-pop--project"
+                ref={(node) => {
+                  popRootsRef.current.project = node
+                }}
+                role="dialog"
+                aria-label="项目范围"
+                onKeyDown={handlePopKeys}
+              >
+                <div className="conv-pop-title">项目范围</div>
+                <div className="conv-pop-scroll">
+                  {projects.length ? (
+                    projects.map((project) => {
+                      const checked = stagedProjectIds.includes(project.id)
+                      const alreadyMember = !isDraft && Boolean(projection) && existingMemberIds.has(project.id)
+                      return (
+                        <button
+                          key={project.id}
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={checked}
+                          data-pop-item
+                          data-member={alreadyMember ? 'true' : 'false'}
+                          className="conv-pop-item conv-pop-item--project"
+                          title={`${project.name} · ${project.code}${
+                            project.branch ? ` · ${project.branch}` : ''
+                          }${alreadyMember ? ' · 已在会话' : ''}`}
+                          onClick={() => toggleProject(project.id)}
+                        >
+                          <span className="conv-pop-check" aria-hidden="true">
+                            {checked ? <Check size={12} /> : null}
+                          </span>
+                          <span className="conv-pop-item-text">
+                            <span className="ellipsis conv-pop-item-name">
+                              {project.name} · {project.code}
+                              {alreadyMember ? (
+                                <em className="conv-project-member-tag">已在会话</em>
+                              ) : null}
+                            </span>
+                            {project.branch ? <small>{project.branch}</small> : null}
+                          </span>
+                        </button>
+                      )
+                    })
+                  ) : (
+                    <p className="conv-pop-empty">
+                      还没有登记项目。无项目也可以直接问答；工程任务需要先登记并选择项目。
+                    </p>
+                  )}
+                </div>
+                <p className="conv-project-note">
+                  {isDraft
+                    ? stagedProjectIds.length
+                      ? `新建会话：将把 ${pendingProjectAddCodes || '所选项目'} 随首条消息加入会话。`
+                      : '新建会话：无项目也可以直接问答；工程任务需要先选择项目。'
+                    : pendingProjectAddIds.length
+                      ? `将把 ${pendingProjectAddCodes || '所选项目'} 加入当前会话（已在会话的成员不会重复加入）；加入后刷新会话版本，再允许发送。`
+                      : stagedProjectIds.length
+                        ? '所选项目已在会话中，不会重复加入；应用仅更新本轮项目范围。'
+                        : '已有会话成员不会被移除；请选择要用于本轮的项目。'}
+                </p>
+                {projectError ? (
+                  <div className="conv-project-error" role="alert">
+                    {projectError} 草稿内容已保留，可重试。
+                  </div>
+                ) : null}
+                <div className="conv-pop-footer conv-repo-foot">
+                  <div className="row conv-repo-batch">
+                    <button
+                      type="button"
+                      data-pop-item
+                      disabled={!projects.length || projectBusy}
+                      onClick={selectAllProjects}
+                    >
+                      全选
+                    </button>
+                    <button
+                      type="button"
+                      data-pop-item
+                      disabled={!stagedProjectIds.length || projectBusy}
+                      onClick={clearProjects}
+                    >
+                      无项目
+                    </button>
+                  </div>
+                  <div className="row conv-repo-actions">
+                    <button
+                      type="button"
+                      className="btn conv-repo-cancel"
+                      data-pop-item
+                      disabled={projectBusy}
+                      onClick={() => closeMenu(true)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary conv-repo-apply"
+                      data-pop-item
+                      disabled={projectBusy}
+                      onClick={() => void applyProjectScope()}
+                    >
+                      {projectBusy ? '正在加入会话…' : '应用范围'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            className="project-trigger conv-project-trigger"
+            disabled={readOnly}
+            title="操作项目 · 打开工作台终端"
+            aria-label="操作项目"
+            onClick={openProjectTools}
+          >
+            <Terminal size={15} aria-hidden="true" />
+            <span>操作项目</span>
+          </button>
+
+        </div>
+        <div className="row conv-under-hint">
+          <small className={bodyOverLimit ? 'conv-hint-warn' : undefined}>{underHint}</small>
         </div>
       </div>
       {imageViewer ? (

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Check, RotateCcw, Search, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { RotateCcw, Search, X } from 'lucide-react'
 import type { StudioFontScale } from '../../types'
 import { useStudio, useStudioActions } from '../../store'
 import {
@@ -42,21 +42,11 @@ const FONT_SCALE_OPTIONS: Array<{ value: StudioFontScale; label: string }> = [
 const FONT_SCALE_META: Record<StudioFontScale, { label: string; size: number }> = {
   compact: { label: '小', size: 13 },
   standard: { label: '标准', size: 14 },
-  large: { label: '大', size: 15 },
+  large: { label: '大', size: 16 },
 }
 
 function chooseTheme(next: ThemeChoice) {
   setStoredThemeChoice(next)
-}
-
-function ThemePreview({ skin }: { skin: 'light' | 'dark' }) {
-  return (
-    <span className={`mini-window ${skin}-sample`}>
-      <span className="mini-nav"><i /><i /><i /></span>
-      <span className="mini-chat"><i /><i /><i /><i /></span>
-      <span className="mini-tools" />
-    </span>
-  )
 }
 
 function TypographyPreview({ scale }: { scale: StudioFontScale }) {
@@ -146,45 +136,35 @@ export function LookSettings() {
         </button>
       </div>
 
-      <section>
-        <h3>主题</h3>
-        <div className="theme-cards" role="group" aria-label="主题">
-          {THEMES.map((item) => {
-            const selected = choice === item.value
-            return (
-              <button
-                type="button"
-                key={item.value}
-                className="theme-card"
-                aria-pressed={selected}
-                onClick={() => chooseTheme(item.value)}
-              >
-                <span className="mini-display" aria-hidden="true">
-                  {item.value === 'system' ? (
-                    <>
-                      <ThemePreview skin="light" />
-                      <ThemePreview skin="dark" />
-                    </>
-                  ) : (
-                    <ThemePreview skin={item.value} />
-                  )}
-                </span>
-                <span className="row">
+      <PrefSection title="界面">
+        <PrefRow label="主题" description="选择浅色、深色或跟随系统，立即生效并保存在本机">
+          <div className="pref-options" role="group" aria-label="主题">
+            {THEMES.map((item) => {
+              const selected = choice === item.value
+              return (
+                <button
+                  type="button"
+                  key={item.value}
+                  aria-pressed={selected}
+                  onClick={() => chooseTheme(item.value)}
+                >
                   {item.label}
-                  <span>{selected ? <Check size={12} /> : null}</span>
-                </span>
-              </button>
-            )
-          })}
-        </div>
-        <p className="page-muted" style={{ marginTop: 10 }}>
-          当前生效：{theme === 'dark' ? '深色' : '白色'}
-          {choice === 'system' ? `（跟随系统，系统当前为${systemDark ? '深色' : '白色'}）` : ''}
-        </p>
-      </section>
-
-      <PrefSection title="阅读与交互">
-        <PrefRow label="对话字号" description="调整消息和输入区的文字大小">
+                </button>
+              )
+            })}
+          </div>
+        </PrefRow>
+        <PrefRow
+          label="当前外观"
+          description={`当前生效：${theme === 'dark' ? '深色' : '白色'}${
+            choice === 'system' ? `（跟随系统，系统当前为${systemDark ? '深色' : '白色'}）` : ''
+          }`}
+        >
+          <span className="settings-current-theme">
+            {choice === 'system' ? '跟随系统' : theme === 'dark' ? '深色' : '浅色'}
+          </span>
+        </PrefRow>
+        <PrefRow label="对话字号" description="调整消息、活动和输入框的文字大小 · 默认 14 px">
           <div className="pref-options" role="group" aria-label="对话字号">
             {FONT_SCALE_OPTIONS.map((option) => (
               <button
@@ -434,13 +414,26 @@ export function KeysSettings() {
   const isMac =
     typeof navigator !== 'undefined' &&
     isMacShortcutPlatform(navigator.platform, navigator.userAgent)
+  const targets = useStudio((state) => state.targets)
+  const chatShortcutEntries = useMemo(() => {
+    const kinds = new Set(targets.map((target) => target.kind))
+    const objectKeys = [
+      '/model',
+      ...(kinds.has('agent') ? ['/agent'] : []),
+      ...(kinds.has('bot') ? ['/bot'] : []),
+      ...(kinds.has('team') ? ['/team'] : []),
+    ]
+    return CHAT_KEYS.map((item) =>
+      item.name === '选择对象' ? { ...item, keys: objectKeys } : item,
+    )
+  }, [targets])
   const [filter, setFilter] = useState('')
   const filterRef = useRef<HTMLInputElement>(null)
   const windowKeys = filterSettingsShortcuts(WINDOW_KEYS, filter, isMac)
-  const chatKeys = filterSettingsShortcuts(CHAT_KEYS, filter, isMac)
+  const chatKeys = filterSettingsShortcuts(chatShortcutEntries, filter, isMac)
   const total = windowKeys.length + chatKeys.length
   const hasFilter = filter.trim().length > 0
-  const totalShortcuts = WINDOW_KEYS.length + CHAT_KEYS.length
+  const totalShortcuts = WINDOW_KEYS.length + chatShortcutEntries.length
 
   const clearFilter = () => {
     setFilter('')

@@ -483,19 +483,20 @@ async function main() {
   )
   assert.equal(await page.locator('.conv-user').count(), 0)
 
-  // 6b. Fresh session contextual section: recent conversations and project/target starters.
+  // 6b. Fresh session: Orca-style starters prefill the composer; legacy recent list is gone.
   await page.locator('#bar [data-action="new-tab"]').click()
   await page.locator('.new-thread').waitFor()
-  await page.locator('.ns-recent').waitFor()
-  assert.match(await page.locator('.ns-recent .ns-section-title').innerText(), /继续最近对话/)
-  assert.ok((await page.locator('.ns-recent-item').count()) >= 1)
+  assert.equal(await page.locator('.ns-recent').count(), 0, 'fresh session must not render the recent list')
+  assert.equal(
+    await page.locator('.new-thread .conv-doc-chat-settings').count(),
+    1,
+    'fresh session must expose the Orca chat settings menu',
+  )
   const nsStarters = page.locator('.ns-starters .ns-starter')
   assert.equal(await nsStarters.count(), 3)
   await nsStarters.first().click()
   await page.waitForFunction(() => (document.querySelector('#message')?.value ?? '').length > 0)
   assert.match(await page.locator('.ns-starters-status').innerText(), /已填入输入框/)
-  await page.locator('.ns-recent-item').first().click()
-  await page.waitForURL(/#\/conversations\/CNV-/)
 
   // 7. 390px viewport: no horizontal document overflow and jump pill stays inside.
   await page.goto(`/#/conversations/${conversationId}`, { waitUntil: 'domcontentloaded' })

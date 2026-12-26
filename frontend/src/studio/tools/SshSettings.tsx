@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   Folder,
@@ -361,40 +362,47 @@ export default function SshSettings() {
         </div>
       </div>
 
-      <div className="ssh-notes" aria-label="SSH 安全与认证说明">
-        <Notice tone="info">
-          <div className="ssh-note-stack">
-            <strong>使用系统 OpenSSH 客户端</strong>
-            <span>
-              连接测试固定使用 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code> 与
-              <code> -F</code> 隔离的空配置，只信任受控 <code>known_hosts</code>（默认{' '}
-              <code>~/.ssh/known_hosts</code>，可用 <code>STUDIO_SSH_KNOWN_HOSTS</code> 指定），不会自动接受未知主机密钥，也不会关闭校验。
-            </span>
-          </div>
-        </Notice>
-        <Notice tone="info">
-          <div className="ssh-note-stack">
-            <strong>认证与已知主机</strong>
-            <span>
-              仅支持系统 <strong>ssh-agent</strong> 或<strong>受控私钥路径</strong>（默认仅允许{' '}
-              <code>~/.ssh</code> 内的文件，可用 <code>STUDIO_SSH_KEY_DIRS</code> 增加允许目录），不支持保存或使用明文密码。
-              首次连接测试成功后会把 <code>known_hosts</code> 中的 SHA256 指纹固定到主机；后续指纹变化会阻断连接。请先在受控{' '}
-              <code>known_hosts</code> 中确认目标主机密钥（例如由管理员核验后写入），本界面不会自动信任新密钥。
-            </span>
-          </div>
-        </Notice>
-        <Notice tone="info">
-          <div className="ssh-note-stack">
-            <strong>远程工作区边界与写保护</strong>
-            <span>
-              远程文件浏览、编辑与 Git 工作树操作只允许在主机的<strong>默认目录</strong>或显式提供的<strong>项目根目录</strong>内进行；
-              相对路径会拒绝 <code>.</code>、<code>..</code>、绝对路径与符号链接逃逸。文件写入使用临时文件原子替换（UTF-8 文本、大小受限、
-              内容经 stdin/base64 分块传输），编辑保存会携带已读取的 <code>SHA-256</code> 进行冲突校验。工作树移除必须显式二次确认，
-              不会自动使用 <code>--force</code> 或清理脏工作树；删除仍有活动会话/转发的主机也会被阻止。
-            </span>
-          </div>
-        </Notice>
-      </div>
+      <details className="ssh-guide">
+        <summary className="ssh-guide__summary">
+          <strong>安全与认证说明</strong>
+          <span>严格主机校验 · 仅支持系统 ssh-agent 或受控私钥路径</span>
+          <ChevronDown size={14} className="ssh-guide__chevron" aria-hidden="true" />
+        </summary>
+        <div className="ssh-notes" aria-label="SSH 安全与认证说明">
+          <Notice tone="info">
+            <div className="ssh-note-stack">
+              <strong>使用系统 OpenSSH 客户端</strong>
+              <span>
+                连接测试固定使用 <code>StrictHostKeyChecking=yes</code>、<code>BatchMode=yes</code> 与
+                <code> -F</code> 隔离的空配置，只信任受控 <code>known_hosts</code>（默认{' '}
+                <code>~/.ssh/known_hosts</code>，可用 <code>STUDIO_SSH_KNOWN_HOSTS</code> 指定），不会自动接受未知主机密钥，也不会关闭校验。
+              </span>
+            </div>
+          </Notice>
+          <Notice tone="info">
+            <div className="ssh-note-stack">
+              <strong>认证与已知主机</strong>
+              <span>
+                仅支持系统 <strong>ssh-agent</strong> 或<strong>受控私钥路径</strong>（默认仅允许{' '}
+                <code>~/.ssh</code> 内的文件，可用 <code>STUDIO_SSH_KEY_DIRS</code> 增加允许目录），不支持保存或使用明文密码。
+                首次连接测试成功后会把 <code>known_hosts</code> 中的 SHA256 指纹固定到主机；后续指纹变化会阻断连接。请先在受控{' '}
+                <code>known_hosts</code> 中确认目标主机密钥（例如由管理员核验后写入），本界面不会自动信任新密钥。
+              </span>
+            </div>
+          </Notice>
+          <Notice tone="info">
+            <div className="ssh-note-stack">
+              <strong>远程工作区边界与写保护</strong>
+              <span>
+                远程文件浏览、编辑与 Git 工作树操作只允许在主机的<strong>默认目录</strong>或显式提供的<strong>项目根目录</strong>内进行；
+                相对路径会拒绝 <code>.</code>、<code>..</code>、绝对路径与符号链接逃逸。文件写入使用临时文件原子替换（UTF-8 文本、大小受限、
+                内容经 stdin/base64 分块传输），编辑保存会携带已读取的 <code>SHA-256</code> 进行冲突校验。工作树移除必须显式二次确认，
+                不会自动使用 <code>--force</code> 或清理脏工作树；删除仍有活动会话/转发的主机也会被阻止。
+              </span>
+            </div>
+          </Notice>
+        </div>
+      </details>
 
       {formMode !== 'closed' ? (
         <form className="mt-host-form" onSubmit={(event) => void submitHost(event)} noValidate>
