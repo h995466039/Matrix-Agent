@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Matrix Agent / Matrix Studio — 本地优先的多项目 AI 协作工作台</title>
-  <meta name="description" content="Matrix Studio（桌面程序名 Matrix Agent）是本地优先的多项目、多仓库、多 Agent AI 协作工作台：真实模型对话、隔离 worktree 执行、人工审批与可核验交付。" />
-  <meta name="theme-color" content="#f6f8f6" />
+  <title>Matrix Agent — 先只读规划，授权后在隔离 worktree 里干活</title>
+  <meta name="description" content="Matrix Agent 是一个本地运行的多仓库 AI 编程工作台：Agent 先只读规划，经你授权后在隔离 worktree 执行，交付 Diff、测试与完整文件证据；签收不会合并或推送。" />
+  <meta name="theme-color" content="#f5f8f6" />
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -20,11 +20,11 @@
         <span class="version-pill">v0.2.0</span>
       </a>
       <nav class="nav" id="nav" aria-label="主导航">
-        <a href="#features">功能</a>
-        <a href="#workflow">交付流程</a>
-        <a href="#architecture">架构</a>
+        <a href="#difference">不一样在哪</a>
+        <a href="#workflow">怎么工作</a>
+        <a href="#features">工作台</a>
+        <a href="#fit">适合谁</a>
         <a href="#quickstart">快速开始</a>
-        <a href="#docs">文档</a>
       </nav>
       <div class="header-actions">
         <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深浅主题" title="切换深浅主题">
@@ -35,7 +35,7 @@
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.2.8-.6v-2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6A11.5 11.5 0 0 0 12 .5Z"/></svg>
           GitHub
         </a>
-        <a class="btn btn-primary btn-sm" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">下载桌面版</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">下载 Windows 版</a>
         <button class="icon-btn menu-btn" id="menuToggle" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="nav">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
@@ -49,22 +49,22 @@
       <div class="hero-bg" aria-hidden="true"></div>
       <div class="container hero-grid">
         <div class="hero-copy reveal">
-          <p class="eyebrow"><span class="dot"></span> 0.2.0 候选版 · 本地优先 · Windows x64</p>
-          <h1>把多仓库、多 Agent 与真实模型，<span class="nowrap">放进<span class="grad">本地工作台</span>。</span></h1>
+          <p class="eyebrow"><span class="dot"></span> Matrix Agent 0.2.0 · Windows x64 · 本地运行 · 源码公开</p>
+          <h1><span class="h1-line">Agent 可以改代码，</span><span class="h1-line"><span class="grad">别直接动我的主仓库。</span></span></h1>
           <p class="lead">
-            Matrix Studio（桌面程序名 Matrix Agent）接入本机 Git 仓库：用真实模型对话，让 PI / DSH / OpenCode 先只读规划，经你授权后在隔离 worktree 中执行，并留下完整文件证据。签收只冻结交付记录，不会替你合并或推送。
+            Matrix Agent 把 PI、DSH、OpenCode 和你的 HTTP 模型放进同一个本地工作台。它先只读规划，等你点了授权，再进独立 worktree 动手；做完给你看 Diff、测试结果和文件证据。签收只冻结记录，不会替你合并或推送。
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">
-              下载 Windows 桌面版
+              下载 Windows 版
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
             </a>
-            <a class="btn btn-secondary btn-lg" href="#quickstart">快速开始</a>
+            <a class="btn btn-secondary btn-lg" href="#workflow">看它怎么干活</a>
           </div>
           <ul class="hero-points">
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> Tauri 2 桌面壳，内置 Node 与 CLI</li>
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 本地 SQLite，数据留在本机</li>
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 审批门 + 脱敏审计</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 多仓库、多 Agent 协作</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 数据留在本机 SQLite</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 便携包自带 Node 与 CLI</li>
           </ul>
         </div>
 
@@ -87,9 +87,10 @@
                 <p class="mock-label">项目</p>
                 <div class="mock-row active"><span class="proj-dot"></span> matrix-relay</div>
                 <div class="mock-row"><span class="proj-dot"></span> docs-site</div>
+                <div class="mock-row"><span class="proj-dot"></span> api-gateway</div>
                 <p class="mock-label">会话</p>
                 <div class="mock-row"><span class="line-icon"></span> 修复 slugify 边界</div>
-                <div class="mock-row"><span class="line-icon"></span> 梳理前后端接口</div>
+                <div class="mock-row"><span class="line-icon"></span> 核对计费接口契约</div>
                 <div class="mock-row"><span class="line-icon"></span> 自动化失败排查</div>
               </aside>
               <div class="mock-main">
@@ -107,7 +108,7 @@
                     <ul class="plan">
                       <li>在 <code>src/slug.js</code> 修正首尾连字符归一化</li>
                       <li>新增 <code>test/slug.test.mjs</code> 覆盖边界输入</li>
-                      <li>不修改源仓，等待授权后在 worktree 执行</li>
+                      <li>源仓不动，授权后才在 worktree 执行</li>
                     </ul>
                   </div>
                   <div class="approval">
@@ -127,6 +128,9 @@
 <span class="l add">+ const trimmed = input.trim().replace(/\s+/g, '-')</span>
 <span class="l add">+ return trimmed.replace(/^-+|-+$/g, '')</span></pre>
                   </div>
+                  <div class="evidence">
+                    <span>交付 v1</span><span>2 个文件 +6 −1</span><span>测试 6 通过</span>
+                  </div>
                 </div>
                 <div class="composer">
                   <span class="attach">@ src/slug.js</span>
@@ -138,88 +142,75 @@
           </div>
           <div class="float-card float-a">
             <span class="float-icon mint-bg"><svg viewBox="0 0 24 24" width="16" height="16"><path d="m5 12 5 5 9-10"/></svg></span>
-            <div><b>隔离 worktree</b><small>源仓 HEAD 保持不变</small></div>
+            <div><b>源仓 HEAD 没动</b><small>改动只在隔离 worktree</small></div>
           </div>
           <div class="float-card float-b">
             <span class="float-icon amber-bg"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v18M5 8h14M5 16h14"/></svg></span>
-            <div><b>62 个受控工具</b><small>审批 · 脱敏审计</small></div>
+            <div><b>签收只是冻结记录</b><small>合并和推送由你决定</small></div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Marquee strip -->
-    <section class="strip" aria-label="技术栈">
+    <section class="strip" aria-label="核心原则">
       <div class="container strip-inner">
-        <span>本地优先</span><i></i>
-        <span>真实执行</span><i></i>
+        <span>只读规划</span><i></i>
+        <span>授权后执行</span><i></i>
         <span>隔离 worktree</span><i></i>
-        <span>人工审批</span><i></i>
-        <span>可核验交付</span><i></i>
-        <span>Tauri 2</span><i></i>
-        <span>Windows x64</span>
+        <span>文件和测试证据</span><i></i>
+        <span>签收不合并</span><i></i>
+        <span>多仓库 · 多 Agent</span>
       </div>
     </section>
 
-    <!-- Features -->
-    <section class="section" id="features">
+    <!-- Difference -->
+    <section class="section" id="difference">
       <div class="container">
         <div class="section-head reveal">
-          <p class="kicker">核心能力</p>
-          <h2>从对话到交付，一套工作台全部覆盖。</h2>
-          <p class="section-lead">不是又一个聊天框：模型、工程引擎、隔离工作树、审批、证据与发布链路都在本机闭环。</p>
+          <p class="kicker">到底不一样在哪</p>
+          <h2>多数 Agent 给你一段总结，<br />Matrix Agent 还给你一条能查的账。</h2>
+          <p class="section-lead">
+            单仓库里改个小 bug，用现成的 coding agent 就挺快。可一旦改动横跨几个仓库、要交给别人复查，或者你不希望它随手 commit / push，缺的往往不是模型聪明不聪明，而是流程里有没有边界。
+          </p>
         </div>
 
-        <div class="bento">
-          <article class="card span-2 reveal">
-            <div class="card-icon teal"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 5h16v11H8l-4 4V5Z"/><path d="M8 9h8M8 12h5"/></svg></div>
-            <h3>真实模型，双协议与多模态</h3>
-            <p>支持 OpenAI 兼容 Chat Completions 与 OpenAI Responses 双协议、本机 OpenCode Go 路径与推理强度切换。图片粘贴/拖拽/标注、文本与代码附件、流式回复、对话分支与生成中 steer。</p>
-            <div class="tag-row"><span>Chat Completions</span><span>Responses</span><span>OpenCode Go</span><span>多模态</span></div>
-          </article>
+        <div class="compare-wrap reveal">
+          <table class="compare">
+            <thead>
+              <tr><th scope="col"></th><th scope="col">常见做法</th><th scope="col">Matrix Agent</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">动手之前</th><td>给个任务，直接开始改文件</td><td>先只读规划，你点了授权才进入写阶段</td></tr>
+              <tr><th scope="row">改在哪里</th><td>主工作区，改完靠 <code>git diff</code> 兜底</td><td>独立 linked worktree；失效就失败，不偷偷回退主工作树</td></tr>
+              <tr><th scope="row">做完给什么</th><td>一段聊天总结</td><td>交付修订、Diff、测试结果、完整文件证据与决定记录</td></tr>
+              <tr><th scope="row">合并和推送</th><td>有的会顺手 commit / push</td><td>签收只冻结本地交付；建 PR 也要确认弹层放行</td></tr>
+              <tr><th scope="row">仓库范围</th><td>一次一个仓库、一个会话</td><td>可登记多个项目；跨仓会话、空间独立 worktree、多 Agent 协作</td></tr>
+              <tr><th scope="row">模型和引擎</th><td>绑定某个模型或某个 CLI</td><td>PI / DSH / OpenCode v2、Chat Completions / Responses、OpenCode Go 都能接</td></tr>
+              <tr><th scope="row">数据在哪</th><td>云端账号，或散落在各个工具里</td><td>本机 <code>127.0.0.1:4080</code> + SQLite；便携模式数据跟着解压目录走</td></tr>
+            </tbody>
+          </table>
+        </div>
 
-          <article class="card reveal">
-            <div class="card-icon amber"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="12" cy="17" r="3"/><path d="M9 8.5 11 15M15 8.5 13 15M10 7h4"/></svg></div>
-            <h3>多 Agent 协作</h3>
-            <p>PI / DSH / OpenCode / Claude / Codex / Gemini 与自定义 CLI 目录；Agent Session、Fleet 舰队、Collab Run 与闸门协作。</p>
+        <div class="diff-grid reveal">
+          <article class="diff-card2">
+            <span class="diff-num">01</span>
+            <h3>计划和执行之间，有一道门</h3>
+            <p>PI / DSH / OpenCode v2 先只读看仓库。OpenCode v2 的只读策略会拒掉 <code>edit</code> / <code>shell</code>，只留 <code>read</code> / <code>grep</code> / <code>glob</code> / <code>list</code>。授权之后，改动也只落在独立 worktree。</p>
           </article>
-
-          <article class="card reveal">
-            <div class="card-icon mint"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h9"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 6v12"/></svg></div>
-            <h3>隔离 worktree 与交付证据</h3>
-            <p>只读规划 → 审阅授权 → 独立 worktree 执行 → Diff 与完整文件证据 → 返工/签收。签收只冻结记录，不合并、不推送。</p>
+          <article class="diff-card2">
+            <span class="diff-num">02</span>
+            <h3>交付有版本、有证据、有账</h3>
+            <p>每次交付带修订号、文件清单、Diff 和测试结果；不满意可以返工出新版本。谁在什么时候授权、批准、签收，都留下记录，还能导出交接包给同事复查。</p>
           </article>
-
-          <article class="card reveal">
-            <div class="card-icon violet"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg></div>
-            <h3>权限与审批审计</h3>
-            <p>四种会话权限（询问批准 / 接受编辑 / 替我批准 / 完全访问），时间线审批卡片、<code>Ctrl+I</code> 全局待办面板与脱敏工具审计。</p>
+          <article class="diff-card2">
+            <span class="diff-num">03</span>
+            <h3>一个会话，可以带几个仓库</h3>
+            <p>本地项目登记后可以放进同一个会话，工具按成员范围校验。空间能开自己的 linked worktree，Collab 用 Run / Task / Dispatch / Gate 把多个 Agent 和 Bot 串起来。</p>
           </article>
-
-          <article class="card span-2 reveal">
-            <div class="card-icon blue"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 2.5 2.5L7 14M12 14h5"/></svg></div>
-            <h3>一体化工作台</h3>
-            <p>Monaco 编辑器 + 外部 LSP（Python / Java / Go / Rust / TS / JS）、真实 PTY 终端 + xterm、内嵌 Edge/Chrome 浏览器、SSH 工作台、测试与 Node Inspector 调试，以及 <code>Ctrl+K</code> 全局 QuickSwitch。</p>
-            <div class="tag-row"><span>Monaco</span><span>LSP</span><span>PTY / xterm</span><span>内嵌 Chromium</span><span>SSH</span><span>Node Inspector</span></div>
-          </article>
-
-          <article class="card reveal">
-            <div class="card-icon rose"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.5 6H12a3 3 0 0 1 3 3v.5M8.5 18H12a3 3 0 0 0 3-3v-.5"/></svg></div>
-            <h3>Git 保护与 Forge</h3>
-            <p>脏工作区拦截、分支比较、链接 worktree 管理、行内 Diff 批注与交接包；经确认后调用 <code>gh</code>/<code>glab</code> 创建 PR/MR。</p>
-          </article>
-
-          <article class="card reveal">
-            <div class="card-icon teal"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg></div>
-            <h3>自动化与扩展</h3>
-            <p>RFC 5545 RRULE 定时、真实预检与退避重试；技能与插件市场；真实 MCP stdio/HTTP 客户端与资源/提示词；从 Orca 一键导入项目、供应商、SSH、Bot 与自动化。</p>
-          </article>
-
-          <article class="card span-2 reveal">
-            <div class="card-icon amber"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></div>
-            <h3>Tauri 桌面壳与内置 CLI</h3>
-            <p>便携 ZIP 与 NSIS 安装包；随包内置 Node 运行时、前后端产物与 <code>matrix</code> CLI，不要求系统预装 Node。GitHub Actions 在 Windows runner 上自动打包并上传产物，推 <code>v*</code> tag 自动发布 Release。</p>
-            <div class="tag-row"><span>Portable ZIP</span><span>NSIS</span><span>matrix CLI</span><span>GitHub Actions</span></div>
+          <article class="diff-card2">
+            <span class="diff-num">04</span>
+            <h3>不绑死模型，也不绑死 Agent 壳</h3>
+            <p>本机有 PI / DSH / OpenCode 就用它们，有自己的 OpenAI 兼容接口就接 HTTP，想用 OpenCode Go 也行。62 个 <code>studio_*</code> 工具统一走权限模式、审批和脱敏审计，不会因为换个模型就换套规矩。</p>
           </article>
         </div>
       </div>
@@ -229,32 +220,124 @@
     <section class="section section-alt" id="workflow">
       <div class="container">
         <div class="section-head reveal">
-          <p class="kicker">交付流程</p>
-          <h2>真实执行，每一步都有证据。</h2>
-          <p class="section-lead">工程任务不会直接改你的工作区：先规划、再授权、隔离执行、留下可核验的交付记录。</p>
+          <p class="kicker">怎么工作</p>
+          <h2>四步，每一步都留退路。</h2>
+          <p class="section-lead">不是“相信 Agent 会小心”，而是流程上就不给它直接改主仓的机会。</p>
         </div>
         <ol class="steps">
           <li class="step reveal">
             <span class="step-num">01</span>
             <h3>只读规划</h3>
-            <p>PI / DSH / OpenCode v2 在只读隔离下分析仓库，给出最小修改方案，源仓保持不动。</p>
+            <p>Agent 只拿只读权限看仓库，输出修改步骤和验收方式。这一步不改任何文件。</p>
           </li>
           <li class="step reveal">
             <span class="step-num">02</span>
-            <h3>审阅并授权</h3>
-            <p>在计划页查看步骤、范围与风险，确认后授权执行；需要时逐次批准工具调用。</p>
+            <h3>你点授权</h3>
+            <p>在计划页看范围、步骤和风险。你不点授权，就不会进入写阶段。</p>
           </li>
           <li class="step reveal">
             <span class="step-num">03</span>
             <h3>隔离 worktree 执行</h3>
-            <p>真实修改只发生在独立 linked worktree 中，测试运行、Diff 与完整文件证据同步回传。</p>
+            <p>改动只发生在独立 linked worktree。测试真实跑，跑不过就写跑不过；worktree 失效就停下，不回退。</p>
           </li>
           <li class="step reveal">
             <span class="step-num">04</span>
-            <h3>返工或签收</h3>
-            <p>可请求返工生成新版本；签收只冻结交付记录与证据，合并与推送始终由你决定。</p>
+            <h3>返工，或者签收</h3>
+            <p>不满意就按修订请求返工；签收只冻结这次交付和证据。合并、推送、发布都还是你自己来。</p>
           </li>
         </ol>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="kicker">工作台里有什么</p>
+          <h2>除了聊天框，平时真要用的东西也在里面。</h2>
+          <p class="section-lead">不用在编辑器、终端、浏览器、SSH 客户端和聊天窗口之间来回复制路径。</p>
+        </div>
+
+        <div class="bento">
+          <article class="card span-2 reveal">
+            <div class="card-icon teal"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 2.5 2.5L7 14M12 14h5"/></svg></div>
+            <h3>编辑器、终端、浏览器、SSH 都在同一个窗口</h3>
+            <p>Monaco 编辑器接本机 LSP（Python / Java / Go / Rust / TypeScript / JavaScript），真实 PTY 终端跑命令，内嵌 Edge/Chrome 浏览器给 Agent 和你看同一个页面，SSH 工作台管理远程项目和端口转发。测试面板能识别 <code>npm test</code> / <code>pytest</code> / <code>go test</code> / <code>cargo test</code>，还带 Node Inspector 断点调试。</p>
+            <div class="tag-row"><span>Monaco</span><span>外部 LSP</span><span>PTY / xterm</span><span>内嵌 Chromium</span><span>SSH</span><span>Node Inspector</span></div>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon amber"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 5h16v11H8l-4 4V5Z"/><path d="M8 9h8M8 12h5"/></svg></div>
+            <h3>模型怎么接，随你</h3>
+            <p>OpenAI 兼容 Chat Completions 和 Responses 双协议，连接测试、探测、导入都走 <code>/models</code>。也支持本机 OpenCode Go 和推理强度切换。图片可以标注后加入草稿，文本/代码附件随当前轮发送，历史不落正文。</p>
+            <div class="tag-row"><span>Chat Completions</span><span>Responses</span><span>OpenCode Go</span><span>图片标注</span></div>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon mint"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.5 6H12a3 3 0 0 1 3 3v.5M8.5 18H12a3 3 0 0 0 3-3v-.5"/></svg></div>
+            <h3>Git 工作台不搞惊喜</h3>
+            <p>脏工作区禁止切分支；linked worktree 可建可删但要过校验；Diff 能行内批注并汇总成交接包。系统装了 <code>gh</code> / <code>glab</code> 时，PR/MR 只在弹层确认后才创建。</p>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon violet"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg></div>
+            <h3>权限是分层给的</h3>
+            <p>询问批准 / 接受编辑 / 替我批准 / 完全访问，四种模式按会话设置。需要批准的调用会出现在时间线和 <code>Ctrl+I</code> 跨会话面板里；审批和工具调用都有脱敏审计，<code>full_access</code> 也有明显警示。</p>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon teal"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg></div>
+            <h3>定时任务不是发条消息就完</h3>
+            <p>支持 RFC 5545 <code>RRULE</code>，按 IANA 时区处理夏令时；跑之前先执行真实预检命令，失败可按固定退避重试，失败事件通过 SSE 推到页面。应用没开的时候不会假装跑过。</p>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon blue"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></div>
+            <h3>扩展不是摆设</h3>
+            <p>真实 MCP 客户端支持 stdio 与 HTTP，能做检测、同步工具、调用和读取资源/提示词。插件市场只收本地声明式插件，不下载执行远程代码。设置里还能只读扫描 Orca 配置，把项目、供应商、SSH、Bot 和自动化导进来。</p>
+          </article>
+
+          <article class="card span-2 reveal">
+            <div class="card-icon amber"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></div>
+            <h3>Windows 桌面壳 + 自带运行时的 CLI</h3>
+            <p>Tauri 2 打包，便携 ZIP 解压就能用，也有 NSIS 安装包。包内带着 Node、前后端产物和零新增依赖的 <code>matrix</code> CLI，<code>matrix.cmd</code> 不用系统 Node，也不改全局 PATH。GitHub Actions 在 Windows runner 上自动打包，推 <code>v*</code> tag 自动发 Release。</p>
+            <div class="tag-row"><span>Tauri 2</span><span>Portable ZIP</span><span>NSIS</span><span>matrix CLI</span><span>GitHub Actions</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fit -->
+    <section class="section section-alt" id="fit">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="kicker">先说实话</p>
+          <h2>它适合谁，不适合谁。</h2>
+          <p class="section-lead">知道哪些场景别用它，比列一百个功能更有用。</p>
+        </div>
+        <div class="fit-grid">
+          <article class="fit-card good reveal">
+            <h3><span>适合</span> 如果你是这样工作的</h3>
+            <ul>
+              <li>同时维护几个有依赖关系的仓库，需要 Agent 看清跨仓影响面。</li>
+              <li>愿意让 Agent 写代码，但不想它直接改主工作区，更不想它顺手 commit / push。</li>
+              <li>需要能复查的交付记录：改了什么、跑了哪些测试、哪里没验证、谁在什么时候签收。</li>
+              <li>本机已经装了 PI / DSH / OpenCode，或有自己的 OpenAI 兼容服务，不想被一个模型锁死。</li>
+              <li>主要用 Windows，希望解压即用、数据留在本机。</li>
+            </ul>
+          </article>
+          <article class="fit-card bad reveal">
+            <h3><span>不太适合</span> 如果你是这种需求</h3>
+            <ul>
+              <li>只想要一个网页聊天框或移动端 App（这个项目明确不做移动端）。</li>
+              <li>希望开箱即用、不配置模型也不装任何外部引擎——当前没有免费内置真实模型，PI / DSH / OpenCode 也不随包提供。</li>
+              <li>想让 Agent 全自动跑完并自动合并发布，不需要任何人工审批。</li>
+              <li>需要强隔离的 OS 沙箱：命令、终端、SSH、浏览器工具受权限和审批控制，但不是系统级沙箱。</li>
+              <li>要求正式版级别的稳定承诺：当前是 0.2.0 候选版，安装包默认未签名。</li>
+            </ul>
+          </article>
+        </div>
+        <p class="fit-note reveal">外部 CLI 与云端模型按各自条款使用；OpenCode Go 和 HTTP 模型消耗你自己的账号额度，附件正文会发往所选上游。</p>
       </div>
     </section>
 
@@ -262,14 +345,14 @@
     <section class="section" id="architecture">
       <div class="container arch-grid">
         <div class="arch-copy reveal">
-          <p class="kicker">本地优先架构</p>
-          <h2>数据留在本机，控制面只监听回环地址。</h2>
-          <p class="section-lead">桌面壳托管本地 Node 控制面；React 控制台通过 <code>127.0.0.1:4080</code> 与 REST/SSE 交互，SQLite 与产物保存在本机数据目录。需要云端或外部引擎时，由你显式配置并授权。</p>
+          <p class="kicker">本地优先不是口号</p>
+          <h2>桌面应用只是壳，核心是跑在你机器上的控制面。</h2>
+          <p class="section-lead">界面连的是本机 <code>http://127.0.0.1:4080</code>，Fastify 后端把任务、审批、交付证据写进 SQLite，产物放本机数据目录。便携模式下数据、日志、WebView 缓存都留在解压目录，删掉目录就清干净，不碰你的仓库和 worktree。</p>
           <ul class="check-list">
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 控制面仅监听 <code>127.0.0.1:4080</code>，非回环访问强制令牌</li>
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> operator 令牌与受限 agent token 分离</li>
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 子进程环境过滤、日志脱敏、密钥不落库</li>
-            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 便携模式数据/日志/WebView 缓存留在解压目录</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 控制面只监听回环地址，非回环访问强制令牌</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> operator 令牌与受限的 Agent Session token 分开，Agent 不接触管理面</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 外部密钥只用 <code>env:MATRIX_STUDIO_KEY_&lt;NAME&gt;</code> 引用，页面不收明文、数据库不存</li>
+            <li><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 子进程环境过滤、日志脱敏、进程树退出清理</li>
           </ul>
         </div>
         <div class="arch-diagram reveal" aria-hidden="true">
@@ -280,13 +363,13 @@
           </div>
           <div class="arch-connector"><span>HTTP · SSE · window.relayDesktop</span></div>
           <div class="arch-node server">
-            <span class="arch-tag">本地控制面</span>
+            <span class="arch-tag">本机控制面</span>
             <strong>Fastify 5 + SQLite WAL</strong>
             <small>127.0.0.1:4080 · REST API · MCP · 工具网关</small>
           </div>
           <div class="arch-branches">
             <div class="arch-node small"><strong>隔离 worktree</strong><small>PI / DSH / OpenCode</small></div>
-            <div class="arch-node small"><strong>真实模型</strong><small>HTTP / OpenCode Go</small></div>
+            <div class="arch-node small"><strong>模型接口</strong><small>HTTP / OpenCode Go</small></div>
             <div class="arch-node small"><strong>本机工具</strong><small>Git · 终端 · 浏览器 · SSH</small></div>
           </div>
         </div>
@@ -309,14 +392,14 @@
       <div class="container">
         <div class="section-head reveal">
           <p class="kicker">快速开始</p>
-          <h2>三种方式，马上用起来。</h2>
+          <h2>三步之内跑起来。</h2>
         </div>
         <div class="start-grid">
           <article class="start-card reveal">
-            <div class="start-head"><span class="num">1</span><h3>下载桌面版</h3></div>
-            <p>从 GitHub Releases 下载 Windows x64 便携 ZIP 或 NSIS 安装包，解压/安装后双击 <code>Matrix Agent.exe</code>。内置 Node 与 <code>matrix</code> CLI。</p>
+            <div class="start-head"><span class="num">1</span><h3>下载 Windows 版</h3></div>
+            <p>从 GitHub Releases 拿 Windows x64 便携 ZIP 或 NSIS 安装包。便携版解压到可写目录，双击 <code>Matrix Agent.exe</code>，不需要系统预装 Node.js。</p>
             <a class="btn btn-primary" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">前往 Releases</a>
-            <p class="fine">需 WebView2 Runtime（Win11 自带）与本机 Git；外部引擎与模型不内置，请按需配置。</p>
+            <p class="fine">需要 WebView2 Runtime（Win11 自带）与本机 Git。外部引擎和模型需要自己准备。</p>
           </article>
 
           <article class="start-card reveal">
@@ -332,15 +415,15 @@ npm start   <span class="c"># http://127.0.0.1:4080</span></pre>
           </article>
 
           <article class="start-card reveal">
-            <div class="start-head"><span class="num">3</span><h3>本地打包桌面版</h3></div>
+            <div class="start-head"><span class="num">3</span><h3>本地打包与 CLI</h3></div>
             <div class="code-block">
               <button class="copy-btn" type="button" data-copy="#cmd-build" aria-label="复制命令">复制</button>
-              <pre id="cmd-build"><span class="c"># 需 Rust 稳定版（cargo）与 WebView2</span>
+              <pre id="cmd-build"><span class="c"># 需要稳定版 Rust 与 WebView2</span>
 npm run desktop:portable  <span class="c"># 便携 ZIP</span>
 npm run desktop:build     <span class="c"># NSIS 安装包</span>
 node bin/matrix.mjs --help</pre>
             </div>
-            <p class="fine">推送到 <code>main</code> 或 <code>v*</code> tag 时，GitHub Actions 自动在 Windows runner 上打包并上传产物。</p>
+            <p class="fine">推送到 <code>main</code> 会触发 Windows 自动打包；推 <code>v*</code> tag 会自动发布 GitHub Release。</p>
           </article>
         </div>
       </div>
@@ -350,14 +433,14 @@ node bin/matrix.mjs --help</pre>
     <section class="section" id="docs">
       <div class="container">
         <div class="section-head reveal">
-          <p class="kicker">文档与资源</p>
-          <h2>想深入了解？从这里开始。</h2>
+          <p class="kicker">继续看</p>
+          <h2>文档都在仓库里，不藏。</h2>
         </div>
         <div class="doc-grid">
           <a class="doc-card reveal" href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_RELEASE.zh-CN.md" target="_blank" rel="noopener">
             <span class="doc-badge">用户指南</span>
-            <h3>Matrix Studio 0.2.0 候选版用户指南</h3>
-            <p>完整能力、界面与版本说明。</p>
+            <h3>0.2.0 候选版用户指南</h3>
+            <p>完整能力、界面和版本边界。</p>
             <span class="doc-arrow">阅读 →</span>
           </a>
           <a class="doc-card reveal" href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_QUICKSTART.zh-CN.md" target="_blank" rel="noopener">
@@ -386,13 +469,13 @@ node bin/matrix.mjs --help</pre>
     <section class="cta-band">
       <div class="container cta-inner reveal">
         <div>
-          <p class="kicker light">开始使用</p>
-          <h2>准备好接入你的第一个仓库了吗？</h2>
-          <p>克隆源码、阅读文档，或直接下载 Windows 桌面版。</p>
+          <p class="kicker light">自己试一遍</p>
+          <h2>信不过宣传，就拉下来自己跑。</h2>
+          <p>源码、测试、打包脚本和设计文档都在仓库里。当前是 0.2.0 候选版，欢迎拿真实仓库试用并挑毛病。</p>
         </div>
         <div class="cta-actions">
-          <a class="btn btn-mint btn-lg" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">查看 GitHub 仓库</a>
-          <a class="btn btn-outline-light btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">下载桌面版</a>
+          <a class="btn btn-mint btn-lg" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">查看源码</a>
+          <a class="btn btn-outline-light btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">下载 Windows 版</a>
         </div>
       </div>
     </section>
@@ -404,10 +487,10 @@ node bin/matrix.mjs --help</pre>
         <img src="assets/mark.svg" width="26" height="26" alt="" />
         <span><b>Matrix Agent</b> · Matrix Studio 0.2.0 候选版</span>
       </div>
-      <p class="footer-note">本地优先 · 真实执行 · 可核验交付。外部 CLI/模型不内置，凭据与代码由你掌控。</p>
+      <p class="footer-note">本地运行 · 源码公开 · 外部引擎与模型自备 · 安装包默认未签名</p>
       <div class="footer-links">
         <a href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/TAURI_DESKTOP.md" target="_blank" rel="noopener">Tauri 桌面壳</a>
+        <a href="https://github.com/h995466039/Matrix-Agent/blob/main/README.md" target="_blank" rel="noopener">README</a>
         <a href="#top">回到顶部 ↑</a>
       </div>
     </div>

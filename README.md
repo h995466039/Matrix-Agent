@@ -1,128 +1,122 @@
 <p align="center">
-  <img src="frontend/public/matrix-agent-mark.svg" width="88" height="88" alt="Matrix Agent" />
+  <img src="frontend/public/matrix-agent-mark.svg" width="76" height="76" alt="Matrix Agent" />
 </p>
 
 <h1 align="center">Matrix Agent / Matrix Studio</h1>
 
 <p align="center">
-  本地优先的多项目 AI 协作工作台 —— 把真实模型、多 Agent、隔离 worktree 与可核验交付放进同一个桌面应用。
+  <strong>先只读规划，授权后在隔离 worktree 里干活，交付拿得出文件证据。</strong><br />
+  Windows x64 桌面应用 · 0.2.0 候选版 · 源码公开
 </p>
 
-<p align="center">
-  <strong>当前版本：0.2.0 候选版</strong> · Windows x64 优先 · Tauri 2 桌面壳 · Node.js 24.9+ · SQLite WAL
-</p>
+Matrix Agent 是一个跑在本机的多仓库 AI 编程工作台。它不训练模型，也不要求你把仓库交给某个云端 Agent：你可以接自己的 OpenAI 协议接口、本机 OpenCode Go，或者让 PI / DSH / OpenCode v2 这类本地工程引擎来干活。
+
+它和大多数 coding agent 最不一样的地方是**不直接动你的主仓库**。动手前先只读规划，等你授权后才进入独立的 linked worktree 执行；做完给出 Diff、测试结果和完整文件证据，不满意可以返工，签收只冻结交付记录——**不会替你合并、推送或发布**。
+
+介绍页：https://h995466039.github.io/Matrix-Agent/
 
 ---
 
-## 项目简介
+## 为什么不是又一个 Agent 壳
 
-Matrix Studio（桌面程序名 **Matrix Agent**）是一个本地优先的多项目、多仓库、多 Agent AI 协作工作台。
+单仓库、单模型、直接在工作区里改，这是现在大多数 coding agent 的默认姿势。拿它修个小 bug 没问题，但一旦涉及几个互相依赖的仓库、需要给别人一个能复查的交代，或者你只是想让不同引擎各自试试，就会开始别扭。
 
-接入本机 Git 仓库后，你可以：
+Matrix Agent 针对的就是这几个别扭的地方：
 
-- 用**真实模型**对话：支持 OpenAI 兼容（Chat Completions）与 OpenAI Responses 双协议、本机 OpenCode Go、多模态图片与文本/代码附件；
-- 让本机 **PI / DSH / OpenCode v2** 等工程引擎先**只读规划**，经你授权后在**隔离 worktree** 中修改代码，并留下完整文件证据；
-- 通过审批门、会话权限、返工与签收管理交付；**签收只冻结交付记录，不会自动合并或推送**；
-- 在同一个工作台里使用编辑器与 LSP、终端、内嵌浏览器、SSH、Git/Forge、自动化、MCP、技能与插件市场；
-- 通过 **Tauri 2** 打包为 Windows 便携 ZIP 或 NSIS 安装包，内置 Node 运行时与 `matrix` CLI，无需系统预装 Node.js。
+| | 常见做法 | Matrix Agent |
+|---|---|---|
+| 动手之前 | 直接开始改文件 | 先只读规划，你点授权后才进入写阶段 |
+| 改在哪里 | 主工作区，改完靠 `git diff` 兜底 | 每次执行落在独立 linked worktree；缺失就失败，不偷偷回退主工作树 |
+| 做完给什么 | 一段聊天总结 | 交付修订、Diff、测试结果、完整文件证据、决定记录 |
+| 谁合并推送 | 有些工具会顺手 commit / push | 签收只冻结本地交付；合并、推送、建 PR 都由你显式确认 |
+| 仓库范围 | 通常一次一个仓库 | 可登记多个项目，一个会话可带多个成员仓库，协作空间按成员校验工具权限 |
+| 模型与引擎 | 绑定某个模型或某个 CLI | PI / DSH / OpenCode v2、OpenAI Chat Completions / Responses、OpenCode Go 都能接 |
+| 数据在哪 | 云端账号或本地混杂 | 本机 `127.0.0.1:4080` + SQLite；便携包自带 Node 与 CLI，数据可以跟着解压目录走 |
 
-> 本项目当前为 **0.2.0 候选版**，面向试用开发者。不是全功能正式版，暂不承诺代码签名、全部功能可用或所有引擎/供应商组合。
+## 它怎么工作
 
-## 核心能力
+1. **只读规划**  
+   PI / DSH / OpenCode v2 在只读隔离下分析仓库，给出修改方案。这一步不会修改源仓；OpenCode v2 只读策略会拒绝 `edit` / `shell`，只允许 `read` / `grep` / `glob` / `list`。
+2. **你决定是否授权**  
+   在计划页看步骤、范围和验收方式。不点授权，就不会进入执行阶段。
+3. **在隔离 worktree 里执行**  
+   真正的修改发生在独立 linked worktree。测试真实运行，失败就如实记录；空间可以开启 `treeMode=space`，让每个空间拥有自己的工作树。
+4. **返工或签收**  
+   交付可以按修订版本请求返工。签收冻结的是当前交付修订和证据，不会碰你的远程仓库。
 
-### 对话与模型
+几个刻意为之的硬边界：
 
-- 自定义 HTTP 供应商：`openai-compatible`（Chat Completions）与 `openai-responses`（Responses）双协议，统一通过 `GET /models` 做连接测试、模型探测与导入。
-- 本机 OpenCode Go 路径与自定义模型推理强度（`low` / `medium` / `high`）。
-- 流式回复、生成中排队编辑、**暂停/继续/停止/steer**、`ArrowUp` 召回、对话分支与编辑并重发。
-- 多模态输入：PNG/JPEG/WebP 粘贴/拖拽/选择上传、待发送缩略图、图片查看与标注（图钉/方框/说明 → 标注 PNG 加入草稿）、多轮图片历史上下文；受控文本/代码附件内联（单文件 ≤128 KiB，单轮总计 ≤256 KiB）。
-- `@` 项目文件引用、`/` 命令与技能绑定。
-- 对话级与全局默认会话权限：询问批准 / 接受编辑 / 替我批准 / 完全访问；AI 工具审批支持时间线卡片与 `Ctrl+I` 跨会话待处理面板，所有工具调用写入脱敏审计记录。
-- 桌面后台通知、活动任务关闭保护、浅色/深色/跟随系统主题。
+- **签收不等于合并**：没有自动 push、merge 或建 Issue，PR/MR 只在确认弹层里显式确认后才通过系统 `gh` / `glab` 创建。
+- **计划不会静默降级**：要求的 worktree 不存在或失效时直接失败，不会回退到主工作树凑合执行。
+- **失败不会伪装成成功**：模型或引擎报错就显示失败原因，不会用演示文本兜底。
+- **密钥不进仓库也不进数据库**：HTTP 供应商外部密钥通过 `env:MATRIX_STUDIO_KEY_<NAME>` 引用，页面不接收明文密钥；Orca 导入同样只生成环境变量引用。
 
-### 工程任务与交付证据
+## 主要功能
 
-- **只读规划 → 审阅并授权 → 隔离 worktree 执行 → 评审 Diff 与文件证据 → 返工/签收**。
-- 真实交付物与文件证据；返工生成新的交付版本；签收只冻结本地交付记录。
-- 支持空间独立 worktree（`treeMode=space`）与回复会话 `fork`。
-- Git 保护：脏工作区切换分支拦截、分支比较、本地 linked worktree 管理、行内 Diff 批注、Review 汇总与本地交接包。
-- Forge：检测系统 `gh` / `glab`，只读查看 Issue 与 CI/Checks 状态；在确认弹层显式确认后创建 GitHub PR / GitLab MR（不自动 commit/push/merge）。
+**对话与模型**
+- OpenAI 兼容 Chat Completions（`openai-compatible`）与 OpenAI Responses（`openai-responses`）双协议；连接测试、模型探测、导入统一走 `GET /models`。
+- 本机 OpenCode Go 路径；自定义模型支持 `low` / `medium` / `high` 推理强度。
+- 流式回复、生成中排队编辑、暂停/继续/停止/steer；对话分支与编辑并重发。
+- 图片粘贴/拖拽/查看/标注（标注 PNG 可加入草稿），多轮图片历史；文本/代码附件内联（单文件 ≤128 KiB，单轮 ≤256 KiB）。
+- 会话级权限：询问批准 / 接受编辑 / 替我批准 / 完全访问，可在时间线或 `Ctrl+I` 跨会话面板审批；工具调用写入脱敏审计记录。
 
-### 多 Agent 协作
+**多仓库与多 Agent**
+- 登记多个本地 Git 项目；会话可包含多个成员项目，工具按成员范围校验。
+- Agent Runtime 目录：PI、DSH、OpenCode、Claude、Codex、Gemini 与自定义 CLI；Agent Session 支持 chat / terminal 双形态、消息排队/steer、等待/停止/重启。
+- Workspace 1:N 受控工作树、Fleet 舰队总览、Collab 的 Run / Task / Message / Dispatch / Worker / Gate 协作闭环，支持 Bot 分组与自定义协作协调者。
 
-- Agent Runtime 目录：PI、DSH、OpenCode、Claude、Codex、Gemini 与自定义 CLI 探测、模型与 Profile。
-- 一等 Agent Session：chat / terminal 双形态、消息幂等/排队/steer、等待/停止/重启、独立 Session Control Token。
-- Workspace 1:N 受控工作树、Fleet 舰队总览、Collab Run / Task / Message / Dispatch / Worker / Gate 协作闭环。
-- Bot 分组、自定义协作协调者、Agent/Bot 档案请求答复写入真实会话。
+**工作台**
+- Monaco 编辑器，外部 LSP 接入 Python / Java / Go / Rust / TypeScript / JavaScript（需本机安装对应语言服务器）。
+- 真实 ConPTY/POSIX PTY 终端 + xterm；可在受控 linked worktree 中启动。
+- 内嵌 Edge/Chrome 浏览器（CDP）：多标签、持久 Profile、Console/Network、页面元素摘录，Agent 也能通过 `studio_browser_*` 工具真实操作它。
+- SSH 工作台：基于系统 OpenSSH，严格 `known_hosts`，支持远程终端、文件、Git worktree 与端口转发。
+- 测试与调试面板：识别 `npm test` / `pytest` / `go test` / `cargo test`，内置 Node Inspector (CDP) 断点、单步、调用栈与表达式求值。
+- Git 保护：脏工作区切换分支拦截、分支比较、受控 linked worktree 管理、行内 Diff 批注、Review 汇总与本地交接包。
+- QuickSwitch（`Ctrl+K`）搜索会话、项目、模型/角色、技能、自动化与协作空间。
 
-### 工作台工具
+**自动化与扩展**
+- Workflow / Automation：内置周期与自定义 RFC 5545 `RRULE`（IANA 时区、跨 DST），支持真实预检、失败事件与固定退避重试。
+- 真实 MCP 客户端：stdio 与 HTTP（JSON/SSE），`initialize` / `tools/list` / `tools/call`、资源读取与提示词获取，带会话池与进程树清理。
+- 本地声明式插件市场、技能库；从 Orca 只读导入项目、供应商、MCP、SSH、技能、Bot 与自动化（导入项默认停用）。
+- 62 个 `studio_*` 会话工具，覆盖项目/空间/会话、文件、Git、worktree、命令、终端、浏览器、SSH 与 Forge。
 
-| 能力 | 说明 |
-|---|---|
-| 编辑器 | Monaco 工作区编辑器：文件树、多标签、冲突处理、TS/JSON/CSS 诊断/补全/转到定义/格式化 |
-| 外部 LSP | 按本机已安装服务器提供 Python / Java / Go / Rust / TypeScript / JavaScript 诊断、补全、悬停、转到定义 |
-| 终端 | 真实 ConPTY/POSIX PTY + xterm，可在受控 linked worktree 中运行 |
-| 内嵌浏览器 | 基于系统 Edge/Chrome CDP，多标签、持久隔离 Profile、元素摘录、Console/Network、截图/标注/下载/设备等动作，严格 URL/SSRF 策略 |
-| 托管 Chromium | 可选下载并校验固定版本 Chrome for Testing 运行时（manifest 校验 size/SHA-256），支持缓存/内置/镜像/本地 archive |
-| SSH 工作台 | 系统 OpenSSH，严格 `known_hosts`、远程终端/文件/Git worktree/端口转发，不支持保存密码 |
-| 测试与调试 | 自动识别 npm test / pytest / go test / cargo test 与自定义命令；内置 Node Inspector (CDP) 调试面板（暂停/单步/断点/调用栈/求值） |
-| QuickSwitch | `Ctrl+K` 搜索会话、项目、角色/模型、技能、编排、自动化与协作空间 |
-
-### 自动化与扩展
-
-- Workflow / Automation：手动、工作日、每天、每周、每小时与自定义 RFC 5545 `RRULE`（IANA 时区、DST）；真实预检命令、失败事件与固定退避重试；定时调度可选开启。
-- 技能库、本地声明式插件市场（6 个内置插件，不下载/执行远程代码）。
-- 真实 MCP 客户端：stdio 与 HTTP（JSON/SSE）传输，`initialize` / `tools/list` / `tools/call`，资源读取与提示词获取，会话池、超时与进程树清理。
-- Orca 迁移：只读扫描本机 Orca profile 与 OpenCode 配置，导入项目、供应商、MCP 服务器、SSH 目标、技能、Bot 与自动化（明文密钥不会导入或保存）。
-- `studio_*` 会话工具：62 个受控工具覆盖项目/空间/会话、文件、Git/worktree、命令、终端、Workflow/Automation、Browser、SSH 与 Forge。
-
-### 桌面与分发
-
-- Tauri 2 Windows 桌面壳，启动时托管本地 Fastify 后端子进程并托管退出清理。
+**桌面与 CLI**
+- Tauri 2 Windows 桌面壳，启动时托管本地 Fastify 后端子进程，退出时清理进程树。
 - 便携 ZIP（`npm run desktop:portable`）与 NSIS 安装包（`npm run desktop:build`）。
-- 随包内置 Node 运行时、前后端产物与零新增依赖的 `matrix` CLI；根目录 `matrix.cmd` 不依赖系统 Node、不修改全局 PATH。
-- 可选 Authenticode 签名管线（`MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`），未配置证书时输出未签名包。
+- 包内自带 Node 运行时与 `matrix` CLI；`matrix.cmd` 不需要系统 Node，也不改全局 PATH。
+- GitHub Actions 在 `windows-latest` 上自动打包；推 `v*` tag 自动创建 Release。
 
-## 技术栈
+## 适合谁，不适合谁
 
-- **桌面壳**：Tauri 2 · Rust（Cargo.lock 要求 rustc ≥ 1.94）· WebView2
-- **后端**：Node.js ≥ 24.9.0 · TypeScript · Fastify 5 · `node:sqlite`（WAL）· `node-pty`
-- **前端**：React 19 · Vite 8 · Monaco Editor · xterm.js
-- **CLI**：`bin/matrix.mjs` / `cli/`（零新增运行时依赖，仅调用现有 REST API）
-- **存储**：本机 SQLite（`data/relay.db`）与文件产物；默认控制面仅监听 `127.0.0.1:4080`
-- **CI / 发布**：GitHub Actions（CI、Windows 桌面打包、可选 GitHub Pages 介绍页）· Dependabot
+**可能适合你，如果：**
+- 你同时维护几个有依赖关系的仓库，需要 Agent 看清跨仓影响面。
+- 你愿意让 Agent 改代码，但不想让它直接改主工作区，更不想它顺手 commit / push。
+- 你需要一份能复查的交付记录：改了什么、跑过什么测试、哪些没验证、谁在什么时候签收。
+- 你本机已经装了 PI / DSH / OpenCode，或者有自己的 OpenAI 兼容服务，不想被一个模型或一家厂商锁死。
+- 你在 Windows 上工作，想要一个解压即用、数据留在本机的桌面应用。
 
-## 项目结构
-
-```text
-.
-├─ backend/                 Node.js 控制面（Fastify + SQLite + Studio 领域服务）
-├─ frontend/                React 控制台（Studio UI、Orca 风格壳层、工作台）
-├─ cli/  bin/               `matrix` CLI
-├─ src-tauri/               Tauri 2 桌面壳（Rust）与打包配置
-├─ scripts/                 启动、构建、暂存、便携打包、Chromium 校验等脚本
-├─ tests/                   CLI / UI / E2E / harness / 场景测试
-├─ docs/                    产品、架构、接口、CLI、构建与验收文档
-├─ site/                    GitHub Pages 静态介绍页
-├─ .github/workflows/       CI / Desktop Release / Pages 工作流
-└─ artifacts/               本地构建与验收输出（默认被 Git 忽略）
-```
+**大概不适合你，如果：**
+- 你只想要一个网页聊天框或移动端 App（这个项目明确不做移动端）。
+- 你希望开箱即用、不配置模型也不安装任何外部引擎——当前没有免费内置真实模型，PI / DSH / OpenCode 等 CLI 也不随包提供。
+- 你想让 Agent 全自动跑完并自动合并发布，不需要人工审批。
+- 你需要强隔离的 OS 沙箱：本机的命令、终端、SSH 与浏览器工具受权限和审批控制，但不是系统级沙箱。
 
 ## 快速开始
 
-### 环境要求
+**环境要求**：Node.js `>= 24.9.0`（使用内置 `node:sqlite`）、支持 `git worktree` 的 Git。桌面打包额外需要稳定版 Rust（`Cargo.lock` 当前要求 `rustc >= 1.94`）、Windows 10/11 与 WebView2 Runtime。
 
-- Node.js `>= 24.9.0`（使用内置 `node:sqlite`）
-- Git（支持 `git worktree`）
-- 桌面打包额外需要：Rust 稳定版（`cargo`）与 Windows WebView2 Runtime；Windows 10/11
-- 外部工程引擎（PI / DSH / OpenCode 等）**不随包内置**，需按需自行安装并登录；没有免费内置真实模型
+### 直接下载桌面版
 
-### 源码运行
+从 [Releases](https://github.com/h995466039/Matrix-Agent/releases) 下载 Windows x64 便携 ZIP 或 NSIS 安装包。便携版解压到可写目录后双击 `Matrix Agent.exe` 即可，不需要系统预装 Node.js。
+
+首次启动不会给你演示回复。默认会把本机 Magpie OpenCode Go 代理（`http://127.0.0.1:3425/v1`）登记为一个目标；也可以在「设置 → 供应商」接入你自己的 OpenAI 协议服务，或让本机已登录的 OpenCode 作为模型入口。
+
+### 从源码运行
 
 ```bash
 npm install
-npm run setup       # 安装 backend / frontend 依赖
-npm start           # 首次启动自动构建，访问 http://127.0.0.1:4080
+npm run setup          # 安装 backend / frontend 依赖
+npm start              # 首次启动自动构建，访问 http://127.0.0.1:4080
 ```
 
 开发模式（后端 4080 + Vite 5173）：
@@ -131,72 +125,75 @@ npm start           # 首次启动自动构建，访问 http://127.0.0.1:4080
 npm run dev
 ```
 
-其他常用脚本：
+### 打包桌面版
 
 ```bash
-npm run build              # 构建前后端
-npm run typecheck          # 前后端类型检查
-npm test                   # 后端测试 + 前端单测/类型检查/lint
-npm run test:cli           # matrix CLI 测试
-npm run test:acceptance    # HTTP + Playwright 验收（首次需安装 Chromium）
-node bin/matrix.mjs --help # matrix CLI 用法
-```
-
-### 桌面版打包
-
-```bash
-npm run desktop:portable   # 便携 ZIP → artifacts/desktop/Matrix-Agent_<version>_x64-portable.zip
+npm run desktop:portable   # 便携 ZIP → artifacts/desktop/
 npm run desktop:build      # NSIS 安装包 → src-tauri/target/release/bundle/nsis/
 ```
 
-- GitHub Actions 工作流 `.github/workflows/desktop-release.yml`：推送到 `main`、推 `v*` tag 或手动触发时，在 `windows-latest` 上自动产出便携 ZIP + `.sha256` + `.manifest.json` 与 NSIS 安装包；推 `v*` tag 时自动创建 GitHub Release。
-- 本地首次构建 Rust 依赖耗时较长；CI 使用 `Swatinem/rust-cache` 加速。
+当前本机没有代码签名证书，默认输出未签名包。打包脚本已支持通过 `MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`（+ `MATRIX_SIGN_PFX_PASSWORD`）执行 Authenticode 签名。
 
-### 首次启动与模型配置
+### matrix CLI
 
-- 全新数据目录不会预置演示回复或演示角色；默认种子化本机 Magpie OpenCode Go 代理目标（`http://127.0.0.1:3425/v1` / `opencode-go/deepseek-v4.1-flash`），也可在「设置 → 供应商」接入自己的 OpenAI 协议服务。
-- 外部 HTTPS 供应商凭据通过 `env:MATRIX_STUDIO_KEY_<NAME>` 与 `MATRIX_STUDIO_URL_<NAME>` 环境变量引用，不写入仓库；页面不接收、不保存明文密钥。
-- 仅测试/演示时可显式设置 `RELAY_STUDIO_DEMO_CATALOG=1` 启用 fixture 演示目录。
+```bash
+node bin/matrix.mjs --help
+```
 
-## 当前版本边界
+零新增运行时依赖，只调用现有 REST API。支持会话、工程任务、审批、`session-permission`、`tool-approvals`、`agents`、`fleet`、`collab`、`browser` 等子命令；详细用法见 [CLI 文档](docs/STUDIO_CLI.zh-CN.md)。便携包根目录的 `matrix.cmd` 会自动使用包内 Node 与 CLI。
 
-- **不做移动端**：仅维护桌面端（Windows 优先）与本地控制面；不做移动端 App、专用页面或移动端适配验收。
-- 外部 CLI/引擎不内置；OpenCode Go 与云端模型消耗本人账号额度，附件正文会发往所选上游。
-- `matrix` CLI 提供的工程/协作/浏览器命令与桌面端共享同一套 REST API；部分仅桌面工作台提供的能力（如 Forge、QuickSwitch、SSH 远程任务）未全部进入 CLI。
-- 本地命令、终端、SSH、浏览器与 Forge **不是 OS 沙箱**；`full_access` 仅跳过当前会话工具审批，不扩大工具目录或 operator 管理接口。
-- 定时调度与重试依赖应用运行时；应用关闭期间不会触发。
-- SSH 远程任务执行入口独立于本地 Studio 任务调度器，尚未合并进本地审批/预算调度链路。
-- 当前安装包默认未做 Authenticode 签名，Windows SmartScreen 可能提示；请从可信来源获取并核对 SHA-256。
-- 当前为 0.2.0 候选版，升级前请退出旧实例并备份完整 `data/`。
+### 测试
 
-## 文档索引
+```bash
+npm test                 # 后端测试 + 前端单测、类型检查、lint
+npm run test:cli         # matrix CLI 测试
+npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium）
+```
 
-- [Matrix Studio 0.2.0 候选版用户指南](docs/STUDIO_RELEASE.zh-CN.md)
+真实模型与真实引擎相关的冒烟脚本会消耗账号额度或依赖本机环境，不纳入默认确定性测试。
+
+## 当前状态与已知限制
+
+- **0.2.0 候选版**：面向试用开发者，不是全功能正式版；接口和 UI 仍可能调整。
+- **仅桌面端**：不做移动端 App、移动端页面或移动端适配验收。
+- **外部引擎与模型自备**：PI、DSH、OpenCode 等 CLI 不内置；OpenCode Go 与 HTTP 模型按各自账号与上游规则计费。
+- **本地工具不是 OS 沙箱**：`full_access` 只跳过当前会话的工具审批，不扩大工具目录，也不把工具变成系统沙箱。
+- **定时与重试依赖应用运行时**：应用关闭期间不会触发；SSH 远程任务入口独立于本地 Studio 调度器。
+- **未签名**：当前安装包默认未做 Authenticode 签名，Windows SmartScreen 可能提示；请从可信来源下载并核对 SHA-256。
+- 升级前请完全退出旧实例并备份完整的 `data/` 目录。
+
+## 项目结构
+
+```text
+.
+├─ backend/                 Node.js 控制面（Fastify + SQLite + Studio 领域服务）
+├─ frontend/                React 19 控制台（Studio UI、Orca 风格壳层）
+├─ cli/  bin/               matrix CLI
+├─ src-tauri/               Tauri 2 桌面壳（Rust）
+├─ scripts/                 启动、构建、资源暂存、便携打包、Chromium 校验
+├─ tests/                   CLI / UI / E2E / harness / 场景测试
+├─ docs/                    产品、架构、接口、CLI、构建与验收文档
+├─ site/                    GitHub Pages 介绍页
+├─ .github/workflows/       CI / Desktop Release / Deploy Landing Page
+└─ artifacts/               本地构建与验收输出（默认被 Git 忽略）
+```
+
+技术栈：Tauri 2 · Rust · Node.js 24.9+ · TypeScript · Fastify 5 · `node:sqlite`（WAL）· React 19 · Vite 8 · Monaco · xterm.js。
+
+## 文档
+
+- [0.2.0 候选版用户指南](docs/STUDIO_RELEASE.zh-CN.md)
 - [供应商试用指南（快速上手）](docs/STUDIO_QUICKSTART.zh-CN.md)
-- [Matrix Studio CLI（`matrix`）中文说明](docs/STUDIO_CLI.zh-CN.md)
+- [matrix CLI 中文说明](docs/STUDIO_CLI.zh-CN.md)
 - [便携包校验指南](docs/STUDIO_VERIFY.zh-CN.md)
 - [桌面版打包构建指南](docs/DESKTOP_BUILD.md)
 - [Tauri 桌面壳](docs/TAURI_DESKTOP.md)
-- [多项目多 Agent 协作规格（v31）](docs/SPEC.md)
+- [多项目多 Agent 协作规格](docs/SPEC.md)
 - [架构与扩展点](docs/ARCHITECTURE.md)
 - [后端服务设计](docs/BACKEND_DESIGN.md)
 - [MCP 控制面](docs/MCP_CONTROL_PLANE.md)
 - [DSH Runtime 权限与工作区隔离](docs/DSH_RUNTIME.md)
-- [Matrix Studio 0.2.0 开发者发布素材](docs/STUDIO_LAUNCH.zh-CN.md)
-- [Matrix Studio 完整联调规格](spec.md)
+- [开发者发布素材与演示指引](docs/STUDIO_LAUNCH.zh-CN.md)
+- [完整联调规格](spec.md)
 
-设计与原型文档位于 `docs/design/`。
-
-## 介绍页（GitHub Pages）
-
-静态介绍页源码位于 [`site/`](site/)，入口为 `site/index.html`，可直接用浏览器打开预览，或运行：
-
-```bash
-npx serve site
-```
-
-`.github/workflows/pages.yml` 会在 `site/**` 变更推送到 `main` 时尝试部署到 GitHub Pages。**注意**：GitHub Pages 需要公开仓库或付费套餐的私有 Pages 能力；若当前仓库仍为私有且未开通 Pages，工作流会跳过部署并给出提示，而不是失败。
-
----
-
-<p align="center">Matrix Agent / Matrix Studio · 本地优先 · 真实执行 · 可核验交付</p>
+设计与原型文档在 `docs/design/`。介绍页源码在 [`site/`](site/)，线上地址：https://h995466039.github.io/Matrix-Agent/
