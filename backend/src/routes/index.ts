@@ -18,6 +18,7 @@ import { registerAttachmentRoutes } from './attachments.js'
 import { registerStudioRoutes } from '../studio/routes.js'
 import { registerStudioCatalogAdminRoutes } from '../studio/catalog-admin.js'
 import { registerStudioSpaceRoutes } from '../studio/spaces.js'
+import { registerStudioGroupRoutes } from '../studio/group-chat.js'
 import { registerStudioToolsRoutes } from '../studio/tools.js'
 import { registerStudioTerminalRoutes } from '../studio/terminal-routes.js'
 import { registerStudioBrowserRoutes } from '../studio/browser-routes.js'
@@ -69,6 +70,7 @@ export async function registerRoutes(
   registerStudioRoutes(app, services, API_PREFIX)
   registerStudioCatalogAdminRoutes(app, services, API_PREFIX)
   registerStudioSpaceRoutes(app, services, API_PREFIX)
+  registerStudioGroupRoutes(app, services, API_PREFIX)
   registerStudioToolsRoutes(app, services, API_PREFIX)
   registerStudioTerminalRoutes(app, services, API_PREFIX)
   registerStudioBrowserRoutes(app, services, API_PREFIX)

@@ -4025,3 +4025,19 @@ body :is(.dt-project,.ot-branch,.project-context,.pp-tools) select:not([multiple
   outline: 2px solid color-mix(in srgb, var(--fg) 42%, transparent);
   outline-offset: -2px;
 }
+
+
+/* Multi-repo collaboration coordinator selector. */
+.studio-coordinator-field small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.studio-coordinator-field select {
+  max-width: 460px;
+}
+.studio-space-coordinator-info {
+  margin-top: 14px;
+}

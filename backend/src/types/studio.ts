@@ -280,6 +280,11 @@ export interface StudioReplyReceipt extends StudioReceiptBase {
   generationId: string
   state: 'queued'
   effectiveTiming: 'immediate'
+  /** Present when this reply was submitted into an Orca-style Bot group room. */
+  group?: {
+    roomId: string
+    memberIds: string[]
+  }
 }
 
 export interface StudioTaskReceipt extends StudioReceiptBase {
@@ -350,6 +355,37 @@ export interface StudioPlanScope {
   steps: StudioPlanScopeStep[]
 }
 
+export interface StudioGroupMemberView {
+  profileId: string
+  name: string
+  bio: string
+  enabled: boolean
+  /** Current enabled target key for this member Bot, or null when unavailable. */
+  target: StudioTargetKey | null
+}
+
+export interface StudioGroupView {
+  conversationId: string
+  name: string
+  version: number
+  members: StudioGroupMemberView[]
+  maxHops: number
+}
+
+export interface StudioGroupSummary {
+  conversationId: string
+  name: string
+  memberNames: string[]
+}
+
+export interface StudioGroupRoomItem extends StudioGroupView {
+  title: string
+  state: string
+  conversationRevision: number
+  createdAt: string
+  updatedAt: string
+}
+
 export interface StudioView {
   protocol: 1
   activeGeneration: StudioGeneration | null
@@ -370,6 +406,8 @@ export interface StudioView {
     reason: string
   }>
   planScope: StudioPlanScope | null
+  /** Present for Orca-style Bot group rooms. */
+  group?: StudioGroupView | null
 }
 
 export interface StudioConversationSummary {
@@ -380,4 +418,6 @@ export interface StudioConversationSummary {
   projectCodes: string[]
   activeGenerationId: string | null
   pendingReasons: string[]
+  /** Present for Orca-style Bot group rooms. */
+  group?: StudioGroupSummary | null
 }

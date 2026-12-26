@@ -34,7 +34,7 @@ export interface StarPanoramaProps {
   nodes: PanoramaNode[]
   bridge: PanoramaBridge
   gate: PanoramaGate
-  coordinator: { status: string; detail: string }
+  coordinator: { status: string; detail: string; name?: string }
   live: boolean
   /** Changes when the session or live state changes so the fork entrance replays. */
   motionKey?: string
@@ -558,12 +558,12 @@ export default function StarPanorama({
             className="mx-button mx-end mx-lead"
             aria-pressed={selectedKey === 'lead'}
             onClick={() => onSelect('lead')}
-            title="查看协调员 Matrix 详情"
+            title={`查看协调员 ${coordinator.name || 'Matrix'} 详情`}
           >
             <MatrixMedal />
             <span className="mx-label">
               <b>
-                协调员 <span>Matrix</span>
+                协调员 <span>{coordinator.name || 'Matrix'}</span>
               </b>
               <small>{coordinator.status}</small>
             </span>

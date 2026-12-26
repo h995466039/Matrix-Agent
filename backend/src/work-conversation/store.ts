@@ -49,6 +49,9 @@ export interface MemberRow {
   state: string
   created_at: string
   updated_at: string
+  target_kind?: string | null
+  target_id?: string | null
+  target_version?: number | bigint | null
   project_code?: string
   project_name?: string
 }
@@ -195,6 +198,14 @@ export function mapMember(row: MemberRow): ConversationMember {
     displayName: row.display_name,
     roleLabel: row.role_label,
     state: row.state,
+    target:
+      row.target_kind && row.target_id
+        ? {
+            kind: row.target_kind as NonNullable<ConversationMember['target']>['kind'],
+            id: row.target_id,
+            version: Number(row.target_version ?? 1),
+          }
+        : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

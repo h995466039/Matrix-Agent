@@ -30,6 +30,7 @@ import { formatShortTime, isDraftKey, targetKeyOf } from '../types'
 import { collectPending, pendingTotal } from './pending'
 import { animateNavList, NAV_MOTION_EASE, prefersReducedMotion } from './motion'
 import DirectorySheet, { type NavDirectoryRequest } from './DirectorySheet'
+import GroupChatDialog from './GroupChatDialog'
 import {
   SESSION_STATUS_META,
   deriveSessionStatus,
@@ -44,8 +45,9 @@ import {
 
 const FIT_RANK: Record<string, number> = {
   botList: 3,
-  repoList: 4,
-  agentList: 5,
+  groupList: 4,
+  repoList: 5,
+  agentList: 6,
   projects: 7,
 }
 
@@ -81,6 +83,7 @@ function fitSidebarDom(tree: HTMLElement | null, priorityList: string): void {
   }
   const groups = [
     findGroup('botList'),
+    findGroup('groupList'),
     findGroup('repoList'),
     findGroup('projects', ':scope > .sessions'),
     findGroup('agentList'),
@@ -256,11 +259,13 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const actions = useStudioActions()
 
   const [botsOpen, setBotsOpen] = useState(true)
+  const [groupsOpen, setGroupsOpen] = useState(true)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [sessionsOpen, setSessionsOpen] = useState(true)
   const [agentsOpen, setAgentsOpen] = useState(true)
   const [expandedBots, setExpandedBots] = useState<Set<string>>(() => new Set())
   const [directory, setDirectory] = useState<NavDirectoryRequest | null>(null)
+  const [groupDialog, setGroupDialog] = useState<{ roomId: string | null } | null>(null)
   const treeRef = useRef<HTMLDivElement | null>(null)
   const rootRef = useRef<HTMLElement | null>(null)
   const priorityListRef = useRef('')
@@ -293,6 +298,15 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
 
   const bots = useMemo(() => targets.filter((target) => target.kind === 'bot'), [targets])
   const agentTargets = useMemo(() => targets.filter((target) => target.kind === 'agent'), [targets])
+  const groupRooms = useMemo(
+    () =>
+      conversations
+        .filter((item) => Boolean(item.studio?.group))
+        .toSorted((left, right) =>
+          right.conversation.updatedAt.localeCompare(left.conversation.updatedAt),
+        ),
+    [conversations],
+  )
   const filterProject = activeProjectFilter
     ? projects.find((project) => project.code === activeProjectFilter) ?? null
     : null
@@ -500,7 +514,7 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
     return () => {
       for (const animation of animations) animation.cancel()
     }
-  }, [botsOpen, projectsOpen, sessionsOpen, agentsOpen, expandedBots])
+  }, [botsOpen, groupsOpen, projectsOpen, sessionsOpen, agentsOpen, expandedBots])
 
   if (!navOpen) {
     return (
@@ -910,13 +924,15 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                 const threadsId = `threads-${`${bot.kind}-${bot.id}`.replace(/[^a-zA-Z0-9_-]/g, '-')}`
                 const nestedDrafts = tabs.filter((tab) => isDraftKey(tab) && drafts[tab]?.targetKey === key)
                 const nestedConversations = conversations
-                  .filter((item) =>
-                    conversationMatchesTarget(
-                      item,
-                      bot.kind,
-                      bot.id,
-                      projections[item.conversation.id],
-                    ),
+                  .filter(
+                    (item) =>
+                      !item.studio?.group &&
+                      conversationMatchesTarget(
+                        item,
+                        bot.kind,
+                        bot.id,
+                        projections[item.conversation.id],
+                      ),
                   )
                   .toSorted((left, right) =>
                     right.conversation.updatedAt.localeCompare(left.conversation.updatedAt),
@@ -1043,6 +1059,95 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                         )}
                       </div>
                     ) : null}
+                  </div>
+                )
+              })
+            )}
+          </div>
+        ) : null}
+
+        <div className="rail-label group-label">
+          <button
+            type="button"
+            className="icon bot-arrow"
+            aria-expanded={groupsOpen}
+            aria-controls="groupList"
+            aria-label="切换群聊目录"
+            onClick={() => toggleList('groupList', !groupsOpen, () => setGroupsOpen((open) => !open))}
+          >
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="flex"
+            title="Bot 群聊 · 多 Bot 通过 @ 提及协作"
+            onClick={() => setGroupsOpen(true)}
+          >
+            群聊
+          </button>
+          <button
+            type="button"
+            className="icon"
+            data-action="new-group-chat"
+            title="新建 Bot 群聊"
+            aria-label="新建 Bot 群聊"
+            onClick={() => runAndDismiss(() => setGroupDialog({ roomId: null }))}
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
+        </div>
+        {groupsOpen ? (
+          <div id="groupList">
+            {groupRooms.length === 0 ? (
+              <small className="studio-empty">
+                {bots.length === 0 ? '暂无群聊，先创建 Bot' : '暂无群聊，点击 + 创建一个'}
+              </small>
+            ) : (
+              groupRooms.map((item) => {
+                const summary = item.studio?.group
+                if (!summary) return null
+                const id = item.conversation.id
+                const active = activeTab === id
+                const running =
+                  item.activeAttemptCount > 0 ||
+                  Boolean(item.studio?.activeGenerationId) ||
+                  Boolean(projections[id]?.studio?.activeGeneration)
+                return (
+                  <div className="bot-node group-node" key={id} data-group-room={id}>
+                    <div className="bot-row" data-active={active}>
+                      <button
+                        type="button"
+                        className="bot-name group-name flex"
+                        aria-current={active}
+                        title={`${summary.name} · ${summary.memberNames.join('、')}`}
+                        onClick={() =>
+                          runAndDismiss(() => {
+                            void actions.openConversation(id)
+                          })
+                        }
+                      >
+                        <span className="avatar">
+                          <Users size={15} aria-hidden="true" />
+                        </span>
+                        <span className="stack flex">
+                          <b className="ellipsis">{summary.name}</b>
+                          <small className="ellipsis">
+                            {running
+                              ? '运行中'
+                              : summary.memberNames.join('、') || 'Bot 群聊'}
+                          </small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon group-edit"
+                        title={`编辑${summary.name}`}
+                        aria-label={`编辑群聊 ${summary.name}`}
+                        onClick={() => runAndDismiss(() => setGroupDialog({ roomId: id }))}
+                      >
+                        <PenLine size={14} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 )
               })
@@ -1348,6 +1453,13 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
           setDirectory(null)
           onAddProject?.()
         }}
+      />
+    ) : null}
+    {groupDialog ? (
+      <GroupChatDialog
+        key={groupDialog.roomId ?? 'new-group'}
+        roomId={groupDialog.roomId}
+        onClose={() => setGroupDialog(null)}
       />
     ) : null}
     </>

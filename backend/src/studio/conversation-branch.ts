@@ -86,6 +86,7 @@ interface BranchSpaceBinding {
   spaceId: string
   spaceVersion: number
   exchangeDir: string
+  coordinatorJson: string | null
 }
 
 export interface BranchStudioConversationResult {
@@ -495,7 +496,12 @@ function validateSpaceMembersForBranch(
     const kind = typeof target.kind === 'string' ? target.kind : ''
     const id = typeof target.id === 'string' ? target.id : ''
     const version = Number(target.version)
-    if ((kind !== 'agent' && kind !== 'engine') || !id || !Number.isInteger(version) || version <= 0) {
+    if (
+      (kind !== 'agent' && kind !== 'engine' && kind !== 'bot') ||
+      !id ||
+      !Number.isInteger(version) ||
+      version <= 0
+    ) {
       throw unsupported(
         `空间成员项目 ${row.project_id} 的目标配置无效，不能安全复制空间绑定。`,
         `Space member project ${row.project_id} has an invalid target and cannot be copied safely.`,
@@ -522,10 +528,15 @@ function validateSpaceMembersForBranch(
     const routes = Array.isArray(config.routes)
       ? config.routes.filter((route): route is string => typeof route === 'string')
       : []
-    if (routes.length > 0 && !routes.includes('task')) {
+    const requiredRoute = kind === 'bot' ? 'reply' : 'task'
+    if (routes.length > 0 && !routes.includes(requiredRoute)) {
       throw unsupported(
-        `空间成员目标 ${kind}:${id}@${version} 未开放任务路线，不能安全复制空间绑定。`,
-        `Space member target ${kind}:${id}@${version} does not allow the task route; the binding cannot be copied.`,
+        kind === 'bot'
+          ? `空间成员 Bot ${id} 未开放普通回复路线，不能安全复制空间绑定。`
+          : `空间成员目标 ${kind}:${id}@${version} 未开放任务路线，不能安全复制空间绑定。`,
+        kind === 'bot'
+          ? `Space member bot ${id} does not allow the reply route; the binding cannot be copied.`
+          : `Space member target ${kind}:${id}@${version} does not allow the task route; the binding cannot be copied.`,
         { spaceId, projectId: row.project_id, target: { kind, id, version } },
       )
     }
@@ -575,6 +586,7 @@ function resolveSpaceBindingForBranch(
         space_id: string
         space_version: number
         exchange_dir: string
+        coordinator_json?: string | null
       }
     | undefined
   if (!source.space_id && !binding) return null
@@ -600,6 +612,7 @@ function resolveSpaceBindingForBranch(
     spaceId: source.space_id,
     spaceVersion: Number(binding.space_version),
     exchangeDir: space.exchange_dir || binding.exchange_dir,
+    coordinatorJson: binding.coordinator_json ?? null,
   }
 }
 
@@ -954,8 +967,9 @@ export function branchStudioConversation(
 
     const insertMember = db.prepare(
       `INSERT INTO work_conversation_members(
-        id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state,
+        target_kind, target_id, target_version, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     for (const member of members) {
       insertMember.run(
@@ -966,6 +980,9 @@ export function branchStudioConversation(
         member.display_name,
         member.role_label,
         member.state,
+        member.target_kind ?? null,
+        member.target_id ?? null,
+        member.target_version ?? null,
         member.created_at,
         member.updated_at,
       )
@@ -993,9 +1010,17 @@ export function branchStudioConversation(
     if (spaceBinding) {
       db.prepare(
         `INSERT INTO studio_conversation_spaces(
-           conversation_id, space_id, space_version, exchange_dir, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(newId, spaceBinding.spaceId, spaceBinding.spaceVersion, spaceBinding.exchangeDir, now, now)
+           conversation_id, space_id, space_version, exchange_dir, coordinator_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        newId,
+        spaceBinding.spaceId,
+        spaceBinding.spaceVersion,
+        spaceBinding.exchangeDir,
+        spaceBinding.coordinatorJson,
+        now,
+        now,
+      )
     }
 
     const insertItem = db.prepare(

@@ -97,8 +97,12 @@ import {
   reasoningLabel,
 } from '../../reasoning'
 import {
+  AGENT_PROMPT_PRESETS,
   BOT_TEMPLATE_PRESETS,
+  DEFAULT_AGENT_PROMPT_PRESET,
   DEFAULT_BOT_TEMPLATE,
+  agentPromptCategories,
+  agentPromptPreset,
   botTemplateCategories,
   botTemplateLabel,
   botTemplatePreset,
@@ -420,6 +424,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [name, setName] = useState('')
   const [bio, setBio] = useState('')
   const [instructions, setInstructions] = useState('')
+  const [agentPreset, setAgentPreset] = useState('')
   const [harness, setHarness] = useState<StudioProfileHarness>('PI')
   const [permission, setPermission] = useState<StudioAgentPermission>('ask')
   const [template, setTemplate] = useState<StudioBotTemplate>(DEFAULT_BOT_TEMPLATE)
@@ -538,6 +543,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     setName(profile?.name ?? '')
     setBio(profile?.bio ?? '')
     setInstructions(profile?.instructions ?? '')
+    setAgentPreset(profile ? '' : DEFAULT_AGENT_PROMPT_PRESET)
     setHarness(profile?.harness ?? 'PI')
     setPermission(profile?.permission ?? 'ask')
     setTemplate(profile?.template ?? (kind === 'bot' ? DEFAULT_BOT_TEMPLATE : 'blank'))
@@ -559,6 +565,13 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         setBio(preset.bio)
         setInstructions(preset.instructions)
         setTools([...preset.tools])
+      }
+    } else {
+      const preset = agentPromptPreset(DEFAULT_AGENT_PROMPT_PRESET)
+      if (preset) {
+        setAgentPreset(preset.id)
+        setBio(preset.bio)
+        setInstructions(preset.instructions)
       }
     }
     setEditing('new')
@@ -604,6 +617,15 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     if (!preset || preset.id === 'blank') return
     setInstructions(preset.instructions)
     setTools((current) => Array.from(new Set([...current, ...preset.tools])))
+  }
+
+  const applyAgentPromptSelection = (next: string) => {
+    setAgentPreset(next)
+    const preset = agentPromptPreset(next)
+    if (!preset) return
+    const bioMatchesPreset = AGENT_PROMPT_PRESETS.some((item) => item.bio === bio)
+    if (!bio.trim() || bioMatchesPreset) setBio(preset.bio)
+    setInstructions(preset.instructions)
   }
 
   const openEdit = (profile: StudioProfileItem) => {
@@ -694,8 +716,8 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       setFormError(kind === 'bot' ? '简介最多 600 个字符。' : '职责最多 600 个字符。')
       return
     }
-    if (kind === 'bot' && instructionsValue.length > 4000) {
-      setFormError('角色指令最多 4000 个字符。')
+    if (instructionsValue.length > 8000) {
+      setFormError('角色指令最多 8000 个字符。')
       return
     }
     if (kind === 'bot' && tools.includes('write') && !tools.includes('files')) {
@@ -711,7 +733,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         modelId: modelId || null,
         enabled,
         ...(kind === 'agent'
-          ? { harness, permission }
+          ? { harness, permission, instructions: instructionsValue || null }
           : { template, tools, projectIds, instructions: instructionsValue || null }),
       }
       if (editing === 'new') {
@@ -943,6 +965,33 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           </label>
         )}
       </div>
+      {kind === 'agent' ? (
+        <label className="cat-field">
+          <span>提示词模板（参考 Orca 角色预设）</span>
+          <select
+            data-agent-preset
+            value={agentPreset}
+            onChange={(event) => applyAgentPromptSelection(event.target.value)}
+            disabled={busy === 'save'}
+          >
+            <option value="">自定义提示词</option>
+            {agentPromptCategories().map((group) => (
+              <optgroup key={group.category} label={group.category}>
+                {group.presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          <small data-agent-template-hint={agentPromptPreset(agentPreset)?.id ?? 'custom'}>
+            {agentPromptPreset(agentPreset)
+              ? `${agentPromptPreset(agentPreset)!.description} 选择后会填入下方角色指令，可继续编辑。`
+              : '选择模板可快速填入结构化角色提示词，也可以直接在下方编辑自己的角色指令。'}
+          </small>
+        </label>
+      ) : null}
       <label className="cat-field">
         <span>{kind === 'bot' ? '简介' : '职责 / 简介（仅展示）'}</span>
         <textarea
@@ -954,47 +1003,61 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           placeholder={
             kind === 'bot'
               ? '用于列表和详情展示的 Bot 简介（仅展示，不会发送给模型）'
-              : '用于列表和详情展示的 Agent 职责说明（仅展示，不会作为角色指令或系统提示发送）'
+              : '用于列表和详情展示的 Agent 职责说明（仅展示，不会作为角色指令发送）'
           }
           disabled={busy === 'save'}
         />
-        {kind === 'bot' ? (
-          <small>简介仅用于展示，不会作为角色指令发送给模型；角色指令请在下方单独填写。</small>
-        ) : (
-          <small>职责简介仅用于展示，不会写入规划或执行提示词；工程任务由所选引擎按审批与授权范围执行。</small>
-        )}
+        <small>简介仅用于列表和详情展示，不会作为角色指令发送；角色指令请在下方单独填写。</small>
       </label>
-      {kind === 'bot' ? (
-        <div className="cat-field">
-          <span className="between">
-            <span>角色指令（仅 Bot）</span>
-            {editing !== 'new' &&
-            selectedTemplatePreset &&
-            selectedTemplatePreset.id !== 'blank' &&
-            instructions !== selectedTemplatePreset.instructions ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={applyPresetPrompt}
-                disabled={busy === 'save'}
-              >
-                填入模板提示词
-              </button>
-            ) : null}
-          </span>
-          <textarea
-            rows={5}
-            maxLength={4000}
-            value={instructions}
-            onChange={(event) => setInstructions(event.target.value)}
-            placeholder="例如：你是一名严谨的发布审阅助手，请先列出风险，再给出可执行建议。留空保存表示不发送角色指令。"
-            disabled={busy === 'save'}
-          />
-          <small>
-            角色指令会随该 Bot 的模型请求发送给模型，用于限定回复角色、格式或任务重点；不会授予工具、文件、项目或外部服务权限。留空保存会清除已保存的角色指令。{instructions.length}/4000
-          </small>
-        </div>
-      ) : null}
+      <div className="cat-field">
+        <span className="between">
+          <span>{kind === 'bot' ? '角色指令（Bot 提示词）' : '角色指令（Agent 提示词）'}</span>
+          {kind === 'bot' &&
+          editing !== 'new' &&
+          selectedTemplatePreset &&
+          selectedTemplatePreset.id !== 'blank' &&
+          instructions !== selectedTemplatePreset.instructions ? (
+            <button
+              type="button"
+              className="btn"
+              onClick={applyPresetPrompt}
+              disabled={busy === 'save'}
+            >
+              填入模板提示词
+            </button>
+          ) : null}
+          {kind === 'agent' &&
+          agentPromptPreset(agentPreset) &&
+          instructions !== agentPromptPreset(agentPreset)!.instructions ? (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                const preset = agentPromptPreset(agentPreset)
+                if (preset) setInstructions(preset.instructions)
+              }}
+              disabled={busy === 'save'}
+            >
+              填入模板提示词
+            </button>
+          ) : null}
+        </span>
+        <textarea
+          rows={8}
+          maxLength={8000}
+          value={instructions}
+          onChange={(event) => setInstructions(event.target.value)}
+          placeholder="例如：你是一名严谨的发布审阅助手，请先说明角色与目标，再列出工作方式、输出格式和边界。留空保存表示不发送角色指令。"
+          disabled={busy === 'save'}
+        />
+        <small>
+          {kind === 'bot'
+            ? '角色指令会随该 Bot 的模型请求发送给模型，用于限定角色、工作方式、输出格式与任务重点；不会授予工具、文件、项目或外部服务权限。留空保存会清除已保存的角色指令。'
+            : '角色指令会随 Agent 的模型请求和协作分工发送给模型，用于限定角色、工作方式与输出格式；工程任务仍遵循引擎、权限和审批边界，不会因此获得额外工具或访问范围。留空保存会清除已保存的角色指令。'}
+          {' '}
+          {instructions.length}/8000
+        </small>
+      </div>
       <div className="cat-pair">
         <label className="cat-field">
           <span>默认模型</span>
@@ -1118,6 +1181,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       )
     }
     const matchedConversations = conversations.filter((item) => {
+      if (item.studio?.group) return false
       const byIdentity = conversationMatchesTarget(item, profile.kind, profile.id)
       const legacyNameOnly =
         !item.studio?.lastTargetKind && item.studio?.lastTargetName === profile.name
@@ -1376,6 +1440,17 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                         启动命令、参数与工作目录仅作档案展示，不用于 V5 工程执行；实际执行始终使用所选引擎的受管命令与隔离工作树，避免任意命令绕过审批。
                       </small>
                     ) : null}
+                    <div className="pp-line">
+                      <span className="pp-key">角色指令</span>
+                      <div
+                        className="flex"
+                        style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+                      >
+                        {profile.instructions
+                          ? profile.instructions
+                          : '未配置（仅简介，不发送角色指令）'}
+                      </div>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -1415,11 +1490,11 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   </>
                 )}
               </div>
-              {kind === 'bot' ? (
-                <small className="pp-note muted">
-                  角色指令会随该 Bot 的模型请求发送给模型，但不会授予工具、文件、项目或外部服务权限；简介仅用于展示。
-                </small>
-              ) : null}
+              <small className="pp-note muted">
+                {kind === 'bot'
+                  ? '角色指令会随该 Bot 的模型请求发送给模型，但不会授予工具、文件、项目或外部服务权限；简介仅用于展示。'
+                  : '角色指令会随该 Agent 的模型请求和协作分工发送给模型，但不会授予额外工具、权限或访问范围；简介仅用于展示。'}
+              </small>
 
               <h3>
                 待处理请求

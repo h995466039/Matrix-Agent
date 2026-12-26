@@ -27,6 +27,7 @@ import type {
   StudioConversationSummary,
   StudioDefaultSessionPermissionState,
   StudioGeneration,
+  StudioGroupMemberView,
   StudioInput,
   StudioReceipt,
   StudioRef,
@@ -63,6 +64,14 @@ import {
 import type { StudioToolRuntimePort } from './session-tools/contract.js'
 import { StudioGenerationWorker } from './worker.js'
 import { isOpencodeCliInstalled, OPENCODE_GO_MODEL_ID } from './opencode-go.js'
+import {
+  ensureStudioGroupSchema,
+  extractGroupMentions,
+  getStudioGroupSummary,
+  getStudioGroupView,
+  isStudioGroupRoom,
+  STUDIO_GROUP_MAX_HOPS,
+} from './group-chat.js'
 import {
   isExecutableFilename,
   isTextAttachmentMime,
@@ -147,6 +156,7 @@ export class StudioService {
   constructor(private readonly deps: StudioServiceDeps) {
     this.logger = deps.logger ?? { info: () => {}, warn: () => {}, error: () => {} }
     ensureStudioSessionPermissionSchema(deps.db)
+    ensureStudioGroupSchema(deps.db)
     this.journal = new ConversationJournal(deps.db, deps.events)
     this.worker = new StudioGenerationWorker({
       db: deps.db,
@@ -155,6 +165,7 @@ export class StudioService {
       logger: this.logger,
       ...(deps.chunkDelayMs !== undefined ? { chunkDelayMs: deps.chunkDelayMs } : {}),
       ...(deps.dataDir !== undefined ? { dataDir: deps.dataDir } : {}),
+      onGenerationCompleted: (input) => this.handleGroupGenerationCompleted(input),
     })
   }
 
@@ -529,6 +540,9 @@ export class StudioService {
     }
     const row = this.requireStudioConversation(conversationId)
     this.requireWritable(row)
+    if (isStudioGroupRoom(this.db, conversationId)) {
+      return this.submitGroupInput(conversationId, body)
+    }
     const normalized = this.normalizeInput(body.input, conversationId)
     const existing = this.db
       .prepare('SELECT * FROM studio_turns WHERE cid = ? AND client_id = ?')
@@ -574,6 +588,429 @@ export class StudioService {
     this.emitItems(conversationId, [prepared.userItem, prepared.answerItem], true)
     this.worker.kick()
     return { receipt: prepared.receipt }
+  }
+
+  /**
+   * Orca-style Bot group room submission. A user post is routed to the bots it
+   * explicitly `@mentions` (in mention order), or to the first enabled member
+   * when no bot is mentioned. Additional direct mentions and bot-to-bot
+   * `@mentions` in replies are queued sequentially after the active reply
+   * completes, bounded by STUDIO_GROUP_MAX_HOPS.
+   */
+  private submitGroupInput(
+    conversationId: string,
+    body: { expectedConversationRevision: number; input: StudioInput },
+  ): { receipt: StudioReceipt } {
+    const row = this.requireStudioConversation(conversationId)
+    this.requireWritable(row)
+    const input = body.input
+    if (input.route !== 'reply') {
+      throw new ApiError(
+        422,
+        'ROUTE_UNSUPPORTED',
+        'Bot 群聊当前只支持普通回复路线。',
+        'Bot group rooms currently support the reply route only.',
+        { route: input.route },
+      )
+    }
+    if (input.timing && input.timing !== 'auto') {
+      throw new ApiError(
+        422,
+        'ROUTE_UNSUPPORTED',
+        'Bot 群聊只支持自动时机。',
+        'Bot group rooms only support timing=auto.',
+        { allowedTiming: ['auto'] },
+      )
+    }
+    if (input.targetAttemptId) {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        'Bot 群聊消息不能携带 targetAttemptId。',
+        'A Bot group message cannot carry targetAttemptId.',
+      )
+    }
+    const group = getStudioGroupView(this.db, conversationId)
+    if (!group) {
+      throw new ApiError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        '该会话不是 Bot 群聊。',
+        'This conversation is not a Bot group room.',
+        { conversationId },
+      )
+    }
+    const enabledMembers = group.members.filter((member) => member.enabled && member.target)
+    if (!enabledMembers.length) {
+      throw new ApiError(
+        422,
+        'TARGET_SCOPE_MISMATCH',
+        '群聊当前没有可用且已启用的 Bot 成员，请先在群聊设置中启用或添加 Bot。',
+        'The group room has no enabled Bot members; enable or add a Bot first.',
+        { conversationId },
+      )
+    }
+    const mentions = extractGroupMentions(input.body, group.members)
+    let responderIds: string[]
+    if (mentions.length > 0) {
+      const disabled = group.members.find(
+        (member) => mentions.includes(member.profileId) && (!member.enabled || !member.target),
+      )
+      if (disabled) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `Bot ${disabled.name} 当前已停用或不可用，不能接收群聊提及。`,
+          `Bot ${disabled.name} is disabled or unavailable and cannot receive group mentions.`,
+          { memberId: disabled.profileId },
+        )
+      }
+      responderIds = mentions
+    } else {
+      responderIds = [enabledMembers[0]!.profileId]
+    }
+    const firstMember = group.members.find((member) => member.profileId === responderIds[0])!
+    const firstTarget = firstMember.target!
+    const normalized = this.normalizeInput(
+      {
+        ...input,
+        target: {
+          kind: firstTarget.kind,
+          id: firstTarget.id,
+          version: firstTarget.version,
+        },
+        route: 'reply',
+        intent: input.intent === 'plan' ? 'plan' : 'ask',
+        projectIds: input.projectIds ?? [],
+        context: input.context ?? { mode: 'thread' },
+      },
+      conversationId,
+    )
+    const groupMeta = {
+      roomId: conversationId,
+      memberIds: responderIds,
+      currentMemberId: firstMember.profileId,
+      pendingMemberIds: responderIds.slice(1),
+      visitedMemberIds: [firstMember.profileId],
+      depth: 0,
+      maxHops: Math.min(group.maxHops || STUDIO_GROUP_MAX_HOPS, STUDIO_GROUP_MAX_HOPS),
+      rootBody: input.body.trim(),
+      trigger: 'user',
+    }
+    normalized.targetSnapshot = { ...normalized.targetSnapshot, group: groupMeta }
+    const existing = this.db
+      .prepare('SELECT * FROM studio_turns WHERE cid = ? AND client_id = ?')
+      .get(conversationId, normalized.input.clientId) as unknown as TurnRow | undefined
+    if (existing) {
+      if (existing.request_digest !== normalized.digest) {
+        throw new ApiError(
+          409,
+          'CLIENT_ID_CONFLICT',
+          '同一 clientId 不能用于不同的输入内容。',
+          'The same clientId cannot be reused with different input content.',
+          { clientId: normalized.input.clientId },
+        )
+      }
+      const stored = parseJson<StudioReceipt | null>(existing.receipt_json, null)
+      if (stored) return { receipt: stored }
+    }
+    if (Number(body.expectedConversationRevision) !== Number(row.revision)) {
+      throw new ApiError(
+        409,
+        'VERSION_CONFLICT',
+        `会话版本已变化（当前 ${row.revision}）。`,
+        'The conversation revision is stale.',
+        {
+          conversationId,
+          expectedRevision: body.expectedConversationRevision,
+          currentRevision: Number(row.revision),
+        },
+      )
+    }
+    const active = this.activeGenerationFor(conversationId)
+    if (active) {
+      throw new ApiError(
+        409,
+        'GENERATION_BUSY',
+        '群聊已有正在进行的回复，请等待完成或停止后再发送。',
+        'This group room already has an active reply generation.',
+        { conversationId, activeGenerationId: active.id },
+      )
+    }
+    const now = nowIso()
+    const prepared = this.db.transaction(() => {
+      const created = this.createReplyTurnInTx(conversationId, normalized, now)
+      const receipt: StudioReplyReceipt = {
+        ...(created.receipt as StudioReplyReceipt),
+        group: { roomId: conversationId, memberIds: [...responderIds] },
+      }
+      this.db
+        .prepare('UPDATE studio_turns SET receipt_json = ? WHERE id = ?')
+        .run(JSON.stringify(receipt), created.turnId)
+      return { ...created, receipt }
+    })
+    this.emitItems(conversationId, [prepared.userItem, prepared.answerItem], true)
+    this.worker.kick()
+    return { receipt: prepared.receipt }
+  }
+
+  private handleGroupGenerationCompleted(input: {
+    generationId: string
+    conversationId: string
+    turnId: string
+    text: string
+  }): void {
+    if (!isStudioGroupRoom(this.db, input.conversationId)) return
+    const turn = this.db
+      .prepare('SELECT * FROM studio_turns WHERE id = ? AND cid = ?')
+      .get(input.turnId, input.conversationId) as unknown as TurnRow | undefined
+    if (!turn) return
+    const snapshot = parseJson<Record<string, unknown>>(turn.target_snapshot_json, {})
+    const groupMeta = snapshot.group as Record<string, unknown> | undefined
+    if (!groupMeta || (snapshot.kind ?? turn.target_kind) !== 'bot') return
+    const view = getStudioGroupView(this.db, input.conversationId)
+    if (!view) return
+    const currentMemberId = typeof snapshot.id === 'string' ? snapshot.id : turn.target_id
+    const currentName =
+      typeof snapshot.name === 'string' && snapshot.name.trim()
+        ? snapshot.name.trim()
+        : currentMemberId
+    const pending = Array.isArray(groupMeta.pendingMemberIds)
+      ? groupMeta.pendingMemberIds.filter((entry): entry is string => typeof entry === 'string')
+      : []
+    const visited = new Set<string>(
+      Array.isArray(groupMeta.visitedMemberIds)
+        ? groupMeta.visitedMemberIds.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+    )
+    visited.add(currentMemberId)
+    let nextMember: StudioGroupMemberView | null = null
+    let trigger: 'mention' | 'handoff' = 'mention'
+    let remaining = pending
+    while (remaining.length > 0) {
+      const candidateId = remaining[0]!
+      remaining = remaining.slice(1)
+      if (visited.has(candidateId)) continue
+      const member = view.members.find((entry) => entry.profileId === candidateId)
+      if (member?.enabled && member.target) {
+        nextMember = member
+        trigger = 'mention'
+        break
+      }
+    }
+    if (!nextMember) {
+      const mentioned = extractGroupMentions(input.text, view.members)
+      for (const profileId of mentioned) {
+        if (visited.has(profileId)) continue
+        const member = view.members.find((entry) => entry.profileId === profileId)
+        if (member?.enabled && member.target) {
+          nextMember = member
+          trigger = 'handoff'
+          remaining = []
+          break
+        }
+      }
+    }
+    if (!nextMember || !nextMember.target) return
+    const maxHops = Math.min(
+      typeof groupMeta.maxHops === 'number' && Number.isFinite(groupMeta.maxHops)
+        ? groupMeta.maxHops
+        : view.maxHops || STUDIO_GROUP_MAX_HOPS,
+      STUDIO_GROUP_MAX_HOPS,
+    )
+    const depth = Math.max(0, Number(groupMeta.depth ?? 0)) + 1
+    if (depth > maxHops) return
+    const rootBody = typeof groupMeta.rootBody === 'string' ? groupMeta.rootBody : ''
+    const previousReply = input.text.trim().slice(0, 4000)
+    const promptBody =
+      trigger === 'handoff'
+        ? [
+            `【群聊交棒】@${currentName} 在回复中把话题交给了你（@${nextMember.name}）。`,
+            '',
+            '## 用户原消息',
+            rootBody || '（见上一条群聊消息）',
+            '',
+            `## @${currentName} 的上一条回复`,
+            previousReply || '（无正文）',
+            '',
+            `请以 ${nextMember.name} 的身份接力回应，直接给出你的判断或下一步；如需其他成员协助，可在回复中使用 @成员名。`,
+          ].join('\n')
+        : [
+            '【群聊协同】用户在同一轮里 @ 了多位成员。',
+            '',
+            '## 用户原消息',
+            rootBody || '（见上一条群聊消息）',
+            '',
+            `## ${currentName} 的回复`,
+            previousReply || '（无正文）',
+            '',
+            `现在轮到你（${nextMember.name}）从自己的职责出发补充回应，避免机械重复；如需其他成员协助可用 @成员名。`,
+          ].join('\n')
+    const nextVisited = [...visited]
+    if (!nextVisited.includes(nextMember.profileId)) nextVisited.push(nextMember.profileId)
+    const nextGroupMeta = {
+      roomId: view.conversationId,
+      memberIds: Array.isArray(groupMeta.memberIds)
+        ? groupMeta.memberIds.filter((entry): entry is string => typeof entry === 'string')
+        : [currentMemberId],
+      currentMemberId: nextMember.profileId,
+      pendingMemberIds: remaining,
+      visitedMemberIds: nextVisited,
+      depth,
+      maxHops,
+      rootBody,
+      trigger,
+      fromMemberId: currentMemberId,
+      fromName: currentName,
+    }
+    try {
+      this.queueGroupTurn(view.conversationId, nextMember, promptBody, nextGroupMeta, input.turnId)
+    } catch (error) {
+      this.logger.warn(
+        { err: error instanceof Error ? error.message : String(error), conversationId: view.conversationId },
+        'Studio group handoff could not be queued',
+      )
+    }
+  }
+
+  private queueGroupTurn(
+    conversationId: string,
+    member: StudioGroupMemberView,
+    promptBody: string,
+    groupMeta: Record<string, unknown>,
+    fromTurnId: string,
+  ): void {
+    if (!member.target) return
+    const active = this.activeGenerationFor(conversationId)
+    if (active) return
+    const clientId = makeId('GTRG')
+    const normalized = this.normalizeInput(
+      {
+        clientId,
+        body: promptBody,
+        target: {
+          kind: member.target.kind,
+          id: member.target.id,
+          version: member.target.version,
+        },
+        route: 'reply',
+        intent: 'ask',
+        timing: 'auto',
+        projectIds: [],
+        context: { mode: 'thread' },
+      },
+      conversationId,
+    )
+    normalized.targetSnapshot = { ...normalized.targetSnapshot, group: groupMeta }
+    const now = nowIso()
+    const created = this.db.transaction(() => {
+      const currentActive = this.activeGenerationFor(conversationId)
+      if (currentActive) return null
+      const row = this.conversationRow(conversationId)
+      const turnId = makeId('TURN')
+      const generationId = makeId('GEN')
+      const targetKey = targetKeyOf(normalized.target)
+      const triggerItem = this.journal.appendItem(conversationId, {
+        kind: 'message',
+        sourceType: 'studio_group_trigger',
+        sourceId: fromTurnId,
+        sourceKey: `studio:group:trigger:${turnId}`,
+        authorRef: 'system',
+        body: promptBody,
+        payload: {
+          hidden: true,
+          group: {
+            roomId: conversationId,
+            trigger: groupMeta.trigger ?? 'handoff',
+            toProfileId: member.profileId,
+            toName: member.name,
+          },
+        },
+        emit: false,
+      })
+      const answerItem = this.journal.appendItem(conversationId, {
+        kind: 'message',
+        sourceType: 'studio_reply',
+        sourceId: generationId,
+        sourceKey: `studio:generation:${generationId}`,
+        authorRef: `target:${targetKey.kind}:${targetKey.id}`,
+        body: '',
+        payload: {
+          turnId,
+          generationId,
+          targetName: normalized.target.name,
+          modelId: normalized.modelId,
+          state: 'queued',
+        },
+        emit: false,
+      })
+      const nextRevision = Number(row.revision) + 1
+      const receipt: StudioReplyReceipt = {
+        conversationId,
+        conversationRevision: nextRevision,
+        clientId,
+        turnId,
+        userItemId: triggerItem.id,
+        userSeq: triggerItem.seq,
+        target: targetKey,
+        projectIds: [],
+        modelId: normalized.modelId,
+        modelVersion: normalized.modelVersion,
+        harness: normalized.target.harness,
+        reasoningEffort: null,
+        intent: normalized.intent,
+        acceptedAt: now,
+        route: 'reply',
+        generationId,
+        state: 'queued',
+        effectiveTiming: 'immediate',
+        group: {
+          roomId: conversationId,
+          memberIds: Array.isArray(groupMeta.memberIds)
+            ? groupMeta.memberIds.filter((entry): entry is string => typeof entry === 'string')
+            : [member.profileId],
+        },
+      }
+      this.db
+        .prepare(
+          `INSERT INTO studio_turns(
+            id, cid, client_id, request_digest, route, intent, user_item_id, input_id,
+            target_kind, target_id, target_version, target_snapshot_json, context_json,
+            refs_json, receipt_json, created_at
+          ) VALUES (?, ?, ?, ?, 'reply', ?, ?, NULL, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+        )
+        .run(
+          turnId,
+          conversationId,
+          clientId,
+          normalized.digest,
+          normalized.intent,
+          triggerItem.id,
+          targetKey.kind,
+          targetKey.id,
+          targetKey.version,
+          JSON.stringify(normalized.targetSnapshot),
+          JSON.stringify(normalized.context),
+          JSON.stringify(receipt),
+          now,
+        )
+      this.db
+        .prepare(
+          `INSERT INTO studio_generations(
+            id, cid, turn_id, item_id, retry_of, state, revision, lease_epoch, created_at
+          ) VALUES (?, ?, ?, ?, NULL, 'queued', 0, 0, ?)`,
+        )
+        .run(generationId, conversationId, turnId, answerItem.id, now)
+      this.db
+        .prepare(
+          'UPDATE work_conversations SET revision = revision + 1, updated_at = ? WHERE id = ?',
+        )
+        .run(now, conversationId)
+      return { triggerItem, answerItem }
+    })
+    if (!created) return
+    this.emitItems(conversationId, [created.triggerItem, created.answerItem], true)
+    this.worker.kick()
   }
 
   attachProjects(
@@ -1578,6 +2015,7 @@ export class StudioService {
       pendingReasons: this.studioPendingReasons(conversationId, activeMission, planContext),
       permissions: this.studioPermissions(members, planContext),
       planScope: this.studioPlanScope(planContext),
+      group: getStudioGroupView(this.db, conversationId),
     }
   }
 
@@ -1595,6 +2033,7 @@ export class StudioService {
       projectCodes: members.map((member) => member.project_code ?? ''),
       activeGenerationId: active?.id ?? null,
       pendingReasons: this.studioPendingReasons(conversationId, row.active_mission_id, planContext),
+      group: getStudioGroupSummary(this.db, conversationId),
     }
   }
 
@@ -2371,7 +2810,37 @@ export class StudioService {
       }
       const projectId = projectIds[0]!
       const member = members.get(projectId)!
-      if (target.kind === 'agent' && member.custom_agent_id && member.custom_agent_id !== target.id) {
+      const assignedTarget =
+        member.target_kind && member.target_id
+          ? {
+              kind: member.target_kind,
+              id: member.target_id,
+              version: Number(member.target_version ?? 1),
+            }
+          : null
+      if (
+        assignedTarget &&
+        (assignedTarget.kind !== target.kind || assignedTarget.id !== target.id)
+      ) {
+        throw new ApiError(
+          422,
+          'TARGET_SCOPE_MISMATCH',
+          `项目 ${projectId} 已指定由 ${member.display_name}（${assignedTarget.kind}）负责，不能改交给 ${target.name}。`,
+          `Project ${projectId} is assigned to ${member.display_name} (${assignedTarget.kind}), not ${target.name}.`,
+          {
+            projectId,
+            target: targetKeyOf(target),
+            memberId: member.id,
+            assignedTarget,
+          },
+        )
+      }
+      if (
+        !assignedTarget &&
+        target.kind === 'agent' &&
+        member.custom_agent_id &&
+        member.custom_agent_id !== target.id
+      ) {
         throw new ApiError(
           422,
           'TARGET_SCOPE_MISMATCH',

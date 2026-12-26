@@ -782,6 +782,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     [targets, modelCatalog, draft, projection, isDraft],
   )
   const target = targetResolution.target
+  const groupRoom = !isDraft ? projection?.studio?.group ?? null : null
   const targetUnavailable = targetResolution.unavailable
   const targetAvailability = targetAvailabilityInfo(target)
   const targetTaskBlocked = isTargetTaskBlocked(target)
@@ -1634,7 +1635,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       actions.showToast('没有可用目标', '请先在设置中配置模型或对象。', 'warn')
       return
     }
-    const routeForSend = effectiveRouteFor(targetForSend, latest.route)
+    const routeForSend = groupRoom ? 'reply' : effectiveRouteFor(targetForSend, latest.route)
     const sendAvailability = targetAvailabilityInfo(targetForSend)
     if (routeForSend === 'task' && sendAvailability.unavailable) {
       actions.showToast(
@@ -2674,6 +2675,24 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     : !isDraft && projection && projection.members.length > 0
       ? '工程任务需要明确选择本轮项目范围；请点击“项目范围”应用已有成员或加入新项目。'
       : '工程任务需要至少选择一个项目，请点击下方项目范围，或切换为“只读追问”。'
+  const insertGroupMention = (name: string, enabled: boolean) => {
+    if (readOnly || !enabled) return
+    const current = draft.body ?? ''
+    const spacer = current && !/\s$/.test(current) ? ' ' : ''
+    const nextBody = `${current}${spacer}@${name} `
+    actions.updateDraft(activeTab, { body: nextBody })
+    window.requestAnimationFrame(() => {
+      const input = textareaRef.current
+      if (!input) return
+      input.focus({ preventScroll: true })
+      const end = nextBody.length
+      try {
+        input.setSelectionRange(end, end)
+      } catch {
+        // ignore selection failures
+      }
+    })
+  }
   const feedback = lastError
     ? lastError
     : !target && !readOnly && !showTargetOnboarding
@@ -3210,6 +3229,34 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             {attachmentError}
           </div>
         ) : null}
+        {groupRoom ? (
+          <div className="conv-group-bar" role="group" aria-label="Bot 群聊成员与 @ 提及">
+            <div className="conv-group-bar-head">
+              <strong>Bot 群聊</strong>
+              <small>点击 @ 指定回应；不 @ 由首位可用成员回答；Bot 回复中的 @ 会自动交棒</small>
+            </div>
+            <div className="conv-group-members">
+              {groupRoom.members.map((member) => (
+                <button
+                  key={member.profileId}
+                  type="button"
+                  className="conv-group-member"
+                  data-group-mention={member.profileId}
+                  data-enabled={member.enabled ? 'true' : 'false'}
+                  disabled={readOnly || !member.enabled}
+                  title={
+                    member.enabled
+                      ? `@${member.name}${member.bio ? ` · ${member.bio}` : ''}`
+                      : `${member.name} 已停用或不可用`
+                  }
+                  onClick={() => insertGroupMention(member.name, member.enabled)}
+                >
+                  @{member.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         <textarea
           id="message"
@@ -3228,9 +3275,11 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           placeholder={
             readOnly
               ? readOnlyReason || '当前会话只读'
-              : target
-                ? '输入消息，/ 使用命令，@ 引用上下文…'
-                : '连接模型后开始输入消息…'
+              : groupRoom
+                ? '在群聊中发消息，输入 @ 提及 Bot；不 @ 由首位成员回答'
+                : target
+                  ? '输入消息，/ 使用命令，@ 引用上下文…'
+                  : '连接模型后开始输入消息…'
           }
           aria-label="写消息"
           aria-describedby={textareaDescribedBy}

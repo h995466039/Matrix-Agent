@@ -381,21 +381,28 @@ test('Bot instructions contract is separate from bio, validated, versioned and s
     kind: 'bot',
     name: 'Long Instructions Bot',
     bio: 'bio',
-    instructions: 'x'.repeat(4001),
+    instructions: 'x'.repeat(8001),
   })
   assert.equal(tooLong.statusCode, 400)
   assert.equal(tooLong.json().error.code, 'VALIDATION_ERROR')
 
   const agentWithInstructions = await write(app, 'POST', '/api/v1/studio/profiles', {
     kind: 'agent',
-    name: 'Agent Cannot Use Bot Instructions',
+    name: 'Agent With Role Instructions',
     bio: 'bio',
     harness: 'PI',
-    instructions: 'AGENT_ROLE_MUST_BE_REJECTED',
+    instructions: '  AGENT_ROLE_INSTRUCTIONS_V1  ',
   })
-  assert.equal(agentWithInstructions.statusCode, 400)
-  assert.equal(agentWithInstructions.json().error.code, 'VALIDATION_ERROR')
-  assert.match(agentWithInstructions.json().error.message, /Agent/)
+  assert.equal(agentWithInstructions.statusCode, 201, agentWithInstructions.body)
+  const agent = agentWithInstructions.json().data.item
+  assert.equal(agent.instructions, 'AGENT_ROLE_INSTRUCTIONS_V1')
+  const agentTarget = db
+    .prepare(
+      `SELECT config_json FROM studio_targets
+       WHERE kind = 'agent' AND id = ? AND version = 1`,
+    )
+    .get(agent.id) as { config_json: string }
+  assert.equal(JSON.parse(agentTarget.config_json).instructions, 'AGENT_ROLE_INSTRUCTIONS_V1')
 })
 
 test('HTTP Bots receive only the selected versioned role instructions, while bio and other roles stay out', async (context) => {

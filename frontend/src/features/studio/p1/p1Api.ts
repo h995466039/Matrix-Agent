@@ -636,12 +636,15 @@ export interface P1StudioSpace {
   exchangeParentDir: string
   archivedAt: string | null
   members: P1SpaceMember[]
+  /** Manually selected coordinator; null means built-in Matrix. */
+  coordinator?: P1TargetKey | null
 }
 
 export interface P1CreateSpaceBody {
   name: string
   exchangeParentDir: string
   members: P1SpaceMember[]
+  coordinator?: P1TargetKey | null
 }
 
 export interface P1ForkWorktree {

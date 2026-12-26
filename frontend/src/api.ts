@@ -65,6 +65,7 @@ import type {
   StudioCapabilities,
   StudioDefaultSessionPermissionState,
   StudioGeneration,
+  StudioGroupRoomItem,
   StudioInput,
   StudioReasoningEffort,
   StudioReceipt,
@@ -2460,6 +2461,49 @@ export function answerStudioProfileRequest(
       body: JSON.stringify(payload),
     },
   )
+}
+
+export function listStudioGroups(): Promise<{ items: StudioGroupRoomItem[] }> {
+  return request('/studio/groups')
+}
+
+export function getStudioGroup(conversationId: string): Promise<{ item: StudioGroupRoomItem }> {
+  return request(`/studio/groups/${encodeURIComponent(conversationId)}`)
+}
+
+export function createStudioGroup(
+  payload: { name?: string; memberIds: string[] },
+  idempotencyKey?: string,
+): Promise<{ item: StudioGroupRoomItem }> {
+  return request('/studio/groups', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateStudioGroup(
+  conversationId: string,
+  payload: { expectedVersion: number; name?: string; memberIds?: string[] },
+  idempotencyKey?: string,
+): Promise<{ item: StudioGroupRoomItem }> {
+  return request(`/studio/groups/${encodeURIComponent(conversationId)}`, {
+    method: 'PATCH',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteStudioGroup(
+  conversationId: string,
+  expectedVersion: number,
+  idempotencyKey?: string,
+): Promise<{ removed: boolean; conversationId: string }> {
+  return request(`/studio/groups/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+    headers: { 'Idempotency-Key': studioWriteKey(idempotencyKey) },
+    body: JSON.stringify({ expectedVersion }),
+  })
 }
 
 export function getHarnessDescriptors(force = false) {

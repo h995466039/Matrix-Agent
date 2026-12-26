@@ -429,6 +429,10 @@ function StarLens({
         coordinator={{
           status: projection.phaseLabel || projection.phase,
           detail: `计划 ${progress.done}/${progress.total}`,
+          name:
+            projection.coordinatorInfo?.name ??
+            projection.coordinator?.coordinator?.name ??
+            'Matrix',
         }}
         live={live}
         motionKey={motionKey}
@@ -473,13 +477,17 @@ export function TeamNodeInspector({
   const progress = planProgress(plan)
   const gateBlockers = deliveryGateBlockers(projection.deliveryGate)
 
-  let title = '协调员 Matrix'
+  const coordinatorName =
+    projection.coordinatorInfo?.name ??
+    projection.coordinator?.coordinator?.name ??
+    'Matrix'
+  let title = `协调员 ${coordinatorName}`
   let eyebrow = '协调员'
   let tone: Tone = 'idle'
   let statusLabel = projection.phaseLabel || projection.phase
   let detail = plan?.summary || projection.conversation.title || '协调多个项目成员推进当前任务。'
   let meta = `${projection.members.length} 个项目成员 · 计划 ${progress.done}/${progress.total}`
-  let avatarText = 'M'
+  let avatarText = coordinatorName.slice(0, 1).toUpperCase() || 'M'
   let avatarClass = ''
   let node: ProjectNode | null = null
   let ownerProjectId: string | null = null
@@ -1088,9 +1096,14 @@ function ListLens({
           <span className={`ev-node-state ev-tone-text--${gate.tone}`}>{gate.label}</span>
           <ChevronRight size={13} aria-hidden="true" />
         </button>
-        <button type="button" role="listitem" onClick={() => inspect('lead')} title="查看协调员 Matrix 详情">
+        <button
+          type="button"
+          role="listitem"
+          onClick={() => inspect('lead')}
+          title={`查看协调员 ${projection.coordinatorInfo?.name ?? 'Matrix'} 详情`}
+        >
           <Sparkles size={18} aria-hidden="true" />
-          <strong>协调员 Matrix</strong>
+          <strong>协调员 {projection.coordinatorInfo?.name ?? 'Matrix'}</strong>
           <span className="flex ellipsis">
             {projection.members.map((member) => member.displayName).join('　') || projection.phaseLabel}
           </span>
@@ -1366,7 +1379,7 @@ function MapLens({
               <span className="ev-hub-orb ev-hub-orb--sm">
                 <Sparkles size={18} />
               </span>
-              <strong>Matrix</strong>
+              <strong>{projection.coordinatorInfo?.name ?? 'Matrix'}</strong>
               <small>{projection.phaseLabel || projection.phase}</small>
               <span className="ev-star-meta">
                 计划 {progress.done}/{progress.total}

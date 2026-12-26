@@ -298,6 +298,10 @@ END;
   addColumnIfMissing(db, 'run_events', 'attempt_id', 'TEXT')
   addColumnIfMissing(db, 'artifacts', 'attempt_id', 'TEXT')
   addColumnIfMissing(db, 'sse_events', 'conversation_id', 'TEXT')
+  // Per-repository owner attached from a bound Studio space (Agent/Bot/Engine).
+  addColumnIfMissing(db, 'work_conversation_members', 'target_kind', 'TEXT')
+  addColumnIfMissing(db, 'work_conversation_members', 'target_id', 'TEXT')
+  addColumnIfMissing(db, 'work_conversation_members', 'target_version', 'INTEGER')
 
   db.exec(`
 CREATE INDEX IF NOT EXISTS idx_runs_conversation ON runs(work_conversation_id, started_at DESC);

@@ -219,6 +219,34 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
 
       <TargetProfileSection target={currentTarget} identity={targetIdentity} />
 
+      {projection.studio?.group ? (
+        <section className="bench-section" data-group-room-details>
+          <header className="bench-section-head">
+            <h3>
+              <Users size={14} />
+              Bot 群聊成员
+            </h3>
+            <span className="bench-muted">{projection.studio.group.members.length} 个成员</span>
+          </header>
+          <ul className="bench-member-list">
+            {projection.studio.group.members.map((member) => (
+              <li key={member.profileId}>
+                <span className="bench-avatar">{member.name.slice(0, 1).toUpperCase() || 'B'}</span>
+                <div className="bench-stack">
+                  <strong>{member.name}</strong>
+                  <small className="bench-muted">
+                    {member.enabled ? member.bio || 'Bot 成员' : '已停用或不可用'}
+                  </small>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="bench-muted bench-note">
+            输入 @成员名 指定回应；Bot 回复中的 @ 会自动交棒，最多 {projection.studio.group.maxHops} 跳。
+          </p>
+        </section>
+      ) : null}
+
       <section className="bench-section">
         <header className="bench-section-head">
           <h3>会话概览</h3>

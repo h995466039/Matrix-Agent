@@ -53,6 +53,13 @@ export interface WorkerDeps {
   providerTimeoutMs?: number
   providerMaxRetries?: number
   toolRuntime?: StudioToolRuntimePort
+  /** Called after a generation is durably marked completed (used for group handoff). */
+  onGenerationCompleted?: (input: {
+    generationId: string
+    conversationId: string
+    turnId: string
+    text: string
+  }) => void
 }
 
 const LEASE_MS = 60_000
@@ -318,7 +325,7 @@ export class StudioGenerationWorker {
         version: Number(snapshot.version ?? turn.target_version),
         ...(snapshot.modelId ? { modelId: snapshot.modelId } : {}),
       }
-      const roleInstructions = resolveBotRoleInstructions(this.db, turn, snapshot)
+      const roleInstructions = resolveRoleInstructions(this.db, turn, snapshot)
       const request: ReplyAdapterRequest = {
         generationId,
         target,
@@ -424,12 +431,26 @@ export class StudioGenerationWorker {
         }
         return
       }
+      const finalText = accumulated || result.text
       this.updateAnswerItem(generation, {
         state: 'completed',
-        body: accumulated || result.text,
+        body: finalText,
         usage,
       })
       this.touchConversation(generation.cid)
+      try {
+        this.deps.onGenerationCompleted?.({
+          generationId,
+          conversationId: generation.cid,
+          turnId: turn.id,
+          text: finalText,
+        })
+      } catch (error) {
+        this.logger.warn(
+          { err: sanitizeErrorForLog(error), generationId, conversationId: generation.cid },
+          'Studio generation completion hook failed',
+        )
+      }
     } catch (error) {
       const current = this.generationRow(generationId)
       if (!current) return
@@ -661,18 +682,18 @@ export class StudioGenerationWorker {
 }
 
 /**
- * Resolve explicit role instructions from the exact selected Bot target version
- * stored in the turn snapshot. `studio_targets` is append-only per version;
- * never fall back to the latest profile or to display-only `bio`, so later role
- * edits and other roles cannot contaminate an accepted turn.
+ * Resolve explicit role instructions from the exact selected Bot/Agent target
+ * version stored in the turn snapshot. `studio_targets` is append-only per
+ * version; never fall back to the latest profile or to display-only `bio`, so
+ * later role edits and other roles cannot contaminate an accepted turn.
  */
-function resolveBotRoleInstructions(
+function resolveRoleInstructions(
   db: RelayDatabase,
   turn: TurnRow,
   snapshot: TurnTargetSnapshot,
 ): string | undefined {
   const kind = snapshot.kind ?? turn.target_kind
-  if (kind !== 'bot') return undefined
+  if (kind !== 'bot' && kind !== 'agent') return undefined
   const id = snapshot.id ?? turn.target_id
   const version = Number(snapshot.version ?? turn.target_version)
   if (typeof id !== 'string' || !id.trim() || !Number.isInteger(version) || version <= 0) {
@@ -681,9 +702,9 @@ function resolveBotRoleInstructions(
   const row = db
     .prepare(
       `SELECT config_json FROM studio_targets
-       WHERE kind = 'bot' AND id = ? AND version = ?`,
+       WHERE kind = ? AND id = ? AND version = ?`,
     )
-    .get(id, version) as { config_json?: string | null } | undefined
+    .get(kind, id, version) as { config_json?: string | null } | undefined
   if (!row) return undefined
   const config = parseJson<Record<string, unknown>>(row.config_json, {})
   const raw = config.instructions

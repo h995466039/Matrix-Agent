@@ -1059,6 +1059,28 @@ function fallbackTargetLabel(
  */
 export function resolveTargetSelection(input: TargetResolutionInput): TargetResolution {
   const { targets, catalog, draft, projection, isDraft = false } = input
+  if (!isDraft && projection?.studio?.group) {
+    const group = projection.studio.group
+    for (const member of group.members) {
+      const key = member.target
+      if (!key) continue
+      const target =
+        targets.find(
+          (entry) => entry.kind === key.kind && entry.id === key.id && entry.version === key.version,
+        ) ??
+        targets.find((entry) => entry.kind === key.kind && entry.id === key.id)
+      if (target) {
+        return {
+          target,
+          requestedKey: targetKeyOf(target),
+          requestedLabel: target.name,
+          source: 'conversation',
+          unavailable: false,
+          unavailableReason: '',
+        }
+      }
+    }
+  }
   const draftKey = draft?.targetKey?.trim() ? draft.targetKey.trim() : null
   const conversationRef = !isDraft ? lastConversationTarget(projection) : null
   if (draftKey) {

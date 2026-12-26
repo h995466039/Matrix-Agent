@@ -62,6 +62,8 @@ export interface StudioSpaceItem {
   exchangeParentDir: string
   archivedAt: string | null
   members: StudioSpaceMemberItem[]
+  /** Manually selected coordinator; null means the built-in Matrix coordinator. */
+  coordinator: StudioTargetKey | null
 }
 
 export interface StudioForkWorktree {
@@ -86,6 +88,7 @@ interface SpaceRow {
   exchange_dir: string
   version: number | bigint
   archived_at: string | null
+  coordinator_json?: string | null
   created_at: string
   updated_at: string
 }
@@ -163,7 +166,8 @@ CREATE TABLE IF NOT EXISTS studio_spaces (
   version INTEGER NOT NULL DEFAULT 1,
   archived_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  coordinator_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS studio_space_members (
@@ -180,7 +184,8 @@ CREATE TABLE IF NOT EXISTS studio_conversation_spaces (
   space_version INTEGER NOT NULL,
   exchange_dir TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  coordinator_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_studio_conversation_spaces_space
   ON studio_conversation_spaces(space_id);
@@ -206,6 +211,19 @@ CREATE TABLE IF NOT EXISTS studio_forks (
 );
 CREATE INDEX IF NOT EXISTS idx_studio_forks_parent ON studio_forks(parent_id);
 `)
+  ensureSpaceColumn(db, 'studio_spaces', 'coordinator_json', 'TEXT')
+  ensureSpaceColumn(db, 'studio_conversation_spaces', 'coordinator_json', 'TEXT')
+}
+
+function ensureSpaceColumn(
+  db: RelayDatabase,
+  table: string,
+  column: string,
+  definition: string,
+): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  if (columns.some((item) => item.name === column)) return
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
 }
 
 const targetKeySchema = z
@@ -231,6 +249,7 @@ const createSpaceSchema = z
     name: z.string().trim().min(1).max(120),
     exchangeParentDir: z.string().trim().min(1).max(2000),
     members: membersSchema,
+    coordinator: targetKeySchema.nullable().optional(),
   })
   .strict()
 
@@ -239,6 +258,7 @@ const updateSpaceSchema = z
     expectedVersion: z.coerce.number().int().positive(),
     name: z.string().trim().min(1).max(120).optional(),
     members: membersSchema.optional(),
+    coordinator: targetKeySchema.nullable().optional(),
   })
   .strict()
 
@@ -1001,8 +1021,10 @@ export class StudioSpaceService {
     name: string
     exchangeParentDir: string
     members: Array<{ projectId: string; target: StudioTargetKey; treeMode: StudioSpaceTreeMode }>
+    coordinator?: StudioTargetKey | null
   }): Promise<{ item: StudioSpaceItem }> {
     const validated = this.validateMembers(input.members)
+    const coordinator = this.validateCoordinatorTarget(input.coordinator)
     const exchangeParentDir = validateExchangeParentDir(input.exchangeParentDir)
     const id = makeId('SPC')
     const exchangeDir = path.join(exchangeParentDir, id, 'exchange')
@@ -1017,10 +1039,19 @@ export class StudioSpaceService {
         this.db
           .prepare(
             `INSERT INTO studio_spaces(
-               id, name, exchange_parent_dir, exchange_dir, version, archived_at, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, 1, NULL, ?, ?)`,
+               id, name, exchange_parent_dir, exchange_dir, version, archived_at,
+               coordinator_json, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, 1, NULL, ?, ?, ?)`,
           )
-          .run(id, input.name, exchangeParentDir, exchangeDir, now, now)
+          .run(
+            id,
+            input.name,
+            exchangeParentDir,
+            exchangeDir,
+            coordinator ? JSON.stringify(coordinator) : null,
+            now,
+            now,
+          )
         for (const member of validated) this.insertSpaceMember(id, member)
         for (const worktree of prepared.upserts) this.upsertSpaceWorktree(id, worktree, now)
         ensureDirectorySafe(exchangeDir)
@@ -1040,20 +1071,29 @@ export class StudioSpaceService {
       expectedVersion: number
       name?: string
       members?: Array<{ projectId: string; target: StudioTargetKey; treeMode: StudioSpaceTreeMode }>
+      coordinator?: StudioTargetKey | null
     },
   ): Promise<{ item: StudioSpaceItem }> {
-    if (input.name === undefined && input.members === undefined) {
+    if (
+      input.name === undefined &&
+      input.members === undefined &&
+      input.coordinator === undefined
+    ) {
       throw new ApiError(
         400,
         'VALIDATION_ERROR',
-        '更新空间至少需要提供 name 或 members。',
-        'Updating a space requires name or members.',
+        '更新空间至少需要提供 name、members 或 coordinator。',
+        'Updating a space requires name, members or coordinator.',
       )
     }
     const initialCurrent = this.requireSpaceRow(spaceId)
     this.requireActiveSpace(initialCurrent)
     this.requireSpaceVersion(initialCurrent, input.expectedVersion)
     const validated = input.members ? this.validateMembers(input.members) : null
+    const coordinator =
+      input.coordinator !== undefined
+        ? this.validateCoordinatorTarget(input.coordinator)
+        : undefined
     const previousWorktrees = validated
       ? (this.db
           .prepare('SELECT * FROM studio_space_worktrees WHERE space_id = ?')
@@ -1076,9 +1116,20 @@ export class StudioSpaceService {
         }
         this.db
           .prepare(
-            'UPDATE studio_spaces SET name = ?, version = version + 1, updated_at = ? WHERE id = ?',
+            `UPDATE studio_spaces
+             SET name = ?, coordinator_json = ?, version = version + 1, updated_at = ?
+             WHERE id = ?`,
           )
-          .run(input.name ?? current.name, now, spaceId)
+          .run(
+            input.name ?? current.name,
+            coordinator !== undefined
+              ? coordinator
+                ? JSON.stringify(coordinator)
+                : null
+              : (current.coordinator_json ?? null),
+            now,
+            spaceId,
+          )
         return this.hydrate(this.requireSpaceRow(spaceId))
       })
     } catch (error) {
@@ -1295,8 +1346,10 @@ export class StudioSpaceService {
            WHERE work_conversation_id = ? ORDER BY created_at ASC, rowid ASC`,
         )
         .all(conversationId) as Array<{ id: string; project_id: string }>
-      const existingProjectIds = new Set(existingMembers.map((member) => member.project_id))
-      const added = validated.filter((member) => !existingProjectIds.has(member.projectId))
+      const existingByProject = new Map(
+        existingMembers.map((member) => [member.project_id, member]),
+      )
+      const added = validated.filter((member) => !existingByProject.has(member.projectId))
       if (existingMembers.length + added.length > 20) {
         throw new ApiError(
           422,
@@ -1350,7 +1403,14 @@ export class StudioSpaceService {
           )
           .run(JSON.stringify(allProjectIds), spaceRow.id, now, missionId)
       }
-      for (const member of added) this.insertConversationMember(conversationId, member, now)
+      for (const member of validated) {
+        const existing = existingByProject.get(member.projectId)
+        if (existing) {
+          this.updateConversationMemberTarget(existing.id, member, now)
+        } else {
+          this.insertConversationMember(conversationId, member, now)
+        }
+      }
       const primaryProjectId =
         current.primary_project_id ?? added[0]?.projectId ?? allProjectIds[0] ?? null
       const kind = allProjectIds.length > 1 ? 'team' : 'solo'
@@ -1365,15 +1425,24 @@ export class StudioSpaceService {
       this.db
         .prepare(
           `INSERT INTO studio_conversation_spaces(
-             conversation_id, space_id, space_version, exchange_dir, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?)
+             conversation_id, space_id, space_version, exchange_dir, coordinator_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(conversation_id) DO UPDATE SET
              space_id = excluded.space_id,
              space_version = excluded.space_version,
              exchange_dir = excluded.exchange_dir,
+             coordinator_json = excluded.coordinator_json,
              updated_at = excluded.updated_at`,
         )
-        .run(conversationId, spaceRow.id, Number(spaceRow.version), spaceRow.exchange_dir, now, now)
+        .run(
+          conversationId,
+          spaceRow.id,
+          Number(spaceRow.version),
+          spaceRow.exchange_dir,
+          spaceRow.coordinator_json ?? null,
+          now,
+          now,
+        )
       for (const worktree of prepared.upserts) this.upsertSpaceWorktree(spaceRow.id, worktree, now)
       this.retireBindingsForSpaceWorktrees(conversationId, spaceRow.id, validated)
       const item = this.appendSpaceBindingItem(
@@ -1766,10 +1835,14 @@ export class StudioSpaceService {
           { projectId: member.projectId },
         )
       }
-      if (member.target.kind !== 'agent' && member.target.kind !== 'engine') {
+      if (
+        member.target.kind !== 'agent' &&
+        member.target.kind !== 'engine' &&
+        member.target.kind !== 'bot'
+      ) {
         throw targetScopeMismatch(
-          `空间成员只能选择启用的 Agent 或引擎，不能使用 ${member.target.kind}。`,
-          `Space members must use an enabled agent or engine target, not ${member.target.kind}.`,
+          `空间成员只能选择启用的 Bot、Agent 或引擎，不能使用 ${member.target.kind}。`,
+          `Space members must use an enabled Bot, agent or engine target, not ${member.target.kind}.`,
           { projectId: project.id, target: member.target },
         )
       }
@@ -1789,10 +1862,15 @@ export class StudioSpaceService {
       const routes = Array.isArray(config.routes)
         ? config.routes.filter((route): route is string => typeof route === 'string')
         : []
-      if (routes.length > 0 && !routes.includes('task')) {
+      const requiredRoute = target.kind === 'bot' ? 'reply' : 'task'
+      if (routes.length > 0 && !routes.includes(requiredRoute)) {
         throw targetScopeMismatch(
-          `目标 ${member.target.kind}:${member.target.id}@${member.target.version} 未开放任务路线，不能作为空间成员。`,
-          `Target ${member.target.kind}:${member.target.id}@${member.target.version} does not allow the task route.`,
+          target.kind === 'bot'
+            ? `Bot ${target.name} 未开放普通回复路线，不能作为空间成员。`
+            : `目标 ${member.target.kind}:${member.target.id}@${member.target.version} 未开放任务路线，不能作为空间成员。`,
+          target.kind === 'bot'
+            ? `Bot ${target.name} does not allow the reply route and cannot be a space member.`
+            : `Target ${member.target.kind}:${member.target.id}@${member.target.version} does not allow the task route.`,
           { projectId: project.id, target: member.target, routes },
         )
       }
@@ -1852,6 +1930,64 @@ export class StudioSpaceService {
     })
   }
 
+  private validateCoordinatorTarget(raw: StudioTargetKey | null | undefined): StudioTargetKey | null {
+    if (raw === undefined || raw === null) return null
+    if (raw.kind === 'team') {
+      seedStudioCatalog(this.db)
+      const teamTarget = this.db
+        .prepare(
+          `SELECT version, enabled FROM studio_targets
+           WHERE kind = 'team' AND id = ? AND version = ?`,
+        )
+        .get(raw.id, raw.version) as { version: number | bigint; enabled: number | bigint } | undefined
+      if (raw.id !== 'matrix' || !teamTarget || Number(teamTarget.enabled) !== 1) {
+        throw targetScopeMismatch(
+          `未知的团队协调员目标 ${raw.kind}:${raw.id}@${raw.version}。`,
+          `Unknown team coordinator target ${raw.kind}:${raw.id}@${raw.version}.`,
+          { target: raw, field: 'coordinator' },
+        )
+      }
+      return { kind: 'team', id: raw.id, version: Number(teamTarget.version) }
+    }
+    if (raw.kind !== 'bot' && raw.kind !== 'agent') {
+      throw targetScopeMismatch(
+        `协调员只能选择 Matrix、Bot 或 Agent，不能使用 ${raw.kind}。`,
+        `A coordinator must be Matrix, a Bot or an Agent, not ${raw.kind}.`,
+        { target: raw, field: 'coordinator' },
+      )
+    }
+    seedStudioCatalog(this.db)
+    const target = this.db
+      .prepare(
+        `SELECT kind, id, version, enabled, config_json FROM studio_targets
+         WHERE kind = ? AND id = ? AND version = ?`,
+      )
+      .get(raw.kind, raw.id, raw.version) as TargetRow | undefined
+    if (!target || Number(target.enabled) !== 1) {
+      throw targetScopeMismatch(
+        `协调员目标 ${raw.kind}:${raw.id}@${raw.version} 不存在或未启用。`,
+        `Coordinator target ${raw.kind}:${raw.id}@${raw.version} is missing or disabled.`,
+        { target: raw, field: 'coordinator' },
+      )
+    }
+    const config = parseJson<{ routes?: unknown }>(target.config_json, {})
+    const routes = Array.isArray(config.routes)
+      ? config.routes.filter((route): route is string => typeof route === 'string')
+      : []
+    if (routes.length > 0 && !routes.includes('reply')) {
+      throw targetScopeMismatch(
+        `协调员 ${target.id} 未开放普通回复路线，不能担任协调员。`,
+        `Coordinator ${target.id} does not allow the reply route.`,
+        { target: raw, routes, field: 'coordinator' },
+      )
+    }
+    return {
+      kind: target.kind as StudioTargetKind,
+      id: target.id,
+      version: Number(target.version),
+    }
+  }
+
   private insertSpaceMember(spaceId: string, member: ValidatedSpaceMember): void {
     this.db
       .prepare(
@@ -1888,8 +2024,9 @@ export class StudioSpaceService {
     this.db
       .prepare(
         `INSERT INTO work_conversation_members(
-          id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+          id, work_conversation_id, project_id, custom_agent_id, display_name, role_label, state,
+          target_kind, target_id, target_version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1898,10 +2035,44 @@ export class StudioSpaceService {
         customAgentId,
         member.targetName,
         roleLabel,
+        member.target.kind,
+        member.target.id,
+        member.target.version,
         now,
         now,
       )
     return id
+  }
+
+  private updateConversationMemberTarget(
+    memberId: string,
+    member: ValidatedSpaceMember,
+    now: string,
+  ): void {
+    let customAgentId: string | null = null
+    if (member.target.kind === 'agent') {
+      const agent = this.db
+        .prepare('SELECT id FROM custom_agents WHERE id = ?')
+        .get(member.target.id) as { id: string } | undefined
+      if (agent) customAgentId = agent.id
+    }
+    this.db
+      .prepare(
+        `UPDATE work_conversation_members
+         SET custom_agent_id = ?, display_name = ?, role_label = ?, target_kind = ?,
+             target_id = ?, target_version = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        customAgentId,
+        member.targetName,
+        member.projectCode.trim() || member.targetBio || member.target.id,
+        member.target.kind,
+        member.target.id,
+        member.target.version,
+        now,
+        memberId,
+      )
   }
 
   private appendSpaceBindingItem(
@@ -1923,6 +2094,9 @@ export class StudioSpaceService {
       spaceVersion: Number(space.version),
       exchangeDir: space.exchange_dir,
       addedProjectIds,
+      coordinator: space.coordinator_json
+        ? parseJson<Partial<StudioTargetKey>>(space.coordinator_json, {})
+        : null,
       source: 'studio',
     }
     this.db
@@ -2035,6 +2209,18 @@ export class StudioSpaceService {
           : {}),
       }
     })
+    const coordinator = parseJson<Partial<StudioTargetKey> | null>(
+      row.coordinator_json ?? null,
+      null,
+    )
+    const coordinatorKey: StudioTargetKey | null =
+      coordinator && typeof coordinator.kind === 'string' && typeof coordinator.id === 'string'
+        ? {
+            kind: coordinator.kind as StudioTargetKind,
+            id: coordinator.id,
+            version: Number(coordinator.version ?? 1),
+          }
+        : null
     return {
       id: row.id,
       name: row.name,
@@ -2043,6 +2229,7 @@ export class StudioSpaceService {
       exchangeParentDir: row.exchange_parent_dir,
       archivedAt: row.archived_at ?? null,
       members,
+      coordinator: coordinatorKey,
     }
   }
 

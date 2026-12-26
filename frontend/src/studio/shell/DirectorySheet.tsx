@@ -377,13 +377,15 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
     }
     if (targetKind && targetId) {
       for (const item of conversations
-        .filter((entry) =>
-          conversationMatchesTarget(
-            entry,
-            targetKind,
-            targetId,
-            projections[entry.conversation.id],
-          ),
+        .filter(
+          (entry) =>
+            !entry.studio?.group &&
+            conversationMatchesTarget(
+              entry,
+              targetKind,
+              targetId,
+              projections[entry.conversation.id],
+            ),
         )
         .toSorted((left, right) =>
           right.conversation.updatedAt.localeCompare(left.conversation.updatedAt),

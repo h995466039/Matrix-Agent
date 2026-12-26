@@ -1508,3 +1508,123 @@ html[data-reduce-motion] .session-status .studio-spin {
     height: 28px;
   }
 }
+
+
+/* Orca-style Bot group rooms in the sidebar and creation dialog. */
+#hNav .group-node .group-name {
+  padding-left: 5px;
+  min-width: 0;
+}
+#hNav .group-node .group-name .avatar {
+  background: var(--hover);
+  color: var(--text);
+}
+#hNav .group-node .group-edit {
+  width: 25px;
+  height: 26px;
+  margin-left: 2px;
+}
+#hNav .group-node .group-edit:hover {
+  background: var(--elevated);
+}
+#hNav .group-node .bot-row[data-active='true'] .avatar {
+  background: var(--selected);
+  color: var(--fg);
+}
+
+#panel.studio-group-dialog {
+  width: min(580px, calc(100% - 24px));
+  max-height: min(760px, calc(100dvh - 24px));
+}
+#panel.studio-group-dialog[open] {
+  overflow: hidden;
+}
+.studio-group-form .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+.studio-group-form .studio-project-create__hint code {
+  font: 12px var(--mono);
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+}
+.studio-group-members-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--fg);
+  font-size: 13px;
+}
+.studio-group-members-head small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.studio-group-members {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--base);
+}
+.studio-group-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.studio-group-member:last-child {
+  border-bottom: 0;
+}
+.studio-group-member:hover {
+  background: var(--hover);
+}
+.studio-group-member[data-checked='true'] {
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.studio-group-member[data-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.studio-group-member input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  accent-color: var(--action-bg);
+}
+.studio-group-member .avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text);
+}
+.studio-group-member b {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 560;
+}
+.studio-group-member small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.studio-group-member em {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+.studio-group-form .modal-actions {
+  align-items: center;
+}
+.studio-group-delete-confirm {
+  font-size: 12px;
+}

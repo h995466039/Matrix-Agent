@@ -98,9 +98,9 @@ const VISION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const PROBE_TTL_MS = 5 * 60 * 1000
 const BUILTIN_PROFILE_IDS = new Set(['ag-qh', 'ag-zy', 'bot-release', 'bot-review', 'matrix'])
-// Explicit Bot role instructions are separate from the display-only `bio`.
-// They are length-limited text only; they never grant tools or project access.
-const MAX_BOT_ROLE_INSTRUCTIONS = 4000
+// Explicit role instructions are separate from the display-only `bio`.
+// They are length-limited text only and never grant tools or project access.
+const MAX_ROLE_INSTRUCTIONS = 8000
 
 export type CatalogCredentialState = 'ready' | 'missing' | 'unneeded' | 'unverified'
 export type CatalogProbeState = 'ok' | 'failed' | 'stale'
@@ -1945,21 +1945,14 @@ export class StudioCatalogAdminService {
         })
       }
       const trimmed = raw.instructions.trim()
-      if (trimmed.length > MAX_BOT_ROLE_INSTRUCTIONS) {
+      if (trimmed.length > MAX_ROLE_INSTRUCTIONS) {
         invalid(
-          `Bot 角色指令最多 ${MAX_BOT_ROLE_INSTRUCTIONS} 个字符。`,
-          `Bot role instructions may contain at most ${MAX_BOT_ROLE_INSTRUCTIONS} characters.`,
+          `角色指令最多 ${MAX_ROLE_INSTRUCTIONS} 个字符。`,
+          `Role instructions may contain at most ${MAX_ROLE_INSTRUCTIONS} characters.`,
           { field: 'instructions' },
         )
       }
-      if (kind === 'agent' && trimmed.length > 0) {
-        invalid(
-          'Agent 不支持 instructions；角色指令字段仅用于 Bot。',
-          'Agents do not accept instructions; role instructions are only for Bots.',
-          { field: 'instructions' },
-        )
-      }
-      if (kind === 'bot' && trimmed.length > 0) instructions = trimmed
+      if (trimmed.length > 0) instructions = trimmed
     }
     let glyph: string | null = null
     if (raw.glyph !== undefined && raw.glyph !== null) {
@@ -2054,7 +2047,7 @@ export class StudioCatalogAdminService {
         kind,
         name,
         bio,
-        instructions: null,
+        instructions,
         glyph,
         harness,
         modelId,
@@ -2145,7 +2138,7 @@ export class StudioCatalogAdminService {
       kind: row.kind as 'agent' | 'bot',
       name: row.name,
       bio: row.bio,
-      instructions: row.kind === 'bot' ? (row.instructions ?? null) : null,
+      instructions: row.instructions ?? null,
       glyph: row.glyph,
       harness: (row.harness as ProfileHarness | null) ?? null,
       modelId: row.model_id,
@@ -2199,12 +2192,12 @@ export class StudioCatalogAdminService {
       reasoningOptions: descriptor?.reasoningOptions ?? [],
       ...(profile.glyph ? { glyph: profile.glyph } : {}),
       ...(profile.reasoningEffort ? { reasoningEffort: profile.reasoningEffort } : {}),
+      instructions: profile.instructions,
       ...(profile.kind === 'bot'
         ? {
             template: profile.template,
             tools: profile.tools,
             projectIds: profile.projectIds,
-            instructions: profile.instructions,
           }
         : {
             command: profile.command,
@@ -2356,7 +2349,7 @@ export class StudioCatalogAdminService {
       kind: row.kind,
       name: row.name,
       bio: row.bio,
-      instructions: row.kind === 'bot' ? (row.instructions ?? null) : null,
+      instructions: row.instructions ?? null,
       glyph: row.glyph,
       harness: row.harness,
       modelId: row.model_id,
@@ -3085,7 +3078,7 @@ const profileFields = {
   kind: z.enum(['agent', 'bot']).optional(),
   name: z.string().trim().min(1).max(40).optional(),
   bio: z.string().trim().min(1).max(600).optional(),
-  instructions: z.string().trim().max(MAX_BOT_ROLE_INSTRUCTIONS).nullable().optional(),
+  instructions: z.string().trim().max(MAX_ROLE_INSTRUCTIONS).nullable().optional(),
   glyph: z.string().trim().max(8).nullable().optional(),
   harness: harnessSchema.nullable().optional(),
   modelId: z.string().trim().max(128).nullable().optional(),

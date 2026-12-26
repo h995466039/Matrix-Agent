@@ -2234,7 +2234,13 @@ export default function Timeline({
   )
   const items = projection.items
   const sorted = useMemo(
-    () => items.toSorted((left, right) => left.seq - right.seq),
+    () =>
+      items
+        .filter((item) => {
+          const payload = item.payload as Record<string, unknown> | null | undefined
+          return payload?.hidden !== true
+        })
+        .toSorted((left, right) => left.seq - right.seq),
     [items],
   )
   const attachments = projection.attachments ?? EMPTY_ATTACHMENTS

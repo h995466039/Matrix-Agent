@@ -26,6 +26,7 @@ import {
   type P1LegacySpace,
   type P1SpaceMember,
   type P1StudioSpace,
+  type P1TargetKey,
 } from '../../features/studio/p1/p1Api'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
 import { errorText, isDraftKey, targetKeyOf } from '../types'
@@ -135,6 +136,7 @@ export default function SpacesPage() {
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([])
   const [targetByProject, setTargetByProject] = useState<Record<string, string>>({})
   const [treeByProject, setTreeByProject] = useState<Record<string, TreeMode>>({})
+  const [coordinatorKey, setCoordinatorKey] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
   const [createError, setCreateError] = useState('')
   const keys = useIdempotencyKey('p1-space')
@@ -200,9 +202,20 @@ export default function SpacesPage() {
   }, [legacyFromStore, legacySpaces])
 
   const usableTargets = useMemo(() => {
-    const bases = targets.filter((target) => target.kind === 'agent' || target.kind === 'engine')
+    const bases = targets.filter(
+      (target) => target.kind === 'bot' || target.kind === 'agent' || target.kind === 'engine',
+    )
     const free = bases.filter((target) => !target.reason)
     const list = free.length > 0 ? free : bases
+    const rank = (kind: string) => (kind === 'agent' ? 0 : kind === 'bot' ? 1 : 2)
+    return list.toSorted((a, b) => {
+      if (a.kind === b.kind) return a.name.localeCompare(b.name)
+      return rank(a.kind) - rank(b.kind)
+    })
+  }, [targets])
+
+  const coordinatorTargets = useMemo(() => {
+    const list = targets.filter((target) => target.kind === 'bot' || target.kind === 'agent')
     return list.toSorted((a, b) => {
       if (a.kind === b.kind) return a.name.localeCompare(b.name)
       return a.kind === 'agent' ? -1 : 1
@@ -210,6 +223,11 @@ export default function SpacesPage() {
   }, [targets])
 
   const defaultTargetKey = usableTargets.length > 0 ? targetKeyOf(usableTargets[0]) : ''
+  const selectedCoordinatorTarget = coordinatorTargets.find(
+    (target) => targetKeyOf(target) === coordinatorKey,
+  )
+  const staleCoordinatorKey =
+    coordinatorKey && !selectedCoordinatorTarget ? coordinatorKey : ''
 
   const selected = useMemo(
     () => spaces.find((space) => space.id === selectedId) ?? spaces[0] ?? null,
@@ -247,10 +265,22 @@ export default function SpacesPage() {
     return live?.name ?? `${target.kind}:${target.id}@v${target.version}`
   }
 
+  const coordinatorLabelOf = (target: P1TargetKey | null | undefined): string => {
+    if (!target || target.kind === 'team') return 'Matrix · 内置协调员'
+    const live = targets.find(
+      (item) =>
+        item.kind === target.kind && item.id === target.id && item.version === target.version,
+    )
+    return `${live?.name ?? `${target.kind}:${target.id}@v${target.version}`} · ${
+      target.kind === 'bot' ? 'Bot' : target.kind === 'agent' ? 'Agent' : target.kind
+    }`
+  }
+
   const openCreate = () => {
     setSelectedProjectIds([])
     setTargetByProject({})
     setTreeByProject({})
+    setCoordinatorKey('')
     setName('')
     setCreateError('')
     setBindError('')
@@ -274,6 +304,7 @@ export default function SpacesPage() {
     }
     setTargetByProject(nextTargets)
     setTreeByProject(nextTrees)
+    setCoordinatorKey(selected.coordinator ? targetKeyOf(selected.coordinator) : '')
     setCreateError('')
     setBindError('')
     setForkError('')
@@ -337,11 +368,32 @@ export default function SpacesPage() {
         treeMode: (treeByProject[project.id] ?? defaultTreeMode) === 'base' ? 'base' : 'space',
       })
     }
+    let coordinator: P1TargetKey | null = null
+    if (coordinatorKey) {
+      const found = coordinatorTargets.find((target) => targetKeyOf(target) === coordinatorKey)
+      if (found) {
+        coordinator = { kind: found.kind, id: found.id, version: found.version }
+      } else if (
+        editing &&
+        editing.coordinator &&
+        targetKeyOf(editing.coordinator) === coordinatorKey
+      ) {
+        coordinator = editing.coordinator
+      } else {
+        setCreateError('所选协调员已不可用，请重新选择 Matrix、Bot 或 Agent 协调员。')
+        return
+      }
+    }
     setCreateBusy(true)
     setCreateError('')
     try {
       if (editing) {
-        const body = { expectedVersion: editing.version, name: nameValue, members }
+        const body = {
+          expectedVersion: editing.version,
+          name: nameValue,
+          members,
+          coordinator,
+        }
         const result = await pageWrite<{ item: P1StudioSpace }>(
           'PATCH',
           `/studio/spaces/${encodeURIComponent(editing.id)}`,
@@ -354,7 +406,12 @@ export default function SpacesPage() {
         actions.showToast('协作空间已更新', `${item.name} · v${item.version}`, 'ok')
         return
       }
-      const body: P1CreateSpaceBody = { name: nameValue, exchangeParentDir: dirValue, members }
+      const body: P1CreateSpaceBody = {
+        name: nameValue,
+        exchangeParentDir: dirValue,
+        members,
+        coordinator,
+      }
       const result = await createStudioSpaceP1(body, keys.keyFor(JSON.stringify(body)))
       keys.reset()
       const item = result.item
@@ -535,9 +592,32 @@ export default function SpacesPage() {
       </div>
       <small>
         {editing
-          ? '交换父目录创建后不可修改；可调整空间名称、成员目标和各项目的工作树模式。'
+          ? '交换父目录创建后不可修改；可调整空间名称、协调员、成员目标（Bot / Agent / 引擎）和各项目的工作树模式。'
           : '请输入本机绝对路径。系统会创建 <父目录>/<空间 ID>/exchange 作为交换目录，并拒绝与仓库或工作树重叠的位置。'}
       </small>
+
+      <label className="studio-coordinator-field">
+        协调员
+        <select
+          aria-label="协作空间协调员"
+          value={coordinatorKey}
+          disabled={createBusy}
+          onChange={(event) => setCoordinatorKey(event.target.value)}
+        >
+          <option value="">Matrix · 内置协调员（默认）</option>
+          {staleCoordinatorKey ? (
+            <option value={staleCoordinatorKey}>已不可用 · {staleCoordinatorKey}</option>
+          ) : null}
+          {coordinatorTargets.map((target) => (
+            <option key={targetKeyOf(target)} value={targetKeyOf(target)}>
+              {target.name} · {target.kind === 'bot' ? 'Bot' : 'Agent'}
+            </option>
+          ))}
+        </select>
+        <small>
+          默认由内置 Matrix 协调；也可以手动指定一个 Bot 或 Agent 作为本空间的协调员，绑定会话后由它负责选仓、协调和方案汇总。
+        </small>
+      </label>
 
       <div className="between studio-members-title">
         <h3>
@@ -570,7 +650,7 @@ export default function SpacesPage() {
       ) : null}
       {usableTargets.length === 0 ? (
         <p className="page-notice page-notice--warn" role="status">
-          没有可用的 Agent 或引擎目标。请先在设置中配置并启用模型引擎或智能体。
+          没有可用的 Bot、Agent 或引擎目标。请先在设置中配置并启用模型、Bot、智能体或引擎。
         </p>
       ) : null}
 
@@ -609,7 +689,12 @@ export default function SpacesPage() {
                     const targetKey = targetKeyOf(target)
                     return (
                       <option key={targetKey} value={targetKey}>
-                        {target.name} · {target.kind === 'agent' ? 'Agent' : '引擎'}
+                        {target.name} ·{' '}
+                        {target.kind === 'bot'
+                          ? 'Bot'
+                          : target.kind === 'agent'
+                            ? 'Agent'
+                            : '引擎'}
                       </option>
                     )
                   })}
@@ -638,7 +723,7 @@ export default function SpacesPage() {
                             ? '为空间成员创建独立 Git 工作树与分支'
                             : '后端未开启独立工作树'
                           : '使用项目独立任务分支'
-                      } · 成员目标随空间版本冻结`
+                      } · Bot/Agent 以角色指令参与协作，工程步骤由仓库启用的受管引擎执行 · 成员目标随空间版本冻结`
                     : '未选择该项目'}
                 </small>
               </div>
@@ -778,6 +863,20 @@ export default function SpacesPage() {
                           刷新失败：{loadError}（显示上次结果）
                         </p>
                       ) : null}
+
+                      <div
+                        className="page-space-binding studio-space-coordinator-info"
+                        data-space-coordinator={selected.coordinator ? targetKeyOf(selected.coordinator) : 'matrix'}
+                      >
+                        <Workflow size={15} />
+                        <b>协调员</b>
+                        <span>{coordinatorLabelOf(selected.coordinator)}</span>
+                        <small>
+                          {selected.coordinator && selected.coordinator.kind !== 'team'
+                            ? '绑定会话后由所选协调员负责选仓与方案协调'
+                            : '默认由内置 Matrix 协调多个仓库'}
+                        </small>
+                      </div>
 
                       <div className="between studio-space-toolbar">
                         <div className="studio-dir flex">

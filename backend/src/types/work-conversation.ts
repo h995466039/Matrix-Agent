@@ -86,6 +86,8 @@ export interface ConversationMember {
   displayName: string
   roleLabel: string
   state: string
+  /** Per-repository owner frozen from a bound collaboration space. */
+  target?: { kind: 'model' | 'engine' | 'agent' | 'bot' | 'team'; id: string; version: number } | null
   createdAt: string
   updatedAt: string
 }
@@ -667,6 +669,15 @@ export interface ConversationCoordinatorJobView {
   updatedAt: string
 }
 
+export interface ConversationCoordinatorInfo {
+  kind: 'team' | 'agent' | 'bot'
+  id: string
+  version: number
+  name: string
+  /** True for the built-in Matrix coordinator. */
+  builtin: boolean
+}
+
 export interface ConversationCoordinatorView {
   id: string
   phase: string
@@ -682,6 +693,8 @@ export interface ConversationCoordinatorView {
   reportItemSeq: number | null
   planId: string | null
   error: string
+  /** Selected coordinator identity for this conversation/space binding. */
+  coordinator?: ConversationCoordinatorInfo | null
 }
 
 export interface ConversationReplayInfo {
@@ -699,6 +712,8 @@ import type { StudioConversationSummary, StudioView } from './studio.js'
 export interface ConversationProjection {
   conversation: WorkConversation
   studio?: StudioView
+  /** Coordinator configured by the bound space, or built-in Matrix by default. */
+  coordinatorInfo?: ConversationCoordinatorInfo | null
   members: ConversationMember[]
   plan?: WorkConversationPlan | null
   phase: ConversationPhase

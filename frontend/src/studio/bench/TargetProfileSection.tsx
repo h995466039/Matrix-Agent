@@ -240,24 +240,26 @@ export default function TargetProfileSection({
           </div>
         </dl>
 
-        {kind === 'bot' ? (
-          <div className="bench-profile-prompt">
-            <div className="bench-profile-prompt-head">
-              <span>角色指令（预制 Prompt）</span>
-              <small>{instructions ? `${instructions.length} 字` : '未配置'}</small>
-            </div>
-            {loading ? (
-              <p className="bench-muted bench-note">正在读取 Bot 配置…</p>
-            ) : instructions ? (
-              <pre>{instructions}</pre>
-            ) : (
-              <p className="bench-muted bench-note">
-                此 Bot 尚未配置角色指令，可在设置 → Bots 中选择预制模板或填写提示词。
-              </p>
-            )}
-            {error ? <small className="bench-warn">{error}</small> : null}
+        <div className="bench-profile-prompt">
+          <div className="bench-profile-prompt-head">
+            <span>
+              {kind === 'bot' ? '角色指令（预制 Prompt）' : '角色指令（Agent 提示词）'}
+            </span>
+            <small>{instructions ? `${instructions.length} 字` : '未配置'}</small>
           </div>
-        ) : null}
+          {loading ? (
+            <p className="bench-muted bench-note">正在读取 {kindLabel} 配置…</p>
+          ) : instructions ? (
+            <pre>{instructions}</pre>
+          ) : (
+            <p className="bench-muted bench-note">
+              {kind === 'bot'
+                ? '该 Bot 尚未配置角色指令，可在设置 → Bots 中选择预制模板或填写提示词。'
+                : '该 Agent 尚未配置角色指令，可在设置 → Agents 中选择 Orca 风格提示词模板或填写提示词。'}
+            </p>
+          )}
+          {error ? <small className="bench-warn">{error}</small> : null}
+        </div>
       </div>
     </section>
   )
