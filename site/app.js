@@ -74,7 +74,7 @@
   const lightboxTitle = document.getElementById('lightboxTitle')
   const lightboxCaption = document.getElementById('lightboxCaption')
   const lightboxClose = document.getElementById('lightboxClose')
-  document.querySelectorAll('.shot-card[data-full]').forEach((card) => {
+  document.querySelectorAll('[data-full]').forEach((card) => {
     card.addEventListener('click', () => {
       if (!lightbox || !lightboxImg) return
       lightboxImg.src = card.dataset.full || ''
