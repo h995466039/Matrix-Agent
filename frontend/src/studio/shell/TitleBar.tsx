@@ -480,52 +480,64 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       onDoubleClick={onBarDoubleClick}
     >
       <div className="title-left" data-tauri-drag-region>
-        <strong data-tauri-drag-region>Matrix</strong>
-        <button
-          type="button"
-          className="icon"
-          data-action="nav"
-          aria-expanded={navOpen}
-          aria-controls="hNav"
-          aria-pressed={navOpen}
-          aria-label={navOpen ? '收起侧栏' : '展开侧栏'}
-          title={`${navOpen ? '收起' : '展开'}侧栏 · ${modLabel('B')}`}
-          onClick={toggleNavPane}
-        >
-          <PanelLeft aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="back"
-          aria-label="后退"
-          title="后退"
-          disabled={!canBack}
-          onClick={goBack}
-        >
-          <ArrowLeft aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="arrow"
-          aria-label="前进"
-          title="前进"
-          disabled={!canForward}
-          onClick={goForward}
-        >
-          <ArrowRight aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="search"
-          aria-label={`快速切换 · ${modLabel('K')}`}
-          title={`快速切换 · ${modLabel('K')}`}
-          onClick={openQuickSwitch}
-        >
-          <Search aria-hidden="true" />
-        </button>
+        <div className="title-brand" data-tauri-drag-region title="Matrix Agent">
+          <img
+            className="title-logo"
+            src="/matrix-agent-mark.svg"
+            width={22}
+            height={22}
+            alt=""
+            draggable={false}
+          />
+          <strong data-tauri-drag-region>Matrix</strong>
+        </div>
+        <div className="title-nav" role="group" aria-label="导航与搜索">
+          <button
+            type="button"
+            className="icon"
+            data-action="nav"
+            aria-expanded={navOpen}
+            aria-controls="hNav"
+            aria-pressed={navOpen}
+            aria-label={navOpen ? '收起侧栏' : '展开侧栏'}
+            title={`${navOpen ? '收起' : '展开'}侧栏 · ${modLabel('B')}`}
+            onClick={toggleNavPane}
+          >
+            <PanelLeft aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon"
+            data-action="back"
+            aria-label="后退"
+            title="后退"
+            disabled={!canBack}
+            onClick={goBack}
+          >
+            <ArrowLeft aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon"
+            data-action="arrow"
+            aria-label="前进"
+            title="前进"
+            disabled={!canForward}
+            onClick={goForward}
+          >
+            <ArrowRight aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon"
+            data-action="search"
+            aria-label={`快速切换 · ${modLabel('K')}`}
+            title={`快速切换 · ${modLabel('K')}`}
+            onClick={openQuickSwitch}
+          >
+            <Search aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div className="title-center" ref={centerRef} data-tauri-drag-region>
@@ -732,6 +744,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
             </button>
           </div>
         ) : null}
+        <div className="title-tool-group" role="group" aria-label="外观与工作台">
         <button
           type="button"
           className="icon"
@@ -815,6 +828,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
         >
           <PanelLeft aria-hidden="true" />
         </button>
+        </div>
         <div className="traffic" role="group" aria-label="窗口控制">
           <button type="button" data-name="min" title="最小化" aria-label="最小化" onClick={minimizeWindow}>
             <Minus aria-hidden="true" />

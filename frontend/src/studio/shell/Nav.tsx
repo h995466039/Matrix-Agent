@@ -240,7 +240,6 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
   const projects = useStudio((state) => state.projects)
   const spaces = useStudio((state) => state.spaces)
   const targets = useStudio((state) => state.targets)
-  const agents = useStudio((state) => state.agents)
   const activeProjectFilter = useStudio((state) => state.activeProjectFilter)
   const page = useStudio((state) => state.page)
   const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
@@ -1232,43 +1231,8 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                     </button>
                   )
                 })
-              ) : agents.length > 0 ? (
-                agents.map((agent) => {
-                  const live = agent.activeInvocations > 0
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      data-action="agent"
-                      data-name={agent.id}
-                      title={`${agent.name} · ${agent.role || agent.description}`}
-                      onClick={() =>
-                        runAndDismiss(() => {
-                          const target = targets.find((item) => item.kind === 'agent' && item.id === agent.id)
-                          if (target) actions.newDraft({ targetKey: targetKeyOf(target) })
-                          else actions.openSettings('agents')
-                        })
-                      }
-                    >
-                      <span className="avatar">
-                        <Sparkles size={13} aria-hidden="true" />
-                      </span>
-                      <span className="ellipsis flex">{agent.name}</span>
-                      <span className={`agent-status${live ? ' live' : ''}`}>
-                        {live ? (
-                          <>
-                            <span className="dot" aria-hidden="true" />
-                            运行中
-                          </>
-                        ) : (
-                          '自定义'
-                        )}
-                      </span>
-                    </button>
-                  )
-                })
               ) : (
-                <small className="studio-empty">暂无智能体</small>
+                <small className="studio-empty">暂无 Agents，点击 + 前往设置</small>
               )}
             </div>
           ) : null}

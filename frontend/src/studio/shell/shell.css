@@ -1109,3 +1109,339 @@ html[data-reduce-motion] .title-tab-status .studio-spin,
 html[data-reduce-motion] .session-status .studio-spin {
   animation: none;
 }
+
+/* --------------------------------------------------------------------------
+   Brand-forward, quiet title bar (Orca-aligned).
+   -------------------------------------------------------------------------- */
+.title-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: none;
+}
+
+.title-logo {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  filter: drop-shadow(0 1px 1px #0000001f);
+}
+
+.title-brand strong {
+  margin: 0;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+#bar {
+  background: var(--base);
+  box-shadow: inset 0 -1px 0 var(--line);
+  padding: 0;
+}
+
+#bar .title-left {
+  padding: 0 8px 0 12px;
+  gap: 4px;
+  background: transparent;
+  box-shadow: none;
+}
+
+#bar .title-left > .title-brand {
+  padding-right: 6px;
+}
+
+#bar .title-left strong {
+  margin: 0;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+#bar .title-nav {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  margin-left: auto;
+}
+
+#bar .title-nav .icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+#bar .title-nav .icon:hover:not(:disabled),
+#bar .title-center > .icon:hover:not(:disabled),
+#bar .chrome-right > .icon:hover:not(:disabled),
+#bar .title-center > [data-action='tab-list']:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#bar .title-nav .icon[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#bar .title-center {
+  padding: 0 10px;
+  gap: 4px;
+}
+
+#bar .title-tabs {
+  gap: 4px;
+  padding-block: 5px;
+}
+
+#bar .title-tab {
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  transition:
+    background-color 0.14s var(--ease),
+    border-color 0.14s var(--ease),
+    box-shadow 0.14s var(--ease);
+}
+
+#bar .title-tab:not(.current):hover {
+  background: var(--hover);
+}
+
+#bar .title-tab.current {
+  border-color: var(--line);
+  background: var(--elevated);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 7%, transparent);
+}
+
+#bar .title-tab > .tab-name {
+  padding: 0 2px 0 11px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+#bar .title-tab.current > .tab-name {
+  color: var(--fg);
+  font-weight: 550;
+}
+
+#bar .title-tab > .icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+}
+
+#bar .title-center > .icon,
+#bar .chrome-right > .icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+#bar .title-center > .icon svg,
+#bar .chrome-right > .icon svg,
+#bar .title-nav .icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+#bar .title-center > [data-action='tab-list'] {
+  height: 28px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#bar .chrome-right {
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  background: transparent;
+  box-shadow: none;
+}
+
+#bar .chrome-right .title-project {
+  min-width: 28px;
+  max-width: 132px;
+  height: 28px;
+  margin-right: auto;
+  padding: 0 7px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  gap: 5px;
+}
+
+#bar .chrome-right .title-project:hover,
+#bar .chrome-right .title-project[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#bar .title-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+#bar .title-tool-group > .icon {
+  width: 25px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+
+#bar .title-tool-group > .icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#bar .title-tool-group > .icon[aria-pressed='true'],
+#bar .title-tool-group > .icon[data-action='bench'][aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 6%, transparent);
+}
+
+#bar .traffic {
+  gap: 2px;
+  margin-left: 0;
+  padding-left: 2px;
+  align-self: center;
+  flex: none;
+}
+
+#bar .traffic button {
+  width: 30px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+#bar .traffic button:hover:enabled {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#bar .traffic button[data-name='close']:hover:enabled {
+  background: #e5484d;
+  color: #ffffff;
+}
+
+#bar .traffic button[data-name='close']:active:enabled {
+  background: #cc3b40;
+  color: #ffffff;
+}
+
+#bar .traffic svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* Desktop-page title bars (settings/library/work areas) share the brand row. */
+.desktop-title > .title-left {
+  padding-left: 14px;
+  gap: 8px;
+}
+
+.desktop-title .title-brand {
+  gap: 8px;
+}
+
+.desktop-title .title-logo {
+  width: 20px;
+  height: 20px;
+}
+
+.desktop-title .title-brand strong {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+@media (max-width: 1000px) {
+  #bar .title-left > .title-brand strong {
+    display: none;
+  }
+
+  #bar .title-left > .title-brand {
+    padding-right: 0;
+  }
+}
+
+@media (max-width: 880px) {
+  #bar .title-left {
+    padding-left: 10px;
+    padding-right: 6px;
+  }
+
+  #bar .title-nav .icon {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-width: 670px) {
+  #bar .title-left {
+    gap: 2px;
+    padding-left: 8px;
+  }
+
+  #bar .chrome-right {
+    gap: 3px;
+    padding-left: 4px;
+  }
+
+  #bar .title-tool-group {
+    padding: 1px;
+    border-radius: 8px;
+  }
+
+  #bar .title-tool-group > .icon {
+    width: 25px;
+    height: 25px;
+  }
+
+  #bar .traffic button {
+    width: 28px;
+  }
+}
+
+@media (max-width: 415px) {
+  #bar .title-left {
+    padding-left: 7px;
+  }
+
+  #bar .title-logo {
+    width: 20px;
+    height: 20px;
+  }
+
+  #bar .traffic button {
+    width: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #bar .title-tab {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion] #bar .title-tab {
+  transition: none;
+}

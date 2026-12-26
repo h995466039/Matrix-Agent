@@ -129,7 +129,17 @@ export function PageDialog({
         }}
       >
         <div className="title-left" data-tauri-drag-region>
-          <strong data-tauri-drag-region>Matrix</strong>
+          <div className="title-brand" data-tauri-drag-region title="Matrix Agent">
+            <img
+              className="title-logo"
+              src="/matrix-agent-mark.svg"
+              width={20}
+              height={20}
+              alt=""
+              draggable={false}
+            />
+            <strong data-tauri-drag-region>Matrix</strong>
+          </div>
         </div>
         <h2 id="panel-title" data-tauri-drag-region>
           <span id={labelledBy}>{title}</span>
