@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
+  Bot,
   CheckCircle2,
   FileCode,
   Files,
@@ -11,11 +12,13 @@ import {
   MessageCircle,
   PanelRightClose,
   Server,
+  Sparkles,
   Terminal,
   type LucideIcon,
 } from 'lucide-react'
 import { useActiveProjection, useStudio, useStudioActions } from '../store'
 import { isBenchTab, isDraftKey, type BenchTab } from '../types'
+import { conversationTargetIdentity } from '../conversation/targetIdentity'
 import {
   changeEvidenceForAttempt,
   deliveryFileRefs,
@@ -149,7 +152,24 @@ export default function WorkbenchPanel() {
     state.activeTab ? (state.views[state.activeTab] ?? 'chat') : 'chat',
   )
   const projection = useActiveProjection()
+  const activeDraft = useStudio((state) =>
+    state.activeTab && isDraftKey(state.activeTab) ? state.drafts[state.activeTab] ?? null : null,
+  )
   const conversationId = activeTab && !isDraftKey(activeTab) ? activeTab : null
+  const profileTargetKind = useMemo<'bot' | 'agent' | null>(() => {
+    const identity = conversationTargetIdentity(null, projection)
+    if (identity?.kind === 'bot' || identity?.kind === 'agent') return identity.kind
+    const draftKind = activeDraft?.targetKey?.split(':')[0]
+    if (draftKind === 'bot' || draftKind === 'agent') return draftKind
+    return null
+  }, [projection, activeDraft])
+  const detailsLabel =
+    profileTargetKind === 'bot'
+      ? 'Bot 资料'
+      : profileTargetKind === 'agent'
+        ? 'Agent 资料'
+        : '会话详情'
+  const RailProfileIcon = profileTargetKind === 'bot' ? Bot : Sparkles
   const replayReadOnly = projection?.replay?.mode === 'replay'
   const selection = useTeamSelection()
   const terminalEnabled = useFeatureFlag('terminal')
@@ -449,27 +469,35 @@ export default function WorkbenchPanel() {
             type="button"
             className="icon"
             data-rail-tab="details"
-            title="会话详情"
-            aria-label="会话详情"
+            title={detailsLabel}
+            aria-label={detailsLabel}
             onClick={() => goTab('details')}
           >
-            <MessageCircle size={17} aria-hidden="true" />
+            {profileTargetKind ? (
+              <RailProfileIcon size={17} aria-hidden="true" />
+            ) : (
+              <MessageCircle size={17} aria-hidden="true" />
+            )}
           </button>
         ) : (
-          PRIMARY_TABS.map(({ key, label, Icon }) => (
-            <button
-              key={key}
-              type="button"
-              className="icon"
-              data-rail-tab={key}
-              aria-pressed={group === 'primary' && effectiveTab === key}
-              title={label}
-              aria-label={label}
-              onClick={() => goTab(key)}
-            >
-              <Icon size={17} aria-hidden="true" />
-            </button>
-          ))
+          PRIMARY_TABS.map(({ key, label, Icon }) => {
+            const tabLabel = key === 'details' ? detailsLabel : label
+            const TabIcon = key === 'details' && profileTargetKind ? RailProfileIcon : Icon
+            return (
+              <button
+                key={key}
+                type="button"
+                className="icon"
+                data-rail-tab={key}
+                aria-pressed={group === 'primary' && effectiveTab === key}
+                title={tabLabel}
+                aria-label={tabLabel}
+                onClick={() => goTab(key)}
+              >
+                <TabIcon size={17} aria-hidden="true" />
+              </button>
+            )
+          })
         )}
         <hr />
         {DOCK_TABS.filter((tab): tab is TabDef<ToolTab> => isToolTab(tab.key as BenchTab)).map(

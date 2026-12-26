@@ -1827,7 +1827,22 @@ export type StudioProfileKind = 'agent' | 'bot'
 /** OPENCODE is available for engineering Agents only after the OpenCode v2 read-only probe passes. */
 export type StudioProfileHarness = 'PI' | 'DSH' | 'OPENCODE'
 export type StudioEngineeringHarness = 'PI' | 'DSH' | 'OPENCODE'
-export type StudioBotTemplate = 'blank' | 'review' | 'release' | 'daily'
+export type StudioBotTemplate =
+  | 'blank'
+  | 'review'
+  | 'release'
+  | 'daily'
+  | 'pr_review'
+  | 'bug_investigate'
+  | 'dependency_update'
+  | 'security_review'
+  | 'workspace_cleanup'
+  | 'release_ready'
+  | 'release_notes'
+  | 'project_brief'
+  | 'docs_maintenance'
+  | 'daily_standup'
+  | 'meeting_prep'
 export type StudioBotTool = 'files' | 'images' | 'checks' | 'preview' | 'write'
 export type StudioAgentPermission = 'read' | 'ask' | 'workspace'
 
@@ -2383,6 +2398,10 @@ export function listStudioProfiles(query: { kind?: StudioProfileKind; q?: string
   }
   const suffix = params.size ? `?${params.toString()}` : ''
   return request(`/studio/profiles${suffix}`)
+}
+
+export function getStudioProfile(profileId: string): Promise<{ item: StudioProfileItem }> {
+  return request(`/studio/profiles/${encodeURIComponent(profileId)}`)
 }
 
 export function createStudioProfile(

@@ -37,6 +37,10 @@ import {
   type SessionStatus,
 } from './sessionStatus'
 import { cleanTitle, firstLine, modLabel, resolveScope, targetKindLabel } from './utils'
+import {
+  conversationMatchesTarget,
+  conversationTargetIdentity,
+} from '../conversation/targetIdentity'
 
 const FIT_RANK: Record<string, number> = {
   botList: 3,
@@ -293,6 +297,39 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
     ? projects.find((project) => project.code === activeProjectFilter) ?? null
     : null
   const activeDraft = activeTab && isDraftKey(activeTab) ? drafts[activeTab] ?? null : null
+  const activeConversationItem =
+    activeTab && !isDraftKey(activeTab)
+      ? conversations.find((item) => item.conversation.id === activeTab) ?? null
+      : null
+  const activeTargetIdentity = useMemo(() => {
+    if (activeDraft?.targetKey) {
+      const parts = activeDraft.targetKey.split(':')
+      if (parts.length >= 2) {
+        return { kind: parts[0]!, id: parts.slice(1, -1).join(':') || parts[1]!, version: null, name: null }
+      }
+    }
+    if (activeConversationItem) {
+      return conversationTargetIdentity(activeConversationItem, projections[activeConversationItem.conversation.id])
+    }
+    return null
+  }, [activeDraft, activeConversationItem, projections])
+  const activeBotIdentity =
+    activeTargetIdentity?.kind === 'bot'
+      ? `${activeTargetIdentity.kind}:${activeTargetIdentity.id}`
+      : null
+
+  useEffect(() => {
+    if (!activeBotIdentity) return
+    const activeBot = bots.find((bot) => `${bot.kind}:${bot.id}` === activeBotIdentity)
+    if (!activeBot) return
+    const key = targetKeyOf(activeBot)
+    setExpandedBots((prev) => {
+      if (prev.has(key)) return prev
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+  }, [activeBotIdentity, bots])
 
   const sessionRows = useMemo<SessionRow[]>(() => {
     const filterCode = activeProjectFilter
@@ -866,10 +903,24 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
             ) : (
               bots.map((bot) => {
                 const key = targetKeyOf(bot)
-                const active = activeDraft?.targetKey === key
+                const active =
+                  activeDraft?.targetKey === key ||
+                  (activeTargetIdentity?.kind === bot.kind && activeTargetIdentity.id === bot.id)
                 const open = expandedBots.has(key)
                 const threadsId = `threads-${`${bot.kind}-${bot.id}`.replace(/[^a-zA-Z0-9_-]/g, '-')}`
                 const nestedDrafts = tabs.filter((tab) => isDraftKey(tab) && drafts[tab]?.targetKey === key)
+                const nestedConversations = conversations
+                  .filter((item) =>
+                    conversationMatchesTarget(
+                      item,
+                      bot.kind,
+                      bot.id,
+                      projections[item.conversation.id],
+                    ),
+                  )
+                  .toSorted((left, right) =>
+                    right.conversation.updatedAt.localeCompare(left.conversation.updatedAt),
+                  )
                 const summary = bot.bio || 'Bot'
                 return (
                   <div className="bot-node" key={key}>
@@ -926,23 +977,60 @@ export default function Nav({ narrow, width, onAddProject }: NavProps) {
                     </div>
                     {open ? (
                       <div className="bot-threads" id={threadsId}>
-                        {nestedDrafts.length ? (
-                          nestedDrafts.map((tab) => {
-                            const title = firstLine(drafts[tab]?.body) || '新会话'
-                            return (
-                              <button
-                                key={tab}
-                                type="button"
-                                className="bot-conversation"
-                                aria-current={tab === activeTab}
-                                title={title}
-                                onClick={() => runAndDismiss(() => actions.setActiveTab(tab))}
-                              >
-                                <MessageSquare size={13} aria-hidden="true" />
-                                <span className="flex ellipsis">{title}</span>
-                              </button>
-                            )
-                          })
+                        {nestedDrafts.length + nestedConversations.length ? (
+                          <>
+                            {nestedDrafts.map((tab) => {
+                              const title = firstLine(drafts[tab]?.body) || '新会话'
+                              return (
+                                <button
+                                  key={tab}
+                                  type="button"
+                                  className="bot-conversation"
+                                  aria-current={tab === activeTab}
+                                  title={title}
+                                  onClick={() => runAndDismiss(() => actions.setActiveTab(tab))}
+                                >
+                                  <MessageSquare size={13} aria-hidden="true" />
+                                  <span className="flex ellipsis">{title}</span>
+                                  <small>草稿</small>
+                                </button>
+                              )
+                            })}
+                            {nestedConversations.map((item) => {
+                              const id = item.conversation.id
+                              const projection = projections[id]
+                              const title =
+                                firstLine(projection?.conversation.title || item.conversation.title) ||
+                                '新会话'
+                              const running =
+                                item.activeAttemptCount > 0 ||
+                                Boolean(item.studio?.activeGenerationId) ||
+                                Boolean(projection?.studio?.activeGeneration)
+                              return (
+                                <button
+                                  key={`conversation:${id}`}
+                                  type="button"
+                                  className="bot-conversation"
+                                  data-conversation-id={id}
+                                  aria-current={id === activeTab}
+                                  title={title}
+                                  onClick={() =>
+                                    runAndDismiss(() => {
+                                      void actions.openConversation(id)
+                                    })
+                                  }
+                                >
+                                  <MessageSquare size={13} aria-hidden="true" />
+                                  <span className="flex ellipsis">{title}</span>
+                                  <small data-running={running ? 'true' : undefined}>
+                                    {running
+                                      ? '运行中'
+                                      : formatShortTime(item.conversation.updatedAt)}
+                                  </small>
+                                </button>
+                              )
+                            })}
+                          </>
                         ) : (
                           <button
                             type="button"

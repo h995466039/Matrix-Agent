@@ -2232,3 +2232,170 @@
 :root[data-reduce-motion] .diff-note-card {
   animation: none !important;
 }
+
+/* Target (Bot / Agent) profile card in the right workbench sidebar. */
+.bench-profile-section .bench-section-head .bench-btn {
+  margin-left: auto;
+}
+
+.bench-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--base);
+  min-width: 0;
+}
+
+.bench-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bench-profile-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.bench-profile-avatar[data-kind='agent'] {
+  color: var(--text);
+}
+
+.bench-profile-head .bench-stack {
+  min-width: 0;
+  gap: 1px;
+}
+
+.bench-profile-head strong {
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.bench-profile-head small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.bench-profile-bio {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.bench-profile-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.bench-profile-kv > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.bench-profile-kv > div:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.bench-profile-kv dt {
+  flex: none;
+  width: 66px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.bench-profile-kv dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.bench-profile-kv dd > svg {
+  color: var(--muted);
+}
+
+.bench-profile-id {
+  font-size: 11px;
+  color: var(--muted) !important;
+  overflow-wrap: anywhere;
+}
+
+.bench-profile-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bench-profile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.bench-profile-prompt {
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  min-width: 0;
+}
+
+.bench-profile-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.bench-profile-prompt pre {
+  max-height: 220px;
+  margin: 0;
+  overflow: auto;
+  color: var(--text);
+  font: 12px/1.6 var(--sans, inherit);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

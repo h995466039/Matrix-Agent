@@ -69,7 +69,7 @@ async function main() {
     const left = document.querySelector('#bar .title-left')?.getBoundingClientRect()
     const navGroup = document.querySelector('#bar .title-nav')?.getBoundingClientRect()
     const center = document.querySelector('#bar .title-center')?.getBoundingClientRect()
-    const tools = document.querySelector('#bar .title-tool-group')?.getBoundingClientRect()
+    const project = document.querySelector('#bar .title-project')?.getBoundingClientRect()
     const right = document.querySelector('#bar .chrome-right')?.getBoundingClientRect()
     const bar = document.querySelector('#bar')
     return {
@@ -81,10 +81,12 @@ async function main() {
       leftRight: left?.right ?? 0,
       navRight: navGroup?.right ?? 0,
       centerLeft: center?.left ?? 0,
-      toolsLeft: tools?.left ?? 0,
-      toolsRight: tools?.right ?? 0,
+      projectLeft: project?.left ?? 0,
+      projectRight: project?.right ?? 0,
       rightLeft: right?.left ?? 0,
       rightRight: right?.right ?? 0,
+      toolGroupCount: document.querySelectorAll('#bar .title-tool-group').length,
+      titleStudioIcons: document.querySelectorAll('#bar [data-action="studio"]').length,
     }
   })
   assert.ok(brand.logo && brand.logo.complete && brand.logo.naturalWidth > 0, 'title bar logo must load')
@@ -92,7 +94,12 @@ async function main() {
   assert.equal(brand.wordmark.trim(), 'Matrix')
   assert.ok(brand.barOverflow <= 1, `title bar content overflows: ${brand.barOverflow}px`)
   assert.ok(brand.navRight <= brand.centerLeft + 1, 'left title controls must not overlap the tab strip')
-  assert.ok(brand.toolsRight <= brand.rightRight + 1 && brand.toolsLeft >= brand.rightLeft, 'title tool group must stay inside chrome-right')
+  assert.equal(brand.toolGroupCount, 0, 'old title tool group must be gone')
+  assert.equal(brand.titleStudioIcons, 0, 'workspace tool icons must not clutter the title bar')
+  assert.ok(
+    brand.projectLeft >= brand.rightLeft && brand.projectRight <= brand.rightRight,
+    'project pill must stay inside chrome-right',
+  )
   await page.locator('#panel.preferences').screenshot({ path: `${root}/settings-titlebar.png` })
 
   // 4. Creating an Agent makes sidebar and settings agree, and the sidebar row starts a draft.

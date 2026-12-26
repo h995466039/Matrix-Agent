@@ -19,6 +19,11 @@ import {
 } from '../../features/studio/p1/p1Api'
 import { useProjects, useStudio, useStudioActions } from '../store'
 import { findTarget, pickDefaultTarget } from '../types'
+import {
+  conversationTargetIdentity,
+  findTargetByIdentity,
+} from '../conversation/targetIdentity'
+import TargetProfileSection from './TargetProfileSection'
 import ProjectActionsPanel from '../tools/ProjectActionsPanel'
 import { RunControls } from '../views/SharedBits'
 import TakeoverControls from '../conversation/TakeoverControls'
@@ -59,32 +64,37 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
       .map((id) => projects.find((project) => project.id === id))
       .filter((project): project is NonNullable<typeof project> => Boolean(project))
     const draftText = (activeDraft?.body ?? '').trim()
+    const profileTarget = target && (target.kind === 'bot' || target.kind === 'agent')
     return (
       <div className="bench-pane bench-details">
-        <section className="bench-section">
-          <header className="bench-section-head">
-            <h3>
-              <MessageCircle size={14} />
-              会话详情
-            </h3>
-            <span className="bench-muted">{activeTab ? '新会话草稿' : '等待会话'}</span>
-          </header>
-          {target ? (
-            <div className="bench-overview-title">
-              <strong>{target.name}</strong>
-              <p className="bench-note bench-muted">{target.bio || '当前收件对象尚未填写说明。'}</p>
-              <span className="bench-tags">
-                {target.harness ? <span className="bench-tag bench-tag--info">{target.harness}</span> : null}
-                {target.routes.includes('reply') || target.routes.length === 0 ? (
-                  <span className="bench-tag bench-tag--idle">可对话</span>
-                ) : null}
-                {target.routes.includes('task') ? <span className="bench-tag bench-tag--lilac">可工程任务</span> : null}
-              </span>
-            </div>
-          ) : (
-            <p className="bench-muted bench-note">发送第一条消息后，这里会显示会话概览、成员、权限与执行状态。</p>
-          )}
-        </section>
+        <TargetProfileSection target={target} />
+
+        {!profileTarget ? (
+          <section className="bench-section">
+            <header className="bench-section-head">
+              <h3>
+                <MessageCircle size={14} />
+                会话详情
+              </h3>
+              <span className="bench-muted">{activeTab ? '新会话草稿' : '等待会话'}</span>
+            </header>
+            {target ? (
+              <div className="bench-overview-title">
+                <strong>{target.name}</strong>
+                <p className="bench-note bench-muted">{target.bio || '当前收件对象尚未填写说明。'}</p>
+                <span className="bench-tags">
+                  {target.harness ? <span className="bench-tag bench-tag--info">{target.harness}</span> : null}
+                  {target.routes.includes('reply') || target.routes.length === 0 ? (
+                    <span className="bench-tag bench-tag--idle">可对话</span>
+                  ) : null}
+                  {target.routes.includes('task') ? <span className="bench-tag bench-tag--lilac">可工程任务</span> : null}
+                </span>
+              </div>
+            ) : (
+              <p className="bench-muted bench-note">发送第一条消息后，这里会显示会话概览、成员、权限与执行状态。</p>
+            )}
+          </section>
+        ) : null}
 
         <section className="bench-section">
           <header className="bench-section-head">
@@ -150,6 +160,8 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
   }
 
   const conversation = projection.conversation
+  const targetIdentity = conversationTargetIdentity(null, projection)
+  const currentTarget = findTargetByIdentity(targets, targetIdentity)
   const plan = projection.plan ?? null
   const delivery = projection.currentDelivery ?? null
   const members = projection.members ?? []
@@ -204,6 +216,8 @@ export default function DetailsTab({ projection, conversationId, onChanged }: Be
   return (
     <div className="bench-pane bench-details">
       {jobError ? <div className="bench-error"><span>{jobError}</span></div> : null}
+
+      <TargetProfileSection target={currentTarget} identity={targetIdentity} />
 
       <section className="bench-section">
         <header className="bench-section-head">

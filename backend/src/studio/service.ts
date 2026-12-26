@@ -1589,6 +1589,9 @@ export class StudioService {
     const planContext = this.studioPlanContext(conversationId, row.active_mission_id)
     return {
       lastTargetName: latestTurn ? targetNameFromTurn(latestTurn) : '',
+      lastTargetKind: latestTurn ? (latestTurn.target_kind as StudioTargetKind) : null,
+      lastTargetId: latestTurn ? latestTurn.target_id : null,
+      lastTargetVersion: latestTurn ? Number(latestTurn.target_version) : null,
       projectCodes: members.map((member) => member.project_code ?? ''),
       activeGenerationId: active?.id ?? null,
       pendingReasons: this.studioPendingReasons(conversationId, row.active_mission_id, planContext),

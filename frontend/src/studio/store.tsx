@@ -98,6 +98,7 @@ import {
   type StudioDraftAttachment,
 } from './attachments'
 import { appendAnnotationNotes } from './conversation/imageAnnotation'
+import { conversationTargetIdentity } from './conversation/targetIdentity'
 import {
   imageSupportForModel,
   validateAttachmentSend,
@@ -1688,10 +1689,14 @@ export class StudioStore {
     const current = this.state.tabs
     const tabs = current.includes(conversationId) ? current : [...current, conversationId]
     const previous = this.activeConversationId()
+    const listed = this.state.conversations.find((item) => item.conversation.id === conversationId) ?? null
+    const identity = conversationTargetIdentity(listed, this.state.projections[conversationId])
+    const profileTarget = identity?.kind === 'bot' || identity?.kind === 'agent'
     this.set({
       tabs,
       activeTab: conversationId,
       page: 'conversation',
+      ...(profileTarget ? { benchOpen: true, benchTab: 'details' as const } : {}),
       ...(previous !== conversationId ? { replayAt: null } : {}),
     })
     this.setHash(`#/conversations/${encodeURIComponent(conversationId)}`, replaceHash)
@@ -1706,8 +1711,10 @@ export class StudioStore {
     seed?: Partial<DraftState> & { projectId?: string },
     replaceHash = false,
   ): string => {
+    let profileDraftTarget = false
     if (seed?.targetKey !== undefined) {
       const picked = seed.targetKey != null ? findTarget(this.state.targets, seed.targetKey) : null
+      profileDraftTarget = picked?.kind === 'bot' || picked?.kind === 'agent'
       const preferredOpenCode = Boolean(
         picked && isOpenCodeGoTarget(picked, this.state.modelCatalog),
       )
@@ -1751,8 +1758,9 @@ export class StudioStore {
       replayAt: null,
       newConversationView: 'chat',
       // The prototype's fresh-session pane mode collapses the workbench to the
-      // rail. Keep the user's previous conversation layout untouched otherwise.
-      benchOpen: false,
+      // rail; Bot/Agent drafts open the details pane with their profile info.
+      benchOpen: profileDraftTarget,
+      ...(profileDraftTarget ? { benchTab: 'details' as const } : {}),
     })
     writePrefs(this.state)
     this.setHash('#/conversations', replaceHash)

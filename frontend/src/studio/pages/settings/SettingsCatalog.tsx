@@ -70,6 +70,7 @@ import {
   OPENCODE_GO_LOGIN_GUIDE,
   OPENCODE_GO_SOURCE_LABEL,
 } from '../../conversation/helpers'
+import { conversationMatchesTarget } from '../../conversation/targetIdentity'
 import { LoadingLine, Pill, PrefSwitch, formatDateTime, useIdempotencyKey, type PillTone } from '../ui'
 import {
   engineStatusLabel,
@@ -95,6 +96,13 @@ import {
   parseReasoningOptionsInput,
   reasoningLabel,
 } from '../../reasoning'
+import {
+  BOT_TEMPLATE_PRESETS,
+  DEFAULT_BOT_TEMPLATE,
+  botTemplateCategories,
+  botTemplateLabel,
+  botTemplatePreset,
+} from '../../botTemplates'
 
 type ReasoningEffort = NonNullable<StudioCatalogModelInput['reasoningEffort']>
 
@@ -105,13 +113,6 @@ const PERMISSION_OPTIONS: Array<{ value: StudioAgentPermission; label: string }>
   { value: 'read', label: '只读' },
   { value: 'ask', label: '按需审批' },
   { value: 'workspace', label: '工作区' },
-]
-
-const TEMPLATE_OPTIONS: Array<{ value: StudioBotTemplate; label: string }> = [
-  { value: 'blank', label: '空白' },
-  { value: 'review', label: '审阅' },
-  { value: 'release', label: '发布' },
-  { value: 'daily', label: '日常' },
 ]
 
 const TOOL_OPTIONS: Array<{ value: StudioBotTool; label: string; hint: string }> = [
@@ -132,10 +133,6 @@ const PROTOCOL_OPTIONS: Array<{ value: StudioProviderProtocol; label: string }> 
 const CREDENTIAL_REF_RE = /^env:MATRIX_STUDIO_KEY_([A-Z0-9_]+)$/
 const KEY_ENV_PREFIX = 'env:MATRIX_STUDIO_KEY_'
 const KEY_ENV_VAR_PREFIX = 'MATRIX_STUDIO_KEY_'
-
-function templateLabel(template?: string | null): string {
-  return TEMPLATE_OPTIONS.find((item) => item.value === template)?.label ?? template ?? '空白'
-}
 
 function permissionLabel(permission?: string | null): string {
   return PERMISSION_OPTIONS.find((item) => item.value === permission)?.label ?? permission ?? '按需审批'
@@ -425,7 +422,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const [instructions, setInstructions] = useState('')
   const [harness, setHarness] = useState<StudioProfileHarness>('PI')
   const [permission, setPermission] = useState<StudioAgentPermission>('ask')
-  const [template, setTemplate] = useState<StudioBotTemplate>('blank')
+  const [template, setTemplate] = useState<StudioBotTemplate>(DEFAULT_BOT_TEMPLATE)
   const [tools, setTools] = useState<StudioBotTool[]>(['files'])
   const [projectIds, setProjectIds] = useState<string[]>([])
   const [modelId, setModelId] = useState('')
@@ -543,7 +540,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
     setInstructions(profile?.instructions ?? '')
     setHarness(profile?.harness ?? 'PI')
     setPermission(profile?.permission ?? 'ask')
-    setTemplate(profile?.template ?? 'blank')
+    setTemplate(profile?.template ?? (kind === 'bot' ? DEFAULT_BOT_TEMPLATE : 'blank'))
     setTools(profile ? [...(profile.tools ?? [])] : ['files'])
     setProjectIds(profile?.projectIds ?? [])
     setModelId(profile?.modelId ?? '')
@@ -554,9 +551,59 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
 
   const openCreate = () => {
     fillForm()
+    if (kind === 'bot') {
+      const preset = botTemplatePreset(DEFAULT_BOT_TEMPLATE)
+      if (preset) {
+        setTemplate(preset.id)
+        setName(preset.name)
+        setBio(preset.bio)
+        setInstructions(preset.instructions)
+        setTools([...preset.tools])
+      }
+    }
     setEditing('new')
     setRemoving(false)
     setFormDirty(false)
+  }
+
+  const applyTemplateSelection = (next: StudioBotTemplate) => {
+    setTemplate(next)
+    const preset = botTemplatePreset(next)
+    const fieldsMatchPreset = (field: 'name' | 'bio', value: string) =>
+      BOT_TEMPLATE_PRESETS.some((item) => item[field] === value)
+    if (editing === 'new') {
+      if (!preset || preset.id === 'blank') {
+        const wasPreset = BOT_TEMPLATE_PRESETS.some(
+          (item) =>
+            item.id !== 'blank' &&
+            item.name === name &&
+            item.bio === bio &&
+            item.instructions === instructions,
+        )
+        if (!preset || wasPreset) {
+          setName('')
+          setBio('')
+          setInstructions('')
+          setTools(['files'])
+        }
+        return
+      }
+      if (!name.trim() || fieldsMatchPreset('name', name)) setName(preset.name)
+      if (!bio.trim() || fieldsMatchPreset('bio', bio)) setBio(preset.bio)
+      setInstructions(preset.instructions)
+      setTools([...preset.tools])
+      return
+    }
+    if (!preset || preset.id === 'blank' || instructions.trim()) return
+    setInstructions(preset.instructions)
+    setTools((current) => Array.from(new Set([...current, ...preset.tools])))
+  }
+
+  const applyPresetPrompt = () => {
+    const preset = botTemplatePreset(template)
+    if (!preset || preset.id === 'blank') return
+    setInstructions(preset.instructions)
+    setTools((current) => Array.from(new Set([...current, ...preset.tools])))
   }
 
   const openEdit = (profile: StudioProfileItem) => {
@@ -796,6 +843,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
   const editingProfile =
     editing && editing !== 'new' ? items.find((item) => item.id === editing) ?? null : null
   const editingBuiltin = !!editingProfile && BUILTIN_PROFILE_IDS.has(editingProfile.id)
+  const selectedTemplatePreset = botTemplatePreset(template)
 
   const renderEditor = () => (
     <form
@@ -869,18 +917,29 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           </label>
         ) : (
           <label className="cat-field">
-            <span>模板</span>
+            <span>模板（预制 Prompt）</span>
             <select
               value={template}
-              onChange={(event) => setTemplate(event.target.value as StudioBotTemplate)}
+              onChange={(event) => applyTemplateSelection(event.target.value as StudioBotTemplate)}
               disabled={busy === 'save'}
             >
-              {TEMPLATE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
+              {botTemplateCategories().map((group) => (
+                <optgroup key={group.category} label={group.category}>
+                  {group.presets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
+            {selectedTemplatePreset ? (
+              <small data-bot-template-hint={selectedTemplatePreset.id}>
+                {selectedTemplatePreset.id === 'blank'
+                  ? '空白模板不预填角色指令，可在下方自由填写。'
+                  : `${selectedTemplatePreset.description} 选择后会自动填入下方角色指令与推荐工具，可继续编辑。`}
+              </small>
+            ) : null}
           </label>
         )}
       </div>
@@ -906,8 +965,23 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
         )}
       </label>
       {kind === 'bot' ? (
-        <label className="cat-field">
-          <span>角色指令（仅 Bot）</span>
+        <div className="cat-field">
+          <span className="between">
+            <span>角色指令（仅 Bot）</span>
+            {editing !== 'new' &&
+            selectedTemplatePreset &&
+            selectedTemplatePreset.id !== 'blank' &&
+            instructions !== selectedTemplatePreset.instructions ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={applyPresetPrompt}
+                disabled={busy === 'save'}
+              >
+                填入模板提示词
+              </button>
+            ) : null}
+          </span>
           <textarea
             rows={5}
             maxLength={4000}
@@ -919,7 +993,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
           <small>
             角色指令会随该 Bot 的模型请求发送给模型，用于限定回复角色、格式或任务重点；不会授予工具、文件、项目或外部服务权限。留空保存会清除已保存的角色指令。{instructions.length}/4000
           </small>
-        </label>
+        </div>
       ) : null}
       <div className="cat-pair">
         <label className="cat-field">
@@ -1044,7 +1118,10 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
       )
     }
     const matchedConversations = conversations.filter((item) => {
-      if (item.studio?.lastTargetName !== profile.name) return false
+      const byIdentity = conversationMatchesTarget(item, profile.kind, profile.id)
+      const legacyNameOnly =
+        !item.studio?.lastTargetKind && item.studio?.lastTargetName === profile.name
+      if (!byIdentity && !legacyNameOnly) return false
       if (!queryText) return true
       return [
         item.conversation.title,
@@ -1205,7 +1282,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
               /{profile.kind} ·{' '}
               {kind === 'agent'
                 ? `${engineSummary(profile.harness)} · ${permissionLabel(profile.permission)}`
-                : `模板 ${templateLabel(profile.template)}`}{' '}
+                : `模板 ${botTemplateLabel(profile.template)}`}{' '}
               · v{profile.version}
             </small>
           </div>
@@ -1304,7 +1381,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                   <>
                     <div className="pp-line">
                       <span className="pp-key">模板</span>
-                      <div className="flex">{templateLabel(profile.template)}</div>
+                      <div className="flex">{botTemplateLabel(profile.template)}</div>
                     </div>
                     <div className="pp-line">
                       <span className="pp-key">可用工具</span>
@@ -1724,7 +1801,7 @@ export function ProfilesSettings({ kind }: { kind: StudioProfileKind }) {
                       {item.enabled
                         ? kind === 'agent'
                           ? engineSummary(item.harness)
-                          : `Bot · ${templateLabel(item.template)}`
+                          : `Bot · ${botTemplateLabel(item.template)}`
                         : '已停用'}
                     </small>
                   </span>

@@ -374,6 +374,9 @@ export interface StudioView {
 
 export interface StudioConversationSummary {
   lastTargetName: string
+  lastTargetKind: StudioTargetKind | null
+  lastTargetId: string | null
+  lastTargetVersion: number | null
   projectCodes: string[]
   activeGenerationId: string | null
   pendingReasons: string[]

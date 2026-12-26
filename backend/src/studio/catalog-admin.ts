@@ -67,7 +67,23 @@ const HARNESSES = ['PI', 'DSH', 'OPENCODE'] as const
 type ProfileHarness = (typeof HARNESSES)[number]
 
 const REASONING_EFFORTS: StudioReasoningEffort[] = [...DEFAULT_REASONING_OPTIONS]
-const BOT_TEMPLATES = ['blank', 'review', 'release', 'daily'] as const
+const BOT_TEMPLATES = [
+  'blank',
+  'review',
+  'release',
+  'daily',
+  'pr_review',
+  'bug_investigate',
+  'dependency_update',
+  'security_review',
+  'workspace_cleanup',
+  'release_ready',
+  'release_notes',
+  'project_brief',
+  'docs_maintenance',
+  'daily_standup',
+  'meeting_prep',
+] as const
 type BotTemplate = (typeof BOT_TEMPLATES)[number]
 
 const AGENT_PERMISSIONS = ['read', 'ask', 'workspace'] as const

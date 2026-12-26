@@ -1445,3 +1445,66 @@ html[data-reduce-motion] .session-status .studio-spin {
 :root[data-reduce-motion] #bar .title-tab {
   transition: none;
 }
+
+/* Compact, cohesive title-bar right side: project pill + theme + workbench + window controls. */
+#bar .chrome-right {
+  gap: 4px;
+  padding: 0 6px 0 8px;
+}
+
+#bar .chrome-right .title-project {
+  max-width: 184px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  gap: 5px;
+}
+
+#bar .chrome-right .title-project:hover,
+#bar .chrome-right .title-project[aria-expanded='true'] {
+  background: var(--hover);
+  border-color: var(--hairline);
+  color: var(--fg);
+}
+
+#bar .chrome-right > .icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+#bar .chrome-right > .icon[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+#hNav .bot-conversation small {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+#hNav .bot-conversation small[data-running='true'] {
+  color: var(--text);
+}
+
+@media (max-width: 880px) {
+  #bar .chrome-right {
+    gap: 3px;
+    padding-left: 4px;
+  }
+}
+
+@media (max-width: 670px) {
+  #bar .chrome-right > .icon {
+    width: 28px;
+    height: 28px;
+  }
+}

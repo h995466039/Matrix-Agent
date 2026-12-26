@@ -17,11 +17,8 @@ import {
   ChevronDown,
   CircleAlert,
   Clock,
-  FileCode,
   Folder,
   FolderPlus,
-  GitBranch,
-  Globe,
   Layers,
   LoaderCircle,
   MessageSquare,
@@ -32,11 +29,9 @@ import {
   PenLine,
   Plus,
   Search,
-  Server,
   ShieldAlert,
   Square,
   Sun,
-  Terminal,
   X,
 } from 'lucide-react'
 import { useStudio, useStudioActions } from '../store'
@@ -191,7 +186,6 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
   const pendingToolCalls = useStudio((state) => state.pendingToolCalls)
   const navOpen = useStudio((state) => state.navOpen)
   const benchOpen = useStudio((state) => state.benchOpen)
-  const benchTab = useStudio((state) => state.benchTab)
   const theme = useStudio((state) => state.theme)
   const actions = useStudioActions()
   const approvalCounts = useMemo(
@@ -394,13 +388,6 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
       actions.toggleNav(false)
     }
     actions.toggleBench(next)
-  }
-
-  const openBenchTab = (tab: 'git' | 'editor' | 'terminal' | 'browser' | 'ssh') => {
-    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 830px)').matches && navOpen) {
-      actions.toggleNav(false)
-    }
-    actions.setBenchTab(tab)
   }
 
   const openQuickSwitch = () => {
@@ -744,10 +731,9 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
             </button>
           </div>
         ) : null}
-        <div className="title-tool-group" role="group" aria-label="外观与工作台">
         <button
           type="button"
-          className="icon"
+          className="icon title-theme-toggle"
           data-action="theme"
           aria-label={light ? '切换至深色主题' : '切换至白色主题'}
           title={light ? '切换至深色主题' : '切换至白色主题'}
@@ -757,67 +743,7 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
         </button>
         <button
           type="button"
-          className="icon"
-          data-action="studio"
-          data-name="git"
-          aria-pressed={benchOpen && benchTab === 'git'}
-          aria-label="Git"
-          title="Git"
-          onClick={() => openBenchTab('git')}
-        >
-          <GitBranch aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="studio"
-          data-name="editor"
-          aria-pressed={benchOpen && benchTab === 'editor'}
-          aria-label="编辑器"
-          title="编辑器"
-          onClick={() => openBenchTab('editor')}
-        >
-          <FileCode aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="studio"
-          data-name="terminal"
-          aria-pressed={benchOpen && benchTab === 'terminal'}
-          aria-label={`终端 · ${modLabel('`')}`}
-          title={`终端 · ${modLabel('`')}`}
-          onClick={() => openBenchTab('terminal')}
-        >
-          <Terminal aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="studio"
-          data-name="browser"
-          aria-pressed={benchOpen && benchTab === 'browser'}
-          aria-label="浏览器"
-          title="浏览器"
-          onClick={() => openBenchTab('browser')}
-        >
-          <Globe aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
-          data-action="studio"
-          data-name="ssh"
-          aria-pressed={benchOpen && benchTab === 'ssh'}
-          aria-label="SSH 远程终端"
-          title="SSH 远程终端"
-          onClick={() => openBenchTab('ssh')}
-        >
-          <Server aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="icon"
+          className="icon title-bench-toggle"
           data-action="bench"
           aria-expanded={benchOpen}
           aria-controls="hBench"
@@ -828,7 +754,6 @@ export default function TitleBar({ barRef, navSlot, toolsSlot, onAddProject }: T
         >
           <PanelLeft aria-hidden="true" />
         </button>
-        </div>
         <div className="traffic" role="group" aria-label="窗口控制">
           <button type="button" data-name="min" title="最小化" aria-label="最小化" onClick={minimizeWindow}>
             <Minus aria-hidden="true" />

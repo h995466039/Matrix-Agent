@@ -29,6 +29,7 @@ import type {
 } from '../../types'
 import { reveal } from './motion'
 import { firstLine } from './utils'
+import { conversationMatchesTarget } from '../conversation/targetIdentity'
 
 export type NavDirectoryRequest =
   | { kind: 'projects' }
@@ -349,6 +350,13 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
   const threadRows = useMemo<DirectoryRow[]>(() => {
     if (view.kind !== 'threads') return []
     const rows: DirectoryRow[] = []
+    const firstColon = view.targetKey.indexOf(':')
+    const lastColon = view.targetKey.lastIndexOf(':')
+    const targetKind = firstColon >= 0 ? view.targetKey.slice(0, firstColon) : ''
+    const targetId =
+      firstColon >= 0 && lastColon > firstColon
+        ? view.targetKey.slice(firstColon + 1, lastColon)
+        : ''
     for (const tab of tabs) {
       if (!isDraftKey(tab)) continue
       const draft = drafts[tab]
@@ -367,8 +375,46 @@ export default function DirectorySheet({ request, onClose, onAddProject }: Direc
         run: () => actions.setActiveTab(tab),
       })
     }
+    if (targetKind && targetId) {
+      for (const item of conversations
+        .filter((entry) =>
+          conversationMatchesTarget(
+            entry,
+            targetKind,
+            targetId,
+            projections[entry.conversation.id],
+          ),
+        )
+        .toSorted((left, right) =>
+          right.conversation.updatedAt.localeCompare(left.conversation.updatedAt),
+        )) {
+        const id = item.conversation.id
+        const projection = projections[id]
+        const title =
+          firstLine(projection?.conversation.title || item.conversation.title) || '新会话'
+        const projectName = item.primaryProjectCode
+          ? projects.find((entry) => entry.code === item.primaryProjectCode)?.name ||
+            item.primaryProjectCode
+          : (item.studio?.projectCodes ?? []).join(' + ')
+        const running =
+          item.activeAttemptCount > 0 ||
+          Boolean(item.studio?.activeGenerationId) ||
+          Boolean(projection?.studio?.activeGeneration)
+        rows.push({
+          key: `conversation:${id}`,
+          title,
+          detail: [item.studio?.lastTargetName, projectName].filter(Boolean).join(' · ') || '会话',
+          tail: running ? '运行中' : formatShortTime(item.conversation.updatedAt),
+          mark: <MessageSquare size={16} aria-hidden="true" />,
+          current: id === activeTab,
+          run: () => {
+            void actions.openConversation(id)
+          },
+        })
+      }
+    }
     return rows.filter((row) => matchesQuery(query, [row.title, row.detail, row.tail]))
-  }, [view, tabs, drafts, projects, activeTab, query, actions])
+  }, [view, tabs, drafts, projects, conversations, projections, activeTab, query, actions])
 
   const title = useMemo(() => {
     if (view.kind === 'projects') return '全部项目'
