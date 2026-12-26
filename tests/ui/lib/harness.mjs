@@ -122,7 +122,7 @@ function freePort() {
   })
 }
 
-export async function startRelay({ root, token = '', logFile, coordinator = false, fakeHarnesses = true, jointRunner, mediator }) {
+export async function startRelay({ root, token = '', logFile, coordinator = false, fakeHarnesses = true, demoCatalog = true, jointRunner, mediator }) {
   const entry = ensureBackend()
   const dataDir = join(root, 'data')
   const worktrees = join(dataDir, 'worktrees')
@@ -147,6 +147,7 @@ export async function startRelay({ root, token = '', logFile, coordinator = fals
       RELAY_PROBE_INTERVAL_SEC: '0',
       RELAY_COORDINATOR: coordinator ? 'on' : 'off',
       RELAY_AUTH_TOKEN: token,
+      RELAY_STUDIO_DEMO_CATALOG: demoCatalog ? '1' : '0',
       ...(fakeHarnesses ? fakeCommands(root) : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],

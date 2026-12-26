@@ -2,46 +2,45 @@
 
 本说明只读校验发布包，不启动程序、不修改产物；若本机 PowerShell 因执行策略无法直接运行 `.ps1` 脚本，**不要修改机器策略、不要解除文件锁定，也不要绕过执行策略**，按下面手工命令核对即可。
 
-## 默认分发候选包：0.2.0 RC2（2026-12-26 重建）
+## 分发与构建产物：0.2.0 当前源码
 
-- 仓库相对路径：`artifacts/desktop/release-0.2.0-rc2/Matrix-Agent_0.2.0_x64-portable.zip`
-- 版本：`0.2.0`（Windows x64 便携版；同目录含 `.sha256`、`.manifest.json`；ZIP 解压后目录为 `Matrix-Agent_0.2.0_x64-portable/`）
-- 大小：65,253,966 字节
-- 构建状态：仍未签名；未提供独立公开下载页，请仅使用可信来源获取的副本。
-
-| 文件 | 字节数 | SHA-256 |
-| --- | ---: | --- |
-| `Matrix-Agent_0.2.0_x64-portable.zip` | 65,253,966 | `513571ac6c81c1592ca290286d31e10deacae77a46cd201996026afd587c0e52` |
-| `Matrix Agent.exe` | 10,041,856 | `581051cb89bbed3a170b16af1803c0ccc30f4f761494163590a479e02289d932` |
+- 仓库提交 `backend/dist` 与 `frontend/dist` 构建产物，**不再跟踪大体积便携 ZIP**；需要桌面便携包时在本机运行 `npm run desktop:portable`，输出位于 `artifacts/desktop/`（默认被 Git 忽略）。
+- 便携目录结构为 `Matrix-Agent_<version>_<arch>-portable/`，包含 `Matrix Agent.exe`、`portable.json`、`matrix.cmd`、`README.txt` 与 `relay/`（backend、frontend、node、cli）；构建仍未签名。
+- 正式启动不预置演示目录：全新数据目录首次打开显示“连接你的第一个模型”引导，不显示演示角色或演示模式横幅。`RELAY_STUDIO_DEMO_CATALOG=1` 仅用于自动化测试/演示显式启用旧 fixture 演示目录。
+- 请仅使用可信来源获取的副本，并在分发前核对 `Matrix Agent.exe` 与目录清单的 SHA-256。
 
 ## 最简手工校验（Get-FileHash）
 
-在包含 `.zip`、`.manifest.json`、`.sha256` 的发布目录中打开 Windows PowerShell，执行：
+在本机生成的发布目录中打开 Windows PowerShell。若使用便携目录：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.zip"
-Get-Content -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.sha256"
-
 Get-FileHash -Algorithm SHA256 -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable\Matrix Agent.exe"
 Get-Content -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.manifest.json"
 ```
 
+若按需打包了 ZIP（会额外生成 `.sha256`、`.manifest.json`）：
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.zip"
+Get-Content -LiteralPath ".\Matrix-Agent_0.2.0_x64-portable.sha256"
+```
+
 逐项核对：
 
-- `.zip` 的 `Hash` 应同时等于 `.sha256` 第一列的哈希，以及 `.manifest.json` 中 `archive.sha256`。
 - `Matrix Agent.exe` 的 `Hash` 应等于 `.manifest.json` 中 `executable.sha256`。
-- `.sha256` 中的文件名应为该 `.zip` 文件名；`.manifest.json` 中的 `productName`、`version` 应与文件名和 `portable.json` 一致。
+- 如生成了 ZIP，其 `Hash` 应同时等于 `.sha256` 第一列的哈希，以及 `.manifest.json` 中 `archive.sha256`。
+- `.manifest.json` 中的 `productName`、`version` 应与 `portable.json` 一致。
 - 如任一哈希不一致，停止使用该副本，并从可信来源重新获取发布包。
 
 ## 完整只读验收脚本（本机允许运行本地脚本时）
 
-仅当本机现有执行策略允许运行本地 `.ps1` 脚本时使用，命令中不要添加 `-ExecutionPolicy Bypass`：
+仅当本机现有执行策略允许运行本地 `.ps1` 脚本、且已按需生成便携 ZIP 时使用，命令中不要添加 `-ExecutionPolicy Bypass`：
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artifacts\desktop\release-0.2.0-rc2\Matrix-Agent_0.2.0_x64-portable.zip
+powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artifacts\desktop\Matrix-Agent_0.2.0_x64-portable.zip
 ```
 
-需要强制要求可执行文件具有有效 Authenticode 签名时加 `-RequireSignature`；当前 0.2.0 RC2 为未签名构建，该选项会按预期失败。如果本地策略拦截了该脚本且无法在不改动策略的前提下运行，直接使用上面的手工 `Get-FileHash` 校验即可。
+需要强制要求可执行文件具有有效 Authenticode 签名时加 `-RequireSignature`；当前 0.2.0 构建未签名，该选项会按预期失败。如果本地策略拦截了该脚本、未生成 ZIP，或无法在不改动策略的前提下运行，直接使用上面的手工 `Get-FileHash` 校验即可。
 
 ## 历史测试记录：仅属于 RC1，不属于 RC2
 
@@ -53,13 +52,17 @@ powershell.exe -NoProfile -File .\scripts\verify-studio-release.ps1 -Zip .\artif
 - **RC1** 真实 OpenCode Go 固定模型 `DeepSeek V4.1 Flash`：两轮回复 `675`、`85509`，provider tokens 输入/输出 `259/3`、`361/4`，刷新后直接续问。
 - **RC1** 包内 Node + 浏览器跨仓恢复会话：暂停提交仅发往 A 仓（`TRIALA`，不含 `TRIALB`）、队列撤回与恢复调度成功，未新增 attempt 或触发引擎调用。
 
-## RC2 重建独立复验（2026-12-26）
+## 当前构建复验与正式启动验收（2026-12-26）
 
-旧版 RC2 曾与 RC1 逐项比对 3,788 个 ZIP 条目，仅 `Matrix Agent.exe` 内容不同。本轮按当前源码重建后的 RC2 已包含最新前后端、内置 CLI 与桌面资源，ZIP 内共 4,178 个文件（载荷 4,174 个文件 / 176,867,336 字节），旧版 RC2 已由本次产物取代。
+本轮完成以下验收：
 
-本次从 ZIP 全新解压到两个独立临时目录后复验：`desktop-portable-smoke.mjs` 通过（内置 Node 与便携 `data/logs/webview`、WebView 桥接、窗口控制、正常关闭与端口/后端清理）；`desktop-portable-single-instance.mjs` 的 SI-00 至 SI-08 共 9 项全部通过（同副本重复启动唤醒并恢复窗口、4080 被占用时中文提示且不复用、不同目录副本隔离与独立草稿、退出清理与端口释放）。本次未重跑真实云端对话或全部端到端场景；校验脚本因本机 PowerShell 执行策略限制未直接运行，已用 `Get-FileHash` 逐项核对 ZIP、`.sha256`、manifest 与解压后的 `Matrix Agent.exe`。
+- **正式启动引导 E2E**：`node tests/e2e/studio-production-onboarding.mjs`（`npm run test:e2e:studio-onboarding`）在干净生产目录下验证无演示模式/演示模型/演示角色，首次打开显示“连接你的第一个模型”，可打开真实“供应商”设置，检测到本机 OpenCode CLI 时可一键选择 `DeepSeek V4.1 Flash`，并检查 390px 无横向溢出与暗色截图。
+- **后端生产目录测试**：`backend/test/studio-production-catalog.test.ts` 验证正式启动不种子化 fixture 模型/目标/角色，旧版纯净演示目录可在重启时迁移到生产目录，已有用户供应商时保留旧数据不误删。
+- **便携目录验收**：本机重建 `artifacts/desktop/` 便携目录后，运行 `tests/e2e/desktop-portable-smoke.mjs` 与 `tests/e2e/desktop-portable-single-instance.mjs`；全新生产目录启动直接进入模型配置引导，窗口控制、便携 `data/logs/webview`、同副本唤醒、4080 占用提示、不同目录副本隔离与退出清理均按预期通过。
+- **确定性测试**：`npm --prefix frontend test`（264 项）、`npm --prefix backend test`（687 项）、`npm run test:cli`、`npm run typecheck`、前端 lint 与 `npm run build`；演示/fixture 自动化通过 `RELAY_STUDIO_DEMO_CATALOG=1` 显式启用，不属于正式启动行为。
+- 当前构建仍未签名，未重跑真实云端模型调用；完整只读发布脚本 `scripts/verify-studio-release.ps1` 面向 ZIP 包，若本机 PowerShell 执行策略拦截，请勿修改策略或绕过，改用上面的 `Get-FileHash` 手工核对。
 
-## 当前源码能力与历史便携包（最新 RC2 已包含当前源码能力）
+## 当前源码能力与历史便携包
 
 - 当前源码的自定义 HTTP 供应商支持两种 OpenAI 协议：`openai-compatible`（OpenAI Chat Completions，`POST <base>/chat/completions`）与 `openai-responses`（OpenAI Responses，`POST <base>/responses`）；两者连接测试、模型探测与导入只调用 `GET <base>/models`，不调用 `/responses` 或 `/chat/completions`。凭据规则相同：回环 HTTP 可无密钥或可选 `env:` 注入；外部 HTTPS 必须使用 `env:MATRIX_STUDIO_KEY_<NAME>` 且 `MATRIX_STUDIO_URL_<NAME>` 匹配。历史 `anthropic`/`gemini`/`ollama` 仍不支持（测试/探测/导入/解析返回 `422 CAPABILITY_UNSUPPORTED`，编辑保存时迁移为默认协议）；已有 `openai-compatible` 供应商记录保持原有行为不变。
 - 桌面多模态增强已包含在 `agent-ide-13`（ZIP SHA-256 `ba278c117df14da4b742d65c227fe7cfef2a993a34da7ad9bb4a0ca317d4e054`）；`agent-ide-14` 在保留全部多模态能力外新增「从 Orca 导入」（ZIP SHA-256 `54cb68b71b0fa43b0adf9506e2bc55be0f202e473d117ca81c28cced21e0a9a2`）；`agent-ide-15` 已包含插件市场、真实 MCP 客户端与 IDE 测试/调试链路（ZIP SHA-256 `a91aa1ad3a81163e22f35cbccbe40ade6e9d95316f426a8c4c7c9df6e4f65ce6`）；`agent-ide-16` 包含 IDE 内嵌 CDP 调试（连接/暂停/继续/单步/断点/调用栈/作用域变量/表达式求值，仍非 DAP）、Orca 扩展迁移（MCP 服务器/SSH 目标/技能/Bot/常见 RRULE 自动化，默认停用且不复制明文密钥）、OpenCode v2 只读权限探测与 `eng-opencode`/`harness=OPENCODE` 工程引擎、自动化真实预检（失败/超时记为 `precheck_failed` 并阻止正式运行）（ZIP SHA-256 `568c058c499ce627297f4c89f164a77966ace6033946420d0d8ee6d8de69c641`）；`agent-ide-17` 包含外部 LSP、空间独立 worktree/fork、目标驱动真实执行、自动化重试/失败事件、Orca 迁移向导、MCP 会话池/资源与提示词、OpenCode 真实任务 stdin 修复与可选签名管线（ZIP SHA-256 `f2f2748a9d45151b80503cdb4e4a99bd8ad2b0d63358933af94521500df7f2a1`）：包含 `lsp-runtime.ts` 真实 stdio LSP（Python/Go/Rust/TS 诊断/补全/悬停/转到定义，按本机服务器可用）、`treeMode=space` 与 `/forks` 真实独立 Git worktree、`workflow-plans execute=true` 受控调度真实执行与审批门、自动化 `retryMax`/`retryBackoffSec`/`retry_scheduled` 与 `studio.automation.failed`、Orca 导入后启用/探测/测试向导与扩展 RRULE、MCP 有界会话池与 `resources/list|read`/`prompts/list|get`、OpenCode prompt 改经 stdin（真实只读任务 smoke 通过）、打包脚本可选 Authenticode 签名（本机无证书仍为未签名）；`agent-ide-18` 为当时最新已构建的历史便携包，新增 Java LSP（`jdtls`/`jdt-language-server`）、真实 LSP 服务器规范化 URI 与 Windows `.cmd`/`.exe` shim 兼容、慢服务器首轮诊断重试、自定义 RRULE 自动化（`rrule`/`dtstart`，支持月/年/间隔/多日/多时间/COUNT/UNTIL/DST）、自动化前端 SSE 实时刷新与 Orca 导入复杂 RRULE 支持（ZIP SHA-256 `62224b851838a749c142af2dd99121bae844f88bf872a262d78044deb6acffd6`）；`agent-ide-15` 包含技能库「插件市场」（6 个本地声明式插件、启停/卸载保留用户资源）、真实 stdio/HTTP MCP 客户端（probe/sync/tools-call，`mcpClient=true`）与 IDE「项目动作 → 测试与调试」（npm/pytest/go/cargo/自定义裸命令、真实运行/取消/超时/摘要/历史、Node Inspector 调试），并同步更新技能库 MCP 页面文案和原型冒烟测试；以下为历史能力说明：设置 → 从 Orca 导入可只读扫描 Orca `profile-state.db` 的本地 Git 项目与 `~/.config/opencode/opencode.json(c)` 的 `openai-compatible`/`openai-responses` 供应商，支持项目改名/改 code、供应商勾选导入、已存在项跳过与缺陷原因展示；不修改 Orca，不导入/保存明文密钥（仅生成 `env:MATRIX_STUDIO_KEY_<NAME>` 引用并提示设置 `MATRIX_STUDIO_URL_<NAME>`/`MATRIX_STUDIO_KEY_<NAME>` 后重启），不导入会话历史、插件、技能脚本或加密账号凭据。历史便携包 `agent-ide-12` 已包含双协议与完整第七阶段能力但不含桌面多模态增强；`agent-ide-11` 含第七阶段能力但不含 `openai-responses` 双协议；旧版 RC2（本轮重建前）/ agent-ide-09 / agent-ide-10 更早。历史包不会自动获得这些能力；当前 RC2 重建产物的校验哈希与独立复验记录见上文。

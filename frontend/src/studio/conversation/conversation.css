@@ -2967,6 +2967,106 @@ button.conv-under-chip[aria-expanded='true'] {
   animation: none;
 }
 
+.conv-onboarding {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line));
+  border-radius: 12px;
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--accent) 10%, var(--panel, transparent)),
+      color-mix(in srgb, var(--blue, #5b8def) 6%, var(--panel, transparent))
+    );
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.conv-onboarding-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.conv-onboarding-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.conv-onboarding-copy strong {
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.conv-onboarding-copy small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.conv-onboarding-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 58%;
+}
+
+.conv-onboarding-action {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.conv-onboarding-action:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: 2px;
+}
+
+@container (max-width: 620px) {
+  .conv-onboarding {
+    flex-wrap: wrap;
+  }
+
+  .conv-onboarding-copy {
+    flex-basis: calc(100% - 44px);
+  }
+
+  .conv-onboarding-actions {
+    width: 100%;
+    max-width: none;
+    justify-content: flex-start;
+    padding-left: 40px;
+  }
+}
+
+@container (max-width: 420px) {
+  .conv-onboarding-actions {
+    padding-left: 0;
+  }
+
+  .conv-onboarding-action {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+
 .conv-source-banner {
   display: flex;
   align-items: center;

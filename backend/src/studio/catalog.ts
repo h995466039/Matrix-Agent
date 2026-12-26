@@ -28,6 +28,19 @@ import type {
 
 export const STUDIO_PROTOCOL = 1
 
+/**
+ * Demo/fixture catalog opt-in. Production installations start with a clean
+ * catalog (no fake models, agents, bots or reply templates). Tests, local
+ * demos and screenshot fixtures can opt in by setting this environment flag.
+ */
+export const STUDIO_DEMO_CATALOG_ENV = 'RELAY_STUDIO_DEMO_CATALOG'
+
+export function isStudioDemoCatalogEnabled(): boolean {
+  const raw = process.env[STUDIO_DEMO_CATALOG_ENV]
+  if (raw === undefined) return false
+  return !['0', 'false', 'no', 'off'].includes(raw.trim().toLowerCase())
+}
+
 export const STUDIO_FEATURES: StudioFeatures = {
   reply: true,
   task: true,
@@ -171,18 +184,28 @@ interface BuiltinTargetSeed {
   reasoningOptions?: StudioReasoningEffort[]
 }
 
-function builtinEngineTargets(models: StudioModelDescriptor[]): BuiltinTargetSeed[] {
+function builtinEngineTargets(
+  models: StudioModelDescriptor[],
+  options: { taskOnly?: boolean } = {},
+): BuiltinTargetSeed[] {
+  const taskOnly = options.taskOnly === true
+  const routes: StudioRoute[] = taskOnly ? ['task'] : ['reply', 'task']
+  const targetModels = taskOnly ? [] : models
+  const defaultModelId = taskOnly ? null : 'mdl-chat'
+  const replyBio = taskOnly
+    ? '本机编码引擎（工程任务路线）'
+    : '本机编码引擎（开放普通回复与工程任务路线）'
   return [
     {
       id: 'eng-pi',
       kind: 'engine',
       version: 1,
       name: 'Pi',
-      bio: '本机编码引擎（开放普通回复与工程任务路线）',
-      routes: ['reply', 'task'],
+      bio: replyBio,
+      routes,
       reason: null,
-      models,
-      defaultModelId: 'mdl-chat',
+      models: targetModels,
+      defaultModelId,
       harness: 'PI',
     },
     {
@@ -190,11 +213,11 @@ function builtinEngineTargets(models: StudioModelDescriptor[]): BuiltinTargetSee
       kind: 'engine',
       version: 1,
       name: 'DSH',
-      bio: '本机编码引擎（开放普通回复与工程任务路线）',
-      routes: ['reply', 'task'],
+      bio: replyBio,
+      routes,
       reason: null,
-      models,
-      defaultModelId: 'mdl-chat',
+      models: targetModels,
+      defaultModelId,
       harness: 'DSH',
     },
     {
@@ -202,14 +225,55 @@ function builtinEngineTargets(models: StudioModelDescriptor[]): BuiltinTargetSee
       kind: 'engine',
       version: 1,
       name: 'OpenCode',
-      bio: '本机 OpenCode CLI 工程引擎（需 OpenCode v2 且只读隔离探测通过）',
-      routes: ['reply', 'task'],
+      bio: taskOnly
+        ? '本机 OpenCode CLI 工程引擎（工程任务路线，需 OpenCode v2 且只读隔离探测通过）'
+        : '本机 OpenCode CLI 工程引擎（需 OpenCode v2 且只读隔离探测通过）',
+      routes,
       reason: null,
-      models,
-      defaultModelId: 'mdl-chat',
+      models: targetModels,
+      defaultModelId,
       harness: 'OPENCODE',
     },
   ]
+}
+
+function matrixTeamTarget(): BuiltinTargetSeed {
+  return {
+    id: 'matrix',
+    kind: 'team',
+    version: 1,
+    name: 'Matrix',
+    bio: '协调员：普通回复提供分工建议，任务路线协调多仓工程',
+    routes: ['reply', 'task'],
+    models: [],
+    defaultModelId: null,
+  }
+}
+
+function updateBuiltinEngineTarget(
+  db: RelayDatabase,
+  target: BuiltinTargetSeed,
+  now: string,
+): void {
+  db.prepare(
+    `UPDATE studio_targets
+     SET bio = ?, model_ids_json = ?, default_model_id = ?, config_json = ?, updated_at = ?
+     WHERE kind = 'engine' AND id = ? AND version = ?`,
+  ).run(
+    target.bio,
+    JSON.stringify(target.models.map((item) => item.id)),
+    target.defaultModelId,
+    JSON.stringify({
+      routes: target.routes,
+      reason: target.reason ?? null,
+      harness: target.harness ?? null,
+      models: target.models,
+      ...(target.reasoningOptions ? { reasoningOptions: target.reasoningOptions } : {}),
+    }),
+    now,
+    target.id,
+    target.version,
+  )
 }
 
 function insertBuiltinTarget(db: RelayDatabase, target: BuiltinTargetSeed, now: string): number {
@@ -238,15 +302,116 @@ function insertBuiltinTarget(db: RelayDatabase, target: BuiltinTargetSeed, now: 
   return Number(result.changes)
 }
 
-function ensureBuiltinEngineTargets(db: RelayDatabase): void {
-  const models = [chatModel(1), visionModel(1)]
+function ensureBuiltinEngineTargets(db: RelayDatabase, taskOnly = false): void {
+  const models = taskOnly ? [] : [chatModel(1), visionModel(1)]
   const now = nowIso()
   db.transaction(() => {
     let inserted = 0
-    for (const target of builtinEngineTargets(models)) {
+    for (const target of builtinEngineTargets(models, { taskOnly })) {
       inserted += insertBuiltinTarget(db, target, now)
     }
     if (inserted > 0) bumpCatalogRevision(db)
+  })
+}
+
+function tableExists(db: RelayDatabase, name: string): boolean {
+  return Boolean(
+    db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name),
+  )
+}
+
+function setSeedMode(db: RelayDatabase, mode: 'production' | 'demo' | 'legacy'): void {
+  db.prepare(
+    `INSERT INTO schema_meta(key, value) VALUES ('studio_catalog_seed_mode', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(mode)
+}
+
+/**
+ * Upgrade a previously seeded pristine demo catalog into the production
+ * catalog when no user data depends on the fixture rows yet. Databases with
+ * conversations, custom providers/models/targets/profiles keep their data and
+ * are only marked legacy so we never delete user state.
+ */
+function migratePristineDemoCatalog(db: RelayDatabase): void {
+  const conversationCount = Number(
+    (
+      db.prepare('SELECT COUNT(*) AS count FROM studio_conversations').get() as {
+        count: number
+      }
+    ).count,
+  )
+  if (conversationCount > 0) {
+    setSeedMode(db, 'legacy')
+    return
+  }
+  if (tableExists(db, 'studio_providers')) {
+    const providerCount = Number(
+      (
+        db.prepare('SELECT COUNT(*) AS count FROM studio_providers').get() as {
+          count: number
+        }
+      ).count,
+    )
+    if (providerCount > 0) {
+      setSeedMode(db, 'legacy')
+      return
+    }
+  }
+  const modelRows = db
+    .prepare('SELECT id, provider FROM studio_models')
+    .all() as Array<{ id: string; provider: string }>
+  if (
+    modelRows.some(
+      (row) => row.provider !== 'fixture' && row.id !== OPENCODE_GO_MODEL_ID,
+    )
+  ) {
+    setSeedMode(db, 'legacy')
+    return
+  }
+  const builtinTargetIds = new Set([
+    'mdl-chat',
+    'mdl-vision',
+    'ag-qh',
+    'bot-release',
+    'matrix',
+    'eng-pi',
+    'eng-dsh',
+    'eng-opencode',
+    OPENCODE_GO_MODEL_ID,
+  ])
+  const targetRows = db.prepare('SELECT id FROM studio_targets').all() as Array<{ id: string }>
+  if (targetRows.some((row) => !builtinTargetIds.has(row.id))) {
+    setSeedMode(db, 'legacy')
+    return
+  }
+  if (tableExists(db, 'studio_profiles')) {
+    const builtinProfileIds = new Set(['ag-qh', 'bot-release'])
+    const profileRows = db.prepare('SELECT id FROM studio_profiles').all() as Array<{
+      id: string
+    }>
+    if (profileRows.some((row) => !builtinProfileIds.has(row.id))) {
+      setSeedMode(db, 'legacy')
+      return
+    }
+  }
+
+  const now = nowIso()
+  db.transaction(() => {
+    db.prepare("DELETE FROM studio_targets WHERE id IN ('mdl-chat', 'mdl-vision', 'ag-qh', 'bot-release')").run()
+    db.prepare("DELETE FROM studio_models WHERE provider = 'fixture' OR id IN ('mdl-chat', 'mdl-vision')").run()
+    if (tableExists(db, 'studio_profiles')) {
+      db.prepare("DELETE FROM studio_profiles WHERE id IN ('ag-qh', 'bot-release')").run()
+    }
+    for (const target of builtinEngineTargets([], { taskOnly: true })) {
+      updateBuiltinEngineTarget(db, target, now)
+    }
+    insertBuiltinTarget(db, matrixTeamTarget(), now)
+    ensureOpencodeGoCatalogRows(db)
+    setSeedMode(db, 'production')
+    bumpCatalogRevision(db)
   })
 }
 
@@ -377,15 +542,48 @@ function ensureOpencodeGoCatalog(db: RelayDatabase): void {
 }
 
 export function seedStudioCatalog(db: RelayDatabase): void {
+  const demo = isStudioDemoCatalogEnabled()
   const seeded = db
     .prepare("SELECT value FROM schema_meta WHERE key = 'studio_catalog_seeded'")
     .get() as { value: string } | undefined
+  const seedMode = db
+    .prepare("SELECT value FROM schema_meta WHERE key = 'studio_catalog_seed_mode'")
+    .get() as { value: string } | undefined
   if (seeded?.value === STUDIO_PROTOCOL.toString()) {
-    ensureBuiltinEngineTargets(db)
+    if (demo) {
+      ensureBuiltinEngineTargets(db, false)
+      ensureOpencodeGoCatalog(db)
+      return
+    }
     ensureOpencodeGoCatalog(db)
+    if (seedMode?.value !== 'production' && seedMode?.value !== 'legacy') {
+      migratePristineDemoCatalog(db)
+    }
     return
   }
   const now = nowIso()
+  if (!demo) {
+    db.transaction(() => {
+      const targets: BuiltinTargetSeed[] = [
+        ...builtinEngineTargets([], { taskOnly: true }),
+        matrixTeamTarget(),
+      ]
+      for (const target of targets) {
+        insertBuiltinTarget(db, target, now)
+      }
+      ensureOpencodeGoCatalogRows(db)
+      db.prepare(
+        `INSERT INTO schema_meta(key, value) VALUES ('studio_catalog_seeded', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      ).run(String(STUDIO_PROTOCOL))
+      setSeedMode(db, 'production')
+      db.prepare(
+        `INSERT INTO schema_meta(key, value) VALUES ('studio_catalog_revision', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      ).run()
+    })
+    return
+  }
   db.transaction(() => {
     const model = chatModel(1)
     db.prepare(
@@ -469,17 +667,8 @@ export function seedStudioCatalog(db: RelayDatabase): void {
         models,
         defaultModelId: 'mdl-chat',
       },
-      {
-        id: 'matrix',
-        kind: 'team',
-        version: 1,
-        name: 'Matrix',
-        bio: '协调员：普通回复提供分工建议，任务路线协调多仓工程',
-        routes: ['reply', 'task'],
-        models: [],
-        defaultModelId: null,
-      },
-      ...builtinEngineTargets(models),
+      matrixTeamTarget(),
+      ...builtinEngineTargets(models, { taskOnly: false }),
     ]
     for (const target of targets) {
       insertBuiltinTarget(db, target, now)
@@ -489,6 +678,7 @@ export function seedStudioCatalog(db: RelayDatabase): void {
       `INSERT INTO schema_meta(key, value) VALUES ('studio_catalog_seeded', ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     ).run(String(STUDIO_PROTOCOL))
+    setSeedMode(db, 'demo')
     db.prepare(
       `INSERT INTO schema_meta(key, value) VALUES ('studio_catalog_revision', '1')
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`,

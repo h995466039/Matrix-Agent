@@ -239,6 +239,35 @@ test('Matrix /team and Pi/DSH task routes are never labelled demo; fixture repli
   )
 })
 
+test('production catalog without a real reply model resolves to onboarding instead of demo or task tools', () => {
+  const taskOnlyEngine = makeTarget({
+    kind: 'engine',
+    id: 'eng-pi',
+    name: 'Pi',
+    bio: '本机编码引擎（工程任务路线）',
+    harness: 'PI',
+    routes: ['task'],
+    models: [],
+    defaultModelId: null,
+  })
+  const targets = [taskOnlyEngine, matrixTarget, goTarget]
+  assert.equal(pickPreferredTarget(targets, fixtureCatalog), null)
+  const fresh = resolveTargetSelection({
+    targets,
+    catalog: fixtureCatalog,
+    draft: null,
+    projection: null,
+    isDraft: true,
+  })
+  assert.equal(fresh.target, null)
+  assert.equal(fresh.source, 'default')
+  assert.equal(fresh.unavailable, false)
+  const source = describeTargetSource(fresh.target, fixtureCatalog, null, 'reply')
+  assert.equal(source.isDemo, false)
+  assert.equal(source.isReal, false)
+  assert.equal(source.shortLabel, '未选择')
+})
+
 test('conversation restores its own last explicit target while explicit draft wins', () => {
   const projection = projectionWithTarget(goTarget, { modelId: GO_MODEL_ID })
   const restored = resolveTargetSelection({

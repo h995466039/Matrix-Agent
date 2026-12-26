@@ -744,15 +744,17 @@ export function pickPreferredTarget(
   const realModel = usableReal.find((target) => target.kind === 'model')
   if (realModel) return realModel
   if (usableReal.length) return usableReal[0]!
-  return pickDefaultTarget(targets.filter((target) => !isOpenCodeGoTarget(target, catalog)))
-}
-
-function pickDefaultTarget(targets: StudioTarget[]): StudioTarget | null {
+  // Offline demo catalogs keep their legacy default fixture model. Production
+  // catalogs without a configured reply model must return null so the
+  // composer shows the onboarding setup card instead of auto-selecting a
+  // task-only engine, collaboration team or gated OpenCode Go target.
   return (
-    targets.find((target) => target.kind === 'model') ??
-    targets.find((target) => target.kind === 'agent') ??
-    targets[0] ??
-    null
+    targets.find(
+      (target) =>
+        target.kind === 'model' &&
+        isTargetReplyCapable(target) &&
+        !isOpenCodeGoTarget(target, catalog),
+    ) ?? null
   )
 }
 

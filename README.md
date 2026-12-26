@@ -15,7 +15,9 @@
 
 1. 将 Windows x64 便携 ZIP 解压到可写目录，双击 `Matrix Agent.exe`（需 WebView2 Runtime 与本机 Git，Node 与 `matrix` CLI 已内置；根目录 `matrix.cmd` 通过随包 Node 运行 CLI，未签名提示请按系统流程处理，不要绕过验证）。
 2. 外部 CLI 不内置：普通对话配置本机 OpenCode Go 登录或自有 OpenAI 协议 HTTP 供应商（Chat Completions 或 Responses），工程任务安装并登录 PI/DSH，或使用通过只读隔离探测的 OpenCode v2 CLI；设置页会提示缺失引擎并提供 OpenCode Go 安装/登录/PATH 指引。OpenCode v2 CLI 在 `--standalone debug agents` 验证有效只读权限（拒绝 edit/shell，仅允许 read/grep/glob/list）后可作为 Studio 工程引擎/Agent harness；v1 或未验证时仍拒绝并标记不可用。OpenCode Go 与支持工具协议的自定义 HTTP 真实模型（`openai-compatible` / `openai-responses`）的普通对话支持会话级权限与 `studio_*` 会话工具调用（新会话默认询问批准且可在设置 → 会话权限 调整全局默认；演示 fixture 模型仍纯文本）；仅 SSH 远程任务面板的独立白名单包含 `opencode`，该面板未并入本地 Studio 任务调度器。
-3. 新建会话显式选择真实模型或工程引擎后发送；或先登记本地 Git 项目再发起只读调研/小工程任务。
+3. 新建会话按首次引导连接真实模型后发送；或先登记本地 Git 项目再发起只读调研/小工程任务。
+
+> **正式启动不进入演示模式**：全新数据目录不会预置演示模型、演示回复、演示角色或“演示模式”横幅。首次打开会话页会显示“连接你的第一个模型”引导：检测到本机 OpenCode CLI 时可直接一键选择 `DeepSeek V4.1 Flash`，也可进入“供应商”设置接入自己的 OpenAI 协议服务或从 Orca 导入已有配置。`RELAY_STUDIO_DEMO_CATALOG=1` 仅用于测试/演示显式启用旧 fixture 演示目录，正式启动不设置。
 
 > 一个已实测的真实案例：PI 在本地 Git 小仓只读规划，经授权后在隔离 worktree 修复 `slugify` 并补齐测试，交付完整文件证据；返工新增常量与断言后再次签收，源仓 HEAD 和原始缺陷保持不变。
 >
@@ -90,7 +92,7 @@ npm run test:acceptance # API + Playwright 验收套件
 node bin/matrix.mjs --help # `matrix` CLI 用法（零新增依赖，走现有 REST API）
 ```
 
-便携版校验、当前 RC2 候选包（2026-12-26 从当前源码重建，ZIP 65,253,966 字节，SHA-256 `513571ac6c81c1592ca290286d31e10deacae77a46cd201996026afd587c0e52`；已包含内置 CLI、第五至第七阶段能力、最新会话页与设置页优化，旧版 RC2 构建不含这些能力；历史包 `agent-ide-12` 已包含双协议（`openai-compatible`/`openai-responses`）、全局默认权限、全局待审批面板与自定义 Chat Completions/Responses 工具调用及对应 CLI 命令，但不含本轮桌面多模态增强；`agent-ide-11` 含第七阶段能力但无 `openai-responses` 双协议；`agent-ide-13` 已包含桌面多模态能力，`agent-ide-14` 已包含「从 Orca 导入」，`agent-ide-15` 已包含插件市场、真实 MCP 客户端与 IDE 测试/调试链路，`agent-ide-16` 已包含 IDE 内嵌 Node Inspector 调试面板、扩展 Orca 迁移、OpenCode v2 工程引擎与自动化真实预检，`agent-ide-17` 包含外部 LSP、空间独立 worktree/fork、目标驱动真实执行、自动化重试/失败事件、Orca 迁移向导、MCP 会话池/资源与提示词、OpenCode 真实任务 stdin 修复与可选签名管线（ZIP SHA-256 `f2f2748a9d45151b80503cdb4e4a99bd8ad2b0d63358933af94521500df7f2a1`）；`agent-ide-18` 为当时最新已构建的历史便携包，额外包含 Java LSP（`jdtls`/`jdt-language-server`）、真实 LSP 服务器 URI/Windows shim 兼容与慢服务器诊断重试、自定义 RRULE 自动化与前端 SSE 刷新（ZIP SHA-256 `62224b851838a749c142af2dd99121bae844f88bf872a262d78044deb6acffd6`）；agent-ide-09 / agent-ide-10 / agent-ide-11 / agent-ide-12 与旧版 RC2 均不含这些后期能力；本轮重建后的 RC2 已包含上述当前能力）与演示流程见 [校验指南](docs/STUDIO_VERIFY.zh-CN.md)、[试用快速上手](docs/STUDIO_QUICKSTART.zh-CN.md) 与 [发布演示指引](docs/STUDIO_LAUNCH.zh-CN.md)。本轮真实桌面综合试用（多模态 UI、标注、多轮追问、工具审批、CLI 冒烟、390 浅色窗口）见 [桌面 Orca 切换真实试用记录](docs/STUDIO_ORCA_SWITCH_TRIAL.zh-CN.md)。桌面打包与跨仓联调/真实引擎回归命令见下文文档索引；真实引擎测试会消耗本机模型额度，默认不纳入确定性测试。`test:real-managed` 与 `test:real-multi` 的报告默认写入 `os.tmpdir()/matrix-agent-audit` 下，可用 `RELAY_REPORT_DIR` 覆盖。
+便携版校验、正式启动引导与发布说明见 [校验指南](docs/STUDIO_VERIFY.zh-CN.md)、[试用快速上手](docs/STUDIO_QUICKSTART.zh-CN.md) 与 [发布演示指引](docs/STUDIO_LAUNCH.zh-CN.md)。**正式启动不预置演示模型、演示回复或演示角色**：首次打开显示模型配置引导，配置真实 HTTP 模型供应商或本机 OpenCode Go 后即可对话；仅测试/演示可通过 `RELAY_STUDIO_DEMO_CATALOG=1` 显式启用旧 fixture 演示目录。`frontend/dist` 与 `backend/dist` 构建产物随源码提交，大体积便携 ZIP 不再纳入 Git，可在本机执行 `npm run desktop:portable` 生成 `artifacts/desktop/` 下的便携目录（当前构建未签名）。本轮真实桌面综合试用（多模态 UI、标注、多轮追问、工具审批、CLI 冒烟、390 浅色窗口）见 [桌面 Orca 切换真实试用记录](docs/STUDIO_ORCA_SWITCH_TRIAL.zh-CN.md)。桌面打包与跨仓联调/真实引擎回归命令见下文文档索引；真实引擎测试会消耗本机模型额度，默认不纳入确定性测试。`test:real-managed` 与 `test:real-multi` 的报告默认写入 `os.tmpdir()/matrix-agent-audit` 下，可用 `RELAY_REPORT_DIR` 覆盖。
 
 ## 文档索引
 

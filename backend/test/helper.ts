@@ -7,6 +7,12 @@ import { after } from 'node:test'
 import { createRelayApp, type RelayAppInstance } from '../src/app.js'
 import type { RuntimeEnvironment } from '../src/env.js'
 
+// Existing deterministic suites exercise the opt-in demo/fixture catalog.
+// Production installs leave RELAY_STUDIO_DEMO_CATALOG unset (clean catalog).
+if (process.env.RELAY_STUDIO_DEMO_CATALOG === undefined) {
+  process.env.RELAY_STUDIO_DEMO_CATALOG = '1'
+}
+
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES_DIR = path.join(THIS_DIR, 'fixtures')
 const testRoots = new Set<string>()

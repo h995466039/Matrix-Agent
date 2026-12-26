@@ -281,7 +281,9 @@ export default function StatusBar() {
                   ? 'demo'
                   : modelSource.isOpenCodeGo
                     ? 'opencode-go'
-                    : 'real'
+                    : modelSource.isReal
+                      ? 'real'
+                      : 'unset'
             }
             data-availability={modelSource.taskUnavailable ? 'unavailable' : undefined}
             title={[
@@ -304,7 +306,7 @@ export default function StatusBar() {
                     : '演示模式'
                   : modelSource.isReal
                     ? `真实 · ${modelSource.provider ?? '外部模型'}`
-                    : '未选择模型'}
+                    : '未配置模型'}
             {modelSource.taskUnavailable && !modelSource.unavailable
               ? ' · 工程任务不可用'
               : ''}

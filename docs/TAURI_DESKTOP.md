@@ -54,12 +54,12 @@ npm run desktop:portable
 
 该命令依次执行前后端构建、`prepare-desktop.mjs`、`tauri build --no-bundle` 和便携组装，不依赖 NSIS 工具下载。产物在 `artifacts/desktop/`：
 
-- `Matrix-Agent_<version>_<arch>-portable/`：可直接双击运行的便携目录
-- `Matrix-Agent_<version>_<arch>-portable.zip`：分发包
+- `Matrix-Agent_<version>_<arch>-portable/`：可直接双击运行的便携目录（正式启动使用干净的模型配置引导，不预置演示目录）
+- `Matrix-Agent_<version>_<arch>-portable.zip`：按需生成的分发包（大体积文件不再纳入 Git）
 - `Matrix-Agent_<version>_<arch>-portable.manifest.json`：大小、文件计数与 SHA-256
 - `Matrix-Agent_<version>_<arch>-portable.sha256`：ZIP 校验行
 
-其中发布用的 ZIP、manifest 与 `.sha256` 会纳入版本库；解压目录 `Matrix-Agent_<version>_<arch>-portable/`、`verification/` 与其它本地验收输出保持忽略。重新打包会更新这三个已跟踪文件，提交前应重新核对 SHA-256 并完成便携版端到端验收。
+`artifacts/desktop/` 下的便携目录、ZIP、manifest、`.sha256` 与验收输出均默认被 Git 忽略；仓库只提交 `frontend/dist` 与 `backend/dist` 构建产物。分发前请在本机完成便携版端到端验收并核对 `Matrix Agent.exe` 的 SHA-256。
 
 便携目录结构：
 

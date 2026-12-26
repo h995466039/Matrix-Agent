@@ -11,11 +11,6 @@ coverage/
 artifacts/*
 !artifacts/desktop/
 artifacts/desktop/*
-!artifacts/desktop/release-0.2.0-rc2/
-artifacts/desktop/release-0.2.0-rc2/*
-!artifacts/desktop/release-0.2.0-rc2/Matrix-Agent_0.2.0_x64-portable.zip
-!artifacts/desktop/release-0.2.0-rc2/Matrix-Agent_0.2.0_x64-portable.manifest.json
-!artifacts/desktop/release-0.2.0-rc2/Matrix-Agent_0.2.0_x64-portable.sha256
 .vite/
 *.log
 *.json.tmp

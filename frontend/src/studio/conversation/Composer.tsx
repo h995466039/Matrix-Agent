@@ -789,6 +789,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
     [targets, modelCatalog],
   )
   const offerOpenCodeGo = !otherRealModelAvailable && Boolean(openCodeGoTarget)
+  const showTargetOnboarding = !readOnly && !target && !targetUnavailable
   const imageSupport = useMemo(
     () =>
       imageSupportForModel({
@@ -2402,8 +2403,8 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
       : '工程任务需要至少选择一个项目，请点击下方项目范围，或切换为“只读追问”。'
   const feedback = lastError
     ? lastError
-    : !target && !readOnly
-      ? '没有可用目标，请先在设置中配置模型、引擎、Agent 或 Bot。'
+    : !target && !readOnly && !showTargetOnboarding
+      ? '目标不可用，请重新选择对象。'
       : ''
   const feedbackGuide =
     lastError && targetSource.isOpenCodeGo ? openCodeFailureGuide(lastError) : null
@@ -2443,7 +2444,7 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
         : sending && !replyQueueMode
           ? '正在发送…'
           : !target
-            ? '没有可用目标'
+            ? '请先配置模型'
             : needsProjectAttach
               ? '所选项目尚未加入当前会话，请先应用项目范围'
               : routeTaskBlocked
@@ -2535,6 +2536,59 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
             <strong>原目标已停用或不可用</strong>
             <small>{targetResolution.unavailableReason}</small>
           </span>
+        </div>
+      ) : showTargetOnboarding ? (
+        <div
+          className="conv-onboarding"
+          data-onboarding="target"
+          role="region"
+          aria-label="连接第一个模型"
+        >
+          <span className="conv-onboarding-mark" aria-hidden="true">
+            <Sparkles size={15} />
+          </span>
+          <div className="conv-onboarding-copy">
+            <strong>连接你的第一个模型</strong>
+            <small>
+              {openCodeGoTarget
+                ? `已检测到本机 OpenCode CLI，可直接使用 ${openCodeGoDisplayName(openCodeGoTarget, modelCatalog)}；也可以接入自己的模型供应商。`
+                : '尚未配置对话模型。接入模型供应商或本机 OpenCode Go 后即可开始，回复将来自你选择的服务。'}
+            </small>
+          </div>
+          <div className="conv-onboarding-actions">
+            {openCodeGoTarget ? (
+              <button
+                type="button"
+                className="btn primary conv-onboarding-action"
+                onClick={selectOpenCodeGo}
+              >
+                使用 {openCodeGoDisplayName(openCodeGoTarget, modelCatalog)}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`btn conv-onboarding-action${openCodeGoTarget ? '' : ' primary'}`}
+              onClick={() => actions.openSettings('providers')}
+            >
+              {openCodeGoTarget ? '配置其他模型' : '配置模型供应商'}
+            </button>
+            {!openCodeGoTarget ? (
+              <button
+                type="button"
+                className="btn conv-onboarding-action"
+                onClick={() => actions.openSettings('models')}
+              >
+                OpenCode Go 设置
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn conv-onboarding-action"
+              onClick={() => actions.openSettings('orca-import')}
+            >
+              从 Orca 导入
+            </button>
+          </div>
         </div>
       ) : !readOnly && targetSource.isDemo ? (
         <div
@@ -2898,7 +2952,13 @@ const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
           onBlur={handleBlur}
           rows={isDraft ? 3 : 2}
           disabled={readOnly}
-          placeholder={readOnly ? readOnlyReason || '当前会话只读' : '输入消息，/ 使用命令，@ 引用上下文…'}
+          placeholder={
+            readOnly
+              ? readOnlyReason || '当前会话只读'
+              : target
+                ? '输入消息，/ 使用命令，@ 引用上下文…'
+                : '连接模型后开始输入消息…'
+          }
           aria-label="写消息"
           aria-describedby={textareaDescribedBy}
           role="combobox"
