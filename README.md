@@ -5,8 +5,8 @@
 <h1 align="center">Matrix Agent</h1>
 
 <p align="center">
-  <strong>Agent 可以改代码，别直接动我的主仓库。</strong><br />
-  本地运行的多仓库 AI 编程工作台：多仓库会话 · 隔离 worktree · 有状态的 Agent 协作 · 可核验交付
+  <strong>多项目、多仓库、多 Agent 协作工作台。</strong><br />
+  System One 模型辅助判断，协调员负责编排与分发，隔离 worktree 执行，验收门收口。
 </p>
 
 <p align="center">
@@ -21,81 +21,126 @@
 <p align="center">
   <a href="https://h995466039.github.io/Matrix-Agent/"><strong>介绍页</strong></a> ·
   <a href="https://github.com/h995466039/Matrix-Agent/releases"><strong>下载 Windows 版</strong></a> ·
-  <a href="#看它跑起来">演示</a> ·
-  <a href="#不同之处">不同之处</a> ·
+  <a href="#方案全景">方案</a> ·
+  <a href="#system-one-辅助决策与分发">System One</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#文档">文档</a>
 </p>
 
 <p align="center">
-  <img src="site/assets/og.png" width="100%" alt="Matrix Agent — Agent 可以改代码，别直接动我的主仓库" />
+  <img src="site/assets/og.png" width="100%" alt="Matrix Agent — 多项目、多仓库、多 Agent 协作工作台" />
 </p>
 
-会读写文件、执行命令、弹出权限审批的 Agent 工具已经很多了。如果你只需要在单仓库里改一个小文件，现成工具通常够用。
+Matrix Agent 是一个本地运行的多项目、多仓库、多 Agent 协作工作台。它想解决的不是“让一个 Agent 改一个文件”，而是真实团队里跨仓任务最难的两步：**判断该做什么、该分给谁**。
 
-Matrix Agent 把精力放在通用 Agent 能力之外的几件具体事情上：**把多个仓库作为会话成员来管理、把每次任务变成可核验的交付记录、让多 Agent 协作有状态和门禁、用 System One 模型辅助协调员判断任务、让不同引擎和模型共用同一套流程。** 它跑在 Windows 本机，可以接入 PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 等本机引擎，也可以接 OpenAI 兼容接口或本机 OpenCode Go。
+- **协作空间**把多个本地 Git 仓库编成同一个任务上下文。每个成员项目有自己的分支和 worktree，也可以为每个成员创建独立 linked worktree；工具按成员项目校验权限。
+- **System One 决策模型**（如 TypeSafe Jev）辅助协调员做结构化判断：任务分诊、参与仓库、优先级、风险与人工升级、下一步动作建议。答案直接是类型化的值、概率和置信度。
+- **协调员**把判断落成计划、跨仓契约与步骤，把任务分发给对应 Agent 会话或新启动的 worker；执行层用 **Collab 的 Run / Task / Message / Dispatch / Worker / Gate** 组织任务板和协作消息。
+- **隔离 worktree、跨仓契约、联合测试与交付门禁**负责收口。签收只冻结交付记录，不合并、不推送。
 
-当前版本 `0.2.0` 候选版，源码公开，安装包默认未签名。
+读写文件、终端、浏览器、SSH、MCP、插件这些是配套工具，不是这套方案的主线。
 
-## 不同之处
+## 方案全景
 
-### 1. 多仓库是会话成员，不是 prompt 里的路径
+```mermaid
+flowchart TB
+  subgraph SPACE["协作空间 · 多项目成员"]
+    R1["matrix-relay"] --- R2["docs-site"] --- R3["api-gateway"]
+  end
 
-- 一个会话可以登记多个**成员项目**，工具调用按成员项目校验权限，非成员项目会直接被拒绝。
-- **空间**可以为每个成员项目创建独立 linked worktree（`treeMode=space`）。任务和已授权计划使用空间 worktree，缺失或失效时直接失败，不会回退主工作树。
-- 跨仓库的接口约定可以写成**契约**，按版本交接；配合**联合测试**与**交付门禁**一起判断能否签收。
-- 交付证据按项目汇总，一个任务里每个仓库改了什么、测了什么分开列清楚。
+  TASK["任务：目标、范围、成员仓库"]
+  SO["System One 模型<br/>choice / score / noul"]
+  COORD["协调员"]
+  PLAN["计划 · 步骤 · 跨仓契约"]
+  DISPATCH["分发：Agent 会话 / Worker"]
+  WT["隔离 linked worktree × N"]
+  COLLAB["Collab<br/>Run / Task / Message / Dispatch / Worker / Gate"]
+  VERIFY["契约冻结 · 联合测试 · 交付门禁"]
+  DELIVERY["交付修订 vN"]
+  HUMAN["人工签收 · 只冻结记录"]
 
-### 2. 从授权到签收，交付记录都能查
-
-- **只读规划**：任务开始时引擎只有只读权限，先读仓库、给出步骤和验收方式。OpenCode v2 的只读隔离会拒绝 `edit` / `shell`，只允许 `read` / `grep` / `glob` / `list`。
-- **按版本和摘要授权**：你在计划页看过范围后确认授权，计划版本和摘要绑定这次执行。不授权就不会进入写阶段。
-- **隔离执行**：改动只发生在独立 linked worktree，测试真实运行；失败如实记录，不伪装成成功。
-- **交付修订**：每次交付保存 Diff、文件清单、测试结果和决定记录。可以请求返工生成新修订，也能导出交接包。
-- **签收只冻结记录**：不合并、不推送、不发布。PR / MR 只在确认弹层放行后交给系统 `gh` / `glab` 创建。
-
-一条交付记录大致长这样：
-
-```text
-交付 v2 · 待签收
-成员项目   matrix-relay, docs-site
-分支       relay/feat-slugify
-基线       main · 源仓 HEAD 未移动
-变更       src/slug.js +4 −1 · test/slug.test.mjs +19
-验证       node --test · 6 passed · 0 failed
-决定       授权 09:41 · 返工 v1 → v2
-签收       冻结本地记录，不合并、不推送
+  SPACE --> TASK
+  TASK --> SO
+  SO -->|类型化答案 · 概率 · 置信度| COORD
+  COORD --> PLAN
+  PLAN --> DISPATCH
+  DISPATCH --> WT
+  WT --> COLLAB
+  COLLAB --> VERIFY
+  VERIFY --> DELIVERY
+  DELIVERY --> HUMAN
+  COORD -. 低置信度 / 高风险 .-> HUMAN
 ```
 
-### 3. 多 Agent 协作有状态、有门禁
+## 多项目协作空间
 
-不是多开几个聊天窗口。Collab 用一组明确的对象组织工作：
+- **空间是任务的边界**：协作空间绑定一组已注册的本地项目；任务属于空间，带上目标、范围、意图和成员仓库。分析、计划、步骤、契约和交付证据都按成员项目汇总。
+- **每个成员有自己的执行环境**：成员项目保留自己的分支与 worktree；空间可以按成员开启独立 linked worktree（`treeMode=space`），Workspace 进一步支持 1:N 工作树和每个 Agent 独立工作树。
+- **跨仓契约**：一个仓库对另一个仓库的接口约定（主题、版本、期望、冻结状态）会随计划对齐；下游派发前会检查上游契约是否有效，冲突会被挡下或升级给人。
+- **联合测试与交付门禁**：多个仓库的改动需要按提交准备快照并运行联合测试；交付前重算门禁，检查在途作业、验证结果、待办和契约状态，再由人签收。
+- **权限按成员校验**：会话与工具调用只对当前任务的成员项目生效，非成员项目会被拒绝；空间具备独立的交换目录和证据汇总。
 
-- **Run / Task / Message / Dispatch / Worker / Gate**：任务可以派发给已有会话，也可以启动新 worker；worker 在各自受控 worktree 执行，关键节点由测试或人工闸门放行。
-- **收件箱与等待语义**：agent-control 的消息支持 `wait`，等目标会话处理完再继续；派发的 `autoSettle` 状态会持久化。
-- **跨仓协作**：Bot 分组、自定义协作协调者、跨仓契约与联合测试都在同一套 Run 和交付记录里。
-- **小任务不强迫组队**：单个 Agent 直接做同样走隔离 worktree、权限审批和交付记录；多 Agent 只在需要并行、跨仓或分角色复查时使用。
+## System One 辅助决策与分发
 
-### 4. 换引擎或模型，权限和记录不换规矩
+协调员需要频繁做小而具体的判断。把这些判断交给自由文本模型，会有延迟、成本和格式不稳定的问题；System One 模型（TypeSafe Jev）把 `state` 和一组原子 `questions` 一次送进去，直接返回类型化答案、概率和置信度。
 
-- PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 和自定义 CLI 统一为 **Agent Session**：支持 chat / terminal、消息排队、steer、等待、停止、重启，各有独立的 Session Control Token，与 operator 令牌分开。
-- 模型可以走 OpenAI 兼容的 **Chat Completions / Responses** 双协议，也可以用本机 OpenCode Go；推理强度支持 `low` / `medium` / `high`。
-- 不管底层用哪个引擎或模型，都要经过同一套**四档会话权限**（询问批准 / 接受编辑 / 替我批准 / 完全访问）、时间线与 `Ctrl+I` 待办审批、脱敏审计、任务板和交付记录。
+| 决策点 | 问题类型 | 示例 | 协调员怎么用 |
+|---|---|---|---|
+| 任务分诊 | `choice` | `task_type`: build / research / ask / review / coordinate | 决定先做只读分析、建计划，还是先澄清需求 |
+| 参与仓库 | `choice` / `noul` | 哪些成员仓库先参与首轮分析 | 缩小首轮分析范围；不确定时回落为全部仓库评估 |
+| 任务与仓库排序 | `score` | 任务优先级、仓库参与优先级 | 决定任务顺序和先分析哪个仓库 |
+| 风险与人工升级 | `noul` / `score` | `needs_human` 概率、风险等级 | 高风险或低置信度时交回规则或人工 |
+| 下一步分发 | `choice` | `dispatch_analysis` / `plan` / `clarify` / `escalate` | 生成对应的任务动作、步骤或派发 |
+| 交付复查 | `choice` | `accept` / `rework` / `needs_human` | 辅助判断证据是否足够，最终仍由门禁和人工决定 |
 
-### 5. System One 模型，辅助协调员管理任务
+工作方式：
 
-协调员需要不断做小而具体的判断：下一步先做什么、哪些仓库参与、风险高不高、要不要交给人确认。Matrix Agent 引入 **System One 决策模型（TypeSafe Jev）** 作为协调员的决策副手：
+- **一次多个问题**：`state` 带上当前空间、任务、成员仓库与近期状态，同时询问多个独立问题；问题和答案一一对应，不需要解析自由文本。
+- **概率组合在代码里**：每个问题只做一个原子判断，权重和阈值由代码控制，调整优先级时不用重写提示词。
+- **低置信度兜底**：低于阈值的答案不会直接变成动作，交回规则或人工确认；高风险问题默认升级。
+- **可回查**：所用模型、答案、概率和置信度写入协调决策记录，方便复盘“当时为什么这样分”。
+- **只做辅助**：System One 不读写仓库、不执行工具，也不替代审批、权限、契约和验收门。
 
-| 判断场景 | 问题类型 | 用途 |
-|---|---|---|
-| 下一步做什么、任务怎么分诊 | `choice` | 在候选任务 / 下一步动作里选择，并返回概率与置信度 |
-| 风险等级、仓库优先级 | `score` | 按给定标准打分，辅助排序和分派 |
-| 是否需要人工确认 | `noul` | 给出“需要升级”的概率，低于阈值时交回人工 |
+## 协调与任务分发
 
-- **结构化输入输出**：把当前空间、任务、成员仓库和近期状态作为 `state` 传入，模型直接返回类型化答案、概率和置信度，不需要解析自由文本。
-- **低置信度兜底**：置信度低于阈值或涉及高风险时，交回规则或人工确认，不把猜测当决定。
-- **可回查**：判断结果、概率和所用模型写入协调决策记录，供后续复查。
-- **不替代边界**：只辅助协调员做路由、排序和升级判断，不替代现有审批、权限、隔离 worktree 和交付记录。
+### 任务级：从系统判断到计划与派发
+
+1. **任务进入空间**：成员仓库与目标确定，协调员开始处理。
+2. **System One 分诊**：给出任务类型、参与仓库、优先级、风险与下一步动作建议。
+3. **仓库分析与契约对齐**：先只读分析；需要多个仓库参与时，接口约定形成契约并随计划对齐。
+4. **生成计划与步骤**：步骤标明目标仓库、访问级别、依赖与验收方式；计划通过摘要和版本绑定这次执行。
+5. **分发执行**：步骤派给对应仓库的 Agent 会话或新 worker，在各自的隔离 worktree 里执行；测试真实运行，失败如实记录。
+6. **验证与交付**：联合测试、契约冻结和门禁通过后形成交付修订；签收只冻结本地记录，合并、推送、发布仍由人决定。
+
+### 执行级：Collab 与 Agent Session
+
+- **Collab**：`Run` 组织一次多 Agent 协作；`Task` 是任务板条目；`Message` 是参与者之间/人工的消息；`Dispatch` 把任务派给已有会话或按任务启动新 Worker；`Gate` 是可选的人工或指定会话决策点。
+- **收件箱与等待语义**：发给 Agent 的消息支持 `wait`，等目标会话处理完再继续；派发结果与 `autoSettle` 状态持久化。
+- **Agent Session**：PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 和自定义 CLI 统一为会话，支持 chat / terminal、排队、steer、等待、停止、重启；每个会话有独立控制令牌，与 operator 令牌分开。
+- **单 Agent 也可以**：小任务直接由一个 Agent 完成，沿用隔离 worktree、权限和交付记录；多 Agent 只在需要并行、跨仓或分角色验收时使用。
+
+## 隔离执行与验收
+
+- **只读规划在前**：引擎先在只读权限下读仓库、产出步骤和验收方式；OpenCode v2 的只读隔离会拒绝 `edit` / `shell`，只允许 `read` / `grep` / `glob` / `list`。
+- **改动只在隔离 worktree**：每次执行落在独立 linked worktree；worktree 失效直接报错，不回退主工作树。写锁避免同一项目被多个执行者同时修改。
+- **交付是修订而不是总结**：每次交付保存 Diff、文件清单、测试结果、契约状态和决定记录；可以返工生成新修订，也可以导出交接包。
+- **签收不等于合并**：签收只冻结当前修订和证据，不自动 merge、push 或发布。PR / MR 只在确认弹层放行后交给系统 `gh` / `glab` 创建。
+
+## 引擎与模型
+
+- 本机引擎：PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 与自定义 CLI，统一探测版本、可用状态与能力，可在 Agents 页面管理。
+- 模型接入：OpenAI 兼容 Chat Completions（`openai-compatible`）和 Responses（`openai-responses`）双协议，连接测试、模型探测与导入统一走 `GET /models`；也支持本机 OpenCode Go 与 `low` / `medium` / `high` 推理强度。
+- 不管底层用哪个引擎或模型，权限、审批、审计、任务板和交付记录的规则一致。
+
+## 配套能力
+
+- **权限与审计**：四档会话权限（询问批准 / 接受编辑 / 替我批准 / 完全访问），时间线与 `Ctrl+I` 跨会话待办审批，脱敏审计记录，62 个 `studio_*` 受控工具。
+- **编辑器与调试**：Monaco 编辑器接入外部 LSP（Python / Java / Go / Rust / TypeScript / JavaScript），测试面板识别 npm test、pytest、go test、cargo test，带 Node Inspector 断点调试。
+- **终端、浏览器与 SSH**：真实 PTY 终端 + xterm；内嵌 Edge/Chrome 浏览器支持多标签、Console / Network；SSH 工作台基于系统 OpenSSH，支持远程文件、worktree 与端口转发。
+- **图片与附件**：图片粘贴、查看、标注与多轮图片历史；文本/代码附件内联，附件正文不写入时间线或后续历史。
+- **自动化与扩展**：自定义 RRULE（IANA 时区）、运行前真实预检与失败重试；真实 MCP 客户端（stdio / HTTP、工具同步与调用、资源与提示词）；本地声明式插件市场；从 Orca 只读导入项目、供应商、SSH、Bot 与自动化。
+- **Windows 桌面与 CLI**：Tauri 2 打包便携 ZIP 与 NSIS 安装包，内置 Node 与零额外依赖的 `matrix` CLI；GitHub Actions 自动构建，推 `v*` 标签发布 Release。
+- **本地优先**：控制面只监听 `127.0.0.1:4080`，数据保存在本机 SQLite；外部密钥只用 `env:MATRIX_STUDIO_KEY_<NAME>` 引用；子进程环境过滤、日志脱敏与进程树清理。
 
 ## 看它跑起来
 
@@ -119,33 +164,24 @@ Matrix Agent 把精力放在通用 Agent 能力之外的几件具体事情上：
 |---|---|
 | ![Bots](site/assets/screenshots/bots.webp) | ![技能库](site/assets/screenshots/library.webp) |
 
-## 配套能力
-
-这些是围绕上面流程提供的配套工具，属于日常会用到的部分：
-
-- **权限与审计**：四档会话权限按会话设置，全局默认只影响新会话；62 个 `studio_*` 会话工具覆盖项目、空间、会话、文件、Git、worktree、命令、终端、浏览器、SSH 和 Forge；调用写入脱敏审计，不存原始敏感参数。
-- **编辑器与调试**：Monaco 编辑器，外部 LSP 接入 Python、Java、Go、Rust、TypeScript、JavaScript；测试面板识别 `npm test`、`pytest`、`go test`、`cargo test`，带 Node Inspector 断点调试。
-- **终端、浏览器与 SSH**：真实 PTY 终端 + xterm；内嵌 Edge/Chrome 浏览器基于 CDP，支持多标签、Console / Network，Agent 也能操作同一页面；SSH 工作台基于系统 OpenSSH，严格校验 `known_hosts`，支持远程文件、worktree 与端口转发。
-- **图片与附件**：图片粘贴、查看、标注与多轮图片历史；文本/代码附件内联（单文件 ≤ 128 KiB，单轮 ≤ 256 KiB），附件正文不写入时间线或后续历史。
-- **自动化与扩展**：自定义 RFC 5545 `RRULE`（IANA 时区、跨夏令时）、运行前真实预检、失败重试；真实 MCP 客户端支持 stdio / HTTP、工具同步与调用、资源和提示词；本地声明式插件市场；从 Orca 只读导入项目、供应商、SSH、Bot 与自动化，不复制密钥。
-- **Windows 桌面与 CLI**：Tauri 2 打包便携 ZIP 与 NSIS 安装包，内置 Node 运行时与零额外依赖的 `matrix` CLI；GitHub Actions 在 Windows 上自动构建并发布 Release。
-- **本地优先的边界**：控制面只监听 `127.0.0.1:4080`，任务与交付记录保存在本机 SQLite；外部密钥只用 `env:MATRIX_STUDIO_KEY_<NAME>` 引用；子进程环境过滤、日志脱敏、退出清理进程树。
-
 ## 架构
 
-```mermaid
-flowchart LR
-  UI["Windows 桌面 · Tauri 2<br/>WebView2 + React 19"] -->|HTTP · SSE · window.relayDesktop| API["本机控制面<br/>Fastify 5 · 127.0.0.1:4080"]
-  API --> DB[("SQLite WAL<br/>data/relay.db")]
-  API --> WT["隔离 linked worktree<br/>PI / DSH / OpenCode v2"]
-  API --> LLM["模型接口<br/>Chat Completions / Responses / OpenCode Go"]
-  API --> SO["System One 决策模型<br/>TypeSafe Jev · 结构化判断与置信度"]
-  API --> TOOLS["本机工具<br/>Git · PTY 终端 · 浏览器 · SSH · MCP"]
+```text
+Windows 桌面（Tauri 2 / WebView2 / React 19）
+        │ HTTP · SSE · window.relayDesktop
+        ▼
+本机控制面（Fastify 5 · 127.0.0.1:4080）
+        ├─ 协作空间 / 任务 / 计划 / 契约 / 交付（SQLite WAL）
+        ├─ 协调员 + System One 决策模型
+        ├─ Collab 运行层：Run / Task / Message / Dispatch / Worker / Gate
+        ├─ Agent Session：PI / DSH / OpenCode / Claude / Codex / Gemini / 自定义 CLI
+        ├─ 模型接口：OpenAI Chat Completions / Responses / OpenCode Go
+        └─ 本机工具：Git · 隔离 worktree · PTY 终端 · 内嵌浏览器 · SSH · MCP
 ```
 
 ```text
 .
-├─ backend/                 Node.js 控制面（Fastify + SQLite + Studio 领域服务）
+├─ backend/                 Node.js 控制面（Fastify + SQLite + 协作与 Studio 领域服务）
 ├─ frontend/                React 19 控制台
 ├─ cli/  bin/               matrix CLI（零新增依赖，只调用 REST API）
 ├─ src-tauri/               Tauri 2 桌面壳（Rust）
@@ -207,27 +243,28 @@ npm run test:cli         # matrix CLI 测试
 npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium）
 ```
 
-真实模型和真实引擎相关的冒烟脚本会消耗账号额度或依赖本机环境，不纳入默认确定性测试。
+真实模型、真实引擎与 System One 相关的冒烟脚本会消耗账号额度或依赖本机环境，不纳入默认确定性测试。
 
 ## 适合什么情况
 
 **可能适合：**
 
-- 同时维护多个有关联的仓库，需要 Agent 跨项目理解上下文，而不是逐个仓库开窗口。
-- 需要让改动经过确认、落在独立工作树，并且能跨会话分角色协作。
-- 需要保留交付记录，方便自己回头查或交给同事复查。
-- 本机已经装了 PI、DSH、OpenCode，或者有自己的 OpenAI 兼容服务。
+- 同时维护多个有关联的仓库，需要协调员判断哪些仓库参与、先后顺序和跨仓契约。
+- 任务很多，需要快速的类型分诊、优先级排序、风险判断和下一步分发建议。
+- 需要多 Agent 在各自隔离 worktree 并行执行，并且能保留交付记录和人工验收门。
+- 本机已经装了 PI、DSH、OpenCode，或有自己的 OpenAI 兼容服务，并愿意接入 System One 模型辅助决策。
 
 **可能不适合：**
 
-- 只需要在单仓库里改一个小文件，不需要隔离、证据或跨仓协作。
+- 只在单仓库里改一个小文件，不需要多项目协作、分发、契约或验收门。
 - 只想要一个网页聊天工具或移动端 App（这个项目不做移动端）。
-- 希望安装后无需配置模型和任何外部 CLI 就能完成所有工作。当前没有免费内置真实模型，外部 CLI 也不随包提供。
+- 希望安装后无需配置模型、外部 CLI 或 System One 服务就能完成所有工作。
 - 希望 Agent 自动合并、推送和发布，不需要人工确认。
-- 需要操作系统级强隔离沙箱，或需要正式版的稳定承诺。当前是 0.2.0 候选版，默认未签名。
+- 需要正式版的稳定承诺。当前是 0.2.0 候选版，安装包默认未签名。
 
 ## 当前限制
 
+- System One 调用依赖外部服务与配额（如 TypeSafe Jev），按服务方条款计费；未配置或低置信度时会交回规则 / 人工。它只辅助决策，不直接操作代码或工具。
 - OpenCode Go 和 HTTP 模型按各自账号与上游规则计费，附件正文会发往所选上游。
 - 完全访问模式只跳过当前会话的工具审批，不扩大工具目录；本地命令、终端、SSH 和浏览器工具不是系统沙箱。
 - 定时与重试依赖应用运行时，应用关闭期间不会触发；SSH 远程任务入口独立于本地 Studio 调度器。

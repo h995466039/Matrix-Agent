@@ -27,10 +27,10 @@
         <span>Matrix Agent</span>
       </a>
       <nav class="nav" id="nav" aria-label="主导航">
-        <a href="#different">不同之处</a>
+        <a href="#scheme">方案</a>
+        <a href="#system-one">System One</a>
         <a href="#tour">界面</a>
         <a href="#workflow">交付</a>
-        <a href="#system-one">System One</a>
         <a href="#features">配套</a>
         <a href="#start">开始使用</a>
       </nav>
@@ -56,7 +56,7 @@
           <p class="eyebrow"><span class="pulse"></span> 0.2.0 候选版 · Windows x64 · 本地运行 · 源码公开</p>
           <h1>Agent 可以改代码，<br /><span class="grad">别直接动我的主仓库。</span></h1>
           <p class="lead">
-            会读写文件、能跑命令的 Agent 已经不少。Matrix Agent 补的是它们落地到真实团队和多仓库项目时缺的那层：把任务放进隔离 worktree，用任务板、契约和验收门衔接多个 Agent，把改动、测试和签收保存成可复查的交付记录。
+            Matrix Agent 是一个本地运行的多项目协作工作台。一个协作空间接入多个仓库：System One 模型先做结构化判断——任务分诊、选仓、排序、风险与人工升级——协调员据此排计划、定契约、拆任务，分发给不同的 Agent 和隔离 worktree，再用任务板、联合测试与验收门把结果收拢。
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">
@@ -69,10 +69,10 @@
             </button>
           </div>
           <ul class="hero-points">
-            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 多仓库是会话成员</li>
-            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 隔离 linked worktree</li>
-            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 可核验的交付记录</li>
-            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 不被单一 CLI 锁住</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 多项目协作空间</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> System One 辅助决策</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 隔离 worktree 与跨仓契约</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 任务板 · 分发 · 验收门</li>
           </ul>
         </div>
 
@@ -104,12 +104,12 @@
         </div>
 
         <div class="hero-meta reveal">
-          <span>多仓库会话成员</span><i></i>
-          <span>权限按成员校验</span><i></i>
-          <span>Delivery 修订与证据</span><i></i>
-          <span>Collab 任务板与验收门</span><i></i>
-          <span>Agent Session 控制令牌</span><i></i>
-          <span>System One 协调顾问</span>
+          <span>多项目协作空间</span><i></i>
+          <span>System One 决策模型</span><i></i>
+          <span>协调员编排</span><i></i>
+          <span>跨仓契约与联合测试</span><i></i>
+          <span>隔离 linked worktree</span><i></i>
+          <span>Collab Run / Task / Dispatch / Gate</span>
         </div>
       </div>
     </section>
@@ -118,28 +118,28 @@
     <section class="pipeline" aria-label="工程任务流程">
       <div class="container">
         <ol class="pipeline-inner">
-          <li><span class="pipe-dot"></span><b>只读规划</b><small>不改任何文件</small></li>
-          <li><span class="pipe-dot"></span><b>版本授权</b><small>摘要绑定执行</small></li>
-          <li><span class="pipe-dot"></span><b>隔离 worktree</b><small>失败不回退主树</small></li>
-          <li><span class="pipe-dot"></span><b>交付证据</b><small>Diff · 测试 · 决定</small></li>
-          <li><span class="pipe-dot"></span><b>签收冻结</b><small>不合并、不推送</small></li>
+          <li><span class="pipe-dot"></span><b>任务进入空间</b><small>多项目成员与范围</small></li>
+          <li><span class="pipe-dot"></span><b>System One 判断</b><small>分诊 · 选仓 · 风险</small></li>
+          <li><span class="pipe-dot"></span><b>协调员编排</b><small>计划 · 契约 · 步骤</small></li>
+          <li><span class="pipe-dot"></span><b>分发与隔离执行</b><small>Agent / Worker / worktree</small></li>
+          <li><span class="pipe-dot"></span><b>验收与交付</b><small>联合测试 · 门禁 · 签收</small></li>
         </ol>
       </div>
     </section>
 
-    <!-- Differentiators -->
-    <section class="section" id="different">
+    <!-- Core scheme -->
+    <section class="section" id="scheme">
       <div class="container">
         <div class="section-head reveal">
-          <p class="kicker">不同之处</p>
-          <h2>通用的 Agent 能力之外，<br />Matrix Agent 多做了这四件事。</h2>
-          <p class="section-lead">读写文件、执行命令、权限审批是现在的 Agent 工具都该有的基础。真正难的是把多个仓库、多个 Agent 和真实交付放进同一套可追踪的流程里。</p>
+          <p class="kicker">核心方案</p>
+          <h2>多项目协作，<br />难点在判断和分发。</h2>
+          <p class="section-lead">让模型写代码已经是基础能力。真正麻烦的是：一个任务该叫哪些仓库参与、先做什么、接口怎么对、谁在哪个工作树里干、什么时候该停下来问人。Matrix Agent 把 System One 判断、协调员编排、任务分发和验收门放进同一套流程。</p>
         </div>
         <div class="adv-grid">
           <article class="adv-card reveal" data-num="01">
-            <span class="adv-num">01</span>
-            <h3>多仓库是会话成员，不是 prompt 里的路径</h3>
-            <p>一个会话可以登记多个成员项目，工具调用按成员项目校验权限。空间能为每个成员创建独立 linked worktree；跨仓接口用契约交接，配合联合测试和交付门禁一起看结果。</p>
+            <span class="adv-num">01 · 协作空间</span>
+            <h3>多个仓库，同一个任务上下文</h3>
+            <p>把本地 Git 仓库编进同一个协作空间。每个成员项目有自己的分支和 worktree，空间可以为成员创建独立 linked worktree；会话和工具按成员项目校验权限。跨仓接口用契约交接，按项目汇总分析、步骤和交付证据。</p>
             <div class="adv-viz" aria-hidden="true">
               <div class="adv-chips"><span>matrix-relay</span><span>docs-site</span><span>api-gateway</span></div>
               <div class="adv-arrow">→</div>
@@ -147,30 +147,30 @@
             </div>
           </article>
           <article class="adv-card reveal" data-num="02">
-            <span class="adv-num">02</span>
-            <h3>从授权到签收，交付记录都能查</h3>
-            <p>只读规划绑定版本与摘要，授权后改动才落在独立 worktree。每次交付保存 Diff、文件清单、测试结果和决定记录；可以请求返工，也能导出交接包。签收只是冻结记录，不合并、不推送。</p>
+            <span class="adv-num">02 · System One</span>
+            <h3>先做判断，再谈怎么分发</h3>
+            <p>协调员要频繁判断任务类型、优先级、哪些仓库参与、风险高低、是否升级人工。把空间、任务、仓库和近期状态作为 <code>state</code> 交给 System One 模型：<code>choice</code> / <code>score</code> / <code>noul</code> 直接返回类型化答案、概率和置信度，用来做分诊、选仓、排序和分发建议。</p>
             <div class="adv-viz adv-timeline" aria-hidden="true">
-              <div><span>授权</span><code>plan v3 · digest 9f2c…</code></div>
-              <div><span>执行</span><code>worktree/feat-slugify</code></div>
-              <div><span>交付</span><code>v2 · 2 files · 6 passed</code></div>
-              <div><span>签收</span><code>冻结记录 · 不合并</code></div>
+              <div><span>分诊</span><code>task_type = build · 0.91</code></div>
+              <div><span>选仓</span><code>matrix-relay 0.88 · docs-site 0.71</code></div>
+              <div><span>升级</span><code>needs_human = 0.18</code></div>
+              <div><span>分发</span><code>next_action = dispatch_analysis · 0.84</code></div>
             </div>
           </article>
           <article class="adv-card reveal" data-num="03">
-            <span class="adv-num">03</span>
-            <h3>多 Agent 协作有状态、有门禁</h3>
-            <p>不是多开几个聊天窗口。Collab 用 Run、Task、Message、Dispatch、Worker、Gate 组织工作：消息有收件箱与等待语义，worker 在各自的 worktree 执行，关键节点由测试或人工闸门放行。小任务仍可只用一个 Agent。</p>
+            <span class="adv-num">03 · 协调与分发</span>
+            <h3>把判断落成计划、任务板和派发</h3>
+            <p>协调员根据建议排计划、定契约、拆步骤，再按仓库把步骤分派给对应的 Agent 会话或新启动的 worker。执行层用 Collab 的 Run / Task / Message / Dispatch / Worker / Gate 管理任务板和通信；收件箱支持等待语义，小任务仍可只用一个 Agent。</p>
             <div class="adv-viz adv-flowline" aria-hidden="true">
-              <span>Run</span><i>→</i><span>Task</span><i>→</i><span>Dispatch</span><i>→</i><span>Worker</span><i>→</i><span class="accent">Gate</span>
+              <span>建议</span><i>→</i><span>Plan</span><i>→</i><span>Task</span><i>→</i><span>Dispatch</span><i>→</i><span>Worker</span><i>→</i><span class="accent">Gate</span>
             </div>
           </article>
           <article class="adv-card reveal" data-num="04">
-            <span class="adv-num">04</span>
-            <h3>换引擎或模型，权限和记录不换规矩</h3>
-            <p>PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 和自定义 CLI 统一为 Agent Session，支持 chat/terminal、排队、steer、等待与重启，各有独立控制令牌。模型可走 OpenAI 双协议或本机 OpenCode Go，共用同一套权限、审计和协作流程。</p>
+            <span class="adv-num">04 · 隔离与验收</span>
+            <h3>各自干活，靠契约和门禁收口</h3>
+            <p>多仓改动靠契约版本对齐；联合测试按提交准备快照并校验结果；交付把步骤、契约、尝试、检查和公开记录固化成修订。门禁检查在途作业、验证与待办，签收只冻结记录，不合并、不推送。低于置信度阈值的 System One 建议会交回规则或人工。</p>
             <div class="adv-viz adv-chips" aria-hidden="true">
-              <span>PI</span><span>DSH</span><span>OpenCode v2</span><span>Claude</span><span>Codex</span><span>Gemini</span><span class="accent">+ HTTP / OpenCode Go</span>
+              <span class="accent">契约冻结 v2</span><span class="accent">联合测试 passed</span><span class="accent">交付修订 v2</span><span class="accent">门禁放行</span><span class="accent">签收冻结</span>
             </div>
           </article>
         </div>
@@ -239,48 +239,49 @@
     <section class="section" id="workflow">
       <div class="container workflow-grid">
         <div class="workflow-copy reveal">
-          <p class="kicker">一次工程任务</p>
-          <h2>计划先看，改动隔离，<br />交付有账可查。</h2>
-          <p class="section-lead">流程上就不给 Agent 直接改主仓的机会，也不需要你翻聊天记录拼凑它到底做了什么。</p>
+          <p class="kicker">跨仓任务怎么走完</p>
+          <h2>从空间里的一个任务，<br />到可以签收的交付。</h2>
+          <p class="section-lead">System One 辅助判断，协调员编排计划与契约，多 Agent 在各自隔离 worktree 并行执行，最后用联合测试和门禁收口。</p>
           <ol class="flow-vertical">
             <li>
               <span class="flow-num">01</span>
-              <div><h3>只读规划</h3><p>引擎只拿只读权限读仓库，输出修改步骤与验收方式；这一步不改任何文件。</p></div>
+              <div><h3>任务进入协作空间</h3><p>任务带上目标、范围与成员仓库进入空间；协调员准备首轮分析与分工。</p></div>
             </li>
             <li>
               <span class="flow-num">02</span>
-              <div><h3>按版本和摘要授权</h3><p>你查看计划范围后确认授权。计划版本和摘要绑定这次执行，不授权就不会进入写阶段。</p></div>
+              <div><h3>System One 先做分诊</h3><p>判断任务类型、哪些成员仓库参与、优先级、风险与是否升级人工，返回类型化答案、概率和置信度；低置信度交回规则或人工确认。</p></div>
             </li>
             <li>
               <span class="flow-num">03</span>
-              <div><h3>隔离 worktree 执行</h3><p>修改只发生在独立 linked worktree 里，测试真实运行；worktree 失效就直接报错，不回退主树。</p></div>
+              <div><h3>排计划、定契约、分发</h3><p>协调员汇总只读分析，形成带步骤和跨仓契约的计划；确认后按仓库把步骤分派给对应 Agent 会话或新 worker，各自在隔离 worktree 执行。</p></div>
             </li>
             <li>
               <span class="flow-num">04</span>
-              <div><h3>返工或签收</h3><p>可以按修订要求返工；签收只冻结这一版交付记录，合并、推送和发布仍由你自己决定。</p></div>
+              <div><h3>验证、交付、签收</h3><p>契约冻结，联合测试按提交准备快照并校验结果；交付把检查与公开记录固化成修订。门禁放行后由人签收，签收只冻结记录，不合并、不推送。</p></div>
             </li>
           </ol>
         </div>
         <div class="delivery-card reveal" aria-label="交付记录示例">
           <div class="delivery-head">
-            <div><span class="delivery-kicker">交付记录</span><strong>v2 · 待签收</strong></div>
-            <span class="delivery-state">隔离 worktree</span>
+            <div><span class="delivery-kicker">跨仓交付记录</span><strong>v2 · 待签收</strong></div>
+            <span class="delivery-state">隔离 worktree × 2</span>
           </div>
           <div class="delivery-meta">
-            <div><span>会话</span><b>修复 slugify 边界并补齐测试</b></div>
-            <div><span>成员项目</span><b>matrix-relay</b></div>
-            <div><span>分支</span><code>relay/feat-slugify</code></div>
-            <div><span>基线</span><code>main · HEAD 未移动</code></div>
+            <div><span>任务</span><b>跨仓修复 slugify 并同步文档示例</b></div>
+            <div><span>成员项目</span><b>matrix-relay · docs-site</b></div>
+            <div><span>跨仓契约</span><code>docs-site ↔ matrix-relay · v2 已冻结</code></div>
+            <div><span>基线</span><code>main × 2 · 源仓 HEAD 未移动</code></div>
           </div>
           <div class="delivery-files">
-            <div class="delivery-row"><code>src/slug.js</code><span class="plus">+4</span><span class="minus">−1</span></div>
-            <div class="delivery-row"><code>test/slug.test.mjs</code><span class="plus">+19</span><span class="minus">−0</span></div>
+            <div class="delivery-row"><code>matrix-relay/src/slug.js</code><span class="plus">+4</span><span class="minus">−1</span></div>
+            <div class="delivery-row"><code>matrix-relay/test/slug.test.mjs</code><span class="plus">+19</span><span class="minus">−0</span></div>
+            <div class="delivery-row"><code>docs-site/docs/api.md</code><span class="plus">+6</span><span class="minus">−2</span></div>
           </div>
           <div class="delivery-checks">
-            <div><span class="check-dot"></span><span>验证</span><b>node --test · 6 passed · 0 failed</b></div>
-            <div><span class="check-dot"></span><span>决定记录</span><b>授权 09:41 · 返工 v1 → v2</b></div>
+            <div><span class="check-dot"></span><span>联合测试</span><b>passed · 6 passed · 0 failed</b></div>
+            <div><span class="check-dot"></span><span>决定记录</span><b>coordinate: dispatch_analysis → 契约对齐 → 返工 v1 → v2</b></div>
           </div>
-          <div class="delivery-foot">签收只冻结这份记录，不会合并或推送。可导出交接包给同事复查。</div>
+          <div class="delivery-foot">签收只冻结这份跨仓记录，不会合并或推送。可按项目查看完整文件证据和交接包。</div>
         </div>
       </div>
     </section>
@@ -289,16 +290,16 @@
     <section class="section" id="system-one">
       <div class="container systemone-grid">
         <div class="systemone-copy reveal">
-          <p class="kicker">System One 协调顾问</p>
+          <p class="kicker">System One 辅助决策与分发</p>
           <h2>让 System One 模型，<br />给协调员当决策副手。</h2>
-          <p class="section-lead">协调员要不断做小而具体的判断：任务先做哪个、哪些仓库参与、风险高不高、要不要交给人确认。接入 TypeSafe Jev 这类 System One 模型后，这些判断变成带概率和置信度的结构化回答，用来辅助排序、路由和升级，而不是靠一段自由文本去猜。</p>
+          <p class="section-lead">协调员要不断做小而具体的判断：任务先做哪个、哪些仓库参与、风险高不高、要不要升级人工、下一步是派发分析还是先澄清。矩阵 Agent 把空间、任务、仓库和近期状态作为 <code>state</code> 交给 TypeSafe Jev 这类 System One 模型，一次返回多个带概率和置信度的结构化答案。</p>
           <ul class="point-list">
             <li><b>任务分诊</b>：判断任务类型、优先级与是否需要拆解。</li>
-            <li><b>仓库路由</b>：建议哪些成员仓库先参与分析，缩小首轮范围。</li>
-            <li><b>风险与升级</b>：用 noul / score 给出是否需要人工确认及置信度。</li>
-            <li><b>低置信度兜底</b>：低于阈值时交回规则或人工，不把猜测当决定。</li>
+            <li><b>选仓与排序</b>：建议哪些成员仓库参与分析、先推进哪个任务。</li>
+            <li><b>分发建议</b>：给出下一步动作（派发只读分析 / 制定计划 / 澄清 / 转人工）。</li>
+            <li><b>风险与升级</b>：用 noul / score 给出人工确认概率；低于阈值时交回规则或人工。</li>
           </ul>
-          <p class="fit-note">判断结果、概率和所用模型写入协调记录，可回查；不替代现有审批、权限和交付边界。</p>
+          <p class="fit-note">每次判断附带模型、概率和置信度并写入协调记录；不替代审批、权限、契约和验收门。</p>
         </div>
         <div class="systemone-panel reveal" aria-label="System One 协调顾问示意">
           <div class="so-head">
@@ -312,11 +313,16 @@
           <div class="so-questions">
             <div class="so-q">
               <span class="so-type">choice</span>
-              <div><b>next_task</b><small>先推进哪个任务？</small></div>
-              <span class="so-answer">修复 slugify 边界 <em>0.86</em></span>
+              <div><b>next_action</b><small>下一步该做什么？</small></div>
+              <span class="so-answer">dispatch_analysis <em>0.84</em></span>
             </div>
             <div class="so-q">
               <span class="so-type">choice</span>
+              <div><b>repos</b><small>哪些仓库先参与分析？</small></div>
+              <span class="so-answer">matrix-relay · docs-site <em>0.88</em></span>
+            </div>
+            <div class="so-q">
+              <span class="so-type">score</span>
               <div><b>risk</b><small>这次改动的风险等级</small></div>
               <span class="so-answer">中风险 <em>0.72</em></span>
             </div>
@@ -325,15 +331,10 @@
               <div><b>needs_human</b><small>需要人工确认后再继续？</small></div>
               <span class="so-answer">0.18 <em>低</em></span>
             </div>
-            <div class="so-q">
-              <span class="so-type">score</span>
-              <div><b>repo_priority</b><small>矩阵仓库优先级</small></div>
-              <span class="so-answer">0.81 <em>先分析</em></span>
-            </div>
           </div>
           <div class="so-result">
             <span class="so-check">✓</span>
-            <div><b>协调员建议</b><small>先分析 matrix-relay 与 docs-site；风险中等，无须升级人工，继续只读规划。</small></div>
+            <div><b>协调员据此分发</b><small>先向 matrix-relay 与 docs-site 派发只读分析，risk=中风险、无需升级人工；分析和计划回报后再决定契约与写步骤。</small></div>
           </div>
         </div>
       </div>
@@ -345,7 +346,7 @@
         <div class="section-head reveal">
           <p class="kicker">配套能力</p>
           <h2>干活要用的工具，也都在手边。</h2>
-          <p class="section-lead">下面这些不单独当作卖点，都是围绕上面的协作与交付流程提供的配套，需要时不用切到别的窗口。</p>
+          <p class="section-lead">协作空间、协调员和 Agent 会话需要的工具都在同一个桌面里，不用切到别的窗口。</p>
         </div>
         <div class="bento">
           <article class="card card-span-5 reveal">
@@ -443,26 +444,26 @@
           <p class="kicker">适用情况</p>
           <h2>它适合谁，不适合谁。</h2>
           <p class="section-lead">项目还在 0.2.0 候选阶段，边界比较明确。下面这些情况供你判断。</p>
-          <p class="fit-note">外部引擎与模型按各自条款使用；OpenCode Go 和 HTTP 模型消耗你自己的账号额度，附件正文会发往所选上游。</p>
+          <p class="fit-note">外部引擎、模型与 System One 服务按各自条款使用；OpenCode Go、HTTP 模型和 System One 调用会消耗对应账号额度或配额。</p>
         </div>
         <div class="fit-cols reveal">
           <div class="fit-col">
             <h3><span class="fit-mark good"></span> 可能适合</h3>
             <ul>
-              <li>同时维护多个有关联的仓库，需要 Agent 跨项目理解上下文，而不是逐个仓库开窗口。</li>
-              <li>需要让改动经过确认、落在独立工作树，并且能跨会话分角色协作。</li>
-              <li>需要保留交付记录，方便自己回头查或交给同事复查。</li>
-              <li>本机已经装了 PI、DSH、OpenCode，或有自己的 OpenAI 兼容服务。</li>
+              <li>同时维护多个有关联的仓库，需要协调员判断哪些仓库参与、先后顺序和跨仓契约。</li>
+              <li>任务很多，需要快速的类型分诊、优先级排序、风险判断和下一步分发建议。</li>
+              <li>需要多 Agent 在各自隔离 worktree 并行执行，并且能保留交付记录和人工验收门。</li>
+              <li>本机已经装了 PI、DSH、OpenCode，或有自己的 OpenAI 兼容服务，并愿意接入 System One 模型辅助决策。</li>
             </ul>
           </div>
           <div class="fit-col muted-col">
             <h3><span class="fit-mark"></span> 可能不适合</h3>
             <ul>
               <li>只想要网页聊天工具或移动端 App（项目不做移动端）。</li>
-              <li>只需要单仓库里改一个小文件，不需要隔离、证据或跨仓协作。</li>
-              <li>希望安装后无需配置模型和任何外部 CLI 就能完成所有工作。</li>
+              <li>只在单仓库里改一个小文件，不需要多项目协作、分发、契约或验收门。</li>
+              <li>希望安装后无需配置模型、外部 CLI 或 System One 服务就能完成所有工作。</li>
               <li>希望 Agent 自动合并、推送和发布，不需要人工确认。</li>
-              <li>需要正式版的稳定承诺。当前是候选版，安装包默认未签名。</li>
+              <li>需要正式版的稳定承诺。当前是 0.2.0 候选版，安装包默认未签名。</li>
             </ul>
           </div>
         </div>
