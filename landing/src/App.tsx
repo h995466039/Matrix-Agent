@@ -443,7 +443,7 @@ function SystemOneConsole() {
 
 function SpacePreview() {
   return (
-    <div className="relative h-[280px] overflow-hidden border-b border-white/8 bg-[linear-gradient(160deg,#0c1a3a_0%,#0a1124_55%,#070b16_100%)] sm:h-[300px]">
+    <div className="relative flex min-h-[280px] flex-col justify-center overflow-hidden border-b border-white/8 bg-[linear-gradient(160deg,#0c1a3a_0%,#0a1124_55%,#070b16_100%)] sm:min-h-[300px]">
       <svg className="absolute inset-0 h-full w-full opacity-70" viewBox="0 0 600 300" fill="none" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
         <defs>
           <linearGradient id="hv-blue" x1="0" y1="0" x2="1" y2="1">
@@ -462,7 +462,7 @@ function SpacePreview() {
         <circle cx="300" cy="130" r="56" stroke="#6b90ff" strokeOpacity="0.35" />
       </svg>
       <div className="dot-grid absolute inset-0 opacity-40" aria-hidden="true" />
-      <div className="relative flex h-full flex-col items-center justify-center gap-5 px-6">
+      <div className="relative flex flex-col items-center justify-center gap-4 px-5 py-8 sm:gap-5 sm:px-6">
         <div className="flex flex-wrap items-center justify-center gap-2">
           {['matrix-relay', 'docs-site', 'api-gateway'].map((repo, i) => (
             <span key={repo} className={cn('rounded-lg border border-white/12 bg-[#0a101e]/85 px-3 py-1.5 font-mono text-[11px] text-white/80 shadow-lg preview-float', i === 1 && 'preview-float-delay-1', i === 2 && 'preview-float-delay-2')}>
@@ -506,38 +506,47 @@ function DispatchPreview() {
     ['Gate', '验收门', 'bg-indigo'],
   ]
   return (
-    <div className="relative h-[280px] overflow-hidden border-b border-white/8 bg-[linear-gradient(200deg,#0a1730_0%,#0a1020_55%,#080b15_100%)] sm:h-[300px]">
+    <div className="relative flex min-h-[280px] flex-col justify-center overflow-hidden border-b border-white/8 bg-[linear-gradient(200deg,#0a1730_0%,#0a1020_55%,#080b15_100%)] sm:min-h-[300px]">
       <div className="line-grid absolute inset-0 opacity-60" aria-hidden="true" />
-      <div className="relative flex h-full flex-col justify-center gap-6 px-6 sm:px-8">
-        <div className="flex items-center justify-between gap-0.5 sm:gap-1">
+      <div className="relative flex flex-col justify-center gap-5 px-3 py-7 sm:gap-6 sm:px-8">
+        <div className="grid grid-cols-5 gap-0.5 sm:flex sm:items-center sm:justify-between sm:gap-1">
           {steps.map(([name, sub, dot], i) => (
             <div key={name} className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
               <div
-                className="dispatch-step flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl border border-white/10 bg-[#0b1222]/85 px-1.5 py-2.5 text-center shadow-lg sm:gap-1.5 sm:px-2 sm:py-3"
+                className="dispatch-step flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl border border-white/10 bg-[#0b1222]/85 px-0.5 py-2.5 text-center shadow-lg sm:gap-1.5 sm:px-2 sm:py-3"
                 style={{ animationDelay: `${i * 0.55}s` }}
               >
                 <i className={cn('size-2 rounded-full', dot)} />
-                <b className="font-mono text-[9.5px] font-medium text-white/90 sm:text-[11px]">{name}</b>
+                <b className="font-mono text-[9px] font-medium text-white/90 sm:text-[11px]">{name}</b>
                 <span className="hidden text-[10px] text-white/40 sm:block">{sub}</span>
               </div>
-              {i < steps.length - 1 ? <ArrowRight className="arrow-nudge size-3 shrink-0 text-blue-light sm:size-3.5" style={{ animationDelay: `${i * 0.22}s` }} /> : null}
+              {i < steps.length - 1 ? <ArrowRight className="arrow-nudge hidden size-3.5 shrink-0 text-blue-light sm:block" style={{ animationDelay: `${i * 0.22}s` }} /> : null}
             </div>
           ))}
         </div>
-        <div className="rounded-2xl border border-white/10 bg-[#080e1a]/85 p-2.5 sm:p-3.5">
+        <div className="rounded-2xl border border-white/10 bg-[#080e1a]/85 p-2 sm:p-3.5">
           <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {[
               { name: 'Atlas', role: '只读分析', wt: 'worktree/matrix-relay', color: 'bg-blue-light' },
               { name: 'Forge', role: '隔离写步骤', wt: 'worktree/docs-site', color: 'bg-gold' },
               { name: 'Gate', role: '契约与验收', wt: 'joint test', color: 'bg-mint' },
             ].map((agent) => (
-              <div key={agent.name} className="preview-float rounded-xl border border-white/8 bg-white/[0.03] px-2.5 py-2.5" style={{ animationDelay: `${-0.8 * ['Atlas', 'Forge', 'Gate'].indexOf(agent.name)}s` }}>
+              <div key={agent.name} className="preview-float min-w-0 rounded-xl border border-white/8 bg-white/[0.03] px-1 py-2.5 sm:px-2.5" style={{ animationDelay: `${-0.8 * ['Atlas', 'Forge', 'Gate'].indexOf(agent.name)}s` }}>
                 <div className="flex items-center gap-1.5">
                   <i className={cn('size-1.5 rounded-full', agent.color)} />
                   <b className="text-[11.5px] font-semibold text-white">{agent.name}</b>
                 </div>
                 <p className="mt-1 text-[10px] text-white/45">{agent.role}</p>
-                <span className="mt-1.5 block break-words font-mono text-[8.5px] leading-snug text-blue-light/75">{agent.wt.replace('/', '/\u200B')}</span>
+                <span className="mt-1.5 block font-mono text-[8.5px] leading-snug text-blue-light/75">
+                  {agent.wt.includes('/') ? (
+                    <>
+                      <span className="block">{agent.wt.split('/')[0]}/</span>
+                      <span className="block">{agent.wt.split('/')[1]}</span>
+                    </>
+                  ) : (
+                    <span className="block">{agent.wt}</span>
+                  )}
+                </span>
               </div>
             ))}
           </div>
@@ -810,7 +819,7 @@ function WorkflowSection() {
   ]
   return (
     <section id="workflow" className="relative border-t border-white/8 py-24 sm:py-28">
-      <Container className="grid items-start gap-12 lg:grid-cols-[0.92fr_1.08fr] lg:gap-16">
+      <Container className="grid grid-cols-1 items-start gap-12 lg:grid-cols-[0.92fr_1.08fr] lg:gap-16">
         <Reveal>
           <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Delivery Flow</p>
           <SectionTitle className="mt-2">
@@ -864,14 +873,14 @@ function WorkflowSection() {
                 </div>
               ))}
             </div>
-            <div className="grid gap-0.5 border-b border-white/8 px-5 py-2">
+            <div className="grid grid-cols-1 gap-0.5 border-b border-white/8 px-5 py-2">
               {[
                 ['matrix-relay/src/slug.js', '+4', '−1'],
                 ['matrix-relay/test/slug.test.mjs', '+19', '−0'],
                 ['docs-site/docs/api.md', '+6', '−2'],
               ].map(([file, plus, minus]) => (
                 <div key={file} className="flex items-center gap-2.5 py-1.5 font-mono text-[11.5px]">
-                  <code className="flex-1 truncate border-0 bg-transparent p-0 text-white/70">{file}</code>
+                  <code className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-white/70">{file}</code>
                   <span className="text-mint">{plus}</span>
                   <span className="text-[#ff9b8a]">{minus}</span>
                 </div>
@@ -882,10 +891,10 @@ function WorkflowSection() {
                 ['联合测试', 'passed · 6 passed · 0 failed'],
                 ['决定记录', 'dispatch_analysis → 契约对齐 → 返工 v1 → v2'],
               ].map(([k, v]) => (
-                <div key={k} className="flex items-baseline gap-2.5 text-[12.5px]">
-                  <i className="size-1.5 shrink-0 self-center rounded-full bg-blue-light" />
-                  <span className="w-14 shrink-0 font-mono text-[11px] text-white/35">{k}</span>
-                  <b className="font-mono text-[11.5px] font-medium text-white/75">{v}</b>
+                <div key={k} className="flex items-start gap-2.5 text-[12.5px]">
+                  <i className="mt-[7px] size-1.5 shrink-0 rounded-full bg-blue-light" />
+                  <span className="w-14 shrink-0 font-mono text-[11px] leading-relaxed text-white/35">{k}</span>
+                  <b className="min-w-0 flex-1 font-mono text-[11.5px] font-medium leading-relaxed text-white/75">{v}</b>
                 </div>
               ))}
             </div>
@@ -1131,7 +1140,7 @@ export default function App() {
                     alt=""
                     className="logo-float rounded-[22px] shadow-[0_0_50px_-6px_rgba(79,124,255,0.65)]"
                   />
-                  <h1 className="hero-title-grad mt-4 font-display text-[clamp(3.2rem,8.4vw,7rem)] font-bold leading-[1] tracking-[-0.055em]">
+                  <h1 className="hero-title-grad font-display text-[clamp(3.2rem,8.4vw,7rem)] font-bold leading-[1] tracking-[-0.055em]">
                     Matrix Agent
                   </h1>
                 </div>
@@ -1140,7 +1149,7 @@ export default function App() {
                 <p className="mt-4 font-display text-[clamp(1.25rem,2.4vw,2rem)] font-medium tracking-[-0.02em] text-white">
                   多项目协作，难点在判断和分发
                 </p>
-                <p className="mx-auto mt-6 max-w-[680px] text-[15px] leading-[1.8] text-white/70 sm:text-[16px]">
+                <p className="mx-auto mt-6 max-w-[680px] text-pretty text-[15px] leading-[1.8] text-white/70 sm:text-[16px]">
                   本地运行的多项目、多仓库、多 Agent 协作工作台。协作空间接入多个仓库，System One 模型辅助协调员做结构化判断与分发，多 Agent 在隔离 worktree 执行，用跨仓契约、联合测试和验收门收口。
                 </p>
               </Reveal>

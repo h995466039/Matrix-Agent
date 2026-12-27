@@ -35,6 +35,15 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+img,
+video {
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 ::selection {
@@ -109,6 +118,9 @@ body {
     linear-gradient(90deg, rgb(6 9 16 / 0.55) 0%, transparent 28%, transparent 72%, rgb(6 9 16 / 0.4) 100%);
 }
 .hero-title-grad {
+  display: inline-block;
+  padding: 0.18em 0.03em 0.2em;
+  margin: calc(1rem - 0.18em) -0.03em -0.2em;
   background: linear-gradient(100deg, #b9ceff 0%, #6b90ff 26%, #cfe0ff 48%, #5b7cff 72%, #9db8ff 100%);
   background-size: 220% 100%;
   -webkit-background-clip: text;
@@ -285,6 +297,8 @@ body {
   background: linear-gradient(100deg, #4f7cff 0%, #6b8dff 45%, #8f7bff 100%);
 }
 .grad-text {
+  padding-block: 0.12em;
+  margin-block: -0.12em;
   background: linear-gradient(100deg, #6b90ff 0%, #8aa8ff 50%, #6fe6d0 100%);
   -webkit-background-clip: text;
   background-clip: text;
