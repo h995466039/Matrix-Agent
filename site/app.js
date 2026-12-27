@@ -107,19 +107,46 @@
     if (event.target === lightbox) lightbox.close()
   })
 
+  // Hero inline demo video: pause offscreen and respect reduced motion
+  const heroDemo = document.getElementById('heroDemo')
+  let heroDemoVisible = true
+  const syncHeroDemo = () => {
+    if (!heroDemo) return
+    if (heroDemoVisible) heroDemo.play().catch(() => {})
+    else heroDemo.pause()
+  }
+  if (heroDemo) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      heroDemo.pause()
+      heroDemo.removeAttribute('autoplay')
+    } else if ('IntersectionObserver' in window) {
+      const demoObserver = new IntersectionObserver(
+        (entries) => {
+          heroDemoVisible = entries[0]?.isIntersecting ?? true
+          syncHeroDemo()
+        },
+        { threshold: 0.08 },
+      )
+      demoObserver.observe(heroDemo)
+    }
+  }
+
   // On-demand demo video dialog
   const demoDialog = document.getElementById('demoDialog')
   const demoVideo = document.getElementById('demoVideo')
   const demoClose = document.getElementById('demoClose')
+  let demoDialogOpen = false
   document.querySelectorAll('.js-play-demo').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!demoDialog || !demoVideo) return
+      heroDemo?.pause()
       const source = demoVideo.querySelector('source[data-src]')
       if (source && !source.getAttribute('src')) {
         source.setAttribute('src', source.dataset.src || '')
         demoVideo.load()
       }
       if (typeof demoDialog.showModal === 'function') demoDialog.showModal()
+      demoDialogOpen = true
       demoVideo.play().catch(() => {})
     })
   })
@@ -128,9 +155,25 @@
     if (event.target === demoDialog) demoDialog.close()
   })
   demoDialog?.addEventListener('close', () => {
+    demoDialogOpen = false
     demoVideo?.pause()
     if (demoVideo) demoVideo.currentTime = 0
+    if (!demoDialogOpen) {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+      syncHeroDemo()
+    }
   })
+
+  // Pointer spotlight on cards (hover devices only)
+  if (window.matchMedia && window.matchMedia('(hover: hover)').matches) {
+    document.querySelectorAll('.adv-card, .card').forEach((card) => {
+      card.addEventListener('pointermove', (event) => {
+        const rect = card.getBoundingClientRect()
+        card.style.setProperty('--mx', `${event.clientX - rect.left}px`)
+        card.style.setProperty('--my', `${event.clientY - rect.top}px`)
+      })
+    })
+  }
 
   // Copy buttons
   document.querySelectorAll('.copy-btn').forEach((btn) => {

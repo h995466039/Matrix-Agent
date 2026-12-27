@@ -77,13 +77,20 @@
 
         <div class="hero-stage reveal">
           <div class="stage-glow" aria-hidden="true"></div>
-          <div class="app-window">
+          <div class="app-window hero-video-window">
             <div class="win-bar">
               <span class="win-dots"><i></i><i></i><i></i></span>
-              <span class="win-title">Matrix Agent · Agents</span>
+              <span class="win-title">Matrix Agent · 操作演示</span>
+              <span class="live-pill"><i></i> 16s 循环演示</span>
               <span class="win-addr">127.0.0.1:4080</span>
             </div>
-            <img src="assets/screenshots/agents.webp" width="1600" height="1000" alt="Matrix Agent 的 Agents 页面，展示本机多个 Agent 引擎的探测状态" decoding="async" />
+            <video id="heroDemo" class="hero-video" autoplay muted loop playsinline preload="metadata" poster="assets/demo-poster.webp" width="1280" height="800" aria-label="Matrix Agent 操作演示：首页、Agents、模型、权限、供应商与 Bots">
+              <source src="assets/demo.webm" type="video/webm" />
+            </video>
+            <button class="video-expand js-play-demo" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+              放大观看
+            </button>
           </div>
           <div class="float-card float-a" aria-hidden="true">
             <span class="float-icon"><svg viewBox="0 0 24 24" width="16" height="16"><path d="m5 12 5 5 9-10"/></svg></span>
@@ -105,6 +112,19 @@
       </div>
     </section>
 
+    <!-- Pipeline band -->
+    <section class="pipeline" aria-label="工程任务流程">
+      <div class="container">
+        <ol class="pipeline-inner">
+          <li><span class="pipe-dot"></span><b>只读规划</b><small>不改任何文件</small></li>
+          <li><span class="pipe-dot"></span><b>版本授权</b><small>摘要绑定执行</small></li>
+          <li><span class="pipe-dot"></span><b>隔离 worktree</b><small>失败不回退主树</small></li>
+          <li><span class="pipe-dot"></span><b>交付证据</b><small>Diff · 测试 · 决定</small></li>
+          <li><span class="pipe-dot"></span><b>签收冻结</b><small>不合并、不推送</small></li>
+        </ol>
+      </div>
+    </section>
+
     <!-- Differentiators -->
     <section class="section" id="different">
       <div class="container">
@@ -114,7 +134,7 @@
           <p class="section-lead">读写文件、执行命令、权限审批是现在的 Agent 工具都该有的基础。真正难的是把多个仓库、多个 Agent 和真实交付放进同一套可追踪的流程里。</p>
         </div>
         <div class="adv-grid">
-          <article class="adv-card reveal">
+          <article class="adv-card reveal" data-num="01">
             <span class="adv-num">01</span>
             <h3>多仓库是会话成员，不是 prompt 里的路径</h3>
             <p>一个会话可以登记多个成员项目，工具调用按成员项目校验权限。空间能为每个成员创建独立 linked worktree；跨仓接口用契约交接，配合联合测试和交付门禁一起看结果。</p>
@@ -124,7 +144,7 @@
               <div class="adv-chips"><span class="accent">成员权限校验</span><span class="accent">空间独立 worktree</span><span class="accent">契约 v2</span><span class="accent">联合测试</span></div>
             </div>
           </article>
-          <article class="adv-card reveal">
+          <article class="adv-card reveal" data-num="02">
             <span class="adv-num">02</span>
             <h3>从授权到签收，交付记录都能查</h3>
             <p>只读规划绑定版本与摘要，授权后改动才落在独立 worktree。每次交付保存 Diff、文件清单、测试结果和决定记录；可以请求返工，也能导出交接包。签收只是冻结记录，不合并、不推送。</p>
@@ -135,7 +155,7 @@
               <div><span>签收</span><code>冻结记录 · 不合并</code></div>
             </div>
           </article>
-          <article class="adv-card reveal">
+          <article class="adv-card reveal" data-num="03">
             <span class="adv-num">03</span>
             <h3>多 Agent 协作有状态、有门禁</h3>
             <p>不是多开几个聊天窗口。Collab 用 Run、Task、Message、Dispatch、Worker、Gate 组织工作：消息有收件箱与等待语义，worker 在各自的 worktree 执行，关键节点由测试或人工闸门放行。小任务仍可只用一个 Agent。</p>
@@ -143,7 +163,7 @@
               <span>Run</span><i>→</i><span>Task</span><i>→</i><span>Dispatch</span><i>→</i><span>Worker</span><i>→</i><span class="accent">Gate</span>
             </div>
           </article>
-          <article class="adv-card reveal">
+          <article class="adv-card reveal" data-num="04">
             <span class="adv-num">04</span>
             <h3>换引擎或模型，权限和记录不换规矩</h3>
             <p>PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 和自定义 CLI 统一为 Agent Session，支持 chat/terminal、排队、steer、等待与重启，各有独立控制令牌。模型可走 OpenAI 双协议或本机 OpenCode Go，共用同一套权限、审计和协作流程。</p>
