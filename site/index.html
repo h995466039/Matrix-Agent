@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Matrix Agent — 把 AI 编程代理接进真实仓库</title>
-  <meta name="description" content="Matrix Agent 是一个本地运行的多仓库 AI 编程工作台。先在只读状态下规划，经你确认后在独立 worktree 里修改，交付时留下 Diff、测试和文件证据。" />
-  <meta name="theme-color" content="#f7f7f4" />
+  <title>Matrix Agent — Agent 可以改代码，别直接动我的主仓库</title>
+  <meta name="description" content="Matrix Agent 是一个本地运行的多仓库 AI 编程工作台。先只读规划，经你确认后在独立 worktree 里修改，交付时留下 Diff、测试和文件证据。" />
+  <meta name="theme-color" content="#070b0c" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Matrix Agent — 把 AI 编程代理接进真实仓库" />
-  <meta property="og:description" content="只读规划，授权后隔离执行，交付留下 Diff、测试和完整文件证据。" />
+  <meta property="og:title" content="Matrix Agent — Agent 可以改代码，别直接动我的主仓库" />
+  <meta property="og:description" content="本地运行的多仓库 AI 编程工作台：只读规划、隔离 worktree 执行、审批审计与可核验交付。" />
   <meta property="og:image" content="https://h995466039.github.io/Matrix-Agent/assets/og.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
@@ -23,30 +23,24 @@
   <header class="site-header" id="top">
     <div class="container header-inner">
       <a class="brand" href="#top" aria-label="Matrix Agent 首页">
-        <img src="assets/mark.svg" width="30" height="30" alt="" />
+        <img src="assets/mark.svg" width="32" height="32" alt="" />
         <span>Matrix Agent</span>
-        <span class="version-pill">0.2.0</span>
       </a>
       <nav class="nav" id="nav" aria-label="主导航">
-        <a href="#approach">做法</a>
-        <a href="#demo">演示</a>
-        <a href="#features">界面</a>
-        <a href="#capabilities">功能</a>
-        <a href="#fit">适合情况</a>
-        <a href="#quickstart">开始使用</a>
+        <a href="#why">为什么</a>
+        <a href="#tour">界面</a>
+        <a href="#features">能力</a>
+        <a href="#workflow">流程</a>
+        <a href="#start">开始使用</a>
       </nav>
       <div class="header-actions">
-        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深浅主题" title="切换深浅主题">
-          <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z"/></svg>
-        </button>
         <a class="btn btn-ghost btn-sm" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.2.8-.6v-2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6A11.5 11.5 0 0 0 12 .5Z"/></svg>
           GitHub
         </a>
         <a class="btn btn-primary btn-sm" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">下载 Windows 版</a>
         <button class="icon-btn menu-btn" id="menuToggle" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="nav">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
       </div>
     </div>
@@ -55,352 +49,392 @@
   <main id="main">
     <!-- Hero -->
     <section class="hero">
+      <div class="hero-bg" aria-hidden="true">
+        <div class="hero-grid"></div>
+        <div class="glow glow-mint"></div>
+        <div class="glow glow-amber"></div>
+      </div>
       <div class="container">
         <div class="hero-copy reveal">
-          <p class="eyebrow"><span class="dot"></span> Matrix Agent 0.2.0 · Windows x64 · 本地运行</p>
-          <h1><span class="line">把 AI 编程代理</span><span class="line">接进<em>真实仓库</em>。</span></h1>
+          <p class="eyebrow"><span class="pulse"></span> 0.2.0 候选版 · Windows x64 · 本地运行 · 源码公开</p>
+          <h1>Agent 可以改代码，<br /><span class="grad">别直接动我的主仓库。</span></h1>
           <p class="lead">
-            Matrix Agent 是一个跑在本机的多仓库工作台。它把 PI、DSH、OpenCode 和你的模型接到同一处：先在只读状态下做规划，经你确认后在独立 worktree 里修改，交付时留下 Diff、测试结果和完整文件证据。
+            Matrix Agent 把 PI、DSH、OpenCode 和你的模型接进同一个本地工作台。它先只读规划，等你点了授权，再进独立 worktree 动手；做完给你看 Diff、测试结果和文件证据。
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">
               下载 Windows 版
-              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
             </a>
-            <a class="btn btn-secondary btn-lg" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">查看源码</a>
+            <a class="btn btn-outline btn-lg" href="#tour">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M8 5v14l11-7-11-7Z"/></svg>
+              看界面演示
+            </a>
           </div>
-          <p class="hero-note">0.2.0 候选版 · 安装包默认未签名 · 外部引擎与模型需自备</p>
+          <ul class="hero-points">
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 源仓 HEAD 不被改动</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 签收不合并、不推送</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 数据留在本机 SQLite</li>
+            <li><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> 包内自带 Node 与 CLI</li>
+          </ul>
         </div>
 
-        <figure class="hero-shot reveal">
-          <div class="shot-frame">
-            <div class="shot-bar">
-              <span class="shot-dots"><i></i><i></i><i></i></span>
-              <span class="shot-title">Matrix Agent · Agents</span>
-              <span class="shot-url">127.0.0.1:4080</span>
+        <div class="hero-stage reveal">
+          <div class="stage-glow" aria-hidden="true"></div>
+          <div class="app-window">
+            <div class="win-bar">
+              <span class="win-dots"><i></i><i></i><i></i></span>
+              <span class="win-title">Matrix Agent · Agents</span>
+              <span class="win-addr">127.0.0.1:4080</span>
             </div>
-            <img src="assets/screenshots/agents.webp" width="1440" height="900" alt="Matrix Agent 的 Agents 页面，列出本机 PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 的探测状态" decoding="async" />
+            <img src="assets/screenshots/agents.webp" width="1440" height="900" alt="Matrix Agent 的 Agents 页面，展示 PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 的探测状态" decoding="async" />
           </div>
-          <figcaption>Agents 页面：统一查看本机可用的 Agent 引擎。截图使用隔离的演示数据。</figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <div class="meta-strip" aria-label="项目概况">
-      <div class="container meta-inner">
-        <span>本地 SQLite · 127.0.0.1:4080</span>
-        <span>PI / DSH / OpenCode v2</span>
-        <span>OpenAI Chat Completions + Responses</span>
-        <span>Tauri 2 · Windows x64</span>
-        <span>源码公开</span>
-      </div>
-    </div>
-
-    <!-- Approach -->
-    <section class="section" id="approach">
-      <div class="container approach-grid">
-        <div class="approach-intro reveal">
-          <p class="kicker">一种做法</p>
-          <h2>先把边界做好，<br />再让 Agent 动手。</h2>
-          <p>
-            编程代理已经能独立完成不少任务。真正麻烦的地方往往在协作方式：改动发生在哪，经过谁同意，做完之后怎么核对。Matrix Agent 不训练新模型，而是把计划、执行、验证和交付拆开处理，让每一步都有清楚的边界。
-          </p>
+          <div class="float-card float-a" aria-hidden="true">
+            <span class="float-icon"><svg viewBox="0 0 24 24" width="16" height="16"><path d="m5 12 5 5 9-10"/></svg></span>
+            <div><b>源仓 HEAD 没动</b><small>改动只在隔离 worktree</small></div>
+          </div>
+          <div class="float-card float-b" aria-hidden="true">
+            <span class="float-icon amber"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v18M5 8h14M5 16h14"/></svg></span>
+            <div><b>签收只是冻结记录</b><small>合并和推送由你决定</small></div>
+          </div>
         </div>
-        <div class="principle-list reveal">
-          <article class="principle">
-            <span class="num">01</span>
-            <div>
-              <h3>先看计划，再决定是否开始</h3>
-              <p>工程任务开始时，引擎只有只读权限。它先读仓库、给出修改步骤和验收方式。你确认之后才会进入写入阶段，不会一上来就在主工作区大改。</p>
-            </div>
-          </article>
-          <article class="principle">
-            <span class="num">02</span>
-            <div>
-              <h3>改动放在独立 worktree</h3>
-              <p>每次执行落在自己的 linked worktree 里，测试也在那里运行。worktree 缺失或失效时会直接报错，不会退回主工作树继续。空间还可以开启独立 worktree，让多个任务互不干扰。</p>
-            </div>
-          </article>
-          <article class="principle">
-            <span class="num">03</span>
-            <div>
-              <h3>一次交付，一条可查的记录</h3>
-              <p>交付按修订保存：改了哪些文件、Diff、测试结果和验证情况都记在一起。不满意可以请求返工。签收只冻结这份交付记录，不会合并、推送或发布。</p>
-            </div>
-          </article>
-          <article class="principle">
-            <span class="num">04</span>
-            <div>
-              <h3>单 Agent 或多 Agent，看任务需要</h3>
-              <p>日常小任务用一个 Agent 就够了。需要并行排查、跨仓库改动或分角色复查时，可以把工作放到任务板，交给多个 worker，用契约和验收门衔接。Matrix 不要求每次都组队。</p>
-            </div>
-          </article>
-          <article class="principle">
-            <span class="num">05</span>
-            <div>
-              <h3>换模型，不用换工作台</h3>
-              <p>项目、会话和交付记录保存在本机 SQLite。本机引擎和 OpenAI 兼容接口都可以替换；外部密钥只用环境变量引用，不进入页面和数据库。</p>
-            </div>
-          </article>
+
+        <div class="hero-meta reveal">
+          <span>Tauri 2</span><i></i>
+          <span>Fastify 5</span><i></i>
+          <span>SQLite WAL</span><i></i>
+          <span>React 19</span><i></i>
+          <span>Monaco</span><i></i>
+          <span>xterm.js</span><i></i>
+          <span>Rust</span>
         </div>
       </div>
     </section>
 
-    <!-- Demo -->
-    <section class="section section-alt" id="demo">
+    <!-- Why / problems solved -->
+    <section class="section" id="why">
       <div class="container">
-        <div class="section-head center reveal">
-          <p class="kicker">界面演示</p>
-          <h2>从首页到引擎、模型和权限设置</h2>
-          <p class="section-lead">16 秒录屏，展示日常会用到的几个页面。全部来自真实界面，使用隔离的演示数据。</p>
+        <div class="section-head reveal">
+          <p class="kicker">为什么用它</p>
+          <h2>编程 Agent 很能干，<br />难的是把它放进真实仓库。</h2>
+          <p class="section-lead">模型能力越来越强，但日常开发里让人头疼的常常不是“它不会写”，而是改动不受控、结果难核对、工具太分散。Matrix Agent 围绕这三个问题设计。</p>
         </div>
-        <figure class="demo-figure reveal">
-          <div class="shot-frame">
-            <div class="shot-bar">
-              <span class="shot-dots"><i></i><i></i><i></i></span>
-              <span class="shot-title">Matrix Agent · 操作演示</span>
-              <span class="shot-url">0:16</span>
+        <div class="pain-grid">
+          <article class="pain-card reveal">
+            <span class="pain-num">01</span>
+            <h3>不让它一上来就改主工作区</h3>
+            <p class="pain-problem">你让它修个 bug，它直接在仓库里动手。改偏了、改坏了，只能靠 <code>git diff</code> 和记忆收拾。</p>
+            <div class="pain-solution">
+              <span>Matrix Agent 的做法</span>
+              <p>先只读规划，你确认授权后才进入执行；真正的修改落在独立 linked worktree，worktree 失效就直接报错，不会退回主树。</p>
             </div>
-            <img src="assets/demo.gif" width="900" height="563" alt="Matrix Agent 界面演示：首页、Agents 目录、模型列表、会话权限、供应商和 Bots 配置" decoding="async" />
-          </div>
-          <figcaption>新会话 → Agents 目录 → 模型 → 会话权限 → 供应商 → Bots</figcaption>
-        </figure>
+          </article>
+          <article class="pain-card reveal">
+            <span class="pain-num">02</span>
+            <h3>不让交付只剩一段聊天总结</h3>
+            <p class="pain-problem">到底改了哪些文件、跑了什么测试、哪里没有验证，翻聊天记录很难核对。</p>
+            <div class="pain-solution">
+              <span>Matrix Agent 的做法</span>
+              <p>每次交付按修订保存 Diff、测试结果、文件清单和决定记录。可以请求返工，也能导出交接包；签收只冻结交付记录。</p>
+            </div>
+          </article>
+          <article class="pain-card reveal">
+            <span class="pain-num">03</span>
+            <h3>不让工具和引擎各自为战</h3>
+            <p class="pain-problem">编辑器、终端、浏览器、SSH、不同 CLI 和模型分散在多个窗口，路径和上下文来回复制。</p>
+            <div class="pain-solution">
+              <span>Matrix Agent 的做法</span>
+              <p>一个桌面窗口接入本机 Agent、模型、Git、编辑器与 LSP、终端、内嵌浏览器、SSH、MCP 和自动化。</p>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
-    <!-- Features with screenshots -->
+    <!-- Product tour -->
+    <section class="section section-soft" id="tour">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="kicker">界面与演示</p>
+          <h2>先看它实际长什么样。</h2>
+          <p class="section-lead">下面都是应用里的真实页面，使用隔离的演示数据。点任意截图可放大查看。</p>
+        </div>
+        <div class="tour reveal">
+          <div class="tour-tabs" role="tablist" aria-label="界面预览">
+            <button class="tour-tab is-active" type="button" role="tab" aria-selected="true" data-tab="demo" data-title="16 秒操作演示" data-caption="从新会话到 Agents 引擎目录，再到模型、会话权限、供应商与 Bots 配置。" data-kind="gif">
+              <span class="tab-index">01</span>
+              <span><b>操作演示</b><small>16 秒看完主要页面</small></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-tab="agents" data-src="assets/screenshots/agents.webp" data-title="Agents 引擎目录" data-caption="统一探测 PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 与自定义 CLI 的状态和可用能力。">
+              <span class="tab-index">02</span>
+              <span><b>Agents 引擎</b><small>本机 CLI 探测与状态</small></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-src="assets/screenshots/models.webp" data-title="模型目录" data-caption="模型列表与详情：上下文窗口、输入类型、推理强度、来源和探测结果集中在一页。">
+              <span class="tab-index">03</span>
+              <span><b>模型</b><small>上下文、视觉与推理强度</small></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-src="assets/screenshots/permissions.webp" data-title="会话权限" data-caption="四档会话权限与全局默认分离：询问批准、接受编辑、替我批准、完全访问。">
+              <span class="tab-index">04</span>
+              <span><b>会话权限</b><small>四档模式与审批边界</small></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-src="assets/screenshots/orchestration.webp" data-title="目标驱动编排" data-caption="输入目标，先预演计划，再由受控调度器派发；需要审批的步骤会停下来等待确认。">
+              <span class="tab-index">05</span>
+              <span><b>编排</b><small>计划预演与受控调度</small></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-src="assets/screenshots/bots.webp" data-title="Bots 与角色" data-caption="Bot 绑定默认模型、工具、模板和运行策略，待处理请求集中管理。">
+              <span class="tab-index">06</span>
+              <span><b>Bots</b><small>模型、工具与运行策略</small></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" aria-selected="false" data-src="assets/screenshots/library.webp" data-title="技能库、MCP 与插件" data-caption="管理技能、MCP 服务器连接和本地声明式插件，不下载执行远程代码。">
+              <span class="tab-index">07</span>
+              <span><b>技能与 MCP</b><small>技能、插件市场与工具连接</small></span>
+            </button>
+          </div>
+          <div class="tour-stage">
+            <div class="tour-frame">
+              <div class="win-bar">
+                <span class="win-dots"><i></i><i></i><i></i></span>
+                <span class="win-title" id="tourTitle">16 秒操作演示</span>
+                <span class="win-addr">Matrix Agent · 演示数据</span>
+              </div>
+              <button class="tour-media" id="tourMediaBtn" type="button" aria-label="放大查看当前截图">
+                <img id="tourImage" src="assets/demo.gif" width="1440" height="900" alt="Matrix Agent 界面演示" decoding="async" />
+              </button>
+            </div>
+            <p class="tour-caption" id="tourCaption">从新会话到 Agents 引擎目录，再到模型、会话权限、供应商与 Bots 配置。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features bento -->
     <section class="section" id="features">
       <div class="container">
         <div class="section-head reveal">
-          <p class="kicker">界面</p>
-          <h2>这些页面都可以直接操作</h2>
-          <p class="section-lead">点任意截图可以放大查看。浅色是默认主题，也可以切换到深色或跟随系统。</p>
+          <p class="kicker">能力</p>
+          <h2>聊天之外，干活要用的也都在这里。</h2>
+          <p class="section-lead">不用在五六个窗口之间复制路径和上下文，也不用为每个模型重新换一套规矩。</p>
         </div>
+        <div class="bento">
+          <article class="card card-span-7 reveal">
+            <div class="card-head">
+              <span class="card-icon mint"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="7" cy="7" r="3"/><circle cx="17" cy="7" r="3"/><circle cx="12" cy="17" r="3"/><path d="M9 8.5 11 15M15 8.5 13 15M10 7h4"/></svg></span>
+              <h3>多仓库与多 Agent 协作</h3>
+            </div>
+            <p>登记多个本地 Git 项目，一个会话可以带多个成员仓库，工具按成员范围校验。需要并行时，用 Workspace 和 linked worktree 分开执行，通过任务板、契约和验收门衔接多个 worker。</p>
+            <div class="collab-viz" aria-hidden="true">
+              <div class="viz-repos">
+                <span class="repo-pill">matrix-relay</span>
+                <span class="repo-pill">docs-site</span>
+                <span class="repo-pill">api-gateway</span>
+              </div>
+              <div class="viz-line"></div>
+              <div class="viz-workspace">
+                <span class="viz-label">Workspace</span>
+                <b>跨仓会话 · 成员权限校验</b>
+              </div>
+              <div class="viz-agents">
+                <div><span class="agent-dot mint"></span><b>Atlas</b><small>只读规划</small></div>
+                <div><span class="agent-dot amber"></span><b>Forge</b><small>隔离执行</small></div>
+                <div><span class="agent-dot violet"></span><b>Gate</b><small>测试与签收</small></div>
+              </div>
+            </div>
+          </article>
 
-        <article class="feature-row reveal">
-          <div class="feature-media">
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/models.webp" data-title="模型目录" data-caption="模型列表与详情：上下文、输入类型、推理强度、来源和探测结果都在一页里。">
-              <img src="assets/screenshots/models.webp" width="1440" height="900" alt="模型设置页：模型列表与详情，包含上下文、推理强度、来源和探测" decoding="async" />
-            </button>
-          </div>
-          <div class="feature-copy">
-            <p class="kicker">模型与供应商</p>
-            <h3>模型自己选，接口按需接</h3>
-            <p>支持 OpenAI 兼容的 Chat Completions 和 Responses 两套接口，也可以使用本机 OpenCode Go。连接测试、模型探测和导入统一走 <code>/models</code>。外部 HTTPS 供应商的密钥通过环境变量引用，页面不接收明文，也不写入数据库。</p>
-            <ul class="point-list">
-              <li>自定义模型可调 low / medium / high 推理强度</li>
-              <li>图片粘贴、查看与标注，支持多轮图片历史</li>
-              <li>流式回复、排队编辑、暂停与继续、对话分支</li>
+          <article class="card card-span-5 reveal">
+            <div class="card-head">
+              <span class="card-icon amber"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg></span>
+              <h3>权限与审批写在流程里</h3>
+            </div>
+            <p>四档会话权限，按会话设置；需要确认的工具调用会出现在时间线和 <code>Ctrl+I</code> 待办面板，所有调用写入脱敏审计。</p>
+            <div class="perm-viz" aria-hidden="true">
+              <div class="perm-modes">
+                <span class="is-on">询问批准</span><span>接受编辑</span><span>替我批准</span><span>完全访问</span>
+              </div>
+              <div class="approval-viz">
+                <div class="approval-meta"><span class="waiting-dot"></span> 等待批准 <code>studio_run_command</code></div>
+                <div class="approval-actions"><span>拒绝</span><span class="approve">批准一次</span></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card card-span-4 reveal">
+            <div class="card-head">
+              <span class="card-icon blue"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 2.5 2.5L7 14M12 14h5"/></svg></span>
+              <h3>编辑器与外部 LSP</h3>
+            </div>
+            <p>Monaco 工作区编辑器，接入本机语言服务器提供诊断、补全、悬停与跳转；测试面板和 Node Inspector 断点调试也在同一处。</p>
+            <ul class="mini-list">
+              <li>Python / Java / Go / Rust / TypeScript / JavaScript</li>
+              <li>识别 npm test、pytest、go test、cargo test</li>
             </ul>
-          </div>
-        </article>
+          </article>
 
-        <article class="feature-row reverse reveal">
-          <div class="feature-media">
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/permissions.webp" data-title="会话权限" data-caption="全局默认会话权限与单会话权限分离。四档模式：询问批准、接受编辑、替我批准、完全访问。">
-              <img src="assets/screenshots/permissions.webp" width="1440" height="900" alt="会话权限设置页：四档权限说明与当前生效的选项" decoding="async" />
-            </button>
-          </div>
-          <div class="feature-copy">
-            <p class="kicker">权限与审批</p>
-            <h3>权限按会话设置，也能全局改默认</h3>
-            <p>每个会话可以在询问批准、接受编辑、替我批准和完全访问之间切换。需要确认的工具调用会出现在时间线里，也会汇总到 <code>Ctrl+I</code> 的跨会话待办面板。所有调用写入脱敏审计记录。</p>
-            <ul class="point-list">
-              <li>全局默认只影响新建会话，已有会话保持原设置</li>
-              <li>高风险模式有明确提示，不会默认开启完全访问</li>
-              <li>62 个会话工具覆盖文件、Git、终端、浏览器、SSH 等</li>
-            </ul>
-          </div>
-        </article>
+          <article class="card card-span-4 reveal">
+            <div class="card-head">
+              <span class="card-icon mint"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="m7 10 3 2-3 2M13 14h4"/></svg></span>
+              <h3>终端、浏览器与 SSH</h3>
+            </div>
+            <p>真实 PTY 终端和 xterm，可在受控 worktree 中启动；内嵌 Edge/Chrome 浏览器支持多标签和 Console；SSH 工作台支持远程文件、worktree 和端口转发。</p>
+            <div class="term-viz" aria-hidden="true">
+              <div><span>$</span> npm test</div>
+              <div class="ok">✓ 48 passed · worktree/feat-slugify</div>
+              <div><span>$</span> matrix status</div>
+            </div>
+          </article>
 
-        <article class="feature-row reveal">
-          <div class="feature-media">
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/orchestration.webp" data-title="目标驱动编排" data-caption="把目标交给受控调度器：先预演计划，确认后执行，过程有运行记录。">
-              <img src="assets/screenshots/orchestration.webp" width="1440" height="900" alt="编排页：目标输入与跨仓排查、灰度发布等模板" decoding="async" />
-            </button>
-          </div>
-          <div class="feature-copy">
-            <p class="kicker">编排与自动化</p>
-            <h3>把目标交给受控调度器</h3>
-            <p>编排会先预演计划，再由受控调度器派发执行；需要审批的节点会停下来等人确认。自动化支持自定义 RRULE 定时（按 IANA 时区处理夏令时）、运行前的真实预检命令，以及失败后的固定退避重试。</p>
-            <ul class="point-list">
-              <li>任务板与 Collab 负责多 Agent 的派发、消息和验收门</li>
-              <li>失败事件通过 SSE 推送到页面，应用关闭期间不会假装执行</li>
-              <li>个人助手（Bot）可绑定模型、工具白名单和运行策略</li>
-            </ul>
-          </div>
-        </article>
+          <article class="card card-span-4 reveal">
+            <div class="card-head">
+              <span class="card-icon amber"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg></span>
+              <h3>定时任务和真实预检</h3>
+            </div>
+            <p>自动化支持自定义 RRULE（IANA 时区、跨夏令时），运行前真实执行预检命令，失败按固定退避重试；应用没开时不会假装跑过。</p>
+            <div class="rrule-viz" aria-hidden="true">
+              <code>FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9</code>
+              <div class="rrule-states"><span>预检通过</span><span>重试 1/3</span><span>已记录</span></div>
+            </div>
+          </article>
 
-        <article class="feature-row reverse reveal">
-          <div class="feature-media">
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/bots.webp" data-title="Bots 与角色" data-caption="Bot 的模型、工具、策略与待处理请求集中管理。">
-              <img src="assets/screenshots/bots.webp" width="1440" height="900" alt="Bots 设置页：发布简报 Bot 的模型、工具和运行策略" decoding="async" />
-            </button>
-          </div>
-          <div class="feature-copy">
-            <p class="kicker">Bots 与扩展</p>
-            <h3>助手、技能和 MCP 都能自己配</h3>
-            <p>Bot 档案可以绑定默认模型、模板、可用工具和角色指令。技能库管理内置技能与本地声明式插件；MCP 客户端支持 stdio 和 HTTP，能做连接检测、同步工具、调用工具以及读取资源和提示词。</p>
-            <ul class="point-list">
-              <li>设置里可以只读扫描 Orca 配置，导入项目、供应商、SSH、Bot 等</li>
-              <li>插件市场只收本地声明式插件，不下载或执行远程代码</li>
-              <li>支持组合 Bot 群聊和自定义协作协调者</li>
-            </ul>
-          </div>
-        </article>
+          <article class="card card-span-7 reveal">
+            <div class="card-head">
+              <span class="card-icon violet"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>
+              <h3>扩展：MCP、技能、插件与 Orca 导入</h3>
+            </div>
+            <p>真实 MCP 客户端支持 stdio 与 HTTP，可以检测连接、同步工具、调用工具并读取资源和提示词。技能库和插件市场只收本地声明式扩展，不下载或执行远程代码；设置里还能只读导入 Orca 的项目、供应商、SSH、Bot 和自动化。</p>
+            <div class="pill-row" aria-hidden="true">
+              <span>MCP stdio / HTTP</span>
+              <span>Resources &amp; Prompts</span>
+              <span>Plugin marketplace</span>
+              <span>Skills</span>
+              <span>Orca import</span>
+            </div>
+          </article>
 
-        <div class="more-shots reveal">
-          <figure>
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/providers.webp" data-title="供应商接入" data-caption="接入 OpenAI 兼容（Chat Completions / Responses）HTTP 服务或本机 OpenCode Go。">
-              <img src="assets/screenshots/providers.webp" width="1440" height="900" alt="供应商设置页：供应商列表与添加入口" decoding="async" />
-            </button>
-            <figcaption><b>供应商</b>双协议 HTTP、本机 OpenCode Go、Orca 导入</figcaption>
-          </figure>
-          <figure>
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/library.webp" data-title="技能库与插件" data-caption="内置技能、MCP 服务器、本地声明式插件市场。">
-              <img src="assets/screenshots/library.webp" width="1440" height="900" alt="技能库页面：技能、MCP 服务器与插件市场" decoding="async" />
-            </button>
-            <figcaption><b>技能与插件</b>技能库、真实 MCP 客户端、插件市场</figcaption>
-          </figure>
-          <figure>
-            <button class="zoom-shot" type="button" data-full="assets/screenshots/automations.webp" data-title="定时自动化" data-caption="定时任务、预检、重试与失败事件。">
-              <img src="assets/screenshots/automations.webp" width="1440" height="900" alt="自动化页面：定时任务与调度设置" decoding="async" />
-            </button>
-            <figcaption><b>自动化</b>自定义 RRULE、预检、重试与运行记录</figcaption>
-          </figure>
+          <article class="card card-span-5 reveal">
+            <div class="card-head">
+              <span class="card-icon blue"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v11H8l-4 4V5Z"/><path d="M8 9h8M8 12h5"/></svg></span>
+              <h3>Windows 桌面壳，自带运行时</h3>
+            </div>
+            <p>Tauri 2 打包为便携 ZIP 或 NSIS 安装包，内置 Node 运行时、前后端产物和零额外依赖的 <code>matrix</code> CLI。GitHub Actions 在 Windows 上自动构建，推 <code>v*</code> 标签发布 Release。</p>
+            <div class="term-viz" aria-hidden="true">
+              <div><span>&gt;</span> .\matrix.cmd status</div>
+              <div class="ok">✓ 127.0.0.1:4080 · v0.2.0 · portable</div>
+            </div>
+          </article>
         </div>
       </div>
     </section>
 
-    <!-- Capabilities -->
-    <section class="section section-alt" id="capabilities">
+    <!-- Workflow -->
+    <section class="section section-soft" id="workflow">
       <div class="container">
-        <div class="section-head reveal">
-          <p class="kicker">功能</p>
-          <h2>工作台里还包括</h2>
+        <div class="section-head center reveal">
+          <p class="kicker">一次工程任务怎么走完</p>
+          <h2>四步，每一步都留得下证据。</h2>
+          <p class="section-lead">不是靠“相信 Agent 会小心”，而是流程上就不给它直接改主仓的机会。</p>
         </div>
-        <div class="cap-grid reveal">
-          <article class="cap-item">
-            <h3>编辑器与调试</h3>
-            <p>Monaco 工作区编辑器，接入本机语言服务器（Python、Java、Go、Rust、TypeScript 等）做诊断、补全和跳转。测试面板识别 npm test、pytest、go test、cargo test，并带 Node Inspector 断点调试。</p>
-          </article>
-          <article class="cap-item">
-            <h3>终端与浏览器</h3>
-            <p>真实 PTY 终端和 xterm，可以在受控 worktree 中启动。内嵌 Edge/Chrome 浏览器支持多标签、持久配置、Console 与 Network，Agent 也能通过工具操作同一个页面。</p>
-          </article>
-          <article class="cap-item">
-            <h3>SSH 工作台</h3>
-            <p>基于系统 OpenSSH，严格校验 known_hosts。支持远程终端、文件浏览与读写、Git worktree 管理和端口转发，不保存密码。</p>
-          </article>
-          <article class="cap-item">
-            <h3>Git 与 Forge</h3>
-            <p>脏工作区禁止切换分支；受控创建和删除 linked worktree；Diff 支持行内批注并汇总成交接包。检测到系统 gh 或 glab 时，经过确认弹层才创建 PR 或 MR。</p>
-          </article>
-          <article class="cap-item">
-            <h3>托管 Chromium</h3>
-            <p>需要固定版本浏览器时，可以按 manifest 校验大小和 SHA-256 后安装 Chrome for Testing。支持缓存、内置、镜像和本地压缩包四种来源。</p>
-          </article>
-          <article class="cap-item">
-            <h3>桌面应用与 CLI</h3>
-            <p>Tauri 2 打包为便携 ZIP 或 NSIS 安装包，内置 Node 运行时与零额外依赖的 matrix CLI。GitHub Actions 在 Windows 上自动打包，推 v* 标签时创建 Release。</p>
-          </article>
-        </div>
+        <ol class="flow">
+          <li class="flow-step reveal">
+            <span class="flow-num">01</span>
+            <h3>只读规划</h3>
+            <p>Agent 只拿只读权限看仓库，输出修改步骤和验收方式，不改任何文件。</p>
+          </li>
+          <li class="flow-step reveal">
+            <span class="flow-num">02</span>
+            <h3>你点授权</h3>
+            <p>在计划页看范围、步骤和风险。不点授权，就不会进入写入阶段。</p>
+          </li>
+          <li class="flow-step reveal">
+            <span class="flow-num">03</span>
+            <h3>隔离 worktree 执行</h3>
+            <p>改动只发生在独立 linked worktree；测试真实运行，失败如实记录。</p>
+          </li>
+          <li class="flow-step reveal">
+            <span class="flow-num">04</span>
+            <h3>返工或签收</h3>
+            <p>按修订请求返工；签收只冻结这次交付和证据，合并、推送仍由你决定。</p>
+          </li>
+        </ol>
       </div>
     </section>
 
     <!-- Fit -->
     <section class="section" id="fit">
-      <div class="container">
-        <div class="section-head reveal">
+      <div class="container fit-grid">
+        <div class="fit-copy reveal">
           <p class="kicker">适用情况</p>
-          <h2>是否适合你</h2>
-          <p class="section-lead">项目还在 0.2.0 候选阶段，能力边界比较明确。下面这些情况供你判断。</p>
+          <h2>它适合谁，不适合谁。</h2>
+          <p class="section-lead">项目还在 0.2.0 候选阶段，边界比较明确。下面这些情况供你判断。</p>
+          <p class="fit-note">外部引擎与模型按各自条款使用；OpenCode Go 和 HTTP 模型消耗你自己的账号额度，附件正文会发往所选上游。</p>
         </div>
-        <div class="fit-grid reveal">
+        <div class="fit-cols reveal">
           <div class="fit-col">
-            <h3>可能适合</h3>
-            <ul class="fit-list">
+            <h3><span class="fit-mark good"></span> 可能适合</h3>
+            <ul>
               <li>同时维护多个有关联的仓库，希望 Agent 能跨项目理解上下文。</li>
-              <li>希望 Agent 参与改代码，但改动先经过确认，并且落在独立工作树里。</li>
-              <li>需要保留交付记录，方便自己回头查，或交给同事复查。</li>
-              <li>本机已经装了 PI、DSH、OpenCode，或者有自己的 OpenAI 兼容服务。</li>
+              <li>希望 Agent 改代码，但改动先经过确认，落在独立工作树里。</li>
+              <li>需要保留交付记录，方便自己回头查或交给同事复查。</li>
+              <li>本机已经装了 PI、DSH、OpenCode，或有自己的 OpenAI 兼容服务。</li>
               <li>主要在 Windows 上工作，希望解压即用、数据留在本机。</li>
             </ul>
           </div>
-          <div class="fit-col bad">
-            <h3>可能不适合</h3>
-            <ul class="fit-list">
-              <li>只想要一个网页聊天工具或移动端 App（项目不做移动端）。</li>
+          <div class="fit-col muted-col">
+            <h3><span class="fit-mark"></span> 可能不适合</h3>
+            <ul>
+              <li>只想要网页聊天工具或移动端 App（项目不做移动端）。</li>
               <li>希望安装后无需配置模型和任何外部 CLI 就能完成所有工作。</li>
               <li>希望 Agent 自动合并、推送和发布，不需要人工确认。</li>
               <li>需要操作系统级强隔离沙箱。本地工具受审批和权限控制，但不是系统沙箱。</li>
-              <li>需要正式版的稳定承诺。当前是候选版，安装包默认未签名，外部引擎与模型按各自条款使用。</li>
+              <li>需要正式版的稳定承诺。当前是候选版，安装包默认未签名。</li>
             </ul>
           </div>
         </div>
-        <p class="fit-note reveal">OpenCode Go 和 HTTP 模型消耗你自己的账号额度，附件正文会发往所选上游。详细限制见仓库文档。</p>
       </div>
     </section>
 
     <!-- Quick start -->
-    <section class="section section-alt" id="quickstart">
-      <div class="container">
-        <div class="section-head reveal">
+    <section class="section section-soft" id="start">
+      <div class="container start-grid">
+        <div class="start-copy reveal">
           <p class="kicker">开始使用</p>
-          <h2>三种方式</h2>
+          <h2>下载就能用，也可以从源码跑起来。</h2>
+          <p class="section-lead">便携版解压到可写目录，双击 <code>Matrix Agent.exe</code>。需要 WebView2 Runtime 和本机 Git；Node 与 <code>matrix</code> CLI 已随包内置。</p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">
+              下载 Windows 版
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
+            </a>
+            <a class="btn btn-outline btn-lg" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">查看源码</a>
+          </div>
+          <div class="docs-line">
+            <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_RELEASE.zh-CN.md" target="_blank" rel="noopener">用户指南</a>
+            <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_QUICKSTART.zh-CN.md" target="_blank" rel="noopener">供应商与模型</a>
+            <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_CLI.zh-CN.md" target="_blank" rel="noopener">matrix CLI</a>
+            <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/DESKTOP_BUILD.md" target="_blank" rel="noopener">桌面版打包</a>
+            <a href="https://github.com/h995466039/Matrix-Agent/blob/main/README.md" target="_blank" rel="noopener">README</a>
+          </div>
         </div>
-        <div class="quick-grid reveal">
-          <article class="quick-item">
-            <span class="step-label">01 · 桌面版</span>
-            <h3>下载 Windows 安装包</h3>
-            <p>从 GitHub Releases 获取便携 ZIP 或 NSIS 安装包。便携版解压到可写目录，双击 <code>Matrix Agent.exe</code>，不需要系统预装 Node.js。</p>
-            <a class="btn btn-primary" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">前往 Releases</a>
-            <p class="fine">需要 WebView2 Runtime 和本机 Git。外部引擎和模型需要自己准备。</p>
-          </article>
-          <article class="quick-item">
-            <span class="step-label">02 · 源码运行</span>
-            <h3>本地启动</h3>
-            <div class="code-block">
+        <div class="start-code reveal">
+          <div class="code-card">
+            <div class="code-head">
+              <span>从源码运行</span>
               <button class="copy-btn" type="button" data-copy="#cmd-source" aria-label="复制命令">复制</button>
-              <pre id="cmd-source"><span class="c"># Node.js >= 24.9.0</span>
+            </div>
+            <pre id="cmd-source"><span class="c"># Node.js >= 24.9.0，支持 git worktree</span>
 npm install
 npm run setup
-npm start   <span class="c"># http://127.0.0.1:4080</span></pre>
-            </div>
-            <p class="fine">开发模式使用 <code>npm run dev</code>，后端 4080，Vite 5173。</p>
-          </article>
-          <article class="quick-item">
-            <span class="step-label">03 · 打包与 CLI</span>
-            <h3>自己构建</h3>
-            <div class="code-block">
+npm start       <span class="c"># http://127.0.0.1:4080</span></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-head">
+              <span>打包桌面版</span>
               <button class="copy-btn" type="button" data-copy="#cmd-build" aria-label="复制命令">复制</button>
-              <pre id="cmd-build"><span class="c"># 需要稳定版 Rust 与 WebView2</span>
-npm run desktop:portable  <span class="c"># 便携 ZIP</span>
-npm run desktop:build     <span class="c"># NSIS 安装包</span>
-node bin/matrix.mjs --help</pre>
             </div>
-            <p class="fine">推送到 main 会触发 Windows 自动打包，推 v* 标签会发布 Release。</p>
-          </article>
-        </div>
-
-        <div class="docs-line reveal">
-          <strong>文档</strong>
-          <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_RELEASE.zh-CN.md" target="_blank" rel="noopener">0.2.0 用户指南</a>
-          <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_QUICKSTART.zh-CN.md" target="_blank" rel="noopener">供应商与模型</a>
-          <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_CLI.zh-CN.md" target="_blank" rel="noopener">matrix CLI</a>
-          <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/DESKTOP_BUILD.md" target="_blank" rel="noopener">桌面版打包</a>
-          <a href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">架构说明</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="cta-simple reveal">
-      <div class="container">
-        <h2>想看代码或直接试用，都行。</h2>
-        <p>源码、测试、打包脚本和设计文档都在仓库里。0.2.0 候选版欢迎拿真实仓库试用，遇到问题可以直接提 Issue。</p>
-        <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">打开 GitHub 仓库</a>
-          <a class="btn btn-secondary btn-lg" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">下载 Windows 版</a>
+            <pre id="cmd-build"><span class="c"># 需要稳定版 Rust 与 WebView2</span>
+npm run desktop:portable   <span class="c"># 便携 ZIP</span>
+npm run desktop:build      <span class="c"># NSIS 安装包</span>
+node bin/matrix.mjs --help</pre>
+          </div>
         </div>
       </div>
     </section>
@@ -409,12 +443,13 @@ node bin/matrix.mjs --help</pre>
   <footer class="site-footer">
     <div class="container footer-inner">
       <div class="footer-brand">
-        <img src="assets/mark.svg" width="22" height="22" alt="" />
+        <img src="assets/mark.svg" width="24" height="24" alt="" />
         <span><b>Matrix Agent</b> · 0.2.0 候选版</span>
       </div>
       <p class="footer-note">本地运行 · 源码公开 · 外部引擎与模型自备 · 安装包默认未签名</p>
       <div class="footer-links">
         <a href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/h995466039/Matrix-Agent/blob/main/README.md" target="_blank" rel="noopener">README</a>
         <a href="#top">回到顶部 ↑</a>
       </div>
@@ -429,7 +464,7 @@ node bin/matrix.mjs --help</pre>
           <p id="lightboxCaption"></p>
         </div>
         <button class="icon-btn" id="lightboxClose" type="button" aria-label="关闭大图">
-          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
       <img id="lightboxImg" src="" alt="" />

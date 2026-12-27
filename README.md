@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="frontend/public/matrix-agent-mark.svg" width="80" height="80" alt="Matrix Agent" />
+  <img src="frontend/public/matrix-agent-mark.svg" width="84" height="84" alt="Matrix Agent" />
 </p>
 
 <h1 align="center">Matrix Agent</h1>
 
 <p align="center">
-  把 AI 编程代理接进真实仓库。<br />
-  只读规划 · 授权后在隔离 worktree 执行 · 交付留下 Diff、测试与文件证据
+  <strong>Agent 可以改代码，别直接动我的主仓库。</strong><br />
+  本地运行的多仓库 AI 编程工作台：只读规划 · 隔离 worktree 执行 · 审批审计 · 可核验交付
 </p>
 
 <p align="center">
@@ -21,127 +21,109 @@
 <p align="center">
   <a href="https://h995466039.github.io/Matrix-Agent/"><strong>介绍页</strong></a> ·
   <a href="https://github.com/h995466039/Matrix-Agent/releases"><strong>下载 Windows 版</strong></a> ·
-  <a href="#界面演示">演示</a> ·
-  <a href="#一种不同的做法">做法</a> ·
+  <a href="#看它跑起来">演示</a> ·
+  <a href="#它解决什么问题">解决什么问题</a> ·
+  <a href="#核心能力">核心能力</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#文档">文档</a>
 </p>
 
 <p align="center">
-  <img src="site/assets/og.png" width="100%" alt="Matrix Agent — 把 AI 编程代理接进真实仓库" />
+  <img src="site/assets/og.png" width="100%" alt="Matrix Agent — Agent 可以改代码，别直接动我的主仓库" />
 </p>
 
-Matrix Agent 是一个跑在本机的多仓库 AI 编程工作台。它可以把 PI、DSH、OpenCode v2 这类本机工程引擎，或者你自己的 OpenAI 兼容接口和本机 OpenCode Go，接到同一个桌面应用里。
+编程代理已经很强，能独立完成不少任务。日常使用里真正麻烦的通常不是“它不会写”，而是三件事：它会不会直接改坏主仓库；做完之后拿什么核对；本机装了那么多种引擎和模型，怎么放在一起用。
 
-我们想尝试一种可能更稳妥的做法：让 Agent 先在只读状态下做规划，经你确认后再去独立 worktree 里改代码，交付时留下 Diff、测试结果和完整文件证据。签收只冻结这次交付，不会自动合并、推送或发布。项目目前是 `0.2.0` 候选版，Windows x64 优先，源码公开，安装包默认未签名。
+Matrix Agent 是一个跑在本机的多仓库 AI 编程工作台。它把 PI、DSH、OpenCode v2、OpenAI 兼容接口和你的模型接进同一个桌面应用：**先在只读状态下做规划，经你确认后才在独立 git worktree 里改代码，交付时留下 Diff、测试结果和完整文件证据。签收只冻结记录，不会自动合并、推送或发布。**
 
----
+当前版本 `0.2.0` 候选版，Windows x64 优先，源码公开，安装包默认未签名。
 
-## 界面演示
+## 它解决什么问题
+
+| 你遇到的问题 | Matrix Agent 的做法 |
+|---|---|
+| **担心 Agent 直接改主工作区**，改偏了只能翻 diff 收拾 | 工程任务先只读规划，你点授权才进入执行；修改只发生在独立 linked worktree，worktree 失效就直接报错，不会退回主树 |
+| **聊完只有一段总结**，改了哪些文件、跑了什么测试很难核对 | 每次交付按修订保存 Diff、测试结果、文件清单和决定记录；可以返工，可以导出交接包；签收只冻结记录，不合并、不推送 |
+| **引擎、模型和工具太分散**，编辑器、终端、浏览器、SSH 来回切换 | PI / DSH / OpenCode v2、OpenAI Chat Completions / Responses、OpenCode Go 统一接入；编辑器与 LSP、终端、内嵌浏览器、SSH、Git、自动化、MCP 都在同一个窗口 |
+| **多仓库或多 Agent 不好协调** | 登记多个本地项目，一个会话可以带多个成员仓库；Workspace 独立 worktree、任务板、Collab Run / Task / Dispatch / Worker / Gate。小任务仍然可以只用一个 Agent |
+
+## 看它跑起来
 
 <p align="center">
-  <img src="site/assets/demo.gif" width="900" alt="Matrix Agent 界面演示：首页、Agents 目录、模型、会话权限、供应商和 Bots" />
+  <img src="site/assets/demo.gif" width="920" alt="Matrix Agent 界面演示：首页、Agents 目录、模型、会话权限、供应商和 Bots" />
 </p>
 
-<p align="center"><sub>16 秒录屏：新会话 → Agents 引擎目录 → 模型 → 会话权限 → 供应商 → Bots。截图和动图都来自真实界面，使用隔离的演示数据。</sub></p>
+<p align="center"><sub>16 秒录屏：新会话 → Agents 引擎目录 → 模型 → 会话权限 → 供应商 → Bots。截图与动图均来自真实界面，使用隔离的演示数据。</sub></p>
 
-## 一种不同的做法
+## 核心能力
 
-编程代理已经能独立完成不少任务。真正麻烦的地方往往在协作方式：改动发生在哪，经过谁同意，做完之后怎么核对。Matrix Agent 把这几件事拆开处理。
+### 1. 让 Agent 动手，但不碰主仓
 
-### 1. 先看计划，再决定是否开始
+<p align="center">
+  <img src="site/assets/screenshots/orchestration.webp" width="100%" alt="目标驱动编排：输入目标、选择范围、预演计划，再交由受控调度" />
+</p>
 
-工程任务开始时，引擎只有只读权限。它先读仓库、给出修改步骤和验收方式，这一步不会改任何文件。你确认之后才会进入写入阶段。OpenCode v2 的只读隔离会拒绝 `edit` 和 `shell`，只允许 `read`、`grep`、`glob`、`list`。
+- **只读规划**：任务开始时引擎只有只读权限，先给出修改步骤和验收方式。OpenCode v2 的只读策略会拒绝 `edit` / `shell`，只允许 `read` / `grep` / `glob` / `list`。
+- **人工授权**：你在计划页看过范围和步骤后才进入写入阶段。
+- **隔离执行**：改动只落在独立 linked worktree，测试真实运行，失败如实记录。空间支持 `treeMode=space` 独立 worktree。
+- **受控调度**：目标驱动编排先预演计划，再由受控调度器派发；需要审批的节点会停下来等待确认。
 
-### 2. 改动放在独立 worktree
+### 2. 权限、审批和审计都是产品的一部分
 
-每次执行落在自己的 linked worktree 里，测试也在那里运行。worktree 缺失或失效时会直接报错，不会退回主工作树继续。空间可以开启 `treeMode=space`，让每个空间拥有独立 worktree，多个任务互不干扰。
+<p align="center">
+  <img src="site/assets/screenshots/permissions.webp" width="100%" alt="会话权限设置：询问批准、接受编辑、替我批准、完全访问" />
+</p>
 
-### 3. 一次交付，一条可查的记录
+- 四档会话权限：**询问批准 / 接受编辑 / 替我批准 / 完全访问**，按会话设置；全局默认只影响新建会话。
+- 需要确认的工具调用出现在时间线和 `Ctrl+I` 跨会话待办面板，批准或拒绝都会记录。
+- 62 个 `studio_*` 会话工具覆盖项目、空间、会话、文件、Git、worktree、命令、终端、浏览器、SSH 和 Forge。
+- 工具调用写入脱敏审计（不存原始敏感参数），`full_access` 有明确风险提示，不默认开启。
+- 签收只冻结本地交付记录；PR / MR 只在确认弹层放行后交给系统 `gh` / `glab` 创建。
 
-交付按修订保存：修改了哪些文件、Diff、测试结果和验证情况都记在一起。不满意可以请求返工，重新生成一版交付。谁在什么时候授权、批准、签收都有记录，还可以导出交接包给同事复查。签收只冻结本地交付记录，不碰远程仓库。
-
-### 4. 单 Agent 或多 Agent，看任务需要
-
-日常小任务用一个 Agent 就够了。需要并行排查、跨仓库改动或分角色复查时，可以把工作放到任务板，交给多个 worker，用契约和验收门衔接。Matrix 不要求每次都组队，单 Agent 和多 Agent 走的是同一套权限、审批和交付记录。
-
-### 5. 换模型，不用换工作台
-
-项目、会话和交付记录保存在本机 SQLite。本机引擎和 OpenAI 兼容接口都可以替换。外部 HTTPS 供应商的密钥只用 `env:MATRIX_STUDIO_KEY_<NAME>` 环境变量引用，页面不接收明文，也不写入数据库。
-
-## 界面
-
-### 一个窗口，查看所有 Agent 引擎
+### 3. 统一接入本机 Agent 引擎
 
 <p align="center">
   <img src="site/assets/screenshots/agents.webp" width="100%" alt="Agents 页面：PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 与自定义 CLI 的探测状态" />
 </p>
 
 - 本机 Agent CLI 目录：PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 和自定义 CLI，显示版本、可用状态与缺失原因。
-- Agent Session 支持 chat 和 terminal 两种形态，包含消息排队、steer、等待、停止和重启。Session Control Token 与 operator 令牌分开。
-- 多仓库协作：Workspace 1:N 受控工作树、Fleet 总览、Collab 的 Run / Task / Message / Dispatch / Worker / Gate，以及 Bot 分组和自定义协作协调者。
+- Agent Session 支持 Chat 与终端双形态，包含消息排队、steer、等待、停止、重启；Session Control Token 与 operator 令牌分离。
+- 多 Agent 协作：Workspace 1:N 受控工作树、Fleet 舰队总览、Collab 的 Run / Task / Message / Dispatch / Worker / Gate；支持 Bot 分组与自定义协作协调者。
 
-### 模型和供应商
+### 4. 模型和供应商由你决定
 
 | 模型目录 | 供应商接入 |
 |---|---|
 | ![模型目录](site/assets/screenshots/models.webp) | ![供应商接入](site/assets/screenshots/providers.webp) |
 
-- 支持 OpenAI 兼容的 Chat Completions（`openai-compatible`）和 Responses（`openai-responses`）两套协议，连接测试、模型探测和导入统一走 `GET /models`。
-- 支持本机 OpenCode Go，以及自定义模型的 `low` / `medium` / `high` 推理强度。
+- OpenAI 兼容 **Chat Completions**（`openai-compatible`）与 **Responses**（`openai-responses`）双协议，连接测试、模型探测和导入统一走 `GET /models`。
+- 本机 OpenCode Go 路径；自定义模型支持 `low` / `medium` / `high` 推理强度。
 - 流式回复、排队编辑、暂停与继续、steer、对话分支和编辑并重发。
-- 图片粘贴、查看与标注，多轮图片历史；文本与代码附件内联（单文件不超过 128 KiB，单轮不超过 256 KiB），附件正文不写入时间线或后续历史。
+- 图片粘贴、查看与标注，多轮图片历史；文本与代码附件内联（单文件 ≤ 128 KiB，单轮 ≤ 256 KiB），附件正文不存时间线、不进后续历史。
+- 外部 HTTPS 供应商的密钥只用 `env:MATRIX_STUDIO_KEY_<NAME>` 引用，页面不接收明文，数据库不保存。
 
-### 权限、审批和自动化
+### 5. 聊天、Bots、技能和扩展
 
-| 会话权限 | 目标驱动编排 |
-|---|---|
-| ![会话权限](site/assets/screenshots/permissions.webp) | ![目标驱动编排](site/assets/screenshots/orchestration.webp) |
-
-- 每个会话可以设置询问批准、接受编辑、替我批准或完全访问。全局默认只影响新建会话。
-- 需要批准的调用会出现在时间线和 `Ctrl+I` 跨会话待办面板里。所有工具调用写入脱敏审计记录，完全访问模式有明确的风险提示。
-- 62 个 `studio_*` 会话工具覆盖项目、空间、会话、文件、Git、worktree、命令、终端、浏览器、SSH 和 Forge。
-- 自动化支持自定义 RFC 5545 `RRULE`（按 IANA 时区处理夏令时）、运行前的真实预检命令、失败事件和固定退避重试。应用关闭期间不会触发。
-
-### Bots、技能与扩展
-
-| Bots 与角色 | 技能库与插件 |
+| Bots 与角色 | 技能库、MCP 与插件 |
 |---|---|
 | ![Bots 配置](site/assets/screenshots/bots.webp) | ![技能库](site/assets/screenshots/library.webp) |
 
-- Bot 可以绑定默认模型、模板、可用工具和角色指令，支持 Bot 群聊。
-- 真实 MCP 客户端支持 stdio 与 HTTP（JSON/SSE），可以检测连接、同步工具、调用工具、读取资源和提示词，带会话池、超时和进程树清理。
-- 技能库和本地声明式插件市场，不下载或执行远程代码。
-- 设置里可以只读扫描 Orca 配置，导入项目、供应商、MCP、SSH、技能、Bot 和自动化。导入项默认停用，明文密钥不会导入或保存。
-- Git 工作台支持脏工作区拦截、受控 linked worktree、行内 Diff 批注、Review 汇总和本地交接包。检测到系统 `gh` 或 `glab` 时，经过确认弹层才创建 PR 或 MR。
+- **Bots**：绑定默认模型、模板、可用工具和角色指令，支持 Bot 群聊。
+- **真实 MCP 客户端**：支持 stdio 与 HTTP（JSON/SSE），可以检测连接、同步工具、调用工具、读取资源和提示词，带会话池、超时和进程树清理。
+- **技能与插件**：内置技能库和本地声明式插件市场，不下载或执行远程代码。
+- **从 Orca 导入**：只读扫描本机 Orca 与 OpenCode 配置，导入项目、供应商、MCP、SSH、技能、Bot 和自动化；导入项默认停用，不复制密钥。
+- **定时自动化**：自定义 RFC 5545 `RRULE`（IANA 时区、跨夏令时）、真实预检命令、失败事件和固定退避重试；应用关闭期间不会触发。
 
-### 工作台里还包括
+### 6. 还有这些
 
-- **编辑器与调试**：Monaco 工作区编辑器，接入本机语言服务器（Python、Java、Go、Rust、TypeScript 等）提供诊断、补全、悬停和跳转。测试面板识别 `npm test`、`pytest`、`go test`、`cargo test`，并带 Node Inspector 断点调试。
-- **终端与浏览器**：真实 PTY 终端和 xterm，可在受控 worktree 中启动。内嵌 Edge/Chrome 浏览器基于 CDP，支持多标签、持久配置、Console 与 Network，Agent 也能通过工具操作同一个页面。
-- **SSH 工作台**：基于系统 OpenSSH，严格校验 `known_hosts`。支持远程终端、文件浏览与读写、Git worktree 管理和端口转发，不保存密码。
-- **托管 Chromium**：需要固定版本浏览器时，按 manifest 校验大小和 SHA-256 后安装 Chrome for Testing，支持缓存、内置、镜像和本地压缩包四种来源。
-- **桌面应用与 CLI**：Tauri 2 打包为便携 ZIP 或 NSIS 安装包，包内自带 Node 运行时和零额外依赖的 `matrix` CLI，`matrix.cmd` 不需要系统 Node，也不修改全局 PATH。
-- **自动化构建**：GitHub Actions 在 Windows runner 上自动打包并上传产物，推 `v*` 标签时创建 Release；Dependabot 定期检查 npm、Cargo 和 Actions 依赖。
+- **编辑器与调试**：Monaco 工作区编辑器，外部 LSP 接入 Python、Java、Go、Rust、TypeScript、JavaScript；测试面板识别 `npm test`、`pytest`、`go test`、`cargo test`，带 Node Inspector 断点调试。
+- **终端与内嵌浏览器**：真实 PTY 终端 + xterm，可在受控 worktree 中启动；内嵌 Edge/Chrome 浏览器基于 CDP，多标签、持久配置、Console / Network，Agent 也能通过工具操作同一个页面。
+- **SSH 工作台**：系统 OpenSSH，严格校验 `known_hosts`；远程终端、文件浏览读写、Git worktree 管理、端口转发，不保存密码。
+- **Git 与 Forge**：脏工作区禁止切分支、受控 linked worktree、行内 Diff 批注、Review 汇总与本地交接包。
+- **托管 Chromium**：按 manifest 校验 size / SHA-256 安装固定版本 Chrome for Testing，支持缓存、内置、镜像和本地压缩包。
+- **Windows 桌面与 CLI**：Tauri 2 打包便携 ZIP 和 NSIS 安装包；包内自带 Node 运行时与零额外依赖的 `matrix` CLI，`matrix.cmd` 不需要系统 Node，也不改全局 PATH。
+- **自动化构建**：GitHub Actions 在 Windows 上自动打包，推 `v*` 标签创建 Release；Dependabot 检查 npm、Cargo 和 Actions 依赖。
 - **本地安全底座**：控制面只监听 `127.0.0.1:4080`，非回环访问强制令牌；子进程环境过滤、日志脱敏、进程树退出清理。
-
-## 适合什么情况
-
-**可能适合：**
-
-- 同时维护多个有关联的仓库，希望 Agent 能跨项目理解上下文。
-- 希望 Agent 参与改代码，但改动先经过确认，并且落在独立工作树里。
-- 需要保留交付记录，方便自己回头查，或交给同事复查。
-- 本机已经装了 PI、DSH、OpenCode，或者有自己的 OpenAI 兼容服务。
-- 主要在 Windows 上工作，希望解压即用、数据留在本机。
-
-**可能不适合：**
-
-- 只想要一个网页聊天工具或移动端 App（这个项目不做移动端）。
-- 希望安装后无需配置模型和任何外部 CLI 就能完成所有工作。当前没有免费内置真实模型，PI、DSH、OpenCode 等 CLI 也不随包提供。
-- 希望 Agent 自动合并、推送和发布，不需要人工确认。
-- 需要操作系统级强隔离沙箱。本机命令、终端、SSH 和浏览器工具受权限与审批控制，但不是系统沙箱。
-- 需要正式版的稳定承诺。当前是候选版，安装包默认未签名，外部引擎与模型按各自条款使用。
 
 ## 架构
 
@@ -173,7 +155,7 @@ flowchart LR
 
 **环境要求**：Node.js `>= 24.9.0`（使用内置 `node:sqlite`）、支持 `git worktree` 的 Git。桌面打包额外需要稳定版 Rust、Windows 10/11 和 WebView2 Runtime。
 
-### 下载桌面版
+### 直接下载桌面版
 
 从 [Releases](https://github.com/h995466039/Matrix-Agent/releases) 下载 Windows x64 便携 ZIP 或 NSIS 安装包。便携版解压到可写目录后双击 `Matrix Agent.exe`，不需要系统预装 Node.js。
 
@@ -200,7 +182,7 @@ npm run desktop:portable   # 便携 ZIP → artifacts/desktop/
 npm run desktop:build      # NSIS 安装包 → src-tauri/target/release/bundle/nsis/
 ```
 
-当前没有代码签名证书，默认输出未签名包。打包脚本支持通过 `MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`（+ `MATRIX_SIGN_PFX_PASSWORD`）执行 Authenticode 签名。
+默认输出未签名包；支持通过 `MATRIX_SIGN_CERT_THUMBPRINT` 或 `MATRIX_SIGN_PFX_PATH`（+ `MATRIX_SIGN_PFX_PASSWORD`）执行 Authenticode 签名。
 
 ### matrix CLI
 
@@ -208,7 +190,7 @@ npm run desktop:build      # NSIS 安装包 → src-tauri/target/release/bundle/
 node bin/matrix.mjs --help
 ```
 
-支持会话、工程任务、审批、`session-permission`、`tool-approvals`、`agents`、`fleet`、`collab`、`browser` 等子命令，详细用法见 [CLI 文档](docs/STUDIO_CLI.zh-CN.md)。便携包根目录的 `matrix.cmd` 会自动使用包内 Node 与 CLI。
+支持会话、工程任务、审批、`session-permission`、`tool-approvals`、`agents`、`fleet`、`collab`、`browser` 等子命令，详细用法见 [CLI 文档](docs/STUDIO_CLI.zh-CN.md)。
 
 ### 测试
 
@@ -220,14 +202,31 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 
 真实模型和真实引擎相关的冒烟脚本会消耗账号额度或依赖本机环境，不纳入默认确定性测试。
 
+## 适合什么情况
+
+**可能适合：**
+
+- 同时维护多个有关联的仓库，希望 Agent 能跨项目理解上下文。
+- 希望 Agent 参与改代码，但改动先经过确认，并且落在独立工作树里。
+- 需要保留交付记录，方便自己回头查，或交给同事复查。
+- 本机已经装了 PI、DSH、OpenCode，或者有自己的 OpenAI 兼容服务。
+- 主要在 Windows 上工作，希望解压即用、数据留在本机。
+
+**可能不适合：**
+
+- 只想要一个网页聊天工具或移动端 App（这个项目不做移动端）。
+- 希望安装后无需配置模型和任何外部 CLI 就能完成所有工作。当前没有免费内置真实模型，外部 CLI 也不随包提供。
+- 希望 Agent 自动合并、推送和发布，不需要人工确认。
+- 需要操作系统级强隔离沙箱。本机命令、终端、SSH 和浏览器工具受权限与审批控制，但不是系统沙箱。
+- 需要正式版的稳定承诺。当前是 0.2.0 候选版，安装包默认未签名，外部引擎与模型按各自条款使用。
+
 ## 当前限制
 
-- **0.2.0 候选版**：面向试用开发者，不是全功能正式版；接口和界面仍可能调整。
-- **仅桌面端**：不做移动端 App、移动端页面或移动端适配验收。
-- **外部引擎与模型自备**：PI、DSH、OpenCode 等 CLI 不内置；OpenCode Go 和 HTTP 模型按各自账号与上游规则计费，附件正文会发往所选上游。
-- **本地工具不是系统沙箱**：完全访问模式只跳过当前会话的工具审批，不扩大工具目录。
-- **定时与重试依赖应用运行时**：应用关闭期间不会触发；SSH 远程任务入口独立于本地 Studio 调度器。
-- **安装包默认未签名**：Windows SmartScreen 可能提示，请从可信来源下载并核对 SHA-256。
+- 0.2.0 候选版，面向试用开发者，接口和界面仍可能调整。
+- OpenCode Go 和 HTTP 模型按各自账号与上游规则计费，附件正文会发往所选上游。
+- 完全访问模式只跳过当前会话的工具审批，不扩大工具目录。
+- 定时与重试依赖应用运行时，应用关闭期间不会触发；SSH 远程任务入口独立于本地 Studio 调度器。
+- 安装包默认未签名，Windows SmartScreen 可能提示，请从可信来源下载并核对 SHA-256。
 - 升级前请完全退出旧实例并备份完整的 `data/` 目录。
 
 ## 文档

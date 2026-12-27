@@ -1,33 +1,8 @@
 (() => {
-  const root = document.documentElement
-  const storageKey = 'matrix-landing-theme'
-  const toggle = document.getElementById('themeToggle')
-
-  const applyTheme = (theme) => {
-    if (theme === 'dark') root.dataset.theme = 'dark'
-    else delete root.dataset.theme
-    const meta = document.querySelector('meta[name="theme-color"]')
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a1213' : '#f5f8f6')
-  }
-
-  let saved = null
-  try {
-    saved = localStorage.getItem(storageKey)
-  } catch {}
-  if (saved === 'dark' || saved === 'light') {
-    applyTheme(saved)
-  } else {
-    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-    applyTheme(prefersDark ? 'dark' : 'light')
-  }
-
-  toggle?.addEventListener('click', () => {
-    const next = root.dataset.theme === 'dark' ? 'light' : 'dark'
-    applyTheme(next)
-    try {
-      localStorage.setItem(storageKey, next)
-    } catch {}
-  })
+  const header = document.querySelector('.site-header')
+  const onScroll = () => header?.classList.toggle('scrolled', window.scrollY > 8)
+  onScroll()
+  window.addEventListener('scroll', onScroll, { passive: true })
 
   const menuToggle = document.getElementById('menuToggle')
   const nav = document.getElementById('nav')
@@ -42,21 +17,106 @@
     })
   })
 
-  const header = document.querySelector('.site-header')
-  const onScroll = () => header?.classList.toggle('scrolled', window.scrollY > 8)
-  onScroll()
-  window.addEventListener('scroll', onScroll, { passive: true })
+  // Product tour tabs
+  const tabs = Array.from(document.querySelectorAll('.tour-tab'))
+  const tourImage = document.getElementById('tourImage')
+  const tourTitle = document.getElementById('tourTitle')
+  const tourCaption = document.getElementById('tourCaption')
+  const tourMediaBtn = document.getElementById('tourMediaBtn')
+  let currentShot = {
+    src: tourImage?.getAttribute('src') || '',
+    title: tourTitle?.textContent || '',
+    caption: tourCaption?.textContent || '',
+  }
 
+  const selectTab = (tab) => {
+    if (!tab) return
+    tabs.forEach((item) => {
+      const active = item === tab
+      item.classList.toggle('is-active', active)
+      item.setAttribute('aria-selected', String(active))
+      item.tabIndex = active ? 0 : -1
+    })
+    const kind = tab.dataset.kind || 'image'
+    const src = kind === 'gif' ? 'assets/demo.gif' : tab.dataset.src || ''
+    const title = tab.dataset.title || ''
+    const caption = tab.dataset.caption || ''
+    if (tourImage) {
+      tourImage.src = src
+      tourImage.alt = title
+    }
+    if (tourTitle) tourTitle.textContent = title
+    if (tourCaption) tourCaption.textContent = caption
+    currentShot = { src, title, caption }
+    if (tourMediaBtn) {
+      tourMediaBtn.style.cursor = kind === 'gif' ? 'default' : 'zoom-in'
+      tourMediaBtn.setAttribute('aria-label', kind === 'gif' ? '当前为操作演示动图' : '放大查看当前截图')
+    }
+  }
+
+  tabs.forEach((tab, index) => {
+    tab.tabIndex = tab.classList.contains('is-active') ? 0 : -1
+    tab.addEventListener('click', () => selectTab(tab))
+    tab.addEventListener('keydown', (event) => {
+      if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(event.key)) return
+      event.preventDefault()
+      const dir = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1
+      const next = tabs[(index + dir + tabs.length) % tabs.length]
+      next?.focus()
+      selectTab(next)
+    })
+  })
+  if (tabs.length) {
+    const initial = tabs.find((tab) => tab.classList.contains('is-active')) || tabs[0]
+    selectTab(initial)
+  }
+
+  // Lightbox
+  const lightbox = document.getElementById('lightbox')
+  const lightboxImg = document.getElementById('lightboxImg')
+  const lightboxTitle = document.getElementById('lightboxTitle')
+  const lightboxCaption = document.getElementById('lightboxCaption')
+  const lightboxClose = document.getElementById('lightboxClose')
+
+  const openLightbox = ({ src, title, caption }) => {
+    if (!lightbox || !lightboxImg || !src) return
+    lightboxImg.src = src
+    lightboxImg.alt = title || ''
+    if (lightboxTitle) lightboxTitle.textContent = title || ''
+    if (lightboxCaption) lightboxCaption.textContent = caption || ''
+    if (typeof lightbox.showModal === 'function') lightbox.showModal()
+  }
+
+  document.querySelectorAll('[data-full]').forEach((card) => {
+    card.addEventListener('click', () => {
+      openLightbox({
+        src: card.dataset.full,
+        title: card.dataset.title,
+        caption: card.dataset.caption,
+      })
+    })
+  })
+
+  tourMediaBtn?.addEventListener('click', () => {
+    const active = tabs.find((tab) => tab.classList.contains('is-active'))
+    if (active?.dataset.kind === 'gif') return
+    openLightbox(currentShot)
+  })
+  lightboxClose?.addEventListener('click', () => lightbox?.close())
+  lightbox?.addEventListener('click', (event) => {
+    if (event.target === lightbox) lightbox.close()
+  })
+
+  // Copy buttons
   document.querySelectorAll('.copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const target = document.querySelector(btn.dataset.copy)
       if (!target) return
       const text = target.innerText
+      const old = btn.textContent
       try {
         await navigator.clipboard.writeText(text)
-        const old = btn.textContent
         btn.textContent = '已复制'
-        setTimeout(() => (btn.textContent = old), 1600)
       } catch {
         const range = document.createRange()
         range.selectNodeContents(target)
@@ -64,31 +124,12 @@
         selection?.removeAllRanges()
         selection?.addRange(range)
         btn.textContent = '已选中'
-        setTimeout(() => (btn.textContent = '复制'), 1600)
       }
+      setTimeout(() => (btn.textContent = old), 1600)
     })
   })
 
-  const lightbox = document.getElementById('lightbox')
-  const lightboxImg = document.getElementById('lightboxImg')
-  const lightboxTitle = document.getElementById('lightboxTitle')
-  const lightboxCaption = document.getElementById('lightboxCaption')
-  const lightboxClose = document.getElementById('lightboxClose')
-  document.querySelectorAll('[data-full]').forEach((card) => {
-    card.addEventListener('click', () => {
-      if (!lightbox || !lightboxImg) return
-      lightboxImg.src = card.dataset.full || ''
-      lightboxImg.alt = card.dataset.title || ''
-      if (lightboxTitle) lightboxTitle.textContent = card.dataset.title || ''
-      if (lightboxCaption) lightboxCaption.textContent = card.dataset.caption || ''
-      if (typeof lightbox.showModal === 'function') lightbox.showModal()
-    })
-  })
-  lightboxClose?.addEventListener('click', () => lightbox?.close())
-  lightbox?.addEventListener('click', (event) => {
-    if (event.target === lightbox) lightbox.close()
-  })
-
+  // Reveal on scroll
   const revealItems = document.querySelectorAll('.reveal')
   if (!('IntersectionObserver' in window)) {
     revealItems.forEach((item) => item.classList.add('visible'))
@@ -102,10 +143,10 @@
           }
         }
       },
-      { rootMargin: '0px 0px -8% 0px', threshold: 0.08 },
+      { rootMargin: '0px 0px -6% 0px', threshold: 0.06 },
     )
     revealItems.forEach((item, index) => {
-      item.style.transitionDelay = `${Math.min(index % 3, 2) * 60}ms`
+      item.style.transitionDelay = `${Math.min(index % 3, 2) * 55}ms`
       observer.observe(item)
     })
   }
