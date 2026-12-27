@@ -72,7 +72,7 @@ const TOUR: TourItem[] = [
     title: 'Agents 引擎',
     short: '本机 CLI 探测与会话入口',
     caption: '统一探测 PI、DeepSeek Harness、OpenCode、Claude Code、Codex、Gemini CLI 与自定义 CLI 的状态和可用能力。',
-    src: '/assets/screenshots/agents.webp',
+    src: 'assets/screenshots/agents.webp',
   },
   {
     id: 'models',
@@ -80,7 +80,7 @@ const TOUR: TourItem[] = [
     title: '模型',
     short: '双协议、视觉与推理强度',
     caption: '模型列表与详情：上下文窗口、输入类型、推理强度、来源和探测结果。',
-    src: '/assets/screenshots/models.webp',
+    src: 'assets/screenshots/models.webp',
   },
   {
     id: 'permissions',
@@ -88,7 +88,7 @@ const TOUR: TourItem[] = [
     title: '会话权限',
     short: '四档模式与审批边界',
     caption: '四档会话权限与全局默认分离：询问批准、接受编辑、替我批准、完全访问。',
-    src: '/assets/screenshots/permissions.webp',
+    src: 'assets/screenshots/permissions.webp',
   },
   {
     id: 'orchestration',
@@ -96,7 +96,7 @@ const TOUR: TourItem[] = [
     title: '编排',
     short: '计划预演与受控调度',
     caption: '输入目标，先预演计划，再由受控调度器派发；需要审批的步骤会停下来等待确认。',
-    src: '/assets/screenshots/orchestration.webp',
+    src: 'assets/screenshots/orchestration.webp',
   },
   {
     id: 'bots',
@@ -104,7 +104,7 @@ const TOUR: TourItem[] = [
     title: 'Bots',
     short: '模型、工具与运行策略',
     caption: 'Bot 绑定默认模型、工具、模板和运行策略，待处理请求集中管理。',
-    src: '/assets/screenshots/bots.webp',
+    src: 'assets/screenshots/bots.webp',
   },
   {
     id: 'library',
@@ -112,7 +112,7 @@ const TOUR: TourItem[] = [
     title: '技能与 MCP',
     short: '技能库、插件与 MCP 连接',
     caption: '管理技能、MCP 服务器连接和本地声明式插件，不下载执行远程代码。',
-    src: '/assets/screenshots/library.webp',
+    src: 'assets/screenshots/library.webp',
   },
 ]
 
@@ -251,10 +251,10 @@ function DemoBlock() {
       loop
       playsInline
       preload="metadata"
-      poster="/assets/demo-poster.webp"
+      poster="assets/demo-poster.webp"
       aria-label="Matrix Agent 操作演示"
     >
-      <source src="/assets/demo.webm" type="video/webm" />
+      <source src="assets/demo.webm" type="video/webm" />
     </video>
   )
 }
@@ -278,7 +278,7 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
           )}
         >
           <a href="#top" className="flex items-center gap-2.5 text-[15.5px] font-semibold tracking-[-0.02em]">
-            <img src="/assets/mark.svg" width={30} height={30} alt="" className="rounded-lg" />
+            <img src="assets/mark.svg" width={30} height={30} alt="" className="rounded-lg" />
             Matrix Agent
           </a>
           <nav className="ml-3 hidden items-center gap-5 text-[13.5px] text-muted lg:flex" aria-label="主导航">
@@ -1230,7 +1230,7 @@ export default function App() {
         <footer className="border-t border-line py-8">
           <Container className="flex flex-wrap items-center gap-x-6 gap-y-3 text-[12.5px] text-dim">
             <span className="inline-flex items-center gap-2 text-ink-2">
-              <img src="/assets/mark.svg" width={22} height={22} alt="" />
+              <img src="assets/mark.svg" width={22} height={22} alt="" />
               <b className="text-white">Matrix Agent</b> · 0.2.0 候选版
             </span>
             <span className="min-w-[240px] flex-1">本地运行 · 源码公开 · 外部引擎与模型自备 · 安装包默认未签名</span>
@@ -1262,8 +1262,8 @@ export default function App() {
                 autoPlay
                 muted
                 playsInline
-                poster="/assets/demo-poster.webp"
-                src="/assets/demo.webm"
+                poster="assets/demo-poster.webp"
+                src="assets/demo.webm"
               />
             </div>
           </DialogContent>
