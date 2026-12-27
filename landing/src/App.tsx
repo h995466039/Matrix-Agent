@@ -398,19 +398,19 @@ function SystemOneConsole() {
       </div>
       <div className="flex items-baseline gap-2.5 border-b border-white/8 px-4 py-3">
         <span className="font-mono text-[9.5px] tracking-[0.1em] text-white/30">STATE</span>
-        <code className="truncate border-0 bg-transparent p-0 font-mono text-[11px] text-white/50">space: matrix-relay · 3 repos · task: 修复 slugify 边界</code>
+        <code className="min-w-0 border-0 bg-transparent p-0 font-mono text-[11px] leading-relaxed text-white/50 sm:truncate">space: matrix-relay · 3 repos · task: 修复 slugify 边界</code>
       </div>
       <div className="grid gap-2.5 px-4 py-4">
         {rows.map((row) => (
           <div key={row.name} className="rounded-xl border border-white/8 bg-white/[0.03] px-3 py-3">
-            <div className="grid grid-cols-[52px_1fr_auto] items-center gap-3">
+            <div className="grid grid-cols-[52px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 sm:grid-cols-[52px_minmax(0,1fr)_auto]">
               <span className={cn('rounded-md border py-1 text-center font-mono text-[9.5px]', row.tag)}>{row.type}</span>
               <div className="min-w-0">
                 <b className="block font-mono text-[11.5px] font-medium text-white/90">{row.name}</b>
                 <small className="mt-0.5 block text-[10.5px] text-white/40">{row.q}</small>
               </div>
-              <div className="text-right">
-                <span className="whitespace-nowrap text-[12px] text-white/80">{row.answer}</span>
+              <div className="col-start-2 text-left sm:col-start-auto sm:text-right">
+                <span className="whitespace-normal text-[12px] text-white/80 sm:whitespace-nowrap">{row.answer}</span>
                 {row.score ? <em className="ml-1.5 font-mono text-[10.5px] not-italic text-blue-light">{row.score}</em> : null}
               </div>
             </div>
@@ -509,23 +509,23 @@ function DispatchPreview() {
     <div className="relative h-[280px] overflow-hidden border-b border-white/8 bg-[linear-gradient(200deg,#0a1730_0%,#0a1020_55%,#080b15_100%)] sm:h-[300px]">
       <div className="line-grid absolute inset-0 opacity-60" aria-hidden="true" />
       <div className="relative flex h-full flex-col justify-center gap-6 px-6 sm:px-8">
-        <div className="flex items-center justify-between gap-1">
+        <div className="flex items-center justify-between gap-0.5 sm:gap-1">
           {steps.map(([name, sub, dot], i) => (
-            <div key={name} className="flex flex-1 items-center gap-1">
+            <div key={name} className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
               <div
-                className="dispatch-step flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-xl border border-white/10 bg-[#0b1222]/85 px-2 py-3 text-center shadow-lg"
+                className="dispatch-step flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl border border-white/10 bg-[#0b1222]/85 px-1.5 py-2.5 text-center shadow-lg sm:gap-1.5 sm:px-2 sm:py-3"
                 style={{ animationDelay: `${i * 0.55}s` }}
               >
                 <i className={cn('size-2 rounded-full', dot)} />
-                <b className="font-mono text-[11px] font-medium text-white/90">{name}</b>
-                <span className="text-[10px] text-white/40">{sub}</span>
+                <b className="font-mono text-[9.5px] font-medium text-white/90 sm:text-[11px]">{name}</b>
+                <span className="hidden text-[10px] text-white/40 sm:block">{sub}</span>
               </div>
-              {i < steps.length - 1 ? <ArrowRight className="arrow-nudge size-3.5 shrink-0 text-blue-light" style={{ animationDelay: `${i * 0.22}s` }} /> : null}
+              {i < steps.length - 1 ? <ArrowRight className="arrow-nudge size-3 shrink-0 text-blue-light sm:size-3.5" style={{ animationDelay: `${i * 0.22}s` }} /> : null}
             </div>
           ))}
         </div>
-        <div className="rounded-2xl border border-white/10 bg-[#080e1a]/85 p-3.5">
-          <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-white/10 bg-[#080e1a]/85 p-2.5 sm:p-3.5">
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
             {[
               { name: 'Atlas', role: '只读分析', wt: 'worktree/matrix-relay', color: 'bg-blue-light' },
               { name: 'Forge', role: '隔离写步骤', wt: 'worktree/docs-site', color: 'bg-gold' },
@@ -537,7 +537,7 @@ function DispatchPreview() {
                   <b className="text-[11.5px] font-semibold text-white">{agent.name}</b>
                 </div>
                 <p className="mt-1 text-[10px] text-white/45">{agent.role}</p>
-                <span className="mt-1.5 block truncate font-mono text-[8.5px] text-blue-light/75">{agent.wt}</span>
+                <span className="mt-1.5 block break-words font-mono text-[8.5px] leading-snug text-blue-light/75">{agent.wt.replace('/', '/\u200B')}</span>
               </div>
             ))}
           </div>
