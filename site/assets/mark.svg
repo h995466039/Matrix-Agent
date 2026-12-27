@@ -1,44 +1,52 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none" role="img" aria-label="Matrix Agent">
   <defs>
-    <linearGradient id="pa-surface" x1="6" y1="2" x2="34" y2="38" gradientUnits="userSpaceOnUse">
+    <linearGradient id="c1-surface" x1="6" y1="2" x2="34" y2="38" gradientUnits="userSpaceOnUse">
       <stop stop-color="#152347"/>
       <stop offset=".52" stop-color="#0B1227"/>
       <stop offset="1" stop-color="#060912"/>
     </linearGradient>
-    <radialGradient id="pa-aura" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(20 18) rotate(90) scale(19)">
-      <stop stop-color="#7B8CFF" stop-opacity=".38"/>
-      <stop offset=".55" stop-color="#5BD7FF" stop-opacity=".12"/>
-      <stop offset="1" stop-color="#7B8CFF" stop-opacity="0"/>
+    <radialGradient id="c1-aura" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(20 14) rotate(90) scale(23)">
+      <stop stop-color="#6B8CFF" stop-opacity=".36"/>
+      <stop offset=".6" stop-color="#5BD7FF" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#6B8CFF" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="pa-rim" x1="4" y1="3" x2="36" y2="37" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#D6EEFF" stop-opacity=".78"/>
-      <stop offset=".48" stop-color="#6FD7FF" stop-opacity=".3"/>
+    <linearGradient id="c1-rim" x1="4" y1="3" x2="36" y2="37" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D6EEFF" stop-opacity=".76"/>
+      <stop offset=".48" stop-color="#6FD7FF" stop-opacity=".28"/>
       <stop offset="1" stop-color="#9B8CFF" stop-opacity=".48"/>
     </linearGradient>
-    <linearGradient id="pa-a" x1="13" y1="8" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+    <linearGradient id="c1-left" x1="10" y1="12" x2="21" y2="23" gradientUnits="userSpaceOnUse">
       <stop stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#E3F8FF"/>
-    </linearGradient>
-    <linearGradient id="pa-b" x1="21" y1="8" x2="28" y2="18" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#B9F4FF"/>
+      <stop offset=".55" stop-color="#BDEFFF"/>
       <stop offset="1" stop-color="#62D8FF"/>
     </linearGradient>
-    <linearGradient id="pa-c" x1="13" y1="15" x2="19" y2="32" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#9FD0FF"/>
-      <stop offset="1" stop-color="#6B8CFF"/>
+    <linearGradient id="c1-right" x1="20" y1="22" x2="31" y2="14" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#62D8FF"/>
+      <stop offset=".5" stop-color="#6B8CFF"/>
+      <stop offset="1" stop-color="#A48CFF"/>
     </linearGradient>
-    <linearGradient id="pa-d" x1="22" y1="16" x2="27" y2="31" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#BEB0FF"/>
-      <stop offset="1" stop-color="#7B6CF5"/>
+    <linearGradient id="c1-core-a" x1="17" y1="20" x2="20" y2="22" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#9FE8FF"/>
+    </linearGradient>
+    <linearGradient id="c1-core-b" x1="20" y1="22" x2="23" y2="25" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7FA6FF"/>
+      <stop offset="1" stop-color="#A48CFF"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#pa-surface)"/>
-  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#pa-aura)"/>
-  <rect x="2" y="2" width="36" height="36" rx="11" stroke="url(#pa-rim)" stroke-width="1"/>
-  <path d="M20 6L10.4 11.6L12.6 28.2L20 34.4V15.6Z" fill="url(#pa-a)"/>
-  <path d="M20 6L29.6 11.6L27.4 28.2L20 34.4V15.6Z" fill="url(#pa-b)"/>
-  <path d="M10.4 11.6L20 15.6L20 34.4L12.6 28.2Z" fill="url(#pa-c)"/>
-  <path d="M29.6 11.6L20 15.6L20 34.4L27.4 28.2Z" fill="url(#pa-d)"/>
-  <path d="M20 6V34.4M10.4 11.6L20 15.6L29.6 11.6" stroke="#FFFFFF" stroke-opacity=".55" stroke-width=".8" stroke-linejoin="round"/>
-  <path d="M12.8 12.2L14 13.8" stroke="#fff" stroke-opacity=".75" stroke-width="1" stroke-linecap="round"/>
+  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#c1-surface)"/>
+  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#c1-aura)"/>
+  <rect x="2" y="2" width="36" height="36" rx="11" stroke="url(#c1-rim)" stroke-width="1"/>
+  <ellipse cx="20" cy="20.6" rx="15.2" ry="6.4" transform="rotate(-16 20 20.6)" stroke="url(#c1-rim)" stroke-opacity=".42" stroke-width=".85"/>
+  <path d="M10.2 28.8V13.6L19.4 21.6" stroke="#050912" stroke-opacity=".55" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M29.8 28.8V13.6L20.6 21.6" stroke="#050912" stroke-opacity=".55" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M10.2 28.8V13.6L19.4 21.6" stroke="url(#c1-left)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M29.8 28.8V13.6L20.6 21.6" stroke="url(#c1-right)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M10.6 28.4V14.4L19 21.6" stroke="#FFFFFF" stroke-opacity=".5" stroke-width=".9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="10.2" cy="28.8" r="1.9" fill="#E8F8FF"/>
+  <circle cx="29.8" cy="28.8" r="1.9" fill="#B7A6FF"/>
+  <path d="M20 18.4L24.1 22.5L20 26.6L15.9 22.5L20 18.4Z" fill="#0A1226" stroke="#0A1226" stroke-width="1.4"/>
+  <path d="M20 18.4L24.1 22.5L20 22.5L15.9 22.5L20 18.4Z" fill="url(#c1-core-a)"/>
+  <path d="M20 22.5H24.1L20 26.6V22.5Z" fill="url(#c1-core-b)"/>
+  <path d="M20 22.5H15.9L20 26.6V22.5Z" fill="#5BC8FF"/>
 </svg>
