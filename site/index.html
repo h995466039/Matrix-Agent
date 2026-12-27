@@ -30,6 +30,7 @@
         <a href="#different">不同之处</a>
         <a href="#tour">界面</a>
         <a href="#workflow">交付</a>
+        <a href="#system-one">System One</a>
         <a href="#features">配套</a>
         <a href="#start">开始使用</a>
       </nav>
@@ -107,7 +108,8 @@
           <span>权限按成员校验</span><i></i>
           <span>Delivery 修订与证据</span><i></i>
           <span>Collab 任务板与验收门</span><i></i>
-          <span>Agent Session 控制令牌</span>
+          <span>Agent Session 控制令牌</span><i></i>
+          <span>System One 协调顾问</span>
         </div>
       </div>
     </section>
@@ -279,6 +281,60 @@
             <div><span class="check-dot"></span><span>决定记录</span><b>授权 09:41 · 返工 v1 → v2</b></div>
           </div>
           <div class="delivery-foot">签收只冻结这份记录，不会合并或推送。可导出交接包给同事复查。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- System One advisor -->
+    <section class="section" id="system-one">
+      <div class="container systemone-grid">
+        <div class="systemone-copy reveal">
+          <p class="kicker">System One 协调顾问</p>
+          <h2>让 System One 模型，<br />给协调员当决策副手。</h2>
+          <p class="section-lead">协调员要不断做小而具体的判断：任务先做哪个、哪些仓库参与、风险高不高、要不要交给人确认。接入 TypeSafe Jev 这类 System One 模型后，这些判断变成带概率和置信度的结构化回答，用来辅助排序、路由和升级，而不是靠一段自由文本去猜。</p>
+          <ul class="point-list">
+            <li><b>任务分诊</b>：判断任务类型、优先级与是否需要拆解。</li>
+            <li><b>仓库路由</b>：建议哪些成员仓库先参与分析，缩小首轮范围。</li>
+            <li><b>风险与升级</b>：用 noul / score 给出是否需要人工确认及置信度。</li>
+            <li><b>低置信度兜底</b>：低于阈值时交回规则或人工，不把猜测当决定。</li>
+          </ul>
+          <p class="fit-note">判断结果、概率和所用模型写入协调记录，可回查；不替代现有审批、权限和交付边界。</p>
+        </div>
+        <div class="systemone-panel reveal" aria-label="System One 协调顾问示意">
+          <div class="so-head">
+            <span class="so-tag"><i></i> SYSTEM ONE ADVISOR</span>
+            <code>jev-latest</code>
+          </div>
+          <div class="so-state">
+            <span>STATE</span>
+            <code>space: matrix-relay · 3 repos · task: 修复 slugify 边界</code>
+          </div>
+          <div class="so-questions">
+            <div class="so-q">
+              <span class="so-type">choice</span>
+              <div><b>next_task</b><small>先推进哪个任务？</small></div>
+              <span class="so-answer">修复 slugify 边界 <em>0.86</em></span>
+            </div>
+            <div class="so-q">
+              <span class="so-type">choice</span>
+              <div><b>risk</b><small>这次改动的风险等级</small></div>
+              <span class="so-answer">中风险 <em>0.72</em></span>
+            </div>
+            <div class="so-q">
+              <span class="so-type">noul</span>
+              <div><b>needs_human</b><small>需要人工确认后再继续？</small></div>
+              <span class="so-answer">0.18 <em>低</em></span>
+            </div>
+            <div class="so-q">
+              <span class="so-type">score</span>
+              <div><b>repo_priority</b><small>矩阵仓库优先级</small></div>
+              <span class="so-answer">0.81 <em>先分析</em></span>
+            </div>
+          </div>
+          <div class="so-result">
+            <span class="so-check">✓</span>
+            <div><b>协调员建议</b><small>先分析 matrix-relay 与 docs-site；风险中等，无须升级人工，继续只读规划。</small></div>
+          </div>
         </div>
       </div>
     </section>

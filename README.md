@@ -33,7 +33,7 @@
 
 会读写文件、执行命令、弹出权限审批的 Agent 工具已经很多了。如果你只需要在单仓库里改一个小文件，现成工具通常够用。
 
-Matrix Agent 把精力放在通用 Agent 能力之外的四件事：**把多个仓库作为会话成员来管理、把每次任务变成可核验的交付记录、让多 Agent 协作有状态和门禁、让不同引擎和模型共用同一套流程。** 它跑在 Windows 本机，可以接入 PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 等本机引擎，也可以接 OpenAI 兼容接口或本机 OpenCode Go。
+Matrix Agent 把精力放在通用 Agent 能力之外的几件具体事情上：**把多个仓库作为会话成员来管理、把每次任务变成可核验的交付记录、让多 Agent 协作有状态和门禁、用 System One 模型辅助协调员判断任务、让不同引擎和模型共用同一套流程。** 它跑在 Windows 本机，可以接入 PI、DSH、OpenCode v2、Claude Code、Codex、Gemini CLI 等本机引擎，也可以接 OpenAI 兼容接口或本机 OpenCode Go。
 
 当前版本 `0.2.0` 候选版，源码公开，安装包默认未签名。
 
@@ -82,6 +82,21 @@ Matrix Agent 把精力放在通用 Agent 能力之外的四件事：**把多个�
 - 模型可以走 OpenAI 兼容的 **Chat Completions / Responses** 双协议，也可以用本机 OpenCode Go；推理强度支持 `low` / `medium` / `high`。
 - 不管底层用哪个引擎或模型，都要经过同一套**四档会话权限**（询问批准 / 接受编辑 / 替我批准 / 完全访问）、时间线与 `Ctrl+I` 待办审批、脱敏审计、任务板和交付记录。
 
+### 5. System One 模型，辅助协调员管理任务
+
+协调员需要不断做小而具体的判断：下一步先做什么、哪些仓库参与、风险高不高、要不要交给人确认。Matrix Agent 引入 **System One 决策模型（TypeSafe Jev）** 作为协调员的决策副手：
+
+| 判断场景 | 问题类型 | 用途 |
+|---|---|---|
+| 下一步做什么、任务怎么分诊 | `choice` | 在候选任务 / 下一步动作里选择，并返回概率与置信度 |
+| 风险等级、仓库优先级 | `score` | 按给定标准打分，辅助排序和分派 |
+| 是否需要人工确认 | `noul` | 给出“需要升级”的概率，低于阈值时交回人工 |
+
+- **结构化输入输出**：把当前空间、任务、成员仓库和近期状态作为 `state` 传入，模型直接返回类型化答案、概率和置信度，不需要解析自由文本。
+- **低置信度兜底**：置信度低于阈值或涉及高风险时，交回规则或人工确认，不把猜测当决定。
+- **可回查**：判断结果、概率和所用模型写入协调决策记录，供后续复查。
+- **不替代边界**：只辅助协调员做路由、排序和升级判断，不替代现有审批、权限、隔离 worktree 和交付记录。
+
 ## 看它跑起来
 
 <p align="center">
@@ -124,6 +139,7 @@ flowchart LR
   API --> DB[("SQLite WAL<br/>data/relay.db")]
   API --> WT["隔离 linked worktree<br/>PI / DSH / OpenCode v2"]
   API --> LLM["模型接口<br/>Chat Completions / Responses / OpenCode Go"]
+  API --> SO["System One 决策模型<br/>TypeSafe Jev · 结构化判断与置信度"]
   API --> TOOLS["本机工具<br/>Git · PTY 终端 · 浏览器 · SSH · MCP"]
 ```
 
