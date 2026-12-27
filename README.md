@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/matrix-agent-mark.svg" width="84" height="84" alt="Matrix Agent" />
+  <img src="site/assets/mark.svg" width="84" height="84" alt="Matrix Agent" />
 </p>
 
 <h1 align="center">Matrix Agent</h1>
