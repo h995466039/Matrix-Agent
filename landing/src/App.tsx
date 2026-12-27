@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { MotionConfig, motion } from 'motion/react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { MotionConfig, motion, useScroll, useTransform } from 'motion/react'
 import {
   ArrowRight,
   ArrowUpRight,
@@ -114,6 +114,30 @@ function GithubIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
       <path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.2.8-.6v-2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6A11.5 11.5 0 0 0 12 .5Z" />
     </svg>
+  )
+}
+
+function Particles({ count = 18 }: { count?: number }) {
+  const colors = ['#6b90ff', '#5bd7ff', '#ffc46b', '#6fe6d0', '#a99bff']
+  return (
+    <div className="particles" aria-hidden="true">
+      {Array.from({ length: count }, (_, i) => (
+        <span
+          key={i}
+          className="particle"
+          style={
+            {
+              '--px': `${(i * 37 + 11) % 100}%`,
+              '--ps': `${2 + (i % 3)}px`,
+              '--pd': `${9 + ((i * 1.7) % 9)}s`,
+              '--pdelay': `-${(i * 1.37) % 12}s`,
+              '--pdx': `${((i % 5) - 2) * 26}px`,
+              '--pc': colors[i % colors.length],
+            } as CSSProperties
+          }
+        />
+      ))}
+    </div>
   )
 }
 
@@ -281,7 +305,7 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
         </a>
         <nav className="ml-auto hidden items-center gap-7 text-[14px] text-white/75 lg:flex" aria-label="主导航">
           {NAV.map((item) => (
-            <a key={item.href} href={item.href} className="transition-colors hover:text-white">
+            <a key={item.href} href={item.href} className="nav-link transition-colors hover:text-white">
               {item.label}
             </a>
           ))}
@@ -289,7 +313,7 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
             href="https://github.com/h995466039/Matrix-Agent/blob/main/README.md"
             target="_blank"
             rel="noreferrer"
-            className="transition-colors hover:text-white"
+            className="nav-link transition-colors hover:text-white"
           >
             文档
           </a>
@@ -304,7 +328,7 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
           >
             <GithubIcon className="size-4" />
           </a>
-          <Button asChild size="sm" className="hidden sm:inline-flex">
+          <Button asChild size="sm" className="shimmer-btn hidden sm:inline-flex">
             <a href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noreferrer">
               下载 Windows 版
             </a>
@@ -362,12 +386,12 @@ function SystemOneConsole() {
   ]
   return (
     <div
-      className="beam overflow-hidden rounded-2xl border border-white/10 bg-[#0b1222]/95 shadow-[0_36px_90px_-40px_rgba(0,0,0,0.9)]"
+      className="beam systemone-content-glow overflow-hidden rounded-2xl border border-white/10 bg-[#0b1222]/95"
       style={{ ['--beam-color' as string]: '#4f7cff', ['--beam-color-2' as string]: '#6fe6d0', ['--beam-duration' as string]: '9s' }}
     >
       <div className="flex items-center justify-between border-b border-white/8 bg-white/[0.025] px-4 py-3.5">
         <span className="inline-flex items-center gap-2 font-mono text-[10px] tracking-[0.12em] text-blue-light">
-          <i className="size-1.5 rounded-full bg-blue-light" />
+          <i className="size-1.5 rounded-full bg-blue-light pulse-soft" />
           SYSTEM ONE ADVISOR
         </span>
         <code className="border-0 bg-transparent p-0 font-mono text-[11px] text-white/40">jev-latest</code>
@@ -391,7 +415,13 @@ function SystemOneConsole() {
               </div>
             </div>
             <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-white/[0.08]">
-              <div className={cn('bar-grow h-full rounded-full', row.bar)} style={{ width: row.w }} />
+              <motion.div
+                className={cn('h-full rounded-full', row.bar)}
+                initial={{ width: 0 }}
+                whileInView={{ width: row.w }}
+                viewport={{ once: true, amount: 0.5 }}
+                transition={{ duration: 1.1, ease: [0.22, 1, 0.36, 1], delay: 0.15 }}
+              />
             </div>
           </div>
         ))}
@@ -425,24 +455,24 @@ function SpacePreview() {
             <stop offset="1" stopColor="#ffc46b" stopOpacity="0" />
           </linearGradient>
         </defs>
-        <path d="M-20 250 C 120 190, 170 110, 300 120 S 470 220, 620 150" stroke="url(#hv-blue)" strokeWidth="1.5" />
-        <path d="M-10 90 C 130 140, 200 50, 320 88 S 480 60, 610 110" stroke="url(#hv-gold)" strokeWidth="1.2" />
-        <path d="M60 300 C 140 210, 250 230, 310 180 S 430 80, 560 50" stroke="url(#hv-blue)" strokeWidth="1" opacity="0.6" />
+        <path className="space-path" d="M-20 250 C 120 190, 170 110, 300 120 S 470 220, 620 150" stroke="url(#hv-blue)" strokeWidth="1.5" />
+        <path className="space-path" style={{ animationDuration: '7s', animationDirection: 'reverse' }} d="M-10 90 C 130 140, 200 50, 320 88 S 480 60, 610 110" stroke="url(#hv-gold)" strokeWidth="1.2" />
+        <path className="space-path" style={{ animationDuration: '9s' }} d="M60 300 C 140 210, 250 230, 310 180 S 430 80, 560 50" stroke="url(#hv-blue)" strokeWidth="1" opacity="0.6" />
         <circle cx="300" cy="130" r="86" stroke="#4f7cff" strokeOpacity="0.25" />
         <circle cx="300" cy="130" r="56" stroke="#6b90ff" strokeOpacity="0.35" />
       </svg>
       <div className="dot-grid absolute inset-0 opacity-40" aria-hidden="true" />
       <div className="relative flex h-full flex-col items-center justify-center gap-5 px-6">
         <div className="flex flex-wrap items-center justify-center gap-2">
-          {['matrix-relay', 'docs-site', 'api-gateway'].map((repo) => (
-            <span key={repo} className="rounded-lg border border-white/12 bg-[#0a101e]/85 px-3 py-1.5 font-mono text-[11px] text-white/80 shadow-lg">
+          {['matrix-relay', 'docs-site', 'api-gateway'].map((repo, i) => (
+            <span key={repo} className={cn('rounded-lg border border-white/12 bg-[#0a101e]/85 px-3 py-1.5 font-mono text-[11px] text-white/80 shadow-lg preview-float', i === 1 && 'preview-float-delay-1', i === 2 && 'preview-float-delay-2')}>
               {repo}
             </span>
           ))}
         </div>
         <div className="flex flex-col items-center">
           <span className="h-5 w-px bg-gradient-to-b from-white/25 to-blue-light/70" />
-          <div className="rounded-2xl border border-blue-light/35 bg-[#101a33]/85 px-5 py-3 text-center shadow-[0_0_40px_-8px_rgba(79,124,255,0.55)]">
+          <div className="preview-core rounded-2xl border border-blue-light/35 bg-[#101a33]/85 px-5 py-3 text-center">
             <span className="block font-mono text-[9.5px] uppercase tracking-[0.14em] text-blue-light">COLLABORATION SPACE</span>
             <b className="mt-1 block font-display text-[15px] font-semibold text-white">同一个任务上下文 · 3 个成员仓库</b>
           </div>
@@ -453,7 +483,8 @@ function SpacePreview() {
             <span
               key={chip}
               className={cn(
-                'rounded-full border px-3 py-1 font-mono text-[10.5px]',
+                'rounded-full border px-3 py-1 font-mono text-[10.5px] preview-float',
+                i % 2 === 0 ? 'preview-float-delay-1' : 'preview-float-delay-2',
                 i === 2 ? 'border-gold/30 bg-gold/10 text-gold' : 'border-blue-light/25 bg-blue/[0.12] text-blue-light',
               )}
             >
@@ -481,12 +512,15 @@ function DispatchPreview() {
         <div className="flex items-center justify-between gap-1">
           {steps.map(([name, sub, dot], i) => (
             <div key={name} className="flex flex-1 items-center gap-1">
-              <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-xl border border-white/10 bg-[#0b1222]/85 px-2 py-3 text-center shadow-lg">
+              <div
+                className="dispatch-step flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-xl border border-white/10 bg-[#0b1222]/85 px-2 py-3 text-center shadow-lg"
+                style={{ animationDelay: `${i * 0.55}s` }}
+              >
                 <i className={cn('size-2 rounded-full', dot)} />
                 <b className="font-mono text-[11px] font-medium text-white/90">{name}</b>
                 <span className="text-[10px] text-white/40">{sub}</span>
               </div>
-              {i < steps.length - 1 ? <ArrowRight className="size-3.5 shrink-0 text-white/25" /> : null}
+              {i < steps.length - 1 ? <ArrowRight className="arrow-nudge size-3.5 shrink-0 text-blue-light" style={{ animationDelay: `${i * 0.22}s` }} /> : null}
             </div>
           ))}
         </div>
@@ -497,7 +531,7 @@ function DispatchPreview() {
               { name: 'Forge', role: '隔离写步骤', wt: 'worktree/docs-site', color: 'bg-gold' },
               { name: 'Gate', role: '契约与验收', wt: 'joint test', color: 'bg-mint' },
             ].map((agent) => (
-              <div key={agent.name} className="rounded-xl border border-white/8 bg-white/[0.03] px-2.5 py-2.5">
+              <div key={agent.name} className="preview-float rounded-xl border border-white/8 bg-white/[0.03] px-2.5 py-2.5" style={{ animationDelay: `${-0.8 * ['Atlas', 'Forge', 'Gate'].indexOf(agent.name)}s` }}>
                 <div className="flex items-center gap-1.5">
                   <i className={cn('size-1.5 rounded-full', agent.color)} />
                   <b className="text-[11.5px] font-semibold text-white">{agent.name}</b>
@@ -555,9 +589,11 @@ function SystemOneHighlight() {
     <Reveal className="mt-12">
       <div className="overflow-hidden rounded-3xl border border-white/8 bg-[#0e1422]">
         <div className="relative overflow-hidden border-b border-white/8 bg-[linear-gradient(150deg,#0b1734_0%,#0a1022_55%,#080b15_100%)]">
-          <div className="line-grid pointer-events-none absolute inset-0 opacity-60" aria-hidden="true" />
+          <div className="systemone-bg" style={{ backgroundImage: 'url(assets/ribbon-art.webp)' }} aria-hidden="true" />
+          <div className="line-grid pointer-events-none absolute inset-0 opacity-50" aria-hidden="true" />
           <div className="pointer-events-none absolute -left-24 top-0 size-[360px] rounded-full bg-blue/20 blur-3xl" aria-hidden="true" />
-          <div className="relative grid items-center gap-8 p-6 sm:p-9 lg:grid-cols-[0.88fr_1.12fr] lg:gap-12">
+          <Particles count={14} />
+          <div className="relative z-10 grid items-center gap-8 p-6 sm:p-9 lg:grid-cols-[0.88fr_1.12fr] lg:gap-12">
             <div>
               <span className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-gold/90">SYSTEM ONE ADVISOR</span>
               <h3 className="mt-3 font-display text-[clamp(1.5rem,2.5vw,2.15rem)] font-bold leading-[1.2] tracking-[-0.025em] text-white">
@@ -612,8 +648,12 @@ function SystemOneHighlight() {
 
 function WorkbenchSection({ onShot, onPlayDemo }: { onShot: (shot: Shot) => void; onPlayDemo: () => void }) {
   return (
-    <section id="workbench" className="relative py-24 sm:py-28">
+    <section id="workbench" className="relative overflow-hidden py-24 sm:py-28">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(900px_520px_at_50%_0%,rgba(79,124,255,0.08),transparent_68%)]" aria-hidden="true" />
+      <div className="section-orb-wrap" aria-hidden="true">
+        <div className="glow-orb glow-orb-b -left-36 top-[18%]" />
+        <div className="glow-orb glow-orb-a -right-36 top-[64%]" />
+      </div>
       <Container className="relative">
         <Reveal className="max-w-[760px]">
           <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Interface</p>
@@ -624,7 +664,10 @@ function WorkbenchSection({ onShot, onPlayDemo }: { onShot: (shot: Shot) => void
         </Reveal>
 
         <Reveal className="mt-10">
-          <div className="grid overflow-hidden rounded-2xl border border-white/8 bg-panel lg:grid-cols-[0.72fr_1.28fr]">
+          <div
+            className="beam grid overflow-hidden rounded-2xl border border-white/8 bg-panel lg:grid-cols-[0.72fr_1.28fr]"
+            style={{ ['--beam-color' as string]: '#4f7cff', ['--beam-color-2' as string]: '#5bd7ff', ['--beam-duration' as string]: '11s' }}
+          >
             <div className="flex flex-col justify-center p-7 sm:p-8">
               <Tag>16s DEMO</Tag>
               <h3 className="mt-4 font-display text-[24px] font-semibold tracking-[-0.02em] text-white">先看它跑起来。</h3>
@@ -942,7 +985,7 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
               便携版解压到可写目录，双击 <code className="rounded border border-white/10 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[0.85em] text-white/85">Matrix Agent.exe</code>。需要 WebView2 Runtime 和本机 Git；Node 与 <code className="rounded border border-white/10 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[0.85em] text-white/85">matrix</code> CLI 已随包内置。
             </p>
             <div className="mt-7 flex flex-wrap gap-3">
-              <Button asChild size="lg">
+              <Button asChild size="lg" className="shimmer-btn">
                 <a href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noreferrer">
                   下载 Windows 版
                   <Download className="size-4" />
@@ -1003,41 +1046,76 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
 export default function App() {
   const [demoOpen, setDemoOpen] = useState(false)
   const [shot, setShot] = useState<Shot | null>(null)
+  const heroRef = useRef<HTMLElement>(null)
+  const { scrollYProgress } = useScroll()
+  const { scrollYProgress: heroScroll } = useScroll({
+    target: heroRef,
+    offset: ['start start', 'end start'],
+  })
+  const bgY = useTransform(heroScroll, [0, 1], ['0%', '14%'])
+  const contentY = useTransform(heroScroll, [0, 1], ['0%', '-12%'])
+  const contentOpacity = useTransform(heroScroll, [0, 0.88], [1, 0.15])
 
   return (
     <MotionConfig reducedMotion="user">
       <div id="top" className="min-h-screen overflow-x-clip bg-bg text-white">
+        <motion.div
+          className="fixed inset-x-0 top-0 z-[60] h-[2px] origin-left bg-gradient-to-r from-blue via-cyan to-mint"
+          style={{ scaleX: scrollYProgress }}
+          aria-hidden="true"
+        />
         <Navbar onPlayDemo={() => setDemoOpen(true)} />
 
         <main>
           {/* Hero */}
-          <section className="relative flex min-h-[100svh] flex-col justify-center overflow-hidden pb-20 pt-28">
-            <div className="hero-bg" style={{ backgroundImage: 'url(assets/hero-art.webp)' }} aria-hidden="true" />
-            <div className="hero-overlay" aria-hidden="true" />
+          <section
+            ref={heroRef}
+            className="relative flex min-h-[100svh] flex-col justify-center overflow-hidden pb-20 pt-28"
+            onPointerMove={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect()
+              event.currentTarget.style.setProperty('--hx', `${((event.clientX - rect.left) / rect.width) * 100}%`)
+              event.currentTarget.style.setProperty('--hy', `${((event.clientY - rect.top) / rect.height) * 100}%`)
+            }}
+          >
+            <motion.div className="absolute inset-0" style={{ y: bgY }} aria-hidden="true">
+              <div className="hero-bg" style={{ backgroundImage: 'url(assets/hero-art.webp)' }} />
+              <div className="hero-overlay" />
+              <Particles count={24} />
+            </motion.div>
+            <div className="hero-cursor-glow" aria-hidden="true" />
 
             {/* Left floating category rail (AgentScope style) */}
             <aside className="absolute left-[max(24px,calc((100vw-1440px)/2+24px))] top-1/2 z-20 hidden w-[248px] -translate-y-[44%] flex-col xl:flex">
               {HERO_LINKS.map((link, i) => (
-                <div key={link.href} className="flex flex-col items-center">
+                <motion.div
+                  key={link.href}
+                  className="flex flex-col items-center"
+                  initial={{ opacity: 0, x: -18 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.6, delay: 0.2 + i * 0.09, ease: [0.22, 1, 0.36, 1] }}
+                >
                   {i > 0 ? (
                     <span className="flex h-7 flex-col items-center justify-center gap-1">
                       <span className="h-1.5 w-px bg-white/25" />
-                      <span className="hero-rail-dot" />
+                      <span className="hero-rail-dot rail-pulse" style={{ animationDelay: `${i * 0.5}s` }} />
                       <span className="h-1.5 w-px bg-white/25" />
                     </span>
                   ) : null}
                   <a
                     href={link.href}
-                    className="hero-glass w-full rounded-xl px-4 py-3 text-center transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-light/45 hover:bg-[#101a2e]/80"
+                    className="hero-glass group w-full rounded-xl px-4 py-3 text-center transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-light/45 hover:bg-[#101a2e]/80 hover:shadow-[0_0_36px_-12px_rgba(79,124,255,0.75)]"
                   >
                     <b className="block font-display text-[13.5px] font-semibold text-white">{link.title}</b>
                     <small className="mt-0.5 block text-[10.5px] text-white/45">{link.sub}</small>
                   </a>
-                </div>
+                </motion.div>
               ))}
             </aside>
 
-            <Container className="relative z-10 flex flex-1 flex-col items-center justify-center text-center">
+            <motion.div
+              className="relative z-10 mx-auto flex w-[min(1180px,calc(100%-40px))] flex-1 flex-col items-center justify-center text-center sm:w-[min(1180px,calc(100%-56px))]"
+              style={{ y: contentY, opacity: contentOpacity }}
+            >
               <Reveal>
                 <Badge className="border-white/15 bg-[#081021]/55 text-white/75">
                   <i className="size-1.5 rounded-full bg-gold pulse-soft" />
@@ -1051,7 +1129,7 @@ export default function App() {
                     width={78}
                     height={78}
                     alt=""
-                    className="rounded-[22px] shadow-[0_0_50px_-6px_rgba(79,124,255,0.65)]"
+                    className="logo-float rounded-[22px] shadow-[0_0_50px_-6px_rgba(79,124,255,0.65)]"
                   />
                   <h1 className="hero-title-grad mt-4 font-display text-[clamp(3.2rem,8.4vw,7rem)] font-bold leading-[1] tracking-[-0.055em]">
                     Matrix Agent
@@ -1068,7 +1146,7 @@ export default function App() {
               </Reveal>
               <Reveal delay={0.18}>
                 <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-                  <Button asChild size="lg">
+                  <Button asChild size="lg" className="shimmer-btn breathing-glow">
                     <a href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noreferrer">
                       下载 Windows 版
                       <Download className="size-4" />
@@ -1093,14 +1171,14 @@ export default function App() {
                   ))}
                 </div>
               </Reveal>
-            </Container>
+            </motion.div>
 
             <a
               href="#scheme"
               className="relative z-10 mt-10 flex flex-col items-center gap-2 font-mono text-[10px] uppercase tracking-[0.24em] text-white/45 transition-colors hover:text-white"
             >
               PRESS ANY BUTTON TO EXPLORE
-              <span className="text-[15px] leading-none">↓</span>
+              <span className="scroll-bounce inline-block text-[15px] leading-none">↓</span>
             </a>
           </section>
 
@@ -1117,8 +1195,12 @@ export default function App() {
           </div>
 
           {/* Scheme */}
-          <section id="scheme" className="relative py-24 sm:py-28">
+          <section id="scheme" className="relative overflow-hidden py-24 sm:py-28">
             <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(900px_520px_at_50%_0%,rgba(79,124,255,0.08),transparent_68%)]" aria-hidden="true" />
+            <div className="section-orb-wrap" aria-hidden="true">
+              <div className="glow-orb glow-orb-a -right-32 top-[6%]" />
+              <div className="glow-orb glow-orb-b -left-40 top-[52%]" />
+            </div>
             <Container className="relative">
               <Reveal className="max-w-[820px]">
                 <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Core Scheme</p>
