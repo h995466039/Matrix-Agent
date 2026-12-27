@@ -107,6 +107,31 @@
     if (event.target === lightbox) lightbox.close()
   })
 
+  // On-demand demo video dialog
+  const demoDialog = document.getElementById('demoDialog')
+  const demoVideo = document.getElementById('demoVideo')
+  const demoClose = document.getElementById('demoClose')
+  document.querySelectorAll('.js-play-demo').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!demoDialog || !demoVideo) return
+      const source = demoVideo.querySelector('source[data-src]')
+      if (source && !source.getAttribute('src')) {
+        source.setAttribute('src', source.dataset.src || '')
+        demoVideo.load()
+      }
+      if (typeof demoDialog.showModal === 'function') demoDialog.showModal()
+      demoVideo.play().catch(() => {})
+    })
+  })
+  demoClose?.addEventListener('click', () => demoDialog?.close())
+  demoDialog?.addEventListener('click', (event) => {
+    if (event.target === demoDialog) demoDialog.close()
+  })
+  demoDialog?.addEventListener('close', () => {
+    demoVideo?.pause()
+    if (demoVideo) demoVideo.currentTime = 0
+  })
+
   // Copy buttons
   document.querySelectorAll('.copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
