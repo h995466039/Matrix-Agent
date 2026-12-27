@@ -4,20 +4,25 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-sm font-semibold transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint/60 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[11px] text-sm font-semibold transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint/50 [&_svg]:pointer-events-none [&_svg]:shrink-0',
   {
     variants: {
       variant: {
         default:
-          'bg-mint text-[#04211a] hover:bg-mint-bright shadow-[0_10px_32px_-12px_rgba(99,230,196,0.65)] hover:shadow-[0_16px_40px_-12px_rgba(99,230,196,0.8)]',
+          'bg-ink text-paper hover:bg-[#1f2c28] shadow-[0_10px_26px_-14px_rgba(16,21,19,0.75)]',
+        accent:
+          'bg-mint-bright text-ink border border-ink hover:bg-[#96f0dc] shadow-[0_10px_26px_-14px_rgba(16,21,19,0.5)]',
         outline:
-          'border border-line-strong bg-white/[0.03] text-ink hover:border-white/30 hover:bg-white/[0.07]',
-        ghost: 'text-muted hover:bg-white/[0.05] hover:text-ink',
+          'border border-ink/20 bg-transparent text-ink hover:border-ink/50 hover:bg-ink/[0.04]',
+        outlineLight:
+          'border border-white/20 bg-white/[0.03] text-paper hover:border-white/45 hover:bg-white/[0.08]',
+        light: 'bg-paper text-ink hover:bg-white',
+        ghost: 'text-muted hover:bg-ink/[0.05] hover:text-ink',
       },
       size: {
         default: 'h-10 px-4 py-2',
-        sm: 'h-9 rounded-[9px] px-3 text-[13px]',
-        lg: 'h-12 rounded-[11px] px-6 text-[15px]',
+        sm: 'h-9 rounded-[10px] px-3.5 text-[13px]',
+        lg: 'h-12 rounded-[12px] px-6 text-[15px]',
         icon: 'size-9',
       },
     },

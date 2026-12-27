@@ -8,7 +8,7 @@ export function TabsList({
   className,
   ...props
 }: React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>) {
-  return <TabsPrimitive.List className={cn('flex flex-col gap-1', className)} {...props} />
+  return <TabsPrimitive.List className={cn('flex flex-wrap items-center gap-2', className)} {...props} />
 }
 
 export function TabsTrigger({
@@ -18,9 +18,9 @@ export function TabsTrigger({
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        'group flex w-full items-center gap-3 rounded-xl border border-transparent px-3.5 py-3 text-left text-muted transition-all duration-200 outline-none',
-        'hover:bg-white/[0.035] hover:text-ink-2',
-        'data-[state=active]:border-mint/30 data-[state=active]:bg-surface data-[state=active]:text-ink data-[state=active]:shadow-[inset_3px_0_0_#63e6c4]',
+        'inline-flex items-center gap-2 rounded-full border border-line bg-card px-4 py-2 text-[13px] font-medium text-muted outline-none transition-all duration-200',
+        'hover:border-line-strong hover:text-ink',
+        'data-[state=active]:border-ink data-[state=active]:bg-ink data-[state=active]:text-paper',
         className,
       )}
       {...props}
