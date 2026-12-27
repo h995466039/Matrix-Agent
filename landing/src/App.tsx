@@ -345,7 +345,7 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
     >
       <Container className="flex h-[68px] items-center gap-6">
         <a href="#top" className="flex items-center gap-2.5">
-          <img src="assets/mark.svg" width={34} height={34} alt="" className="rounded-[9px]" />
+          <img src="assets/mark.svg" width={34} height={34} alt="" className="drop-shadow-[0_0_10px_rgba(91,160,255,0.35)]" />
           <span className="font-display text-[18px] font-bold tracking-[-0.02em] text-white">Matrix Agent</span>
         </a>
         <nav className="ml-auto hidden items-center gap-7 text-[14px] text-white/75 lg:flex" aria-label="主导航">
@@ -1311,7 +1311,7 @@ export default function App() {
                     width={78}
                     height={78}
                     alt=""
-                    className="logo-float rounded-[22px] shadow-[0_0_50px_-6px_rgba(79,124,255,0.65)]"
+                    className="logo-float drop-shadow-[0_0_28px_rgba(91,160,255,0.6)]"
                   />
                   <h1 className="hero-title-grad font-display text-[clamp(3.2rem,8.4vw,7rem)] font-bold leading-[1] tracking-[-0.055em]">
                     Matrix Agent
@@ -1460,7 +1460,7 @@ export default function App() {
           <Reveal y={18} scale={1}>
             <Container className="flex flex-col items-center gap-5 text-center">
               <a href="#top" className="flex items-center gap-2.5">
-                <img src="assets/mark.svg" width={28} height={28} alt="" className="rounded-lg" />
+                <img src="assets/mark.svg" width={30} height={30} alt="" className="drop-shadow-[0_0_8px_rgba(91,160,255,0.35)]" />
                 <span className="font-display text-[17px] font-bold tracking-[-0.02em] text-white">Matrix Agent</span>
               </a>
               <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] text-white/50">
