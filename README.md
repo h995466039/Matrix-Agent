@@ -11,12 +11,12 @@
 
 <p align="center">
   <a href="https://img.shields.io/badge/platform-Windows%20x64-4f7cff?style=flat-square"><img src="https://img.shields.io/badge/platform-Windows%20x64-4f7cff?style=flat-square" alt="Platform: Windows x64" /></a>
-  <a href="https://img.shields.io/badge/Tauri-2-6d5efc?style=flat-square"><img src="https://img.shields.io/badge/Tauri-2-6d5efc?style=flat-square" alt="Tauri 2" /></a>
+  <a href="https://img.shields.io/badge/Tauri-2-7b6cf5?style=flat-square"><img src="https://img.shields.io/badge/Tauri-2-7b6cf5?style=flat-square" alt="Tauri 2" /></a>
   <a href="https://img.shields.io/badge/Node.js-%E2%89%A524.9-339933?style=flat-square"><img src="https://img.shields.io/badge/Node.js-%E2%89%A524.9-339933?style=flat-square" alt="Node.js >= 24.9" /></a>
-  <a href="https://img.shields.io/badge/version-0.2.0%20candidate-c98b4a?style=flat-square"><img src="https://img.shields.io/badge/version-0.2.0%20candidate-c98b4a?style=flat-square" alt="Version 0.2.0 candidate" /></a>
+  <a href="https://img.shields.io/badge/version-0.2.0%20candidate-7b6cf5?style=flat-square"><img src="https://img.shields.io/badge/version-0.2.0%20candidate-7b6cf5?style=flat-square" alt="Version 0.2.0 candidate" /></a>
   <a href="https://github.com/h995466039/Matrix-Agent/actions/workflows/ci.yml"><img src="https://github.com/h995466039/Matrix-Agent/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="https://github.com/h995466039/Matrix-Agent/actions/workflows/desktop-release.yml"><img src="https://github.com/h995466039/Matrix-Agent/actions/workflows/desktop-release.yml/badge.svg?branch=main" alt="Desktop Release" /></a>
-  <a href="https://h995466039.github.io/Matrix-Agent/"><img src="https://img.shields.io/badge/%E4%BB%8B%E7%BB%8D%E9%A1%B5-online-ffc46b?style=flat-square" alt="介绍页 online" /></a>
+  <a href="https://h995466039.github.io/Matrix-Agent/"><img src="https://img.shields.io/badge/%E4%BB%8B%E7%BB%8D%E9%A1%B5-online-4f7cff?style=flat-square" alt="介绍页 online" /></a>
 </p>
 
 <p align="center">
@@ -290,4 +290,4 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 - [开发者发布素材与演示指引](docs/STUDIO_LAUNCH.zh-CN.md)
 - [完整联调规格](spec.md)
 
-设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/ 。介绍页源码在 `landing/`，基于 React、Tailwind CSS、Radix UI（shadcn/ui 风格组件）、Motion、Lucide 图标、Inter / Noto Sans SC / JetBrains Mono 字体，以及 Aceternity UI / Magic UI 的 MIT 开源组件模式（边框光束、跑马灯、聚光卡片）改编。徽标为暖金切面棱镜 SVG，首屏与 System One 主视觉为 AI 生成的原创背景图；页面包含平滑滚动、滚动进度条、视差、逐项渐显与弹窗/菜单过渡动效。本地预览：`npm ci --prefix landing && npm run dev --prefix landing`。
+设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/ 。介绍页源码在 `landing/`，基于 React、Tailwind CSS、Radix UI（shadcn/ui 风格组件）、Motion、Lucide 图标、Inter / Noto Sans SC / JetBrains Mono 字体，以及 Aceternity UI / Magic UI 的 MIT 开源组件模式（边框光束、跑马灯、聚光卡片）改编。徽标为极光色切面棱镜 SVG（白 → 青 → 蓝 → 紫渐变），首屏与 System One 主视觉为 AI 生成的原创背景图；页面包含平滑滚动、滚动进度条、视差、逐项渐显与弹窗/菜单过渡动效。本地预览：`npm ci --prefix landing && npm run dev --prefix landing`。
