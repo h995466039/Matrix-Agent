@@ -16,7 +16,7 @@ export function SpotlightCard({
   return (
     <Comp
       onPointerMove={onPointerMove}
-      className={cn('spotlight-card rounded-2xl border border-line bg-card', className)}
+      className={cn('spotlight-card rounded-2xl border border-line bg-panel', className)}
       {...props}
     >
       {children}

@@ -288,4 +288,4 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 - [开发者发布素材与演示指引](docs/STUDIO_LAUNCH.zh-CN.md)
 - [完整联调规格](spec.md)
 
-设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/ 。介绍页源码在 `landing/`，基于 React、Tailwind CSS、Radix UI（shadcn/ui 风格组件）、Motion、Lucide 图标，以及 Aceternity UI / Magic UI 的 MIT 开源组件模式（边框光束、跑马灯、聚光卡片）改编；本地预览：`npm ci --prefix landing && npm run dev --prefix landing`。
+设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/ 。介绍页源码在 `landing/`，基于 React、Tailwind CSS、Radix UI（shadcn/ui 风格组件）、Motion、Lucide 图标、Montserrat / IBM Plex Mono 字体，以及 Aceternity UI / Magic UI 的 MIT 开源组件模式（边框光束、跑马灯、聚光卡片）改编；首屏主视觉为 AI 生成的原创背景图；本地预览：`npm ci --prefix landing && npm run dev --prefix landing`。

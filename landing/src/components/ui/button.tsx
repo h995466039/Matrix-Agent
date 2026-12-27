@@ -4,25 +4,22 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[11px] text-sm font-semibold transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint/50 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-light/60 [&_svg]:pointer-events-none [&_svg]:shrink-0',
   {
     variants: {
       variant: {
         default:
-          'bg-ink text-paper hover:bg-[#1f2c28] shadow-[0_10px_26px_-14px_rgba(16,21,19,0.75)]',
-        accent:
-          'bg-mint-bright text-ink border border-ink hover:bg-[#96f0dc] shadow-[0_10px_26px_-14px_rgba(16,21,19,0.5)]',
+          'grad-blue text-white shadow-[0_10px_34px_-12px_rgba(79,124,255,0.75)] hover:brightness-110 hover:shadow-[0_14px_40px_-12px_rgba(79,124,255,0.9)]',
         outline:
-          'border border-ink/20 bg-transparent text-ink hover:border-ink/50 hover:bg-ink/[0.04]',
-        outlineLight:
-          'border border-white/20 bg-white/[0.03] text-paper hover:border-white/45 hover:bg-white/[0.08]',
-        light: 'bg-paper text-ink hover:bg-white',
-        ghost: 'text-muted hover:bg-ink/[0.05] hover:text-ink',
+          'border border-white/15 bg-white/[0.04] text-white hover:border-white/30 hover:bg-white/[0.09]',
+        glass:
+          'border border-white/14 bg-[#0b101c]/70 text-white backdrop-blur-md hover:border-white/30 hover:bg-[#111a2c]/80',
+        ghost: 'text-muted hover:bg-white/[0.06] hover:text-white',
       },
       size: {
-        default: 'h-10 px-4 py-2',
-        sm: 'h-9 rounded-[10px] px-3.5 text-[13px]',
-        lg: 'h-12 rounded-[12px] px-6 text-[15px]',
+        default: 'h-10 px-4.5 py-2',
+        sm: 'h-9 px-4 text-[13px]',
+        lg: 'h-12 px-6 text-[15px]',
         icon: 'size-9',
       },
     },
