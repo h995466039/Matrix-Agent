@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { MotionConfig, motion, useScroll, useTransform } from 'motion/react'
+import { AnimatePresence, motion, useScroll, useTransform } from 'motion/react'
 import {
   ArrowRight,
   ArrowUpRight,
@@ -149,21 +149,43 @@ function Reveal({
   children,
   className,
   delay = 0,
+  y = 30,
+  x = 0,
+  scale = 0.985,
 }: {
   children: ReactNode
   className?: string
   delay?: number
+  y?: number
+  x?: number
+  scale?: number
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 18 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: '-8% 0px' }}
-      transition={{ duration: 0.55, delay, ease: [0.22, 1, 0.36, 1] }}
+      initial={{ opacity: 0, y, x, scale }}
+      whileInView={{ opacity: 1, y: 0, x: 0, scale: 1 }}
+      viewport={{ once: true, amount: 0.06 }}
+      transition={{ duration: 0.75, delay, ease: [0.22, 1, 0.36, 1] }}
       className={className}
     >
       {children}
     </motion.div>
+  )
+}
+
+function Kicker({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <p className={cn('flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-[0.12em]', className)}>
+      <motion.span
+        className="h-px w-7 shrink-0 origin-left bg-current"
+        initial={{ scaleX: 0, opacity: 0 }}
+        whileInView={{ scaleX: 1, opacity: 0.85 }}
+        viewport={{ once: true, amount: 1 }}
+        transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+        aria-hidden="true"
+      />
+      {children}
+    </p>
   )
 }
 
@@ -186,7 +208,7 @@ function Tag({ children, className }: { children: ReactNode; className?: string 
 function CategoryHead({ tag, title, desc }: { tag: string; title: string; desc: string }) {
   return (
     <div className="mb-7">
-      <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-gold/90">{tag}</p>
+      <Kicker className="text-gold/90">{tag}</Kicker>
       <h3 className="mt-2 font-display text-[clamp(1.35rem,2.2vw,1.75rem)] font-semibold tracking-[-0.02em] text-white">{title}</h3>
       <p className="mt-1.5 max-w-[680px] text-[14px] leading-relaxed text-muted">{desc}</p>
     </div>
@@ -249,10 +271,6 @@ function DemoVideo({ className }: { className?: string }) {
   useEffect(() => {
     const video = ref.current
     if (!video) return
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      video.pause()
-      return
-    }
     video.play().catch(() => {})
     if (!('IntersectionObserver' in window)) return
     const observer = new IntersectionObserver(
@@ -282,20 +300,47 @@ function DemoVideo({ className }: { className?: string }) {
   )
 }
 
+const SECTION_IDS = ['scheme', 'system-one', 'workbench', 'workflow', 'tools', 'fit', 'start']
+
 function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
   const [open, setOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
+  const [active, setActive] = useState('')
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24)
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
+  useEffect(() => {
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const pos = window.scrollY + 150
+      let current = ''
+      for (const id of SECTION_IDS) {
+        const el = document.getElementById(id)
+        if (el && el.getBoundingClientRect().top + window.scrollY <= pos) current = id
+      }
+      setActive((prev) => (prev === current ? prev : current))
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    update()
+    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('resize', schedule)
+    return () => {
+      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [])
   return (
     <header
       className={cn(
         'fixed inset-x-0 top-0 z-50 transition-all duration-300',
-        scrolled ? 'border-b border-white/8 bg-[#080b14]/92 backdrop-blur-md' : 'bg-transparent',
+        scrolled ? 'border-b border-white/8 bg-[#080b14]/92 shadow-[0_18px_50px_-30px_rgba(0,0,0,0.9)] backdrop-blur-md' : 'border-b border-transparent bg-transparent',
       )}
     >
       <Container className="flex h-[68px] items-center gap-6">
@@ -305,7 +350,12 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
         </a>
         <nav className="ml-auto hidden items-center gap-7 text-[14px] text-white/75 lg:flex" aria-label="主导航">
           {NAV.map((item) => (
-            <a key={item.href} href={item.href} className="nav-link transition-colors hover:text-white">
+            <a
+              key={item.href}
+              href={item.href}
+              data-active={active === item.href.slice(1)}
+              className="nav-link transition-colors hover:text-white"
+            >
               {item.label}
             </a>
           ))}
@@ -338,41 +388,72 @@ function Navbar({ onPlayDemo }: { onPlayDemo: () => void }) {
             aria-label="打开导航"
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
-            className="grid size-9 place-items-center rounded-full border border-white/12 bg-white/[0.04] text-white lg:hidden"
+            className="grid size-9 place-items-center rounded-full border border-white/12 bg-white/[0.04] text-white transition-colors hover:border-white/30 lg:hidden"
           >
-            {open ? <X className="size-4" /> : <Menu className="size-4" />}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={open ? 'close' : 'menu'}
+                initial={{ rotate: -90, opacity: 0, scale: 0.5 }}
+                animate={{ rotate: 0, opacity: 1, scale: 1 }}
+                exit={{ rotate: 90, opacity: 0, scale: 0.5 }}
+                transition={{ duration: 0.18, ease: 'easeOut' }}
+                className="grid place-items-center"
+              >
+                {open ? <X className="size-4" /> : <Menu className="size-4" />}
+              </motion.span>
+            </AnimatePresence>
           </button>
         </div>
       </Container>
-      {open ? (
-        <div className="border-t border-white/8 bg-[#080b14]/97 lg:hidden">
-          <Container className="grid gap-1 py-3 text-sm text-white/80">
-            {NAV.map((item) => (
-              <a key={item.href} href={item.href} onClick={() => setOpen(false)} className="rounded-lg px-3 py-2.5 hover:bg-white/[0.06]">
-                {item.label}
-              </a>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false)
-                onPlayDemo()
-              }}
-              className="rounded-lg px-3 py-2.5 text-left hover:bg-white/[0.06]"
-            >
-              播放 16 秒演示
-            </button>
-            <a
-              href="https://github.com/h995466039/Matrix-Agent/releases"
-              target="_blank"
-              rel="noreferrer"
-              className="mt-1 rounded-full bg-blue px-3 py-2.5 text-center font-semibold text-white"
-            >
-              下载 Windows 版
-            </a>
-          </Container>
-        </div>
-      ) : null}
+      <AnimatePresence>
+        {open ? (
+          <motion.div
+            key="mobile-menu"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden lg:hidden"
+          >
+            <div className="border-t border-white/8 bg-[#080b14]/97">
+              <Container className="grid gap-1 py-3 text-sm text-white/80">
+                {NAV.map((item, i) => (
+                  <motion.a
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setOpen(false)}
+                    initial={{ opacity: 0, x: -14 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ duration: 0.3, delay: 0.05 + i * 0.035, ease: [0.22, 1, 0.36, 1] }}
+                    data-active={active === item.href.slice(1)}
+                    className="rounded-lg px-3 py-2.5 transition-colors hover:bg-white/[0.06] data-[active=true]:bg-blue/15 data-[active=true]:text-white"
+                  >
+                    {item.label}
+                  </motion.a>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    onPlayDemo()
+                  }}
+                  className="rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-white/[0.06]"
+                >
+                  播放 16 秒演示
+                </button>
+                <a
+                  href="https://github.com/h995466039/Matrix-Agent/releases"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 rounded-full bg-blue px-3 py-2.5 text-center font-semibold text-white transition-colors hover:bg-[#628cff]"
+                >
+                  下载 Windows 版
+                </a>
+              </Container>
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </header>
   )
 }
@@ -401,8 +482,15 @@ function SystemOneConsole() {
         <code className="min-w-0 border-0 bg-transparent p-0 font-mono text-[11px] leading-relaxed text-white/50 sm:truncate">space: matrix-relay · 3 repos · task: 修复 slugify 边界</code>
       </div>
       <div className="grid gap-2.5 px-4 py-4">
-        {rows.map((row) => (
-          <div key={row.name} className="rounded-xl border border-white/8 bg-white/[0.03] px-3 py-3">
+        {rows.map((row, i) => (
+          <motion.div
+            key={row.name}
+            initial={{ opacity: 0, y: 16 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.35 }}
+            transition={{ duration: 0.55, delay: 0.08 * i, ease: [0.22, 1, 0.36, 1] }}
+            className="rounded-xl border border-white/8 bg-white/[0.03] px-3 py-3"
+          >
             <div className="grid grid-cols-[52px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 sm:grid-cols-[52px_minmax(0,1fr)_auto]">
               <span className={cn('rounded-md border py-1 text-center font-mono text-[9.5px]', row.tag)}>{row.type}</span>
               <div className="min-w-0">
@@ -420,13 +508,19 @@ function SystemOneConsole() {
                 initial={{ width: 0 }}
                 whileInView={{ width: row.w }}
                 viewport={{ once: true, amount: 0.5 }}
-                transition={{ duration: 1.1, ease: [0.22, 1, 0.36, 1], delay: 0.15 }}
+                transition={{ duration: 1.1, ease: [0.22, 1, 0.36, 1], delay: 0.2 + 0.08 * i }}
               />
             </div>
-          </div>
+          </motion.div>
         ))}
       </div>
-      <div className="flex items-start gap-2.5 border-t border-white/8 bg-blue/[0.09] px-4 py-3.5">
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 0.4 }}
+        transition={{ duration: 0.55, delay: 0.42, ease: [0.22, 1, 0.36, 1] }}
+        className="flex items-start gap-2.5 border-t border-white/8 bg-blue/[0.09] px-4 py-3.5"
+      >
         <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-blue text-white">
           <Check className="size-3" strokeWidth={2.5} />
         </span>
@@ -436,7 +530,7 @@ function SystemOneConsole() {
             先向 matrix-relay 与 docs-site 派发只读分析；risk = 中风险，无需升级人工；分析和计划回报后再决定契约与写步骤。
           </small>
         </div>
-      </div>
+      </motion.div>
     </div>
   )
 }
@@ -572,7 +666,7 @@ function SchemeCard({
   delay?: number
 }) {
   return (
-    <Reveal delay={delay}>
+    <Reveal delay={delay} y={34} scale={0.97}>
       <SpotlightCard className="card-lift h-full overflow-hidden p-0">
         {preview}
         <div className="p-6 sm:p-7">
@@ -594,11 +688,21 @@ function SchemeCard({
 }
 
 function SystemOneHighlight() {
+  const artRef = useRef<HTMLDivElement>(null)
+  const { scrollYProgress } = useScroll({ target: artRef, offset: ['start end', 'end start'] })
+  const ribbonY = useTransform(scrollYProgress, [0, 1], ['-8%', '8%'])
+  const ribbonScale = useTransform(scrollYProgress, [0, 1], [1.03, 1.1])
   return (
-    <Reveal className="mt-12">
+    <Reveal className="mt-12" y={36} scale={0.99}>
       <div className="overflow-hidden rounded-3xl border border-white/8 bg-[#0e1422]">
-        <div className="relative overflow-hidden border-b border-white/8 bg-[linear-gradient(150deg,#0b1734_0%,#0a1022_55%,#080b15_100%)]">
-          <div className="systemone-bg" style={{ backgroundImage: 'url(assets/ribbon-art.webp)' }} aria-hidden="true" />
+        <div ref={artRef} className="relative overflow-hidden border-b border-white/8 bg-[linear-gradient(150deg,#0b1734_0%,#0a1022_55%,#080b15_100%)]">
+          <motion.div
+            className="pointer-events-none absolute inset-x-0 -bottom-[14%] -top-[14%]"
+            style={{ y: ribbonY, scale: ribbonScale }}
+            aria-hidden="true"
+          >
+            <div className="systemone-bg" style={{ backgroundImage: 'url(assets/ribbon-art.webp)' }} />
+          </motion.div>
           <div className="line-grid pointer-events-none absolute inset-0 opacity-50" aria-hidden="true" />
           <div className="pointer-events-none absolute -left-24 top-0 size-[360px] rounded-full bg-blue/20 blur-3xl" aria-hidden="true" />
           <Particles count={14} />
@@ -634,19 +738,25 @@ function SystemOneHighlight() {
           <p className="mt-3 max-w-[820px] text-[14px] leading-[1.8] text-muted">
             不是让 System One 写代码，也不是把判断交给一段自由文本。它只做原子判断，由协调员组合成计划、任务与派发；结果附带模型、概率和置信度并写入协调记录，低于阈值或涉及高风险时交回规则或人工。
           </p>
-          <div className="mt-6 grid gap-5 border-t border-white/8 pt-6 sm:grid-cols-3">
+          <div className="mt-6 grid grid-cols-1 gap-5 border-t border-white/8 pt-6 sm:grid-cols-3">
             {[
               ['任务分诊', '判断任务类型、优先级与是否需要拆解，决定先做只读分析、建计划还是先澄清。'],
               ['选仓与排序', '建议哪些成员仓库先参与分析、先推进哪个任务，不确定时回落为全部仓库评估。'],
               ['分发与升级', '给出下一步动作：派发只读分析 / 制定计划 / 澄清 / 转人工；低置信度交回规则或人工。'],
-            ].map(([title, text]) => (
-              <div key={title}>
+            ].map(([title, text], i) => (
+              <motion.div
+                key={title}
+                initial={{ opacity: 0, y: 18 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.4 }}
+                transition={{ duration: 0.55, delay: 0.1 + i * 0.09, ease: [0.22, 1, 0.36, 1] }}
+              >
                 <p className="flex items-center gap-2 font-display text-[15px] font-semibold text-white">
                   <span className="size-1.5 rounded-full bg-blue-light" />
                   {title}
                 </p>
                 <p className="mt-2 text-[12.5px] leading-[1.75] text-muted">{text}</p>
-              </div>
+              </motion.div>
             ))}
           </div>
         </div>
@@ -665,14 +775,14 @@ function WorkbenchSection({ onShot, onPlayDemo }: { onShot: (shot: Shot) => void
       </div>
       <Container className="relative">
         <Reveal className="max-w-[760px]">
-          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Interface</p>
+          <Kicker className="text-blue-light">Interface</Kicker>
           <SectionTitle className="mt-2">真实界面与 16 秒演示</SectionTitle>
           <p className="mt-4 text-[15.5px] leading-[1.8] text-muted">
             录屏与截图都来自真实应用，使用隔离的演示数据。点任意截图可放大查看。
           </p>
         </Reveal>
 
-        <Reveal className="mt-10">
+        <Reveal className="mt-10" y={38}>
           <div
             className="beam grid overflow-hidden rounded-2xl border border-white/8 bg-panel lg:grid-cols-[0.72fr_1.28fr]"
             style={{ ['--beam-color' as string]: '#4f7cff', ['--beam-color-2' as string]: '#5bd7ff', ['--beam-duration' as string]: '11s' }}
@@ -700,9 +810,9 @@ function WorkbenchSection({ onShot, onPlayDemo }: { onShot: (shot: Shot) => void
           </div>
         </Reveal>
 
-        <div className="mt-8 grid gap-5 md:grid-cols-2">
+        <div className="mt-8 grid grid-cols-1 gap-5 md:grid-cols-2">
           {SHOTS.map((shot, i) => (
-            <Reveal key={shot.id} delay={(i % 2) * 0.05}>
+            <Reveal key={shot.id} delay={(i % 2) * 0.09} y={34} scale={0.97}>
               <button
                 type="button"
                 onClick={() => onShot(shot)}
@@ -783,15 +893,15 @@ function ToolsSection() {
     <section id="tools" className="relative border-t border-white/8 bg-[#080b14] py-24 sm:py-28">
       <Container>
         <Reveal className="max-w-[760px]">
-          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-gold/90">Developer Experience</p>
+          <Kicker className="text-gold/90">Developer Experience</Kicker>
           <SectionTitle className="mt-2">干活要用的工具，也都在手边。</SectionTitle>
           <p className="mt-4 text-[15.5px] leading-[1.8] text-muted">
             协作空间、协调员和 Agent 会话需要的工具都在同一个桌面里，不用切到别的窗口。
           </p>
         </Reveal>
-        <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((item, i) => (
-            <Reveal key={item.title} delay={(i % 3) * 0.05}>
+            <Reveal key={item.title} delay={(i % 3) * 0.08} y={30} scale={0.97}>
               <SpotlightCard className="card-lift flex h-full flex-col p-6">
                 <div className="flex items-center justify-between">
                   <span className="grid size-10 place-items-center rounded-xl border border-white/10 bg-white/[0.04] text-blue-light">
@@ -821,7 +931,7 @@ function WorkflowSection() {
     <section id="workflow" className="relative border-t border-white/8 py-24 sm:py-28">
       <Container className="grid grid-cols-1 items-start gap-12 lg:grid-cols-[0.92fr_1.08fr] lg:gap-16">
         <Reveal>
-          <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Delivery Flow</p>
+          <Kicker className="text-blue-light">Delivery Flow</Kicker>
           <SectionTitle className="mt-2">
             从空间里的一个任务，
             <br />
@@ -831,9 +941,23 @@ function WorkflowSection() {
             System One 辅助判断，协调员编排计划与契约，多 Agent 在各自隔离 worktree 并行执行，最后用联合测试和门禁收口。
           </p>
           <ol className="relative mt-9 grid gap-7">
-            <span className="pointer-events-none absolute bottom-4 left-[17px] top-4 w-px bg-gradient-to-b from-blue-light via-indigo/40 to-transparent" aria-hidden="true" />
+            <motion.span
+              className="pointer-events-none absolute bottom-4 left-[17px] top-4 w-px origin-top bg-gradient-to-b from-blue-light via-indigo/40 to-transparent"
+              initial={{ scaleY: 0 }}
+              whileInView={{ scaleY: 1 }}
+              viewport={{ once: true, amount: 0.2 }}
+              transition={{ duration: 1.25, ease: [0.22, 1, 0.36, 1] }}
+              aria-hidden="true"
+            />
             {steps.map(([title, text], i) => (
-              <li key={title} className="relative grid grid-cols-[36px_1fr] items-start gap-4">
+              <motion.li
+                key={title}
+                initial={{ opacity: 0, x: -26 }}
+                whileInView={{ opacity: 1, x: 0 }}
+                viewport={{ once: true, amount: 0.5 }}
+                transition={{ duration: 0.6, delay: i * 0.07, ease: [0.22, 1, 0.36, 1] }}
+                className="relative grid grid-cols-[36px_1fr] items-start gap-4"
+              >
                 <span className={cn('relative z-10 grid size-9 place-items-center rounded-full border font-mono text-[11px] font-medium', i === 1 ? 'border-blue-light bg-blue text-white shadow-[0_0_24px_-4px_rgba(79,124,255,0.8)]' : 'border-white/15 bg-[#0c1220] text-white/65')}>
                   0{i + 1}
                 </span>
@@ -841,11 +965,11 @@ function WorkflowSection() {
                   <h3 className="mt-0.5 font-display text-[18px] font-semibold tracking-[-0.02em] text-white">{title}</h3>
                   <p className="mt-1.5 text-[14px] leading-[1.75] text-muted">{text}</p>
                 </div>
-              </li>
+              </motion.li>
             ))}
           </ol>
         </Reveal>
-        <Reveal delay={0.08} className="lg:sticky lg:top-24">
+        <Reveal delay={0.08} className="lg:sticky lg:top-24" y={36} x={18}>
           <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0e1524] shadow-[0_36px_90px_-45px_rgba(0,0,0,0.95)]">
             <div className="flex items-center justify-between gap-3 border-b border-white/8 bg-[linear-gradient(100deg,rgba(79,124,255,0.16),rgba(17,23,38,0))] px-5 py-4.5">
               <div>
@@ -925,9 +1049,9 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
   return (
     <>
       <section id="fit" className="relative border-t border-white/8 bg-[#080b14] py-24 sm:py-28">
-        <Container className="grid items-start gap-12 lg:grid-cols-[0.78fr_1.22fr] lg:gap-16">
+        <Container className="grid grid-cols-1 items-start gap-12 lg:grid-cols-[0.78fr_1.22fr] lg:gap-16">
           <Reveal>
-            <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-gold/90">Scope</p>
+            <Kicker className="text-gold/90">Scope</Kicker>
             <SectionTitle className="mt-2">
               它适合谁，
               <br />
@@ -940,8 +1064,8 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
               外部引擎、模型与 System One 服务按各自条款使用；OpenCode Go、HTTP 模型和 System One 调用会消耗对应账号额度或配额。
             </p>
           </Reveal>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <Reveal>
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <Reveal y={32} scale={0.97}>
               <SpotlightCard className="h-full border-blue-light/20 bg-[linear-gradient(180deg,rgba(79,124,255,0.12),rgba(15,21,34,0.6))] p-6">
                 <h3 className="mb-4 flex items-center gap-2 font-display text-[17px] font-semibold text-white">
                   <span className="grid size-6 place-items-center rounded-full bg-blue text-white">
@@ -958,7 +1082,7 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
                 </ul>
               </SpotlightCard>
             </Reveal>
-            <Reveal delay={0.06}>
+            <Reveal delay={0.1} y={32} scale={0.97}>
               <SpotlightCard className="h-full p-6">
                 <h3 className="mb-4 flex items-center gap-2 font-display text-[17px] font-semibold text-white/80">
                   <span className="grid size-6 place-items-center rounded-full border border-white/15 text-white/45">
@@ -982,9 +1106,9 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
       <section id="start" className="relative overflow-hidden border-t border-white/8 py-24 sm:py-28">
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(820px_500px_at_78%_30%,rgba(79,124,255,0.14),transparent_68%)]" aria-hidden="true" />
         <div className="line-grid pointer-events-none absolute inset-0 opacity-40" aria-hidden="true" />
-        <Container className="relative grid items-center gap-12 lg:grid-cols-2 lg:gap-16">
+        <Container className="relative grid grid-cols-1 items-center gap-12 lg:grid-cols-2 lg:gap-16">
           <Reveal>
-            <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Get Started</p>
+            <Kicker className="text-blue-light">Get Started</Kicker>
             <SectionTitle className="mt-2">
               下载就能用，
               <br />
@@ -1024,28 +1148,32 @@ function FitAndStart({ onPlayDemo }: { onPlayDemo: () => void }) {
               ))}
             </div>
           </Reveal>
-          <Reveal delay={0.08} className="grid gap-3.5">
-            <CodeBlock
-              id="cmd-source"
-              label="从源码运行"
-              lines={[
-                <span key="c" className="text-white/30"># Node.js &gt;= 24.9.0，支持 git worktree</span>,
-                'npm install',
-                'npm run setup',
-                <span key="s">npm start <span className="text-white/30">      # http://127.0.0.1:4080</span></span>,
-              ]}
-            />
-            <CodeBlock
-              id="cmd-build"
-              label="打包桌面版"
-              lines={[
-                <span key="c" className="text-white/30"># 需要稳定版 Rust 与 WebView2</span>,
-                <span key="p">npm run desktop:portable <span className="text-white/30">  # 便携 ZIP</span></span>,
-                <span key="b">npm run desktop:build <span className="text-white/30">     # NSIS 安装包</span></span>,
-                'node bin/matrix.mjs --help',
-              ]}
-            />
-          </Reveal>
+          <div className="grid grid-cols-1 gap-3.5">
+            <Reveal delay={0.08} x={26} y={16}>
+              <CodeBlock
+                id="cmd-source"
+                label="从源码运行"
+                lines={[
+                  <span key="c" className="text-white/30"># Node.js &gt;= 24.9.0，支持 git worktree</span>,
+                  'npm install',
+                  'npm run setup',
+                  <span key="s">npm start <span className="text-white/30">      # http://127.0.0.1:4080</span></span>,
+                ]}
+              />
+            </Reveal>
+            <Reveal delay={0.18} x={26} y={16}>
+              <CodeBlock
+                id="cmd-build"
+                label="打包桌面版"
+                lines={[
+                  <span key="c" className="text-white/30"># 需要稳定版 Rust 与 WebView2</span>,
+                  <span key="p">npm run desktop:portable <span className="text-white/30">  # 便携 ZIP</span></span>,
+                  <span key="b">npm run desktop:build <span className="text-white/30">     # NSIS 安装包</span></span>,
+                  'node bin/matrix.mjs --help',
+                ]}
+              />
+            </Reveal>
+          </div>
         </Container>
       </section>
     </>
@@ -1056,20 +1184,65 @@ export default function App() {
   const [demoOpen, setDemoOpen] = useState(false)
   const [shot, setShot] = useState<Shot | null>(null)
   const heroRef = useRef<HTMLElement>(null)
+  const scrollRaf = useRef(0)
   const { scrollYProgress } = useScroll()
   const { scrollYProgress: heroScroll } = useScroll({
     target: heroRef,
     offset: ['start start', 'end start'],
   })
-  const bgY = useTransform(heroScroll, [0, 1], ['0%', '14%'])
-  const contentY = useTransform(heroScroll, [0, 1], ['0%', '-12%'])
-  const contentOpacity = useTransform(heroScroll, [0, 0.88], [1, 0.15])
+  const bgY = useTransform(heroScroll, [0, 1], ['0%', '15%'])
+  const bgScale = useTransform(heroScroll, [0, 1], [1, 1.08])
+  const contentY = useTransform(heroScroll, [0, 1], ['0%', '-14%'])
+  const contentOpacity = useTransform(heroScroll, [0, 0.9], [1, 0.12])
+
+  // Silky eased anchor scrolling (independent of system reduced-motion settings).
+  useEffect(() => {
+    const cancel = () => {
+      if (scrollRaf.current) {
+        cancelAnimationFrame(scrollRaf.current)
+        scrollRaf.current = 0
+      }
+    }
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      const anchor = (event.target as Element | null)?.closest?.('a[href^="#"]') as HTMLAnchorElement | null
+      if (!anchor) return
+      const hash = anchor.getAttribute('href')
+      if (!hash || hash === '#') return
+      const el = hash === '#top' ? document.getElementById('top') : document.getElementById(hash.slice(1))
+      if (!el) return
+      event.preventDefault()
+      cancel()
+      const start = window.scrollY
+      const end = hash === '#top' ? 0 : Math.max(0, el.getBoundingClientRect().top + window.scrollY - 80)
+      const dist = end - start
+      history.replaceState(null, '', hash)
+      if (Math.abs(dist) < 4) return
+      const duration = Math.min(1200, Math.max(520, Math.abs(dist) * 0.5))
+      const started = performance.now()
+      const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+      const tick = (now: number) => {
+        const p = Math.min(1, (now - started) / duration)
+        window.scrollTo({ top: start + dist * ease(p), behavior: 'instant' as ScrollBehavior })
+        scrollRaf.current = p < 1 ? requestAnimationFrame(tick) : 0
+      }
+      scrollRaf.current = requestAnimationFrame(tick)
+    }
+    document.addEventListener('click', onClick)
+    window.addEventListener('wheel', cancel, { passive: true })
+    window.addEventListener('touchstart', cancel, { passive: true })
+    return () => {
+      cancel()
+      document.removeEventListener('click', onClick)
+      window.removeEventListener('wheel', cancel)
+      window.removeEventListener('touchstart', cancel)
+    }
+  }, [])
 
   return (
-    <MotionConfig reducedMotion="user">
       <div id="top" className="min-h-screen overflow-x-clip bg-bg text-white">
         <motion.div
-          className="fixed inset-x-0 top-0 z-[60] h-[2px] origin-left bg-gradient-to-r from-blue via-cyan to-mint"
+          className="fixed inset-x-0 top-0 z-[60] h-[2px] origin-left bg-gradient-to-r from-blue via-cyan to-mint shadow-[0_0_14px_rgba(91,215,255,0.85)]"
           style={{ scaleX: scrollYProgress }}
           aria-hidden="true"
         />
@@ -1086,7 +1259,7 @@ export default function App() {
               event.currentTarget.style.setProperty('--hy', `${((event.clientY - rect.top) / rect.height) * 100}%`)
             }}
           >
-            <motion.div className="absolute inset-0" style={{ y: bgY }} aria-hidden="true">
+            <motion.div className="absolute inset-0" style={{ y: bgY, scale: bgScale }} aria-hidden="true">
               <div className="hero-bg" style={{ backgroundImage: 'url(assets/hero-art.webp)' }} />
               <div className="hero-overlay" />
               <Particles count={24} />
@@ -1212,34 +1385,47 @@ export default function App() {
             </div>
             <Container className="relative">
               <Reveal className="max-w-[820px]">
-                <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-blue-light">Core Scheme</p>
+                <Kicker className="text-blue-light">Core Scheme</Kicker>
                 <SectionTitle className="mt-2">为多项目、多 Agent 协作而生</SectionTitle>
                 <p className="mt-4 text-[15.5px] leading-[1.85] text-muted">
                   让模型写代码已经是基础能力。真正麻烦的是：一个任务该叫哪些仓库参与、先做什么、接口怎么对、谁在哪个工作树里干、什么时候该停下来问人。Matrix Agent 把 System One 判断、协调员编排、任务分发和验收门放进同一套流程。
                 </p>
               </Reveal>
 
-              <Reveal className="mt-9">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-2 rounded-2xl border border-white/8 bg-[#0c1220]/70 px-4 py-3 font-mono text-[11px] text-white/55 sm:gap-x-3">
-                  {['任务进入空间', 'System One 判断', '协调员编排', '分发与隔离执行', '验收与交付'].map((step, i) => (
-                    <span key={step} className="flex items-center gap-2 sm:gap-3">
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-blue-light">0{i + 1}</span>
-                        {step}
-                      </span>
-                      {i < 4 ? <ArrowRight className="size-3 text-white/25" /> : null}
+              <motion.div
+                initial={{ opacity: 0, y: 24 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.4 }}
+                transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                className="mt-9 flex flex-wrap items-center gap-x-2 gap-y-2 rounded-2xl border border-white/8 bg-[#0c1220]/70 px-4 py-3 font-mono text-[11px] text-white/55 sm:gap-x-3"
+              >
+                {['任务进入空间', 'System One 判断', '协调员编排', '分发与隔离执行', '验收与交付'].map((step, i) => (
+                  <motion.span
+                    key={step}
+                    initial={{ opacity: 0, x: -12 }}
+                    whileInView={{ opacity: 1, x: 0 }}
+                    viewport={{ once: true, amount: 0.4 }}
+                    transition={{ duration: 0.45, delay: 0.1 + i * 0.06, ease: [0.22, 1, 0.36, 1] }}
+                    className="flex items-center gap-2 sm:gap-3"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="text-blue-light">0{i + 1}</span>
+                      {step}
                     </span>
-                  ))}
-                </div>
-              </Reveal>
+                    {i < 4 ? <ArrowRight className="size-3 text-white/25" /> : null}
+                  </motion.span>
+                ))}
+              </motion.div>
 
               <div className="mt-12">
-                <CategoryHead
-                  tag="CORE CAPABILITIES"
-                  title="协作空间、分发与验收"
-                  desc="多个仓库作为同一个任务的成员；判断落成计划与契约，任务分给 Agent 和隔离 worktree，最后用联合测试和门禁收口。"
-                />
-                <div className="grid gap-5 lg:grid-cols-2">
+                <Reveal y={24}>
+                  <CategoryHead
+                    tag="CORE CAPABILITIES"
+                    title="协作空间、分发与验收"
+                    desc="多个仓库作为同一个任务的成员；判断落成计划与契约，任务分给 Agent 和隔离 worktree，最后用联合测试和门禁收口。"
+                  />
+                </Reveal>
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                   <SchemeCard
                     preview={<SpacePreview />}
                     tag="MULTI-REPO SPACE"
@@ -1253,7 +1439,7 @@ export default function App() {
                     title="协调、分发与交付"
                     desc="协调员根据 System One 建议排计划、定契约、拆步骤，再按仓库把步骤分派给对应 Agent 会话或新启动的 worker。执行层用 Collab 的 Run / Task / Message / Dispatch / Worker / Gate 管理任务板和通信。"
                     points={['派发给已有会话或按任务启动新 worker', '收件箱支持等待语义，派发状态持久化', '交付修订保存 Diff、测试与决定记录，签收不合并']}
-                    delay={0.06}
+                    delay={0.1}
                   />
                 </div>
 
@@ -1271,25 +1457,27 @@ export default function App() {
         </main>
 
         <footer className="border-t border-white/8 bg-[#070a12] py-10">
-          <Container className="flex flex-col items-center gap-5 text-center">
-            <a href="#top" className="flex items-center gap-2.5">
-              <img src="assets/mark.svg" width={28} height={28} alt="" className="rounded-lg" />
-              <span className="font-display text-[17px] font-bold tracking-[-0.02em] text-white">Matrix Agent</span>
-            </a>
-            <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] text-white/50">
-              <a className="hover:text-white" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noreferrer">GitHub</a>
-              <a className="hover:text-white" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noreferrer">Releases</a>
-              <a className="hover:text-white" href="https://github.com/h995466039/Matrix-Agent/blob/main/README.md" target="_blank" rel="noreferrer">文档</a>
-              <a className="hover:text-white" href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_CLI.zh-CN.md" target="_blank" rel="noreferrer">CLI</a>
-              <a className="hover:text-white" href="#top">回到顶部 ↑</a>
-            </div>
-            <p className="max-w-[640px] text-[11.5px] leading-relaxed text-white/30">
-              Matrix Agent 0.2.0 候选版 · 本地运行 · 源码公开 · 外部引擎与模型自备 · 安装包默认未签名
-            </p>
-            <p className="font-mono text-[10px] leading-relaxed text-white/20">
-              Built with React · Tailwind CSS · Radix UI / shadcn-style components · Motion · Lucide · Magic UI / Aceternity UI inspired patterns (MIT)
-            </p>
-          </Container>
+          <Reveal y={18} scale={1}>
+            <Container className="flex flex-col items-center gap-5 text-center">
+              <a href="#top" className="flex items-center gap-2.5">
+                <img src="assets/mark.svg" width={28} height={28} alt="" className="rounded-lg" />
+                <span className="font-display text-[17px] font-bold tracking-[-0.02em] text-white">Matrix Agent</span>
+              </a>
+              <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[12.5px] text-white/50">
+                <a className="transition-colors hover:text-white" href="https://github.com/h995466039/Matrix-Agent" target="_blank" rel="noreferrer">GitHub</a>
+                <a className="transition-colors hover:text-white" href="https://github.com/h995466039/Matrix-Agent/releases" target="_blank" rel="noreferrer">Releases</a>
+                <a className="transition-colors hover:text-white" href="https://github.com/h995466039/Matrix-Agent/blob/main/README.md" target="_blank" rel="noreferrer">文档</a>
+                <a className="transition-colors hover:text-white" href="https://github.com/h995466039/Matrix-Agent/blob/main/docs/STUDIO_CLI.zh-CN.md" target="_blank" rel="noreferrer">CLI</a>
+                <a className="transition-colors hover:text-white" href="#top">回到顶部 ↑</a>
+              </div>
+              <p className="max-w-[640px] text-[11.5px] leading-relaxed text-white/30">
+                Matrix Agent 0.2.0 候选版 · 本地运行 · 源码公开 · 外部引擎与模型自备 · 安装包默认未签名
+              </p>
+              <p className="font-mono text-[10px] leading-relaxed text-white/20">
+                Built with React · Tailwind CSS · Radix UI / shadcn-style components · Motion · Lucide · Magic UI / Aceternity UI inspired patterns (MIT)
+              </p>
+            </Container>
+          </Reveal>
         </footer>
 
         <Dialog open={demoOpen} onOpenChange={setDemoOpen}>
@@ -1328,6 +1516,5 @@ export default function App() {
           </DialogContent>
         </Dialog>
       </div>
-    </MotionConfig>
   )
 }
