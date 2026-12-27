@@ -188,7 +188,8 @@ Windows 桌面（Tauri 2 / WebView2 / React 19）
 ├─ scripts/                 启动、构建、资源暂存、便携打包、Chromium 校验
 ├─ tests/                   CLI / UI / E2E / harness / 场景测试
 ├─ docs/                    产品、架构、接口、CLI、构建与验收文档
-├─ site/                    GitHub Pages 介绍页
+├─ landing/                 GitHub Pages 介绍页源码（React + Tailwind CSS + Radix UI / shadcn 风格组件）
+├─ site/                    README 与介绍页共用的截图、演示与字体资源
 └─ .github/workflows/       CI / Desktop Release / Deploy Landing Page
 ```
 
@@ -287,4 +288,4 @@ npm run test:acceptance  # HTTP + Playwright 验收（首次需安装 Chromium�
 - [开发者发布素材与演示指引](docs/STUDIO_LAUNCH.zh-CN.md)
 - [完整联调规格](spec.md)
 
-设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/
+设计与原型文档在 `docs/design/`。介绍页线上地址：https://h995466039.github.io/Matrix-Agent/ 。介绍页源码在 `landing/`，基于 React、Tailwind CSS、Radix UI（shadcn/ui 风格组件）、Motion、Lucide 图标，以及 Aceternity UI / Magic UI 的 MIT 开源组件模式（边框光束、跑马灯、聚光卡片）改编；本地预览：`npm ci --prefix landing && npm run dev --prefix landing`。

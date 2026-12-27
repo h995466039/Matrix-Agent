@@ -5,7 +5,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'site/**'
+      - 'landing/**'
+      - 'site/assets/**'
       - '.github/workflows/pages.yml'
 
 permissions:
@@ -38,6 +39,22 @@ jobs:
             echo "::notice title=GitHub Pages 未启用::当前仓库为私有且未开通 GitHub Pages。请将仓库设为公开或升级套餐，然后在 Settings → Pages 将 Source 设为 GitHub Actions。"
           fi
 
+      - name: Setup Node.js
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.9.0'
+          cache: npm
+          cache-dependency-path: landing/package-lock.json
+
+      - name: Install landing dependencies
+        if: steps.check.outputs.enabled == 'true'
+        run: npm ci --prefix landing
+
+      - name: Build landing page
+        if: steps.check.outputs.enabled == 'true'
+        run: npm run build --prefix landing
+
       - name: Configure Pages
         if: steps.check.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
@@ -46,7 +63,7 @@ jobs:
         if: steps.check.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: landing/dist
 
   deploy:
     needs: build
