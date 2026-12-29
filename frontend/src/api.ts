@@ -2130,6 +2130,57 @@ export interface OrcaImportAutomationCandidate {
   existingAutomationName?: string | null
 }
 
+export interface OrcaImportPluginContribution {
+  kind: string
+  name: string
+  detail?: string
+}
+
+export interface OrcaImportPluginMcpServer {
+  name: string
+  transport: 'stdio' | 'http'
+  command?: string | null
+  args: string[]
+  url?: string | null
+  envKeys: string[]
+}
+
+export interface OrcaImportPluginCandidate {
+  id: string
+  pluginKey: string
+  orcaPluginKey: string
+  name: string
+  version: string
+  publisher?: string | null
+  description?: string | null
+  execution?: string | null
+  hasCode: boolean
+  sourcePath: string
+  contributions: OrcaImportPluginContribution[]
+  mcpServers: OrcaImportPluginMcpServer[]
+  eligible: boolean
+  reason?: string | null
+  existingPluginId?: string | null
+  existingPluginName?: string | null
+}
+
+export interface OrcaImportSessionCandidate {
+  id: string
+  sourceKey: string
+  sourcePath: string
+  sessionId: string
+  title: string
+  provider?: string | null
+  workspacePath?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+  messageCount: number
+  importableMessageCount: number
+  eligible: boolean
+  reason?: string | null
+  existingConversationId?: string | null
+}
+
 export interface OrcaImportDetection {
   detected: boolean
   sources: {
@@ -2145,6 +2196,8 @@ export interface OrcaImportDetection {
   skills?: OrcaImportSkillCandidate[]
   bots?: OrcaImportBotCandidate[]
   automations?: OrcaImportAutomationCandidate[]
+  plugins?: OrcaImportPluginCandidate[]
+  sessions?: OrcaImportSessionCandidate[]
 }
 
 export type OrcaImportResultKind =
@@ -2155,6 +2208,8 @@ export type OrcaImportResultKind =
   | 'skill'
   | 'bot'
   | 'automation'
+  | 'plugin'
+  | 'session'
 
 export interface OrcaImportResultItem {
   kind: OrcaImportResultKind
@@ -2175,6 +2230,8 @@ export interface OrcaImportResultItem {
   skillId?: string | null
   botId?: string | null
   automationId?: string | null
+  pluginId?: string | null
+  conversationId?: string | null
 }
 
 export interface OrcaImportSelection {
@@ -2185,6 +2242,8 @@ export interface OrcaImportSelection {
   skills?: Array<{ id: string; name?: string }>
   bots?: Array<{ id: string; name?: string }>
   automations?: Array<{ id: string; name?: string }>
+  plugins?: Array<{ id: string; name?: string }>
+  sessions?: Array<{ id: string; name?: string }>
 }
 
 export interface OrcaImportResponse {

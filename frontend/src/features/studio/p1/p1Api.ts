@@ -906,6 +906,30 @@ export interface P1AutomationPrecheck {
   timeout?: number
 }
 
+export type P1AutomationSshEngine = 'shell' | 'opencode' | 'pi' | 'dsh'
+
+export interface P1AutomationSshConfig {
+  projectId: string
+  engine: P1AutomationSshEngine
+  worktreeId?: string | null
+  remotePath?: string | null
+  approval?: boolean
+  maxConcurrent?: number
+}
+
+export interface P1AutomationSshTask {
+  taskId: string
+  state: string
+  exitCode?: number | null
+  signal?: string | null
+  reason?: string | null
+  timedOut?: boolean
+  output?: string
+  truncated?: boolean
+  seq?: number
+  next?: number
+}
+
 export interface P1AutomationItem {
   id: string
   name: string
@@ -924,6 +948,7 @@ export interface P1AutomationItem {
   timeout: number
   reuse: boolean
   sessionPermission?: P1SessionPermissionMode | null
+  ssh?: P1AutomationSshConfig | null
   version: number
   nextRunAt: string | null
   nextRunTimes?: string[]
@@ -949,6 +974,7 @@ export interface P1CreateAutomationBody {
   timeout?: number
   reuse?: boolean
   sessionPermission?: P1SessionPermissionMode | null
+  ssh?: P1AutomationSshConfig | null
 }
 
 export interface P1AutomationRun {
@@ -966,6 +992,12 @@ export interface P1AutomationRun {
   turnId?: string | null
   reused?: boolean
   error?: string | null
+  sshTaskId?: string | null
+  sshTask?: P1AutomationSshTask | null
+  cancelRequestedAt?: string | null
+  approvalRequired?: boolean
+  approvalDecidedAt?: string | null
+  approvalReason?: string | null
   startedAt?: string | null
   endedAt?: string | null
   createdAt?: string
@@ -1013,6 +1045,34 @@ export function cancelStudioAutomationRetry(
     'POST',
     `/studio/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}/cancel-retry`,
     {},
+    idempotencyKey,
+  )
+}
+
+export function cancelStudioAutomationRun(
+  automationId: string,
+  runId: string,
+  body: { reason?: string } = {},
+  idempotencyKey?: string,
+): Promise<{ run: P1AutomationRun }> {
+  return writeRequest<{ run: P1AutomationRun }>(
+    'POST',
+    `/studio/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}/cancel`,
+    body,
+    idempotencyKey,
+  )
+}
+
+export function decideStudioAutomationRunApproval(
+  automationId: string,
+  runId: string,
+  body: { action: 'approve' | 'reject'; reason?: string },
+  idempotencyKey?: string,
+): Promise<{ run: P1AutomationRun }> {
+  return writeRequest<{ run: P1AutomationRun }>(
+    'POST',
+    `/studio/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}/approval`,
+    body,
     idempotencyKey,
   )
 }

@@ -32,6 +32,11 @@ import {
 } from './session-permission.js'
 import type { StudioService } from './service.js'
 import type { WorkConversationService } from '../work-conversation/service.js'
+import {
+  isStudioDaemonProcess,
+  StudioAutomationDaemonController,
+  type ResidentDaemonStatus,
+} from './automation-daemon.js'
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -114,6 +119,7 @@ CREATE TABLE IF NOT EXISTS studio_automations (
   retry_max INTEGER NOT NULL DEFAULT 0,
   retry_backoff_sec INTEGER NOT NULL DEFAULT 60,
   session_permission TEXT,
+  ssh_json TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   next_run_at TEXT,
   last_run_at TEXT,
@@ -146,6 +152,11 @@ CREATE TABLE IF NOT EXISTS studio_automation_runs (
   space_id TEXT,
   started_at TEXT NOT NULL,
   ended_at TEXT,
+  ssh_task_id TEXT,
+  cancel_requested_at TEXT,
+  approval_required INTEGER NOT NULL DEFAULT 0,
+  approval_decided_at TEXT,
+  approval_reason TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(automation_id, scheduled_at)
@@ -169,6 +180,12 @@ CREATE INDEX IF NOT EXISTS idx_studio_automation_runs_conversation ON studio_aut
     ['studio_automations', 'dtstart', 'TEXT'],
     ['studio_automation_runs', 'retry_attempt', 'INTEGER NOT NULL DEFAULT 0'],
     ['studio_automation_runs', 'retry_of_run_id', 'TEXT'],
+    ['studio_automations', 'ssh_json', 'TEXT'],
+    ['studio_automation_runs', 'ssh_task_id', 'TEXT'],
+    ['studio_automation_runs', 'cancel_requested_at', 'TEXT'],
+    ['studio_automation_runs', 'approval_required', 'INTEGER NOT NULL DEFAULT 0'],
+    ['studio_automation_runs', 'approval_decided_at', 'TEXT'],
+    ['studio_automation_runs', 'approval_reason', 'TEXT'],
   ]
   for (const [table, column, definition] of columns) {
     const existing = db
@@ -323,6 +340,73 @@ interface RunEventRow {
 
 type AutomationSchedule = 'weekdays' | 'daily' | 'weekly' | 'hourly' | 'manual' | 'custom'
 
+export type AutomationSshEngine = 'shell' | 'opencode' | 'pi' | 'dsh'
+
+interface AutomationSshConfigInput {
+  projectId: string
+  engine: AutomationSshEngine
+  worktreeId?: string | null
+  remotePath?: string | null
+  approval?: boolean
+  maxConcurrent?: number
+}
+
+interface AutomationSshConfig {
+  projectId: string
+  engine: AutomationSshEngine
+  worktreeId: string | null
+  remotePath: string | null
+  approval: boolean
+  maxConcurrent: number
+}
+
+interface WorkflowSshTaskSnapshot {
+  taskId: string
+  state: string
+  exitCode?: number | null
+  signal?: string | null
+  reason?: string | null
+  timedOut?: boolean
+  output?: string
+  truncated?: boolean
+  seq?: number
+  next?: number
+}
+
+/** Minimal SSH runtime surface used by scheduled automation runs. */
+export interface WorkflowSshRuntimePort {
+  getRemoteProject(projectId: string): {
+    projectId?: string
+    id?: string
+    hostId: string
+    name?: string
+    code?: string
+    enabled: boolean
+    remotePath?: string
+  }
+  getHost(hostId: string): {
+    hostId?: string
+    id?: string
+    name?: string
+    supported?: boolean
+    authSupported?: boolean
+  }
+  createTask(
+    projectId: string,
+    input: {
+      worktreeId?: string | null
+      remotePath?: string | null
+      engine: string
+      prompt?: string | null
+      args?: string[] | null
+      timeoutMs?: number
+      startedBy?: string
+    },
+  ): Promise<WorkflowSshTaskSnapshot>
+  getTask(taskId: string, after?: number): WorkflowSshTaskSnapshot
+  cancelTask(taskId: string): Promise<WorkflowSshTaskSnapshot>
+}
+
 interface PrecheckConfig {
   command?: string
   timeout?: number
@@ -361,6 +445,7 @@ interface AutomationRow {
   retry_max: number
   retry_backoff_sec: number
   session_permission: string | null
+  ssh_json: string | null
   version: number
   next_run_at: string | null
   last_run_at: string | null
@@ -391,6 +476,11 @@ interface AutomationRunRow {
   space_id: string | null
   started_at: string
   ended_at: string | null
+  ssh_task_id: string | null
+  cancel_requested_at: string | null
+  approval_required: number
+  approval_decided_at: string | null
+  approval_reason: string | null
   created_at: string
   updated_at: string
 }
@@ -415,6 +505,7 @@ interface AutomationItem {
   retryMax: number
   retryBackoffSec: number
   sessionPermission: StudioSessionPermissionMode | null
+  ssh: AutomationSshConfig | null
   version: number
   nextRunAt: string | null
   nextRunTimes: string[]
@@ -441,6 +532,12 @@ interface AutomationRunDetail {
   retryAttempt: number
   retryOfRunId: string | null
   error: string | null
+  sshTaskId: string | null
+  sshTask: WorkflowSshTaskSnapshot | null
+  cancelRequestedAt: string | null
+  approvalRequired: boolean
+  approvalDecidedAt: string | null
+  approvalReason: string | null
   startedAt: string
   endedAt: string | null
   steps: RunStep[]
@@ -467,6 +564,7 @@ interface NormalizedAutomation {
   retryMax: number
   retryBackoffSec: number
   sessionPermission: StudioSessionPermissionMode | null
+  ssh: AutomationSshConfig | null
 }
 
 // ---------------------------------------------------------------------------
@@ -733,6 +831,50 @@ function mapRunEventRow(row: RunEventRow): Record<string, unknown> {
   }
 }
 
+const SSH_ENGINES: readonly AutomationSshEngine[] = ['shell', 'opencode', 'pi', 'dsh']
+
+function parseAutomationSsh(raw: string | null): AutomationSshConfig | null {
+  if (!raw) return null
+  const parsed = parseJson<unknown>(raw, null)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const value = parsed as Record<string, unknown>
+  const projectId = typeof value.projectId === 'string' ? value.projectId.trim() : ''
+  const engine =
+    typeof value.engine === 'string' && SSH_ENGINES.includes(value.engine as AutomationSshEngine)
+      ? (value.engine as AutomationSshEngine)
+      : null
+  if (!projectId || !engine) return null
+  const worktreeId =
+    typeof value.worktreeId === 'string' && value.worktreeId.trim() ? value.worktreeId.trim() : null
+  const remotePath =
+    typeof value.remotePath === 'string' && value.remotePath.trim() ? value.remotePath.trim() : null
+  const approval = value.approval !== false
+  const rawMax = Number(value.maxConcurrent)
+  const maxConcurrent =
+    Number.isInteger(rawMax) && rawMax >= 1 && rawMax <= 10 ? rawMax : 1
+  return { projectId, engine, worktreeId, remotePath, approval, maxConcurrent }
+}
+
+function sshTaskSnapshot(
+  task: WorkflowSshTaskSnapshot | null | undefined,
+): WorkflowSshTaskSnapshot | null {
+  if (!task || typeof task.taskId !== 'string' || !task.taskId) return null
+  const output = typeof task.output === 'string' ? task.output : ''
+  const maxChars = 4000
+  return {
+    taskId: task.taskId,
+    state: typeof task.state === 'string' ? task.state : 'unknown',
+    exitCode: task.exitCode ?? null,
+    ...(task.signal ? { signal: task.signal } : {}),
+    reason: task.reason ?? null,
+    timedOut: Boolean(task.timedOut),
+    output: output.length > maxChars ? output.slice(output.length - maxChars) : output,
+    truncated: Boolean(task.truncated) || output.length > maxChars,
+    ...(typeof task.seq === 'number' ? { seq: task.seq } : {}),
+    ...(typeof task.next === 'number' ? { next: task.next } : {}),
+  }
+}
+
 function mapAutomationItem(row: AutomationRow): AutomationItem {
   const scheduleInput: NextRunInput = {
     schedule: row.schedule,
@@ -765,6 +907,7 @@ function mapAutomationItem(row: AutomationRow): AutomationItem {
     sessionPermission: isStudioSessionPermissionMode(row.session_permission)
       ? row.session_permission
       : null,
+    ssh: parseAutomationSsh(row.ssh_json ?? null),
     version: Number(row.version),
     nextRunAt: row.next_run_at,
     nextRunTimes: computeUpcomingRunTimes(scheduleInput),
@@ -774,7 +917,10 @@ function mapAutomationItem(row: AutomationRow): AutomationItem {
   }
 }
 
-function mapAutomationRunRow(row: AutomationRunRow): AutomationRunDetail {
+function mapAutomationRunRow(
+  row: AutomationRunRow,
+  sshTask: WorkflowSshTaskSnapshot | null = null,
+): AutomationRunDetail {
   return {
     runId: row.id,
     automationId: row.automation_id,
@@ -793,6 +939,12 @@ function mapAutomationRunRow(row: AutomationRunRow): AutomationRunDetail {
     retryAttempt: Number(row.retry_attempt ?? 0),
     retryOfRunId: row.retry_of_run_id ?? null,
     error: row.error,
+    sshTaskId: row.ssh_task_id ?? null,
+    sshTask: sshTaskSnapshot(sshTask),
+    cancelRequestedAt: row.cancel_requested_at ?? null,
+    approvalRequired: Number(row.approval_required ?? 0) === 1,
+    approvalDecidedAt: row.approval_decided_at ?? null,
+    approvalReason: row.approval_reason ?? null,
     startedAt: row.started_at,
     endedAt: row.ended_at,
     steps: [],
@@ -1488,6 +1640,17 @@ const automationSessionPermissionSchema = z
   .enum(['ask', 'accept_edits', 'approve_for_me', 'full_access'])
   .nullable()
 
+const automationSshSchema = z
+  .object({
+    projectId: z.string().trim().min(1).max(100),
+    engine: z.enum(['shell', 'opencode', 'pi', 'dsh']),
+    worktreeId: z.string().trim().max(500).nullable().optional(),
+    remotePath: z.string().trim().max(500).nullable().optional(),
+    approval: z.boolean().optional(),
+    maxConcurrent: z.coerce.number().int().min(1).max(10).optional(),
+  })
+  .strict()
+
 const createAutomationSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
@@ -1508,6 +1671,7 @@ const createAutomationSchema = z
     retryMax: z.coerce.number().int().min(0).max(5).optional(),
     retryBackoffSec: z.coerce.number().int().min(1).max(3600).optional(),
     sessionPermission: automationSessionPermissionSchema.optional(),
+    ssh: automationSshSchema.nullable().optional(),
   })
   .strict()
 
@@ -1532,12 +1696,31 @@ const updateAutomationSchema = z
     retryMax: z.coerce.number().int().min(0).max(5).optional(),
     retryBackoffSec: z.coerce.number().int().min(1).max(3600).optional(),
     sessionPermission: automationSessionPermissionSchema.optional(),
+    ssh: automationSshSchema.nullable().optional(),
   })
   .strict()
 
 const automationRuntimeUpdateSchema = z
   .object({
-    scheduleEnabled: z.boolean(),
+    scheduleEnabled: z.boolean().optional(),
+    residentDaemonEnabled: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.scheduleEnabled !== undefined || value.residentDaemonEnabled !== undefined,
+    { message: 'scheduleEnabled or residentDaemonEnabled is required' },
+  )
+
+const automationRunApprovalSchema = z
+  .object({
+    action: z.enum(['approve', 'reject']),
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict()
+
+const automationRunCancelSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(500).optional(),
   })
   .strict()
 
@@ -1565,10 +1748,14 @@ type ServiceDeps = {
   events: EventBus
   studio?: StudioService
   conversations?: WorkConversationService
+  sshRuntime?: WorkflowSshRuntimePort
 }
 
 export const STUDIO_RUNTIME_TICK_ENV = 'RELAY_STUDIO_RUNTIME_TICK_MS'
 export const STUDIO_AUTOMATION_SCHEDULER_SETTING = 'automation_scheduler_enabled'
+export const STUDIO_RESIDENT_DAEMON_SETTING = 'automation_resident_daemon_enabled'
+export const STUDIO_AUTOMATION_MISSED_GRACE_MINUTES = 720
+const AUTOMATION_MISSED_GRACE_EXTRA_MS = 120_000
 const RUNTIME_ADVANCE_INTERVAL_MS = 500
 const RUNTIME_SETTING_INTERVAL_MS = 5_000
 
@@ -1587,14 +1774,35 @@ export interface WorkflowRuntimeStatus {
   advanceTimerRunning: boolean
   pendingRetryTasks: number
   pendingRetryRuns: number
+  queuedRemoteRuns: number
+  activeRemoteRuns: number
+  recovery: { at: string; failedDispatches: number; synced: number } | null
+  residentDaemon: ResidentDaemonStatus | null
   note: string
 }
 
+/**
+ * The resident automation scheduler is enabled by default (Orca-style
+ * continuous host): rules fire while the backend/daemon runs unless the
+ * operator explicitly turns the setting off or pins an env interval.
+ */
 function readAutomationSchedulerSetting(db: RelayDatabase): boolean {
   try {
     const row = db
       .prepare('SELECT value FROM studio_settings WHERE key = ?')
       .get(STUDIO_AUTOMATION_SCHEDULER_SETTING) as { value?: unknown } | undefined
+    if (!row) return true
+    return row.value === '1' || row.value === 'true'
+  } catch {
+    return true
+  }
+}
+
+function readResidentDaemonSetting(db: RelayDatabase): boolean {
+  try {
+    const row = db
+      .prepare('SELECT value FROM studio_settings WHERE key = ?')
+      .get(STUDIO_RESIDENT_DAEMON_SETTING) as { value?: unknown } | undefined
     return row?.value === '1' || row?.value === 'true'
   } catch {
     return false
@@ -1664,6 +1872,7 @@ export class StudioWorkflowService {
   readonly events: EventBus
   private readonly studio?: StudioService
   private readonly conversations?: WorkConversationService
+  private readonly sshRuntime?: WorkflowSshRuntimePort
   private readonly runLocks = new Map<string, Promise<unknown>>()
   private readonly automationRunLocks = new Map<string, Promise<void>>()
   private readonly activePrechecks = new Set<string>()
@@ -1683,7 +1892,11 @@ export class StudioWorkflowService {
     advanceTimerRunning: false,
     pendingRetryTasks: 0,
     pendingRetryRuns: 0,
-    note: '定时规则默认不自动触发；设置 RELAY_STUDIO_RUNTIME_TICK_MS 为毫秒数并重启后端后，仅在应用运行期间触发。',
+    queuedRemoteRuns: 0,
+    activeRemoteRuns: 0,
+    recovery: null,
+    residentDaemon: null,
+    note: '定时自动调度默认常驻开启：后端运行期间按周期触发到期规则；可设置环境变量 RELAY_STUDIO_RUNTIME_TICK_MS 或页面开关覆盖。',
   }
 
   runtimeStatus(): WorkflowRuntimeStatus {
@@ -1702,7 +1915,31 @@ export class StudioWorkflowService {
     } catch {
       // Runtime status remains readable before the automation schema exists.
     }
-    return { ...this.runtime, pendingRetryTasks, pendingRetryRuns }
+    let queuedRemoteRuns = 0
+    let activeRemoteRuns = 0
+    try {
+      const queued = this.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM studio_automation_runs WHERE scheduler_kind = 'ssh' AND state = 'queued' AND ssh_task_id IS NULL",
+        )
+        .get() as { n?: number | bigint } | undefined
+      const active = this.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM studio_automation_runs WHERE scheduler_kind = 'ssh' AND ssh_task_id IS NOT NULL AND state IN ('running','dispatching')",
+        )
+        .get() as { n?: number | bigint } | undefined
+      queuedRemoteRuns = Number(queued?.n ?? 0)
+      activeRemoteRuns = Number(active?.n ?? 0)
+    } catch {
+      // Counts stay zero before the schema exists.
+    }
+    return {
+      ...this.runtime,
+      pendingRetryTasks,
+      pendingRetryRuns,
+      queuedRemoteRuns,
+      activeRemoteRuns,
+    }
   }
 
   updateRuntimeStatus(patch: Partial<WorkflowRuntimeStatus>): void {
@@ -1730,6 +1967,31 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     return readAutomationSchedulerSetting(this.db)
   }
 
+  setResidentDaemonSetting(enabled: boolean): boolean {
+    this.writeStudioSetting(STUDIO_RESIDENT_DAEMON_SETTING, enabled ? '1' : '0')
+    return enabled
+  }
+
+  residentDaemonSetting(): boolean {
+    return readResidentDaemonSetting(this.db)
+  }
+
+  private writeStudioSetting(key: string, value: string): void {
+    this.db.exec(`
+CREATE TABLE IF NOT EXISTS studio_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`)
+    this.db
+      .prepare(
+        `INSERT INTO studio_settings(key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(key, value, nowIso())
+  }
+
   constructor(deps: ServiceDeps | RelayDatabase, events?: EventBus) {
     if ('prepare' in deps) {
       if (!events) throw new Error('StudioWorkflowService requires an EventBus.')
@@ -1740,6 +2002,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       this.events = deps.events
       this.studio = deps.studio
       this.conversations = deps.conversations
+      this.sshRuntime = deps.sshRuntime
     }
     ensureStudioWorkflowSchema(this.db)
     seedStudioCatalog(this.db)
@@ -3691,6 +3954,88 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     return row
   }
 
+  private normalizeAutomationSsh(input: AutomationSshConfigInput): AutomationSshConfig {
+    if (!this.sshRuntime) {
+      throw new ApiError(
+        503,
+        'CAPABILITY_UNSUPPORTED',
+        'SSH 运行时未接入，无法配置 SSH 远程调度。',
+        'SSH runtime is not connected; remote SSH scheduling is unavailable.',
+      )
+    }
+    let project: ReturnType<WorkflowSshRuntimePort['getRemoteProject']>
+    try {
+      project = this.sshRuntime.getRemoteProject(input.projectId)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'RESOURCE_NOT_FOUND') {
+        throw validationError(
+          `SSH 调度引用的远程项目 ${input.projectId} 不存在。`,
+          `Remote project ${input.projectId} for SSH scheduling was not found.`,
+          { field: 'ssh.projectId' },
+        )
+      }
+      throw error
+    }
+    if (project.enabled === false) {
+      throw validationError(
+        `SSH 调度引用的远程项目 ${input.projectId} 已停用。`,
+        `Remote project ${input.projectId} for SSH scheduling is disabled.`,
+        { field: 'ssh.projectId' },
+      )
+    }
+    let host: ReturnType<WorkflowSshRuntimePort['getHost']>
+    try {
+      host = this.sshRuntime.getHost(project.hostId)
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'RESOURCE_NOT_FOUND') {
+        throw validationError(
+          `SSH 调度引用的远程项目对应的主机 ${project.hostId} 不存在。`,
+          `SSH host ${project.hostId} for the remote project was not found.`,
+          { field: 'ssh.projectId' },
+        )
+      }
+      throw error
+    }
+    if (host.supported === false || host.authSupported === false) {
+      throw validationError(
+        `SSH 主机 ${host.name ?? project.hostId} 的认证方式当前不受支持。`,
+        `SSH host ${host.name ?? project.hostId} uses an unsupported authentication mode.`,
+        { field: 'ssh.projectId' },
+      )
+    }
+    const rawWorktree = typeof input.worktreeId === 'string' ? input.worktreeId.trim() : ''
+    const rawRemote = typeof input.remotePath === 'string' ? input.remotePath.trim() : ''
+    if (rawWorktree && rawRemote) {
+      throw validationError(
+        'SSH 调度的 worktreeId 与 remotePath 只能提供一个。',
+        'SSH scheduling accepts either worktreeId or remotePath, not both.',
+        { field: 'ssh.worktreeId' },
+      )
+    }
+    if (/[\u0000-\u001f\u007f]/.test(rawWorktree) || /[\u0000-\u001f\u007f]/.test(rawRemote)) {
+      throw validationError(
+        'SSH 调度的远程路径不能包含控制字符。',
+        'SSH scheduling paths must not contain control characters.',
+        { field: rawWorktree ? 'ssh.worktreeId' : 'ssh.remotePath' },
+      )
+    }
+    if (rawRemote && !rawRemote.startsWith('/')) {
+      throw validationError(
+        'SSH 调度的 remotePath 必须是远程绝对路径（以 / 开头）。',
+        'The SSH scheduling remotePath must be an absolute remote POSIX path.',
+        { field: 'ssh.remotePath' },
+      )
+    }
+    return {
+      projectId: input.projectId,
+      engine: input.engine,
+      worktreeId: rawWorktree || null,
+      remotePath: rawRemote || null,
+      approval: input.approval !== false,
+      maxConcurrent: input.maxConcurrent ?? 1,
+    }
+  }
+
   private normalizeAutomation(
     input: {
       name: string
@@ -3711,6 +4056,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       retryMax: number
       retryBackoffSec: number
       sessionPermission: StudioSessionPermissionMode | null
+      ssh: AutomationSshConfigInput | null
     },
   ): NormalizedAutomation {
     if (!isValidTimeZone(input.timeZone)) {
@@ -3835,6 +4181,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       }
       sessionPermission = input.sessionPermission
     }
+    const ssh = input.ssh ? this.normalizeAutomationSsh(input.ssh) : null
     return {
       name: input.name,
       owner: { kind: input.owner.kind, id: input.owner.id, version: Number(input.owner.version) },
@@ -3854,6 +4201,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       retryMax,
       retryBackoffSec,
       sessionPermission,
+      ssh,
     }
   }
 
@@ -3888,6 +4236,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       retryMax: body.retryMax ?? 0,
       retryBackoffSec: body.retryBackoffSec ?? 60,
       sessionPermission: body.sessionPermission ?? null,
+      ssh: body.ssh ?? null,
     })
     const now = nowIso()
     const next = computeNextRunAt(normalized, new Date())
@@ -3897,8 +4246,8 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         `INSERT INTO studio_automations(
           id, name, owner_json, space_id, project_ids_json, instruction, schedule, at_time, weekday,
           rrule, dtstart, time_zone, enabled, precheck_json, timeout_sec, reuse, retry_max,
-          retry_backoff_sec, session_permission, version, next_run_at, last_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
+          retry_backoff_sec, session_permission, ssh_json, version, next_run_at, last_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -3920,6 +4269,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         normalized.retryMax,
         normalized.retryBackoffSec,
         normalized.sessionPermission,
+        normalized.ssh === null ? null : JSON.stringify(normalized.ssh),
         next,
         now,
         now,
@@ -4003,6 +4353,10 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           : isStudioSessionPermissionMode(row.session_permission)
             ? row.session_permission
             : null,
+      ssh:
+        body.ssh !== undefined
+          ? body.ssh
+          : parseAutomationSsh(row.ssh_json ?? null),
     }
     const normalized = this.normalizeAutomation(merged)
     const now = nowIso()
@@ -4015,7 +4369,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
            SET name = ?, owner_json = ?, space_id = ?, project_ids_json = ?, instruction = ?,
                schedule = ?, at_time = ?, weekday = ?, rrule = ?, dtstart = ?, time_zone = ?,
                enabled = ?, precheck_json = ?, timeout_sec = ?, reuse = ?, retry_max = ?,
-               retry_backoff_sec = ?, session_permission = ?, version = ?, next_run_at = ?, updated_at = ?
+               retry_backoff_sec = ?, session_permission = ?, ssh_json = ?, version = ?, next_run_at = ?, updated_at = ?
            WHERE id = ? AND version = ?`,
         )
         .run(
@@ -4037,6 +4391,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           normalized.retryMax,
           normalized.retryBackoffSec,
           normalized.sessionPermission,
+          normalized.ssh === null ? null : JSON.stringify(normalized.ssh),
           nextVersion,
           next,
           now,
@@ -4072,7 +4427,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     const activeRuns = this.db
       .prepare(
         `SELECT id, state FROM studio_automation_runs
-         WHERE automation_id = ? AND state IN ('queued','running','dispatching','retry_scheduled')
+         WHERE automation_id = ? AND state IN ('queued','running','dispatching','retry_scheduled','awaiting_approval')
          ORDER BY created_at ASC, rowid ASC`,
       )
       .all(automationId) as Array<{ id: string; state: string }>
@@ -4320,6 +4675,11 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       ended: boolean
       retryAttempt?: number
       retryOfRunId?: string | null
+      approvalRequired?: boolean
+      sshTaskId?: string | null
+      approvalDecidedAt?: string | null
+      approvalReason?: string | null
+      cancelRequestedAt?: string | null
     },
   ): AutomationRunRow {
     // Wall-clock execution start is separate from the simulated/scheduled
@@ -4331,8 +4691,9 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           id, automation_id, definition_version, trigger, scheduled_at, state, precheck_result_json,
           conversation_id, turn_id, input_id, scheduler_kind, scheduler_generation_id, preview, reused,
           retry_attempt, retry_of_run_id, error, owner_json, project_ids_json, space_id, started_at,
-          ended_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ended_at, ssh_task_id, cancel_requested_at, approval_required, approval_decided_at,
+          approval_reason, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.runId,
@@ -4357,6 +4718,11 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         automation.space_id,
         startedAt,
         input.ended ? startedAt : null,
+        input.sshTaskId ?? null,
+        input.cancelRequestedAt ?? null,
+        input.approvalRequired ? 1 : 0,
+        input.approvalDecidedAt ?? null,
+        input.approvalReason ?? null,
         input.clockIso,
         input.clockIso,
       )
@@ -4425,6 +4791,120 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         runId,
       )
     return this.requireAutomationRunRow(runId)
+  }
+
+  private async withAutomationRunLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.automationRunLocks.get(runId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    this.automationRunLocks.set(runId, current)
+    await previous.catch(() => undefined)
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.automationRunLocks.get(runId) === current) this.automationRunLocks.delete(runId)
+    }
+  }
+
+  private updateAutomationRunSsh(
+    runId: string,
+    input: {
+      state: string
+      error: string | null
+      precheckResult?: PrecheckResult | null
+      schedulerKind?: string | null
+      sshTaskId?: string | null
+      approvalRequired?: boolean
+      approvalDecidedAt?: string | null
+      approvalReason?: string | null
+      cancelRequestedAt?: string | null
+      clockIso: string
+      ended: boolean
+      clearApproval?: boolean
+    },
+  ): AutomationRunRow {
+    this.db
+      .prepare(
+        `UPDATE studio_automation_runs
+         SET state = ?, error = ?,
+             precheck_result_json = COALESCE(?, precheck_result_json),
+             scheduler_kind = COALESCE(?, scheduler_kind),
+             ssh_task_id = COALESCE(?, ssh_task_id),
+             approval_required = COALESCE(?, approval_required),
+             approval_decided_at = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, approval_decided_at) END,
+             approval_reason = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(?, approval_reason) END,
+             cancel_requested_at = COALESCE(?, cancel_requested_at),
+             ended_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        input.state,
+        input.error,
+        input.precheckResult === undefined
+          ? null
+          : input.precheckResult === null
+            ? null
+            : JSON.stringify(input.precheckResult),
+        input.schedulerKind ?? null,
+        input.sshTaskId ?? null,
+        input.approvalRequired === undefined ? null : input.approvalRequired ? 1 : 0,
+        input.clearApproval ? 1 : 0,
+        input.approvalDecidedAt ?? null,
+        input.clearApproval ? 1 : 0,
+        input.approvalReason ?? null,
+        input.cancelRequestedAt ?? null,
+        input.ended ? input.clockIso : null,
+        input.clockIso,
+        runId,
+      )
+    return this.requireAutomationRunRow(runId)
+  }
+
+  private sshTaskSummary(taskId: string | null): WorkflowSshTaskSnapshot | null {
+    if (!taskId) return null
+    if (this.sshRuntime) {
+      try {
+        return this.sshRuntime.getTask(taskId, 0)
+      } catch {
+        // Fall through to the persisted studio_ssh_tasks row.
+      }
+    }
+    try {
+      const row = this.db.prepare('SELECT * FROM studio_ssh_tasks WHERE id = ?').get(taskId) as
+        | {
+            id: string
+            state: string
+            exit_code: number | null
+            signal: string | null
+            reason: string | null
+            timed_out: number
+            output: string
+            seq: number
+            truncated: number
+          }
+        | undefined
+      if (!row) return null
+      return {
+        taskId: row.id,
+        state: row.state,
+        exitCode: row.exit_code,
+        signal: row.signal,
+        reason: row.reason,
+        timedOut: Boolean(row.timed_out),
+        output: row.output,
+        truncated: Boolean(row.truncated),
+        seq: Number(row.seq) || 0,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private mapRunDetail(row: AutomationRunRow): AutomationRunDetail {
+    return mapAutomationRunRow(row, this.sshTaskSummary(row.ssh_task_id))
   }
 
   private reserveAutomationRun(
@@ -4746,7 +5226,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         clockIso: opts.clockIso,
         ended: true,
       })
-      return { run: mapAutomationRunRow(row), created: true }
+      return { run: this.mapRunDetail(row), created: true }
     }
 
     const precheck = parseJson<PrecheckConfig | null>(automation.precheck_json, null)
@@ -4767,6 +5247,12 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       const passed =
         precheckResult.exitCode === 0 && !precheckResult.timedOut && !precheckResult.error
       if (!passed) {
+        if (reserved) {
+          const cancelledRun = this.requireAutomationRunRow(opts.runId)
+          if (cancelledRun.state === 'canceled' || cancelledRun.cancel_requested_at) {
+            return { run: this.mapRunDetail(cancelledRun), created: true }
+          }
+        }
         const fields = {
           state: 'precheck_failed',
           precheckResult,
@@ -4793,8 +5279,20 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         if (row.state === 'precheck_failed') {
           this.recordAutomationFailureAndRetry(row, opts.clockIso)
         }
-        return { run: mapAutomationRunRow(row), created: true }
+        return { run: this.mapRunDetail(row), created: true }
       }
+    }
+
+    if (reserved) {
+      const freshRun = this.requireAutomationRunRow(opts.runId)
+      if (freshRun.state === 'canceled' || freshRun.cancel_requested_at) {
+        return { run: this.mapRunDetail(freshRun), created: true }
+      }
+    }
+    const sshConfig = parseAutomationSsh(automation.ssh_json)
+    if (sshConfig) {
+      const sshRow = await this.executeSshAutomation(automation, sshConfig, opts, precheckResult)
+      return { run: this.mapRunDetail(sshRow), created: true }
     }
 
     let state = 'queued'
@@ -4954,7 +5452,194 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     if (row.state === 'failed') {
       this.recordAutomationFailureAndRetry(row, opts.clockIso)
     }
-    return { run: mapAutomationRunRow(row), created: true }
+    return { run: this.mapRunDetail(row), created: true }
+  }
+
+  private truncateRunError(message: string, maxChars = 1000): string {
+    const cleaned = message.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, ' ').trim()
+    return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars)}…` : cleaned
+  }
+
+  private sshTaskOutcome(task: WorkflowSshTaskSnapshot): { state: string; error: string | null } {
+    const state = typeof task.state === 'string' ? task.state : ''
+    if (state === 'completed') {
+      const exitCode = task.exitCode ?? 0
+      return exitCode === 0
+        ? { state: 'completed', error: null }
+        : { state: 'failed', error: `远程 SSH 任务失败（退出码 ${exitCode}）。` }
+    }
+    if (state === 'starting' || state === 'running') return { state: 'running', error: null }
+    if (state === 'canceled') return { state: 'canceled', error: task.reason || '远程 SSH 任务已取消。' }
+    if (state === 'closed') return { state: 'failed', error: task.reason || '远程 SSH 任务已关闭，未确认成功。' }
+    if (state === 'lost') return { state: 'unknown', error: task.reason || '远程 SSH 任务状态未知，需要人工核对。' }
+    if (state === 'failed') {
+      const detail = task.timedOut
+        ? task.reason || '远程 SSH 任务执行超时。'
+        : task.reason || `退出码 ${task.exitCode ?? 'unknown'}`
+      return { state: 'failed', error: `远程 SSH 任务失败：${detail}` }
+    }
+    return { state: 'failed', error: `远程 SSH 任务状态 ${state || 'unknown'} 未完成。` }
+  }
+
+  private countActiveSshRuns(projectId: string, excludeRunId: string): number {
+    const rows = this.db
+      .prepare(
+        `SELECT r.id, r.state, a.ssh_json
+         FROM studio_automation_runs r
+         JOIN studio_automations a ON a.id = r.automation_id
+         WHERE r.id != ? AND r.scheduler_kind = 'ssh' AND r.cancel_requested_at IS NULL
+           AND (r.state = 'running' OR r.state = 'dispatching')`,
+      )
+      .all(excludeRunId) as Array<{ id: string; state: string; ssh_json: string | null }>
+    let active = 0
+    for (const row of rows) {
+      const ssh = parseAutomationSsh(row.ssh_json)
+      if (ssh && ssh.projectId === projectId) active += 1
+    }
+    return active
+  }
+
+  private async dispatchSshAutomationRun(
+    automation: AutomationRow,
+    ssh: AutomationSshConfig,
+    runId: string,
+    opts: {
+      trigger: string
+      scheduledAt: string
+      clock: Date
+      clockIso: string
+      updateNextRunAt: boolean
+      updateTimestamps: boolean
+      precheckResult: PrecheckResult | null
+    },
+  ): Promise<AutomationRunRow> {
+    const fresh = this.requireAutomationRunRow(runId)
+    if (fresh.state === 'canceled' || fresh.cancel_requested_at) return fresh
+    const fail = (message: string): AutomationRunRow => {
+      const failed = this.updateAutomationRunSsh(runId, {
+        state: 'failed',
+        error: this.truncateRunError(message),
+        precheckResult: opts.precheckResult,
+        schedulerKind: 'ssh',
+        clockIso: opts.clockIso,
+        ended: true,
+        clearApproval: true,
+      })
+      if (opts.updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+      this.recordAutomationFailureAndRetry(failed, opts.clockIso)
+      return failed
+    }
+    if (!this.sshRuntime) return fail('SSH 运行时未接入，远程任务未启动。')
+    const active = this.countActiveSshRuns(ssh.projectId, runId)
+    if (active >= ssh.maxConcurrent) {
+      const queued = this.updateAutomationRunSsh(runId, {
+        state: 'queued',
+        error: null,
+        precheckResult: opts.precheckResult,
+        schedulerKind: 'ssh',
+        clockIso: opts.clockIso,
+        ended: false,
+      })
+      if (opts.updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+      return queued
+    }
+    this.updateAutomationRunSsh(runId, {
+      state: 'dispatching',
+      error: null,
+      precheckResult: opts.precheckResult,
+      schedulerKind: 'ssh',
+      clockIso: opts.clockIso,
+      ended: false,
+    })
+    let task: WorkflowSshTaskSnapshot
+    try {
+      const timeoutMs = Math.min(600_000, Math.max(100, Number(automation.timeout_sec || 60) * 1000))
+      task = await this.sshRuntime.createTask(ssh.projectId, {
+        engine: ssh.engine,
+        prompt: automation.instruction,
+        worktreeId: ssh.worktreeId,
+        remotePath: ssh.remotePath,
+        timeoutMs,
+        startedBy: `automation:${automation.id}`,
+      })
+    } catch (error) {
+      return fail(`启动远程 SSH 任务失败：${errorMessage(error)}`)
+    }
+    const afterCreate = this.requireAutomationRunRow(runId)
+    if (afterCreate.cancel_requested_at || afterCreate.state === 'canceled') {
+      try {
+        await this.sshRuntime.cancelTask(task.taskId)
+      } catch {
+        // The task may already have finished while cancellation raced createTask.
+      }
+      return this.updateAutomationRunSsh(runId, {
+        state: 'canceled',
+        error: afterCreate.error || '用户已取消本次运行（远程任务已立即取消）。',
+        precheckResult: opts.precheckResult,
+        schedulerKind: 'ssh',
+        sshTaskId: task.taskId,
+        clockIso: opts.clockIso,
+        ended: true,
+      })
+    }
+    const outcome = this.sshTaskOutcome(task)
+    const terminal = ['completed', 'failed', 'canceled', 'unknown'].includes(outcome.state)
+    const row = this.updateAutomationRunSsh(runId, {
+      state: outcome.state,
+      error: outcome.error === null ? null : this.truncateRunError(outcome.error),
+      precheckResult: opts.precheckResult,
+      schedulerKind: 'ssh',
+      sshTaskId: task.taskId,
+      clockIso: opts.clockIso,
+      ended: terminal,
+    })
+    if (opts.updateTimestamps) this.updateAutomationAfterFormal(automation, opts)
+    if (outcome.state === 'failed') this.recordAutomationFailureAndRetry(row, opts.clockIso)
+    return row
+  }
+
+  private async executeSshAutomation(
+    automation: AutomationRow,
+    ssh: AutomationSshConfig,
+    opts: {
+      runId: string
+      trigger: string
+      scheduledAt: string
+      clock: Date
+      clockIso: string
+      updateNextRunAt: boolean
+      updateTimestamps?: boolean
+      reserved?: boolean
+    },
+    precheckResult: PrecheckResult | null,
+  ): Promise<AutomationRunRow> {
+    const fresh = opts.reserved ? this.requireAutomationRunRow(opts.runId) : null
+    if (fresh && (fresh.state === 'canceled' || fresh.cancel_requested_at)) return fresh
+    if (ssh.approval && opts.trigger !== 'manual') {
+      const row = this.updateAutomationRunSsh(opts.runId, {
+        state: 'awaiting_approval',
+        error: null,
+        precheckResult,
+        schedulerKind: 'ssh',
+        approvalRequired: true,
+        clockIso: opts.clockIso,
+        ended: false,
+        clearApproval: true,
+      })
+      if (opts.updateTimestamps !== false) this.updateAutomationAfterFormal(automation, opts)
+      return row
+    }
+    return this.withAutomationRunLock(opts.runId, () =>
+      this.dispatchSshAutomationRun(automation, ssh, opts.runId, {
+        trigger: opts.trigger,
+        scheduledAt: opts.scheduledAt,
+        clock: opts.clock,
+        clockIso: opts.clockIso,
+        updateNextRunAt: opts.updateNextRunAt,
+        updateTimestamps: opts.updateTimestamps !== false,
+        precheckResult,
+      }),
+    )
   }
 
   private async stopTimedOutAutomationRunWork(
@@ -5066,6 +5751,19 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           }
         }
       }
+    } else if (row.scheduler_kind === 'ssh' && row.ssh_task_id) {
+      if (!this.sshRuntime) {
+        notes.push('SSH 运行时未接入，未能取消远程任务。')
+      } else {
+        try {
+          const task = await this.sshRuntime.cancelTask(row.ssh_task_id)
+          notes.push(`已请求取消远程 SSH 任务 ${row.ssh_task_id}（当前状态：${task.state}）。`)
+        } catch (caught) {
+          notes.push(`取消远程 SSH 任务失败：${errorMessage(caught)}`)
+        }
+      }
+    } else if (row.scheduler_kind === 'ssh') {
+      notes.push('远程任务尚未启动，已阻止派发。')
     } else {
       notes.push('缺少可停止的调度关联标识，底层执行结果需人工核对。')
     }
@@ -5098,7 +5796,10 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     if (row.state === 'dispatching' && this.activePrechecks.has(row.id)) return row
     let nextState = row.state
     let nextError = row.error
-    if (row.state === 'dispatching' && !row.scheduler_kind) {
+    if (row.cancel_requested_at && ['queued', 'running', 'dispatching'].includes(row.state)) {
+      nextState = 'canceled'
+      nextError = row.error || '用户已取消本次运行。'
+    } else if (row.state === 'dispatching' && !row.scheduler_kind) {
       const started = Date.parse(row.started_at)
       if (Number.isFinite(started) && Date.now() - started > 60_000) {
         nextState = 'failed'
@@ -5204,12 +5905,38 @@ CREATE TABLE IF NOT EXISTS studio_settings (
             ? '生成在服务重启或中断后结束，需要重新发起。'
             : extractGenerationError(generation.error_json)
       }
+    } else if (row.scheduler_kind === 'ssh') {
+      if (!row.ssh_task_id) {
+        if (row.state === 'queued') {
+          nextState = 'queued'
+        } else {
+          nextState = 'failed'
+          nextError = '远程 SSH 任务尚未启动且没有排队记录。'
+        }
+      } else {
+        const task = this.sshTaskSummary(row.ssh_task_id)
+        if (!task) {
+          nextState = 'failed'
+          nextError = `远程 SSH 任务 ${row.ssh_task_id} 记录不存在。`
+        } else {
+          const outcome = this.sshTaskOutcome(task)
+          if (outcome.state === 'running' && row.state === 'queued') {
+            nextState = 'queued'
+          } else {
+            nextState = outcome.state
+            nextError = outcome.error
+          }
+        }
+      }
     } else {
       nextState = 'failed'
       nextError = '自动化运行缺少受控调度器关联标识，无法确认结果。'
     }
 
-    if (['queued', 'running', 'dispatching'].includes(nextState)) {
+    if (
+      ['queued', 'running', 'dispatching'].includes(nextState) &&
+      !(nextState === 'queued' && row.scheduler_kind === 'ssh' && !row.ssh_task_id)
+    ) {
       const automation = this.db
         .prepare('SELECT timeout_sec FROM studio_automations WHERE id = ?')
         .get(row.automation_id) as { timeout_sec: number | bigint } | undefined
@@ -5301,7 +6028,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     }
     if (existing) {
       const synced = await this.syncAutomationRunRow(existing)
-      return mapAutomationRunRow(synced)
+      return this.mapRunDetail(synced)
     }
     let reserved = false
     const runId = makeId('AR')
@@ -5317,7 +6044,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       } catch (caught) {
         if (isUniqueConstraintError(caught)) {
           const raced = this.findAutomationRunBySchedule(automationId, scheduledAt)
-          if (raced) return mapAutomationRunRow(await this.syncAutomationRunRow(raced))
+          if (raced) return this.mapRunDetail(await this.syncAutomationRunRow(raced))
         }
         throw caught
       }
@@ -5341,7 +6068,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     } catch (caught) {
       if (isUniqueConstraintError(caught)) {
         const raced = this.findAutomationRunBySchedule(automationId, scheduledAt)
-        if (raced) return mapAutomationRunRow(await this.syncAutomationRunRow(raced))
+        if (raced) return this.mapRunDetail(await this.syncAutomationRunRow(raced))
       }
       throw caught
     }
@@ -5379,7 +6106,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       }
     }
     return {
-      items: items.map((item) => mapAutomationRunRow(this.requireAutomationRunRow(item.id))),
+      items: items.map((item) => this.mapRunDetail(this.requireAutomationRunRow(item.id))),
       nextCursor,
     }
   }
@@ -5388,7 +6115,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     this.requireAutomationRow(automationId)
     const row = this.requireAutomationRunRow(runId)
     if (row.automation_id !== automationId) throw notFound('定时任务运行', runId)
-    return mapAutomationRunRow(await this.syncAutomationRunRow(row))
+    return this.mapRunDetail(await this.syncAutomationRunRow(row))
   }
 
   cancelAutomationRetry(
@@ -5427,7 +6154,162 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         )
       }
     }
-    return { run: mapAutomationRunRow(this.requireAutomationRunRow(runId)) }
+    return { run: this.mapRunDetail(this.requireAutomationRunRow(runId)) }
+  }
+
+  async approveAutomationRun(
+    automationId: string,
+    runId: string,
+    body: z.infer<typeof automationRunApprovalSchema>,
+  ): Promise<{ run: AutomationRunDetail }> {
+    this.requireAutomationRow(automationId)
+    const initial = this.requireAutomationRunRow(runId)
+    if (initial.automation_id !== automationId) throw notFound('定时任务运行', runId)
+    return this.withAutomationRunLock(runId, async () => {
+      const row = this.requireAutomationRunRow(runId)
+      if (row.automation_id !== automationId) throw notFound('定时任务运行', runId)
+      if (row.state !== 'awaiting_approval') {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '只有等待人工批准的远程运行可以审批。',
+          'Only a remote run awaiting approval can be approved or rejected.',
+          { runId, state: row.state },
+        )
+      }
+      const automation = this.requireAutomationRow(automationId)
+      const now = nowIso()
+      const reason =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 500)
+          : null
+      if (body.action === 'reject') {
+        const rejected = this.updateAutomationRunSsh(runId, {
+          state: 'canceled',
+          error: reason ? `审批被拒绝：${reason}` : '审批被拒绝，未启动远程任务。',
+          approvalDecidedAt: now,
+          approvalReason: reason ?? 'rejected',
+          clockIso: now,
+          ended: true,
+        })
+        this.emitRunUpdated(runId, 1, rejected.state, rejected.conversation_id, { automationId })
+        return { run: this.mapRunDetail(rejected) }
+      }
+      if (!Boolean(automation.enabled)) {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          '定时任务已停用，不能批准远程运行；请先启用任务或拒绝本次运行。',
+          'The automation is disabled; enable it or reject this run before approving.',
+          { automationId, runId },
+        )
+      }
+      const approved = this.updateAutomationRunSsh(runId, {
+        state: 'dispatching',
+        error: null,
+        approvalDecidedAt: now,
+        approvalReason: reason ?? 'approved',
+        clockIso: now,
+        ended: false,
+      })
+      const ssh = parseAutomationSsh(automation.ssh_json)
+      if (!ssh) {
+        const failed = this.updateAutomationRunSsh(runId, {
+          state: 'failed',
+          error: '定时任务缺少 SSH 调度配置，无法派发远程任务。',
+          clockIso: now,
+          ended: true,
+        })
+        this.emitRunUpdated(runId, 1, failed.state, failed.conversation_id, { automationId })
+        return { run: this.mapRunDetail(failed) }
+      }
+      const precheckResult = parseJson<PrecheckResult | null>(approved.precheck_result_json, null)
+      const rowAfter = await this.dispatchSshAutomationRun(automation, ssh, runId, {
+        trigger: approved.trigger,
+        scheduledAt: approved.scheduled_at,
+        clock: new Date(now),
+        clockIso: now,
+        updateNextRunAt: false,
+        updateTimestamps: false,
+        precheckResult,
+      })
+      this.emitRunUpdated(runId, 2, rowAfter.state, rowAfter.conversation_id, { automationId })
+      return { run: this.mapRunDetail(rowAfter) }
+    })
+  }
+
+  async cancelAutomationRun(
+    automationId: string,
+    runId: string,
+    body: z.infer<typeof automationRunCancelSchema> = {},
+  ): Promise<{ run: AutomationRunDetail }> {
+    this.requireAutomationRow(automationId)
+    const initial = this.requireAutomationRunRow(runId)
+    if (initial.automation_id !== automationId) throw notFound('定时任务运行', runId)
+    return this.withAutomationRunLock(runId, async () => {
+      const row = this.requireAutomationRunRow(runId)
+      if (row.automation_id !== automationId) throw notFound('定时任务运行', runId)
+      if (row.state === 'canceled') return { run: this.mapRunDetail(row) }
+      const now = nowIso()
+      const rawReason =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 500)
+          : '用户已取消本次运行。'
+      if (row.state === 'retry_scheduled') {
+        const result = this.db
+          .prepare(
+            `UPDATE studio_automation_runs
+             SET state = 'canceled', error = ?, cancel_requested_at = ?, ended_at = COALESCE(ended_at, ?), updated_at = ?
+             WHERE id = ? AND state = 'retry_scheduled'`,
+          )
+          .run(rawReason, now, now, now, runId)
+        if (Number(result.changes) !== 1) {
+          const current = this.requireAutomationRunRow(runId)
+          if (current.state !== 'canceled') {
+            throw new ApiError(
+              409,
+              'INVALID_STATE_TRANSITION',
+              '该运行状态已变化，请刷新运行记录后重试。',
+              'The run state changed. Refresh and try again.',
+              { runId, state: current.state },
+            )
+          }
+        }
+        this.emitRunUpdated(runId, 1, 'canceled', row.conversation_id, { automationId })
+        return { run: this.mapRunDetail(this.requireAutomationRunRow(runId)) }
+      }
+      const activeStates = ['awaiting_approval', 'dispatching', 'queued', 'running']
+      if (!activeStates.includes(row.state)) {
+        throw new ApiError(
+          409,
+          'INVALID_STATE_TRANSITION',
+          `运行已处于终态 ${row.state}，不能取消。`,
+          `The run is already terminal (${row.state}) and cannot be canceled.`,
+          { runId, state: row.state },
+        )
+      }
+      const pendingError = `已请求取消：${rawReason}`
+      this.db
+        .prepare(
+          `UPDATE studio_automation_runs
+           SET cancel_requested_at = ?, error = ?, updated_at = ?
+           WHERE id = ? AND state IN ('awaiting_approval','dispatching','queued','running')`,
+        )
+        .run(now, pendingError, now, runId)
+      const stopNote = await this.stopTimedOutAutomationRunWork(row, rawReason)
+      const finalNow = nowIso()
+      const finalError = this.truncateRunError(stopNote ? `${pendingError} ${stopNote}` : pendingError)
+      this.db
+        .prepare(
+          `UPDATE studio_automation_runs
+           SET state = 'canceled', error = ?, ended_at = COALESCE(ended_at, ?),
+               cancel_requested_at = COALESCE(cancel_requested_at, ?), updated_at = ?
+           WHERE id = ? AND state IN ('awaiting_approval','dispatching','queued','running')`,
+        )
+        .run(finalError, finalNow, finalNow, finalNow, runId)
+      this.emitRunUpdated(runId, 1, 'canceled', row.conversation_id, { automationId })
+      return { run: this.mapRunDetail(this.requireAutomationRunRow(runId)) }
+    })
   }
 
   private enqueueRuntime<T>(task: () => Promise<T>): Promise<T> {
@@ -5449,6 +6331,95 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       const current = this.requireAutomationRunRow(pending.id)
       await this.syncAutomationRunRow(current)
     }
+    // Dispatch queued SSH runs (FIFO) while each remote project's concurrency
+    // budget allows; slots freed by completed/failed runs are reused here.
+    const queuedSshRuns = this.db
+      .prepare(
+        `SELECT * FROM studio_automation_runs
+         WHERE state = 'queued' AND scheduler_kind = 'ssh' AND ssh_task_id IS NULL
+           AND cancel_requested_at IS NULL
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all() as unknown as AutomationRunRow[]
+    const nowIsoValue = nowDate.toISOString()
+    for (const pending of queuedSshRuns) {
+      const fresh = this.requireAutomationRunRow(pending.id)
+      if (fresh.state !== 'queued' || fresh.ssh_task_id || fresh.cancel_requested_at) continue
+      const automation = this.db
+        .prepare('SELECT * FROM studio_automations WHERE id = ?')
+        .get(fresh.automation_id) as AutomationRow | undefined
+      if (!automation) {
+        const failed = this.updateAutomationRunSsh(fresh.id, {
+          state: 'failed',
+          error: '定时任务不存在，取消排队中的远程运行。',
+          clockIso: nowIsoValue,
+          ended: true,
+        })
+        this.emitRunUpdated(fresh.id, 1, failed.state, failed.conversation_id, {
+          automationId: fresh.automation_id,
+        })
+        continue
+      }
+      if (!Boolean(automation.enabled)) {
+        const canceled = this.updateAutomationRunSsh(fresh.id, {
+          state: 'canceled',
+          error: '定时任务已停用，取消排队中的远程运行。',
+          clockIso: nowIsoValue,
+          ended: true,
+        })
+        this.emitRunUpdated(fresh.id, 1, canceled.state, canceled.conversation_id, {
+          automationId: fresh.automation_id,
+        })
+        continue
+      }
+      const ssh = parseAutomationSsh(automation.ssh_json)
+      if (!ssh) {
+        const failed = this.updateAutomationRunSsh(fresh.id, {
+          state: 'failed',
+          error: '定时任务缺少 SSH 调度配置，无法派发排队中的远程运行。',
+          clockIso: nowIsoValue,
+          ended: true,
+        })
+        this.recordAutomationFailureAndRetry(failed, nowIsoValue)
+        this.emitRunUpdated(fresh.id, 1, failed.state, failed.conversation_id, {
+          automationId: fresh.automation_id,
+        })
+        continue
+      }
+      try {
+        const dispatched = await this.withAutomationRunLock(fresh.id, async () => {
+          const locked = this.requireAutomationRunRow(fresh.id)
+          if (locked.state !== 'queued' || locked.ssh_task_id || locked.cancel_requested_at) {
+            return locked
+          }
+          return this.dispatchSshAutomationRun(automation, ssh, fresh.id, {
+            trigger: fresh.trigger,
+            scheduledAt: fresh.scheduled_at,
+            clock: nowDate,
+            clockIso: nowIsoValue,
+            updateNextRunAt: false,
+            updateTimestamps: false,
+            precheckResult: parseJson<PrecheckResult | null>(fresh.precheck_result_json, null),
+          })
+        })
+        if (dispatched.state !== 'queued' || dispatched.ssh_task_id) {
+          this.emitRunUpdated(fresh.id, 1, dispatched.state, dispatched.conversation_id, {
+            automationId: fresh.automation_id,
+          })
+        }
+      } catch (caught) {
+        const failed = this.updateAutomationRunSsh(fresh.id, {
+          state: 'failed',
+          error: this.truncateRunError(`派发排队中的远程 SSH 运行失败：${errorMessage(caught)}`),
+          clockIso: nowIsoValue,
+          ended: true,
+        })
+        this.recordAutomationFailureAndRetry(failed, nowIsoValue)
+        this.emitRunUpdated(fresh.id, 1, failed.state, failed.conversation_id, {
+          automationId: fresh.automation_id,
+        })
+      }
+    }
     const activeWorkflowRuns = this.db
       .prepare(
         `SELECT id FROM studio_workflow_runs
@@ -5462,6 +6433,57 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         // A single run sync failure must not stop runtime advancement.
       }
     }
+  }
+
+  async recoverOnStart(
+    now: Date | string = new Date(),
+  ): Promise<{ failedDispatches: number; synced: number }> {
+    const nowDate = now instanceof Date ? now : new Date(now)
+    const nowIsoValue = nowDate.toISOString()
+    let failedDispatches = 0
+    let synced = 0
+    const pending = this.db
+      .prepare(
+        `SELECT * FROM studio_automation_runs
+         WHERE state IN ('dispatching','queued','running')
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all() as unknown as AutomationRunRow[]
+    for (const item of pending) {
+      const row = this.requireAutomationRunRow(item.id)
+      if (row.state === 'dispatching' && !row.scheduler_kind && !this.activePrechecks.has(row.id)) {
+        const failed = this.updateAutomationRunExecution(row.id, {
+          state: 'failed',
+          precheckResult: null,
+          conversationId: null,
+          turnId: null,
+          inputId: null,
+          schedulerKind: null,
+          generationId: null,
+          reused: false,
+          error: '服务在调度派发完成前重启，本次运行未启动；不会伪装已执行。',
+          clockIso: nowIsoValue,
+          ended: true,
+        })
+        this.recordAutomationFailureAndRetry(failed, nowIsoValue)
+        this.emitRunUpdated(failed.id, 1, failed.state, failed.conversation_id, {
+          automationId: failed.automation_id,
+        })
+        failedDispatches += 1
+        continue
+      }
+      try {
+        const syncedRow = await this.syncAutomationRunRow(row)
+        if (syncedRow.state !== row.state) synced += 1
+      } catch {
+        // Recovery of one run must not block startup.
+      }
+    }
+    this.runtime = {
+      ...this.runtime,
+      recovery: { at: nowIsoValue, failedDispatches, synced },
+    }
+    return { failedDispatches, synced }
   }
 
   async advanceRuntime(now: Date | string = new Date()): Promise<void> {
@@ -5506,6 +6528,38 @@ CREATE TABLE IF NOT EXISTS studio_settings (
             .run(next, nowIsoValue, nowIsoValue, current.id, dueAt)
           return { kind: 'existing' as const, existing }
         }
+        const dueMs = Date.parse(dueAt)
+        const missedGraceMs =
+          STUDIO_AUTOMATION_MISSED_GRACE_MINUTES * 60_000 + AUTOMATION_MISSED_GRACE_EXTRA_MS
+        if (Number.isFinite(dueMs) && nowDate.getTime() - dueMs > missedGraceMs) {
+          const runId = makeId('AR')
+          const missedRow = this.insertAutomationRunRow(current, {
+            runId,
+            trigger: 'scheduled',
+            scheduledAt: dueAt,
+            state: 'skipped_missed',
+            precheckResult: null,
+            conversationId: null,
+            turnId: null,
+            inputId: null,
+            schedulerKind: null,
+            generationId: null,
+            preview: false,
+            reused: false,
+            error: `已超过错过运行宽限期（${STUDIO_AUTOMATION_MISSED_GRACE_MINUTES} 分钟），本次未补跑，已推进到下一次计划。`,
+            clockIso: nowIsoValue,
+            ended: true,
+          })
+          const advancedMissed = this.db
+            .prepare(
+              `UPDATE studio_automations
+               SET next_run_at = ?, updated_at = ?
+               WHERE id = ? AND next_run_at = ?`,
+            )
+            .run(next, nowIsoValue, current.id, dueAt)
+          if (Number(advancedMissed.changes) !== 1) return null
+          return { kind: 'missed' as const, row: missedRow }
+        }
         const advanced = this.db
           .prepare(
             `UPDATE studio_automations
@@ -5526,7 +6580,14 @@ CREATE TABLE IF NOT EXISTS studio_settings (
       if (!claim) continue
       if (claim.kind === 'existing') {
         const synced = await this.syncAutomationRunRow(claim.existing)
-        runs.push(mapAutomationRunRow(synced))
+        runs.push(this.mapRunDetail(synced))
+        continue
+      }
+      if (claim.kind === 'missed') {
+        this.emitRunUpdated(claim.row.id, 1, claim.row.state, claim.row.conversation_id, {
+          automationId: claim.row.automation_id,
+        })
+        runs.push(this.mapRunDetail(claim.row))
         continue
       }
       let outcome: { run: AutomationRunDetail; created: boolean }
@@ -5557,7 +6618,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           ended: true,
         })
         this.recordAutomationFailureAndRetry(failed, nowIsoValue)
-        outcome = { run: mapAutomationRunRow(failed), created: true }
+        outcome = { run: this.mapRunDetail(failed), created: true }
       }
       this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {
         automationId: outcome.run.automationId,
@@ -5629,7 +6690,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
         this.emitRunUpdated(claim.row.id, 1, claim.row.state, claim.row.conversation_id, {
           automationId: claim.row.automation_id,
         })
-        runs.push(mapAutomationRunRow(claim.row))
+        runs.push(this.mapRunDetail(claim.row))
         continue
       }
       let outcome: { run: AutomationRunDetail; created: boolean }
@@ -5660,7 +6721,7 @@ CREATE TABLE IF NOT EXISTS studio_settings (
           ended: true,
         })
         this.recordAutomationFailureAndRetry(failed, nowIsoValue)
-        outcome = { run: mapAutomationRunRow(failed), created: true }
+        outcome = { run: this.mapRunDetail(failed), created: true }
       }
       this.emitRunUpdated(outcome.run.runId, 1, outcome.run.state, outcome.run.conversationId, {
         automationId: outcome.run.automationId,
@@ -5679,14 +6740,32 @@ export function registerStudioWorkflowRoutes(
   app: FastifyInstance,
   services: RelayServices,
   prefix = '/api/v1',
-  options: { tickIntervalMs?: number; advanceIntervalMs?: number } = {},
+  options: {
+    tickIntervalMs?: number
+    advanceIntervalMs?: number
+    sshRuntime?: WorkflowSshRuntimePort
+    daemonController?: StudioAutomationDaemonController
+  } = {},
 ): StudioWorkflowService {
   ensureStudioWorkflowSchema(services.db)
+  const sshRuntime =
+    options.sshRuntime ??
+    (app as unknown as { studioSshRuntime?: WorkflowSshRuntimePort }).studioSshRuntime
   const service = new StudioWorkflowService({
     db: services.db,
     events: services.events,
     studio: services.studio,
     conversations: services.conversations,
+    ...(sshRuntime ? { sshRuntime } : {}),
+  })
+  const daemonController =
+    options.daemonController ??
+    new StudioAutomationDaemonController({
+      env: services.env,
+    })
+  const runtimeWithDaemon = () => ({
+    ...service.runtimeStatus(),
+    residentDaemon: daemonController.status(service.residentDaemonSetting()),
   })
   const envControlsSchedule =
     options.tickIntervalMs !== undefined ||
@@ -5718,11 +6797,11 @@ export function registerStudioWorkflowRoutes(
     const scheduleConfig = resolveRuntimeScheduleConfig({ ...options, settingEnabled })
     const runtimeNote = scheduleConfig.scheduleEnabled
       ? scheduleConfig.activation === 'setting'
-        ? `定时自动调度已在自动化页面开启（每 ${scheduleConfig.scheduleIntervalMs} ms 检查）：仅在应用运行时按周期触发，停止服务后停止；手动提交的运行由应用内推进循环同步。`
-        : `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：仅在应用运行时按周期触发，停止服务后停止；手动提交的运行由应用内推进循环同步。`
+        ? `定时自动调度已开启（每 ${scheduleConfig.scheduleIntervalMs} ms 检查）：后端运行期间按周期触发到期规则；可开启后台常驻守护让应用退出后继续运行。`
+        : `运行时定时调度已开启（${scheduleConfig.activation}，每 ${scheduleConfig.scheduleIntervalMs} ms）：后端运行期间按周期触发到期规则。`
       : scheduleConfig.invalidValue
         ? `环境变量 ${STUDIO_RUNTIME_TICK_ENV}=${scheduleConfig.configuredValue} 无效，定时自动触发保持关闭；请设为正整数毫秒并重启。手动提交的运行仍由应用内推进循环同步。`
-        : `定时规则默认不自动触发；手动提交的运行由应用内推进循环同步。可在自动化页面开启定时自动调度，或设置环境变量 ${STUDIO_RUNTIME_TICK_ENV} 为正整数毫秒并重启后端（仅在应用运行期间按周期触发）。`
+        : `定时自动调度已关闭；手动提交的运行仍由应用内推进循环同步。可在自动化页面开启定时自动调度，或设置环境变量 ${STUDIO_RUNTIME_TICK_ENV} 为正整数毫秒并重启。`
     service.updateRuntimeStatus({
       ...scheduleConfig,
       settingEnabled,
@@ -5739,6 +6818,31 @@ export function registerStudioWorkflowRoutes(
   }
   applyRuntimeSchedule()
 
+  // Orca-style restart recovery: runs left mid-dispatch are settled honestly
+  // and active runs are re-synced with their underlying scheduler records.
+  void service.recoverOnStart(new Date()).catch(() => {
+    // Recovery failures must never crash the control plane.
+  })
+  if (!isStudioDaemonProcess()) {
+    void daemonController
+      .applySetting(service.residentDaemonSetting())
+      .then((status) => service.updateRuntimeStatus({ residentDaemon: status }))
+      .catch(() => {
+        // Daemon reachability never blocks startup; status still reports errors.
+      })
+  }
+  // The detached daemon shares SQLite with the UI backend; poll the persisted
+  // scheduler toggle so both processes converge within a couple of seconds.
+  let observedSchedulerSetting = service.automationSchedulerSetting()
+  const settingsPollTimer = setInterval(() => {
+    const nextSetting = service.automationSchedulerSetting()
+    if (nextSetting !== observedSchedulerSetting) {
+      observedSchedulerSetting = nextSetting
+      applyRuntimeSchedule()
+    }
+  }, 2_000)
+  settingsPollTimer.unref?.()
+
   const advanceTimer = setInterval(() => {
     void service.advanceRuntime(new Date()).catch(() => {
       // Runtime advancement failures must never crash the control plane.
@@ -5749,6 +6853,7 @@ export function registerStudioWorkflowRoutes(
 
   app.addHook('onClose', async () => {
     clearInterval(advanceTimer)
+    clearInterval(settingsPollTimer)
     if (scheduleTimer) clearInterval(scheduleTimer)
     service.updateRuntimeStatus({
       advanceTimerRunning: false,
@@ -5837,23 +6942,30 @@ export function registerStudioWorkflowRoutes(
 
   // 6. Automations CRUD and runtime status.
   app.get(`${prefix}/studio/automations/runtime`, async () => {
-    return ok({ runtime: service.runtimeStatus() })
+    return ok({ runtime: runtimeWithDaemon() })
   })
 
   app.patch(`${prefix}/studio/automations/runtime`, async (request, reply) => {
-    return withStudioIdempotency(request, reply, services.db, 200, () => {
+    return withStudioIdempotency(request, reply, services.db, 200, async () => {
       const body = parseWith(automationRuntimeUpdateSchema, request.body)
-      if (!service.runtimeStatus().settingControllable) {
-        throw new ApiError(
-          409,
-          'INVALID_STATE_TRANSITION',
-          `定时自动调度当前由 ${STUDIO_RUNTIME_TICK_ENV} 或服务启动参数控制，不能在页面切换；请移除该环境变量/参数后重启。`,
-          `Automation scheduling is controlled by ${STUDIO_RUNTIME_TICK_ENV} or server options and cannot be toggled in the UI; remove it and restart.`,
-        )
+      if (body.scheduleEnabled !== undefined) {
+        if (!service.runtimeStatus().settingControllable) {
+          throw new ApiError(
+            409,
+            'INVALID_STATE_TRANSITION',
+            `定时自动调度当前由 ${STUDIO_RUNTIME_TICK_ENV} 或服务启动参数控制，不能在页面切换；请移除该环境变量/参数后重启。`,
+            `Automation scheduling is controlled by ${STUDIO_RUNTIME_TICK_ENV} or server options and cannot be toggled in the UI; remove it and restart.`,
+          )
+        }
+        service.setAutomationSchedulerSetting(body.scheduleEnabled)
+        applyRuntimeSchedule()
       }
-      service.setAutomationSchedulerSetting(body.scheduleEnabled)
-      applyRuntimeSchedule()
-      return { runtime: service.runtimeStatus() }
+      if (body.residentDaemonEnabled !== undefined) {
+        service.setResidentDaemonSetting(body.residentDaemonEnabled)
+        const status = await daemonController.applySetting(body.residentDaemonEnabled)
+        service.updateRuntimeStatus({ residentDaemon: status })
+      }
+      return { runtime: runtimeWithDaemon() }
     })
   })
 
@@ -5917,6 +7029,28 @@ export function registerStudioWorkflowRoutes(
       return withStudioIdempotency(request, reply, services.db, 200, () =>
         service.cancelAutomationRetry(automationId, runId),
       )
+    },
+  )
+
+  app.post(
+    `${prefix}/studio/automations/:automationId/runs/:runId/cancel`,
+    async (request, reply) => {
+      const { automationId, runId } = request.params as { automationId: string; runId: string }
+      return withStudioIdempotency(request, reply, services.db, 200, () => {
+        const body = parseWith(automationRunCancelSchema, request.body ?? {})
+        return service.cancelAutomationRun(automationId, runId, body)
+      })
+    },
+  )
+
+  app.post(
+    `${prefix}/studio/automations/:automationId/runs/:runId/approval`,
+    async (request, reply) => {
+      const { automationId, runId } = request.params as { automationId: string; runId: string }
+      return withStudioIdempotency(request, reply, services.db, 200, () => {
+        const body = parseWith(automationRunApprovalSchema, request.body)
+        return service.approveAutomationRun(automationId, runId, body)
+      })
     },
   )
 

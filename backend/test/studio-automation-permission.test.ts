@@ -64,10 +64,11 @@ test('automation scheduler can be enabled and disabled from the UI setting witho
 
   const initial = await app.inject({ method: 'GET', url: '/api/v1/studio/automations/runtime' })
   assert.equal(initial.statusCode, 200, initial.body)
-  assert.equal(initial.json().data.runtime.scheduleEnabled, false)
-  assert.equal(initial.json().data.runtime.activation, 'disabled')
+  assert.equal(initial.json().data.runtime.scheduleEnabled, true)
+  assert.equal(initial.json().data.runtime.activation, 'setting')
   assert.equal(initial.json().data.runtime.settingControllable, true)
-  assert.equal(initial.json().data.runtime.settingEnabled, false)
+  assert.equal(initial.json().data.runtime.settingEnabled, true)
+  assert.equal(initial.json().data.runtime.schedulerRunning, true)
 
   const enable = await patch(app, '/api/v1/studio/automations/runtime', { scheduleEnabled: true })
   assert.equal(enable.statusCode, 200, enable.body)

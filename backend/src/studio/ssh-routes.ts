@@ -208,6 +208,9 @@ export function registerStudioSshRoutes(
   app.addHook('onClose', async () => {
     await runtime.closeAll()
   })
+  // Workflow/automation routes resolve the shared runtime from the app
+  // instance so both surfaces observe the same live remote tasks.
+  ;(app as unknown as { studioSshRuntime?: StudioSshRuntime }).studioSshRuntime = runtime
   const db = services.db
   const hostsBase = `${prefix}/studio/ssh-hosts`
   const projectsBase = `${prefix}/studio/ssh-projects`

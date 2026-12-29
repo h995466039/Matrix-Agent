@@ -1647,6 +1647,7 @@ test('worker creates a frozen tool session for OpenCode Go, passes toolSession t
     turnId: firstReceipt.turnId,
     projectIds: [],
     permissionMode: 'full_access',
+    target: fixedTarget,
   })
   assert.deepEqual(closed, [{ token: 'tok-1', reason: 'generation_finished' }])
   // The tool endpoint must never be persisted in generation state/items.

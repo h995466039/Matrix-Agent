@@ -22,6 +22,8 @@ import {
 } from 'lucide-react'
 import {
   cancelStudioAutomationRetry,
+  cancelStudioAutomationRun,
+  decideStudioAutomationRunApproval,
   createStudioAutomation,
   listLegacySpaces,
   listStudioAutomationRuns,
@@ -85,6 +87,20 @@ interface StudioAutomationRuntime {
   advanceTimerRunning: boolean
   pendingRetryTasks: number
   pendingRetryRuns: number
+  queuedRemoteRuns?: number
+  activeRemoteRuns?: number
+  recovery?: { at: string; failedDispatches: number; synced: number } | null
+  residentDaemon?: {
+    enabled: boolean
+    running: boolean
+    pid: number | null
+    port: number | null
+    startedAt: string | null
+    stateFile: string
+    logFile: string
+    lastError: string | null
+    isDaemonProcess: boolean
+  } | null
   note: string
 }
 
@@ -190,6 +206,8 @@ function makeSearchHit(field: string, value: string, term: string): AutomationSe
 }
 
 function automationRunLabel(state: string): string {
+  if (state === 'awaiting_approval') return '等待人工批准'
+  if (state === 'skipped_missed') return '已错过（超宽限）'
   if (state === 'previewed') return '预演记录（未执行）'
   if (state === 'retry_scheduled') return '等待自动重试'
   if (state === 'dispatching') return '提交中'
@@ -205,6 +223,8 @@ function automationRunLabel(state: string): string {
 }
 
 function automationRunDataState(state: string): string {
+  if (state === 'awaiting_approval') return '待批准'
+  if (state === 'skipped_missed') return '已错过'
   if (state === 'completed') return '成功'
   if (state === 'previewed') return '预演'
   if (state === 'retry_scheduled') return '已计划重试'
@@ -286,6 +306,26 @@ export default function AutomationsPage() {
   const [runtime, setRuntime] = useState<StudioAutomationRuntime | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
   const [runtimeBusy, setRuntimeBusy] = useState(false)
+  const [residentBusy, setResidentBusy] = useState(false)
+  const [cancelRunBusy, setCancelRunBusy] = useState('')
+  const [approvalBusy, setApprovalBusy] = useState('')
+  const [runActionError, setRunActionError] = useState('')
+  const [runActionNotice, setRunActionNotice] = useState('')
+  const cancelRunKeys = useIdempotencyKey('p1-automation-cancel-run')
+  const approvalKeys = useIdempotencyKey('p1-automation-approval')
+  const [fSshEnabled, setFSshEnabled] = useState(false)
+  const [fSshHostId, setFSshHostId] = useState('')
+  const [fSshProjectId, setFSshProjectId] = useState('')
+  const [fSshEngine, setFSshEngine] = useState<'shell' | 'opencode' | 'pi' | 'dsh'>('shell')
+  const [fSshWorktreeId, setFSshWorktreeId] = useState('')
+  const [fSshRemotePath, setFSshRemotePath] = useState('')
+  const [fSshApproval, setFSshApproval] = useState(true)
+  const [fSshMaxConcurrent, setFSshMaxConcurrent] = useState('1')
+  const [sshHosts, setSshHosts] = useState<Array<{ hostId: string; name: string; supported?: boolean }>>([])
+  const [sshProjects, setSshProjects] = useState<
+    Array<{ projectId: string; name: string; code?: string; hostId: string; enabled?: boolean }>
+  >([])
+  const [sshOptionsError, setSshOptionsError] = useState('')
   const automationEventSeq = useStudio((s) => s.automationEventSeq)
   const automationEventSeqRef = useRef(automationEventSeq)
   const formFieldRefs = useRef<Partial<Record<AutomationFormField, HTMLElement | null>>>({})
@@ -479,6 +519,8 @@ export default function AutomationsPage() {
   useEffect(() => {
     setRetryActionError('')
     setRetryActionNotice('')
+    setRunActionError('')
+    setRunActionNotice('')
   }, [selectedIdResolved])
 
   useEffect(() => {
@@ -508,6 +550,66 @@ export default function AutomationsPage() {
       cancelled = true
     }
   }, [selectedIdResolved, runsTick])
+
+  useEffect(() => {
+    if (!showForm || !fSshEnabled) return
+    let cancelled = false
+    setSshOptionsError('')
+    request<{ items: Array<{ hostId?: string; id?: string; name?: string; supported?: boolean }> }>('/studio/ssh-hosts')
+      .then(async (hostResult) => {
+        const hosts = (hostResult.items ?? [])
+          .map((item) => ({
+            hostId: String(item.hostId ?? item.id ?? ''),
+            name: String(item.name ?? item.hostId ?? item.id ?? ''),
+            supported: item.supported !== false,
+          }))
+          .filter((item) => item.hostId)
+        const lists = await Promise.all(
+          hosts.map(async (host) => {
+            try {
+              const result = await request<{
+                items: Array<{
+                  projectId?: string
+                  id?: string
+                  name?: string
+                  code?: string
+                  hostId?: string
+                  enabled?: boolean
+                }>
+              }>(`/studio/ssh-hosts/${encodeURIComponent(host.hostId)}/projects`)
+              return (result.items ?? [])
+                .map((item) => ({
+                  projectId: String(item.projectId ?? item.id ?? ''),
+                  name: String(item.name ?? item.projectId ?? ''),
+                  code: item.code,
+                  hostId: host.hostId,
+                  enabled: item.enabled !== false,
+                }))
+                .filter((item) => item.projectId)
+            } catch {
+              return []
+            }
+          }),
+        )
+        if (cancelled) return
+        const collectedProjects = lists.flat()
+        setSshHosts(hosts)
+        setSshProjects(collectedProjects)
+        setFSshHostId((current) => (current || hosts[0]?.hostId || ''))
+      })
+      .catch((caught) => {
+        if (!cancelled) setSshOptionsError(errorText(caught))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [showForm, fSshEnabled])
+
+  useEffect(() => {
+    if (!fSshEnabled || !fSshProjectId) return
+    const match = sshProjects.find((project) => project.projectId === fSshProjectId)
+    if (match && fSshHostId !== match.hostId) setFSshHostId(match.hostId)
+  }, [sshProjects, fSshProjectId, fSshHostId, fSshEnabled])
 
   const scheduleAutoEnabled = runtime?.scheduleEnabled === true
   const itemStatusOf = (item: P1AutomationItem): { label: string; tone: PillTone } => {
@@ -656,6 +758,15 @@ export default function AutomationsPage() {
     setFReuse(true)
     setFEnabled(true)
     setFSessionPermission('')
+    setFSshEnabled(false)
+    setFSshHostId('')
+    setFSshProjectId('')
+    setFSshEngine('shell')
+    setFSshWorktreeId('')
+    setFSshRemotePath('')
+    setFSshApproval(true)
+    setFSshMaxConcurrent('1')
+    setSshOptionsError('')
     setItemError('')
   }
 
@@ -681,6 +792,16 @@ export default function AutomationsPage() {
     setFReuse(item.reuse)
     setFEnabled(item.enabled)
     setFSessionPermission(item.sessionPermission ?? '')
+    const ssh = item.ssh ?? null
+    setFSshEnabled(Boolean(ssh))
+    setFSshHostId('')
+    setFSshProjectId(ssh?.projectId ?? '')
+    setFSshEngine(ssh?.engine ?? 'shell')
+    setFSshWorktreeId(ssh?.worktreeId ?? '')
+    setFSshRemotePath(ssh?.remotePath ?? '')
+    setFSshApproval(ssh?.approval !== false)
+    setFSshMaxConcurrent(String(ssh?.maxConcurrent ?? 1))
+    setSshOptionsError('')
     setSelectedId(item.id)
     setRemoveConfirm(false)
     setItemError('')
@@ -844,6 +965,41 @@ export default function AutomationsPage() {
       failValidation('projects', '所选项目必须属于已选的协作空间。')
       return
     }
+    let sshPayload: P1CreateAutomationBody['ssh'] = null
+    if (fSshEnabled) {
+      const sshProject = sshProjects.find((project) => project.projectId === fSshProjectId)
+      if (!sshProject) {
+        setFormError({ kind: 'validation', message: '请选择已启用的 SSH 远程项目，或关闭 SSH 远程执行。' })
+        return
+      }
+      if (sshProject.enabled === false) {
+        setFormError({ kind: 'validation', message: '所选 SSH 远程项目已停用，请重新启用或改选其他项目。' })
+        return
+      }
+      const worktreeValue = fSshWorktreeId.trim()
+      const remotePathValue = fSshRemotePath.trim()
+      if (worktreeValue && remotePathValue) {
+        setFormError({ kind: 'validation', message: 'SSH 远程工作树 ID 与远端路径只能填写一个。' })
+        return
+      }
+      if (remotePathValue && !remotePathValue.startsWith('/')) {
+        setFormError({ kind: 'validation', message: 'SSH 远端路径必须是远程绝对路径（以 / 开头）。' })
+        return
+      }
+      const maxConcurrentValue = Number.parseInt(fSshMaxConcurrent, 10)
+      if (!Number.isFinite(maxConcurrentValue) || maxConcurrentValue < 1 || maxConcurrentValue > 10) {
+        setFormError({ kind: 'validation', message: 'SSH 并发预算必须是 1 到 10 之间的整数。' })
+        return
+      }
+      sshPayload = {
+        projectId: sshProject.projectId,
+        engine: fSshEngine,
+        worktreeId: worktreeValue || null,
+        remotePath: remotePathValue || null,
+        approval: fSshApproval,
+        maxConcurrent: maxConcurrentValue,
+      }
+    }
     const precheckValue = fPrecheck.trim()
     const fieldsPayload: P1CreateAutomationBody & {
       retryMax: number
@@ -862,6 +1018,7 @@ export default function AutomationsPage() {
       retryMax: retryMaxValue,
       retryBackoffSec: retryBackoffValue,
       sessionPermission: fSessionPermission === '' ? null : fSessionPermission,
+      ssh: sshPayload,
       spaceId: formSpace ? formSpace.id : null,
       projectIds: fProjectIds,
       precheck: precheckValue ? { command: precheckValue } : null,
@@ -1007,6 +1164,108 @@ export default function AutomationsPage() {
       }
     } finally {
       setRetryCancelBusy('')
+    }
+  }
+
+  async function cancelAutomationRun(run: P1AutomationRun) {
+    if (!selected || cancelRunBusy) return
+    const automationId = selected.id
+    setCancelRunBusy(run.runId)
+    setRunActionError('')
+    setRunActionNotice('')
+    try {
+      const result = await cancelStudioAutomationRun(
+        automationId,
+        run.runId,
+        { reason: 'operator canceled from automation page' },
+        cancelRunKeys.keyFor(JSON.stringify([automationId, run.runId, "cancel"])),
+      )
+      cancelRunKeys.reset()
+      setRuns((current) =>
+        current.map((entry) => (entry.runId === run.runId ? { ...entry, ...result.run } : entry)),
+      )
+      setRunsTick((tick) => tick + 1)
+      setRunActionNotice(`已取消运行 #${run.runId}；正在执行的本地回合或远程 SSH 任务会收到真实停止信号。`)
+      actions.showToast('已取消运行', `运行 #${run.runId} 已标记为已取消。`, 'ok')
+      await refreshRuntimeStatus()
+    } catch (caught) {
+      const message = errorText(caught)
+      setRunActionError(message)
+      actions.showToast('取消运行失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) {
+        setRunsTick((tick) => tick + 1)
+        void refreshRuntimeStatus()
+      }
+    } finally {
+      setCancelRunBusy('')
+    }
+  }
+
+  async function decideAutomationRunApproval(run: P1AutomationRun, action: 'approve' | 'reject') {
+    if (!selected || approvalBusy) return
+    const automationId = selected.id
+    setApprovalBusy(run.runId)
+    setRunActionError('')
+    setRunActionNotice('')
+    try {
+      const body = { action } as const
+      const result = await decideStudioAutomationRunApproval(
+        automationId,
+        run.runId,
+        body,
+        approvalKeys.keyFor(JSON.stringify([automationId, run.runId, action])),
+      )
+      approvalKeys.reset()
+      setRuns((current) =>
+        current.map((entry) => (entry.runId === run.runId ? { ...entry, ...result.run } : entry)),
+      )
+      setRunsTick((tick) => tick + 1)
+      setRunActionNotice(
+        action === 'approve'
+          ? `已批准运行 #${run.runId}，后端已开始派发远程 SSH 任务。`
+          : `已拒绝运行 #${run.runId}，不会创建远程 SSH 任务。`,
+      )
+      actions.showToast(action === 'approve' ? '已批准远程运行' : '已拒绝远程运行', `运行 #${run.runId}`, 'ok')
+      await refreshRuntimeStatus()
+    } catch (caught) {
+      const message = errorText(caught)
+      setRunActionError(message)
+      actions.showToast('审批远程运行失败', message, 'error')
+      if ((caught as { status?: number }).status === 409) setRunsTick((tick) => tick + 1)
+    } finally {
+      setApprovalBusy('')
+    }
+  }
+
+  async function toggleResidentDaemon(next: boolean) {
+    if (residentBusy || !runtime) return
+    setResidentBusy(true)
+    setRuntimeError('')
+    try {
+      const result = await pageWrite<{ runtime: StudioAutomationRuntime }>(
+        'PATCH',
+        '/studio/automations/runtime',
+        { residentDaemonEnabled: next },
+      )
+      setRuntime(result.runtime)
+      const daemon = result.runtime.residentDaemon
+      actions.showToast(
+        next ? '后台常驻守护已开启' : '后台常驻守护已关闭',
+        next
+          ? daemon?.running
+            ? `常驻进程运行中（PID ${daemon.pid}），应用退出后仍会继续调度到期任务。`
+            : daemon?.lastError ?? daemon?.isDaemonProcess
+              ? `未在当前进程中启动常驻守护：${daemon?.lastError ?? 'daemon 进程内不递归启动'}。`
+              : `常驻守护设置已保存；若后台暂未就绪请查看 ${daemon?.logFile ?? '守护日志'}。`
+          : '常驻守护已停止；定时任务仅在主应用后端运行期间触发。',
+        next ? 'ok' : 'info',
+      )
+    } catch (caught) {
+      const message = errorText(caught)
+      setRuntimeError(message)
+      actions.showToast('切换后台常驻守护失败', message, 'error')
+    } finally {
+      setResidentBusy(false)
     }
   }
 
@@ -1238,6 +1497,7 @@ export default function AutomationsPage() {
                 </small>
 
                 {runtime ? (
+                  <>
                   <div
                     className={`page-notice ow-scheduler-notice ${runtime.scheduleEnabled ? '' : 'page-notice--warn'} between`}
                     role="status"
@@ -1277,7 +1537,37 @@ export default function AutomationsPage() {
                         定时自动调度
                       </label>
                     ) : null}
+                    {runtime.residentDaemon ? (
+                      <label
+                        className="cat-check ow-scheduler-toggle"
+                        title="开启后由独立的无头后端进程常驻调度，桌面窗口/主后端退出后仍会按规则触发"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={runtime.residentDaemon.enabled}
+                          disabled={residentBusy}
+                          onChange={(event) => void toggleResidentDaemon(event.target.checked)}
+                        />
+                        后台常驻守护
+                      </label>
+                    ) : null}
                   </div>
+                  {runtime ? (
+                    <small className="muted" data-resident-daemon-status>
+                      {runtime.residentDaemon?.running
+                        ? `后台常驻守护运行中（PID ${runtime.residentDaemon.pid}，端口 ${runtime.residentDaemon.port}）`
+                        : runtime.residentDaemon?.enabled
+                          ? `后台常驻守护已启用但未运行${runtime.residentDaemon.lastError ? `：${runtime.residentDaemon.lastError}` : ''}`
+                          : '后台常驻守护未开启：应用退出后定时任务不会运行'}
+                      {(runtime.queuedRemoteRuns ?? 0) + (runtime.activeRemoteRuns ?? 0) > 0
+                        ? ` · SSH 远程运行：${runtime.activeRemoteRuns ?? 0} 个运行中 / ${runtime.queuedRemoteRuns ?? 0} 个排队`
+                        : ''}
+                      {runtime.recovery && runtime.recovery.failedDispatches > 0 ? ` · 启动恢复处理 ${runtime.recovery.failedDispatches} 条未完成派发` : ''}
+                    </small>
+                  ) : (
+                    <div />
+                  )}
+                  </>
                 ) : runtimeError ? (
                   <p className="page-notice page-notice--warn" role="status">
                     读取定时调度状态失败（{runtimeError}），当前仅手动运行可用。
@@ -1789,6 +2079,146 @@ export default function AutomationsPage() {
                     >
                       预检命令在首个关联项目根目录执行；失败时本次运行记为「预检失败」，不会创建会话。试运行只产生预演记录，不执行预检或指令。失败自动重试仅针对正式运行或预检失败，达到上限后停止。
                     </small>
+                    <div className="cat-field" data-auto-ssh-section>
+                      <div className="page-inline-checks">
+                        <label className="cat-check">
+                          <input
+                            type="checkbox"
+                            checked={fSshEnabled}
+                            onChange={(event) => setFSshEnabled(event.target.checked)}
+                            disabled={createBusy}
+                          />
+                          SSH 远程执行（通过 SSH 远程项目调度 shell/opencode/pi/dsh，不创建本地模型回合）
+                        </label>
+                      </div>
+                      {fSshEnabled ? (
+                        <div className="dt-stack">
+                          {sshOptionsError ? (
+                            <small className="cat-field-error" role="alert">
+                              读取 SSH 选项失败：{sshOptionsError}
+                            </small>
+                          ) : null}
+                          <div className="cat-pair">
+                            <label className="cat-field">
+                              <span>SSH 主机</span>
+                              <select
+                                value={fSshHostId}
+                                onChange={(event) => {
+                                  const nextHost = event.target.value
+                                  setFSshHostId(nextHost)
+                                  setFSshProjectId((current) =>
+                                    sshProjects.some(
+                                      (project) =>
+                                        project.projectId === current && project.hostId === nextHost,
+                                    )
+                                      ? current
+                                      : '',
+                                  )
+                                }}
+                                disabled={createBusy}
+                              >
+                                {sshHosts.length === 0 ? <option value="">暂无 SSH 主机</option> : null}
+                                {sshHosts.map((host) => (
+                                  <option
+                                    key={host.hostId}
+                                    value={host.hostId}
+                                    disabled={host.supported === false}
+                                  >
+                                    {host.name}{host.supported === false ? '（认证方式不受支持）' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="cat-field">
+                              <span>远程项目</span>
+                              <select
+                                value={fSshProjectId}
+                                onChange={(event) => setFSshProjectId(event.target.value)}
+                                disabled={createBusy}
+                              >
+                                <option value="">请选择远程项目</option>
+                                {sshProjects
+                                  .filter((project) => project.hostId === fSshHostId)
+                                  .map((project) => (
+                                    <option
+                                      key={project.projectId}
+                                      value={project.projectId}
+                                      disabled={project.enabled === false}
+                                    >
+                                      {project.name}{project.code ? ` · ${project.code}` : ''}{project.enabled === false ? '（已停用）' : ''}
+                                    </option>
+                                  ))}
+                              </select>
+                            </label>
+                          </div>
+                          <div className="cat-triple">
+                            <label className="cat-field">
+                              <span>远程引擎</span>
+                              <select
+                                value={fSshEngine}
+                                onChange={(event) =>
+                                  setFSshEngine(event.target.value as typeof fSshEngine)
+                                }
+                                disabled={createBusy}
+                              >
+                                <option value="shell">shell（指令作为远程命令文本）</option>
+                                <option value="opencode">opencode</option>
+                                <option value="pi">pi</option>
+                                <option value="dsh">dsh</option>
+                              </select>
+                            </label>
+                            <label className="cat-field">
+                              <span>远程工作树 ID（可选）</span>
+                              <input
+                                value={fSshWorktreeId}
+                                onChange={(event) => setFSshWorktreeId(event.target.value)}
+                                maxLength={500}
+                                placeholder="例如 worktrees/feature 或 /srv/app/sub"
+                                disabled={createBusy}
+                              />
+                            </label>
+                            <label className="cat-field">
+                              <span>远端绝对路径（可选）</span>
+                              <input
+                                value={fSshRemotePath}
+                                onChange={(event) => setFSshRemotePath(event.target.value)}
+                                maxLength={500}
+                                placeholder="例如 /srv/app/subdir"
+                                disabled={createBusy}
+                              />
+                            </label>
+                          </div>
+                          <div className="cat-pair">
+                            <label className="cat-field">
+                              <span>每远程项目并发预算（1–10）</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={10}
+                                step={1}
+                                value={fSshMaxConcurrent}
+                                onChange={(event) => setFSshMaxConcurrent(event.target.value)}
+                                disabled={createBusy}
+                              />
+                            </label>
+                            <div className="page-inline-checks">
+                              <label className="cat-check">
+                                <input
+                                  type="checkbox"
+                                  checked={fSshApproval}
+                                  onChange={(event) => setFSshApproval(event.target.checked)}
+                                  disabled={createBusy}
+                                />
+                                定时/重试运行需人工批准后再派发远程任务
+                              </label>
+                            </div>
+                          </div>
+                          <small className="muted">
+                            执行指令会作为远程任务 prompt；工作树 ID 与远端路径只能填一个，路径由后端在派发前校验必须位于远程项目根目录内。手动正式运行视为操作员已批准；并发预算用尽时运行进入排队，由调度循环自动补位。SSH 模式下忽略“定时任务会话权限”。
+                          </small>
+                        </div>
+                      ) : null}
+                    </div>
                     <div className="cat-footer auto-form-footer">
                       {formError ? (
                         <div
@@ -2413,6 +2843,12 @@ export default function AutomationsPage() {
                       </button>
                     </div>
 
+                    {runActionNotice ? (
+                      <small className="muted" role="status">
+                        {runActionNotice}
+                      </small>
+                    ) : null}
+                    {runActionError ? <ErrorLine message={runActionError} /> : null}
                     {runsError ? (
                       <p className="cat-notice warn" role="alert">
                         读取运行记录失败：{runsError}{' '}
@@ -2486,6 +2922,40 @@ export default function AutomationsPage() {
                                   <span>计划时刻 {formatDateTime(run.scheduledAt)}</span>
                                 ) : null}
                               </div>
+                              {run.sshTaskId || run.sshTask || run.approvalRequired ? (
+                                <div className="dt-stack">
+                                  {run.approvalRequired ? (
+                                    <small className="muted">
+                                      {run.state === 'awaiting_approval'
+                                        ? '等待人工批准：批准后才会创建远程 SSH 任务。'
+                                        : run.approvalDecidedAt
+                                          ? `审批：${run.approvalReason ?? '已处理'}`
+                                          : '该运行需要人工批准。'}
+                                    </small>
+                                  ) : null}
+                                  {run.sshTaskId ? (
+                                    <small className="muted">
+                                      远程 SSH 任务 {run.sshTaskId}
+                                      {run.sshTask ? ` · ${run.sshTask.state}${typeof run.sshTask.exitCode === 'number' ? ` · exit ${run.sshTask.exitCode}` : ''}` : ''}
+                                      {run.sshTask?.timedOut ? ' · 超时' : ''}
+                                    </small>
+                                  ) : null}
+                                  {run.sshTask?.reason ? (
+                                    <small className="muted">远程任务说明：{run.sshTask.reason}</small>
+                                  ) : null}
+                                  {run.sshTask?.output ? (
+                                    <details className="auto-precheck-output">
+                                      <summary>
+                                        查看远程任务日志{run.sshTask.truncated ? '（已截断尾部）' : ''}
+                                      </summary>
+                                      <div className="auto-precheck-stream">
+                                        <span>output</span>
+                                        <pre>{run.sshTask.output}</pre>
+                                      </div>
+                                    </details>
+                                  ) : null}
+                                </div>
+                              ) : null}
                               {run.state === 'retry_scheduled' ? (
                                 <small className="muted">
                                   {scheduleAutoEnabled
@@ -2592,6 +3062,50 @@ export default function AutomationsPage() {
                                       <X size={14} />
                                     )}
                                     {retryCancelBusy === run.runId ? '取消中…' : '取消重试'}
+                                  </button>
+                                ) : null}
+                                {run.state === 'awaiting_approval' ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn primary"
+                                      onClick={() => void decideAutomationRunApproval(run, 'approve')}
+                                      disabled={!!approvalBusy}
+                                      data-approve-run={run.runId}
+                                    >
+                                      {approvalBusy === run.runId ? (
+                                        <Loader2 className="page-spin" size={14} />
+                                      ) : (
+                                        <Play size={14} />
+                                      )}
+                                      批准并派发
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn"
+                                      onClick={() => void decideAutomationRunApproval(run, 'reject')}
+                                      disabled={!!approvalBusy}
+                                      data-reject-run={run.runId}
+                                    >
+                                      <X size={14} />
+                                      拒绝
+                                    </button>
+                                  </>
+                                ) : null}
+                                {['awaiting_approval', 'dispatching', 'queued', 'running'].includes(run.state) ? (
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    onClick={() => void cancelAutomationRun(run)}
+                                    disabled={!!cancelRunBusy}
+                                    data-cancel-run={run.runId}
+                                  >
+                                    {cancelRunBusy === run.runId ? (
+                                      <Loader2 className="page-spin" size={14} />
+                                    ) : (
+                                      <X size={14} />
+                                    )}
+                                    {cancelRunBusy === run.runId ? '取消中…' : '取消运行'}
                                   </button>
                                 ) : null}
                                 {run.conversationId ? (

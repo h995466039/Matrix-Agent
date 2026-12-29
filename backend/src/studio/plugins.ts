@@ -444,6 +444,22 @@ interface PublicMcpPresetCapability {
   requiresSetup: true
 }
 
+export interface PluginContributionSummary {
+  kind: string
+  name: string
+  detail?: string
+}
+
+export interface ExternalPluginSource {
+  kind: 'orca'
+  pluginId: string | null
+  publisher: string | null
+  execution: string | null
+  sourcePath: string
+  manifestVersion: number | null
+  importedAt: string
+}
+
 interface PluginManifest {
   schemaVersion: 1
   pluginKey: string
@@ -456,6 +472,29 @@ interface PluginManifest {
     skills: PublicSkillCapability[]
     mcpPresets: PublicMcpPresetCapability[]
   }
+  source?: 'catalog' | 'orca'
+  external?: ExternalPluginSource
+  contributions?: PluginContributionSummary[]
+}
+
+export interface ImportExternalPluginInput {
+  pluginKey: string
+  name: string
+  version: string
+  description: string
+  category: PluginCategoryId
+  author: string
+  tags?: string[]
+  permissions?: string[]
+  external: Omit<ExternalPluginSource, 'kind' | 'importedAt'>
+  contributions?: PluginContributionSummary[]
+  mcpServers?: Array<{
+    name: string
+    transport: 'stdio' | 'http'
+    command?: string | null
+    args?: string[]
+    url?: string | null
+  }>
 }
 
 const PLUGIN_KEY_RE = /^[a-z][a-z0-9-]{0,63}$/
@@ -479,6 +518,7 @@ function buildManifest(def: StudioPluginDefinition): PluginManifest {
     author: def.author,
     icon: def.icon,
     permissions: [...def.permissions],
+    source: 'catalog',
     capabilities: {
       skills: def.skills.map((skill) => ({
         key: skill.key,
@@ -520,6 +560,46 @@ function parseManifest(raw: string): PluginManifest {
           requiresSetup: true as const,
         }))
     : []
+  const source: 'catalog' | 'orca' = parsed?.source === 'orca' ? 'orca' : 'catalog'
+  let external: ExternalPluginSource | undefined
+  const rawExternal = parsed?.external
+  if (
+    source === 'orca' &&
+    rawExternal &&
+    typeof rawExternal === 'object' &&
+    rawExternal.kind === 'orca'
+  ) {
+    external = {
+      kind: 'orca',
+      pluginId: typeof rawExternal.pluginId === 'string' ? rawExternal.pluginId : null,
+      publisher: typeof rawExternal.publisher === 'string' ? rawExternal.publisher : null,
+      execution: typeof rawExternal.execution === 'string' ? rawExternal.execution : null,
+      sourcePath: typeof rawExternal.sourcePath === 'string' ? rawExternal.sourcePath : '',
+      manifestVersion:
+        typeof rawExternal.manifestVersion === 'number' && Number.isFinite(rawExternal.manifestVersion)
+          ? Math.trunc(rawExternal.manifestVersion)
+          : null,
+      importedAt: typeof rawExternal.importedAt === 'string' ? rawExternal.importedAt : '',
+    }
+  }
+  const contributions = Array.isArray(parsed?.contributions)
+    ? parsed.contributions
+        .filter(
+          (item): item is PluginContributionSummary =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as PluginContributionSummary).kind === 'string' &&
+            typeof (item as PluginContributionSummary).name === 'string',
+        )
+        .slice(0, 64)
+        .map((item) => ({
+          kind: String(item.kind).slice(0, 40),
+          name: String(item.name).slice(0, 160),
+          ...(typeof item.detail === 'string' && item.detail
+            ? { detail: item.detail.slice(0, 160) }
+            : {}),
+        }))
+    : []
   return {
     schemaVersion: 1,
     pluginKey: String(parsed?.pluginKey ?? ''),
@@ -531,6 +611,9 @@ function parseManifest(raw: string): PluginManifest {
       ? parsed.permissions.filter((item): item is string => typeof item === 'string')
       : [],
     capabilities: { skills, mcpPresets },
+    source,
+    ...(external ? { external } : {}),
+    ...(contributions.length > 0 ? { contributions } : {}),
   }
 }
 
@@ -815,6 +898,9 @@ export class StudioPluginsService {
       capabilities: manifest.capabilities,
       skillCount: manifest.capabilities.skills.length,
       mcpPresetCount: manifest.capabilities.mcpPresets.length,
+      source: manifest.source ?? 'catalog',
+      external: manifest.external ?? null,
+      contributions: manifest.contributions ?? [],
       enabled: Number(row.enabled) === 1,
       revision: Number(row.revision),
       installedAt: row.installed_at,
@@ -829,7 +915,7 @@ export class StudioPluginsService {
   /* ------------------------------- queries -------------------------------- */
 
   catalog() {
-    const items = STUDIO_PLUGIN_CATALOG.map((def) => {
+    const catalogItems = STUDIO_PLUGIN_CATALOG.map((def) => {
       const installedRow = this.findPluginRowByKey(def.pluginKey)
       const installedState = installedRow ? this.mapInstalled(installedRow) : null
       return {
@@ -849,8 +935,49 @@ export class StudioPluginsService {
         installed: Boolean(installedState),
         enabled: installedState ? installedState.enabled : null,
         installedState,
+        source: 'catalog' as const,
+        external: null,
+        contributions: [] as PluginContributionSummary[],
       }
     })
+    const catalogKeys = new Set(STUDIO_PLUGIN_CATALOG.map((def) => def.pluginKey))
+    const externalRows = (
+      this.database
+        .prepare('SELECT * FROM studio_plugins ORDER BY installed_at ASC, id ASC')
+        .all() as unknown as StudioPluginRow[]
+    ).filter((row) => !catalogKeys.has(row.plugin_key))
+    const externalItems = externalRows.map((row) => {
+      const installedState = this.mapInstalled(row)
+      const manifest = parseManifest(row.manifest_json)
+      const isOrca = manifest.source === 'orca'
+      const placeholderCount = installedState.resources.filter(
+        (resource) => resource.type === 'mcp_server',
+      ).length
+      return {
+        pluginKey: row.plugin_key,
+        name: row.name,
+        description: isOrca
+          ? `[Orca 导入 · 仅元数据参考，不执行插件代码] ${row.description}${placeholderCount > 0 ? `（含 ${placeholderCount} 个停用的 MCP 占位服务器）` : ''}`
+          : row.description,
+        category: row.category,
+        categoryLabel: categoryLabelOf(row.category),
+        tags: manifest.tags,
+        version: row.version,
+        author: manifest.author,
+        icon: manifest.icon,
+        permissions: manifest.permissions,
+        capabilities: manifest.capabilities,
+        skillCount: 0,
+        mcpPresetCount: placeholderCount,
+        installed: true,
+        enabled: Number(row.enabled) === 1,
+        installedState,
+        source: manifest.source ?? 'catalog',
+        external: manifest.external ?? null,
+        contributions: manifest.contributions ?? [],
+      }
+    })
+    const items = [...catalogItems, ...externalItems]
     return {
       items,
       categories: [{ id: 'all', label: '全部' }, ...PLUGIN_CATEGORIES.map((entry) => ({ ...entry }))],
@@ -1029,6 +1156,172 @@ export class StudioPluginsService {
       }
     })
 
+    return { item: this.mapInstalled(this.requirePluginRow(pluginId)) }
+  }
+
+  /* ------------------------- external Orca import ------------------------- */
+
+  importExternalPlugin(input: ImportExternalPluginInput): { item: ReturnType<StudioPluginsService['mapInstalled']> } {
+    const pluginKey = input.pluginKey.trim().slice(0, 80)
+    if (!pluginKey) {
+      throw new ApiError(400, 'VALIDATION_ERROR', '插件标识不能为空。', 'Plugin key is required.')
+    }
+    const existing = this.findPluginRowByKey(pluginKey)
+    if (existing) {
+      throw new ApiError(
+        409,
+        'RESOURCE_IN_USE',
+        `插件「${existing.name}」已存在（${existing.plugin_key}）。`,
+        `Plugin "${existing.name}" already exists (${existing.plugin_key}).`,
+        {
+          pluginKey,
+          installedId: existing.id,
+          existingPluginId: existing.id,
+          existingPluginName: existing.name,
+          reason: 'already_installed',
+          currentRevision: Number(existing.revision),
+        },
+      )
+    }
+    const servers = (input.mcpServers ?? []).slice(0, 16).map((server, index) => {
+      const name = server.name.trim().slice(0, 100) || `MCP ${index + 1}`
+      const transport = server.transport === 'http' ? 'http' : 'stdio'
+      if (transport === 'http') {
+        const url = typeof server.url === 'string' ? server.url.trim() : ''
+        let valid = false
+        try {
+          const parsed = new URL(url)
+          valid = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+        } catch {
+          valid = false
+        }
+        if (!valid) {
+          throw new ApiError(
+            400,
+            'VALIDATION_ERROR',
+            `MCP 服务器 ${name} 缺少有效的 HTTP(S) 地址。`,
+            `MCP server ${name} is missing a valid HTTP(S) URL.`,
+            { server: name },
+          )
+        }
+        return {
+          name,
+          transport: 'http' as const,
+          command: null,
+          args: [] as string[],
+          url,
+        }
+      }
+      const command = typeof server.command === 'string' ? server.command.trim() : ''
+      if (!command) {
+        throw new ApiError(
+          400,
+          'VALIDATION_ERROR',
+          `MCP 服务器 ${name} 缺少启动命令。`,
+          `MCP server ${name} is missing its stdio command.`,
+          { server: name },
+        )
+      }
+      const args = (server.args ?? []).filter(
+        (value): value is string => typeof value === 'string',
+      )
+      return {
+        name,
+        transport: 'stdio' as const,
+        command,
+        args,
+        url: null,
+      }
+    })
+    const pluginId = makeId('PLG')
+    const now = nowIso()
+    const manifest: PluginManifest = {
+      schemaVersion: 1,
+      pluginKey,
+      version: input.version.trim().slice(0, 40) || '0.0.0',
+      tags: (input.tags ?? []).slice(0, 12).map((tag) => tag.trim().slice(0, 40)).filter(Boolean),
+      author: input.author.trim().slice(0, 80) || PLUGIN_DEFAULT_AUTHOR,
+      icon: 'package',
+      permissions: (input.permissions ?? []).slice(0, 32).map((item) => item.trim().slice(0, 120)).filter(Boolean),
+      capabilities: { skills: [], mcpPresets: [] },
+      source: 'orca',
+      external: {
+        kind: 'orca',
+        ...input.external,
+        importedAt: now,
+      },
+      contributions: (input.contributions ?? []).slice(0, 64).map((item) => ({
+        kind: item.kind.slice(0, 40),
+        name: item.name.slice(0, 160),
+        ...(item.detail ? { detail: item.detail.slice(0, 160) } : {}),
+      })),
+    }
+    this.database.transaction(() => {
+      this.database
+        .prepare(
+          `INSERT INTO studio_plugins(
+            id, plugin_key, name, version, description, category, manifest_json,
+            enabled, revision, installed_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`,
+        )
+        .run(
+          pluginId,
+          pluginKey,
+          input.name.trim().slice(0, 120) || pluginKey,
+          manifest.version,
+          (input.description ?? '').trim().slice(0, 1000),
+          input.category,
+          JSON.stringify(manifest),
+          now,
+          now,
+        )
+      for (const server of servers) {
+        const serverId = makeId('MC')
+        this.database
+          .prepare(
+            `INSERT INTO studio_mcp_servers(
+              id, version, name, transport, command, args_json, url, credential_ref,
+              enabled, connection_revision, tools_revision, tools_json,
+              project_id, target_json, created_at, updated_at, disabled_at
+            ) VALUES (?, 1, ?, ?, ?, ?, ?, NULL, 0, 1, 0, '[]', NULL, NULL, ?, ?, ?)`,
+          )
+          .run(
+            serverId,
+            server.name,
+            server.transport,
+            server.command,
+            JSON.stringify(server.args),
+            server.url,
+            now,
+            now,
+            now,
+          )
+        this.database
+          .prepare(
+            `INSERT INTO studio_plugin_resources(
+              id, plugin_id, resource_type, resource_id, resource_key, resource_name,
+              fingerprint, created_at, updated_at
+            ) VALUES (?, ?, 'mcp_server', ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            makeId('PLR'),
+            pluginId,
+            serverId,
+            `mcp-${server.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 60) || 'server'}`,
+            server.name,
+            mcpFingerprint({
+              name: server.name,
+              transport: server.transport,
+              command: server.command,
+              args: server.args,
+              url: server.url,
+              credentialRef: null,
+            }),
+            now,
+            now,
+          )
+      }
+    })
     return { item: this.mapInstalled(this.requirePluginRow(pluginId)) }
   }
 

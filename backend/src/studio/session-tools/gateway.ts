@@ -12,11 +12,15 @@ import type {
 } from '../../types/studio.js'
 import {
   SESSION_TOOL_BRIDGE_PREFIX,
+  type SessionExternalToolDescriptor,
+  type SessionExternalToolRuntime,
   type SessionToolCallContext,
   type SessionToolDecisionResult,
   type SessionToolDefinition,
   type SessionToolExecutor,
+  type SessionToolScope,
   type SessionToolSessionInfo,
+  type SessionToolTargetScope,
   type StudioToolRuntimePort,
 } from './contract.js'
 
@@ -65,6 +69,7 @@ export interface SessionToolGatewayOptions {
   baseUrl?: string
   definitions: SessionToolDefinition[]
   executor: SessionToolExecutor
+  externalTools?: SessionExternalToolRuntime
   approvalTimeoutMs?: number
   toolTimeoutMs?: number
 }
@@ -101,6 +106,7 @@ interface ToolSession {
   turnId: string
   projectIds: string[]
   permissionMode: StudioSessionPermissionMode
+  target: SessionToolTargetScope | null
   closed: boolean
   pending: Map<string, PendingToolCall>
 }
@@ -215,6 +221,7 @@ export class SessionToolGateway implements StudioToolRuntimePort {
   private readonly definitionList: SessionToolDefinition[]
   private readonly definitions: Map<string, SessionToolDefinition>
   private readonly executor: SessionToolExecutor
+  private readonly externalTools: SessionExternalToolRuntime | undefined
   private readonly approvalTimeoutMs: number
   private readonly toolTimeoutMs: number
   private readonly sessions = new Map<string, ToolSession>()
@@ -228,6 +235,7 @@ export class SessionToolGateway implements StudioToolRuntimePort {
     this.definitionList = [...options.definitions]
     this.definitions = new Map(options.definitions.map((definition) => [definition.name, definition]))
     this.executor = options.executor
+    this.externalTools = options.externalTools
     this.approvalTimeoutMs =
       positiveTimeoutMs(options.approvalTimeoutMs) ??
       positiveTimeoutMs(parseTimeoutEnv(process.env.MATRIX_STUDIO_TOOL_APPROVAL_TIMEOUT_MS)) ??
@@ -388,6 +396,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     turnId: string
     projectIds: string[]
     permissionMode: StudioSessionPermissionMode
+    target?: SessionToolTargetScope | null
   }): SessionToolSessionInfo {
     const permissionMode = normalizePermissionMode(input.permissionMode)
     const projectIds = Array.isArray(input.projectIds)
@@ -400,6 +409,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
           ),
         )
       : []
+    const target = normalizeTargetScope(input.target)
     let token = randomBytes(32).toString('base64url')
     while (this.sessions.has(token)) token = randomBytes(32).toString('base64url')
     const session: ToolSession = {
@@ -409,6 +419,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       turnId: String(input.turnId ?? ''),
       projectIds,
       permissionMode,
+      target,
       closed: false,
       pending: new Map(),
     }
@@ -445,15 +456,51 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     this.requireSession(token)
   }
 
-  listTools(token: string): { tools: SessionToolListEntry[] } {
-    this.requireSession(token)
+  private sessionScope(session: ToolSession): SessionToolScope {
     return {
-      tools: this.definitionList.map((definition) => ({
-        name: definition.name,
-        title: definition.title,
-        description: definition.description,
-        inputSchema: definition.inputSchema,
-      })),
+      conversationId: session.conversationId,
+      projectIds: [...session.projectIds],
+      target: session.target,
+    }
+  }
+
+  private externalToolList(session: ToolSession): SessionExternalToolDescriptor[] {
+    if (!this.externalTools) return []
+    try {
+      const mounted = this.externalTools.listTools(this.sessionScope(session))
+      const seen = new Set(this.definitionList.map((definition) => definition.name))
+      const safe: SessionExternalToolDescriptor[] = []
+      for (const descriptor of mounted) {
+        if (!descriptor || typeof descriptor.name !== 'string' || !descriptor.name.trim()) continue
+        if (seen.has(descriptor.name)) continue
+        seen.add(descriptor.name)
+        safe.push(descriptor)
+      }
+      return safe
+    } catch {
+      // A broken optional MCP server must not hide the built-in studio tools.
+      return []
+    }
+  }
+
+  listTools(token: string): { tools: SessionToolListEntry[] } {
+    const session = this.requireSession(token)
+    const external = this.externalToolList(session)
+    return {
+      tools: [
+        ...this.definitionList.map((definition) => ({
+          name: definition.name,
+          title: definition.title,
+          description: definition.description,
+          inputSchema: definition.inputSchema,
+        })),
+        ...external.map((definition) => ({
+          name: definition.name,
+          title: definition.title,
+          description: definition.description,
+          inputSchema: definition.inputSchema,
+        })),
+      ],
     }
   }
 
@@ -481,7 +528,20 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       MAX_TOOL_ARGS_PREVIEW_CHARS,
     )
     const argsSha256 = hashToolArgs(args)
-    const definition = this.definitions.get(name)
+    let definition: SessionToolDefinition | undefined = this.definitions.get(name)
+    let externalTool = false
+    if (!definition && this.externalTools) {
+      let resolved: SessionExternalToolDescriptor | null = null
+      try {
+        resolved = this.externalTools.resolveTool(this.sessionScope(session), name)
+      } catch {
+        resolved = null
+      }
+      if (resolved) {
+        definition = resolved
+        externalTool = true
+      }
+    }
     if (!definition) {
       return this.failUnknownTool(session, name, argsPreview, argsSha256)
     }
@@ -597,6 +657,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
       decision: resolvedDecision,
       ...(decidedAt ? { decidedAt } : {}),
       args,
+      externalTool,
     })
   }
 
@@ -1087,6 +1148,7 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
     decision: 'approved' | 'auto'
     decidedAt?: string
     args: Record<string, unknown>
+    externalTool?: boolean
   }): Promise<McpToolCallResult> {
     const startedMs = Date.now()
     try {
@@ -1101,9 +1163,23 @@ CREATE INDEX IF NOT EXISTS idx_studio_tool_calls_cid_state ON studio_tool_calls(
         toolName: input.name,
         spaceId,
       }
-      const result = await this.runExecution(() =>
-        this.executor.execute(input.name, input.args, context),
-      )
+      const result = await this.runExecution(() => {
+        if (input.externalTool) {
+          if (!this.externalTools) {
+            throw new ToolExecutionError(
+              'TOOL_NOT_FOUND',
+              `外部 MCP 工具 ${input.name} 的运行时未接入。`,
+            )
+          }
+          return this.externalTools.callTool(
+            this.sessionScope(input.session),
+            input.name,
+            input.args,
+            { toolCallId: input.callId },
+          )
+        }
+        return this.executor.execute(input.name, input.args, context)
+      })
       const durationMs = Math.max(0, Date.now() - startedMs)
       const now = nowIso()
       const serialized = safeJsonStringify(result)
@@ -1312,6 +1388,18 @@ function normalizePermissionMode(value: unknown): StudioSessionPermissionMode {
   return PERMISSION_MODES.includes(value as StudioSessionPermissionMode)
     ? (value as StudioSessionPermissionMode)
     : 'ask'
+}
+
+function normalizeTargetScope(value: unknown): SessionToolTargetScope | null {
+  if (!isRecord(value)) return null
+  const kind = typeof value.kind === 'string' ? value.kind.trim() : ''
+  const id = typeof value.id === 'string' ? value.id.trim() : ''
+  if (!kind || !id) return null
+  const version =
+    typeof value.version === 'number' && Number.isFinite(value.version) && value.version > 0
+      ? Math.trunc(value.version)
+      : undefined
+  return { kind: kind.slice(0, 64), id: id.slice(0, 128), ...(version ? { version } : {}) }
 }
 
 function normalizeCategory(value: unknown): StudioToolCallCategory {

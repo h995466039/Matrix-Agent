@@ -18,6 +18,40 @@ export interface SessionToolDefinition {
   summarize?: (args: Record<string, unknown>) => string
 }
 
+export interface SessionToolTargetScope {
+  kind: string
+  id: string
+  version?: number
+}
+
+export interface SessionToolScope {
+  conversationId: string
+  projectIds: string[]
+  target: SessionToolTargetScope | null
+}
+
+export interface SessionExternalToolDescriptor extends SessionToolDefinition {
+  serverId: string
+  serverName: string
+  remoteName: string
+}
+
+/**
+ * Dynamic external MCP tools mounted for one generation scope. The gateway
+ * applies the same approval, audit and result limits as built-in studio_*
+ * tools; authorization is derived from operator-approved per-tool allow flags.
+ */
+export interface SessionExternalToolRuntime {
+  listTools(scope: SessionToolScope): SessionExternalToolDescriptor[]
+  resolveTool(scope: SessionToolScope, exposedName: string): SessionExternalToolDescriptor | null
+  callTool(
+    scope: SessionToolScope,
+    exposedName: string,
+    args: Record<string, unknown>,
+    meta: { toolCallId?: string },
+  ): Promise<unknown>
+}
+
 export interface SessionToolCallContext {
   conversationId: string
   generationId: string
@@ -52,6 +86,7 @@ export interface StudioToolRuntimePort {
     turnId: string
     projectIds: string[]
     permissionMode: StudioSessionPermissionMode
+    target?: SessionToolTargetScope | null
   }): SessionToolSessionInfo
   closeSession(token: string, reason?: string): void
 }

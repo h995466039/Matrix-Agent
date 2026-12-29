@@ -1373,6 +1373,7 @@ test('worker enables tool sessions for non-fixture HTTP models and OpenCode Go w
     turnId: firstReceipt.turnId,
     projectIds: [],
     permissionMode: 'full_access',
+    target: modelTarget,
   })
   assert.deepEqual(closed, [{ token: 'tok-1', reason: 'generation_finished' }])
   assert.ok(gateway.requests.some((entry) => entry.path === '/bridge/session-tok-1/tools'))

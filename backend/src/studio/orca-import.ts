@@ -9,7 +9,7 @@ import { inspectProjectRepository } from '../git.js'
 import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import type { ProjectService } from '../services.js'
-import { isInside, sha256 } from '../util.js'
+import { isInside, nowIso, sha256 } from '../util.js'
 import { StudioCatalogAdminService } from './catalog-admin.js'
 import { withStudioIdempotency } from './http.js'
 import {
@@ -19,6 +19,7 @@ import {
   validateProviderEndpoint,
   type SupportedOpenAIProtocol,
 } from './provider-runtime.js'
+import { StudioPluginsService } from './plugins.js'
 import { StudioSkillsService } from './skills.js'
 import {
   expandHome,
@@ -28,6 +29,21 @@ import {
 } from './ssh-runtime.js'
 import { StudioWorkflowService } from './workflows.js'
 import { parseRruleText } from './schedule-rrule.js'
+import {
+  ensureOrcaImportSessionSchema,
+  readOrcaSessionMessages,
+  scanOrcaPlugins,
+  scanOrcaSessions,
+  type OrcaImportPluginCandidate,
+  type OrcaImportSessionCandidate,
+} from './orca-plugins-sessions.js'
+
+export type {
+  OrcaImportPluginCandidate,
+  OrcaImportPluginContribution,
+  OrcaImportPluginMcpServer,
+  OrcaImportSessionCandidate,
+} from './orca-plugins-sessions.js'
 
 interface JsonObject {
   [key: string]: unknown
@@ -210,6 +226,8 @@ export interface OrcaImportDetection {
   skills: OrcaImportSkillCandidate[]
   bots: OrcaImportBotCandidate[]
   automations: OrcaImportAutomationCandidate[]
+  plugins: OrcaImportPluginCandidate[]
+  sessions: OrcaImportSessionCandidate[]
 }
 
 export type OrcaImportResultKind =
@@ -220,6 +238,8 @@ export type OrcaImportResultKind =
   | 'skill'
   | 'bot'
   | 'automation'
+  | 'plugin'
+  | 'session'
 
 export interface OrcaImportResultItem {
   kind: OrcaImportResultKind
@@ -240,6 +260,8 @@ export interface OrcaImportResultItem {
   skillId: string | null
   botId: string | null
   automationId: string | null
+  pluginId: string | null
+  conversationId: string | null
 }
 
 export interface OrcaImportSelection {
@@ -250,6 +272,8 @@ export interface OrcaImportSelection {
   skills?: Array<{ id: string; name?: string }>
   bots?: Array<{ id: string; name?: string }>
   automations?: Array<{ id: string; name?: string }>
+  plugins?: Array<{ id: string; name?: string }>
+  sessions?: Array<{ id: string; name?: string }>
 }
 
 interface RawProjectEntry {
@@ -1476,6 +1500,8 @@ interface OrcaImportServiceDeps {
   skills: StudioSkillsService
   ssh: StudioSshRuntime
   workflows: StudioWorkflowService
+  plugins: StudioPluginsService
+  studio: RelayServices['studio']
 }
 
 interface ExistingBotProfileInfo {
@@ -2336,9 +2362,38 @@ class OrcaImportService {
       })
     }
 
+    ensureOrcaImportSessionSchema(this.deps.db)
+    const existingPluginItems = this.deps.plugins.listInstalled().items as Array<
+      Record<string, unknown>
+    >
+    const existingPlugins = existingPluginItems
+      .map((item) => ({
+        id: String(item.id ?? ''),
+        name: String(item.name ?? ''),
+        pluginKey: String(item.pluginKey ?? ''),
+      }))
+      .filter((item) => item.id && item.pluginKey)
+    const pluginScan = scanOrcaPlugins(this.deps.env.orcaAppDataDir, existingPlugins)
+    warnings.push(...pluginScan.warnings)
+    const existingSessions = new Map<string, string>()
+    try {
+      const rows = this.deps.db
+        .prepare('SELECT source_key, conversation_id FROM studio_orca_import_sessions')
+        .all() as Array<{ source_key: string; conversation_id: string }>
+      for (const row of rows) existingSessions.set(row.source_key, row.conversation_id)
+    } catch {
+      // Existing mapping table may be unreadable on a damaged database.
+    }
+    const sessionScan = scanOrcaSessions(this.deps.env.orcaAppDataDir, existingSessions)
+    warnings.push(...sessionScan.warnings)
+
     return {
       detected:
-        profileSources.length > 0 || configSources.length > 0 || skillSources.length > 0,
+        profileSources.length > 0 ||
+        configSources.length > 0 ||
+        skillSources.length > 0 ||
+        pluginScan.plugins.length > 0 ||
+        sessionScan.sessions.length > 0,
       sources: { orcaProfiles: profileSources, opencodeConfigs: configSources },
       skillSources,
       warnings,
@@ -2349,6 +2404,8 @@ class OrcaImportService {
       skills,
       bots,
       automations,
+      plugins: pluginScan.plugins,
+      sessions: sessionScan.sessions,
     }
   }
 
@@ -2360,6 +2417,8 @@ class OrcaImportService {
     const selectedSkills = selection.skills ?? []
     const selectedBots = selection.bots ?? []
     const selectedAutomations = selection.automations ?? []
+    const selectedPlugins = selection.plugins ?? []
+    const selectedSessions = selection.sessions ?? []
     const selectionCount =
       selectedProjects.length +
       selectedProviders.length +
@@ -2367,7 +2426,9 @@ class OrcaImportService {
       selectedSshHosts.length +
       selectedSkills.length +
       selectedBots.length +
-      selectedAutomations.length
+      selectedAutomations.length +
+      selectedPlugins.length +
+      selectedSessions.length
     if (selectionCount === 0) {
       throw new ApiError(
         400,
@@ -2384,6 +2445,8 @@ class OrcaImportService {
     const skillById = new Map(detection.skills.map((item) => [item.id, item]))
     const botById = new Map(detection.bots.map((item) => [item.id, item]))
     const automationById = new Map(detection.automations.map((item) => [item.id, item]))
+    const pluginById = new Map((detection.plugins ?? []).map((item) => [item.id, item]))
+    const sessionById = new Map((detection.sessions ?? []).map((item) => [item.id, item]))
     const results: OrcaImportResultItem[] = []
 
     const baseResult = (
@@ -2409,6 +2472,8 @@ class OrcaImportService {
       skillId: null,
       botId: null,
       automationId: null,
+      pluginId: null,
+      conversationId: null,
     })
 
     const seenProjects = new Set<string>()
@@ -2864,6 +2929,173 @@ class OrcaImportService {
       }
     }
 
+    const seenPlugins = new Set<string>()
+    for (const choice of selectedPlugins) {
+      if (seenPlugins.has(choice.id)) continue
+      seenPlugins.add(choice.id)
+      const candidate = pluginById.get(choice.id)
+      if (!candidate) {
+        results.push({
+          ...baseResult('plugin', choice.id, choice.name ?? ''),
+          message: '候选插件不存在或 Orca 配置已变化，请重新扫描。',
+        })
+        continue
+      }
+      const base = baseResult('plugin', candidate.id, candidate.name)
+      if (candidate.existingPluginId) {
+        results.push({
+          ...base,
+          status: 'skipped',
+          pluginId: candidate.existingPluginId,
+          message: `已存在相同插件 ${candidate.existingPluginName ?? candidate.existingPluginId}，已跳过。`,
+        })
+        continue
+      }
+      if (!candidate.eligible) {
+        results.push({ ...base, message: candidate.reason || '该插件当前不可导入。' })
+        continue
+      }
+      try {
+        const imported = this.deps.plugins.importExternalPlugin({
+          pluginKey: candidate.pluginKey,
+          name: candidate.name,
+          version: candidate.version,
+          description: candidate.description ?? '',
+          category: candidate.mcpServers.length > 0 ? 'development' : 'docs',
+          author: candidate.publisher ?? 'Orca',
+          tags: ['orca-import', 'metadata-only'],
+          permissions: [],
+          external: {
+            pluginId: candidate.orcaPluginKey,
+            publisher: candidate.publisher,
+            execution: candidate.execution,
+            sourcePath: candidate.sourcePath,
+            manifestVersion: null,
+          },
+          contributions: candidate.contributions,
+          mcpServers: candidate.mcpServers.map((server) => ({
+            name: server.name,
+            transport: server.transport,
+            command: server.command,
+            args: server.args,
+            url: server.url,
+          })),
+        })
+        const envNote = candidate.mcpServers.some((server) => server.envKeys.length > 0)
+          ? ' 来源声明的 MCP 环境变量值不会复制，请手动配置。'
+          : ''
+        results.push({
+          ...base,
+          status: 'imported',
+          pluginId: String((imported.item as Record<string, unknown>).id ?? ''),
+          message: `已导入 Orca 数据插件元数据（默认停用；主题/命令/Hook 等运行时贡献不会在 Matrix 执行）。${candidate.mcpServers.length > 0 ? `已创建 ${candidate.mcpServers.length} 个停用 MCP 占位服务器，请核对后手动启用。` : ''}${envNote}`,
+        })
+      } catch (error) {
+        results.push({
+          ...base,
+          message: error instanceof Error ? error.message : '插件导入失败。',
+        })
+      }
+    }
+
+    const seenSessions = new Set<string>()
+    for (const choice of selectedSessions) {
+      if (seenSessions.has(choice.id)) continue
+      seenSessions.add(choice.id)
+      const candidate = sessionById.get(choice.id)
+      if (!candidate) {
+        results.push({
+          ...baseResult('session', choice.id, choice.name ?? ''),
+          message: '候选历史会话不存在或 Orca 数据已变化，请重新扫描。',
+        })
+        continue
+      }
+      const base = baseResult('session', candidate.id, candidate.title)
+      if (candidate.existingConversationId) {
+        results.push({
+          ...base,
+          status: 'skipped',
+          conversationId: candidate.existingConversationId,
+          message: `该 Orca 会话已导入为 Matrix 会话 ${candidate.existingConversationId}，已跳过。`,
+        })
+        continue
+      }
+      if (!candidate.eligible) {
+        results.push({ ...base, message: candidate.reason || '该历史会话当前不可导入。' })
+        continue
+      }
+      try {
+        const extracted = readOrcaSessionMessages(candidate.sourcePath, candidate.sessionId)
+        if (extracted.messages.length === 0) {
+          results.push({ ...base, message: '该 Orca 会话没有可导入的文本消息。' })
+          continue
+        }
+        const matchedProject = candidate.workspacePath
+          ? currentProjectByPath.get(pathKey(candidate.workspacePath))
+          : undefined
+        const created = await this.deps.studio.createConversation({
+          title: candidate.title.slice(0, 200),
+          projectIds: matchedProject ? [matchedProject.id] : [],
+        })
+        const conversationId = created.conversation.id
+        const importedAt = nowIso()
+        for (const message of extracted.messages) {
+          const isUser = message.role === 'user'
+          this.deps.studio.journal.appendItem(conversationId, {
+            kind: 'message',
+            sourceType: isUser ? 'studio_user' : 'orca_import_assistant',
+            sourceId: `orca:${candidate.sessionId}`,
+            sourceKey: `orca:${candidate.sessionId}:${message.sequence}`,
+            authorRef: isUser ? 'user:local' : 'assistant',
+            body: message.text,
+            payload: {
+              importedFrom: 'orca',
+              orcaSessionId: candidate.sessionId,
+              orcaSequence: message.sequence,
+              orcaRole: message.role,
+              redacted: message.redacted,
+              truncated: message.truncated,
+              importedAt,
+            },
+            emit: false,
+          })
+        }
+        this.deps.db
+          .prepare(
+            `INSERT INTO studio_orca_import_sessions(
+              source_key, source_path, source_session_id, conversation_id,
+              message_count, redacted_count, truncated_count, imported_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            candidate.sourceKey,
+            candidate.sourcePath,
+            candidate.sessionId,
+            conversationId,
+            extracted.messages.length,
+            extracted.redactedCount,
+            extracted.truncatedCount,
+            importedAt,
+          )
+        this.deps.studio.journal.emit(
+          'conversation.updated',
+          { conversationId },
+          conversationId,
+        )
+        results.push({
+          ...base,
+          status: 'imported',
+          conversationId,
+          message: `已导入 Orca 历史会话（${extracted.messages.length}/${candidate.messageCount} 条文本消息${extracted.redactedCount > 0 ? `，已脱敏 ${extracted.redactedCount} 条` : ''}${extracted.truncatedCount > 0 || extracted.truncatedByLimit ? '，超长/超量部分已截断' : ''}${matchedProject ? `，已关联项目 ${matchedProject.name}` : ''}）。原始 Orca 数据库未被修改。`,
+        })
+      } catch (error) {
+        results.push({
+          ...base,
+          message: error instanceof Error ? error.message : '历史会话导入失败。',
+        })
+      }
+    }
+
     return { results }
   }
 }
@@ -2899,6 +3131,8 @@ const orcaImportSelectionSchema = z.object({
   skills: z.array(orcaImportItemChoiceSchema).max(200).optional(),
   bots: z.array(orcaImportItemChoiceSchema).max(200).optional(),
   automations: z.array(orcaImportItemChoiceSchema).max(200).optional(),
+  plugins: z.array(orcaImportItemChoiceSchema).max(200).optional(),
+  sessions: z.array(orcaImportItemChoiceSchema).max(200).optional(),
 })
 
 export function registerStudioOrcaImportRoutes(
@@ -2916,6 +3150,7 @@ export function registerStudioOrcaImportRoutes(
     db: services.db,
     allowedKeyDirs: [path.join(services.env.orcaHomeDir, '.ssh')],
   })
+  const plugins = new StudioPluginsService(services.db)
   const workflows = new StudioWorkflowService({
     db: services.db,
     events: services.events,
@@ -2930,6 +3165,8 @@ export function registerStudioOrcaImportRoutes(
     skills,
     ssh,
     workflows,
+    plugins,
+    studio: services.studio,
   })
 
   app.get(`${prefix}/studio/import/orca`, async (_request, reply) => {

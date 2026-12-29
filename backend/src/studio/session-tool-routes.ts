@@ -6,6 +6,8 @@ import { ok, parseWith } from '../routes/helpers.js'
 import type { RelayServices } from '../routes/types.js'
 import { withStudioIdempotency } from './http.js'
 import { createStudioSessionToolCatalog } from './session-tools/catalog.js'
+import type { SessionExternalToolRuntime } from './session-tools/contract.js'
+import { StudioExternalMcpToolRuntime } from './session-tools/external-mcp.js'
 import { SessionToolGateway } from './session-tools/gateway.js'
 
 const decisionBodySchema = z
@@ -20,6 +22,7 @@ export interface StudioSessionToolRouteOptions {
   baseUrl?: string
   approvalTimeoutMs?: number
   toolTimeoutMs?: number
+  externalTools?: SessionExternalToolRuntime
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -79,6 +82,7 @@ export function registerStudioSessionToolRoutes(
     baseUrl: resolveToolBridgeBaseUrl(services.env, options.baseUrl),
     definitions: catalog.definitions,
     executor: catalog.executor,
+    externalTools: options.externalTools ?? new StudioExternalMcpToolRuntime(services.db),
     ...(options.approvalTimeoutMs !== undefined
       ? { approvalTimeoutMs: options.approvalTimeoutMs }
       : {}),

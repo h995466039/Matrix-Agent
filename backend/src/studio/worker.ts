@@ -349,6 +349,13 @@ export class StudioGenerationWorker {
       if (!input.model.isFixture && runtime) {
         const permissionMode = resolveSessionPermissionMode(snapshot)
         const projectIds = resolveTurnProjectIds(this.db, turn.id, snapshot)
+        const targetKind = String(snapshot.kind ?? turn.target_kind ?? '').trim()
+        const targetId = String(snapshot.id ?? turn.target_id ?? '').trim()
+        const targetVersion = Number(snapshot.version ?? turn.target_version)
+        const targetScope =
+          targetKind && targetId && Number.isFinite(targetVersion) && targetVersion > 0
+            ? { kind: targetKind, id: targetId, version: Math.trunc(targetVersion) }
+            : null
         try {
           const session = runtime.createSession({
             generationId,
@@ -356,6 +363,7 @@ export class StudioGenerationWorker {
             turnId: turn.id,
             projectIds,
             permissionMode,
+            ...(targetScope ? { target: targetScope } : {}),
           })
           if (
             !session ||

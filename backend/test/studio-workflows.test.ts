@@ -1705,7 +1705,7 @@ test('single-step failed workflow accepts explicit retry, rejects stale revision
   assert.equal(events.filter((event) => event.kind === 'retry').length, 1)
 })
 
-test('default runtime: scheduled rules stay idle, manual workflows advance without page polling, and close clears timers', async context => {
+test('default resident runtime: scheduling is on by default, can be disabled, manual workflows advance without page polling, and close clears timers', async context => {
   const previous = process.env.RELAY_STUDIO_RUNTIME_TICK_MS
   delete process.env.RELAY_STUDIO_RUNTIME_TICK_MS
   context.after(() => {
@@ -1720,14 +1720,24 @@ test('default runtime: scheduled rules stay idle, manual workflows advance witho
   const runtimeResponse = await app.inject({ method: 'GET', url: '/api/v1/studio/automations/runtime' })
   assert.equal(runtimeResponse.statusCode, 200, runtimeResponse.body)
   const runtime = runtimeResponse.json().data.runtime
-  assert.equal(runtime.scheduleEnabled, false)
-  assert.equal(runtime.activation, 'disabled')
-  assert.equal(runtime.schedulerRunning, false)
+  assert.equal(runtime.scheduleEnabled, true)
+  assert.equal(runtime.activation, 'setting')
+  assert.equal(runtime.schedulerRunning, true)
   assert.equal(runtime.manualAdvanceEnabled, true)
   assert.equal(runtime.advanceTimerRunning, true)
   assert.equal(runtime.envVar, 'RELAY_STUDIO_RUNTIME_TICK_MS')
-  assert.match(runtime.note, /默认不自动触发/)
+  assert.equal(runtime.residentDaemon.running, false)
+  assert.match(runtime.note, /按周期触发/)
 
+  // The persisted toggle disables the resident scheduler explicitly.
+  const disableResponse = await patch(app, '/api/v1/studio/automations/runtime', { scheduleEnabled: false })
+  assert.equal(disableResponse.statusCode, 200, disableResponse.body)
+  const disabledRuntime = disableResponse.json().data.runtime
+  assert.equal(disabledRuntime.scheduleEnabled, false)
+  assert.equal(disabledRuntime.activation, 'disabled')
+  assert.equal(disabledRuntime.schedulerRunning, false)
+
+  // A due scheduled rule must not be dispatched while the scheduler is disabled.
   // A due scheduled rule must not be dispatched while opt-in is absent.
   const automationResponse = await post(app, '/api/v1/studio/automations', {
     name: '默认不派发',

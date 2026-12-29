@@ -424,6 +424,8 @@ export interface SshTaskCreateInput {
   prompt?: string | null
   args?: string[] | null
   timeoutMs?: number
+  /** Internal attribution (for example automation:<id>); route callers stay "operator". */
+  startedBy?: string
 }
 
 export interface SshSessionView {
@@ -4234,6 +4236,10 @@ export class StudioSshRuntime {
     )
     const child = this.spawn(sshArgs, ['pipe', 'pipe', 'pipe'])
     const taskId = makeId('TASK')
+    const startedBy =
+      typeof input.startedBy === 'string' && input.startedBy.trim()
+        ? input.startedBy.trim().replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 120)
+        : 'operator'
     const task = new SshTaskProcess({
       id: taskId,
       hostId: host.id,
@@ -4244,7 +4250,7 @@ export class StudioSshRuntime {
       remotePath: resolvedTarget,
       engine,
       args,
-      startedBy: 'operator',
+      startedBy,
       timeoutMs,
       child,
       maxBufferChars: this.maxBufferChars,

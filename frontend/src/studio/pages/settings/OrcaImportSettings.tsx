@@ -11,6 +11,8 @@ import {
   Folder,
   Globe,
   Loader2,
+  Package,
+  History,
   RefreshCw,
   Search,
   Server,
@@ -132,6 +134,8 @@ function resultLabel(result: OrcaImportResultItem): string {
 }
 
 function resultKindLabel(kind: OrcaImportResultItem['kind']): string {
+  if (kind === 'plugin') return '插件'
+  if (kind === 'session') return '历史会话'
   switch (kind) {
     case 'project':
       return '项目'
@@ -179,7 +183,9 @@ function eligibleCandidateCount(detection: OrcaImportDetection): number {
     (detection.sshHosts ?? []).filter((item) => item.eligible).length +
     (detection.skills ?? []).filter((item) => item.eligible).length +
     (detection.bots ?? []).filter((item) => item.eligible).length +
-    (detection.automations ?? []).filter((item) => item.eligible).length
+    (detection.automations ?? []).filter((item) => item.eligible).length +
+    (detection.plugins ?? []).filter((item) => item.eligible).length +
+    (detection.sessions ?? []).filter((item) => item.eligible).length
   )
 }
 
@@ -204,6 +210,8 @@ export function OrcaImportSettings() {
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(new Set())
   const [selectedBots, setSelectedBots] = useState<Set<string>>(new Set())
   const [selectedAutomations, setSelectedAutomations] = useState<Set<string>>(new Set())
+  const [selectedPlugins, setSelectedPlugins] = useState<Set<string>>(new Set())
+  const [selectedSessions, setSelectedSessions] = useState<Set<string>>(new Set())
   const [projectCodes, setProjectCodes] = useState<Record<string, string>>({})
   const [selectionDirty, setSelectionDirty] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -253,6 +261,12 @@ export function OrcaImportSettings() {
       )
       setSelectedAutomations((previous) =>
         selectedIdsFor(next.automations ?? [], previous, preserveSelection),
+      )
+      setSelectedPlugins((previous) =>
+        selectedIdsFor(next.plugins ?? [], previous, preserveSelection),
+      )
+      setSelectedSessions((previous) =>
+        selectedIdsFor(next.sessions ?? [], previous, preserveSelection),
       )
       setProjectCodes((previous) => {
         const nextCodes: Record<string, string> = {}
@@ -333,6 +347,16 @@ export function OrcaImportSettings() {
     setSelectedAutomations((previous) => toggleInSet(previous, id))
   }
 
+  const togglePlugin = (id: string) => {
+    setSelectionDirty(true)
+    setSelectedPlugins((previous) => toggleInSet(previous, id))
+  }
+
+  const toggleSession = (id: string) => {
+    setSelectionDirty(true)
+    setSelectedSessions((previous) => toggleInSet(previous, id))
+  }
+
   const loadImportedDetails = useCallback(async (items: OrcaImportResultItem[]) => {
     const botIds = new Set(
       items
@@ -393,6 +417,12 @@ export function OrcaImportSettings() {
     const automations = (detection.automations ?? [])
       .filter((item) => selectedAutomations.has(item.id) && item.eligible)
       .map((item) => ({ id: item.id }))
+    const plugins = (detection.plugins ?? [])
+      .filter((item) => selectedPlugins.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
+    const sessions = (detection.sessions ?? [])
+      .filter((item) => selectedSessions.has(item.id) && item.eligible)
+      .map((item) => ({ id: item.id }))
     if (
       projects.length === 0 &&
       providers.length === 0 &&
@@ -400,7 +430,9 @@ export function OrcaImportSettings() {
       sshHosts.length === 0 &&
       skills.length === 0 &&
       bots.length === 0 &&
-      automations.length === 0
+      automations.length === 0 &&
+      plugins.length === 0 &&
+      sessions.length === 0
     ) {
       return
     }
@@ -416,7 +448,7 @@ export function OrcaImportSettings() {
     setRescanMessage(null)
     try {
       const response = await importFromOrca(
-        { projects, providers, mcpServers, sshHosts, skills, bots, automations },
+        { projects, providers, mcpServers, sshHosts, skills, bots, automations, plugins, sessions },
         newClientKey('studio-orca-import'),
       )
       const nextResults = Array.isArray(response.results) ? response.results : []
@@ -711,6 +743,8 @@ export function OrcaImportSettings() {
   const skillCandidates = detection?.skills ?? []
   const botCandidates = detection?.bots ?? []
   const automationCandidates = detection?.automations ?? []
+  const pluginCandidates = detection?.plugins ?? []
+  const sessionCandidates = detection?.sessions ?? []
   const eligibleProjects = projectCandidates.filter((item) => item.eligible).length
   const eligibleProviders = providerCandidates.filter((item) => item.eligible).length
   const eligibleMcp = mcpCandidates.filter((item) => item.eligible).length
@@ -718,6 +752,8 @@ export function OrcaImportSettings() {
   const eligibleSkills = skillCandidates.filter((item) => item.eligible).length
   const eligibleBots = botCandidates.filter((item) => item.eligible).length
   const eligibleAutomations = automationCandidates.filter((item) => item.eligible).length
+  const eligiblePlugins = pluginCandidates.filter((item) => item.eligible).length
+  const eligibleSessions = sessionCandidates.filter((item) => item.eligible).length
   const selectedProjectsCount = projectCandidates.filter(
     (item) => item.eligible && selectedProjects.has(item.id),
   ).length
@@ -739,6 +775,12 @@ export function OrcaImportSettings() {
   const selectedAutomationsCount = automationCandidates.filter(
     (item) => item.eligible && selectedAutomations.has(item.id),
   ).length
+  const selectedPluginsCount = pluginCandidates.filter(
+    (item) => item.eligible && selectedPlugins.has(item.id),
+  ).length
+  const selectedSessionsCount = sessionCandidates.filter(
+    (item) => item.eligible && selectedSessions.has(item.id),
+  ).length
   const eligibleTotal =
     eligibleProjects +
     eligibleProviders +
@@ -746,7 +788,9 @@ export function OrcaImportSettings() {
     eligibleSsh +
     eligibleSkills +
     eligibleBots +
-    eligibleAutomations
+    eligibleAutomations +
+    eligiblePlugins +
+    eligibleSessions
   const selectedCount =
     selectedProjectsCount +
     selectedProvidersCount +
@@ -754,7 +798,9 @@ export function OrcaImportSettings() {
     selectedSshCount +
     selectedSkillsCount +
     selectedBotsCount +
-    selectedAutomationsCount
+    selectedAutomationsCount +
+    selectedPluginsCount +
+    selectedSessionsCount
   const profileSources = detection?.sources.orcaProfiles ?? []
   const configSources = detection?.sources.opencodeConfigs ?? []
   const skillSources = detection?.skillSources ?? []
@@ -1510,6 +1556,123 @@ export function OrcaImportSettings() {
                           {automation.reason ? (
                             <small className={automation.existingAutomationId ? '' : 'warn'}>
                               {automation.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {pluginCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>Orca 插件</h4>
+                  <small>
+                    {selectionMeta(selectedPluginsCount, eligiblePlugins, pluginCandidates.length)}
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca 插件候选">
+                  {pluginCandidates.map((plugin) => {
+                    const selected = selectedPlugins.has(plugin.id)
+                    return (
+                      <div
+                        key={plugin.id}
+                        className={`studio-orca-import__item${plugin.eligible ? '' : ' is-disabled'}`}
+                        data-orca-plugin={plugin.id}
+                        data-orca-id={plugin.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入插件 ${plugin.name}`}
+                          checked={selected}
+                          disabled={!plugin.eligible || busy}
+                          onChange={() => togglePlugin(plugin.id)}
+                        />
+                        <Package size={15} aria-hidden="true" className="studio-orca-import__icon" />
+                        <div className="stack flex">
+                          <b>
+                            {plugin.name}
+                            {plugin.version ? <Pill tone="info">v{plugin.version}</Pill> : null}
+                            <Pill tone={plugin.hasCode ? 'warn' : 'muted'}>
+                              {plugin.hasCode ? '含代码（不导入）' : '数据插件 · 仅参考'}
+                            </Pill>
+                            {plugin.existingPluginId ? <Pill tone="muted">已存在</Pill> : null}
+                          </b>
+                          <small>
+                            {plugin.publisher ? `${plugin.publisher} · ` : ''}
+                            {plugin.contributions.length} 项声明贡献
+                            {plugin.contributions.length > 0
+                              ? `（${plugin.contributions
+                                  .slice(0, 4)
+                                  .map((item) => `${item.kind}:${item.name}`)
+                                  .join('、')}${plugin.contributions.length > 4 ? '…' : ''}）`
+                              : ''}
+                            {plugin.mcpServers.length > 0
+                              ? ` · ${plugin.mcpServers.length} 个停用 MCP 占位`
+                              : ''}
+                          </small>
+                          {plugin.description ? <small>{plugin.description}</small> : null}
+                          {plugin.reason ? (
+                            <small className={plugin.existingPluginId ? '' : 'warn'}>
+                              {plugin.reason}
+                            </small>
+                          ) : null}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {sessionCandidates.length > 0 ? (
+              <div className="studio-orca-import__section">
+                <div className="between">
+                  <h4>Orca 历史会话</h4>
+                  <small>
+                    {selectionMeta(selectedSessionsCount, eligibleSessions, sessionCandidates.length)}
+                  </small>
+                </div>
+                <div className="studio-orca-import__list" aria-label="Orca 历史会话候选">
+                  {sessionCandidates.map((session) => {
+                    const selected = selectedSessions.has(session.id)
+                    return (
+                      <div
+                        key={session.id}
+                        className={`studio-orca-import__item${session.eligible ? '' : ' is-disabled'}`}
+                        data-orca-session={session.id}
+                        data-orca-id={session.id}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`导入历史会话 ${session.title}`}
+                          checked={selected}
+                          disabled={!session.eligible || busy}
+                          onChange={() => toggleSession(session.id)}
+                        />
+                        <History size={15} aria-hidden="true" className="studio-orca-import__icon" />
+                        <div className="stack flex">
+                          <b>
+                            {session.title}
+                            {session.provider ? <Pill tone="info">{session.provider}</Pill> : null}
+                            <Pill tone="muted">
+                              {session.importableMessageCount}/{session.messageCount} 条文本
+                            </Pill>
+                            {session.existingConversationId ? <Pill tone="muted">已导入</Pill> : null}
+                          </b>
+                          <small>
+                            {session.workspacePath ? `工作区：${session.workspacePath}` : '工作区：未识别'}
+                            {session.updatedAt ? ` · 更新于 ${formatDateTime(session.updatedAt)}` : ''}
+                          </small>
+                          <small>
+                            只读导入用户/助手文本消息并脱敏密钥；最多导入最近 300 条，不改动 Orca 原数据库。
+                          </small>
+                          {session.reason ? (
+                            <small className={session.existingConversationId ? '' : 'warn'}>
+                              {session.reason}
                             </small>
                           ) : null}
                         </div>

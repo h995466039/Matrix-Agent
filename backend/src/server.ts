@@ -1,9 +1,24 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRelayApp } from './app.js'
+import {
+  isStudioDaemonProcess,
+  STUDIO_DAEMON_DEFAULT_PORT,
+  STUDIO_DAEMON_PORT_ENV,
+} from './studio/automation-daemon.js'
+
+function resolveDaemonPort(): number {
+  const raw = Number(process.env[STUDIO_DAEMON_PORT_ENV])
+  return Number.isFinite(raw) && raw > 0 && raw <= 65535
+    ? Math.trunc(raw)
+    : STUDIO_DAEMON_DEFAULT_PORT + 1
+}
 
 async function main(): Promise<void> {
-  const instance = await createRelayApp()
+  const daemonMode = isStudioDaemonProcess()
+  const instance = await createRelayApp(
+    daemonMode ? { host: '127.0.0.1', port: resolveDaemonPort() } : {},
+  )
   const shutdown = async (signal: string) => {
     instance.app.log.info({ signal }, 'Shutting down RELAY backend')
     try {
@@ -34,8 +49,11 @@ async function main(): Promise<void> {
         dataDir: instance.env.dataDir,
         webDir: instance.env.webDir,
         ui: fs.existsSync(path.join(instance.env.webDir, 'index.html')) ? 'served' : 'missing',
+        daemon: daemonMode,
       },
-      'RELAY control plane listening (UI + API)',
+      daemonMode
+        ? 'Matrix Studio automation daemon listening (headless control plane)'
+        : 'RELAY control plane listening (UI + API)',
     )
     if (!fs.existsSync(path.join(instance.env.webDir, 'index.html'))) {
       instance.app.log.warn(
